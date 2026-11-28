@@ -1573,11 +1573,15 @@ impl Vm {
                             // abort kills the process (panic=abort, the VM
                             // never unwinding through a foreign frame).
                             Resolved::Bound { module, index, ret } => {
-                                let value = invoke_bound(
-                                    &self.pool,
-                                    &self.objects,
-                                    self.ctx_live,
+                                let mut heaps = Heaps::new(
                                     self.current,
+                                    &mut self.objects,
+                                    &mut self.pool,
+                                    &mut self.claims,
+                                    self.ctx_live,
+                                );
+                                let value = invoke_bound(
+                                    &mut heaps,
                                     &module,
                                     index,
                                     ret,
@@ -1695,12 +1699,16 @@ impl Vm {
                                 if let Some(caller_area) = self.caller_arg_area() {
                                     check_bound_overlay(caller_area).map_err(|e| (e, pc))?;
                                 }
+                                let mut heaps = Heaps::new(
+                                    self.current,
+                                    &mut self.objects,
+                                    &mut self.pool,
+                                    &mut self.claims,
+                                    self.ctx_live,
+                                );
                                 NativeResult::Word(
                                     invoke_bound(
-                                        &self.pool,
-                                        &self.objects,
-                                        self.ctx_live,
-                                        self.current,
+                                        &mut heaps,
                                         &module,
                                         index,
                                         ret,

@@ -51,10 +51,18 @@ pub(super) struct Lin<'a> {
     pub(super) package: &'a Package,
     pub(super) decls: &'a Decls,
     pub(super) facts: &'a HashMap<Span, BinderFact>,
+    /// The `for comptime` copies' binder facts, keyed by the copy path
+    /// and the binder span: a copy-local binder's fact lives in its
+    /// copy's record, never the body-wide table.
+    pub(super) copy_facts: &'a FxHashMap<(Vec<u32>, Span), crate::type_of::CopyRecords>,
     pub(super) def_types: &'a FxHashMap<DefId, Ty>,
-    /// The comptime copies each loop span audits, keyed by the loop's
-    /// own span: a copy walks once per field, straight-line.
-    pub(super) copy_counts: HashMap<Span, usize>,
+    /// The comptime copies each loop audits: the span-keyed loops and
+    /// the nested `fields(f.type)` projections' per-enclosing-copy
+    /// counts.
+    pub(super) copy_counts: ComptimeCopyCounts,
+    /// The active comptime copy path while the walk descends one copy's
+    /// body: a nested loop's own count keys by its enclosing copy path.
+    pub(super) copy_path: Vec<u32>,
     pub(super) res: Option<&'a Resolutions>,
     /// The checked `Val` of every expression, keyed by its span: the
     /// early-exit flag read here marks a call to a `never` fn diverging.
@@ -94,6 +102,10 @@ pub(super) struct Lin<'a> {
     /// Capture depth: inside a lambda or spawn body, every use of a
     /// binding from an outer epoch is a capture and moves it.
     pub(super) epoch: usize,
+    /// Spawn depth: how many spawned-child frames enclose the walk. A
+    /// capture at a positive depth crosses the fiber boundary, where a
+    /// reference names a foreign store's arena object.
+    pub(super) spawn_depth: usize,
     /// Whether the subtree's value leaves its borrowing frame: a return's
     /// expression, a `move` argument's staging, a function or lambda
     /// body's tail. A `~Copyable` window read in such a position escapes
@@ -278,10 +290,29 @@ impl<'a> Lin<'a> {
         }
     }
 
+    /// One binder's affine fact: inside a written `for comptime` copy
+    /// the checker recorded it per copy, the body-wide table holding
+    /// every other binder's. The copy-local tables key by the copy path
+    /// the binding site sat at — a read inside a nested `fields(f.type)`
+    /// copy at path `[i, j]` sees binders of the enclosing copy `[i]` —
+    /// so the lookup walks the current path's prefixes longest-first
+    /// before falling to the body-wide table.
+    fn binder_fact(&self, span: Span) -> Option<&'a BinderFact> {
+        for depth in (0..self.copy_path.len()).rev() {
+            let key = (self.copy_path[..=depth].to_vec(), span);
+            if let Some(rec) = self.copy_facts.get(&key)
+                && let Some(fact) = &rec.binder
+            {
+                return Some(fact);
+            }
+        }
+        self.facts.get(&span)
+    }
+
     /// Pattern binders of a local or arm: owned, facts from the walk.
     fn bind_pattern(&mut self, pat: &'a Pattern) {
         for (span, name) in Self::pattern_binders(pat) {
-            let copyable = self.facts.get(&span).is_none_or(|fact| fact.copyable);
+            let copyable = self.binder_fact(span).is_none_or(|fact| fact.copyable);
             self.bind_binder(span, name, copyable, true);
         }
     }
@@ -417,6 +448,19 @@ impl<'a> Lin<'a> {
                 // Inside a lambda or spawn body, using an outer binding is
                 // a capture: the closure owns the value from here on.
                 let captured = self.epoch > info.epoch;
+                // A spawn capture delivers the words to a child fiber's
+                // own store: a type carrying a reference would name a
+                // foreign arena there. The full type walk runs only for
+                // captures at spawn depth — spawn bodies are short and
+                // their outer reads few, so memoizing the flag on the
+                // binder fact costs more than the rare traversal saves.
+                if captured && self.spawn_depth > 0 && self.place_mentions_reference(place) {
+                    self.report_once(
+                        place,
+                        at,
+                        reference_fiber_diag(info.name, at, place, self.package),
+                    );
+                }
                 // A lambda's capture of a mutable owned binding moves it
                 // into the capture block: the
                 // sink records the place so the lambda's post-walk kills
@@ -472,6 +516,16 @@ impl<'a> Lin<'a> {
         }
     }
 
+    /// Whether one tracked binding's solved type transitively mentions a
+    /// checked reference.
+    fn place_mentions_reference(&self, place: Place) -> bool {
+        let ty = match place {
+            Place::Local(bind) => self.binder_fact(bind).map(|fact| fact.ty),
+            Place::Def(def) => self.def_types.get(&def).copied(),
+        };
+        ty.is_some_and(|ty| ty_mentions_reference(self.decls, ty))
+    }
+
     /// Whether `place` is a mutable owned local captured by a body the
     /// current lambda walk is inside (the kill sink's admission
     /// predicate): the binding moves into the capture block at the
@@ -488,7 +542,7 @@ impl<'a> Lin<'a> {
         };
         info.owned
             && self.epoch > info.epoch
-            && self.facts.get(&bind).is_some_and(|fact| fact.mutable)
+            && self.binder_fact(bind).is_some_and(|fact| fact.mutable)
     }
 
     /// Pushes `diag` for this use site unless the audit round already
@@ -799,9 +853,11 @@ impl<'a> Lin<'a> {
             // for them at any enclosing construction.
             Expr::Spawn { body, .. } => {
                 self.epoch += 1;
+                self.spawn_depth += 1;
                 let sink = self.capture_sink.take();
                 self.block(body);
                 self.capture_sink = sink;
+                self.spawn_depth -= 1;
                 self.epoch -= 1;
                 false
             },
@@ -1095,7 +1151,7 @@ impl<'a> Lin<'a> {
 
     fn place_ty(&self, place: Place) -> Option<Ty> {
         match place {
-            Place::Local(span) => self.facts.get(&span).map(|fact| fact.ty),
+            Place::Local(span) => self.binder_fact(span).map(|fact| fact.ty),
             Place::Def(def) => self.def_types.get(&def).copied(),
         }
     }
@@ -1226,13 +1282,21 @@ impl<'a> Lin<'a> {
         // and a written loop nested inside a per-instance copy counts
         // through its expansions too, never falling to the runtime-loop
         // walk its straight-line discipline forbids.
-        if let Some(&copies) = self.copy_counts.get(&span) {
+        let copies = self
+            .copy_counts
+            .nested
+            .get(&(self.copy_path.clone(), span))
+            .or_else(|| self.copy_counts.spans.get(&span));
+        if let Some(&copies) = copies {
             let _ = iter;
-            for _ in 0..copies {
+            for index in 0..copies {
+                self.copy_path
+                    .push(u32::try_from(index).expect("copy index fits u32"));
                 self.scopes.push(Vec::new());
                 self.bind_pattern(pat);
                 self.expr(body, true);
                 self.drop_scope(body.span());
+                self.copy_path.pop();
             }
             return false;
         }

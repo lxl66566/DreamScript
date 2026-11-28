@@ -153,6 +153,53 @@ impl Bodies<'_> {
                         arg_tys.push(self.solve_with(arg, subst, generics)?);
                     }
                     let ctor = self.decls.atoms.get(&def).copied()?;
+                    // the checked reference cannot name an element its
+                    // arena cannot store: the borrowed answer would hand a
+                    // ~Copyable value out of the arena's own edge, which
+                    // owns counts and never claims
+                    let is_reference = self
+                        .decls
+                        .universe
+                        .atom_decl(ctor)
+                        .is_ok_and(|decl| crate::import::is_reference_word(&decl.name));
+                    // a generic spelling (`ref[t]` over a type variable)
+                    // is no written surface: no arena can store a
+                    // ~Copyable element, so only a concrete application
+                    // names one the deref could hand out. Nested spellings
+                    // (`ref[list[t]]`) need no skip of their own: the
+                    // copyability probe below counts a container over a
+                    // linear element non-copyable, so the refusal fires
+                    // for them through this same test
+                    let generic_arg = args.iter().any(|arg| {
+                        matches!(arg, Type::Path { path, args, .. }
+                            if args.is_empty()
+                                && path.segments.len() == 1
+                                && (subst.contains_key(&path.segments[0].name)
+                                    || generics.iter().any(|g| g.name == path.segments[0].name)
+                                    || self
+                                        .type_vars
+                                        .iter()
+                                        .any(|scope| scope.contains_key(&path.segments[0].name))))
+                    });
+                    if is_reference
+                        && !generic_arg
+                        && let Some(&element) = arg_tys.first()
+                        && !crate::linearity::ty_copyable(self.decls, element, &self.linear_vars)
+                    {
+                        self.error(
+                            ErrorCode::ReferenceUncarriable,
+                            format!(
+                                "`ref[t]` cannot name `{}`: the deref answers a `~Copyable` or \
+                                 deinit-carrying element borrowed, and the arena's edge owns \
+                                 counts, never the element's claim [C4b]",
+                                self.decls.universe.render(element)
+                            ),
+                            *span,
+                            "uncarriable reference element",
+                        );
+                        self.solve_reported = true;
+                        return None;
+                    }
                     let apply = self.decls.universe.apply_atom(ctor, &arg_tys).ok()?;
                     return self.decls.universe.atom_ty(apply).ok();
                 }

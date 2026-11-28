@@ -239,6 +239,12 @@ error_codes! {
     UnconstrainedReturnVariable => "DS2054", Type,
     /// An impl of a trait carrying the `#[sealed]` origin attribute, from outside the trait's declaring file: the seal admits only the origin's own impls, so a third-party package's impl (a linked trait's consumers included, the root package's own over a dep's sealed trait) and a foreign-file impl of the same package both refuse. The message names the trait and the seal.
     SealedImplRefused => "DS2055", Type,
+    /// A write through a checked reference's place: an assignment, a `mut`-receiving member call, or a store through `deref`. `ref[t]` is the read-side grant; mutation runs through the owning arena's `mut` window.
+    ReferencePlaceWritten => "DS2056", Type,
+    /// A type whose transitive mention carries a `ref[t]` crossed a fiber boundary: a spawned child's capture, a channel payload, a fork-join answer, or a nursery failure payload. A reference's domain is the arena's owning fiber.
+    ReferenceAcrossFiber => "DS2057", Type,
+    /// A `ref[t]` on a surface that cannot carry it: a linked package's field, parameter, or return, or an element type that is `~Copyable` or deinit-carrying.
+    ReferenceUncarriable => "DS2058", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -395,6 +401,9 @@ mod tests {
             ("NeverTypedPosition", "DS2053", ErrorClass::Type),
             ("UnconstrainedReturnVariable", "DS2054", ErrorClass::Type),
             ("SealedImplRefused", "DS2055", ErrorClass::Type),
+            ("ReferencePlaceWritten", "DS2056", ErrorClass::Type),
+            ("ReferenceAcrossFiber", "DS2057", ErrorClass::Type),
+            ("ReferenceUncarriable", "DS2058", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),

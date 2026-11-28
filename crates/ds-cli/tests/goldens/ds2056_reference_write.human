@@ -1,0 +1,15 @@
+error[DS2056]: a write through a `ref[t]` place refuses: `ref[t]` is the read-side grant, and mutation runs through the owning arena's `mut` window [C4b]
+ --> tests/fixtures/negative/ds2056_reference_write.ds:16:3
+   |
+16 |   r.deref() = 5
+   |   ^^^^^^^^^ assignment through a reference
+error[DS2056]: a write through a `ref[t]` place refuses: `ref[t]` is the read-side grant, and mutation runs through the owning arena's `mut` window [C4b]
+ --> tests/fixtures/negative/ds2056_reference_write.ds:19:3
+   |
+19 |   r.deref().n = 2
+   |   ^^^^^^^^^ consuming store through a reference
+error[DS2056]: a write through a `ref[t]` place refuses: `ref[t]` is the read-side grant, and mutation runs through the owning arena's `mut` window [C4b]
+ --> tests/fixtures/negative/ds2056_reference_write.ds:22:3
+   |
+22 |   r.deref().bump()
+   |   ^^^^^^^^^ `mut` window through a reference

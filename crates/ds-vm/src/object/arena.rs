@@ -4,9 +4,41 @@ use super::*;
 
 impl Objects {
     /// Allocates a fresh empty arena, owned by the caller: the birth
-    /// count is the creating frame's, exactly a fresh list's.
+    /// count is the creating frame's, exactly a fresh list's, and the
+    /// store's mint counter hands the object its identity.
     pub fn alloc_arena(&mut self) -> u32 {
-        self.alloc(Object::Arena(ArenaData::default()))
+        let mint = self.arena_mint;
+        self.arena_mint = self.arena_mint.wrapping_add(1);
+        self.alloc(Object::Arena(ArenaData {
+            mint,
+            ..ArenaData::default()
+        }))
+    }
+
+    /// The live slot a handle names: the arena payload's header with the
+    /// handle's halves. The element read and a reference mint share the
+    /// check, so a minted reference always names a slot the read serves.
+    fn arena_live_slot(
+        &mut self,
+        obj: u32,
+        handle: i64,
+    ) -> Result<(NonNull<RcHeader>, u32, u32), Trap> {
+        let header = self.header_of(obj)?;
+        let (index, generation) = Self::arena_unpack(handle);
+        let live = match self.heap.payload::<Object>(header) {
+            Object::Arena(data) => matches!(
+                data.slots.get(index as usize),
+                Some(ArenaSlot {
+                    generation: live,
+                    words: Some(_),
+                }) if *live == generation
+            ),
+            _ => return Err(Trap::UnknownObject { obj }),
+        };
+        if !live {
+            return Err(Trap::DanglingArenaHandle { index, generation });
+        }
+        Ok((header, index, generation))
     }
 
     /// Unpacks one handle word: the low half the slot index, the high
@@ -86,23 +118,87 @@ impl Objects {
     /// # Errors
     ///
     /// [`Trap::UnknownObject`] when the reference names no arena;
-    /// [`Trap::DanglingArenaHandle`] when the handle names a retired
+    /// [`Trap::DanglingArenaHandle`] when the handle names a dead
     /// slot, a slot the arena never held, or an old generation of a
     /// reused one.
     pub fn arena_words(&mut self, obj: u32, handle: i64) -> Result<Vec<Value>, Trap> {
-        let header = self.header_of(obj)?;
-        let (index, generation) = Self::arena_unpack(handle);
-        let slot = match self.heap.payload::<Object>(header) {
-            Object::Arena(data) => data.slots.get(index as usize),
-            _ => return Err(Trap::UnknownObject { obj }),
+        let (header, index, _) = self.arena_live_slot(obj, handle)?;
+        let words = match self.heap.payload::<Object>(header) {
+            Object::Arena(data) => data.slots[index as usize]
+                .words
+                .clone()
+                .expect("the slot check proves the span stands"),
+            _ => unreachable!("the slot check proves the arena"),
         };
-        match slot {
-            Some(ArenaSlot {
-                generation: live,
-                words: Some(words),
-            }) if *live == generation => Ok(words.clone()),
-            _ => Err(Trap::DanglingArenaHandle { index, generation }),
-        }
+        Ok(words)
+    }
+
+    /// The reference a live handle stands for: the element's slot path
+    /// remembered rather than copied - [`Objects::arena_words`]'s own check,
+    /// the arena object's identity mint riding beside it.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no arena;
+    /// [`Trap::DanglingArenaHandle`] when the handle names a retired
+    /// slot, a slot the arena never held, or an old generation of a
+    /// reused one.
+    pub fn arena_ref(&mut self, obj: u32, handle: i64) -> Result<Reference, Trap> {
+        let (header, index, generation) = self.arena_live_slot(obj, handle)?;
+        let mint = match self.heap.payload::<Object>(header) {
+            Object::Arena(data) => data.mint,
+            _ => unreachable!("the slot check proves the arena"),
+        };
+        Ok(Reference::pack(obj, index, mint, generation))
+    }
+
+    /// The element a reference names, read through the O(1) check: resolve
+    /// the arena id, test the object's kind and its identity mint, then the
+    /// slot's generation. The answer is the stored span with no count moved;
+    /// the borrowed staging owns the words' reach.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the arena id names no live object (the
+    /// arena died); [`Trap::StaleReference`] when the id names another arena
+    /// object (the id space reuses ids) and when the slot moved past the
+    /// remembered generation; [`Trap::DanglingArenaHandle`] when the
+    /// remembered slot index sits past the arena's slot array (hand-built
+    /// words alone, a minted reference names a live slot).
+    pub fn arena_deref(&mut self, reference: Reference) -> Result<Vec<Value>, Trap> {
+        let (arena, slot, generation) =
+            (reference.arena(), reference.slot(), reference.generation());
+        let stale = |cause: StaleReferenceCause| Trap::StaleReference {
+            arena,
+            slot,
+            mint: reference.mint(),
+            generation,
+            cause,
+        };
+        let header = self.header_of(arena)?;
+        let words = match self.heap.payload::<Object>(header) {
+            Object::Arena(data) if data.mint == reference.mint() => {
+                match data.slots.get(slot as usize) {
+                    Some(ArenaSlot {
+                        generation: live,
+                        words: Some(words),
+                    }) if *live == generation => words.clone(),
+                    Some(ArenaSlot {
+                        generation: live, ..
+                    }) => {
+                        return Err(stale(StaleReferenceCause::Retired { current: *live }));
+                    },
+                    None => {
+                        return Err(Trap::DanglingArenaHandle {
+                            index: slot,
+                            generation,
+                        });
+                    },
+                }
+            },
+            _ => return Err(stale(StaleReferenceCause::Reused)),
+        };
+        Ok(words)
     }
 
     /// Removes the element behind a live handle: the stored word leaves

@@ -431,7 +431,8 @@ pub(super) fn check_native_call_site(
 }
 
 /// The pre-invocation width check for a bound extern's CALL: the
-/// staged words and the one overlay word the scalar answer takes must
+/// staged words and the one overlay word every answer takes (a scalar
+/// word, or the reference word a `string`/`bytes` answer boxes into) must
 /// fit the caller's staging area — the same discipline
 /// [`check_native_call_site`] applies, checked before the foreign call
 /// runs so a world-effect side effect never happens only for the trap.
@@ -447,7 +448,7 @@ pub(super) fn check_bound_call_site(caller: &FrameLayout, staged: usize) -> Resu
 }
 
 /// The pre-invocation width check for a bound extern's CALLT: the one
-/// overlay word lands on the ORIGINAL caller's area (the tail frame's
+/// answer word lands on the ORIGINAL caller's area (the tail frame's
 /// slot 0 aliases it), so the frame below supplies the area — the same
 /// rule [`check_native_overlay`] applies to a native's `result_words`.
 pub(super) fn check_bound_overlay(area: usize) -> Result<(), Trap> {
@@ -464,20 +465,22 @@ pub(super) fn check_bound_overlay(area: usize) -> Result<(), Trap> {
 /// staged words read exactly like a native's, each marshaling per its
 /// own kind — a scalar word singly, a string or bytes word as its
 /// call-scoped (pointer, length) pair over the borrowed content, a heap
-/// word routed to its owning store and an arena handle read from the
+/// word routed to its owning store, and an arena handle read from the
 /// running fiber's arena (the lowering proved the written signature
 /// inside the marshaling slice ahead of the run) — and the foreign
-/// answer boxes by the pool constant's return word, a unit return
-/// answering the canonical unit word. A blocking call pins the calling
-/// fiber for its whole duration — no preemption point exists inside the
-/// C call — and a foreign abort kills the process (panic=abort, the VM
-/// never unwinding through a foreign frame).
+/// answer boxes by the pool constant's return word: a scalar its own
+/// kind, a unit return the canonical unit word, an opaque handle its
+/// one key word (the value's one field slot), and a `string`/`bytes`
+/// answer a fresh object on the running fiber's store under the calling
+/// frame's claim (the pair's bytes were copied out of the callee's buffer
+/// before the foreign frame returned, so the callee's allocation never
+/// crosses into the heap and the answer is nobody else's). A blocking
+/// call pins the calling fiber for its whole duration — no preemption
+/// point exists inside the C call — and a foreign abort kills the process
+/// (panic=abort, the VM never unwinding through a foreign frame).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn invoke_bound(
-    pool: &[Fiber],
-    objects: &Objects,
-    ctx_live: bool,
-    current: FiberId,
+    heaps: &mut Heaps<'_>,
     module: &crate::bound::BoundModule,
     index: u32,
     ret: BoundRet,
@@ -531,15 +534,10 @@ pub(super) fn invoke_bound(
             // kinds), an arena handle is a concat temporary over the
             // running fiber's arena
             Value::Ref(id) => {
-                let store = if ctx_live && id.fiber() == current {
-                    objects
-                } else {
-                    &pool[id.fiber().index()].objects
-                };
-                if let Ok(text) = store.str_at(id.id()) {
+                if let Ok(text) = heaps.str_ref(id) {
                     params.push(ds_ffi::Param::Str);
                     marshaled.push(ds_ffi::Arg::Str(text));
-                } else if let Ok(data) = store.bytes_at(id.id()) {
+                } else if let Ok(data) = heaps.bytes_ref(id) {
                     params.push(ds_ffi::Param::Bytes);
                     marshaled.push(ds_ffi::Arg::Bytes(data));
                 } else {
@@ -548,9 +546,17 @@ pub(super) fn invoke_bound(
                     ));
                 }
             },
-            Value::Arena(_) => {
-                let bytes = str_content(pool, objects, ctx_live, current, value)
+            Value::Arena(handle) => {
+                let (chunk, offset, len) = handle.unpack();
+                let bytes = heaps.pool[heaps.owner.index()]
+                    .arena
+                    .bytes_at(ds_rt::Mark::at(chunk, offset), len)
                     .map_err(|_| outside("a staged arena word outside the running fiber"))?;
+                // SAFETY: the claim ledger is the aliasing discipline for
+                // arena words: the running frame granted these bytes and no
+                // restore reclaims them before the instruction reading them
+                // completes.
+                let bytes = unsafe { &*bytes };
                 let text = core::str::from_utf8(bytes)
                     .map_err(|_| outside("a staged arena word outside UTF-8 text"))?;
                 params.push(ds_ffi::Param::Str);
@@ -582,7 +588,14 @@ pub(super) fn invoke_bound(
                 ds_ffi::MarshalError::Prep => {
                     "the libffi call interface refused to prepare the marshaled signature"
                 },
+                ds_ffi::MarshalError::Pair { .. } => {
+                    "the answer's (pointer, length) pair names no readable buffer"
+                },
+                ds_ffi::MarshalError::Text => "the string answer's bytes are not UTF-8",
             },
         })?;
-    Ok(crate::bound::answer_value(answer, ret))
+    // the marshaled borrows end with the call: the pair answer's fresh
+    // object is the only thing left to allocate
+    drop(marshaled);
+    Ok(crate::bound::answer_value(heaps, answer, ret))
 }

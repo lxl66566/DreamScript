@@ -394,6 +394,15 @@ impl Universe {
         Ok(id)
     }
 
+    /// The structural tuple atom over the given element atoms, when the
+    /// universe already minted it: the read-only inverse of
+    /// [`Universe::tuple_atom`] a consumer reads to name a distributed
+    /// product's atoms without minting.
+    #[must_use]
+    pub fn tuple_lookup(&self, elements: &[TypeId]) -> Option<TypeId> {
+        self.tuple_index.get(elements).copied()
+    }
+
     /// A tuple atom's structural name: `(t0, t1, ...)`, `()` at arity 0.
     fn tuple_name(&self, elements: &[TypeId]) -> String {
         let parts: Vec<&str> = elements

@@ -118,7 +118,7 @@ use proto::*;
 pub(crate) use proto::{DriveOutcome, DriveSeam, ExecutorStep, ParkKind};
 use site::*;
 use stack::*;
-pub use trap::Trap;
+pub use trap::{StaleReferenceCause, Trap};
 use value::*;
 
 /// The deadline poll's quanta in taken backward branches: one poll per
@@ -664,6 +664,20 @@ impl Vm {
     /// trap, the pool's purity contract.
     pub fn enable_fork_pool(&mut self) {
         self.fork_pool = true;
+    }
+
+    /// Opts this VM's completion-shaped net ops — `net_accept`, `net_recv`, `net_send`, and
+    /// the owned `http(s)_get` exchange — onto the threadpool bridge: each parks its fiber and
+    /// runs its blocking twin on a side thread, whose answer the executor stages at the parked
+    /// call site. For a host with no readiness driver, where the blocking twin would otherwise
+    /// pin the single-threaded drive. Default off, and inert beside an installed reactor (the
+    /// readiness discipline owns every shape).
+    ///
+    /// The readiness-shaped rows — `net_connect`, the staged TLS machines, the proc pidfd rows
+    /// — have no thread-side completion twin and keep their blocking natives: a host enabling
+    /// the bridge still blocks on a connect.
+    pub fn enable_threadpool_bridge(&mut self) {
+        self.out.enable_threadpool_bridge();
     }
 
     /// Installs the reactor and flips the net face's data natives to

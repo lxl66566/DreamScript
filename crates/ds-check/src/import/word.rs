@@ -153,20 +153,35 @@ pub fn primitive_word(name: &str) -> Option<PrimitiveWord> {
         .map(|(_, word)| *word)
 }
 
+/// The word span one heap-reference container's value takes in a frame
+/// position: the containers answer one `Ref` word naming the runtime's own
+/// object, while a checked reference spans plain scalar words with no object
+/// behind them. The shape layer derives each container's frame slots from its
+/// row's shape, never from a second name table.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeapRefSlots {
+    /// One `Ref` word naming the container's runtime object.
+    Object,
+    /// This many plain scalar words (the reference's two halves).
+    Scalars(usize),
+}
+
 /// One heap-reference container's row of the shared table: the
-/// constructor's ambient atom name, its application's argument count,
-/// and whether the container's word crosses the linked surface — the
-/// one place the linked walk's container names and the lowerer's heap
-/// constructors agree, so a new container updates both sides in the
-/// same edit. `chan` stays local-only: the value crosses through the
-/// platform's natives while the link fact vocabulary spells no word
-/// for its cross-boundary surface yet.
+/// constructor's ambient atom name, its application's argument count, the
+/// shape of the word span its value occupies, and whether the container's
+/// word crosses the linked surface — the one place the linked walk's
+/// container names and the lowerer's heap constructors agree, so a new
+/// container updates both sides in the same edit. `chan` stays local-only:
+/// the value crosses through the platform's natives while the link fact
+/// vocabulary spells no word for its cross-boundary surface yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct HeapRefWord {
     /// The constructor's ambient atom name.
     pub name: &'static str,
     /// The application's argument count.
     pub args: usize,
+    /// The shape of the value's word span.
+    pub slots: HeapRefSlots,
     /// Whether the container's word crosses the linked surface.
     pub linked: bool,
 }
@@ -176,26 +191,39 @@ const HEAP_REFS: &[HeapRefWord] = &[
     HeapRefWord {
         name: "list",
         args: 1,
+        slots: HeapRefSlots::Object,
         linked: true,
     },
     HeapRefWord {
         name: "map",
         args: 2,
+        slots: HeapRefSlots::Object,
         linked: true,
     },
     HeapRefWord {
         name: "chan",
         args: 1,
+        slots: HeapRefSlots::Object,
         linked: false,
     },
     HeapRefWord {
         name: "arena",
         args: 1,
+        slots: HeapRefSlots::Object,
         linked: false,
     },
     HeapRefWord {
         name: "box",
         args: 1,
+        slots: HeapRefSlots::Object,
+        linked: false,
+    },
+    // the checked reference: two plain scalar slots, no runtime object and no
+    // count of its own, and never a word the linked surface carries
+    HeapRefWord {
+        name: "ref",
+        args: 1,
+        slots: HeapRefSlots::Scalars(2),
         linked: false,
     },
 ];
@@ -205,6 +233,14 @@ const HEAP_REFS: &[HeapRefWord] = &[
 #[must_use]
 pub fn heap_ref(name: &str) -> Option<HeapRefWord> {
     HEAP_REFS.iter().find(|row| row.name == name).copied()
+}
+
+/// Whether one type head spells the checked reference: the heap word the
+/// linked vocabulary never carries, since a reference names a store's own
+/// arena object and no package link can translate it.
+#[must_use]
+pub fn is_reference_word(name: &str) -> bool {
+    heap_ref(name).is_some_and(|row| matches!(row.slots, HeapRefSlots::Scalars(_)))
 }
 
 /// One word's diagnostic spelling, the producer's own vocabulary

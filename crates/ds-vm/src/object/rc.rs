@@ -13,6 +13,7 @@ impl Objects {
             heap: Heap::default(),
             free_head: None,
             live: 0,
+            arena_mint: 0,
             pending: VecDeque::new(),
             scratch: DeathScratch::default(),
             fires: Vec::new(),

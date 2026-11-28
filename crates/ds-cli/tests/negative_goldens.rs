@@ -31,7 +31,11 @@
 //! script-mode collision with a written `main`, fires only through
 //! `parse_script` and is pinned in ds-parse's unit suite instead.
 //! DS1019 (two comparison operators over one operand list) joins the
-//! parse-side pins.
+//! parse-side pins. DS2056/DS2057/DS2058 pin the checked reference's
+//! three refusal classes: a write through a `deref` place (assignment,
+//! store, `mut`-receiving member call), a reference crossing a fiber
+//! boundary (spawn capture, channel payload, fork-join answer, nursery
+//! failure payload), and a `ref[t]` over a `~Copyable` element.
 
 use std::{
     env, fs,
@@ -166,6 +170,21 @@ const CASES: &[Case] = &[
         stem: "ds2018_inferred_impl_return",
         human: include_str!("goldens/ds2018_inferred_impl_return.human"),
         json: include_str!("goldens/ds2018_inferred_impl_return.json"),
+    },
+    Case {
+        stem: "ds2056_reference_write",
+        human: include_str!("goldens/ds2056_reference_write.human"),
+        json: include_str!("goldens/ds2056_reference_write.json"),
+    },
+    Case {
+        stem: "ds2057_reference_across_fiber",
+        human: include_str!("goldens/ds2057_reference_across_fiber.human"),
+        json: include_str!("goldens/ds2057_reference_across_fiber.json"),
+    },
+    Case {
+        stem: "ds2058_reference_uncarriable",
+        human: include_str!("goldens/ds2058_reference_uncarriable.human"),
+        json: include_str!("goldens/ds2058_reference_uncarriable.json"),
     },
     Case {
         stem: "ds3001_moved_then_used",

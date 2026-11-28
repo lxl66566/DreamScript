@@ -85,6 +85,123 @@ fn atom_copyable(
     }
 }
 
+/// Which question the reference walk asks of an application head: the
+/// arena's own storage refusal or a bare mention of the word.
+#[derive(Clone, Copy)]
+enum RefWalk {
+    /// A `ref` head over an element the arena cannot store.
+    Uncarriable,
+    /// The reference word itself counts, whatever the element.
+    Mentions,
+}
+
+/// Whether a solved type spells a checked reference over an element the
+/// arena cannot store: the deref's borrowed answer would hand a
+/// `~Copyable` or deinit-carrying value out of the arena's own edge,
+/// which owns counts and never claims.
+pub(crate) fn uncarriable_reference(decls: &Decls, ty: Ty) -> bool {
+    ty_refers_reference(decls, ty, RefWalk::Uncarriable, &mut Vec::new())
+}
+
+/// Whether a solved type's transitive mention carries the checked
+/// reference: the type's members walk struct fields, enum case fields,
+/// tuple elements, and container arguments, so a record holding one — or
+/// a collection of them — counts like the bare word.
+pub(crate) fn ty_mentions_reference(decls: &Decls, ty: Ty) -> bool {
+    ty_refers_reference(decls, ty, RefWalk::Mentions, &mut Vec::new())
+}
+
+fn ty_refers_reference(decls: &Decls, ty: Ty, mode: RefWalk, seen: &mut Vec<TypeId>) -> bool {
+    decls
+        .universe
+        .members(ty)
+        .iter()
+        .any(|atom| atom_refers_reference(decls, *atom, mode, seen))
+}
+
+fn atom_refers_reference(
+    decls: &Decls,
+    atom: TypeId,
+    mode: RefWalk,
+    seen: &mut Vec<TypeId>,
+) -> bool {
+    // A cyclic type is illegal in v0; stopping on a revisit keeps the
+    // recursion finite without deciding legality here.
+    if seen.contains(&atom) {
+        return false;
+    }
+    seen.push(atom);
+    let Ok(decl) = decls.universe.atom_decl(atom) else {
+        return false;
+    };
+    match &decl.kind {
+        AtomKind::Unit | AtomKind::Reserved | AtomKind::FnSig(..) => false,
+        AtomKind::Struct(fields) => fields
+            .iter()
+            .any(|field| expr_refers_reference(decls, &field.ty, mode, seen)),
+        AtomKind::Enum(cases) => cases.iter().any(|case| {
+            case.fields
+                .iter()
+                .any(|field| expr_refers_reference(decls, &field.ty, mode, seen))
+        }),
+        AtomKind::Tuple(elements) => elements
+            .iter()
+            .any(|element| atom_refers_reference(decls, *element, mode, seen)),
+        AtomKind::Apply(ctor, args) => {
+            let is_reference = decls
+                .universe
+                .atom_decl(*ctor)
+                .is_ok_and(|head| crate::import::is_reference_word(&head.name));
+            match mode {
+                // A heap word over an element the arena cannot store: a
+                // bare reference over copyable ones stays legal.
+                RefWalk::Uncarriable => {
+                    (is_reference
+                        && args
+                            .iter()
+                            .any(|arg| !ty_copyable(decls, *arg, no_linear_vars())))
+                        || args
+                            .iter()
+                            .any(|arg| ty_refers_reference(decls, *arg, mode, seen))
+                },
+                // the reference itself: a heap word whose `ref` head names
+                // the word, or a container over one
+                RefWalk::Mentions => {
+                    is_reference
+                        || args
+                            .iter()
+                            .any(|arg| ty_refers_reference(decls, *arg, mode, seen))
+                },
+            }
+        },
+    }
+}
+
+/// Whether a written type expression mentions the checked reference.
+fn expr_refers_reference(
+    decls: &Decls,
+    expr: &TypeExpr,
+    mode: RefWalk,
+    seen: &mut Vec<TypeId>,
+) -> bool {
+    match expr {
+        TypeExpr::Atom(atom) => atom_refers_reference(decls, *atom, mode, seen),
+        TypeExpr::Trait(id) => decls.universe.trait_decl(*id).is_ok_and(|decl| {
+            decl.members
+                .iter()
+                .any(|atom| atom_refers_reference(decls, *atom, mode, seen))
+        }),
+        TypeExpr::Not(_) | TypeExpr::Empty => false,
+        TypeExpr::Union(a, b) | TypeExpr::Inter(a, b) | TypeExpr::Diff(a, b) => {
+            expr_refers_reference(decls, a, mode, seen)
+                || expr_refers_reference(decls, b, mode, seen)
+        },
+        TypeExpr::Tuple(elements) => elements
+            .iter()
+            .any(|element| expr_refers_reference(decls, element, mode, seen)),
+    }
+}
+
 /// The shared empty bound table for copyability probes outside generic
 /// scopes (field projections): one static map, never a fresh table per
 /// call.

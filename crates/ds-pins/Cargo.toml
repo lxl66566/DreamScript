@@ -32,6 +32,10 @@ name    = "arena_bypass"
 
 [[bench]]
 harness = false
+name    = "ref_deref"
+
+[[bench]]
+harness = false
 name    = "mutation_kernel"
 
 [[bench]]

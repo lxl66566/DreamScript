@@ -1,0 +1,5 @@
+error[DS2058]: field `r` spells `ref[t]` over a `~Copyable` or deinit-carrying element: the deref's borrowed answer would hand that value out of the arena's own edge, which owns counts and never claims [C4b]
+ --> tests/fixtures/negative/ds2058_reference_uncarriable.ds:9:17
+  |
+9 | struct holder { r: ref[handle] }
+  |                 ^^^^^^^^^^^^^^ uncarriable reference element

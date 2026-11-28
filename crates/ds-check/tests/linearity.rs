@@ -1157,6 +1157,62 @@ fn a_const_capture_keeps_the_borrow_discipline() {
     assert!(lin.moves.is_empty(), "no move fires for a const capture");
 }
 
+/// The reference vocabulary the position cases share: the checked
+/// reference with its one read member, the arena mint, and the containers
+/// a value position names.
+const REFERENCE_PRELUDE: &str = concat!(
+    "pub tag int\n",
+    "pub trait Copyable { }\n",
+    "pub struct ref[t]\n",
+    "impl[t] ref[t] {\n",
+    "  fn deref (self) -> t\n",
+    "}\n",
+    "pub struct arena[t]\n",
+    "impl[t] arena[t] {\n",
+    "  fn insert (mut self, x: t) -> int\n",
+    "  fn ref (self, h: int) -> ref[t]\n",
+    "}\n",
+    "pub struct list[t]\n",
+    "pub struct map[k, v]\n",
+    "pub struct cursor { r: ref[int] }\n",
+);
+
+fn reference_case(body: &str) -> (ds_check::Checked, ds_check::Linearity) {
+    check(&format!("{REFERENCE_PRELUDE}{body}"))
+}
+
+#[test]
+fn reference_positions_stay_legal() {
+    let (checked, lin) = reference_case(concat!(
+        "fn copy(r: ref[int]) -> ref[int] { r }\n",
+        "fn field(r: ref[int]) -> ref[int] {\n",
+        "  const c = cursor { r: r }\n",
+        "  c.r\n",
+        "}\n",
+        "fn tuple_element(t: (ref[int], int)) -> (ref[int], int) { t }\n",
+        "fn collection(xs: list[ref[int]]) -> list[ref[int]] { xs }\n",
+        "fn value(m: map[int, ref[int]]) -> map[int, ref[int]] { m }\n",
+        "fn member(u: int | ref[int]) -> int | ref[int] { u }\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
+#[test]
+fn a_same_fiber_lambda_capture_stays_legal() {
+    let (checked, lin) = reference_case(concat!(
+        "fn go() -> int {\n",
+        "  var a = arena[int]()\n",
+        "  const h = a.insert(1)\n",
+        "  const r = a.ref(h)\n",
+        "  const read = () => r.deref()\n",
+        "  read()\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
 #[test]
 fn a_spawned_bodys_capture_kills_nothing() {
     // the spawn seam acquires one count per Ref capture, so the spawn
@@ -1172,5 +1228,230 @@ fn a_spawned_bodys_capture_kills_nothing() {
     assert!(
         lin.moves.is_empty(),
         "the spawn seam owns the capture count"
+    );
+}
+
+// ---- comptime copies -----------------------------------------------------------
+
+/// The ambient facts the `for comptime` seam reads: the copy record's type and
+/// the `fields` projection.
+fn comptime_case(body: &str) -> (ds_check::Checked, ds_check::Linearity) {
+    check(&format!(
+        "{PRELUDE}pub struct field {{ name: string, type: type, tag: string }}\npub extern fn \
+         fields (t: type) -> ()\n{body}"
+    ))
+}
+
+#[test]
+fn a_nested_comptime_projection_audits_its_own_copies() {
+    // `fields(f.type)` unrolls one copy per field of the enclosing
+    // copy's own field type: one enclosing field x one cell field is
+    // one straight-line copy, so the single move stays legal. Falling
+    // back to the runtime-loop discipline would audit the body twice.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "struct only { one: cell }\n",
+        "fn go(p: string) -> int {\n",
+        "  const h = open_handle(p)\n",
+        "  for comptime f in fields(only) {\n",
+        "    for comptime g in fields(f.type) {\n",
+        "      take_handle(h)\n",
+        "    }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert_eq!(lin.moves.len(), 1, "the copy's one consuming use");
+}
+
+#[test]
+fn a_second_enclosing_copy_reuses_the_nested_move() {
+    // Two enclosing copies x one nested copy each: the second copy's
+    // move of the same binding refuses.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "struct pair { l: cell, r: cell }\n",
+        "fn go(p: string) -> int {\n",
+        "  const h = open_handle(p)\n",
+        "  for comptime f in fields(pair) {\n",
+        "    for comptime g in fields(f.type) {\n",
+        "      take_handle(h)\n",
+        "    }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(
+        diag.message,
+        "value `h` is moved again on a re-executing path"
+    );
+}
+
+#[test]
+fn a_nested_copy_reads_the_enclosing_copys_binder_facts() {
+    // A binder bound inside the enclosing copy and read inside the nested
+    // copy resolves its fact through the enclosing copy's path: a `var`
+    // captured by a lambda there fires the capture kill (the read after
+    // the construction refuses), while an ordinary copyable read stays
+    // clean.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "struct only { one: cell }\n",
+        "fn go(p: string) -> int {\n",
+        "  for comptime f in fields(only) {\n",
+        "    var n: int = 0\n",
+        "    for comptime g in fields(f.type) {\n",
+        "      const bump = () => n = n + 1\n",
+        "      bump()\n",
+        "    }\n",
+        "    n\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `n` is no longer usable");
+}
+
+#[test]
+fn a_nested_copys_plain_read_of_an_enclosing_binder_stays_clean() {
+    // The ordinary read of a binder bound in the enclosing copy keeps its
+    // recorded fact through the nested copy's walk: the copyable `k`
+    // reads as a borrow, never a move.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "struct only { one: cell }\n",
+        "fn go(p: string) -> int {\n",
+        "  for comptime f in fields(only) {\n",
+        "    const k: int = 1\n",
+        "    for comptime g in fields(f.type) {\n",
+        "      const row = f.name + \".\" + g.name + \":${k}\"\n",
+        "      row\n",
+        "    }\n",
+        "    k\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(
+        lin.moves.is_empty(),
+        "the plain read borrows: {:#?}",
+        lin.moves
+    );
+}
+
+#[test]
+fn an_application_projection_audits_one_copy_per_field() {
+    // `fields(t)` over a generic fn's own type parameter projects each
+    // call site's application: one field is one straight-line copy, so
+    // the single consuming use stays legal.
+    let (checked, lin) = comptime_case(concat!(
+        "struct one[t] { v: t }\n",
+        "fn walk[t](x: one[t], move h: handle) -> int {\n",
+        "  for comptime f in fields(t) {\n",
+        "    take_handle(h)\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  const inner: one[int] = one { v: 1 }\n",
+        "  const q: one[one[int]] = one { v: inner }\n",
+        "  walk(q, open_handle(p))\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
+#[test]
+fn an_application_projections_second_copy_reuses_the_move() {
+    // Two projected fields are two straight-line copies: the second
+    // copy's consuming use of the same binding refuses.
+    let (checked, lin) = comptime_case(concat!(
+        "struct pair[t] { a: t, b: t }\n",
+        "fn walk[t](x: pair[t], move h: handle) -> int {\n",
+        "  for comptime f in fields(t) {\n",
+        "    take_handle(h)\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  const q: pair[pair[int]] = pair { a: pair { a: 1, b: 2 }, b: pair { a: 3, b: 4 } }\n",
+        "  walk(q, open_handle(p))\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(
+        diag.message,
+        "value `h` is moved again on a re-executing path"
+    );
+}
+
+#[test]
+fn a_nested_loop_over_an_application_projection_audits_its_copies() {
+    // The nested `fields(f.type)` loop unrolls inside each copy of the
+    // application projection: one projected field x one nested field is
+    // one use, so the straight-line copy stays legal.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "struct one[t] { v: t }\n",
+        "fn walk[t](x: one[t], move h: handle) -> int {\n",
+        "  for comptime f in fields(t) {\n",
+        "    for comptime g in fields(f.type) {\n",
+        "      take_handle(h)\n",
+        "    }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  const c: cell = cell { v: 1 }\n",
+        "  const inner: one[cell] = one { v: c }\n",
+        "  const q: one[one[cell]] = one { v: inner }\n",
+        "  walk(q, open_handle(p))\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
+#[test]
+fn a_nested_loop_over_a_two_field_application_refuses_the_second_use() {
+    // Two projected fields x one nested copy each: the second enclosing
+    // copy's consuming use refuses.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "struct one[t] { v: t }\n",
+        "struct pair[t] { a: t, b: t }\n",
+        "fn walk[t](x: one[t], move h: handle) -> int {\n",
+        "  for comptime f in fields(t) {\n",
+        "    for comptime g in fields(f.type) {\n",
+        "      take_handle(h)\n",
+        "    }\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  const c: cell = cell { v: 1 }\n",
+        "  const q: one[pair[cell]] = one { v: pair { a: c, b: c } }\n",
+        "  walk(q, open_handle(p))\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(
+        diag.message,
+        "value `h` is moved again on a re-executing path"
     );
 }

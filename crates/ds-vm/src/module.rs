@@ -180,6 +180,8 @@ fn content_hash(def: &FunctionDef) -> u64 {
                     BoundRet::Int => 1,
                     BoundRet::Float => 2,
                     BoundRet::Bool => 3,
+                    BoundRet::Str => 4,
+                    BoundRet::Bytes => 5,
                 });
             },
         }

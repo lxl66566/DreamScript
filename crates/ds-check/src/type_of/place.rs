@@ -50,11 +50,10 @@ impl Bodies<'_> {
         }
         // The comptime record binder projects its `name` member (the
         // copy's field name) and its `tag` member (the field type's
-        // nominal name) as string constants; the `type` member is a
-        // comptime fact — no runtime word carries a type value, and its
-        // comptime staging is a per-copy fact the evaluator's span-once
-        // answers cannot hold yet. The receiver is no value, so the
-        // walk never stages it.
+        // nominal name) as string constants. Its `type` member is a
+        // pure check-time fact: the nested `fields(f.type)` loop
+        // projects it, and no runtime word carries a type value. The
+        // receiver is no value, so the walk never stages it.
         if self.comptime_record_recv(recv).is_some() {
             if name.name == "name" || name.name == "tag" {
                 let string_ty = self
@@ -70,7 +69,8 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::InferenceFailed,
                 "the comptime record projects its `name` and `tag` members as string constants in \
-                 runtime code; its `type` member is a comptime fact no runtime word carries yet"
+                 runtime code; its `type` member only spells the nested `fields(f.type)` loop's \
+                 iterable"
                     .to_owned(),
                 name.span,
                 "not a record string member",
@@ -274,6 +274,71 @@ impl Bodies<'_> {
         }
     }
 
+    /// Refuses one write through a checked reference's place, naming the
+    /// routing the write took.
+    pub(super) fn refuse_reference_write(&mut self, at: Span, label: &str) {
+        self.error(
+            ErrorCode::ReferencePlaceWritten,
+            "a write through a `ref[t]` place refuses: `ref[t]` is the read-side grant, and \
+             mutation runs through the owning arena's `mut` window [C4b]"
+                .to_owned(),
+            at,
+            label,
+        );
+    }
+
+    /// One reference deref place: a call to the ambient `ref`'s `deref`
+    /// member with no arguments and no trailing block. A write rooted
+    /// here would store into the arena's element behind the read-side
+    /// grant.
+    pub(super) fn deref_place(&self, expr: &Expr) -> Option<Span> {
+        let Expr::Call {
+            callee,
+            args,
+            trailing,
+            span,
+            ..
+        } = peel_paren(expr)
+        else {
+            return None;
+        };
+        if !args.is_empty() || trailing.is_some() {
+            return None;
+        }
+        let Expr::Field { name, .. } = peel_paren(callee) else {
+            return None;
+        };
+        if name.name != "deref" {
+            return None;
+        }
+        let Some(Res::Dot(DotRes::Methods { candidates })) = self.res.get(name.span) else {
+            return None;
+        };
+        candidates
+            .iter()
+            .any(|method| {
+                matches!(
+                    &self.package.method(*method).owner,
+                    MethodOwner::Inherent(owner) if crate::import::is_reference_word(owner)
+                )
+            })
+            .then_some(*span)
+    }
+
+    /// A write's place chain rooted at a reference deref: the direct
+    /// place or a field/subscript chain descending through it.
+    fn deref_place_root(&self, expr: &Expr) -> Option<Span> {
+        let mut recv = peel_paren(expr);
+        loop {
+            match recv {
+                Expr::Field { recv: inner, .. }
+                | Expr::FieldKey { recv: inner, .. }
+                | Expr::Index { recv: inner, .. } => recv = peel_paren(inner),
+                other => return self.deref_place(other),
+            }
+        }
+    }
+
     pub(super) fn assign(
         &mut self,
         op: ds_parse::AssignOp,
@@ -288,14 +353,23 @@ impl Bodies<'_> {
             PlaceShape::Binding => self.assign_binding(op, left, right, span),
             PlaceShape::Chain(chain) => self.assign_place(&chain, op, right, left.span(), span),
             PlaceShape::Unsupported => {
-                self.error(
-                    ErrorCode::InferenceFailed,
-                    "assignment places are bindings or field/subscript paths rooted at a `var` \
-                     binding [D2]"
-                        .to_owned(),
-                    left.span(),
-                    "unsupported place",
-                );
+                if let Some(at) = self.deref_place_root(left) {
+                    let label = if self.deref_place(left).is_some() {
+                        "assignment through a reference"
+                    } else {
+                        "consuming store through a reference"
+                    };
+                    self.refuse_reference_write(at, label);
+                } else {
+                    self.error(
+                        ErrorCode::InferenceFailed,
+                        "assignment places are bindings or field/subscript paths rooted at a \
+                         `var` binding [D2]"
+                            .to_owned(),
+                        left.span(),
+                        "unsupported place",
+                    );
+                }
                 self.expr(right, None);
                 Val {
                     ty: unit,

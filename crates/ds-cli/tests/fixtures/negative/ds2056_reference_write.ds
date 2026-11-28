@@ -1,0 +1,23 @@
+// The read-only reference place [C4b]: an assignment, a store
+// descending into the element, and a `mut`-receiving member call each
+// root their write at the reference's own deref, behind the read-side
+// grant.
+
+tag int
+struct ref[t]
+impl[t] ref[t] {
+  fn deref (self) -> t
+}
+struct cell { n: int }
+impl cell {
+  fn bump (mut self) -> ()
+}
+fn assign(r: ref[int]) -> () {
+  r.deref() = 5
+}
+fn store(r: ref[cell]) -> () {
+  r.deref().n = 2
+}
+fn window(r: ref[cell]) -> () {
+  r.deref().bump()
+}

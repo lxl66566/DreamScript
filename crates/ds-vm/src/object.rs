@@ -59,7 +59,7 @@ use std::{
     ptr::NonNull,
 };
 
-use ds_rt::{Heap, RcHeader, drop_deinit};
+use ds_rt::{Heap, RcHeader, Reference, drop_deinit};
 
 use crate::{
     claims::ClaimTable,
@@ -67,7 +67,7 @@ use crate::{
     loader::StagedSite,
     module::VersionIdx,
     value::{FuncRef, RefId, Value},
-    vm::Trap,
+    vm::{StaleReferenceCause, Trap},
 };
 
 mod arena;
@@ -285,6 +285,11 @@ pub(crate) struct ChanData {
 /// the slot's old generation and never the reused element.
 #[derive(Debug, Default)]
 pub(crate) struct ArenaData {
+    /// The identity mint this arena object was allocated under: the store's
+    /// counter hands out a fresh one per allocation, so a reference minted
+    /// against a freed arena keeps naming that object even after a later
+    /// arena takes its id.
+    pub(crate) mint: u32,
     /// One slot per allocated index: the generation plus the element's
     /// word span (`None` on a retired slot awaiting reuse).
     pub(crate) slots: Vec<ArenaSlot>,
@@ -480,6 +485,10 @@ pub struct Objects {
     heap: Heap,
     free_head: Option<u32>,
     live: usize,
+    /// The next arena identity mint this store hands out, monotone and
+    /// wrapping at 2^32: the object id space reuses ids, the mint does not
+    /// reuse its identity.
+    arena_mint: u32,
     pending: VecDeque<ForeignOp>,
     scratch: DeathScratch,
     /// The channel element deaths the cascade observed: their hooks fire

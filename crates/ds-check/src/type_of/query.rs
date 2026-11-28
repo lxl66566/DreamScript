@@ -110,8 +110,20 @@ impl Bodies<'_> {
         self.exit_frame(frame);
         self.restore(saved);
         // the body's answer lands on the span the lowerer plans the
-        // child function's return from
+        // child function's return from; the nursery's join delivers it
+        // back across the fiber boundary, so a reference-carrying answer
+        // gives no join
         self.record_val(body.span, val);
+        if crate::linearity::ty_mentions_reference(self.decls, val.ty) {
+            self.error(
+                ErrorCode::ReferenceAcrossFiber,
+                "a spawned child's answer carries a checked reference; the nursery's join would \
+                 deliver it to another fiber's store [C4b]"
+                    .to_owned(),
+                body.span,
+                "the fork-join answer carries a reference",
+            );
+        }
         if let Some(answers) = self.spawn_answers.last_mut() {
             answers.push(val);
         }

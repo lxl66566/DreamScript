@@ -1,0 +1,58 @@
+// The reference's fiber domain [C4b]: a spawned child may neither
+// capture a reference-carrying value nor carry one to another fiber on
+// a channel payload, on the join's answer, or on the nursery's failure
+// payload.
+
+tag int
+struct ref[t]
+struct arena[t]
+impl[t] arena[t] {
+  fn insert (mut self, x: t) -> int
+  fn ref (self, h: int) -> ref[t]
+}
+struct chan[t]
+impl[t] chan[t] {
+  fn send (self, move x: t) -> ()
+}
+extern fn cancel[t] (e: t) -> ()
+struct holder { r: ref[int] }
+
+fn use_holder(h: holder) -> int { 0 }
+
+fn capture(h: holder) -> int {
+  nursery {
+    spawn { use_holder(h) }
+  }
+  0
+}
+
+fn payload() -> int {
+  var a = arena[int]()
+  const h = a.insert(1)
+  const r = a.ref(h)
+  const answers = chan[ref[int]](1)
+  answers.send(r)
+  0
+}
+
+fn answer() -> int {
+  const kids = nursery {
+    spawn {
+      var a = arena[int]()
+      const h = a.insert(1)
+      a.ref(h)
+    }
+  }
+  0
+}
+
+fn fail() -> int {
+  nursery {
+    spawn {
+      var a = arena[int]()
+      const h = a.insert(1)
+      cancel(a.ref(h))
+    }
+  }
+  0
+}

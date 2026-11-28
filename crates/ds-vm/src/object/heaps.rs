@@ -656,6 +656,21 @@ impl<'a> Heaps<'a> {
         self.settle(arena.fiber())
     }
 
+    /// The checked reference a live handle in arena `arena` stands for: the
+    /// same slot check [`Objects::arena_ref`] runs, remembering the slot path
+    /// instead of copying the element.
+    pub(crate) fn arena_ref(&mut self, arena: RefId, handle: i64) -> Result<Reference, Trap> {
+        self.store(arena)?.arena_ref(arena.id(), handle)
+    }
+
+    /// The element a reference names, read through the O(1) check. A
+    /// reference's domain is the running fiber's own store (the type never
+    /// crosses a fiber), so the read routes there and moves no count.
+    pub(crate) fn arena_deref(&mut self, reference: Reference) -> Result<Vec<Value>, Trap> {
+        let arena = RefId::new(self.owner, reference.arena());
+        self.store(arena)?.arena_deref(reference)
+    }
+
     /// The arena's live element count, routed as a shared read.
     pub(crate) fn arena_len(&self, arena: RefId) -> Result<usize, Trap> {
         self.store_shared(arena)?.arena_len(arena.id())

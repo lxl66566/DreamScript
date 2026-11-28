@@ -1,26 +1,28 @@
-//! Gungraun instruction-count pair over the read-side aliasing
-//! container's measurement workload: one logical kernel run twice over
-//! ds source — once through the @std `arena[t]` face (`insert`/`at`/
-//! `remove` over `mut` windows, tombstone and generation churn
-//! included) and once through the hand-rolled id-plus-table slab the
-//! language forces beside it. The slab is the honest bypass, not a
-//! strawman: a struct of parallel lists carrying the element,
-//! generation, and free-list columns, the handle packed and unpacked by
-//! hand, every access paying the checked table reads and the guard
-//! choreography the checked-read surface requires. The Ir ratio between
-//! the two ids is the bypass tax the first-class-reference trigger case
-//! quotes; it is a measurement, not a gate — no bake asserts these
-//! counts.
+//! Gungraun instruction-count triple over the read-side aliasing
+//! container's measurement workload: one logical kernel run three times
+//! over ds source — once through the @std `arena[t]` face (`insert`/
+//! `at`/`remove` over `mut` windows, tombstone and generation churn
+//! included), once through the hand-rolled id-plus-table slab the
+//! language forces beside it, and once through the checked reference
+//! (`a.ref(h).deref()` per hop, the same slot check `at` runs plus the
+//! O(1) generation check). The slab is the honest bypass, not a
+//! strawman: parallel element, generation and free-list columns held by
+//! the driver itself, the handle packed and unpacked by hand, every
+//! access paying the checked table reads and the guard choreography the
+//! checked-read surface requires. The Ir ratios between
+//! the ids are the bypass tax the first-class-reference trigger case
+//! quotes — the reference face is what the slab is bypassing; it is a
+//! measurement, not a gate, and no bake asserts these counts.
 //!
 //! Kernel shape: 5,000 inserts, then 200,000 remove-plus-insert churn
 //! rounds over a rotating slot (every retirement bumps the slot's
 //! generation and the fresh insert reuses the retired slot), then 200
 //! read passes over all 5,000 live handles — 1,405,000 logical
 //! operations per face. The Lehmer generator seeds every element, so
-//! both faces stage identical values in identical slots and answer one
+//! every face stages identical values in identical slots and answers one
 //! pinned checksum; a divergence between the faces fails the run
-//! instead of measuring two different workloads. All counts are plain
-//! i64 arithmetic with fixed seeds, so the fixture is deterministic and
+//! instead of measuring different workloads. All counts are plain i64
+//! arithmetic with fixed seeds, so the fixture is deterministic and
 //! cross-platform.
 //!
 //! The ds kernels compile through the chain `ds run` uses — the
@@ -28,8 +30,8 @@
 //! check, the lowerer — inside the bench ids' setup arguments, which
 //! Callgrind does not count; the measured region is the VM install plus
 //! the run. Reproduce: `cargo bench -p ds-pins --bench arena_bypass`
-//! runs both ids once each; rerun the command and take each id's median
-//! Ir over the repetitions for the quoted numbers.
+//! runs the three ids once each; rerun the command and take each id's
+//! median Ir over the repetitions for the quoted numbers.
 
 // the attribute macro's expansion carries qualified std paths, which the
 // workspace's unused_qualifications lint otherwise rejects
@@ -47,27 +49,17 @@ use gungraun::prelude::*;
 
 /// The host provision's declaration member an entry session registers
 /// beside the ambient: the `die` spelling the slab's guard branches
-/// compose, verbatim the run path's own provision.
-const HOST_SOURCE: &str = r"
-pub extern fn die[t](msg: string) -> t
-pub extern fn exit[t](code: int) -> t
-pub extern fn mkdir(path: string) -> () | io_err
-pub extern fn remove(path: string) -> () | io_err
-pub extern fn fs_size(path: string) -> int | io_err
-";
+/// compose, verbatim the run path's own provision (every other name the
+/// kernels use is ambient source).
+const HOST_SOURCE: &str = "pub extern fn die(msg: string) -> never\n";
 
 /// The entry session's declared rows: the ambient's table plus the host
-/// provision's rows, the same table the run path attributes with.
+/// provision's trap row, the same table the run path attributes with.
 fn session_rows() -> ds_check::DeclaredRows {
     use ds_check::{Effect, EffectRow};
-    let error_world = EffectRow::of(Effect::Error) | EffectRow::of(Effect::World);
     ds_stdlib::declared_rows()
         .clone()
         .with("die", EffectRow::of(Effect::Trap))
-        .with("exit", EffectRow::of(Effect::Trap))
-        .with("mkdir", error_world)
-        .with("remove", error_world)
-        .with("fs_size", error_world)
 }
 
 /// The checksum both kernels must answer: the pinned sum over the live
@@ -115,82 +107,32 @@ fn main() -> int {
 }
 ";
 
-/// The bypass kernel: the same driver over the hand-rolled slab. The
-/// guard's trap branches never fire on this workload (every handle is
-/// fresh); their choreography is the per-access cost being measured.
-const SLAB_SOURCE: &str = r#"
-struct slab {
-  elems: list[int]
-  gens: list[int]
-  free: list[int]
-}
-
-fn fresh_slab() -> slab {
-  slab { elems: list[int](), gens: list[int](), free: list[int]() }
-}
-
-impl slab {
-  fn insert(mut self, x: int) -> int {
-    var fl = self.free
-    var es = self.elems
-    var gs = self.gens
-    if fl.len() > 0 {
-      const last = fl.len() - 1
-      const slot = fl.get(last).unwrap_or(0)
-      fl.remove(last)
-      es.set(slot, x)
-      return (slot << 31) + gs.get(slot).unwrap_or(0)
-    }
-    const slot = es.len()
-    es.push(x)
-    gs.push(0)
-    (slot << 31)
-  }
-
-  fn remove(mut self, h: int) -> () {
-    const slot = h >> 31
-    const g = h & 2147483647
-    var gs = self.gens
-    const cur = gs.get(slot).err((_: none) => die("dangling handle"))
-    const live = if cur == g { cur } else { none }
-    live.err((_: none) => die("stale handle"))
-    gs.set(slot, g + 1)
-    var fl = self.free
-    fl.push(slot)
-    ()
-  }
-
-  fn at(self, h: int) -> int {
-    const slot = h >> 31
-    const g = h & 2147483647
-    var gs = self.gens
-    const cur = gs.get(slot).err((_: none) => die("dangling handle"))
-    const live = if cur == g { cur } else { none }
-    live.err((_: none) => die("stale handle"))
-    var es = self.elems
-    es.get(slot).unwrap_or(0)
-  }
-}
-
+/// The reference kernel: the arena face's own driver with the read pass
+/// hopping through the checked reference — one mint (the same slot check
+/// `at` runs) plus one deref (the O(1) mint-and-generation check) per
+/// read, no count moved on either side, the element never copied out of
+/// its slot. This is the read side the slab's guarded table reads
+/// bypass.
+const REFERENCE_SOURCE: &str = r"
 fn drive() -> int {
   const FILL_N = 5000
   const CHURN_N = 200000
   const PASSES = 200
-  var s = fresh_slab()
+  var a = arena[int]()
   var handles: list[int] = list[int]()
   var seed: int = 1234567
   var i: int = 0
   while i < FILL_N {
     seed = seed * 48271 % 2147483647
-    handles.push(s.insert(seed))
+    handles.push(a.insert(seed))
     i += 1
   }
   var r: int = 0
   while r < CHURN_N {
     const slot = r % FILL_N
-    s.remove(handles.get(slot).unwrap_or(0))
+    a.remove(handles.get(slot).unwrap_or(0))
     seed = seed * 48271 % 2147483647
-    handles.set(slot, s.insert(seed))
+    handles.set(slot, a.insert(seed))
     r += 1
   }
   var acc: int = 0
@@ -198,7 +140,86 @@ fn drive() -> int {
   while p < PASSES {
     var k: int = 0
     while k < FILL_N {
-      acc += s.at(handles.get(k).unwrap_or(0))
+      acc += a.ref(handles.get(k).unwrap_or(0)).deref()
+      k += 1
+    }
+    p += 1
+  }
+  acc
+}
+
+fn main() -> int {
+  drive()
+}
+";
+
+/// The bypass kernel: the same driver over the hand-rolled slab - the
+/// element, generation and free-list columns as the driver's own locals,
+/// the handle packed and unpacked by hand, the checked table reads and
+/// their guard choreography spelled out per access (a `mut self` member
+/// cannot carry the columns: its field writes stay in the callee's copy,
+/// so the slab is the driver's own state). The guard's trap branches
+/// never fire on this workload (every handle is fresh); their
+/// choreography is the per-access cost being measured.
+const SLAB_SOURCE: &str = r#"
+fn drive() -> int {
+  const FILL_N = 5000
+  const CHURN_N = 200000
+  const PASSES = 200
+  var es: list[int] = list[int]()
+  var gs: list[int] = list[int]()
+  var fl: list[int] = list[int]()
+  var handles: list[int] = list[int]()
+  var seed: int = 1234567
+  var i: int = 0
+  while i < FILL_N {
+    seed = seed * 48271 % 2147483647
+    const slot = es.len()
+    es.push(seed)
+    gs.push(0)
+    handles.push(slot << 31)
+    i += 1
+  }
+  var r: int = 0
+  while r < CHURN_N {
+    const at = r % FILL_N
+    const h = handles.get(at).unwrap_or(0)
+    const slot = h >> 31
+    const g = h & 2147483647
+    const cur = gs.get(slot).err((_: none) => die("dangling handle"))
+    const live = if cur == g { cur } else { none }
+    live.err((_: none) => die("stale handle"))
+    gs.set(slot, g + 1)
+    fl.push(slot)
+    seed = seed * 48271 % 2147483647
+    var fresh = 0
+    if fl.len() > 0 {
+      const last = fl.len() - 1
+      const reuse = fl.get(last).unwrap_or(0)
+      fl.remove(last)
+      es.set(reuse, seed)
+      fresh = (reuse << 31) + gs.get(reuse).unwrap_or(0)
+    } else {
+      const grown = es.len()
+      es.push(seed)
+      gs.push(0)
+      fresh = grown << 31
+    }
+    handles.set(at, fresh)
+    r += 1
+  }
+  var acc: int = 0
+  var p: int = 0
+  while p < PASSES {
+    var k: int = 0
+    while k < FILL_N {
+      const h = handles.get(k).unwrap_or(0)
+      const slot = h >> 31
+      const g = h & 2147483647
+      const cur = gs.get(slot).err((_: none) => die("dangling handle"))
+      const live = if cur == g { cur } else { none }
+      live.err((_: none) => die("stale handle"))
+      acc += es.get(slot).unwrap_or(0)
       k += 1
     }
     p += 1
@@ -263,6 +284,10 @@ fn arena_module() -> Module {
     compiled("arena_face", ARENA_SOURCE)
 }
 
+fn reference_module() -> Module {
+    compiled("reference_face", REFERENCE_SOURCE)
+}
+
 fn slab_module() -> Module {
     compiled("slab_face", SLAB_SOURCE)
 }
@@ -297,6 +322,7 @@ pub(crate) fn drive(module: Module) -> Value {
 
 #[library_benchmark]
 #[bench::arena(arena_module())]
+#[bench::reference(reference_module())]
 #[bench::bypass(slab_module())]
 fn faces(module: Module) -> Value {
     black_box(drive(module))

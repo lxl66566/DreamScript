@@ -1,0 +1,37 @@
+// The checked reference through `ds run`: `a.ref(h)` mints the
+// two-slot reference to the element behind a live handle (remembering
+// the slot instead of copying it), a struct field holds it, and
+// `r.deref()` reads the element back under the O(1) check the arena
+// object's identity mint and the slot's generation make. The removal
+// bumps the slot the reuse answers under a new generation, so the
+// stale probe's deref traps instead of naming the reused element.
+
+struct cursor {
+  r: ref[int]
+  label: string
+}
+
+// The stale probe: the reference outlives the element it was minted for.
+// Declared but never called from main — its report and exit status are
+// pinned in the ds-cli ref_face suite.
+fn stale_probe() -> int {
+  var a = arena[int]()
+  const h = a.insert(41)
+  const r = a.ref(h)
+  a.remove(h)
+  const fresh = a.insert(7)
+  if fresh == h { return 1 }
+  r.deref()
+}
+
+fn main() -> () {
+  var a = arena[int]()
+  const h = a.insert(41)
+  const node = cursor { r: a.ref(h), label: "first" }
+  println("read ${node.r.deref()} ${node.label}")
+  const copy = node.r
+  println("copy ${copy.deref()} same ${copy == node.r}")
+  a.remove(h)
+  const fresh = a.insert(7)
+  println("fresh ${fresh != h} len ${a.len()}")
+}

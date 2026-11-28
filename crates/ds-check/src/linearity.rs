@@ -34,8 +34,8 @@ mod copyable;
 mod state;
 mod walk;
 
-pub(crate) use copyable::ty_copyable;
 use copyable::*;
+pub(crate) use copyable::{ty_copyable, ty_mentions_reference, uncarriable_reference};
 use state::*;
 use walk::*;
 
@@ -143,8 +143,10 @@ where
         package,
         decls,
         facts: &checked.binders,
+        copy_facts: &checked.comptime_records,
         def_types: &checked.def_types,
         copy_counts: comptime_copy_counts(checked),
+        copy_path: Vec::new(),
         res: resolutions.first(),
         expr_types: &checked.expr_types,
         hole_dispatches: &checked.trait_calls,
@@ -159,6 +161,7 @@ where
         reported: HashSet::new(),
         last_use: FxHashMap::default(),
         capture_sink: None,
+        spawn_depth: 0,
         epoch: 0,
         escaping: false,
     };
@@ -247,8 +250,10 @@ where
         package,
         decls,
         facts: &checked.binders,
+        copy_facts: &checked.comptime_records,
         def_types: &checked.def_types,
         copy_counts: comptime_copy_counts(checked),
+        copy_path: Vec::new(),
         res: resolutions.first(),
         expr_types: &checked.expr_types,
         hole_dispatches: &checked.trait_calls,
@@ -263,6 +268,7 @@ where
         reported: HashSet::new(),
         last_use: FxHashMap::default(),
         capture_sink: None,
+        spawn_depth: 0,
         epoch: 0,
         escaping: false,
     };
@@ -318,25 +324,43 @@ where
         None => lin.out,
     }
 }
-/// The comptime copies each loop span audits: a written loop's own
+
+/// The comptime copies every loop span audits: a written loop's own
 /// field count, a per-instance loop's largest expansion (one
 /// representative copy minimum — an uninstantiated loop audits its
 /// body once), and a written loop nested inside a per-instance copy
 /// the expansion's count. Every expansion unrolls the same structural
 /// body over the same copy discipline, so auditing the largest count
-/// covers each entering shape's copies exactly.
+/// covers each entering shape's copies exactly. A nested
+/// `fields(f.type)` loop projects its enclosing copy's own field type,
+/// so its count keys by that copy path.
+pub struct ComptimeCopyCounts {
+    /// The loops whose projection no enclosing copy decides, by span.
+    pub spans: HashMap<Span, usize>,
+    /// The nested `fields(f.type)` loops, by the enclosing copy path
+    /// and the loop's own span; the largest projection at one enclosing
+    /// path covers every entering shape's copies there.
+    pub nested: HashMap<(Vec<u32>, Span), usize>,
+}
+
+/// The copies every loop audits, grouped by the projection's key.
 #[must_use]
-pub fn comptime_copy_counts(checked: &Checked) -> HashMap<Span, usize> {
-    let mut counts: HashMap<Span, usize> = HashMap::default();
+pub fn comptime_copy_counts(checked: &Checked) -> ComptimeCopyCounts {
+    let mut spans: HashMap<Span, usize> = HashMap::default();
     for (span, info) in &checked.comptime_loops {
         let copies = if info.per_instance.is_some() { 1 } else { info.fields.len() };
-        counts.insert(*span, copies);
+        spans.insert(*span, copies);
     }
     for ((.., span), info) in &checked.comptime_instance_loops {
-        let entry = counts.entry(*span).or_insert(0);
+        let entry = spans.entry(*span).or_insert(0);
         *entry = (*entry).max(info.fields.len());
     }
-    counts
+    let mut nested: HashMap<(Vec<u32>, Span), usize> = HashMap::default();
+    for ((_, path, span), info) in &checked.comptime_nested_loops {
+        let entry = nested.entry((path.clone(), *span)).or_insert(0);
+        *entry = (*entry).max(info.fields.len());
+    }
+    ComptimeCopyCounts { spans, nested }
 }
 // ---- helpers ------------------------------------------------------------------
 
@@ -360,6 +384,19 @@ fn moved_diag(name: &str, at: Span, moved_at: Span) -> Diagnostic {
         .with_note(format!("`{name}` is `~Copyable` and was consumed"))
     }
 }
+
+fn reference_fiber_diag(name: &str, at: Span, place: Place, package: &Package) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::ReferenceAcrossFiber,
+        format!(
+            "value `{name}` carries a checked reference; a spawned child's capture would name a \
+             foreign store's arena object [C4b]"
+        ),
+    )
+    .with_primary(at, "captured across a fiber boundary")
+    .with_secondary(place.binder_span(package), "bound here")
+}
+
 #[cfg(test)]
 mod tests {
     //! No surface form defers initialization (every binding carries an
@@ -392,8 +429,13 @@ mod tests {
             package: &package,
             decls: &decls,
             facts: &checked.binders,
+            copy_facts: &checked.comptime_records,
             def_types: &checked.def_types,
-            copy_counts: HashMap::default(),
+            copy_counts: ComptimeCopyCounts {
+                spans: HashMap::default(),
+                nested: HashMap::default(),
+            },
+            copy_path: Vec::new(),
             res: resolutions.first(),
             expr_types: &checked.expr_types,
             hole_dispatches: &checked.trait_calls,
@@ -413,6 +455,7 @@ mod tests {
             reported: HashSet::new(),
             last_use: FxHashMap::default(),
             capture_sink: None,
+            spawn_depth: 0,
             epoch: 0,
             escaping: false,
         };

@@ -16,7 +16,8 @@ mod word;
 pub use graph::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface};
 use word::WordSolver;
 pub use word::{
-    HeapRefWord, PrimitiveWord, ScalarWord, TypeWord, heap_ref, primitive_word, render_word,
+    HeapRefSlots, HeapRefWord, PrimitiveWord, ScalarWord, TypeWord, heap_ref, is_reference_word,
+    primitive_word, render_word,
 };
 
 /// The per-target link fact a linked `const` binding carries: the

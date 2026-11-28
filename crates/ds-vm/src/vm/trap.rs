@@ -3,6 +3,22 @@
 
 use super::*;
 
+/// Which half of the checked reference's O(1) check refused the deref.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaleReferenceCause {
+    /// The arena id names another arena object: object ids are reused, so
+    /// the arena the reference was minted against died and a later one took
+    /// its id.
+    Reused,
+    /// The arena object stands, but the slot moved past the generation the
+    /// reference remembered: the element was removed (and the slot possibly
+    /// reused since).
+    Retired {
+        /// The slot's generation now.
+        current: u32,
+    },
+}
+
 /// A structured stop condition raised as an enum error, never a panic (the
 /// per-entry stack-limit compare is the only stack exit).
 #[derive(Clone, Debug, PartialEq)]
@@ -316,6 +332,23 @@ pub enum Trap {
         index: u32,
         /// The handle's generation half, the one the check refused.
         generation: u32,
+    },
+    /// A checked reference names no live element: the arena id was reused by
+    /// a later arena object, or the element's slot moved past the remembered
+    /// generation. Source-reachable by honest programs (a reference is a
+    /// copyable value that outlives its element), so the trap is
+    /// deterministic on every run and never a stale read.
+    StaleReference {
+        /// The reference's backing arena object id.
+        arena: u32,
+        /// The reference's slot index.
+        slot: u32,
+        /// The arena object's identity mint the reference remembered.
+        mint: u32,
+        /// The slot's generation the reference remembered.
+        generation: u32,
+        /// Which half of the check refused.
+        cause: StaleReferenceCause,
     },
     /// `cancel(payload)`: the fiber's own deliberate failure. The
     /// payload is the error value's whole word span — word 0 the

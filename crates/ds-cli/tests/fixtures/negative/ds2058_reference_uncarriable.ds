@@ -1,0 +1,9 @@
+// The reference's uncarriable surface [C4b]: the deref answers the
+// element borrowed, and the arena's own edge owns counts, never a
+// `~Copyable` element's claim — so a reference cannot name one.
+
+tag int
+trait Copyable { }
+struct handle: ~Copyable { fd: int }
+struct ref[t]
+struct holder { r: ref[handle] }
