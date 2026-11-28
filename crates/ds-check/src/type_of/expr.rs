@@ -46,26 +46,7 @@ impl Bodies<'_> {
             Expr::Literal { span, lit } => self.literal(*span, lit),
             Expr::Str { span, parts } => self.string_expr(*span, parts),
             Expr::RawStr { span, .. } => self.named_ty(*span, "string", "raw string"),
-            Expr::Lambda { span, .. } => {
-                // A copy's lambda mints per copy, a fact the mint walk's
-                // span-once records do not carry yet.
-                if !self.comptime_path.is_empty() {
-                    self.error(
-                        ErrorCode::InferenceFailed,
-                        "a lambda inside a `for comptime` copy queues with the walker round; its \
-                         mint record is a per-copy fact"
-                            .to_owned(),
-                        *span,
-                        "lambda inside a comptime copy",
-                    );
-                    return Val {
-                        ty: self.empty(),
-                        diverges: false,
-                        poisoned: true,
-                    };
-                }
-                self.lambda(e, expected, None)
-            },
+            Expr::Lambda { .. } => self.lambda(e, expected, None),
             Expr::Path { path, .. } => self.path_expr(path, expected),
             Expr::Struct { .. } => self.struct_expr(e, expected),
             Expr::Tuple {
@@ -263,44 +244,11 @@ impl Bodies<'_> {
             // holding one; refusing keeps a synthesized tree from reading
             // as a loop exit.
             Expr::Invalid(span) => self.invalid_expr(*span),
-            Expr::Nursery { body, span } => {
-                if !self.comptime_path.is_empty() {
-                    self.error(
-                        ErrorCode::InferenceFailed,
-                        "a nursery inside a `for comptime` copy queues with the walker round"
-                            .to_owned(),
-                        *span,
-                        "nursery inside a comptime copy",
-                    );
-                    return Val {
-                        ty: self.empty(),
-                        diverges: false,
-                        poisoned: true,
-                    };
-                }
-                self.nursery_block(body, *span)
-            },
+            Expr::Nursery { body, span } => self.nursery_block(body, *span),
             // A spawned body runs as its own fiber: its loop exits stay
             // inside its frame, and its answer rides the join's
             // collected list.
-            Expr::Spawn { body, span, .. } => {
-                if !self.comptime_path.is_empty() {
-                    self.error(
-                        ErrorCode::InferenceFailed,
-                        "a spawn inside a `for comptime` copy queues with the walker round; its \
-                         record is a per-copy fact"
-                            .to_owned(),
-                        *span,
-                        "spawn inside a comptime copy",
-                    );
-                    return Val {
-                        ty: self.empty(),
-                        diverges: false,
-                        poisoned: true,
-                    };
-                }
-                self.spawned_block(body)
-            },
+            Expr::Spawn { body, .. } => self.spawned_block(body),
             Expr::Defer { body, .. } => {
                 self.value_pos = false;
                 self.block(body);

@@ -864,6 +864,7 @@ impl Bodies<'_> {
                 .solve_with(param_ty, &subst, &sig.generics)
                 .filter(|ty| !self.has_free_vars(*ty));
             let arg_val = self.expr(arg, pre_expected);
+            self.refuse_nursery_failure_payload(&callee_name, arg_val, arg.span());
             self.match_param(param_ty, arg_val.ty, &sig.generics, &mut subst);
             if let Some(expected) = self.solve_with(param_ty, &subst, &sig.generics) {
                 self.expect_param_contains(arg_val, param_ty, expected, arg.span());
@@ -1334,6 +1335,39 @@ impl Bodies<'_> {
         val
     }
 
+    /// The nursery failure payload crosses the fiber boundary too: a
+    /// spawned body's `cancel` argument would name a foreign store's
+    /// arena object on the nursery scope's side. The site keeps the
+    /// established name-based convention of the spawn refinements —
+    /// the seam's other `cancel` recognition documents why: the
+    /// ambient's `cancel` is the only declaration honest code reaches
+    /// inside a spawned body — so no structural identity check is
+    /// plumbed here.
+    pub(super) fn refuse_nursery_failure_payload(&mut self, callee: &str, val: Val, at: Span) {
+        if self.spawn_depth > 0 && callee == "cancel" {
+            self.refuse_reference_payload(val.ty, at, "the nursery failure payload");
+        }
+    }
+
+    /// Refuses one payload whose type transitively carries a checked
+    /// reference at a fiber seam: the words would name a foreign store's
+    /// arena object on the far side.
+    pub(super) fn refuse_reference_payload(&mut self, ty: Ty, at: Span, seam: &str) -> bool {
+        if !crate::linearity::ty_mentions_reference(self.decls, ty) {
+            return false;
+        }
+        self.error(
+            ErrorCode::ReferenceAcrossFiber,
+            format!(
+                "{seam} carries a checked reference across a fiber boundary; a reference's domain \
+                 is the arena's owning fiber [C4b]"
+            ),
+            at,
+            "reference across a fiber boundary",
+        );
+        true
+    }
+
     /// A `mut` window parameter over a copyable binding takes only a
     /// `var` receiver: copyable Ref words alias with no
     /// checker-visible trace, so exclusivity is proven by spelling the
@@ -1348,6 +1382,10 @@ impl Bodies<'_> {
                 continue;
             }
             let Some(arg) = slot else { continue };
+            if self.deref_place(arg).is_some() {
+                self.refuse_reference_write(arg.span(), "`mut` window through a reference");
+                continue;
+            }
             let Expr::Path { path, .. } = peel_paren(arg) else {
                 continue;
             };

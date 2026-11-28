@@ -20,8 +20,38 @@
 // seam per copy, and the interpolation hole's implicit show dispatch
 // answers inside the copy. The per-instance rows carry dispatch too:
 // a generic call and a concrete trait call inside a per-instance copy
-// read the expansion's instance records.
+// read the expansion's instance records. The nested rows pin the
+// record's `type` member as the nested `fields(f.type)` iterable: one
+// nested copy per field of the enclosing copy's own field type, the
+// nested record's `name`/`tag`/`type` composing recursively (a
+// three-level projection and its keyed reads), and a per-instance
+// enclosing loop projecting the nested field set per entering shape.
+// The callable rows pin the last residual: a written copy mints a
+// capturing lambda (its capture the copy's own keyed read, so the
+// capture's type is the copy's), a per-instance copy mints its lambda
+// body per entering shape with the body's records under the expansion,
+// a copy spawns a child whose body reads the copy's projected record
+// with the enclosing nursery joining the answers, and a copy opens its
+// own nursery and joins.
 struct nums { a: int, b: int, c: int }
+
+struct inner { a: int, b: int }
+
+struct outer { l: inner, r: inner }
+
+struct cell { v: int }
+
+struct row2 { c1: cell, c2: cell }
+
+struct grid2 { r1: row2, r2: row2 }
+
+struct triple { x: inner, y: inner, z: inner }
+
+struct slot[t] { item: t }
+
+struct holder { one: slot[int], two: slot[int] }
+
+struct packor[t] { left: slot[t], right: slot[t] }
 
 struct rec { name: string, unit: string }
 
@@ -214,6 +244,173 @@ fn per_disp2[t: renders] (p: t) -> int {
   count
 }
 
+// The nested projection: `f.type` reads the enclosing copy's own field
+// type at check time, so the inner loop unrolls one copy per field of
+// that struct type and the keyed reads chain through both offsets.
+fn nested_sum (p: outer) -> int {
+  var total = 0
+  for comptime f in fields(outer) {
+    for comptime g in fields(f.type) {
+      total += p.[f.name].[g.name]
+    }
+  }
+  total
+}
+
+fn nested_names () -> string {
+  var out = ""
+  for comptime f in fields(outer) {
+    for comptime g in fields(f.type) {
+      out += f.name + "." + g.name + " "
+    }
+  }
+  out
+}
+
+fn nested_tags () -> string {
+  var out = ""
+  for comptime f in fields(outer) {
+    for comptime g in fields(f.type) {
+      out += g.name + "=" + g.tag + " "
+    }
+  }
+  out
+}
+
+// The nested record's own `type` composes: three projections deep, the
+// innermost keyed read chained through every offset.
+fn nested_deep () -> int {
+  var count = 0
+  for comptime f in fields(grid2) {
+    for comptime g in fields(f.type) {
+      for comptime h in fields(g.type) {
+        count += 1
+      }
+    }
+  }
+  count
+}
+
+fn nested_deep_keyed (p: grid2) -> int {
+  var total = 0
+  for comptime f in fields(grid2) {
+    for comptime g in fields(f.type) {
+      for comptime h in fields(g.type) {
+        total += p.[f.name].[g.name].[h.name]
+      }
+    }
+  }
+  total
+}
+
+// A generic application's written fields range under its own solved
+// signature: the per-instance loop over `slot[int]`, the written
+// enclosing loop whose field type is `slot[int]`, and the nested
+// projection over an application's substituted fields (`packor[int]`
+// whose own fields are `slot[int]`).
+fn app_sum[t] (p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    total += p.[f.name]
+  }
+  total
+}
+
+fn holder_sum (h: holder) -> int {
+  var total = 0
+  for comptime f in fields(holder) {
+    total += h.[f.name].item
+  }
+  total
+}
+
+fn app_nested[t] (p: t) -> int {
+  var count = 0
+  for comptime f in fields(t) {
+    for comptime g in fields(f.type) {
+      count += 1
+    }
+  }
+  count
+}
+
+fn per_nested[t] (p: t) -> int {
+  var count = 0
+  for comptime f in fields(t) {
+    for comptime g in fields(f.type) {
+      count += 1
+    }
+  }
+  count
+}
+
+struct blend { i: int, s: string }
+
+// A written copy minting a capturing lambda: the capture is the copy's
+// own keyed read (a per-copy type, int then string), and the call runs
+// the synthesized body, whose checked records sit at the mint site's
+// copy path.
+fn copy_lambdas (b: blend) -> () {
+  for comptime f in fields(blend) {
+    const v = b.[f.name]
+    const show = () -> string { "l=${v}" }
+    println(show())
+  }
+}
+
+// A per-instance copy mints its own lambda body per entering shape: the
+// synthesized body's keyed read lands in the expansion's instance
+// tables under the walked fn's definition and solved arguments.
+fn per_lambdas[t] (p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    const grab = () -> int { p.[f.name] }
+    total += grab()
+  }
+  total
+}
+
+// A copy spawning a child whose body reads the copy's projected record;
+// the enclosing nursery joins the answers.
+fn outer_spawns (p: pair) -> int {
+  const got = nursery {
+    for comptime f in fields(pair) {
+      spawn { p.[f.name] }
+    }
+  }
+  var total = 0
+  for x in got {
+    total += x
+  }
+  total
+}
+
+// The callable rows' own entry: `main`'s frame already fills the width
+// budget, so the rows run here.
+fn callables () -> () {
+  copy_lambdas(blend { i: 1, s: "hi" })
+  println(per_lambdas(pair { l: 3, r: 4 }).show())
+  println(per_lambdas(nums { a: 3, b: 4, c: 5 }).show())
+  println(outer_spawns(pair { l: 1, r: 2 }).show())
+  inner_nursery(pair { l: 5, r: 6 })
+}
+
+// A copy opening its own nursery and joining: each copy's children read
+// that copy's field offset.
+fn inner_nursery (p: pair) -> () {
+  for comptime f in fields(pair) {
+    const got = nursery {
+      spawn { p.[f.name] }
+      spawn { p.[f.name] }
+    }
+    var total = 0
+    for x in got {
+      total += x
+    }
+    println(total.show())
+  }
+}
+
 fn main() -> () {
   println(sum_keyed(nums { a: 3, b: 4, c: 5 }).show())
   println(write_all(nums { a: 1, b: 2, c: 3 }).show())
@@ -237,4 +434,24 @@ fn main() -> () {
   disp_hole(pair { l: 5, r: 6 })
   println(per_disp(nums2 { a: 2, b: 3 }).show())
   println(per_disp2(pair { l: 1, r: 2 }).show())
+  println(nested_sum(outer { l: inner { a: 1, b: 2 }, r: inner { a: 3, b: 4 } }).show())
+  println(nested_names())
+  println(nested_tags())
+  println(nested_deep().show())
+  println(nested_deep_keyed(grid2 {
+    r1: row2 { c1: cell { v: 1 }, c2: cell { v: 2 } },
+    r2: row2 { c1: cell { v: 3 }, c2: cell { v: 4 } },
+  }).show())
+  println(per_nested(outer { l: inner { a: 1, b: 2 }, r: inner { a: 3, b: 4 } }).show())
+  println(per_nested(triple {
+    x: inner { a: 1, b: 2 },
+    y: inner { a: 3, b: 4 },
+    z: inner { a: 5, b: 6 },
+  }).show())
+  const s: slot[int] = slot { item: 3 }
+  println(app_sum(s).show())
+  println(holder_sum(holder { one: slot { item: 4 }, two: slot { item: 5 } }).show())
+  const pc: packor[int] = packor { left: slot { item: 1 }, right: slot { item: 2 } }
+  println(app_nested(pc).show())
+  callables()
 }

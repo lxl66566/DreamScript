@@ -57,6 +57,7 @@ use ds_parse::{
 };
 use rustc_hash::FxHashMap;
 
+pub(crate) use crate::import::is_reference_word;
 use crate::import::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface};
 
 mod file;
@@ -449,6 +450,9 @@ enum Unspellable {
     /// The head names a linked type whose registration a collision
     /// refused.
     Unbound,
+    /// The head names the checked reference, whose word names one store's
+    /// own arena object: no package link translates it.
+    Reference,
 }
 
 /// The reverse edge of the resolution side table: for one resolved

@@ -226,12 +226,34 @@ pub enum StoreIndex {
     Map,
 }
 
-/// The `for comptime` loop's projected iterable: the written struct
-/// type's fields (names and nominal tag strings), or the fn's own type
-/// variable the iterable names — the per-instance marker.
+/// One projected struct's field facts, in declaration order: the field
+/// names, each field's nominal tag string, and each field's solved
+/// type.
+#[derive(Clone, Debug, Default)]
+struct LoopFields {
+    /// The field names, in declaration order.
+    names: Vec<String>,
+    /// Each field's nominal tag string: the type's own name when one
+    /// bare atom, empty when composite.
+    tags: Vec<String>,
+    /// Each field's solved type: the nested `fields(f.type)` loop
+    /// projects it.
+    tys: Vec<Ty>,
+}
+
+/// The `for comptime` loop's projected iterable: a struct type's fields,
+/// or the fn's own type variable the iterable names — the per-instance
+/// marker.
 enum Projection {
-    /// A written concrete struct's field names and their tag strings.
-    Written(Vec<String>, Vec<String>),
+    /// A concrete struct's fields. `nested` marks the iterable
+    /// `fields(<record>.type)`, whose projection is the enclosing copy's
+    /// own field type and so lands per enclosing copy.
+    Written {
+        /// The struct's field facts.
+        fields: LoopFields,
+        /// Whether the iterable names the enclosing record's `type`.
+        nested: bool,
+    },
     /// The fn's own type variable the iterable names.
     PerInstance(Ty),
 }
@@ -293,6 +315,9 @@ pub struct ComptimeLoop {
     /// field type is one bare atom, empty when composite), aligned with
     /// `fields`.
     pub tags: Vec<String>,
+    /// Each field's solved type, aligned with `fields`: the nested
+    /// `fields(f.type)` loop projects the copy's own entry.
+    pub tys: Vec<Ty>,
     /// The fn's own type variable the iterable names, on a per-instance
     /// loop; `None` on a written one.
     pub per_instance: Option<Ty>,
@@ -495,6 +520,13 @@ pub struct Checked {
     /// the walked fn's definition, the solved arguments, and the loop's
     /// own span.
     pub comptime_instance_loops: FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop>,
+    /// The projected fields of every nested `fields(<record>.type)`
+    /// loop, keyed by the walked fn's definition and solved arguments
+    /// (both absent in the once-check), the enclosing copy path, and
+    /// the nested loop's own span. The projected struct is the
+    /// enclosing copy's own field type, so the span-keyed tables cannot
+    /// hold it: every enclosing copy projects its own field set.
+    pub comptime_nested_loops: FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
 }
 
 /// One trait-method call's solved dispatch: the selected trait member
@@ -661,6 +693,7 @@ pub fn analyze_resolved(
         comptime_loops: checked.comptime_loops,
         comptime_instance_records: checked.comptime_instance_records,
         comptime_instance_loops: checked.comptime_instance_loops,
+        comptime_nested_loops: checked.comptime_nested_loops,
     };
     Analyzed {
         asts,
@@ -837,6 +870,7 @@ fn analyze_served_over(
         comptime_loops: checked.comptime_loops,
         comptime_instance_records: checked.comptime_instance_records,
         comptime_instance_loops: checked.comptime_instance_loops,
+        comptime_nested_loops: checked.comptime_nested_loops,
     };
     Analyzed {
         asts: asts.into(),
@@ -900,6 +934,8 @@ where
     let mut instance_records: ComptimeInstanceRecords = FxHashMap::default();
     let mut instance_loops: FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop> =
         FxHashMap::default();
+    let mut nested_loops: FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop> =
+        FxHashMap::default();
     let mut comptime_sites: FxHashMap<Span, (DefId, Vec<Ty>)> = FxHashMap::default();
     for (ast, res) in trees.iter().zip(resolutions) {
         let mut bodies = Bodies {
@@ -928,6 +964,7 @@ where
             comptime_loops: &mut comptime_loops,
             comptime_instance_records: &mut instance_records,
             comptime_instance_loops: &mut instance_loops,
+            comptime_nested_loops: &mut nested_loops,
             comptime_sites: &mut comptime_sites,
             instance: None,
             method_selections: &mut method_selections,
@@ -999,6 +1036,7 @@ where
             comptime_loops: &mut comptime_loops,
             comptime_instance_records: &mut instance_records,
             comptime_instance_loops: &mut instance_loops,
+            comptime_nested_loops: &mut nested_loops,
             comptime_sites: &mut comptime_sites,
             instance: None,
             method_selections: &mut method_selections,
@@ -1072,6 +1110,7 @@ where
         &mut comptime_sites,
         &mut instance_records,
         &mut instance_loops,
+        &mut nested_loops,
         &mut self_fns,
     );
     diags.extend(instance_diags);
@@ -1095,6 +1134,7 @@ where
         comptime_loops,
         comptime_instance_records: instance_records,
         comptime_instance_loops: instance_loops,
+        comptime_nested_loops: nested_loops,
         method_selections,
         member_call_params,
         member_call_clauses,
@@ -1192,6 +1232,7 @@ fn expand_comptime_instances(
     sites: &mut FxHashMap<Span, (DefId, Vec<Ty>)>,
     instance_records: &mut ComptimeInstanceRecords,
     instance_loops: &mut FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop>,
+    nested_loops: &mut FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
     self_fns: &mut FxHashSet<Span>,
 ) -> Vec<Diagnostic> {
     let per_instance: Vec<Span> = comptime_loops
@@ -1310,6 +1351,7 @@ fn expand_comptime_instances(
             comptime_loops,
             comptime_instance_records: instance_records,
             comptime_instance_loops: instance_loops,
+            comptime_nested_loops: nested_loops,
             comptime_sites: sites,
             method_selections: &mut scratch_method_selections,
             member_call_params: &mut scratch_member_params,
@@ -1543,6 +1585,9 @@ struct Bodies<'a> {
     comptime_instance_records: &'a mut ComptimeInstanceRecords,
     /// The per-instance expansions' projected fields, same keying.
     comptime_instance_loops: &'a mut FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop>,
+    /// The nested `fields(<record>.type)` loops' projections, keyed by
+    /// the enclosing copy path and the nested loop's span.
+    comptime_nested_loops: &'a mut FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
     /// Every solved free-fn call site: the callee definition and the
     /// solved argument types, the expansion worklist's source.
     comptime_sites: &'a mut FxHashMap<Span, (DefId, Vec<Ty>)>,

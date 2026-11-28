@@ -244,10 +244,8 @@ pub(super) fn field_expr(
     diags: &mut Vec<Diagnostic>,
 ) -> Option<TypeExpr> {
     let expr = conv_expr(package, ty, decls, diags)?;
-    let none_alone = decls
-        .universe
-        .solve(&expr)
-        .is_ok_and(|solved| decls.universe.members(solved) == [TypeId::NONE]);
+    let solved = decls.universe.solve(&expr).ok();
+    let none_alone = solved.is_some_and(|solved| decls.universe.members(solved) == [TypeId::NONE]);
     if none_alone {
         diags.push(
             Diagnostic::error(
@@ -261,10 +259,23 @@ pub(super) fn field_expr(
         );
         return None;
     }
-    let uninhabited = decls
-        .universe
-        .solve(&expr)
-        .is_ok_and(|solved| decls.universe.is_empty(solved));
+    let uncarriable =
+        solved.is_some_and(|solved| crate::linearity::uncarriable_reference(decls, solved));
+    if uncarriable {
+        diags.push(
+            Diagnostic::error(
+                ErrorCode::ReferenceUncarriable,
+                format!(
+                    "{subject} spells `ref[t]` over a `~Copyable` or deinit-carrying element: the \
+                     deref's borrowed answer would hand that value out of the arena's own edge, \
+                     which owns counts and never claims [C4b]"
+                ),
+            )
+            .with_primary(span, "uncarriable reference element"),
+        );
+        return None;
+    }
+    let uninhabited = solved.is_some_and(|solved| decls.universe.is_empty(solved));
     if uninhabited {
         diags.push(
             Diagnostic::error(

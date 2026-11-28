@@ -347,48 +347,57 @@ impl Bodies<'_> {
         // per-instance markers; an expansion walk's concrete projections
         // land in the instance tables under the walked fn's key, so two
         // instances of one loop never share a projection.
-        let (copies, per_instance) = if let Some(run) = &self.instance {
-            let (fields, tags) = match projection {
-                Projection::Written(fields, tags) => (fields, tags),
-                Projection::PerInstance(_) => {
+        let (fields, nested) = match projection {
+            Projection::Written { fields, nested } => (fields, nested),
+            Projection::PerInstance(variable) => {
+                // An expansion walk's variable scope holds the concrete
+                // type, so only the once-check sees the marker.
+                if self.instance.is_some() {
                     return Val {
                         ty: unit,
                         diverges: false,
                         poisoned: true,
                     };
-                },
-            };
-            let copies = fields.len();
-            self.comptime_instance_loops.insert(
-                (run.def, Rc::clone(&run.args), span),
-                ComptimeLoop {
-                    fields,
-                    tags,
-                    per_instance: None,
+                }
+                self.comptime_loops.insert(span, ComptimeLoop {
+                    fields: Vec::new(),
+                    tags: Vec::new(),
+                    tys: Vec::new(),
+                    per_instance: Some(variable),
                     binder: name.span,
-                },
-            );
-            (copies, None)
-        } else {
-            let (fields, tags, marker) = match projection {
-                Projection::Written(fields, tags) => (fields, tags, None),
-                Projection::PerInstance(variable) => (Vec::new(), Vec::new(), Some(variable)),
-            };
-            let copies = fields.len();
-            self.comptime_loops.insert(span, ComptimeLoop {
-                fields,
-                tags,
-                per_instance: marker,
-                binder: name.span,
-            });
-            (copies, marker)
+                });
+                return Val {
+                    ty: unit,
+                    diverges: false,
+                    poisoned: false,
+                };
+            },
         };
-        if per_instance.is_some() {
-            return Val {
-                ty: unit,
-                diverges: false,
-                poisoned: false,
-            };
+        let copies = fields.names.len();
+        let info = ComptimeLoop {
+            fields: fields.names,
+            tags: fields.tags,
+            tys: fields.tys,
+            per_instance: None,
+            binder: name.span,
+        };
+        let scope = self
+            .instance
+            .as_ref()
+            .map(|run| (run.def, Rc::clone(&run.args)));
+        if nested {
+            // The projection is the enclosing copy's own field type, so
+            // it lands under the enclosing copy path: a deeper nested
+            // loop reads it from keyed tables and the audit walks this
+            // copy count per enclosing copy.
+            let parent = self.comptime_path.clone();
+            self.comptime_nested_loops
+                .insert((scope, parent, span), info);
+        } else if let Some(scope) = &scope {
+            self.comptime_instance_loops
+                .insert((scope.0, Rc::clone(&scope.1), span), info);
+        } else {
+            self.comptime_loops.insert(span, info);
         }
         let record_ty = self.comptime_record_ty(name.span);
         self.comptime_stack.push(span);
@@ -522,10 +531,42 @@ impl Bodies<'_> {
     /// own substitution, and inside one such walk the variable scope
     /// already holds the instance's concrete type, projecting directly).
     pub(super) fn project_loop_type(&mut self, arg: &Expr) -> Option<Projection> {
+        // The nested spelling `fields(f.type)`: the enclosing copy's own
+        // field type, a pure check-time fact no runtime word carries.
+        if let Expr::Field {
+            recv, name: member, ..
+        } = peel_paren(arg)
+            && member.name == "type"
+        {
+            let Some(depth) = self.comptime_record_recv(recv) else {
+                self.error(
+                    ErrorCode::InferenceFailed,
+                    "the nested `fields(f.type)` loop projects an enclosing `for comptime` \
+                     record's `type` member"
+                        .to_owned(),
+                    member.span,
+                    "not a record's field type",
+                );
+                return None;
+            };
+            let Some(ty) = self.active_loop_field_ty(depth) else {
+                self.error(
+                    ErrorCode::InferenceFailed,
+                    "the enclosing copy's field type is not projected for this nested loop"
+                        .to_owned(),
+                    member.span,
+                    "no projected field type",
+                );
+                return None;
+            };
+            return self.project_nested_loop(ty, member.span);
+        }
         let Expr::Path { path, .. } = peel_paren(arg) else {
             self.error(
                 ErrorCode::InferenceFailed,
-                "the comptime loop's type is one written type name (`fields(point)`)".to_owned(),
+                "the comptime loop's type is one written type name (`fields(point)`) or an \
+                 enclosing record's field type (`fields(f.type)`)"
+                    .to_owned(),
                 arg.span(),
                 "not a type name",
             );
@@ -582,15 +623,17 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::InferenceFailed,
                 "the comptime loop walks a written concrete struct; a generic head's fields are \
-                 per-application facts, the expansion queues with the walker round"
+                 per-application facts, so walk an application's fields instead"
                     .to_owned(),
                 only.span,
                 "a generic struct head",
             );
             return None;
         }
-        let fields = shape.fields.iter().map(|f| f.name.name.clone()).collect();
-        Some(Projection::Written(fields, self.struct_def_tags(def)))
+        Some(Projection::Written {
+            fields: self.struct_def_fields(def),
+            nested: false,
+        })
     }
 
     /// The type one name resolves to through the variable scopes,
@@ -602,21 +645,35 @@ impl Bodies<'_> {
             .find_map(|scope| scope.get(name).copied())
     }
 
-    /// Each field's nominal tag name (the type's own name when the
-    /// field's solved type is one bare atom, empty when composite),
-    /// aligned with the declaration order.
-    pub(super) fn struct_def_tags(&mut self, def: DefId) -> Vec<String> {
-        let Some(shape) = self.decls.structs.get(&def) else {
-            return Vec::new();
+    /// One struct declaration's field facts: the names in declaration
+    /// order, each field's solved type, and its nominal tag string.
+    pub(super) fn struct_def_fields(&mut self, def: DefId) -> LoopFields {
+        let (names, written) = match self.decls.structs.get(&def) {
+            Some(shape) => (
+                shape
+                    .fields
+                    .iter()
+                    .map(|f| f.name.name.clone())
+                    .collect::<Vec<_>>(),
+                shape
+                    .fields
+                    .iter()
+                    .map(|f| f.ty.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            None => return LoopFields::default(),
         };
-        let written: Vec<Type> = shape.fields.iter().map(|f| f.ty.clone()).collect();
-        written
-            .iter()
-            .map(|t| match self.solve_here(t) {
-                Some(ty) => self.bare_atom_name(ty),
-                None => String::new(),
-            })
-            .collect()
+        let mut fields = LoopFields {
+            names,
+            tags: Vec::with_capacity(written.len()),
+            tys: Vec::with_capacity(written.len()),
+        };
+        for ty in &written {
+            let solved = self.solve_here(ty).unwrap_or_else(|| self.empty());
+            fields.tags.push(self.bare_atom_name(solved));
+            fields.tys.push(solved);
+        }
+        fields
     }
 
     /// The declared name of the one bare atom `ty` names, empty when the
@@ -640,8 +697,9 @@ impl Bodies<'_> {
 
     /// The concrete type's field projection for a loop whose variable
     /// scope holds it: the walked struct's fields, in declaration
-    /// order. An application, an enum, or any non-struct type refuses
-    /// exactly as a written one does.
+    /// order. A generic application's written fields range under its
+    /// own solved signature. An enum, a builtin, or any other type
+    /// refuses exactly as a written one does.
     pub(super) fn project_loop_atom(&mut self, ty: Ty, span: Span) -> Option<Projection> {
         let [only] = self.decls.universe.members(ty) else {
             self.error(
@@ -664,30 +722,141 @@ impl Bodies<'_> {
             );
             return None;
         };
-        if !matches!(decl.kind, AtomKind::Struct(_)) {
-            self.error(
-                ErrorCode::InferenceFailed,
-                "the comptime loop walks a written struct's fields; an enum's cases, a builtin, \
-                 and a generic application's per-instance fields name none here"
-                    .to_owned(),
-                span,
-                "not a written struct",
-            );
-            return None;
-        }
-        let Some(def) = self.decls.defs_of_atoms.get(only).copied() else {
-            self.error(
-                ErrorCode::InferenceFailed,
-                "the comptime loop walks a struct's fields; this type names no declared struct"
-                    .to_owned(),
-                span,
-                "not a declared struct",
-            );
-            return None;
+        let fields = match &decl.kind {
+            AtomKind::Struct(_) => {
+                let Some(def) = self.decls.defs_of_atoms.get(only).copied() else {
+                    self.error(
+                        ErrorCode::InferenceFailed,
+                        "the comptime loop walks a struct's fields; this type names no declared \
+                         struct"
+                            .to_owned(),
+                        span,
+                        "not a declared struct",
+                    );
+                    return None;
+                };
+                self.struct_def_fields(def)
+            },
+            AtomKind::Apply(ctor, args) => {
+                let (ctor, args) = (*ctor, args.to_vec());
+                if let Some(fields) = self.application_loop_fields(ctor, &args) {
+                    fields
+                } else {
+                    self.refuse_loop_atom(span);
+                    return None;
+                }
+            },
+            _ => {
+                self.refuse_loop_atom(span);
+                return None;
+            },
         };
-        let shape = self.decls.structs.get(&def)?;
-        let fields = shape.fields.iter().map(|f| f.name.name.clone()).collect();
-        Some(Projection::Written(fields, self.struct_def_tags(def)))
+        Some(Projection::Written {
+            fields,
+            nested: false,
+        })
+    }
+
+    fn refuse_loop_atom(&mut self, span: Span) {
+        self.error(
+            ErrorCode::InferenceFailed,
+            "the comptime loop walks a written struct's fields; an enum's cases, a builtin, and a \
+             generic application's per-instance fields name none here"
+                .to_owned(),
+            span,
+            "not a written struct",
+        );
+    }
+
+    /// One application's written fields solved under its own arguments:
+    /// the projection ranges the head's fields with the application's
+    /// substituted types, exactly the solving field access runs. `None`
+    /// when the constructor names no declared struct shape.
+    pub(super) fn application_loop_fields(
+        &mut self,
+        ctor: TypeId,
+        args: &[Ty],
+    ) -> Option<LoopFields> {
+        let def = self.decls.defs_of_atoms.get(&ctor).copied()?;
+        let written: Vec<(String, Type)> = {
+            let shape = self.decls.structs.get(&def)?;
+            if shape.params.len() != args.len() {
+                return None;
+            }
+            let mut subst = FxHashMap::default();
+            for (param, arg) in shape.params.iter().zip(args.iter()) {
+                subst.insert(param.name.clone(), *arg);
+            }
+            self.type_vars.push(subst);
+            shape
+                .fields
+                .iter()
+                .map(|field| (field.name.name.clone(), field.ty.clone()))
+                .collect()
+        };
+        let mut fields = LoopFields {
+            names: Vec::with_capacity(written.len()),
+            tags: Vec::with_capacity(written.len()),
+            tys: Vec::with_capacity(written.len()),
+        };
+        for (name, ty) in &written {
+            let Some(solved) = self.solve_here(ty) else {
+                self.type_vars.pop();
+                return None;
+            };
+            fields.names.push(name.clone());
+            fields.tags.push(self.bare_atom_name(solved));
+            fields.tys.push(solved);
+        }
+        self.type_vars.pop();
+        Some(fields)
+    }
+
+    /// The enclosing copy's field type projected for a nested
+    /// `fields(f.type)` loop: the field's type must name one written
+    /// struct. An enum, a builtin, or a generic application refuses
+    /// here, naming the field's own type.
+    pub(super) fn project_nested_loop(&mut self, ty: Ty, span: Span) -> Option<Projection> {
+        let [only] = self.decls.universe.members(ty) else {
+            return self.refuse_nested(ty, span);
+        };
+        let Ok(decl) = self.decls.universe.atom_decl(*only) else {
+            return self.refuse_nested(ty, span);
+        };
+        let fields = match &decl.kind {
+            AtomKind::Struct(_) => {
+                let Some(def) = self.decls.defs_of_atoms.get(only).copied() else {
+                    return self.refuse_nested(ty, span);
+                };
+                self.struct_def_fields(def)
+            },
+            AtomKind::Apply(ctor, args) => {
+                let (ctor, args) = (*ctor, args.to_vec());
+                match self.application_loop_fields(ctor, &args) {
+                    Some(fields) => fields,
+                    None => return self.refuse_nested(ty, span),
+                }
+            },
+            _ => return self.refuse_nested(ty, span),
+        };
+        Some(Projection::Written {
+            fields,
+            nested: true,
+        })
+    }
+
+    fn refuse_nested(&mut self, ty: Ty, span: Span) -> Option<Projection> {
+        self.error(
+            ErrorCode::InferenceFailed,
+            format!(
+                "the nested `fields(f.type)` loop walks the field's own struct type; this field's \
+                 type is `{}`",
+                self.decls.universe.render(ty)
+            ),
+            span,
+            "not a struct field type",
+        );
+        None
     }
 
     /// The comptime field record's type (the ambient's `field` struct).
@@ -701,16 +870,44 @@ impl Bodies<'_> {
     /// from the instance tables first — a written loop nested inside a
     /// per-instance copy projects only there.
     pub(super) fn comptime_record_depth(&self, bind: Span) -> Option<usize> {
-        self.comptime_stack.iter().rposition(|&loop_span| {
-            let info = if let Some(run) = &self.instance {
-                self.comptime_instance_loops
-                    .get(&(run.def, Rc::clone(&run.args), loop_span))
-                    .or_else(|| self.comptime_loops.get(&loop_span))
-            } else {
-                self.comptime_loops.get(&loop_span)
-            };
-            info.is_some_and(|loop_info| loop_info.binder == bind)
+        (0..self.comptime_stack.len()).rposition(|depth| {
+            self.active_loop_info(depth)
+                .is_some_and(|info| info.binder == bind)
         })
+    }
+
+    /// The projected fields of the loop at one stack depth: the nested
+    /// table first (a `fields(f.type)` projection is the enclosing
+    /// copy's own field type), then the instance expansions' tables,
+    /// then the once-check's.
+    pub(super) fn active_loop_info(&self, depth: usize) -> Option<&ComptimeLoop> {
+        let span = *self.comptime_stack.get(depth)?;
+        let parent = self.comptime_path.get(..depth)?;
+        let scope = self
+            .instance
+            .as_ref()
+            .map(|run| (run.def, Rc::clone(&run.args)));
+        if let Some(info) = self
+            .comptime_nested_loops
+            .get(&(scope, parent.to_vec(), span))
+        {
+            return Some(info);
+        }
+        if let Some(run) = &self.instance {
+            return self
+                .comptime_instance_loops
+                .get(&(run.def, Rc::clone(&run.args), span))
+                .or_else(|| self.comptime_loops.get(&span));
+        }
+        self.comptime_loops.get(&span)
+    }
+
+    /// The copy's own solved field type at one stack depth: the nested
+    /// `fields(f.type)` loop's projection.
+    pub(super) fn active_loop_field_ty(&self, depth: usize) -> Option<Ty> {
+        let info = self.active_loop_info(depth)?;
+        let index = *self.comptime_path.get(depth)? as usize;
+        info.tys.get(index).copied()
     }
 
     /// Whether a receiver expression names the active comptime record
@@ -763,15 +960,8 @@ impl Bodies<'_> {
     /// re-walks written loops too, whose projections never depended on
     /// the walked variable).
     pub(super) fn active_loop_field(&self, depth: usize) -> Option<(String, String)> {
-        let loop_span = *self.comptime_stack.get(depth)?;
+        let info = self.active_loop_info(depth)?;
         let index = *self.comptime_path.get(depth)? as usize;
-        let info = if let Some(run) = &self.instance {
-            self.comptime_instance_loops
-                .get(&(run.def, Rc::clone(&run.args), loop_span))
-                .or_else(|| self.comptime_loops.get(&loop_span))?
-        } else {
-            self.comptime_loops.get(&loop_span)?
-        };
         let name = info.fields.get(index)?.clone();
         let tag = info.tags.get(index)?.clone();
         Some((name, tag))

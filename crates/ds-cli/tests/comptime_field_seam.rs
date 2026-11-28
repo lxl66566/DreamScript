@@ -19,12 +19,19 @@
 //! member a comptime fact), the keyed access keys only a record's
 //! name, member and generic dispatch inside a copy lowers from the
 //! copy's own records (the plan-side demand and discovery walks read
-//! them) while lambda values inside a copy queue with their round (a
-//! per-copy fact), a per-instance loop over a generic impl member's
-//! own variable lowers
-//! only per shape (the ONE body refuses), and the loop lives only in
-//! runtime code over a resolvable projection (a comptime fn and a
-//! non-`fields` iterable refuse).
+//! them) while a lambda, a spawn child, and a nursery inside a copy
+//! lower from the mint site's copy path (the synthesized body's
+//! records descend it), a per-instance loop over a generic impl
+//! member's own variable lowers only per shape (the ONE body refuses),
+//! and the loop lives only in runtime code over a resolvable projection
+//! (a comptime fn and a non-`fields` iterable refuse). The nested rows
+//! pin the copy record's `type` member: `fields(f.type)` projects the
+//! enclosing copy's own field type at check time, unrolling one nested
+//! copy per field of that struct type, the nested record's
+//! `name`/`tag`/`type` members composing recursively; a field whose
+//! type is no written struct
+//! refuses, and `f.type` outside the projection argument refuses (no
+//! runtime value, no binding, no field read).
 
 use std::{
     env, fs,
@@ -69,7 +76,20 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
 /// native seam (4+4), the interpolation hole's implicit show answers
 /// inside the copy (v=5, v=6), and the per-instance copies carry their
 /// own dispatch (2+3, and the field count 2). The trailing `0` is the
-/// run's own answer line, as every golden pins.
+/// run's own answer line, as every golden pins. The nested rows: the
+/// keyed sum through both offsets (1+2+3+4), the chained name
+/// constants, the nested records' tags, the three-level projection's
+/// count (2x2x1) and its keyed sum (1+2+3+4), the per-instance
+/// enclosing loop projecting its own nested field set per shape (4,
+/// then 6), and a generic application's written fields ranging under
+/// its own solved signature (the per-instance `slot[int]` loop 3, the
+/// written `slot[int]` field sums 4+5, and the substituted nested
+/// projection 2). The callable rows: a written copy's capturing lambda
+/// prints its own copy's keyed read (l=1, l=hi — the capture's type is
+/// the copy's), the per-instance lambda bodies sum their shape (3+4,
+/// 3+4+5), the copy's spawned child reads its projected record with the
+/// enclosing nursery joining the answers (1+2), and each copy's own
+/// nursery joins its two children (2*5, 2*6).
 const GOLDEN: &str = concat!(
     "12\n",
     "27\n",
@@ -95,6 +115,23 @@ const GOLDEN: &str = concat!(
     "v=6\n",
     "5\n",
     "2\n",
+    "10\n",
+    "l.a l.b r.a r.b \n",
+    "a=int b=int a=int b=int \n",
+    "4\n",
+    "10\n",
+    "4\n",
+    "6\n",
+    "3\n",
+    "9\n",
+    "2\n",
+    "l=1\n",
+    "l=hi\n",
+    "7\n",
+    "12\n",
+    "3\n",
+    "10\n",
+    "12\n",
     "",
 );
 
@@ -188,19 +225,49 @@ fn main() -> () {
   }
 }
 ",
-        "its `type` member is a comptime fact",
+        "its `type` member only spells the nested `fields(f.type)` loop's iterable",
     ),
     (
-        "struct pair { l: int, r: int }
+        "struct inner { a: int }
+struct outer { l: inner }
 
 fn main() -> () {
-  for comptime f in fields(pair) {
-    const g = (x: int) => x
-    println(f.name)
+  for comptime f in fields(outer) {
+    const g = f.type
+    println(g)
   }
 }
 ",
-        "its mint record is a per-copy fact",
+        "its `type` member only spells the nested `fields(f.type)` loop's iterable",
+    ),
+    (
+        "struct inner { a: int }
+struct mixed { l: inner, name: string }
+
+fn main() -> () {
+  for comptime f in fields(mixed) {
+    for comptime g in fields(f.type) {
+      println(g.name)
+    }
+  }
+}
+",
+        "this field's type is `string`",
+    ),
+    (
+        "struct inner { a: int }
+struct outer { l: inner }
+
+fn main() -> () {
+  const p = outer { l: inner { a: 1 } }
+  for comptime f in fields(outer) {
+    for comptime g in fields(p.type) {
+      println(g.name)
+    }
+  }
+}
+",
+        "projects an enclosing `for comptime` record's `type` member",
     ),
     (
         "enum turn { left, right }
@@ -249,6 +316,37 @@ fn main() -> () {
 }
 ",
         "not a `fields` projection",
+    ),
+    // A copy-local binder's affine fact is the copy's own record: a
+    // double move inside one copy refuses exactly like a body-local one.
+    (
+        "struct res: ~Copyable { id: int, deinit { println(\"d\") } }
+struct pair { l: int, r: int }
+
+fn main() -> () {
+  for comptime f in fields(pair) {
+    const a = res { id: 1 }
+    const b = a
+    const c = a
+    println(f.name)
+  }
+}
+",
+        "is no longer usable",
+    ),
+    (
+        "struct pair { l: int, r: int }
+
+fn main() -> () {
+  for comptime f in fields(pair) {
+    var total = 0
+    const add = () -> () { total += 1 }
+    add()
+    println(total.show())
+  }
+}
+",
+        "moved here",
     ),
     (
         "struct pair { l: int, r: int }
