@@ -21,7 +21,8 @@
 //!   scalar), a tuple winner, and a multi-atom winner (the racer's own enum span adopting into the
 //!   call's result union verbatim); the deadline arm answering over the wider union with the cut
 //!   loser's kept deinit firing.
-//! - the refusals: a deinit-carrying answer type and a bare tail call to the race refuse at the
+//! - the multi-atom answer carrying a deinit member adopts across the race, the hook firing once at
+//!   the caller's arm; a plain deinit answer type and a bare tail call to the race refuse at the
 //!   call's lowering with DS4009.
 
 use std::{env, fs, path::PathBuf, process::Command};
@@ -496,6 +497,41 @@ fn main() -> () {
     assert!(
         stderr.contains("deinit-carrying union member"),
         "the refusal names the union member's own walk: {stderr}"
+    );
+}
+
+/// A multi-atom answer carrying a deinit member adopts across the race:
+/// the winner's own tagged span copies verbatim, the hand-off carried
+/// its claim, and the hook fires once at the caller's arm.
+#[test]
+fn a_guarded_multi_atom_answer_adopts_across_the_race() {
+    let (status, stdout, stderr) = run_source(
+        r#"struct held: ~Copyable {
+  id: int
+  deinit { println("freed ${self.id}") }
+}
+
+fn widened() -> held | string {
+  held { id: 1 }
+}
+
+fn main() -> () {
+  const got = timeout(500000000, widened)
+  match got {
+    timed_out => println("cut")
+    held { id } => println("held ${id}")
+    s => println("g ${s}")
+  }
+  println("end")
+}
+"#,
+    );
+    assert!(status.success(), "the adopted answer exits clean: {stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        ["held 1", "freed 1", "end"] as [&str; 3],
+        "the winner's member adopted and the hook fired once at the arm: {stdout}"
     );
 }
 

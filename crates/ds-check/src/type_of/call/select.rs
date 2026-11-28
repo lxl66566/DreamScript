@@ -1375,6 +1375,16 @@ impl Bodies<'_> {
         if param_tys.iter().all(Option::is_some) {
             self.record_member_params(span, param_tys.iter().filter_map(|ty| *ty).collect());
         }
+        // The bounded channel's payload crosses to the receiving fiber:
+        // a reference would name a foreign store's arena object there.
+        let channel_payload = {
+            let method = self.package.method(method);
+            matches!(&method.owner, MethodOwner::Inherent(owner) if owner == "chan")
+                && matches!(method.name.as_str(), "send" | "send_deadline")
+        };
+        if channel_payload && let Some(payload) = param_tys.last().copied().flatten() {
+            self.refuse_reference_payload(payload, span, "the channel payload");
+        }
         // The receiver expression fills the `self` slot, so a `mut self`
         // member checks its exclusivity exactly like a free call's fed
         // `mut` argument: a dot-call on a `const` binding of a

@@ -81,6 +81,15 @@ pub enum WorldWait {
         target: String,
         deadline: Instant,
     },
+    /// `http_get`/`https_get` under the threadpool bridge: the owned exchange, which opens
+    /// its own connection — the wait names no table row and arms no wheel entry (the twin's
+    /// configured bound draws the line). `op` names the op its error spans carry, `target`
+    /// the URL, `https_only` the tls tier's scheme discipline.
+    OwnedFetch {
+        op: &'static str,
+        target: String,
+        https_only: bool,
+    },
     /// `http_get`/`https_get`'s TLS exchange: the staged connect, the
     /// rustls handshake, the request's records, and the response reads
     /// to the session's end — the session's own wants-read/wants-write
@@ -237,6 +246,17 @@ impl WorldWait {
         Self::Accept { listener }
     }
 
+    /// An owned exchange's constructor (the threadpool bridge's shape): the URL the error
+    /// spans name and the tls tier's scheme discipline.
+    #[must_use]
+    pub fn owned_fetch(op: &'static str, target: &str, https_only: bool) -> Self {
+        Self::OwnedFetch {
+            op,
+            target: target.to_owned(),
+            https_only,
+        }
+    }
+
     /// A connect wait's constructor: the pending connect's row id, the
     /// "host:port" the error spans name, and the configured net
     /// timeout restated as the deadline.
@@ -323,7 +343,9 @@ impl WorldWait {
             | Self::Sleep { deadline }
             | Self::Timeout { deadline, .. }
             | Self::ChanDeadline { deadline, .. } => Some(*deadline),
-            Self::Accept { .. } => None,
+            // the accept's park is unbounded (the signal its backstop) and the bridge's
+            // owned exchange bounds itself with the twin's net timeout: no wheel entry stands
+            Self::Accept { .. } | Self::OwnedFetch { .. } => None,
         }
     }
 
@@ -344,6 +366,7 @@ impl WorldWait {
             Self::Fetch { .. }
             | Self::TlsFetch { .. }
             | Self::TlsAccept { .. }
+            | Self::OwnedFetch { .. }
             | Self::Sleep { .. }
             | Self::Timeout { .. }
             | Self::ChanDeadline { .. } => None,
@@ -374,7 +397,8 @@ impl WorldWait {
             Self::Connect { target, .. }
             | Self::Fetch { target, .. }
             | Self::TlsFetch { target, .. }
-            | Self::TlsAccept { target, .. } => target.clone(),
+            | Self::TlsAccept { target, .. }
+            | Self::OwnedFetch { target, .. } => target.clone(),
             _ => self.conn().map(|conn| conn.to_string()).unwrap_or_default(),
         }
     }
@@ -404,7 +428,10 @@ impl WorldWait {
             | Self::Connect { .. }
             | Self::Fetch { .. }
             | Self::TlsFetch { .. } => Some(Direction::Write),
-            Self::Sleep { .. } | Self::Timeout { .. } | Self::ChanDeadline { .. } => None,
+            Self::Sleep { .. }
+            | Self::Timeout { .. }
+            | Self::ChanDeadline { .. }
+            | Self::OwnedFetch { .. } => None,
         }
     }
 
@@ -418,7 +445,7 @@ impl WorldWait {
             Self::Accept { .. } => "net_accept",
             Self::Connect { .. } => "net_connect",
             Self::Fetch { .. } => "http_get",
-            Self::TlsFetch { op, .. } => op,
+            Self::OwnedFetch { op, .. } | Self::TlsFetch { op, .. } => op,
             Self::TlsAccept { .. } => "net_accept_tls",
             Self::ProcRead { pipe, .. } => pipe.op_name(),
             Self::ProcWait { .. } => "proc_wait",

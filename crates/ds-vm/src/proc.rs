@@ -638,12 +638,11 @@ pub(crate) enum ProcWaitAttempt {
     Block,
 }
 
-/// `proc_spawn(cmd, args) -> proc_handle` (the ambient's total
+/// `proc_spawn(cmd, args) -> proc_handle | io_err` (the ambient's
 /// spelling): spawn one child over the argument list with its stdin,
 /// stdout, and stderr piped and register it in the process table,
 /// answering its handle's word — a spawn failure answers the io
-/// failure span, the total spelling's printing halt (`net_listen`'s
-/// own pairing). Output capture rides the pipes the handle's
+/// failure span to the caller. Output capture rides the pipes the handle's
 /// write/read rows address; `proc_run` stays inherit-only.
 pub(crate) fn proc_spawn_fn(
     heaps: &mut Heaps,
@@ -1221,6 +1220,86 @@ mod tests {
         assert_eq!(
             heaps.str_at(word).expect("the message reads"),
             format!("proc_read {pid}: unknown process {pid}")
+        );
+    }
+
+    /// The capture's claim narrows to the minted answer: each read decodes
+    /// the row's host-side buffer into one fresh interpreter string under
+    /// the caller's claim, so dropping every answer (beside the fixture's
+    /// own staging words) drains the store — the pipe's bytes never reach
+    /// it and nothing is freed twice.
+    #[test]
+    fn the_capture_answers_are_the_only_counts_the_store_holds() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let program = heaps.new_str(exe.to_string_lossy().into_owned());
+        let flag = heaps.new_str("--list".to_owned());
+        let argv = heaps.new_list(vec![flag]);
+        if let Value::Ref(word) = flag {
+            heaps.release_claim(word);
+        }
+        let spawned =
+            proc_spawn_fn(&mut heaps, &mut out, &[program, argv]).expect("proc_spawn is total");
+        let NativeResult::Tag { tag, payload } = spawned else {
+            panic!("the spawn answers the handle's span: {spawned:?}");
+        };
+        assert_eq!(tag, PLATFORM_IO_OK, "a spawnable program answers ok");
+        let Value::I64(pid) = payload else {
+            panic!("the ok payload is the handle's word: {payload:?}");
+        };
+        // the spawn copies the staged words out, so the fixture frees them
+        // before the reads: the answers are then the store's only counts
+        for staged in [program, argv] {
+            if let Value::Ref(word) = staged {
+                heaps.dec(word).expect("the staged word drops");
+            }
+        }
+        let mut chunks = 0;
+        loop {
+            let read = proc_read_fn(&mut heaps, &mut out, &[Value::I64(pid), Value::I64(4096)])
+                .expect("the read is total");
+            let NativeResult::Tag { tag, payload } = read else {
+                panic!("the read answers the checked span: {read:?}");
+            };
+            assert_eq!(tag, PLATFORM_IO_OK, "a read answers ok");
+            let Value::Ref(word) = payload else {
+                panic!("the ok payload is the output string: {payload:?}");
+            };
+            let chunk = heaps.str_at(word).expect("the chunk reads").to_owned();
+            heaps.dec(word).expect("the answer drops");
+            if chunk.is_empty() {
+                break;
+            }
+            chunks += 1;
+            assert!(
+                chunks < PROC_CAP / 4096,
+                "the listing never reaches its pipe's end"
+            );
+        }
+        assert!(chunks > 0, "the listing's bytes rode the pipe first");
+        let read_err = proc_read_err_fn(&mut heaps, &mut out, &[Value::I64(pid), Value::I64(4096)])
+            .expect("the stderr read is total");
+        let NativeResult::Tag { tag, payload } = read_err else {
+            panic!("the stderr read answers the checked span: {read_err:?}");
+        };
+        assert_eq!(tag, PLATFORM_IO_OK, "the stderr read answers ok");
+        let Value::Ref(word) = payload else {
+            panic!("the ok payload is the diagnostics string: {payload:?}");
+        };
+        assert_eq!(
+            heaps.str_at(word).expect("the payload reads"),
+            "",
+            "the listing writes no diagnostics, so its pipe's end answers empty"
+        );
+        heaps.dec(word).expect("the orderly end drops");
+        proc_close_fn(&mut heaps, &mut out, &[Value::I64(pid)]).expect("the close is total");
+        assert!(
+            objects.is_empty(),
+            "dropping the capture answers drains the store"
         );
     }
 
