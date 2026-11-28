@@ -10,9 +10,10 @@
 //! * `block_index` reads the parse result and maps the tree's block spans to [`BlockId`]s. When the
 //!   parse failed (`ast: None`) it degrades to the `##` text scan below, so tooling keeps block
 //!   structure — and the block-grain seam — for files with syntax errors.
-//! * `block_source` reads the parse result and the block index and slices out one block's text.
-//!   Downstream block-keyed queries depend on this value — not on the file — so a file edit that
-//!   leaves a block's text unchanged renews (not invalidates) that block's dependents.
+//! * `block_source` reads the parse result and the block index and slices out one block's text. A
+//!   block-grain consumer reads this value — not the file — so a file edit that leaves a block's
+//!   text unchanged renews (not invalidates) that block's readers. No checker pass reads this grain
+//!   yet: the resolve and check family is package-grain and re-derives on any parse move.
 //! * `scope_index` reads the expanded and resolve values and runs the ds-check scope walk over the
 //!   file's tree — the arm member-test rule reads the resolved package, and derive-synthesized
 //!   items skip — keeping one frame per value scope the resolver pushes (with each binding's
@@ -559,10 +560,11 @@ pub(crate) fn block_index(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue
     }))
 }
 
-/// Slices one block's text out of the parse result: the seam downstream
-/// block-keyed queries depend on. Contract unchanged since the placeholder:
-/// the value is the block's source text, and text equality is what renews
-/// dependents on unrelated file edits.
+/// Slices one block's text out of the parse result: the seam a
+/// block-grain consumer reads in place of the file. Contract unchanged
+/// since the placeholder: the value is the block's source text, and text
+/// equality is what renews that consumer on unrelated file edits. The
+/// checker family is package-grain, so no such consumer exists yet.
 pub(crate) fn block_source(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::BlockSource(block) = key else {
         return Err(QueryError::KindMismatch(key));

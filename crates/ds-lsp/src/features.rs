@@ -204,14 +204,16 @@ impl Session {
         }
     }
 
-    /// The linked-name tier: a word one of the open documents' imports
-    /// selects — the import-bound def the session's package-free
-    /// resolution left unknown — answers its `.dsi` signature line with
-    /// its `///` doc run from the embedder's surface provider, both read
-    /// off the cached artifact the provider serves, covering the word's
-    /// range. A selection's alias binds the name the way the checker's
-    /// link pass would, so both spellings serve; a word nothing selects
-    /// answers nothing, exactly as before.
+    /// The linked-name tier: a word the hovered document's imports select
+    /// — the import-bound def the session's package-free resolution left
+    /// unknown — answers its `.dsi` signature line with its `///` doc
+    /// run from the embedder's surface provider, both read off the cached
+    /// artifact the provider serves, covering the word's range. A
+    /// selection's alias binds the name the way the checker's link pass
+    /// would, so both spellings serve; the hovered document's own rows
+    /// answer first (they are the binder resolution would reach) and
+    /// another open member's rows only fill in behind them, in file-id
+    /// order; a word nothing selects answers nothing, exactly as before.
     fn linked_surface(
         &mut self,
         path: &Path,
@@ -219,46 +221,95 @@ impl Session {
         offset: u32,
     ) -> Option<(String, Vec<String>, lsp::Range)> {
         let (word, start, end) = word_at(self.db.files().source(file), offset)?;
-        // every open document's imports: the selection may sit in another
-        // member of the package (the cross-document hover precedent)
-        let mut hits = Vec::new();
-        for doc in self.docs.values() {
-            let Ok(parse) = self.db.get::<ParseFile>(doc.file) else {
-                continue;
-            };
-            let Some(ast) = &parse.ast else {
-                continue;
-            };
-            for import in ast
-                .blocks
-                .iter()
-                .flat_map(|block| block.items.iter())
-                .filter_map(|item| match &item.kind {
-                    ds_parse::ItemKind::Import(import) => Some(import),
-                    _ => None,
-                })
-            {
-                for selection in &import.select {
-                    let binds = selection
-                        .alias
-                        .as_ref()
-                        .unwrap_or(&selection.name)
-                        .name
-                        .as_str();
-                    if binds == word {
-                        hits.push((link_name(import), selection.name.name.clone()));
-                    }
-                }
-            }
-        }
-        let (package, selected) = hits.first()?;
-        let surface = (self.linked)(path, package)?;
-        let line = surface.signatures.get(selected)?.clone();
-        let doc = surface.docs.get(selected).cloned().unwrap_or_default();
+        let (package, selected) = self.bound_import(file, &word)?;
+        let surface = (self.linked)(path, &package)?;
+        let line = surface.signatures.get(&selected)?.clone();
+        let doc = surface.docs.get(&selected).cloned().unwrap_or_default();
         Some((
             line,
             doc,
             convert::range(self.db.files(), Span::new(file, start, end)),
+        ))
+    }
+
+    /// The import selection binding `word` for `file`: its own import rows
+    /// first, then another open member's — the selection may sit beside
+    /// the use in the same package (the cross-document hover precedent),
+    /// and the fallback walks the documents in file-id order so two
+    /// members importing one name from different packages answer the same
+    /// way every request.
+    fn bound_import(&mut self, file: FileId, word: &str) -> Option<(String, String)> {
+        if let Some(hit) = self.import_selection(file, word) {
+            return Some(hit);
+        }
+        let mut others: Vec<FileId> = self
+            .docs
+            .values()
+            .map(|doc| doc.file)
+            .filter(|&other| other != file)
+            .collect();
+        others.sort_unstable_by_key(|other| other.as_u32());
+        others
+            .into_iter()
+            .find_map(|other| self.import_selection(other, word))
+    }
+
+    /// The first import selection `file`'s rows bind as `word`: the link
+    /// name the row resolves under beside the selected member's own
+    /// spelling. `None` for a file whose parse failed and for a word no
+    /// row selects.
+    fn import_selection(&mut self, file: FileId, word: &str) -> Option<(String, String)> {
+        let Ok(parse) = self.db.get::<ParseFile>(file) else {
+            return None;
+        };
+        let Some(ast) = &parse.ast else {
+            return None;
+        };
+        ast.blocks
+            .iter()
+            .flat_map(|block| block.items.iter())
+            .filter_map(|item| match &item.kind {
+                ds_parse::ItemKind::Import(import) => Some(import),
+                _ => None,
+            })
+            .find_map(|import| {
+                import
+                    .select
+                    .iter()
+                    .find(|selection| {
+                        selection
+                            .alias
+                            .as_ref()
+                            .unwrap_or(&selection.name)
+                            .name
+                            .as_str()
+                            == word
+                    })
+                    .map(|selection| (link_name(import), selection.name.name.clone()))
+            })
+    }
+
+    /// The refusal message when the position names a name a dependency
+    /// package exports: the word is one the session's import rows select
+    /// (the hovered document's own first, then another open member's,
+    /// the same resolution hover serves), and the embedder's linked tier
+    /// serves it as that package's exported definition. Rename there
+    /// would edit a subset — the declaring package's own files are no
+    /// open documents, and the dependents referencing the name have no
+    /// loaded analysis — so the request refuses naming the declaring
+    /// package.
+    fn cross_package_rename(&mut self, file: FileId, offset: u32) -> Option<String> {
+        let (word, ..) = word_at(self.db.files().source(file), offset)?;
+        let (link, selected) = self.bound_import(file, &word)?;
+        let doc = self.path(file)?;
+        let surface = (self.linked)(doc, &link)?;
+        if !surface.signatures.contains_key(&selected) {
+            return None;
+        }
+        Some(format!(
+            "`{selected}` is declared in package `{link}`: a cross-package rename would also edit \
+             that package's own files and every dependent referencing the name, and this session \
+             loads the open documents' package alone, so the rename is refused"
         ))
     }
 
@@ -820,7 +871,8 @@ impl Session {
         let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
         let Some((name_span, target)) = self.target_at(file, offset)? else {
             return Ok(RenameAnswer::Refused(
-                "the position names no definition or use".to_owned(),
+                self.cross_package_rename(file, offset)
+                    .unwrap_or_else(|| "the position names no definition or use".to_owned()),
             ));
         };
         match target {
@@ -895,7 +947,8 @@ impl Session {
         let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
         let Some((_, target)) = self.target_at(file, offset)? else {
             return Ok(RenameAnswer::Refused(
-                "the position names no definition or use".to_owned(),
+                self.cross_package_rename(file, offset)
+                    .unwrap_or_else(|| "the position names no definition or use".to_owned()),
             ));
         };
         if !fresh_name(new_name) {

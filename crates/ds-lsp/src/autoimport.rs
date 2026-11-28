@@ -10,7 +10,7 @@
 //! graph's ambient) — stay link-bound, and the table serves their offers
 //! alone, each member joining the answer as its own item. The table is the
 //! tree's own sources — the package's member file resolved beside the
-//! core, and the migrated json and string faces composed into the @std
+//! core, and the migrated json face composed into the @std
 //! bundle's core member (their free seam calls stay same-file there) —
 //! the reserved package's members are a toolchain constant like the
 //! ambient itself, never a served dep artifact. The visibility gate is
@@ -168,8 +168,8 @@ struct StdMember {
 
 /// The `@std` package's own members from the tree's sources, built once
 /// per process: the members' file resolved beside the shrunk core, and
-/// the migrated json and string faces read out of the bundle's own
-/// compile shape — the reserved package's own registrations. The
+/// the migrated json face read out of the bundle's own compile shape —
+/// the reserved package's own registrations. The
 /// session's in-process knowledge of the reserved package, mirroring
 /// the ambient's own-parse precedent: a served dep artifact never feeds
 /// the tier.
@@ -212,11 +212,11 @@ fn exported_std_members(core: &str, members: &str) -> Vec<StdMember> {
         .collect()
 }
 
-/// The migrated faces' exported members: the json and string faces ride
-/// composed into the @std bundle's core member (the json face's free
-/// calls into the core's private collection externs stay same-file with
-/// them, and its driver impls name the codec face's traits), so their
-/// names read out of the bundle's own compile shape — `composed` (the
+/// The migrated face's exported members: the json face rides composed
+/// into the @std bundle's core member (its free calls into the core's
+/// private collection and string externs stay same-file with them, and
+/// its driver impls name the codec face's traits), so its names read out
+/// of the bundle's own compile shape — `composed` (the
 /// bundle core, beginning with `core` verbatim) resolved beside the
 /// codec file, the exported defs past the core's own extent alone, the
 /// boundary the composing separator sits at. The same export gate and
@@ -356,14 +356,14 @@ mod tests {
     fn a_fresh_row_opens_the_file_ahead_of_the_first_item() {
         // No import rows: the row lands ahead of the first item, blank
         // line included.
-        let source = "fn probe() -> string {\n  join\n}\n";
-        let (at, text) = inserted(source, "join");
-        assert_eq!((at, text.as_str()), (0, "import @std (join)\n\n"));
+        let source = "fn probe() -> string {\n  parse_json\n}\n";
+        let (at, text) = inserted(source, "parse_json");
+        assert_eq!((at, text.as_str()), (0, "import @std (parse_json)\n\n"));
         // A doc comment leads the first item: the row lands ahead of the
         // doc, never between it and its item.
         let source = "/// the probe's doc\nfn probe() {\n}\n";
-        let (at, text) = inserted(source, "join");
-        assert_eq!((at, text.as_str()), (0, "import @std (join)\n\n"));
+        let (at, text) = inserted(source, "parse_json");
+        assert_eq!((at, text.as_str()), (0, "import @std (parse_json)\n\n"));
     }
 
     #[test]
@@ -371,29 +371,29 @@ mod tests {
         // A bare-path row (never an @std merge target) groups the fresh
         // row after itself on the next line.
         let source = "import acme/pipeline/schema (row)\n\nfn probe() {\n}\n";
-        let (at, text) = inserted(source, "join");
-        assert_eq!((at, text.as_str()), (34, "import @std (join)\n"));
+        let (at, text) = inserted(source, "parse_json");
+        assert_eq!((at, text.as_str()), (34, "import @std (parse_json)\n"));
         // A file whose last row ends without a newline appends after a
         // fresh break.
         let source = "import acme/pipeline/schema (row)";
-        let (at, text) = inserted(source, "join");
-        assert_eq!((at, text.as_str()), (33, "\nimport @std (join)\n"));
+        let (at, text) = inserted(source, "parse_json");
+        assert_eq!((at, text.as_str()), (33, "\nimport @std (parse_json)\n"));
     }
 
     #[test]
     fn a_selection_merges_into_a_plain_std_row() {
         // After the last selection entry, ahead of a trailing comment.
         let source = "import @std/io (println) // the row's note\n";
-        let (start, end, text) = edit(source, "join");
-        assert_eq!((start, end, text.as_str()), (23, 23, ", join"));
+        let (start, end, text) = edit(source, "parse_json");
+        assert_eq!((start, end, text.as_str()), (23, 23, ", parse_json"));
         // A bare @std row gains its selection list after the path.
         let source = "import @std\n";
-        let (start, end, text) = edit(source, "join");
-        assert_eq!((start, end, text.as_str()), (11, 11, " (join)"));
+        let (start, end, text) = edit(source, "parse_json");
+        assert_eq!((start, end, text.as_str()), (11, 11, " (parse_json)"));
         // A deeper @std path is the same row under the merged reading.
         let source = "import @std/csv\n";
-        let (start, end, text) = edit(source, "join");
-        assert_eq!((start, end, text.as_str()), (15, 15, " (join)"));
+        let (start, end, text) = edit(source, "parse_json");
+        assert_eq!((start, end, text.as_str()), (15, 15, " (parse_json)"));
     }
 
     #[test]
@@ -401,23 +401,27 @@ mod tests {
         // An aliased row is not a merge target: the fresh row groups
         // after it instead.
         let source = "import @std as s\n";
-        let (at, text) = inserted(source, "join");
-        assert_eq!((at, text.as_str()), (17, "import @std (join)\n"));
+        let (at, text) = inserted(source, "parse_json");
+        assert_eq!((at, text.as_str()), (17, "import @std (parse_json)\n"));
         // A conditional row is not one either.
         let source = "import @std if os == \"windows\"\n";
-        let (at, text) = inserted(source, "join");
-        assert_eq!((at, text.as_str()), (31, "import @std (join)\n"));
+        let (at, text) = inserted(source, "parse_json");
+        assert_eq!((at, text.as_str()), (31, "import @std (parse_json)\n"));
     }
 
     #[test]
     fn a_name_the_rows_already_select_needs_no_edit() {
         for source in [
-            "import @std (join)\n",
-            "import @std/io (println, join)\n",
+            "import @std (parse_json)\n",
+            "import @std/io (println, parse_json)\n",
             // A selection's alias binds the name just as well.
-            "import @std (trim as join)\n",
+            "import @std (trim as parse_json)\n",
         ] {
-            assert_eq!(row_edit(source, &ast(source), "join"), None, "{source}");
+            assert_eq!(
+                row_edit(source, &ast(source), "parse_json"),
+                None,
+                "{source}"
+            );
         }
     }
 
@@ -450,24 +454,25 @@ mod tests {
             ("urls", DefKind::Const),
         ]);
         // The table the tier reads composes the members' file with the
-        // migrated faces: every half's names ride it.
+        // migrated face: every half's names ride it.
         let names: Vec<&str> = std_members()
             .iter()
             .map(|member| member.name.as_str())
             .collect();
-        for name in ["urls", "parse_json", "join", "view_len"] {
+        for name in ["urls", "parse_json"] {
             assert!(names.contains(&name), "`{name}` rides the table");
         }
     }
 
     #[test]
     fn the_std_members_table_carries_the_composed_faces() {
-        // The migrated json and string faces: every exported name, kinds
-        // and all, read out of the bundle's own compile shape — the
-        // table's composed half, source order within the faces. The json
-        // face's bodied declarations are const-of-lambda bindings, the
-        // string face's surviving exports (the list-receiver join, the
-        // format family, the view face) fns and consts.
+        // The migrated json face: every exported name, kinds and all,
+        // read out of the bundle's own compile shape — the table's
+        // composed half, source order within the face. Its bodied
+        // declarations are const-of-lambda bindings. The string face's
+        // operations, the format family, and the zero-copy view left for
+        // the scalar types' member tiers, so their names are no candidate
+        // of the tier.
         let members = exported_face_members(
             ds_stdlib::AMBIENT_CORE_SOURCE,
             ds_stdlib::BUNDLE_CORE_SOURCE,
@@ -495,17 +500,6 @@ mod tests {
             ("json_of_u32", DefKind::Const),
             ("json_of_char", DefKind::Const),
             ("json_of_bytes", DefKind::Const),
-            ("join", DefKind::Fn),
-            ("hex", DefKind::Const),
-            ("pad_left", DefKind::Const),
-            ("pad_right", DefKind::Const),
-            ("string_view", DefKind::Struct),
-            ("view", DefKind::Const),
-            ("view_len", DefKind::Const),
-            ("view_char_at", DefKind::Const),
-            ("view_slice", DefKind::Const),
-            ("view_eq", DefKind::Const),
-            ("view_text", DefKind::Const),
         ]);
     }
 

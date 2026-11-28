@@ -29,11 +29,13 @@
 //! file does not poison dependents. [`QueryKey::BlockIndex`] maps the tree's
 //! block spans to block ids (degrading to a `##` text scan when the parse
 //! failed). [`QueryKey::BlockSource`] is the renewal seam: it returns one
-//! block's source text, and downstream block-keyed queries (the
-//! resolve/type_of family) depend on it instead of on the file — so editing
-//! block 3 of 7 leaves the other six blocks' dependents valid: their
-//! dependency's value — the block text — recomputes to an equal value and
-//! renews. See the `queries` module docs for the exact dependency shape.
+//! block's source text, so a block-grain reader of an unchanged block
+//! renews — the memo recomputes to an equal value — instead of moving with
+//! an edit elsewhere in the file. No checker pass reads that grain today:
+//! the resolve and check family is package-grain and re-derives on any
+//! parse move, so the seam's consumer is a later block-grain pass (its
+//! only caller today is the query-engine fuzz leg). See the `queries`
+//! module docs for the exact dependency shape.
 //!
 //! # Package grain and the per-definition slices
 //!
@@ -96,8 +98,9 @@
 //! // whose extent ends at its last content byte.
 //! assert_eq!(&*second, "\nconst b = 2");
 //!
-//! // Editing the first block re-derives the file's parse and index, but the
-//! // second block's source renews and its readers never recompute.
+//! // Editing the first block re-derives the file's parse and index, while the
+//! // second block's text is unchanged: its memo recomputes to an equal value
+//! // and renews, so a block-grain reader of it would stay valid.
 //! db.set_file_content(file, "const a = 3\n##\nconst b = 2\n")
 //!     .unwrap();
 //! assert_eq!(

@@ -149,7 +149,7 @@ async fn the_handshake_diagnoses_and_answers() {
         let source = concat!(
             "const msg: string = \"hi\"\n",
             "const broken: string = 1\n",
-            "const text: string = join([msg], \"\")\n",
+            "const text: string = str(msg)\n",
         );
         send(
             &mut client,
@@ -202,7 +202,7 @@ async fn the_handshake_diagnoses_and_answers() {
             &request(
                 3,
                 "textDocument/definition",
-                &json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 28}}),
+                &json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 26}}),
             ),
         )
         .await;
@@ -274,7 +274,7 @@ async fn the_handshake_diagnoses_and_answers() {
             .iter()
             .filter_map(|item| item["label"].as_str())
             .collect();
-        for name in ["msg", "broken", "text", "join"] {
+        for name in ["msg", "broken", "text", "str"] {
             assert!(labels.contains(&name), "{labels:?}");
         }
         let idx = |name: &str| {
@@ -283,7 +283,7 @@ async fn the_handshake_diagnoses_and_answers() {
                 .position(|got| *got == name)
                 .unwrap_or_else(|| panic!("`{name}` answers: {labels:?}"))
         };
-        assert!(idx("join") < idx("msg"), "{labels:?}");
+        assert!(idx("str") < idx("msg"), "{labels:?}");
 
         // References answer the declaration plus every use of the name at
         // the position; uses inside the ambient carry no URI and drop.
@@ -294,7 +294,7 @@ async fn the_handshake_diagnoses_and_answers() {
                 "textDocument/references",
                 &json!({
                     "textDocument": {"uri": uri},
-                    "position": {"line": 2, "character": 28},
+                    "position": {"line": 2, "character": 26},
                     "context": {"includeDeclaration": true},
                 }),
             ),
@@ -308,7 +308,7 @@ async fn the_handshake_diagnoses_and_answers() {
         assert_eq!(locations[0]["range"]["start"]["line"], 0);
         assert_eq!(locations[0]["range"]["start"]["character"], 6);
         assert_eq!(locations[1]["range"]["start"]["line"], 2);
-        assert_eq!(locations[1]["range"]["start"]["character"], 27);
+        assert_eq!(locations[1]["range"]["start"]["character"], 25);
 
         // Prepare-rename answers the name's range and spelling.
         send(
@@ -316,14 +316,14 @@ async fn the_handshake_diagnoses_and_answers() {
             &request(
                 8,
                 "textDocument/prepareRename",
-                &json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 28}}),
+                &json!({"textDocument": {"uri": uri}, "position": {"line": 2, "character": 26}}),
             ),
         )
         .await;
         let reply = expect(&mut client, Wanted::Id(8)).await;
         assert_eq!(reply["result"]["range"]["start"]["line"], 2);
-        assert_eq!(reply["result"]["range"]["start"]["character"], 27);
-        assert_eq!(reply["result"]["range"]["end"]["character"], 30);
+        assert_eq!(reply["result"]["range"]["start"]["character"], 25);
+        assert_eq!(reply["result"]["range"]["end"]["character"], 28);
         assert_eq!(reply["result"]["placeholder"], "msg");
 
         // Rename answers the edit set over the declaration and the use.
@@ -334,7 +334,7 @@ async fn the_handshake_diagnoses_and_answers() {
                 "textDocument/rename",
                 &json!({
                     "textDocument": {"uri": uri},
-                    "position": {"line": 2, "character": 28},
+                    "position": {"line": 2, "character": 26},
                     "newName": "greeting",
                 }),
             ),
@@ -348,11 +348,11 @@ async fn the_handshake_diagnoses_and_answers() {
         assert_eq!(edits[0]["range"]["start"]["line"], 0);
         assert_eq!(edits[0]["range"]["start"]["character"], 6);
         assert_eq!(edits[1]["range"]["start"]["line"], 2);
-        assert_eq!(edits[1]["range"]["start"]["character"], 27);
+        assert_eq!(edits[1]["range"]["start"]["character"], 25);
         assert_eq!(edits[1]["newText"], "greeting");
 
         // A rename of an ambient name answers an error, honestly worded:
-        // `join` lives in the stdlib ambient, which no document edits.
+        // `str` lives in the stdlib ambient, which no document edits.
         send(
             &mut client,
             &request(
@@ -596,7 +596,7 @@ async fn completion_answers_members_types_and_ranking() {
         for name in ["string", "point"] {
             assert!(labels.contains(&name), "`{name}` answers: {labels:?}");
         }
-        assert!(!labels.contains(&"join"), "value names stay out: {labels:?}");
+        assert!(!labels.contains(&"str"), "value names stay out: {labels:?}");
 
         // The typed prefix ranks the answer: the exact prefix first, the
         // word-boundary match next, the substring after, the rest last.
@@ -725,12 +725,15 @@ impl ImportCase {
     /// The case's document (its own URI spelling and source).
     fn document(self) -> (String, String) {
         let (name, source) = match self {
-            Self::Fresh => ("fresh", "const text: string = he\n"),
+            Self::Fresh => ("fresh", "const text: string = parse\n"),
             Self::Merge => (
                 "merge",
-                "import @std/io (println)\nconst text: string = he\n",
+                "import @std/io (println)\nconst text: string = parse\n",
             ),
-            Self::Picked => ("picked", "import @std (hex)\nconst text: string = he\n"),
+            Self::Picked => (
+                "picked",
+                "import @std (parse_json)\nconst text: string = parse\n",
+            ),
         };
         let uri = document_uri(&format!("ds_lsp_{name}"));
         (uri, source.to_owned())
@@ -764,7 +767,7 @@ async fn completion_offers_auto_imports_over_the_wire() {
         expect(&mut client, Wanted::Id(1)).await;
         send(&mut client, &notification("initialized", &json!({}))).await;
 
-        // The edit of the `hex` item in each document's answer.
+        // The edit of the `parse_json` item in each document's answer.
         for (id, case) in [ImportCase::Fresh, ImportCase::Merge, ImportCase::Picked]
             .into_iter()
             .enumerate()
@@ -804,7 +807,7 @@ async fn completion_offers_auto_imports_over_the_wire() {
                 .expect("completion answers a list");
             let item = items
                 .iter()
-                .find(|item| item["label"] == "hex")
+                .find(|item| item["label"] == "parse_json")
                 .expect("the exported ambient member answers");
             let edit = item["additionalTextEdits"]
                 .as_array()
@@ -817,7 +820,7 @@ async fn completion_offers_auto_imports_over_the_wire() {
                         json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}),
                         "{edit}"
                     );
-                    assert_eq!(edit["newText"], "import @std (hex)\n\n", "{edit}");
+                    assert_eq!(edit["newText"], "import @std (parse_json)\n\n", "{edit}");
                 },
                 ImportCase::Merge => {
                     let edit = edit.expect("the offer imports");
@@ -826,7 +829,7 @@ async fn completion_offers_auto_imports_over_the_wire() {
                         json!({"start": {"line": 0, "character": 23}, "end": {"line": 0, "character": 23}}),
                         "{edit}"
                     );
-                    assert_eq!(edit["newText"], ", hex", "{edit}");
+                    assert_eq!(edit["newText"], ", parse_json", "{edit}");
                 },
                 ImportCase::Picked => assert!(
                     edit.is_none(),

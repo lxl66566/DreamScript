@@ -140,19 +140,7 @@ impl FileSpans {
             self.name,
             self.len
         );
-        // Last line start <= byte_offset; starts[0] == 0 always satisfies it.
-        let line_idx = self.line_starts.partition_point(|&s| s <= byte_offset) - 1;
-        let col = self
-            .source
-            .get((self.line_starts[line_idx] as usize)..(byte_offset as usize))
-            .map_or_else(
-                || (byte_offset - self.line_starts[line_idx]) as usize,
-                |slice| slice.chars().count(),
-            );
-        Location {
-            line: u32::try_from(line_idx).expect("line index overflows u32") + 1,
-            col: u32::try_from(col + 1).expect("column overflows u32"),
-        }
+        position(&self.line_starts, &self.source, byte_offset)
     }
 }
 
@@ -330,13 +318,7 @@ impl Files {
             f.name,
             f.len
         );
-        // Last line start <= byte_offset; starts[0] == 0 always satisfies it.
-        let line_idx = f.line_starts.partition_point(|&s| s <= byte_offset) - 1;
-        let col = char_distance(&f.source, f.line_starts[line_idx], byte_offset);
-        Location {
-            line: u32::try_from(line_idx).expect("line index overflows u32") + 1,
-            col: u32::try_from(col + 1).expect("column overflows u32"),
-        }
+        position(&f.line_starts, &f.source, byte_offset)
     }
 
     /// Byte range of the 1-based `line`, excluding its terminator (`\n` or
@@ -377,6 +359,20 @@ pub(crate) fn char_distance(source: &str, from: u32, to: u32) -> usize {
     match source.get((from as usize)..(to as usize)) {
         Some(slice) => slice.chars().count(),
         None => (to - from) as usize,
+    }
+}
+
+/// The 1-based line and column of one bounds-checked byte offset: the
+/// registry and a detached bundle answer locations through this one
+/// spelling, so a stripped module's rendered positions cannot drift from
+/// a fresh registry read.
+fn position(line_starts: &[u32], source: &str, byte_offset: u32) -> Location {
+    // Last line start <= byte_offset; starts[0] == 0 always satisfies it.
+    let line_idx = line_starts.partition_point(|&start| start <= byte_offset) - 1;
+    let col = char_distance(source, line_starts[line_idx], byte_offset);
+    Location {
+        line: u32::try_from(line_idx).expect("line index overflows u32") + 1,
+        col: u32::try_from(col + 1).expect("column overflows u32"),
     }
 }
 
@@ -487,5 +483,27 @@ mod tests {
     #[should_panic(expected = "unknown FileId 7")]
     fn set_source_of_unknown_file_panics() {
         Files::new().set_source(FileId::new(7), "text");
+    }
+
+    /// A detached bundle answers the registry's own positions: the strip
+    /// path resolves spans through [`FileSpans`] while a fresh render reads
+    /// the registry, so the two spellings must agree at every offset —
+    /// including the mid-character ones the byte fallback covers and the
+    /// clamp past the end.
+    #[test]
+    fn file_spans_locations_agree_with_the_registry() {
+        let mut files = Files::new();
+        let source = "a\u{65e5}\r\nbb\n\nccc";
+        let file = files.add_source("m.ds", source);
+        let spans = files.file_spans(file);
+        for offset in 0..=u32::try_from(source.len()).expect("the fixture fits u32") {
+            assert_eq!(
+                spans.location(offset),
+                files.location(file, offset),
+                "offset {offset} of {source:?}"
+            );
+        }
+        let end = u32::try_from(source.len()).expect("the fixture fits u32");
+        assert_eq!(spans.location_clamped(u32::MAX), files.location(file, end));
     }
 }

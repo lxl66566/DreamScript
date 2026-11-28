@@ -112,6 +112,30 @@ fn one_package_pass_serves_every_definition() {
 }
 
 #[test]
+fn an_edit_elsewhere_re_derives_the_pass_and_renews_a_slice() {
+    // The grain story the crate docs state: the checker passes read the
+    // package expansion, so one edit anywhere re-derives them, and a
+    // definition's slice renews off the re-derived-but-equal pass value
+    // instead of recomputing.
+    let mut db = Db::new();
+    let a = db.add_file("a.ds", A);
+    let b = db.add_file("b.ds", B);
+    let _ = db.get::<BlockIndex>(a).unwrap();
+    let before = db.get::<TypeOf>(def(0, 1)).unwrap();
+    db.set_file_content(b, &B.replace("const answer = 42", "const answer = 43"))
+        .unwrap();
+    let after = db.get::<TypeOf>(def(0, 1)).unwrap();
+    assert_eq!(db.compute_count(&package()), 2, "the pass re-derives");
+    assert_eq!(
+        db.compute_count(&QueryKey::TypeOf(def(0, 1))),
+        1,
+        "the slice renews instead of recomputing"
+    );
+    assert_eq!(before.types, after.types);
+    assert_eq!(before.diags, after.diags);
+}
+
+#[test]
 fn memo_hits_share_their_payloads() {
     // A slice value carries arcs, so answering a read from the memo clones
     // pointers instead of the facts: the second read observes the same

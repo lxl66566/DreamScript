@@ -14,8 +14,8 @@ use ds_query::{
 /// borrowed handler call and its scope-exit deinit keep the walk's rows
 /// non-trivial.
 const MEMBER: &str = concat!(
-    "pub fn work(p: string) -> () {\n",
-    "  const h = open_file(p)\n",
+    "pub fn work(p: string) -> () | io_err {\n",
+    "  const h = open_file(p)?\n",
     "  close_file(h)\n",
     "}\n",
 );
@@ -24,13 +24,13 @@ const MEMBER: &str = concat!(
 /// pass re-derives (the expansion is its identity anchor) over the
 /// installed park.
 const MEMBER_EDIT: &str = concat!(
-    "pub fn work(p: string) -> () {\n",
-    "  const h = open_file(p)\n",
+    "pub fn work(p: string) -> () | io_err {\n",
+    "  const h = open_file(p)?\n",
     "  close_file(h)\n",
     "}\n",
     "##\n",
-    "pub fn more(p: string) -> () {\n",
-    "  const g = open_file(p)\n",
+    "pub fn more(p: string) -> () | io_err {\n",
+    "  const g = open_file(p)?\n",
     "  close_file(g)\n",
     "}\n",
 );

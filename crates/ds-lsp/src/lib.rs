@@ -106,7 +106,11 @@
 //!   accepts — and refuses, as does renaming the member it would need. Extern names refuse (they
 //!   are platform link spellings), and so does any edit reaching the ambient stdlib (no open
 //!   document carries it — including a trait member an ambient impl implements); references of an
-//!   ambient name answer only the open documents' uses.
+//!   ambient name answer only the open documents' uses. A name a dependency package exports refuses
+//!   the rename, naming that package: the session resolves the open documents' package alone, so
+//!   the declaring files are no open document and the dependents referencing the name carry no
+//!   loaded analysis — the cross-package scope needs a seam serving both, which the linked surface
+//!   the hover rides (rendered names alone) does not.
 //! * On-type formatting reformats the tightest declaration region the trigger names — the
 //!   declaration enclosing a typed newline or the one a typed `}` just closed — through `ds-fmt`'s
 //!   zero-option canonical form: the client's tab-size and insert-spaces options are unaccepted, a
@@ -114,11 +118,12 @@
 //!   edit covers the changed middle of the region alone, never the whole document.
 //! * `.dsi` hover serves three tiers: the checked type of the expression at the position, the `pub`
 //!   package declaration's signature line with its `///` doc run when the position names one, and —
-//!   for a name one of the package's imports selects that the session's package-free resolution
-//!   left unknown — the linked tier's line with its doc run from the embedder's surface provider,
-//!   both read off the `.dsi` artifact a run of the same package graph cached beside the dep's
-//!   compiled module (the ambient path answers through the ambient's own parse, never the
-//!   provider).
+//!   for a word the open members' imports select that the session's package-free resolution left
+//!   unknown — the linked tier's line with its doc run from the embedder's surface provider, both
+//!   read off the `.dsi` artifact a run of the same package graph cached beside the dep's compiled
+//!   module (the ambient path answers through the ambient's own parse, never the provider). The
+//!   hovered document's own import rows answer first, another open member's only behind them, so a
+//!   name two members import from different packages keeps the hovered file's binding.
 //! * Ambient stdlib names resolve (the ambient registers first), but the ambient file has no client
 //!   URI, so definitions pointing into it answer none.
 //! * Change and save notifications defer their diagnostics publish through a short trailing
@@ -621,12 +626,12 @@ mod tests {
     #[test]
     fn ambient_resolves_and_stays_filtered() {
         let mut session = Session::new();
-        // `join` is an ambient spelling; a document using it checks clean
-        // because the ambient resolves the name.
+        // `hex` lives on the int's member tier; a document calling it
+        // through the dot spelling checks clean through the ambient.
         let file = open(
             &mut session,
             "a.ds",
-            "const text: string = join([\"a\"], \"-\")\n",
+            "const n = 255\nconst text: string = n.hex()\n",
         );
         let diags = session.diagnostics(file).expect("the pass runs");
         assert!(diags.is_empty(), "{diags:?}");
@@ -823,17 +828,16 @@ mod tests {
         let file = open(
             &mut session,
             "a.ds",
-            "const text: string = join([\"a\"], \"-\")\n",
+            "const n = 255\nconst text: string = n.hex()\n",
         );
-        // `join` sits at chars 21..25; the cursor lands on its `o`.
+        // `hex` sits at chars 23..26 of the second line; the cursor lands
+        // on its `e`.
         let answer = session
-            .hover(Path::new("a.ds"), file, 0, 22)
+            .hover(Path::new("a.ds"), file, 1, 24)
             .expect("the pass runs")
             .expect("the call covers the position");
         assert!(
-            answer
-                .contents
-                .contains("pub extern fn join(parts: list[string], sep: char | string) -> string"),
+            answer.contents.contains("fn hex(self) -> string"),
             "{}",
             answer.contents
         );
@@ -1098,18 +1102,14 @@ mod tests {
             (link == "@std").then(|| {
                 std::sync::Arc::new(LinkedSurface {
                     signatures: std::collections::HashMap::from([(
-                        "join".to_owned(),
-                        "pub fn join(s: bogus) -> bogus".to_owned(),
+                        "str".to_owned(),
+                        "pub fn str(s: bogus) -> bogus".to_owned(),
                     )]),
                     docs: std::collections::HashMap::new(),
                 })
             })
         }));
-        let file = open(
-            &mut session,
-            "a.ds",
-            "const text: string = join([\"a\"], \"-\")\n",
-        );
+        let file = open(&mut session, "a.ds", "const text: string = str(1)\n");
         let answer = session
             .hover(Path::new("a.ds"), file, 0, 22)
             .expect("the pass runs")
@@ -1117,7 +1117,7 @@ mod tests {
         assert!(
             answer
                 .contents
-                .contains("pub extern fn join(parts: list[string], sep: char | string) -> string"),
+                .contains("pub extern fn str[t](v: t) -> string"),
             "the ambient path answers through the ambient's own parse: {}",
             answer.contents
         );
@@ -1141,6 +1141,41 @@ mod tests {
                 answer.contents
             );
         }
+    }
+
+    /// Two open members importing one name from different packages: the
+    /// hovered document's own import is the binder the checker would
+    /// resolve, whichever member was opened first.
+    #[test]
+    fn the_hovered_documents_own_import_binds_the_linked_name() {
+        let mut session = Session::with_linked(std::sync::Arc::new(|_doc, link| {
+            let line = match link {
+                "@first" => "pub fn pick(n: int) -> int",
+                "@second" => "pub fn pick(s: string) -> string",
+                _ => return None,
+            };
+            Some(std::sync::Arc::new(LinkedSurface {
+                signatures: std::collections::HashMap::from([("pick".to_owned(), line.to_owned())]),
+                docs: std::collections::HashMap::new(),
+            }))
+        }));
+        // The other member opens first, binding `pick` elsewhere: the
+        // hovered document's own row still answers its own package.
+        let _ = open(&mut session, "other.ds", "import @first (pick)\n");
+        let file = open(
+            &mut session,
+            "main.ds",
+            "import @second (pick)\n\nfn main() -> int {\n  pick(\"a\")\n}\n",
+        );
+        let answer = session
+            .hover(Path::new("main.ds"), file, 3, 4)
+            .expect("the pass runs")
+            .expect("the linked tier answers");
+        assert!(
+            answer.contents.contains("pub fn pick(s: string) -> string"),
+            "the document's own import binds the name: {}",
+            answer.contents
+        );
     }
 
     /// Completion answers the names visible at the position: the
@@ -1569,12 +1604,16 @@ mod tests {
     #[test]
     fn auto_import_offers_the_exported_ambient_members() {
         let mut session = Session::new();
-        let file = open(&mut session, "a.ds", "fn probe() -> string {\n  he\n}\n");
-        // The cursor sits right after the typed prefix `he` on line 1.
-        let items = session.completion(file, 1, 4).expect("the pass runs");
+        let file = open(
+            &mut session,
+            "a.ds",
+            "fn probe() -> json | parse_err {\n  parse\n}\n",
+        );
+        // The cursor sits right after the typed prefix `parse` on line 1.
+        let items = session.completion(file, 1, 7).expect("the pass runs");
         let item = items
             .iter()
-            .find(|item| item.label == "hex")
+            .find(|item| item.label == "parse_json")
             .expect("the exported ambient member answers");
         let edits = item
             .additional_text_edits
@@ -1585,11 +1624,12 @@ mod tests {
             edits[0].range,
             lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 0))
         );
-        assert_eq!(edits[0].new_text, "import @std (hex)\n\n");
+        assert_eq!(edits[0].new_text, "import @std (parse_json)\n\n");
         // Accepting the offer — the client inserts the name and applies
         // the edit — parses and validates clean: the row selects a `pub`
         // ambient member.
-        let accepted = "import @std (hex)\n\nfn probe() -> string {\n  hex(255)\n}\n";
+        let accepted = "import @std (parse_json)\n\nfn probe() -> json | parse_err {\n  \
+                        parse_json(\"{}\")\n}\n";
         session
             .set(Path::new("a.ds"), accepted)
             .expect("the accept applies");
@@ -1620,13 +1660,13 @@ mod tests {
         let file = open(
             &mut session,
             "a.ds",
-            "import @std/io (println)\nconst text: string = he\n",
+            "import @std/io (println)\nconst j = parse\n",
         );
         // The cursor sits right after the typed prefix on line 1.
-        let items = session.completion(file, 1, 23).expect("the pass runs");
+        let items = session.completion(file, 1, 15).expect("the pass runs");
         let item = items
             .iter()
-            .find(|item| item.label == "hex")
+            .find(|item| item.label == "parse_json")
             .expect("the exported ambient member answers");
         let edits = item
             .additional_text_edits
@@ -1637,8 +1677,8 @@ mod tests {
             lsp::Range::new(lsp::Position::new(0, 23), lsp::Position::new(0, 23)),
             "the edit anchors after the row's last selection"
         );
-        assert_eq!(edits[0].new_text, ", hex");
-        let accepted = "import @std/io (println, hex)\nconst text: string = hex(255)\n";
+        assert_eq!(edits[0].new_text, ", parse_json");
+        let accepted = "import @std/io (println, parse_json)\nconst j = parse_json(\"{}\")\n";
         session
             .set(Path::new("a.ds"), accepted)
             .expect("the accept applies");
@@ -1655,29 +1695,29 @@ mod tests {
     #[test]
     fn auto_import_stays_off_behind_resolved_positions() {
         let mut session = Session::new();
-        // The file's row already selects `hex`: the item answers
+        // The file's row already selects `parse_json`: the item answers
         // plain, nothing to import.
         let file = open(
             &mut session,
             "a.ds",
-            "import @std (hex)\n\nconst text: string = he\n",
+            "import @std (parse_json)\n\nfn probe() -> string {\n  parse\n}\n",
         );
-        let items = session.completion(file, 2, 23).expect("the pass runs");
+        let items = session.completion(file, 3, 7).expect("the pass runs");
         let item = items
             .iter()
-            .find(|item| item.label == "hex")
+            .find(|item| item.label == "parse_json")
             .expect("the name answers");
         assert!(
             item.additional_text_edits.is_none(),
             "an already-imported name carries no edit: {item:?}"
         );
         // A resolved prefix: the typed prefix spells the visible
-        // `hex` itself.
-        let file = open(&mut session, "b.ds", "const text: string = hex\n");
-        let items = session.completion(file, 0, 26).expect("the pass runs");
+        // `parse_json` itself.
+        let file = open(&mut session, "b.ds", "const j = parse_json\n");
+        let items = session.completion(file, 0, 20).expect("the pass runs");
         let item = items
             .iter()
-            .find(|item| item.label == "hex")
+            .find(|item| item.label == "parse_json")
             .expect("the name answers");
         assert!(
             item.additional_text_edits.is_none(),
@@ -1694,11 +1734,11 @@ mod tests {
         );
         // A member position never takes the tier — the unchecked-dot
         // fallback included: importing a name serves no dot.
-        let file = open(&mut session, "d.ds", "const broken = missing.he\n");
-        let items = session.completion(file, 0, 25).expect("the pass runs");
+        let file = open(&mut session, "d.ds", "const broken = missing.par\n");
+        let items = session.completion(file, 0, 24).expect("the pass runs");
         let item = items
             .iter()
-            .find(|item| item.label == "hex")
+            .find(|item| item.label == "parse_json")
             .expect("the scope answer serves the fallback");
         assert!(
             item.additional_text_edits.is_none(),
@@ -1771,13 +1811,13 @@ mod tests {
         let file = open(
             &mut session,
             "b.ds",
-            "fn shout() -> string {\n  hex(255)\n}\n",
+            "fn shout() -> string {\n  str(1)\n}\n",
         );
-        // The cursor sits right after the exact spelling `hex`.
+        // The cursor sits right after the exact spelling `str`.
         let items = session.completion(file, 1, 5).expect("the pass runs");
         let item = items
             .iter()
-            .find(|item| item.label == "hex")
+            .find(|item| item.label == "str")
             .expect("the face is visible under the session registration");
         assert!(
             item.additional_text_edits.is_none(),
@@ -1880,21 +1920,7 @@ mod tests {
             items.iter().all(|item| item.label != "row"),
             "an already-selected member offers nothing: {items:?}"
         );
-        // The migrated string face's member offers the same way: the
-        // face's names left the shrunk core, so the table's composed
-        // half serves each behind any prefix it matches.
-        let file = open(&mut session, "e.ds", "fn probe() -> string {\n  he\n}\n");
-        let items = session.completion(file, 1, 4).expect("the pass runs");
-        let item = items
-            .iter()
-            .find(|item| item.label == "hex")
-            .expect("the string face's member offers");
-        let edits = item
-            .additional_text_edits
-            .as_ref()
-            .expect("the offer imports");
-        assert_eq!(edits[0].new_text, "import @std (hex)\n\n");
-        // The json face's members ride the same half.
+        // The json face's members ride the composed half.
         let file = open(
             &mut session,
             "f.ds",
@@ -2329,6 +2355,93 @@ mod tests {
                 assert!(message.contains("not a fresh identifier"), "{message}");
             },
             other => panic!("a keyword name refuses: {other:?}"),
+        }
+    }
+
+    /// A name a dependency package exports refuses the rename, naming
+    /// the declaring package: that package's own files are no open
+    /// documents and the dependents referencing the name carry no loaded
+    /// analysis, so the cross-package edit set is not derivable.
+    #[test]
+    fn rename_refuses_a_dependency_export_naming_its_package() {
+        let mut session = linking_session();
+        let (file, uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "import @lib (pick)\n\nconst base = 1\nfn uses() -> int {\n  base + pick(3)\n}\n",
+        );
+        // The selection, the use, and the position just past the name
+        // refuse alike, both requests carrying the same message.
+        for (line, character) in [(0, 15), (4, 10), (4, 13)] {
+            match session
+                .prepare_rename(file, line, character)
+                .expect("the pass runs")
+            {
+                RenameAnswer::Refused(message) => {
+                    assert!(message.contains("@lib"), "{message}");
+                    assert!(message.contains("cross-package"), "{message}");
+                },
+                other => panic!("the dependency's export refuses: {other:?}"),
+            }
+            match session
+                .rename(file, line, character, "take")
+                .expect("the pass runs")
+            {
+                RenameAnswer::Refused(message) => {
+                    assert!(message.contains("@lib"), "{message}");
+                    assert!(message.contains("cross-package"), "{message}");
+                },
+                other => panic!("the dependency's export refuses the rename: {other:?}"),
+            }
+        }
+        // A name the session resolves beside the import keeps the
+        // single-package answer: the local binding and its own use edit
+        // alone.
+        match session
+            .rename(file, 2, 8, "foundation")
+            .expect("the pass runs")
+        {
+            RenameAnswer::Edit(edit) => {
+                let changes = edit.changes.expect("the edit carries changes");
+                assert_eq!(changes.len(), 1, "{changes:?}");
+                let edits = &changes[&uri];
+                assert_eq!(edits.len(), 2, "{edits:?}");
+                assert_eq!(edits[0].range.start, lsp::Position::new(2, 6));
+                assert_eq!(edits[1].range.start, lsp::Position::new(4, 2));
+            },
+            other => panic!("a local name renames: {other:?}"),
+        }
+    }
+
+    /// A word only another open member's import selects serves hover
+    /// through the cross-document fallback, and rename answers the same
+    /// resolution: the cross-package refusal naming the declaring package,
+    /// never the "names no definition or use" refusal.
+    #[test]
+    fn rename_refuses_a_name_bound_by_another_members_import() {
+        let mut session = linking_session();
+        // The selection sits in the other member alone: the hovered
+        // document's own import rows select nothing.
+        let _ = open(&mut session, "other.ds", "import @lib (pick)\n");
+        let (file, _uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "fn uses() -> int {\n  pick(3)\n}\n",
+        );
+        // The use sits at line 1 chars 2..6; the cursor lands on its `i`.
+        match session.prepare_rename(file, 1, 4).expect("the pass runs") {
+            RenameAnswer::Refused(message) => {
+                assert!(message.contains("@lib"), "{message}");
+                assert!(message.contains("cross-package"), "{message}");
+            },
+            other => panic!("the other member's import names the package: {other:?}"),
+        }
+        match session.rename(file, 1, 4, "take").expect("the pass runs") {
+            RenameAnswer::Refused(message) => {
+                assert!(message.contains("@lib"), "{message}");
+                assert!(message.contains("cross-package"), "{message}");
+            },
+            other => panic!("the cross-package edit refuses: {other:?}"),
         }
     }
 

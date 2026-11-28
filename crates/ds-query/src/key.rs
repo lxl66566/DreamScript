@@ -92,8 +92,10 @@ pub enum QueryKey {
     ParseFile(FileId),
     /// Map a file's byte spans to its `##` blocks.
     BlockIndex(FileId),
-    /// The source text of one block; the seam downstream block-keyed queries
-    /// depend on so file edits invalidate at block grain.
+    /// The source text of one block: the renewal seam a block-grain
+    /// consumer reads, so an edit elsewhere in the file renews (not
+    /// invalidates) that reader. No consumer at this grain exists yet (see
+    /// the crate docs).
     BlockSource(BlockId),
     /// One file's local scope frames: the value scopes the resolver walks
     /// (function and lambda parameters, block bindings, match-arm and

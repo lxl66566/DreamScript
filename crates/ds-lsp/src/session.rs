@@ -110,6 +110,15 @@ impl Session {
         self.docs.get(path).map(|doc| doc.file)
     }
 
+    /// The on-disk path of one file id, when the document was ever
+    /// opened (the ambient answers none).
+    pub(super) fn path(&self, file: FileId) -> Option<&Path> {
+        self.docs
+            .iter()
+            .find(|(_, doc)| doc.file == file)
+            .map(|(path, _)| path.as_path())
+    }
+
     /// The client URI of one file id, when the document was ever opened
     /// (the ambient answers none, so definitions into it stay honest).
     pub(super) fn uri(&self, file: FileId) -> Option<lsp::Url> {
