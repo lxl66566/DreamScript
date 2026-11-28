@@ -16,7 +16,7 @@
 //! ```text
 //! offset  size  field
 //! 0       4     magic "\0DSM"
-//! 4       1     format version (currently 5)
+//! 4       1     format version (currently 6)
 //! 5       1     target class: 0 = bytecode, 1 = wasm, 2 = triple
 //! 6       1     flags bitset: bit0 STRIP, bit1 FFI_USED, bit2 HAS_JIT_METADATA
 //! 7       1     collector flags (reserved; bit 0 = two-hook interface active)
@@ -48,8 +48,9 @@
 //! a return-marshaling byte: 0 the absent word, 1 int, 2 float, 3 bool).
 //!
 //! The section directory lists kinds in the writer's canonical order
-//! (blocks, constants, type metadata, effect rows, then optionally debug
-//! spans), and payloads tile the region after the directory exactly, in
+//! (blocks, constants, type metadata, effect rows, templates, then
+//! optionally debug spans), and payloads tile the region after the
+//! directory exactly, in
 //! directory order: no gaps, no overlaps, no trailing bytes. This is the
 //! writer's layout, and the reader enforces both, so every accepted file
 //! is byte-identical to its re-serialization by construction.
@@ -147,7 +148,7 @@ pub use header::{CollectorHooks, Dep, Flags, SectionKind, TargetClass};
 pub use mmap::{LoadError, MappedModule, read_mmap};
 pub use module::{
     Constant, EvidenceChain, FuncRefKey, FuncSpans, Function, FunctionError, MemberTag, Module,
-    SpanLocation, SpanRegion, SpanTable,
+    SpanLocation, SpanRegion, SpanTable, Template,
 };
 pub use read::{ReadError, read, read_checked};
 pub use write::write;
@@ -168,5 +169,8 @@ pub const MAGIC: [u8; 4] = *b"\0DSM";
 /// constants-pool kind (tag 5) joined under version 4 without a bump —
 /// a reader that predates it rejects the unknown tag as malformed data,
 /// never misreads the entry. Version 5
-/// drops the entry staging table. Files of older versions are rejected.
-pub const FORMAT_VERSION: u8 = 5;
+/// drops the entry staging table. Version 6 adds the templates section
+/// (payload version 1), which carries each declared generic body's
+/// derive-expanded tree beside the lowered bodies. Files of older
+/// versions are rejected.
+pub const FORMAT_VERSION: u8 = 6;

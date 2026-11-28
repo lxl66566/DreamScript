@@ -212,6 +212,37 @@ mod tests {
         );
     }
 
+    /// The artifact carries each declared generic body's template: the
+    /// derive-expanded tree a dependent package re-instantiates the body
+    /// over its own call sites from, beside the lowered bodies, and the
+    /// span-keyed checked records the replay reads the tree under. The
+    /// trees decode back to the fns' lambdas, so the payload is the
+    /// expanded tree and never an opaque token.
+    #[test]
+    fn the_artifact_carries_the_generic_bodies_templates() {
+        let module = resident().expect("the embedded artifact verifies");
+        let mut named: Vec<&str> = module
+            .templates()
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect();
+        named.sort_unstable();
+        assert_eq!(named, ["scan", "select_race"]);
+        for row in module.templates() {
+            assert_eq!(row.file, ds_stdlib::AMBIENT_FILE);
+            assert!(
+                !row.records.is_empty(),
+                "the body's checked records ride beside its tree"
+            );
+            let tree: ds_parse::Expr =
+                postcard::from_bytes(&row.tree).expect("the template tree decodes");
+            assert!(
+                matches!(tree, ds_parse::Expr::Lambda { .. }),
+                "a template is the generic body's own lambda"
+            );
+        }
+    }
+
     /// Every refusal in the miss matrix, each over bytes the run path
     /// could plausibly hold: a wrong identity (a stale artifact), a
     /// truncated file, a corrupt payload, a foreign module name, a stale

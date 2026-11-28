@@ -37,19 +37,21 @@ pub enum Constant {
     },
     /// A bound extern's C-ABI callee: the `[artifacts]` name whose
     /// installed library owns the symbol, the symbol's position in that
-    /// library's export enumeration, and the return's marshaling word —
-    /// a scalar word or the absent word a unit return rides. The
-    /// parameters marshal per the staged words' own kinds (the lowering
-    /// proved the written signature inside the marshaling slice ahead
-    /// of the run), so only the return needs a payload of its own.
+    /// library's export enumeration, and the return's marshaling shape —
+    /// a scalar word, the `string`/`bytes` (pointer, length) pair, or the
+    /// absent word a unit return rides. The parameters marshal by the
+    /// staged words' own kinds (the lowering proved the written signature
+    /// inside the marshaling slice ahead of the run), so only the return
+    /// needs a payload of its own.
     Bound {
         /// The artifact's manifest name: the bound module the run
         /// installs the library's symbol table under.
         module: String,
         /// The symbol's index in the artifact's export enumeration.
         index: u32,
-        /// The return's marshaling word: the absent word (`unit`), or
-        /// the scalar `int`/`bool`/`float` word.
+        /// The return's marshaling shape: the absent word (`unit`), the
+        /// scalar `int`/`bool`/`float` word, or the `string`/`bytes`
+        /// pair the interpreter copies into its own heap.
         ret: BoundRet,
     },
 }
@@ -145,6 +147,26 @@ pub struct MemberTag {
     pub name: String,
     /// The module-wide tag id.
     pub id: u8,
+}
+
+/// One generic body's template: the derive-expanded tree the producer
+/// lowered the body from, so a consumer re-instantiates the body over its
+/// own call sites through the same lowering path. The rows ride beside
+/// the function table rather than inside it, because a generic body holds
+/// no table entry of its own — its instances do.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Template {
+    /// The declared body's plan name: the source name of a free
+    /// generic fn (the only bodies the rows carry today).
+    pub name: String,
+    /// The declaring file's name, the file the tree's spans address.
+    pub file: String,
+    /// The derive-expanded body tree, postcard-encoded by the producer.
+    pub tree: Vec<u8>,
+    /// The span-keyed checked-records bundle the replay reads the tree
+    /// under. Reserved by the template payload's version 1: the replay
+    /// slice encodes it, and the reader treats the bytes as opaque.
+    pub records: Vec<u8>,
 }
 
 /// A source position the span table names: the file table's index plus a
@@ -377,19 +399,29 @@ pub(crate) const fn slot_tag(slot: SlotType) -> u8 {
     }
 }
 
-/// One bound extern's return word as a compact byte: `Unit` rides
+/// One bound extern's return as a compact byte: `Unit` rides
 /// the tag no [`SlotType`] spells (`slot_tag`'s I32 byte, a kind the
 /// bound return never legally held), the scalar words their own
 /// [`slot_tag`] bytes — so an artifact the scalar round wrote decodes
-/// unchanged over the richer vocabulary.
+/// unchanged over the richer vocabulary — and the pair answers the two
+/// bytes past every slot tag.
 pub(crate) const fn bound_ret_tag(ret: BoundRet) -> u8 {
     match ret {
         BoundRet::Unit => 0,
         BoundRet::Int => slot_tag(SlotType::I64),
         BoundRet::Bool => slot_tag(SlotType::Bool),
         BoundRet::Float => slot_tag(SlotType::F64),
+        BoundRet::Str => PAIR_STR_TAG,
+        BoundRet::Bytes => PAIR_BYTES_TAG,
     }
 }
+
+/// The `string` return's compact byte: past every [`SlotType`] tag, so
+/// no slot spelling collides with it.
+const PAIR_STR_TAG: u8 = 8;
+
+/// The `bytes` return's compact byte, beside the string one.
+const PAIR_BYTES_TAG: u8 = 9;
 
 /// Parses a bound return's compact byte; `None` for unknown tags.
 pub(crate) const fn bound_ret_from_tag(tag: u8) -> Option<BoundRet> {
@@ -398,6 +430,8 @@ pub(crate) const fn bound_ret_from_tag(tag: u8) -> Option<BoundRet> {
         1 => Some(BoundRet::Int),
         2 => Some(BoundRet::Float),
         3 => Some(BoundRet::Bool),
+        PAIR_STR_TAG => Some(BoundRet::Str),
+        PAIR_BYTES_TAG => Some(BoundRet::Bytes),
         _ => None,
     }
 }
@@ -446,6 +480,8 @@ pub struct Module {
     pub(crate) chains: Vec<EvidenceChain>,
     /// The tag table (member atom name to tag id), in first-use order.
     pub(crate) tags: Vec<MemberTag>,
+    /// The generic bodies' templates, in plan order.
+    pub(crate) templates: Vec<Template>,
     /// `None` means the module carries no pc-to-span section.
     pub(crate) pc_spans: Option<SpanTable>,
 }
@@ -469,6 +505,7 @@ impl Module {
             functions: Vec::new(),
             chains: Vec::new(),
             tags: Vec::new(),
+            templates: Vec::new(),
             pc_spans: None,
         }
     }
@@ -640,6 +677,30 @@ impl Module {
             decl: decl.into(),
             name: name.into(),
             id,
+        });
+        self
+    }
+
+    /// The generic bodies' templates, in plan order.
+    #[must_use]
+    pub fn templates(&self) -> &[Template] {
+        &self.templates
+    }
+
+    /// Appends one generic body's template.
+    #[must_use]
+    pub fn with_template(
+        mut self,
+        name: impl Into<String>,
+        file: impl Into<String>,
+        tree: Vec<u8>,
+        records: Vec<u8>,
+    ) -> Self {
+        self.templates.push(Template {
+            name: name.into(),
+            file: file.into(),
+            tree,
+            records,
         });
         self
     }

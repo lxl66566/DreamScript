@@ -147,6 +147,19 @@ fn random_module(u: &mut Unstructured) -> Module {
     for id in 0..u8::arbitrary(u).unwrap_or(0) % 5 {
         module = module.with_tag(random_string(u, 10), random_string(u, 10), id);
     }
+    // The templates section: each declared generic body's tree and
+    // checked-records payloads are opaque to this format.
+    for index in 0..u8::arbitrary(u).unwrap_or(0) % 3 {
+        let tree_len = u8::arbitrary(u).unwrap_or(0) % 8;
+        let tree: Vec<u8> = (0..tree_len)
+            .map(|_| u8::arbitrary(u).unwrap_or(0))
+            .collect();
+        let records_len = u8::arbitrary(u).unwrap_or(0) % 8;
+        let records: Vec<u8> = (0..records_len)
+            .map(|_| u8::arbitrary(u).unwrap_or(0))
+            .collect();
+        module = module.with_template(format!("generic{index}"), "fuzz.ds", tree, records);
+    }
     let rows = u8::arbitrary(u).unwrap_or(0) % 9;
     if rows > 0 {
         let mut regions = Vec::new();

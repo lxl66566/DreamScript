@@ -50,11 +50,13 @@ use ds_check::{AtomKind, InstanceId, Universe};
 mod data;
 mod decode;
 mod encode;
+mod records;
 mod serve;
 
 pub use data::*;
 pub use decode::*;
 pub use encode::*;
+pub use records::*;
 pub use serve::*;
 
 /// The artifact header: the 16-byte source hash followed by the

@@ -1,6 +1,8 @@
 //! Validating reader: rejects every corruption class with a typed
 //! [`ReadError`] that maps to a structured ds-diag [`Diagnostic`].
 
+use std::collections::HashSet;
+
 use ds_abi::{FrameLayout, Inst};
 use ds_diag::{Diagnostic, ErrorCode, FileId, Span};
 
@@ -10,9 +12,9 @@ use crate::{
     header::{CollectorHooks, Dep, Flags, SectionKind, TargetClass},
     module::{
         Constant, EvidenceChain, FuncRefKey, FuncSpans, Function, MemberTag, Module, SpanLocation,
-        SpanRegion, SpanTable, bound_ret_from_tag, jump_target_of, slot_from_tag,
+        SpanRegion, SpanTable, Template, bound_ret_from_tag, jump_target_of, slot_from_tag,
     },
-    write::{BLOCKS_PAYLOAD_VERSION, SPANS_PAYLOAD_VERSION},
+    write::{BLOCKS_PAYLOAD_VERSION, SPANS_PAYLOAD_VERSION, TEMPLATES_PAYLOAD_VERSION},
 };
 
 /// Everything that can be wrong with a dsmod byte stream.
@@ -230,7 +232,7 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
 
     // Section directory: (kind byte offset, kind, payload offset, length).
     let section_count = p.count()?;
-    let mut sections: [Option<(usize, usize)>; 5] = [None; 5];
+    let mut sections: [Option<(usize, usize)>; 6] = [None; 6];
     let mut entries: Vec<(usize, SectionKind, usize, usize)> =
         Vec::with_capacity(p.capacity_for(section_count, 3));
     for _ in 0..section_count {
@@ -261,6 +263,7 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
         SectionKind::Constants,
         SectionKind::TypeMetadata,
         SectionKind::EffectRows,
+        SectionKind::Templates,
     ] {
         if sections[kind.index()].is_none() {
             return Err(ReadError::MissingSection { kind });
@@ -268,7 +271,7 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
     }
     // Canonical kind order: the writer emits kinds in `SectionKind::ALL`
     // order (DebugSpans last and optional), and a directory holds at most
-    // five distinct kinds, so zipping against `ALL` walks every entry.
+    // six distinct kinds, so zipping against `ALL` walks every entry.
     // Transposed rows with equal-length payloads still tile below, but the
     // writer re-emits canonical order, so they must not be accepted.
     for (&(at, kind, ..), &expected) in entries.iter().zip(SectionKind::ALL.iter()) {
@@ -306,6 +309,8 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
         let (offset, len) = sections[kind.index()].expect("checked above");
         parse_placeholder(bytes, offset, len)?;
     }
+    let (offset, len) = sections[SectionKind::Templates.index()].expect("checked above");
+    let templates = parse_templates(bytes, offset, len)?;
     let pc_spans = sections[SectionKind::DebugSpans.index()]
         .map(|(offset, len)| {
             let code_lens: Vec<u32> = functions
@@ -329,8 +334,50 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
         functions,
         chains,
         tags,
+        templates,
         pc_spans,
     })
+}
+
+/// Parses the templates payload, version 1: per declared generic body
+/// its plan name, declaring file name, derive-expanded tree, and
+/// checked-records bundle. The names name a declared body the function
+/// table addresses only through its instances, so they must be unique;
+/// the tree and records payloads are opaque here (the producer encodes
+/// them, the consumer decodes them) and the reader only bounds them.
+fn parse_templates(bytes: &[u8], offset: usize, len: usize) -> Result<Vec<Template>, ReadError> {
+    let mut p = Cursor::section(bytes, offset, len);
+    if p.u8()? != TEMPLATES_PAYLOAD_VERSION {
+        return Err(malformed(offset, "unsupported section payload version"));
+    }
+    let count = p.count()?;
+    let mut templates = Vec::with_capacity(p.capacity_for(count, 8));
+    let mut seen: HashSet<&str> = HashSet::with_capacity(count);
+    for _ in 0..count {
+        let name_at = p.abs();
+        let name = p.utf8()?;
+        if name.is_empty() {
+            return Err(malformed(name_at, "an empty template name"));
+        }
+        if !seen.insert(name) {
+            return Err(malformed(name_at, "a repeated template name"));
+        }
+        let file_at = p.abs();
+        let file = p.utf8()?;
+        if file.is_empty() {
+            return Err(malformed(file_at, "an empty template file name"));
+        }
+        let tree = p.bytes()?.to_vec();
+        let records = p.bytes()?.to_vec();
+        templates.push(Template {
+            name: name.to_owned(),
+            file: file.to_owned(),
+            tree,
+            records,
+        });
+    }
+    p.exhausted("trailing bytes in templates section")?;
+    Ok(templates)
 }
 
 /// Like [`read`], then verifies the checked source hash against `source`
@@ -538,7 +585,7 @@ fn parse_blocks(
     }
     let tag_count = p.count()?;
     let mut tags = Vec::with_capacity(p.capacity_for(tag_count, 2));
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = HashSet::new();
     for _ in 0..tag_count {
         let decl = p.utf8()?.to_owned();
         let name = p.utf8()?.to_owned();
@@ -786,6 +833,11 @@ impl<'a> Cursor<'a> {
     /// A count or offset field: a uleb small enough to address memory.
     fn count(&mut self) -> Result<usize, ReadError> {
         usize::try_from(self.uleb()?).map_err(|_| ReadError::MalformedUleb { at: self.abs() - 1 })
+    }
+
+    fn bytes(&mut self) -> Result<&'a [u8], ReadError> {
+        let len = self.count()?;
+        self.take(len)
     }
 
     fn utf8(&mut self) -> Result<&'a str, ReadError> {

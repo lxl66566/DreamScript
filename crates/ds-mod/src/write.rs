@@ -5,8 +5,8 @@ use crate::{
     FORMAT_VERSION, MAGIC,
     header::{SectionKind, TargetClass},
     module::{
-        Constant, EvidenceChain, FuncRefKey, Function, MemberTag, Module, SpanTable, bound_ret_tag,
-        slot_tag,
+        Constant, EvidenceChain, FuncRefKey, Function, MemberTag, Module, SpanTable, Template,
+        bound_ret_tag, slot_tag,
     },
     varint::{put_uleb, uleb_len},
 };
@@ -17,6 +17,11 @@ use crate::{
 /// entry staging table; version 5 carries each tag
 /// row's declaring declaration name beside the label.
 pub(crate) const BLOCKS_PAYLOAD_VERSION: u8 = 5;
+
+/// The templates section's payload version: one row per declared generic
+/// body. Version 1 is the section's first producer; a later reshape
+/// bumps it.
+pub(crate) const TEMPLATES_PAYLOAD_VERSION: u8 = 1;
 
 /// The debug-spans section's payload version: the pc-to-span table's
 /// encoding (the file table plus per-function regions). Version 1 is
@@ -34,7 +39,7 @@ pub fn write(module: &Module) -> Vec<u8> {
     // allocated once at its exact length and every payload lands in it
     // directly.
     let placeholder_len = measure(placeholder_into);
-    let mut entries: Vec<(SectionKind, usize)> = Vec::with_capacity(5);
+    let mut entries: Vec<(SectionKind, usize)> = Vec::with_capacity(6);
     entries.push((
         SectionKind::Blocks,
         measure(|out| {
@@ -47,6 +52,10 @@ pub fn write(module: &Module) -> Vec<u8> {
     ));
     entries.push((SectionKind::TypeMetadata, placeholder_len));
     entries.push((SectionKind::EffectRows, placeholder_len));
+    entries.push((
+        SectionKind::Templates,
+        measure(|out| templates_into(out, module.templates())),
+    ));
     if let Some(spans) = module.pc_spans() {
         entries.push((
             SectionKind::DebugSpans,
@@ -109,6 +118,7 @@ pub fn write(module: &Module) -> Vec<u8> {
             },
             SectionKind::Constants => constants_into(&mut out, module.constants()),
             SectionKind::TypeMetadata | SectionKind::EffectRows => placeholder_into(&mut out),
+            SectionKind::Templates => templates_into(&mut out, module.templates()),
             SectionKind::DebugSpans => {
                 let spans = module
                     .pc_spans()
@@ -209,8 +219,12 @@ fn header_into<S: Sink>(out: &mut S, module: &Module) {
 }
 
 fn put_str<S: Sink>(out: &mut S, s: &str) {
-    out.uleb(uleb64(s.len()));
-    out.put(s.as_bytes());
+    put_bytes(out, s.as_bytes());
+}
+
+fn put_bytes<S: Sink>(out: &mut S, bytes: &[u8]) {
+    out.uleb(uleb64(bytes.len()));
+    out.put(bytes);
 }
 
 /// Versioned placeholder payload for the type-metadata and effect-rows
@@ -266,6 +280,20 @@ fn blocks_into<S: Sink>(
         put_str(out, &tag.decl);
         put_str(out, &tag.name);
         out.uleb(u64::from(tag.id));
+    }
+}
+
+/// The templates payload, version 1: per declared generic body its plan
+/// name, its declaring file name, the derive-expanded tree, and the
+/// checked-records bundle (opaque here; the replay slice encodes it).
+fn templates_into<S: Sink>(out: &mut S, templates: &[Template]) {
+    out.push(TEMPLATES_PAYLOAD_VERSION);
+    out.uleb(uleb64(templates.len()));
+    for template in templates {
+        put_str(out, &template.name);
+        put_str(out, &template.file);
+        put_bytes(out, &template.tree);
+        put_bytes(out, &template.records);
     }
 }
 

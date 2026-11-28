@@ -129,11 +129,11 @@ pub struct Dep {
     pub content_hash: Hash128,
 }
 
-/// The five section kinds of the section directory.
+/// The six section kinds of the section directory.
 ///
 /// Blocks, type metadata, and effect rows are versioned placeholder
-/// payloads completed inside the locked framing; constants are locked; debug spans are
-/// the only strippable section.
+/// payloads completed inside the locked framing; constants and templates
+/// are locked; debug spans are the only strippable section.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum SectionKind {
     /// Typed register bytecode blocks (placeholder payload).
@@ -144,17 +144,20 @@ pub enum SectionKind {
     TypeMetadata,
     /// Effect row table (placeholder payload).
     EffectRows,
+    /// Generic bodies' templates (locked payload).
+    Templates,
     /// Strippable byte-offset debug spans.
     DebugSpans,
 }
 
 impl SectionKind {
     /// Every kind, in wire (canonical writer) order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Blocks,
         Self::Constants,
         Self::TypeMetadata,
         Self::EffectRows,
+        Self::Templates,
         Self::DebugSpans,
     ];
 
@@ -166,7 +169,8 @@ impl SectionKind {
             Self::Constants => 1,
             Self::TypeMetadata => 2,
             Self::EffectRows => 3,
-            Self::DebugSpans => 4,
+            Self::Templates => 4,
+            Self::DebugSpans => 5,
         }
     }
 
@@ -178,7 +182,8 @@ impl SectionKind {
             1 => Some(Self::Constants),
             2 => Some(Self::TypeMetadata),
             3 => Some(Self::EffectRows),
-            4 => Some(Self::DebugSpans),
+            4 => Some(Self::Templates),
+            5 => Some(Self::DebugSpans),
             _ => None,
         }
     }
@@ -191,7 +196,8 @@ impl SectionKind {
             Self::Constants => 1,
             Self::TypeMetadata => 2,
             Self::EffectRows => 3,
-            Self::DebugSpans => 4,
+            Self::Templates => 4,
+            Self::DebugSpans => 5,
         }
     }
 }
@@ -203,6 +209,7 @@ impl fmt::Display for SectionKind {
             Self::Constants => "constants",
             Self::TypeMetadata => "type-metadata",
             Self::EffectRows => "effect-rows",
+            Self::Templates => "templates",
             Self::DebugSpans => "debug-spans",
         })
     }
@@ -312,7 +319,7 @@ mod tests {
         for kind in SectionKind::ALL {
             assert_eq!(SectionKind::from_tag(kind.tag()), Some(kind));
         }
-        assert_eq!(SectionKind::from_tag(5), None);
+        assert_eq!(SectionKind::from_tag(6), None);
         assert_eq!(
             SectionKind::ALL[SectionKind::Constants.index()],
             SectionKind::Constants

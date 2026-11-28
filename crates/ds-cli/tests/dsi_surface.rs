@@ -271,7 +271,9 @@ fn recv(server: &mut Child) -> String {
 /// `ds lsp` hovers a linked name's signature off the dep's cached
 /// `.dsi`: the provider resolves the document's own graph, reads the
 /// artifact the run wrote beside the dep's dsmod, and the linked tier
-/// answers the selection's line.
+/// answers the selection's line — while a rename of that name refuses,
+/// naming the declaring package, since the session loads the open
+/// documents' package alone.
 #[test]
 fn ds_lsp_hovers_the_linked_name_from_the_cached_dsi() {
     let (app, _lib, cache) = fixture("lsp");
@@ -349,6 +351,36 @@ fn ds_lsp_hovers_the_linked_name_from_the_cached_dsi() {
     assert!(
         !hover.contains("span_box"),
         "the private-heavy library surface serves one name's line alone: {hover}"
+    );
+    // A rename of the linked name refuses over the wire, naming the
+    // declaring package: the session loads the open documents' package
+    // alone, and the dependents referencing the name stay unloaded.
+    send(
+        &mut server,
+        &request(
+            3,
+            "textDocument/rename",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": 3, \
+                 \"character\": 4}}, \"newName\": \"take\"}}"
+            ),
+        ),
+    );
+    let mut refused = String::new();
+    for _ in 0..8 {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":3") {
+            refused = reply;
+            break;
+        }
+    }
+    assert!(
+        refused.contains("@lib"),
+        "the refusal names the declaring package: {refused}"
+    );
+    assert!(
+        refused.contains("cross-package"),
+        "the refusal names its reason: {refused}"
     );
     let _ = server.kill();
     let _ = server.wait();

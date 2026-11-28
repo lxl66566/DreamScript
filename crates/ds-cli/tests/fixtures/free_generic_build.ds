@@ -1,0 +1,16 @@
+// The free generic fn through the `ds build` artifact: a module that
+// calls one bodied generic fn over two shapes still writes the declared
+// body's derive-expanded tree beside the lowered instances, because the
+// body holds no function-table entry of its own. The built module runs
+// to the source run's output, and the template's tree decodes back to
+// the declared lambda, which is what a dependent package re-instantiates
+// from.
+
+fn twice[t] (x: t) -> t {
+  x
+}
+
+fn main() -> () {
+  println("${twice(21)}")
+  println(twice("ab"))
+}

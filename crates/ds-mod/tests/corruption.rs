@@ -65,9 +65,9 @@ fn bad_version_rejected() {
     assert_eq!(error, ReadError::UnsupportedVersion { found: 9 });
     assert_diagnostic(&error, ErrorCode::ModuleVersionUnsupported);
     // Format versions 1 (before the module-level scalars), 2 (before the FuncRef
-    // constants kind), 3 (pre selector-led FuncRef keys), and 4 (pre
-    // entry-table retirement) are rejected too.
-    for version in 1..=4 {
+    // constants kind), 3 (pre selector-led FuncRef keys), 4 (pre
+    // entry-table retirement), and 5 (pre templates) are rejected too.
+    for version in 1..=5 {
         bytes[4] = version;
         assert_eq!(
             read(&bytes).expect_err(&format!("version {version} rejected")),
@@ -201,15 +201,15 @@ fn non_canonical_section_order_rejected() {
         expected: SectionKind::Blocks,
         at: FIRST_KIND_BYTE,
     });
-    // A five-section module (debug spans present): moving the strippable
+    // A six-section module (debug spans present): moving the strippable
     // section off the last position is rejected the same way.
     let mut bytes = module_bytes(true);
-    let row_c = FIRST_KIND_BYTE + 9;
+    let row_c = FIRST_KIND_BYTE + 12;
     bytes.swap(row_c, row_c + 3);
     let error = read(&bytes).expect_err("debug spans out of last position");
     assert_eq!(error, ReadError::NonCanonicalSectionOrder {
         kind: SectionKind::DebugSpans,
-        expected: SectionKind::EffectRows,
+        expected: SectionKind::Templates,
         at: row_c,
     });
     assert_diagnostic(&error, ErrorCode::ModuleSectionMalformed);
@@ -451,9 +451,9 @@ fn code_word_count_beyond_u32_rejected() {
     bytes.extend_from_slice(&[1, b'm']); // module name
     bytes.push(0); // dependency count
     bytes.extend_from_slice(Hash128::ZERO.as_bytes()); // source hash
-    bytes.push(4); // section directory count
+    bytes.push(5); // section directory count
     let dir_entries_at = bytes.len();
-    bytes.extend_from_slice(&[0u8; 12]); // four 3-byte entries, patched below
+    bytes.extend_from_slice(&[0u8; 15]); // five 3-byte entries, patched below
     let blocks_at = bytes.len();
     // blocks payload v5: one function "f" with no params, slots, or
     // constants, then the over-range code count uleb (2^32) — the count
@@ -467,6 +467,8 @@ fn code_word_count_beyond_u32_rejected() {
     bytes.extend_from_slice(&[0, 0]); // placeholder payload v0 + reserved 0
     let effect_rows_at = bytes.len();
     bytes.extend_from_slice(&[0, 0]);
+    let templates_at = bytes.len();
+    bytes.extend_from_slice(&[1, 0]); // templates payload v1, zero rows
     // Directory rows in canonical order: kind byte, offset uleb, length
     // uleb — every value stays under 128, so each entry is exactly three
     // bytes as reserved above.
@@ -475,6 +477,7 @@ fn code_word_count_beyond_u32_rejected() {
         (SectionKind::Constants.tag(), constants_at, 1),
         (SectionKind::TypeMetadata.tag(), type_metadata_at, 2),
         (SectionKind::EffectRows.tag(), effect_rows_at, 2),
+        (SectionKind::Templates.tag(), templates_at, 2),
     ];
     let mut at = dir_entries_at;
     for (kind, offset, len) in rows {
@@ -528,9 +531,9 @@ fn huge_chain_count_rejected() {
     bytes.extend_from_slice(&[1, b'm']); // module name
     bytes.push(0); // dependency count
     bytes.extend_from_slice(Hash128::ZERO.as_bytes()); // source hash
-    bytes.push(4); // section directory count
+    bytes.push(5); // section directory count
     let dir_entries_at = bytes.len();
-    bytes.extend_from_slice(&[0u8; 12]); // four 3-byte entries, patched below
+    bytes.extend_from_slice(&[0u8; 15]); // five 3-byte entries, patched below
     let blocks_at = bytes.len();
     // blocks payload v5: zero functions, then the chain count uleb (2^40)
     // — the first chain record is absent, so the stream ends there
@@ -543,6 +546,8 @@ fn huge_chain_count_rejected() {
     bytes.extend_from_slice(&[0, 0]); // placeholder payload v0 + reserved 0
     let effect_rows_at = bytes.len();
     bytes.extend_from_slice(&[0, 0]);
+    let templates_at = bytes.len();
+    bytes.extend_from_slice(&[1, 0]); // templates payload v1, zero rows
     // Directory rows in canonical order: kind byte, offset uleb, length
     // uleb — every value stays under 128, so each entry is exactly three
     // bytes as reserved above.
@@ -551,6 +556,7 @@ fn huge_chain_count_rejected() {
         (SectionKind::Constants.tag(), constants_at, 1),
         (SectionKind::TypeMetadata.tag(), type_metadata_at, 2),
         (SectionKind::EffectRows.tag(), effect_rows_at, 2),
+        (SectionKind::Templates.tag(), templates_at, 2),
     ];
     let mut at = dir_entries_at;
     for (kind, offset, len) in rows {

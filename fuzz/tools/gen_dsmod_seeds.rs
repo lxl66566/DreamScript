@@ -9,7 +9,7 @@ use ds_abi::{
     FrameLayout, SlotType,
     uop::{ConstIdx, Uop},
 };
-use ds_mod::{Constant, Flags, Function, FuncRefKey, Hash128, Module, TargetClass, write};
+use ds_mod::{Constant, Flags, FuncRefKey, Function, Hash128, Module, TargetClass, write};
 
 /// xorshift64* PRNG: deterministic, no dependency, good enough for byte noise.
 struct Rng(u64);
@@ -108,7 +108,7 @@ fn random_uop(rng: &mut Rng, code_len: usize) -> Uop {
     }
 }
 
-fn random_function(rng: &mut Rng, dep_count: usize) -> Function {
+fn random_function(rng: &mut Rng, dep_count: usize) -> (Function, usize) {
     let slot_count = usize::from(rng.byte() % 9);
     let mut slots = Vec::with_capacity(slot_count);
     for _ in 0..slot_count {
@@ -131,8 +131,9 @@ fn random_function(rng: &mut Rng, dep_count: usize) -> Function {
     }
     let code_len = usize::from(rng.byte() % 15) + 1;
     let code: Vec<Uop> = (0..code_len).map(|_| random_uop(rng, code_len)).collect();
-    Function::new(random_string(rng, 10), layout, constants, code)
-        .expect("generator produces valid functions")
+    let function = Function::new(random_string(rng, 10), layout, constants, code)
+        .expect("generator produces valid functions");
+    (function, code_len)
 }
 
 fn random_module(rng: &mut Rng) -> Module {
@@ -153,17 +154,50 @@ fn random_module(rng: &mut Rng) -> Module {
     for _ in 0..rng.byte() % 9 {
         module = module.with_constant(random_constant(rng, dep_count));
     }
+    let mut code_lens = Vec::new();
     for _ in 0..rng.byte() % 3 {
-        module = module.with_function(random_function(rng, dep_count));
+        let (function, code_len) = random_function(rng, dep_count);
+        module = module.with_function(function);
+        code_lens.push(code_len);
     }
-    // the blocks payload's tag table: dense first-use ids by construction
+    // the blocks payload's tag table: dense first-use ids by construction,
+    // the declaring declaration's name beside the label
     for id in 0..rng.byte() % 5 {
-        module = module.with_tag(random_string(rng, 10), id);
+        module = module.with_tag(random_string(rng, 10), random_string(rng, 10), id);
     }
-    for _ in 0..rng.byte() % 9 {
-        let (a, b) = (rng.next_u64() as u32, rng.next_u64() as u32);
-        let (start, end) = if a <= b { (a, b) } else { (b, a) };
-        module = module.with_debug_span(start, end);
+    // the templates section: each declared generic body's tree and
+    // checked-records payloads are opaque to this format
+    for index in 0..rng.byte() % 3 {
+        let tree_len = rng.byte() % 8;
+        let tree: Vec<u8> = (0..tree_len).map(|_| rng.byte()).collect();
+        let records_len = rng.byte() % 8;
+        let records: Vec<u8> = (0..records_len).map(|_| rng.byte()).collect();
+        module = module.with_template(format!("generic{index}"), "fuzz.ds", tree, records);
+    }
+    // the span table names only a function the table holds, its regions
+    // inside that function's code: a row past the table or a pc past the
+    // code rejects the module, and a seed the reader refuses never
+    // reaches the canonical write-back path the campaign targets
+    let rows = usize::from(rng.byte() % 9);
+    if let Some(&code_len) = code_lens.first()
+        && rows > 0
+    {
+        let rows = rows.min(code_len);
+        let mut regions = Vec::new();
+        for row_index in 0..rows {
+            regions.push(ds_mod::SpanRegion {
+                pc: u32::try_from(row_index).expect("fixture index fits u32"),
+                at: ds_mod::SpanLocation {
+                    file: 0,
+                    line: u32::from(rng.byte()).max(1),
+                    col: 1,
+                },
+            });
+        }
+        module = module.with_pc_spans(ds_mod::SpanTable {
+            files: vec!["fuzz.ds".to_owned()],
+            funcs: vec![ds_mod::FuncSpans { func: 0, regions }],
+        });
     }
     module
 }

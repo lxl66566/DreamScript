@@ -227,6 +227,43 @@ fn the_tag_table_round_trips() {
 }
 
 #[test]
+fn templates_round_trip() {
+    // The templates section: one row per declared generic body, the
+    // derive-expanded tree opaque to this format and the checked-records
+    // bundle reserved by payload version 1.
+    let module = sample_module()
+        .with_template(
+            "scan",
+            "std/std_members.ds",
+            b"tree-bytes".to_vec(),
+            Vec::new(),
+        )
+        .with_template(
+            "select_race",
+            "std/ambient.ds",
+            Vec::new(),
+            b"records".to_vec(),
+        );
+    let bytes = write(&module);
+    let read_back = read(&bytes).expect("the templates round trip");
+    assert_eq!(write(&read_back), bytes, "byte-stable across the read");
+    let rows = read_back.templates();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].name, "scan");
+    assert_eq!(rows[0].file, "std/std_members.ds");
+    assert_eq!(rows[0].tree, b"tree-bytes");
+    assert_eq!(rows[0].records.as_slice(), &[] as &[u8]);
+    assert_eq!(rows[1].name, "select_race");
+    assert_eq!(rows[1].file, "std/ambient.ds");
+    assert_eq!(rows[1].tree.as_slice(), &[] as &[u8]);
+    assert_eq!(rows[1].records, b"records");
+    // An empty table still writes the section, so the round trip covers
+    // the no-generic-bodies module too.
+    let empty = read(&write(&sample_module())).expect("a module without templates reads");
+    assert_eq!(empty.templates().len(), 0);
+}
+
+#[test]
 fn strip_removes_debug_spans_section() {
     let plain = write(&sample_module());
     let stripped_bytes = write(&sample_module().stripped());

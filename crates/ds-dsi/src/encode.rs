@@ -271,6 +271,12 @@ impl Names {
     pub(super) fn finish(self) -> Vec<String> {
         self.names
     }
+
+    /// The table so far, for an encoder that keeps interning after it
+    /// reads the names it has assigned.
+    pub(super) fn table(&self) -> Vec<String> {
+        self.names.clone()
+    }
 }
 
 /// The universe's declaration-phase facts from the snapshot: the
