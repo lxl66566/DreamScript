@@ -1,0 +1,106 @@
+=== values-and-bindings/1 run
+=== values-and-bindings/2 run
+draws differ true
+=== values-and-bindings/3 run
+=== types-are-sets/1 refused
+no lowerable `main` entry in the package
+=== types-are-sets/2 refused
+DS2002
+DS2004
+=== types-are-sets/3 refused
+DS2004
+=== functions/1 run
+=== functions/2 refused
+DS3001
+=== functions/3 run
+=== functions/4 run
+=== control-flow/1 refused
+DS2002
+DS2004
+=== control-flow/2 refused
+DS2002
+DS2004
+DS2045
+=== control-flow/3 run
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+=== errors-and-extraction/1 refused
+DS2004
+DS2008
+=== errors-and-extraction/2 refused
+DS2001
+DS2002
+DS2004
+DS2008
+=== linearity/1 run
+release 1
+held 1
+release 8
+held 8
+release 7
+expired
+=== linearity/2 run
+closing 3
+1 3
+=== collections-and-iteration/1 refused
+DS2001
+DS2002
+DS2004
+DS2013
+DS2014
+=== collections-and-iteration/2 run
+ff
+-9
+007
+7..
+a
+len 3 char b
+a|b|c
+=== collections-and-iteration/3 refused
+DS2001
+DS2002
+DS2004
+=== collections-and-iteration/4 run
+read 41 first
+copy 41 same true
+fresh slot lands elsewhere true len 1
+=== traits-and-generics/1 run
+[1,2,3]
+=== traits-and-generics/2 run
+=== traits-and-generics/3 refused
+no lowerable `main` entry in the package
+=== traits-and-generics/4 run
+home.street:string home.zip:int work.street:string work.zip:int 
+=== traits-and-generics/5 run
+point { x: 1, y: 2 }
+=== traits-and-generics/6 run
+{title: string, views: int, }
+{quiet: none/quiet, loud: loud/loud, }
+=== traits-and-generics/7 run
+{"name":"ada","age":45}
+=== modules-and-script-mode/1 refused
+no lowerable `main` entry in the package
+=== modules-and-script-mode/2 refused
+DS4019
+=== modules-and-script-mode/3 refused
+DS2002
+DS2004
+DS2014
+DS2045
+DS4019
+=== concurrency/1 run
+refused
+=== concurrency/2 run
+woke 42
+=== concurrency/3 run
+first quick
+all quick,slow
+bounded quick

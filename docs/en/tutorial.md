@@ -114,10 +114,12 @@ const raised = [1, 2].map(inc)           // one combinator parameter, every call
 
 ```ts
 var hits = 0
-const bump = () => { hits = hits + 1 }   // capturing the var moves it into the closure
-bump()
-bump()
-// a later hits use in this scope now refuses (DS3001): the closure owns the binding
+const counted = {
+  const bump = () => { hits = hits + 1 }   // capturing the var moves it into the closure
+  bump()
+  bump()
+  hits                                     // a later use in this scope now refuses (DS3001): the closure owns the binding
+}
 ```
 
 UFCS is universal: `x.f(a)` desugars to `f(x, a)` for any first-argument function — free functions first, then trait methods, `trait::f(x)` the escape hatch, true ambiguity a compile error. A free function whose first parameter cannot take the receiver's type never takes the call, so a same-named free function and a member coexist over disjoint receivers. Capability parameters are named and excluded from the dot position: `println(io, msg)` is never `msg.println()`.
@@ -204,7 +206,7 @@ const written = write_file("app.cfg", "localhost")   // () | io_err
 if written is io_err { eprintln("app.cfg stayed unwritten") }
 ```
 
-Every path-face spelling answers the union: `read_file(path)` `string | io_err`, `write_file(path, text)` `() | io_err`, `fs_list(dir)` `list[string] | io_err`, `file_size(path)` `int | io_err`, and `file_exists(path)` `bool | io_err` (an absent path answering false, a stat failure its class); the path round beside them — `mkdir(path)` one directory a single level deep with `already_exists` the branchable outcome, `remove(path)` one entry whatever it is (a directory only once empty, the non-empty directory answering the `io_other` floor), and `fs_size(path)` the entry's byte count — answers the same union, so library packages reach every one of them. A failed leg is a class member: `?`, `.err`/`.ok`, `is`, and `match` extract it and nothing halts. The handle constructors stay total (`open_file` here, `net_connect` and `proc_spawn` below): their failure prints the error line and ends the run.
+Every path-face spelling answers the union: `read_file(path)` `string | io_err`, `write_file(path, text)` `() | io_err`, `fs_list(dir)` `list[string] | io_err`, `file_size(path)` `int | io_err`, and `file_exists(path)` `bool | io_err` (an absent path answering false, a stat failure its class); the path round beside them — `mkdir(path)` one directory a single level deep with `already_exists` the branchable outcome, `remove(path)` one entry whatever it is (a directory only once empty, the non-empty directory answering the `io_other` floor), and `fs_size(path)` the entry's byte count — answers the same union, so library packages reach every one of them. A failed leg is a class member: `?`, `.err`/`.ok`, `is`, and `match` extract it and nothing halts. The handle constructors answer the same union (`open_file(path)` `file_handle | io_err`, `net_connect`, `net_listen`, `accept`, `accept_tls`, and the piped `proc_spawn` below): the handle word rides the success member, so a failed construction is a value the caller handles instead of a run that ends.
 
 `.err(h)` and `.ok(h)` are set-difference-typed handlers: the result type is the incoming union minus what the handler covers. An un-annotated handler parameter takes the handled members' type, so a handler that uses its parameter at the handled type needs no annotation and an identity handler may drop it.
 
@@ -219,7 +221,7 @@ fn require_name(m: map[string, string]) -> string | parse_error {
 println("${cfg.host} ${port} ${p2} ${require_name(map[string, string]()).err((e) => "?")}")
 ```
 
-The @std extraction family (`unwrap_or`, `unwrap_or_else`, `ok_or`, `map_err`) plus `.err`/`.ok` are UFCS-callable generic functions with fully local typing. Bugs panic unhandleably: the fiber aborts, linear deinits run during the frame walk, and the trap surfaces at the nursery or supervisor boundary. Deliberate abort is `panic(msg)`, an ambient declaration over the builtin trap primitive that every source sharing @std reaches, library packages included — the @std assert family composes over it (`assert(cond, msg)` the bool gate; the equality pair spells one concrete member per scalar width, `assert_eq_int`/`assert_eq_float`/`assert_eq_string`/`assert_eq_bool`, the message rendering over a type variable the concrete members' seam while the generic abort arm typechecks over `never`), while `die(msg)` stays a host provision the `ds` CLI installs for `run`/`dev`/`repl` and withholds from tests, embedders, and `--no-ambient`. The process face rides the `proc` capability of `platform "std"`: `args()` answers the process arguments `ds run --args` stages, `env(name)` reads one variable into the checked none member, `read_line()` answers stdin's next line, `eprint`/`eprintln` write stderr, `proc_run(cmd, args)` answers a spawned child's exit status, and piped `proc_spawn(cmd, args)` answers the linear `proc_handle` — `write` feeds the child's stdin, `read_out`/`read_err` take the captured output and diagnostics (the empty string a pipe's orderly end), `close_in` is the idempotent end-of-input while the handle stays live, `wait` answers the exit status idempotently, `try_wait` the non-blocking `int | none` poll, and the closing deinit kills and reaps a still-running child. `exit(code)` ends the process with a deliberate status through the proc capability's own op row, so a host refusing the capability refuses the spelling at install; the installing CLI owns what the code means: 0 clean, 1 trapped; a negative code traps — the run answers 1 with the standard trap note, a deliberate failure never reading as clean success — and a code above 255 wraps to its low byte, POSIX process semantics. The never-returning calls — `exit`, `die`, `panic`, and the ambient's private `trap` — declare `-> never`, so the call sits in any value position: a block tail against an annotated return, a match arm (its answer stays out of the widened result), a handler body, and a script's folded main all take it, the deliberate status or the trap line the run's own answer. No value inhabits the type: a binding annotation, a parameter, a field, or a case payload typed `never` refuses (DS2053), and a generic return variable no parameter mentions — the retired wildcard spelling — refuses at the declaration (DS2054).
+The @std extraction family (`unwrap_or`, `unwrap_or_else`, `ok_or`, `map_err`) plus `.err`/`.ok` are UFCS-callable generic functions with fully local typing. Bugs panic unhandleably: the fiber aborts, linear deinits run during the frame walk, and the trap surfaces at the nursery or supervisor boundary. Deliberate abort is `panic(msg)`, an ambient declaration over the builtin trap primitive that every source sharing @std reaches, library packages included — the @std assert family composes over it (`assert(cond, msg)` the bool gate; the equality pair spells one concrete member per scalar width, `assert_eq_int`/`assert_eq_float`/`assert_eq_string`/`assert_eq_bool`, the message rendering over a type variable the concrete members' seam while the generic abort arm typechecks over `never`), while `die(msg)` stays a host provision the `ds` CLI installs for `run`/`dev`/`repl` and withholds from tests, embedders, and `--no-ambient`. The process face rides the `proc` capability of `platform "std"`: `args()` answers the process arguments `ds run --args` stages, `env(name)` reads one variable into the checked none member, `read_line()` answers stdin's next line, `eprint`/`eprintln` write stderr, `proc_run(cmd, args)` answers a spawned child's exit status, and piped `proc_spawn(cmd, args)` answers `proc_handle | io_err`, the handle linear — `write` feeds the child's stdin, `read_out`/`read_err` take the captured output and diagnostics (the empty string a pipe's orderly end), `close_in` is the idempotent end-of-input while the handle stays live, `wait` answers the exit status idempotently, `try_wait` the non-blocking `int | none` poll, and the closing deinit kills and reaps a still-running child. `exit(code)` ends the process with a deliberate status through the proc capability's own op row, so a host refusing the capability refuses the spelling at install; the installing CLI owns what the code means: 0 clean, 1 trapped; a negative code traps — the run answers 1 with the standard trap note, a deliberate failure never reading as clean success — and a code above 255 wraps to its low byte, POSIX process semantics. The never-returning calls — `exit`, `die`, `panic`, and the ambient's private `trap` — declare `-> never`, so the call sits in any value position: a block tail against an annotated return, a match arm (its answer stays out of the widened result), a handler body, and a script's folded main all take it, the deliberate status or the trap line the run's own answer. No value inhabits the type: a binding annotation, a parameter, a field, or a case payload typed `never` refuses (DS2053), and a generic return variable no parameter mentions — the retired wildcard spelling — refuses at the declaration (DS2054).
 
 The library-boundary idiom: a package exports one alias as its whole error surface (`pub type http_err = io_err::timed_out | net_err::refused | net_err::net_other` over the taxonomy's enum members, the qualified case spelling carrying the per-function precision), and callers write their own wider unions around it — `?`'s checked containment absorbs the alias's growth, so the library adding a member never edits its callers, and an exhaustive `match` over the alias is the only caller surface a new member breaks (the same blast radius an enum variant carries anywhere).
 
@@ -227,7 +229,29 @@ The library-boundary idiom: a package exports one alias as its whole error surfa
 
 Every value is affine: moving it into a new binding, a consume-mode call, or a return kills the old binding, and use-after-move is a compile error rendered as a two-span linear diagnostic. Checking is one intraprocedural forward pass over last uses, with no lifetime annotations and no mode syntax at call sites.
 
-`~Copyable` is a negated set constraint marking real resources (file descriptors, locks, foreign memory): such values cannot be copied or lost, `deinit` running exactly once at the unique instance's death, on every path including early return, panic, and cancellation teardown. The ambient's resources carry the pattern: `open_file` answers the deinit-carrying `file_handle` (fallible reads `read_raw`/`read_exact` answering `bytes | io_err`) and `net_connect` a `net_handle` served by `send`/`recv`/`close_conn` (fallible reads answering `() | net_err` and `string | net_err`), and `net_listen` a `net_listener` served by `accept` (answering the accepted connection's own `net_handle`), `close_listener`, and `local_addr` (the bound `host:port`, a port-0 bind's report). A deinit-carrying value refuses as a union member, and a deinit closes what an explicit close already closed. Phantom-state unions (`file[open] | file[closed]`) typestate on the same marker; explicit `drop` is a debug and FFI tool.
+`~Copyable` is a negated set constraint marking real resources (file descriptors, locks, foreign memory): such values cannot be copied or lost, `deinit` running exactly once at the unique instance's death, on every path including early return, panic, and cancellation teardown. The ambient's resources carry the pattern: `open_file` answers `file_handle | io_err`, `net_connect` answers `net_handle | net_err` served by `send`/`recv`/`close_conn` (fallible reads answering `() | net_err` and `string | net_err`), and `net_listen` answers `net_listener | net_err` served by `accept` (answering `net_handle | net_err`), `close_listener`, and `local_addr` (the bound `host:port`, a port-0 bind's report). The handle is a union member and its claim rides the union: a value whose tag names the handle member runs the member's deinit, a class member runs none, and the body binds the handle behind `is` or a member arm (`match l { ... l => l, }`) before using it. A deinit closes what an explicit close already closed. Phantom-state unions (`file[open] | file[closed]`) typestate on the same marker; explicit `drop` is a debug and FFI tool.
+
+A union may carry one deinit-carrying member (`lease | expired`). The value stays affine, so the handle has exactly one owner, and the lowering reserves that member's payload span so the tag word is the hook's guard: a death reads the tag, fires the member's `deinit` only on the arm holding it, and the error arm carries no claim, releasing its fields like any data. The consumer surface is the ordinary one — `?` hands the handle out on the arm the return union keeps, `.ok(f)` and `.err(f)` carry the one claim onto their answer, and a `match` arm narrowing to the member keeps it. The single claim word buys two costs: the reservation can widen an existing union's region so no other member's field shares the handle's words, and every death of such a value spends one tag test.
+
+```ts
+struct lease: ~Copyable {
+  slot: int
+  deinit { println("release ${self.slot}") }
+}
+tag expired
+
+fn acquire(slot: int) -> lease { lease { slot } }
+fn renew(l: lease) -> lease | expired { acquire(l.slot + 1) }
+fn renew_twice(l: lease) -> lease | expired { renew(l)? }
+
+fn describe(move l: lease | expired) -> string {
+  l.ok((h: lease) => "held ${h.slot}").err((_) => "expired")
+}
+
+println(describe(acquire(1)))                // the handler's arm lets the handle die there
+println(describe(renew_twice(acquire(7))))   // the kept arm carries the new handle out
+println(describe(expired))                   // the error arm fires no hook
+```
 
 Mutation has one channel, a named call on an owned receiver with a `mut` mode, lexically visible at the call. Parameter modes are fixed at the definition site: default borrow (immutable), `mut` (an exclusive re-storable window, where the callee may re-seat its parameter and the caller never observes it), and `move` (a consuming hand-off, the deinit claim riding the move). Call sites carry zero mode syntax; inside a window are zero runtime checks, alias-freeness being proven, and outside it everything is shared-immutable.
 
@@ -264,7 +288,25 @@ for u in roster { println("user ${u.name}") }
 
 The mutation and membership members share the same exclusive window: `xs.insert(i, x)` splices, `xs.remove(i)` and `m.remove(k)` delete one element or row (a missing map key a no-op), `xs.clear()` empties, `xs.contains(x)` and `m.contains(k)` read membership, and `m.entries()` answers the entry-order `list[(k, v)]`; assignment sugar writes places in place over a `var` root — `p.x = v`, `xs[i] = v`, and nestings of both (`xs[i].x.y = v`) — with an out-of-range store trapping rather than answering a miss, a `const` receiver refusing (DS3006), and a compound operator over a place chain keeping the plain-binding refusal this round (DS2002).
 
-Iteration is combinators plus `for`, over one hidden linear cursor that linearity lets the compiler strip bounds checks from; chains fuse into loops. Subscripts are single-element (`xs[0]`) with no slicing sugar. String slices are library calls on the string's member tier: checked `s.substring(0, 2)` answers `string | none` on char boundaries, `s.char_at(i)` answers `char | none`, `s.split(sep)` takes one `char` or string separator, and the free `join` renders the list around it. `xs.len()` and `m.len()` answer through the collection members' own type tiers.
+Iteration is combinators plus `for`, over one hidden linear cursor that linearity lets the compiler strip bounds checks from; chains fuse into loops. Subscripts are single-element (`xs[0]`) with no slicing sugar. String slices are library calls on the string's member tier: checked `s.substring(0, 2)` answers `string | none` on char boundaries, `s.char_at(i)` answers `char | none`, `s.split(sep)` takes one `char` or string separator, and the list's `xs.join(sep)` member renders it around the same pair. The format face sits on the scalar member tiers: `n.hex()` renders an int's lowercase hex digits (a negative word keeps its sign), and `s.pad_left(width, pad)`/`s.pad_right(width, pad)` align a string to a width with a `char` pad, a longer string answering itself; a retired free spelling of these names refuses naming its member form (DS4017). `xs.len()` and `m.len()` answer through the collection members' own type tiers.
+
+```ts
+println(255.hex())                     // ff: the int's lowercase hex digits
+println((-9).hex())                    // -9: a negative word keeps its sign
+println("7".pad_left(3, '0'))          // 007: the pad char fills to the width
+println("7".pad_right(3, '.'))
+
+const csv = "a,b,c"
+const head = csv.view(0, 1)
+println(head.ok((v: string_view) => v.text()).err((_) => "?"))   // a: the view materialized
+const cell = csv.view(2, 5)
+if cell is none {
+  println("no view")
+} else {
+  println("len ${cell.len()} char ${cell.char_at(0).ok((x: char) => x).err((_) => '?')}")
+}
+println(csv.split(',').join("|"))      // the list's separator member
+```
 
 ```ts
 // rows: list[entry]
@@ -277,7 +319,23 @@ const total = users.filter((u) => u.age >= 18).map((u) => u.age * 2).reduce(0, (
 ```
 
 `list[record]` and `list[(int, string)]` carry whole word spans across each read, close (`cons`, `tail`, `collect`, `xs.concat(ys)`), and combinator; a union element rides its whole span through each of those, with `cons` over a union-element list and content `==` refusing at lowering, and a tuple arm resolves no member. `bytes` is one immutable byte string per value: `bytes_of`/`byte_list` bridge to `list[byte]`, `len`, the checked `byte_at` (`byte | none`), payload `==`, `show` as a byte list, lexicographic `ord`/`hash`, and the `utf8_encode`/`utf8_decode` bridges.
-Zero-copy reads are library types, not language: the @std `arena[t]` owns its elements in place and hands out copyable one-word handles — `a.insert(x)`, `a.remove(h)`, and `a.at(h)` over the mut window, the free `a.len()`, a dangling handle a deterministic trap at `at`/`remove` — the id-plus-table shape that owns cyclic graphs owned structures cannot spell; under the collection value semantics `a.at(h)` answers the element as one counted share, so a mutating native on the shared-count answer copies (the stored element unchanged) and building cyclic graphs through `at` answers is dead for reference elements until the read-side aliasing round (C4b, item 120); and `string_view` reads a slice without `substring` allocation (`view(s, start, end)` the bounds-checked construction answering `string_view | none`, `view_len`, the checked `view_char_at`, the composing `view_slice`, `view_eq`, and `view_text` the one materializing door).
+Zero-copy reads are library types, not language: the @std `arena[t]` owns its elements in place and hands out copyable one-word handles — `a.insert(x)`, `a.remove(h)`, and `a.at(h)` over the mut window, `a.len()`, a dangling handle a deterministic trap at `at`/`remove` — the id-plus-table shape that owns cyclic graphs owned structures cannot spell; under the collection value semantics `a.at(h)` answers the element as one counted share, so a mutating native on the shared-count answer copies (the stored element unchanged) and building cyclic graphs through `at` answers is dead for reference elements until a reference fits an arena element (item 178); and `string_view` reads a slice without `substring` allocation (`s.view(start, end)` the bounds-checked construction answering `string_view | none`, then the view's own tier: `v.len()`, the checked `v.char_at(i)`, the composing `v.slice(start, end)`, `v.eq(other)`, and `v.text()` the one materializing door).
+
+The read side of aliasing is a language type: `a.ref(h)` mints a checked `ref[t]` to the element behind a live handle, remembering the arena object and the slot instead of copying the element, and `r.deref()` reads it back under an O(1) check — a removed slot or a replaced arena traps deterministically (`StaleReference`, `UnknownObject`) instead of ever reading a stale slot. The grant is read-only, same-fiber, and arena-scoped: a reference lives in a field, a tuple element, a collection element, a map value, a union member, or a same-fiber closure capture, and refuses in three classes — a write through the deref place (DS2056: an assignment, a `mut`-receiving call, a consuming store; no write member exists), every cross-fiber seam (DS2057: a spawn capture, a channel payload, a fork-join answer, a nursery failure payload), and a surface that cannot carry it (DS2058: a linked package's field, parameter, or return). The deref's answer is borrowed: it moves no count, and its reach is the enclosing statement, ending at the first `mut` window over the arena.
+
+```ts
+struct cursor { r: ref[int], label: string }
+
+var a = arena[int]()
+const h = a.insert(41)
+const node = cursor { r: a.ref(h), label: "first" }   // a field holds the reference
+println("read ${node.r.deref()} ${node.label}")
+const copy = node.r
+println("copy ${copy.deref()} same ${copy == node.r}")
+a.remove(h)
+const fresh = a.insert(7)
+println("fresh slot lands elsewhere ${fresh != h} len ${a.len()}")
+```
 
 ## Traits and generics
 
@@ -332,7 +390,22 @@ Trait dispatch, generic impls, and transitively chained nested dispatch are lega
 
 Operators are fixed traits — `+` to `add`, indexing to `index` — over a closed token set under the frozen precedence table, `==` never overloadable, and the operator traits are surface only (user `+` refuses at the checker). Derives cover the mechanical cases (`hash`, `show`, `ord` as field-order lexicographic, `clone`, `default`, `from_json`, `to_json`), and `==` never derives. An enum's `default()` answers its first case, or the one `#[default]` annotates, which also settles a defaulting struct field typing the union; an un-annotated union-typed field refuses as ambiguous. A generic struct admits at the attribute — the trait families' parts dispatch through the added bound — and refuses at the doors: lowering owns the member's receiver frame, `default`'s construction, and `from_json`'s answer (a concrete application of a user generic struct has no runtime value), while a variable part of the type-keyed families (`default` and the json pair, their members never bound) refuses at the attribute. A unit-only generic enum derives `show`/`ord`/`hash`/`to_json`, the arms resolving their unit-case atoms over every application of the head, while a payloaded case over the generic head and a generic enum under the constructing families `clone`/`default`/`from_json` keep the attribute refusal (a constructed case types as its own atom, never the applied head). A zero-case enum hosts every family over the empty head but `default` (an empty enum has no value): the trait families vacuously, the json walks with `from_json` answering `parse_err` unconditionally and `to_json` vacuous.
 
-Comptime is the language itself: a free fn whose parameters are all `comptime` (`comptime t: type` over the builtin `type` atom, or a scalar annotation taking a plain literal) evaluates its calls at compile time on the same VM in a world-fenced context, and may call an ordinary helper whose solved effect row is pure or trap alone. The answer, a scalar or a list, embeds at the call site as the literal a user would have written. No macros of any level exist, so hygiene is deleted structurally. Reflection is comptime-only: `fields(t)` walks a struct's fields or an enum's cases as (name, type, tag) records (a case's `type` its payload atom, `none` when it constructs bare, its `tag` its constructor name), `type_name` spells a type, and runtime type questions use the tags the data carries.
+Comptime is the language itself: a free fn whose parameters are all `comptime` (`comptime t: type` over the builtin `type` atom, or a scalar annotation taking a plain literal) evaluates its calls at compile time on the same VM in a world-fenced context, and may call an ordinary helper whose solved effect row is pure or trap alone. The answer, a scalar or a list, embeds at the call site as the literal a user would have written. No macros of any level exist, so hygiene is deleted structurally. Reflection is comptime-only: `fields(t)` walks a struct's fields or an enum's cases as (name, type, tag) records (a case's `type` its payload atom, `none` when it constructs bare, its `tag` its constructor name), `type_name` spells a type, and runtime type questions use the tags the data carries. A record's `type` member is a check-time fact: `f.type` names the field's own type, feeding a `type_name` call or a nested `fields(f.type)` loop that unrolls one copy per field of that struct type, with the nested record's `name`, `tag`, and `type` composing at any depth.
+
+```ts
+struct addr { street: string, zip: int }
+struct person { home: addr, work: addr }
+
+fn schema(comptime t: type) -> string {
+  var s = ""
+  for f in fields(t) {
+    for g in fields(f.type) { s += f.name + "." + g.name + ":" + type_name(g.type) + " " }
+  }
+  s
+}
+
+println(schema(person))   // home.street:string home.zip:int work.street:string work.zip:int
+```
 
 ```ts
 #[derive(hash, show, ord)]
@@ -434,17 +507,17 @@ for row in rows {
 }
 ```
 
-`ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (the ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, and the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, and a union body among them), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021). `@std` is itself a package split between the shrunk core and the members moved into its own ds source (the string and json faces, the `max`/`min` pair, the `enumerate`/`zip`/`take`/`drop`/`flatten` combinators, and the seeded PRNG among them): a graph declaring the dep compiles over the core and binds the linked extern face (`to_upper`, `concat`), while a graph without the dep keeps the merged-ambient reading that `ds check`, the REPL, `ds dev`, and the LSP ride. A manifest-free script takes the declaring-graph discipline implicitly over the run path: `ds run`/`ds build` resolve the default bundle ahead of the compile, so a bare `config` — the extraction example above included — refuses as unknown over the core, and the bare stem form `import @std (...)` is the spelling that runs; the csv row above parses under the merged sessions with its `reader` use unresolved, while a run refuses at the import itself, naming the member the bundle does not carry.
+`ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (the ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, and the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, and a union body among them), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021). `@std` is itself a package split between the shrunk core and the members moved into its own ds source (the json face, the demo residue, and the bodied PRNG and fork-join seams); the collection member tier, the string face, the format family, the zero-copy view, the race triple, and the ordering pair are the core's own member tiers: a graph declaring the dep compiles over the core and binds the linked face (`parse_json`, `urls`, `rand`), while a graph without the dep keeps the merged-ambient reading that `ds check`, the REPL, `ds dev`, and the LSP ride. A manifest-free script takes the declaring-graph discipline implicitly over the run path: `ds run`/`ds build` resolve the default bundle ahead of the compile, so a bare `config` — the extraction example above included — refuses as unknown over the core, and the bare stem form `import @std (...)` is the spelling that runs; the csv row above parses under the merged sessions with its `reader` use unresolved, while a run refuses at the import itself, naming the member the bundle does not carry.
 
 `ds repl` appends declarations as their own blocks and folds statements into a REPL-owned `main`, each submission printing the value, its inferred type, and its effect row. The frame parks between submissions and resumes at the new statement, so prior statements run once; a trapping line rolls back without committing, its deinit-carrying bindings firing once on the drain. `:drop <name>` fires one live binding's deinit, `:reset` clears the session, `:quit` leaves.
 
 `ds dev file.ds --hot` injects the suspension itself: a loop-driving entry parks at its back edge every watch round, so no language spelling exists; every saved edit recompiles and swaps the module in place, the parked frame's next call running the new code. A `ds.pkg` beside the file turns the watch over the package root it names, and `--args` stages the entry's parameters as `ds run` does.
 
-`ds lsp` answers, over stdio, the hovering position's checked type with its effect row, preceded by the declaration's `.dsi` signature line when the position names an exported one; a word an import selection names but the open documents alone leave unknown answers its line from the linked dependency's cached `.dsi` artifact, the resolution re-run mid-session when the package's consumed inputs change. Completion offers the visible names (ambient first, package next, local scopes innermost-first), a dot receiver's members and UFCS candidates, the in-scope type variables in a type position, fixed declaration skeletons behind a typed keyword prefix, and auto-import edits binding an unresolved prefix through the file's `@std` import row; definitions, references, rename, document symbols, whole-document and on-type formatting, and semantic tokens answer beside them.
+`ds lsp` answers, over stdio, the hovering position's checked type with its effect row, preceded by the declaration's `.dsi` signature line when the position names an exported one; a word an import selection names but the open documents alone leave unknown answers its line from the linked dependency's cached `.dsi` artifact, the resolution re-run mid-session when the package's consumed inputs change. Completion offers the visible names (ambient first, package next, local scopes innermost-first), a dot receiver's members and UFCS candidates, the in-scope type variables in a type position, fixed declaration skeletons behind a typed keyword prefix, and auto-import edits binding an unresolved prefix through the file's `@std` import row; definitions, references, rename, document symbols, whole-document and on-type formatting, and semantic tokens answer beside them; a rename edits the open documents' package alone, and a name a dependency package exports refuses, naming that package, since neither the declaring files nor the dependents referencing the name are loaded.
 
 World-touching APIs (console, files, net, time) follow the capability idiom: the `ds` CLI installs an ambient platform handler for scripts behind the source's declaration (`std` the full face, `embed` console-only with every other world op refusing at install), so `println` above just runs, while tests and embedders pass the capability explicitly (`println(io, msg)`); v1 has no effect syntax. Foreign code enters as opaque linear C handles behind `extern fn` (double-free is a compile error); native libraries are package artifacts, the manifest pinning each under `[artifacts]` as `name = { ver, target, hash }`, and `ds bind <entry-or-root>` resolves the graph as a run does and reports each installed artifact's identity and exported C symbols.
 
-A bound extern calls the installed library: `extern "math" fn ds_add(left: int, right: int) -> int` names the `[artifacts]` entry between `extern` and `fn`, binding the declaration to the library owning the `ds_add` C symbol, so `ds_add(20, 22)` answers `42`. The serving slice takes `int`, `bool`, and `float` words, a `string` or `bytes` parameter riding a call-scoped (pointer, length) pair, a unit return riding the absent word, any C-word arity (a pair occupying two words): a signature within four C words dispatches over the enumerated transmute, a wider one over the libffi CIF path. Outside the slice the refusal names the boundary: a string or bytes return, linear handles and richer aggregates, a generic, a bound extern used as a callable value, and a symbol the artifact does not export all refuse at lowering. A declared artifact no source binds never loads, while a binding run loads it at start; a bound extern outside a package run refuses. The binding is panic=abort, and a blocking foreign call pins its fiber, so preemption and cancellation observe only after it returns.
+A bound extern calls the installed library: `extern "math" fn ds_add(left: int, right: int) -> int` names the `[artifacts]` entry between `extern` and `fn`, binding the declaration to the library owning the `ds_add` C symbol, so `ds_add(20, 22)` answers `42`. The serving slice takes `int`, `bool`, and `float` words, a `string` or `bytes` parameter riding a call-scoped (pointer, length) pair, a `string` or `bytes` return as the pair the callee answers (its bytes copied into the interpreter's heap before the foreign frame dies, so the callee keeps its buffer and a repeated answer may reuse it), a unit return riding the absent word, any C-word arity (a pair occupying two words): a signature within four C words dispatches over the enumerated transmute, a wider one over the libffi CIF path. Outside the slice the refusal names the boundary: linear handles, richer aggregates, a generic, a bound extern used as a callable value, and a symbol the artifact does not export all refuse at lowering. A declared artifact no source binds never loads, while a binding run loads it at start; a bound extern outside a package run refuses. The binding is panic=abort, and a blocking foreign call pins its fiber, so preemption and cancellation observe only after it returns.
 
 ## Concurrency
 
@@ -452,19 +525,27 @@ Concurrency is stackful VM fibers in mandatory nurseries: `spawn` exists only in
 
 ```ts
 type fetch_err = net_err::timeout | net_err::refused
-fn fetch_body(url: string) -> string | fetch_err { net_err::refused }
+fn fetch_body(url: string) -> string | fetch_err {
+  if url == "https://down.ds" { net_err::refused } else { "body of ${url}" }
+}
 fn fetch_all(urls: list[string]) -> list[string] | fetch_err {
   nursery {
     for url in urls {
       spawn {
         match fetch_body(url) {
-          timeout => cancel(timeout),
-          refused => cancel(refused),
+          timeout => cancel(net_err::timeout)
+          refused => cancel(net_err::refused)
           body    => body,
         }
       }
     }
   }
+}
+const pages = fetch_all(["https://ds.dev", "https://down.ds"])
+match pages {
+  timeout => println("timed out")
+  refused => println("refused")
+  all     => println(all.join(" "))
 }
 ```
 
@@ -480,7 +561,25 @@ const _ = nursery {
 }
 ```
 
-Cancellation is nursery-scoped and cooperative: an explicit cancel terminates a yielding child at its next resume, so a linear consume is never interrupted mid-flight, and teardown walks the kept frames with each deinit firing exactly once, `defer` (scope-exit sugar, non-normative) in teardown. The timer capability: `time()` the wall clock, `mono()` monotonic nanoseconds against a process-fixed origin (differences measure elapsed), `sleep(nanos)` parking the calling fiber; `thunks.firstof()` answers the first arrival of a raced thunk list and `thunks.interleave()` collects in arrival order, both @std members over the timer capability and the bounded channel; `timeout(nanos, thunk)` races the thunk against the deadline and answers `t | timed_out` — the deadline is the io taxonomy's own member, so `?`, `.err`, and `match` handle it and a losing racer is cut at its park with its kept deinits firing; supervision is a library pattern.
+Cancellation is nursery-scoped and cooperative: an explicit cancel terminates a yielding child at its next resume, so a linear consume is never interrupted mid-flight, and teardown walks the kept frames with each deinit firing exactly once, `defer` (scope-exit sugar, non-normative) in teardown. The timer capability: `time()` the wall clock, `mono()` monotonic nanoseconds against a process-fixed origin (differences measure elapsed), `sleep(nanos)` parking the calling fiber; `thunks.firstof()` answers the first arrival of a raced thunk list and `thunks.interleave()` collects in arrival order, both @std members over the timer capability and the bounded channel, and `thunks.select(nanos)` bounds that race with one deadline — the first arrival, or the io taxonomy's own `timed_out` when no candidate answers in time, the losers cut at their parks with their kept deinits firing, an empty candidate set the honest deadlock the stall guard reports.
+
+```ts
+fn slow() -> string {
+  sleep(10_000_000)
+  "slow"
+}
+fn quick() -> string {
+  sleep(1_000_000)
+  "quick"
+}
+
+println("first ${[slow, quick].firstof()}")            // the first arrival
+println("all ${[slow, quick].interleave().join(",")}") // the arrival order
+const bounded = [slow, quick].select(20_000_000)
+println("bounded ${bounded.ok((s: string) => s).err((_) => "timed out")}")
+```
+
+`timeout(nanos, thunk)` races the thunk against the deadline and answers `t | timed_out` — the deadline is the io taxonomy's own member, so `?`, `.err`, and `match` handle it and a losing racer is cut at its park with its kept deinits firing; supervision is a library pattern.
 
 ## The runtime
 
