@@ -606,11 +606,13 @@ dependencies = [
  "ds-abi",
  "ds-check",
  "ds-diag",
+ "ds-dsi",
  "ds-meta",
  "ds-mod",
  "ds-parse",
  "ds-stdlib",
  "ds-vm",
+ "postcard",
  "thiserror",
 ]
 

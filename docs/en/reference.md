@@ -148,6 +148,27 @@ a still-running child.
 pub struct proc_handle: ~Copyable { id: int }
 ```
 
+#### `ref`
+
+The checked reference to one live arena element.
+
+```ds
+pub struct ref[t] { }
+```
+
+#### `string_view`
+
+A zero-copy view: a counted share of a base string and the
+half-open char range [start, end) into it.
+
+```ds
+pub struct string_view {
+  s: string
+  start: int
+  end: int
+}
+```
+
 ### Enums
 
 #### `io_err`
@@ -321,19 +342,19 @@ pub tag utf8_err
 #### `accept`
 
 Accepts one connection over the listener, answering its
-handle; a failed accept halts.
+handle or the net failure.
 
 ```ds
-pub fn accept(l: net_listener) -> net_handle
+pub fn accept(l: net_listener) -> net_handle | net_err
 ```
 
 #### `accept_tls`
 
-Accepts and upgrades one connection over the listener; a
-failed accept or handshake halts.
+Accepts and upgrades one connection over the listener, answering
+its handle or the net failure.
 
 ```ds
-pub fn accept_tls(l: net_listener) -> net_handle
+pub fn accept_tls(l: net_listener) -> net_handle | net_err
 ```
 
 #### `args`
@@ -641,19 +662,19 @@ pub extern fn mono() -> int
 #### `net_accept`
 
 Accepts one connection over the listener id, answering its
-handle; a failed accept halts.
+handle or the net failure.
 
 ```ds
-pub extern fn net_accept(lid: int) -> net_handle
+pub extern fn net_accept(lid: int) -> net_handle | net_err
 ```
 
 #### `net_accept_tls`
 
-Accepts one connection and upgrades it over TLS; a failed
-accept or handshake halts.
+Accepts one connection and upgrades it over TLS, answering its
+handle or the net failure.
 
 ```ds
-pub extern fn net_accept_tls(lid: int) -> net_handle
+pub extern fn net_accept_tls(lid: int) -> net_handle | net_err
 ```
 
 #### `net_close`
@@ -667,19 +688,19 @@ pub extern fn net_close(conn: int) -> ()
 #### `net_connect`
 
 Connects to the host and port, answering the linear
-connection handle; a failed connect halts.
+connection handle or its net failure.
 
 ```ds
-pub extern fn net_connect(host: string, port: int) -> net_handle
+pub extern fn net_connect(host: string, port: int) -> net_handle | net_err
 ```
 
 #### `net_listen`
 
-Binds the host and port, answering the listener; a failed
-bind halts.
+Binds the host and port, answering the listener or its net
+failure.
 
 ```ds
-pub extern fn net_listen(host: string, port: int) -> net_listener
+pub extern fn net_listen(host: string, port: int) -> net_listener | net_err
 ```
 
 #### `net_listener_close`
@@ -725,11 +746,11 @@ pub extern fn ok_or[t, e](x: t?, err: e) -> t | e
 
 #### `open_file`
 
-Opens the path's file, answering the linear handle; a failed
-open halts.
+Opens the path's file, answering the linear handle or its io
+failure.
 
 ```ds
-pub extern fn open_file(path: string) -> file_handle
+pub extern fn open_file(path: string) -> file_handle | io_err
 ```
 
 #### `panic`
@@ -804,10 +825,10 @@ pub extern fn proc_run(cmd: string, args: list[string]) -> int | io_err
 #### `proc_spawn`
 
 Spawns the child over the argument list with piped streams,
-answering its handle; a failed spawn halts.
+answering its handle or its io failure.
 
 ```ds
-pub extern fn proc_spawn(cmd: string, args: list[string]) -> proc_handle
+pub extern fn proc_spawn(cmd: string, args: list[string]) -> proc_handle | io_err
 ```
 
 #### `proc_try_wait`
@@ -1225,6 +1246,12 @@ The int type's `default` member: zero.
 impl int { fn default() -> int }
 ```
 
+The int's format member.
+
+```ds
+impl int { fn hex(self) -> string }
+```
+
 The int pair: the total order.
 
 ```ds
@@ -1235,6 +1262,12 @@ The int list's own total.
 
 ```ds
 impl list[int] { fn sum(self) -> int }
+```
+
+The string list's separator spelling.
+
+```ds
+impl list[string] { fn join(self, sep: char | string) -> string }
 ```
 
 Orders bool with false first.
@@ -1360,6 +1393,30 @@ The string's `len` member: its char count.
 impl string { fn len(self) -> int }
 ```
 
+The string face's alignment members.
+
+```ds
+impl string { fn pad_left(self, width: int, pad: char) -> string, fn pad_right(self, width: int, pad: char) -> string }
+```
+
+The string's view constructor.
+
+```ds
+impl string { fn view(self, start: int, end: int) -> string_view | none }
+```
+
+The view's own member tier.
+
+```ds
+impl string_view {
+  fn len(self) -> int
+  fn char_at(self, i: int) -> char | none
+  fn slice(self, start: int, end: int) -> string_view | none
+  fn eq(self, other: string) -> bool
+  fn text(self) -> string
+}
+```
+
 The u32 type's static tier.
 
 ```ds
@@ -1406,6 +1463,7 @@ impl[t] arena[t] {
   fn insert(mut self, x: t) -> int
   fn remove(mut self, h: int) -> ()
   fn at(mut self, h: int) -> t
+  fn ref(self, h: int) -> ref[t]
   fn len(self) -> int
 }
 ```
@@ -1435,7 +1493,11 @@ The thunk-list race pair: the first arrival and the arrival-order
 collection.
 
 ```ds
-impl[t] list[fn() -> t] { fn firstof(self) -> t, fn interleave(self) -> list[t] }
+impl[t] list[fn() -> t] {
+  fn firstof(self) -> t
+  fn interleave(self) -> list[t]
+  fn select(self, nanos: int) -> t | io_err::timed_out
+}
 ```
 
 The list's member tier.
@@ -1466,6 +1528,12 @@ impl[t] list[t] {
   fn fold[r](self, init: r, f: fn(r, t) -> r) -> r
   fn zip[r](self, ys: list[r]) -> list[(t, r)]
 }
+```
+
+The checked reference's member tier.
+
+```ds
+impl[t] ref[t] { fn deref(self) -> t }
 ```
 
 ## @std
@@ -1559,19 +1627,6 @@ An opaque response value.
 pub struct response { }
 ```
 
-#### `string_view`
-
-A zero-copy view: a counted share of a base string and the
-half-open char range [start, end) into it.
-
-```ds
-pub struct string_view {
-  s: string
-  start: int
-  end: int
-}
-```
-
 ### Tags
 
 #### `box_err`
@@ -1651,23 +1706,6 @@ to four digits; no zone designator.
 
 ```ds
 pub fn datetime_str(t: datetime) -> string
-```
-
-#### `hex`
-
-The lowercase hex digits of the word; a negative value keeps
-its sign.
-
-```ds
-pub fn hex(n: int) -> string
-```
-
-#### `join`
-
-Renders the neighbors' texts around the separator.
-
-```ds
-pub extern fn join(parts: list[string], sep: char | string) -> string
 ```
 
 #### `json_as_array`
@@ -1802,24 +1840,6 @@ the host's UTC offset.
 pub fn local_datetime(unix_seconds: int) -> datetime
 ```
 
-#### `pad_left`
-
-The text padded on the left to the width with the pad char;
-a longer text answers itself.
-
-```ds
-pub fn pad_left(s: string, width: int, pad: char) -> string
-```
-
-#### `pad_right`
-
-The text padded on the right to the width with the pad char;
-a longer text answers itself.
-
-```ds
-pub fn pad_right(s: string, width: int, pad: char) -> string
-```
-
 #### `parse_json`
 
 One document's typed value, or parse_err carrying the offset
@@ -1875,58 +1895,6 @@ The UTC calendar parts for a unix-seconds word.
 
 ```ds
 pub fn utc_datetime(unix_seconds: int) -> datetime
-```
-
-#### `view`
-
-The validated view over the range, none outside the base's
-char count.
-
-```ds
-pub fn view(s: string, start: int, end: int) -> string_view | none
-```
-
-#### `view_char_at`
-
-The char at the view-relative index, none outside the view.
-
-```ds
-pub fn view_char_at(v: string_view, i: int) -> char | none
-```
-
-#### `view_eq`
-
-Whether the view's text equals the string's, without
-allocation.
-
-```ds
-pub fn view_eq(v: string_view, other: string) -> bool
-```
-
-#### `view_len`
-
-The view's char count.
-
-```ds
-pub fn view_len(v: string_view) -> int
-```
-
-#### `view_slice`
-
-The inner view over a view-relative range, none outside this
-view's bounds.
-
-```ds
-pub fn view_slice(v: string_view, start: int, end: int) -> string_view | none
-```
-
-#### `view_text`
-
-The view's text, materialized — the face's one allocating
-read.
-
-```ds
-pub fn view_text(v: string_view) -> string
 ```
 
 ### Values

@@ -1,0 +1,18 @@
+---
+id: tutorial-fence-gate
+description: "Tutorial fences: no gate runs the sampled faces, so spelling and refusal drift lands silently"
+status: done
+priority: 2
+type: task
+tags: [M9, S, docs, gated]
+created_at: 2026-11-28T13:26:00.000000000Z
+updated_at: 2026-11-28T18:40:00.000000000Z
+done_at: 2026-11-28T14:20:00.000000000Z
+---
+Surfaced 2026-11-28 while bringing `docs/en/tutorial.md` up to the merged tip: the tutorial's snippets run by hand and nothing re-checks them. The five faces that landed with that pass are each a fence whose behavior no test observes — the optional-over-linear union contract (the tag-guarded hook and the extraction family's claim), the checked reference's read side (`a.ref(h)`/`r.deref()`), the scalar format face (`n.hex()`, `s.pad_left`/`pad_right`), the nested `fields(f.type)` projection, and the thunk race triple (`firstof`/`interleave`/`select`). A stale spelling or a retired refusal in any of them drifts the explainability budget with no red gate.
+The shape exists: `conformance/tutorial_surface.ds` already pins a tutorial audit pass, and `crates/ds-cli/tests/conformance.rs` runs every all-run-stage corpus file against its golden. Either lift the sampled fences into corpus files with a run-stage header and pin their goldens there, or have a docs test extract the ```` ```ts ```` fences and run them under a private cache. The second form keeps the tutorial the single source.
+Extraction notes: the snippets are independent script entries (top-level statements fold into a synthesized `main`), the deinit prints are order-deterministic, and the race triple needs its sleeps and its deadline scaled down so the gate stays fast.
+
+Landed 2026-11-28 (lane/toolgate) as `crates/ds-cli/tests/tutorial_fences.rs`: the tutorial stays the single source, the gate extracts its `ts` fences (section heading plus the fence's ordinal inside that section) and runs each over a private `DS_CACHE` temp root through `ds run`, killing a fence past its 20s budget, and compares its outcome against `crates/ds-cli/tests/goldens/tutorial_fences.golden`. A `run` block is the fence's exact stdout; a `refused` block is the fence's diagnostic codes sorted and deduplicated, or its stderr line when the refusal carries no code. An unpinned fence, an orphaned golden entry, and any drift fail with the section heading and the tutorial line plus the observed block to paste. 34 fences, four lanes, 2.6s wall (the sequential form measured 10.2s); the race triple's sleeps scaled to 10ms/1ms with a 20ms deadline for it.
+The first run recorded 20 runnable fences and 14 refusing ones. Two of the refusals are dead surface rather than excerpt noise and need a docs pass: `functions/2` binds a lambda at the top level (`const bump = () => { ... }`, DS1013, retired), and `concurrency/1`'s `fetch_all` passes the arm label `timeout` where the body resolves the ambient generic `timeout` fn (DS2002, the qualified `io_err::timed_out` spelling the corpus uses). Both vanish from the tutorial's intent once fixed, and the golden turns red at that edit so the fix and its re-pin land together.
+Resolved 2026-11-28 (lane/revfix-rt): `functions/2` moved the lambda inside a block (`const counted = { ... }`), so the fence now refuses with the taught DS3001 move error alone, and `concurrency/1` qualified the cancel arguments (`cancel(net_err::timeout)`, `cancel(net_err::refused)`), made `fetch_body` answer one refused URL, and added the top-level call whose match extracts the unioned failure, so the fence runs and prints `refused`. The two dead codes (DS1013, DS2002) are gone from the golden; the re-pin landed with the tutorial edit.
