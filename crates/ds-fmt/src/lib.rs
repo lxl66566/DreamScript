@@ -38,20 +38,27 @@
 //! Line comments attach to the following item (or statement); a comment on
 //! the same line as the previous item's end trails that item; comments after
 //! the last item of a block (including EOF comments) are kept as the block's
-//! trailing lines — nothing is dropped. `///` doc-comments on items are
+//! trailing lines — nothing is dropped. A trailing run that starts on the
+//! block's last element line rides that element's tail: the parse files it
+//! under the block when the block ends there, and a fresh line would detach it
+//! and change the format on a second pass. `///` doc-comments on items are
 //! ordinary leading trivia and travel with their item; a member's or field's
 //! attached doc run (the parse layer's `doc` slot) prints immediately above
-//! its member at the member's indent. Blank-line
-//! runs between
-//! elements collapse to at most one blank line. `##` separators are
-//! recovered verbatim from the source (text and column preserved) and a
-//! blank line around a separator is preserved; in a script entry they
-//! keep their place too — a `##`-carrying entry renders in its script
-//! shape with the separators between its statement groups, and only an
-//! unseparated entry folds to the written `fn main`. Comments interior to a
-//! declaration that no member or field doc slot owns (deep trivia) migrate
-//! to the item's trailing position — a v1 limit: position moves, content
-//! never disappears.
+//! its member at the member's indent. Blank-line runs between elements
+//! collapse to at most one blank line. `##` separators are recovered verbatim
+//! from the source (text and column preserved) and a blank line around a
+//! separator is preserved; in a script entry they keep their place too — a
+//! `##`-carrying entry renders in its script shape with the separators between
+//! its statement groups, and only an unseparated entry folds to the written
+//! `fn main`. Comments interior to a declaration that no member or field doc
+//! slot owns (deep trivia) ride the declaration's own tail line — a v1 limit:
+//! the exact interior position is not preserved, but content never disappears
+//! and the declaration keeps its comments. Block comments print first there,
+//! then at most one line comment (it ends its line), so a block comment behind
+//! a line comment moves ahead of it; the line comments that cannot share the
+//! tail print directly above the declaration. A comment the parser sees inside
+//! an interpolation hole is already part of the literal's bytes and prints
+//! once.
 //!
 //! ```
 //! use ds_diag::{FileId, Files};
@@ -78,8 +85,11 @@ mod ty;
 
 use ctx::Ctx;
 use ds_diag::{FileId, Files};
-use ds_parse::{Ast, Block, Expr, Item, ItemKind, LocalDecl, Pattern, Stmt};
-use expr::{ElemStream, push_comment, stmt_span_end, stmt_span_start, write_stmt_elem};
+use ds_parse::{Ast, Block, Expr, Item, ItemKind, LocalDecl, Pattern, Stmt, Trivia};
+use expr::{
+    ElemStream, push_comment, splice_above, stmt_span_end, stmt_span_start, tail_run,
+    write_stmt_elem,
+};
 
 /// Formats one parsed file. Zero options: layout follows the canonical form
 /// and the source's own line structure (inline vs multiline containers,
@@ -281,6 +291,14 @@ fn script_bounds(block: &Block, stmts: &[&Stmt]) -> (u32, u32) {
 fn render_script_block(ctx: &Ctx, block: &Block, stmts: &[&Stmt]) -> String {
     let mut out = String::new();
     let mut stream = ElemStream::new(false);
+    let (tail, rest) = split_block_tail(ctx, block, stmts);
+    let owner = block
+        .items
+        .iter()
+        .filter(|i| !is_folded_main_item(i))
+        .map(item_start)
+        .chain(stmts.iter().map(|s| stmt_span_start(s)))
+        .max();
     let mut items = block
         .items
         .iter()
@@ -291,28 +309,74 @@ fn render_script_block(ctx: &Ctx, block: &Block, stmts: &[&Stmt]) -> String {
         match (items.peek().copied(), stmts.peek().copied()) {
             (None, None) => break,
             (Some(item), None) => {
+                let extra = extra_tail(&tail, owner, item_start(item));
                 items.next();
-                render_item(ctx, &mut out, &mut stream, item);
+                render_item(ctx, &mut out, &mut stream, item, extra);
             },
             (None, Some(stmt)) => {
+                let extra = extra_tail(&tail, owner, stmt_span_start(stmt));
                 stmts.next();
-                write_stmt_elem(ctx, &mut out, &mut stream, 0, stmt);
+                write_stmt_elem(ctx, &mut out, &mut stream, 0, stmt, extra);
             },
             (Some(item), Some(stmt)) => {
                 if item_start(item) <= stmt_span_start(stmt) {
+                    let extra = extra_tail(&tail, owner, item_start(item));
                     items.next();
-                    render_item(ctx, &mut out, &mut stream, item);
+                    render_item(ctx, &mut out, &mut stream, item, extra);
                 } else {
+                    let extra = extra_tail(&tail, owner, stmt_span_start(stmt));
                     stmts.next();
-                    write_stmt_elem(ctx, &mut out, &mut stream, 0, stmt);
+                    write_stmt_elem(ctx, &mut out, &mut stream, 0, stmt, extra);
                 }
             },
         }
     }
-    for t in &block.trailing_trivia {
+    for t in &rest {
         push_comment(ctx, &mut out, &mut stream, 0, t);
     }
     out
+}
+
+/// The block's trailing comments split by placement: the run that starts on
+/// the line of the block's last element (first, in source order) and the
+/// rest. The parse files a same-line run under the block whenever the block
+/// ends there, so printing it on a fresh line would detach it from the
+/// element it trails and make the file's format a second-pass change — it
+/// rides that element's tail run instead. The rest print on their own lines.
+fn split_block_tail<'a>(
+    ctx: &Ctx,
+    block: &'a Block,
+    stmts: &[&'a Stmt],
+) -> (Vec<&'a Trivia>, Vec<&'a Trivia>) {
+    let mut tail = Vec::new();
+    let mut rest = Vec::new();
+    // The block's last element: the one ending furthest, folded statements
+    // included.
+    let mut prev = block
+        .items
+        .iter()
+        .filter(|i| !is_folded_main_item(i))
+        .map(|i| item_region(i).1)
+        .chain(stmts.last().map(|s| stmt_span_end(s)))
+        .max();
+    for t in &block.trailing_trivia {
+        if rest.is_empty()
+            && let Some(end) = prev
+            && !ctx.newline_between(end, t.span.start)
+        {
+            tail.push(t);
+        } else {
+            rest.push(t);
+        }
+        prev = Some(t.span.end);
+    }
+    (tail, rest)
+}
+
+/// The tail run one element owns: the block's same-line run trails the block's
+/// last element alone.
+fn extra_tail<'a>(tail: &'a [&'a Trivia], owner: Option<u32>, start: u32) -> &'a [&'a Trivia] {
+    if owner == Some(start) { tail } else { &[] }
 }
 
 /// First content offset of one item: its leading comments or its own
@@ -329,10 +393,18 @@ fn item_start(item: &Item) -> u32 {
 pub(crate) fn render_block(ctx: &Ctx, block: &Block) -> String {
     let mut out = String::new();
     let mut stream = ElemStream::new(false);
+    let (tail, rest) = split_block_tail(ctx, block, &[]);
+    let owner = block.items.last().map(item_start);
     for item in &block.items {
-        render_item(ctx, &mut out, &mut stream, item);
+        render_item(
+            ctx,
+            &mut out,
+            &mut stream,
+            item,
+            extra_tail(&tail, owner, item_start(item)),
+        );
     }
-    for t in &block.trailing_trivia {
+    for t in &rest {
         push_comment(ctx, &mut out, &mut stream, 0, t);
     }
     out
@@ -343,30 +415,39 @@ pub(crate) fn render_block(ctx: &Ctx, block: &Block) -> String {
 /// through the caller's element stream. A single item rendered over a
 /// fresh stream is exactly its slice of the block render, which is what
 /// [`format_item`] serves the on-type path.
-fn render_item(ctx: &Ctx, out: &mut String, stream: &mut ElemStream, item: &Item) {
+fn render_item(
+    ctx: &Ctx,
+    out: &mut String,
+    stream: &mut ElemStream,
+    item: &Item,
+    extra: &[&Trivia],
+) {
     for t in &item.leading_trivia {
         push_comment(ctx, out, stream, 0, t);
     }
-    stream.begin(ctx, out, item.span.start);
-    decl::write_item(ctx, out, 0, item);
     // An attached member/field doc run prints at its member inside the
-    // rendered body, so the trailing migration skips those trivia —
-    // only the remaining interior comments (and a same-line trailing
-    // comment) land behind the item. The element's end is the furthest
-    // of the item's own extent and the comments it rendered: a
-    // same-line tail comment sits past the item, while a migrated deep
-    // comment sits before the closing brace in the source, so its end
-    // alone would manufacture a phantom blank line before the next
-    // element.
-    for t in &item.trailing_trivia {
-        if decl::is_member_doc(&item.kind, t.span) {
-            continue;
-        }
+    // rendered body, so the tail run skips those trivia. What is left is the
+    // item's deep trivia and any same-line tail comment: both ride the item's
+    // last line, so the declaration keeps its comments.
+    stream.begin(ctx, out, item.span.start);
+    let at = out.len();
+    decl::write_item(ctx, out, 0, item);
+    let tail = tail_run(
+        ctx,
+        item.trailing_trivia
+            .iter()
+            .filter(|t| !decl::is_member_doc(&item.kind, t.span))
+            .chain(extra.iter().copied()),
+    );
+    for t in &tail.inline {
         out.push(' ');
         ctx.push_verbatim(out, t.span);
     }
+    if !tail.above.is_empty() {
+        splice_above(ctx, out, at, 0, &tail.above);
+    }
     let (.., end) = item_region(item);
-    stream.end(end);
+    stream.end(extra.iter().fold(end, |end, t| end.max(t.span.end)));
 }
 
 /// The source bounds (byte offsets) of one block item's format region:
@@ -410,7 +491,7 @@ pub fn format_item(files: &Files, file: FileId, item: &Item) -> ItemFormat {
     let ctx = Ctx::new(files.source(file));
     let mut text = String::new();
     let mut stream = ElemStream::new(false);
-    render_item(&ctx, &mut text, &mut stream, item);
+    render_item(&ctx, &mut text, &mut stream, item, &[]);
     let (start, end) = item_region(item);
     ItemFormat { start, end, text }
 }

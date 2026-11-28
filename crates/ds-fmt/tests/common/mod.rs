@@ -4,12 +4,14 @@
 //! need only part of it allow dead code.
 #![allow(dead_code)]
 
+use std::cell::{Cell, RefCell};
+
 use ds_diag::{FileId, Files, Span};
 use ds_fmt::format_source;
 use ds_parse::{
     Ast, BlockExpr, EnumPayload, Expr, FnDecl, Ident, Item, ItemKind, LocalDecl, MatchArm, Param,
-    ParamMode, Path, Pattern, Stmt, StmtKind, StrPart, StructMember, TraitMember, Type, TypeParam,
-    Vis, parse,
+    ParamMode, Path, Pattern, Stmt, StmtKind, StrPart, StructMember, TraitMember, Trivia, Type,
+    TypeParam, Vis, parse,
 };
 
 /// Parses and formats once; panics with rendered diagnostics on parse failure.
@@ -192,15 +194,12 @@ pub const POSITIVE: &[&str] = &[
 // What is compared: the whole `Ast` after normalization, dumped with `{:?}`.
 // Normalization zeroes every span (offsets are formatting, not structure) and
 // drops every trivia vector — leading, trailing, and the doc slots (item,
-// member, field), which are the same comments a second time (comment
-// placement is the trivia suite's subject; the formatter prints attached
-// member/field doc runs at their members and may legitimately move the
-// remaining deep trivia to an item's trailing position), and flattens the
-// `trailing_comma` flag of tuples/patterns with
-// more than one element (the canonical form drops those commas; the flag is
-// shape-relevant only for one-element tuples). Everything else — node
-// variants, names, cooked strings, operators, punning, nesting — must match
-// exactly.
+// member, field), which are the same comments a second time — the comment
+// budget below compares them with the declaration they belong to instead.
+// It flattens the `trailing_comma` flag of tuples/patterns with more than one
+// element (the canonical form drops those commas; the flag is shape-relevant
+// only for one-element tuples). Everything else — node variants, names,
+// cooked strings, operators, punning, nesting — must match exactly.
 
 fn z(span: &mut Span) {
     *span = Span::new(FileId::new(0), 0, 0);
@@ -209,10 +208,20 @@ fn z(span: &mut Span) {
 fn norm_ast(a: &mut Ast) {
     a.file = FileId::new(0);
     z(&mut a.span);
-    for b in &mut a.blocks {
+    for (bi, b) in a.blocks.iter_mut().enumerate() {
         z(&mut b.span);
-        b.trailing_trivia.clear();
-        for it in &mut b.items {
+        GAPS.with_borrow_mut(|v| {
+            v.push(
+                b.items
+                    .windows(2)
+                    .map(|w| (ds_fmt::item_region(&w[0]).1, item_start(&w[1])))
+                    .collect(),
+            );
+        });
+        OWNER.set(CommentOwner::BlockTail(bi));
+        drop_trivia(&mut b.trailing_trivia);
+        for (ii, it) in b.items.iter_mut().enumerate() {
+            OWNER.set(CommentOwner::Item(bi, ii));
             norm_item(it);
         }
     }
@@ -220,9 +229,9 @@ fn norm_ast(a: &mut Ast) {
 
 fn norm_item(it: &mut Item) {
     z(&mut it.span);
-    it.leading_trivia.clear();
-    it.doc.clear();
-    it.trailing_trivia.clear();
+    drop_trivia(&mut it.leading_trivia);
+    drop_trivia(&mut it.doc);
+    drop_trivia(&mut it.trailing_trivia);
     for a in &mut it.attrs {
         z(&mut a.span);
         norm_ident(&mut a.name);
@@ -276,7 +285,7 @@ fn norm_kind(k: &mut ItemKind) {
                 match m {
                     StructMember::Field(f) => {
                         z(&mut f.span);
-                        f.doc.clear();
+                        drop_trivia(&mut f.doc);
                         norm_ident(&mut f.name);
                         norm_ty(&mut f.ty);
                     },
@@ -309,7 +318,7 @@ fn norm_kind(k: &mut ItemKind) {
                     EnumPayload::Struct(fs) => {
                         for f in fs {
                             z(&mut f.span);
-                            f.doc.clear();
+                            drop_trivia(&mut f.doc);
                             norm_ident(&mut f.name);
                             norm_ty(&mut f.ty);
                         }
@@ -386,7 +395,7 @@ fn norm_local(l: &mut LocalDecl) {
 
 fn norm_fn(f: &mut FnDecl) {
     z(&mut f.span);
-    f.doc.clear();
+    drop_trivia(&mut f.doc);
     norm_ident(&mut f.name);
     for g in &mut f.generics {
         norm_tparam(g);
@@ -541,16 +550,47 @@ fn norm_pat(p: &mut Pattern) {
 
 fn norm_block(b: &mut BlockExpr) {
     z(&mut b.span);
-    b.trailing_trivia.clear();
+    GAPS.with_borrow_mut(|v| {
+        v.push(
+            b.stmts
+                .windows(2)
+                .map(|w| (span_end(&w[0]), span_start(&w[1])))
+                .collect(),
+        );
+    });
+    drop_trivia(&mut b.trailing_trivia);
     for s in &mut b.stmts {
         norm_stmt(s);
     }
 }
 
+/// First source byte of one top-level item: its leading comments or its own
+/// span, whichever starts first.
+fn item_start(item: &Item) -> u32 {
+    item.leading_trivia
+        .first()
+        .map_or(item.span.start, |t| t.span.start.min(item.span.start))
+}
+
+/// First source byte of one statement, like [`item_start`].
+fn span_start(s: &Stmt) -> u32 {
+    s.leading_trivia
+        .first()
+        .map_or(s.span.start, |t| t.span.start.min(s.span.start))
+}
+
+/// One past the last source byte of one element, its trailing comments
+/// included.
+fn span_end(s: &Stmt) -> u32 {
+    s.trailing_trivia
+        .last()
+        .map_or(s.span.end, |t| t.span.end.max(s.span.end))
+}
+
 fn norm_stmt(s: &mut Stmt) {
     z(&mut s.span);
-    s.leading_trivia.clear();
-    s.trailing_trivia.clear();
+    drop_trivia(&mut s.leading_trivia);
+    drop_trivia(&mut s.trailing_trivia);
     match &mut s.kind {
         StmtKind::Local(l) => norm_local(l),
         StmtKind::Fn(f) => norm_fn(f),
@@ -785,9 +825,185 @@ fn norm_expr(e: &mut Expr) {
     }
 }
 
-/// The normalized Debug dump compared by the AST-preservation gate.
-pub fn shape(name: &str, src: &str) -> String {
+// ===== Comment and blank-line budget =====
+//
+// The shape compare above drops trivia, so it cannot see a comment the
+// formatter lost or moved into another declaration. The same normalization
+// walk records every trivia run it drops, tagged with the top-level
+// declaration the walk is inside, so both gates ride one traversal.
+
+/// The declaration a comment belongs to: its top-level item, or the trailing
+/// run of its block (comments after the block's last item).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum CommentOwner {
+    /// A block's trailing comments.
+    BlockTail(usize),
+    /// One top-level item's comments, deep trivia included.
+    Item(usize, usize),
+}
+
+thread_local! {
+    /// Trivia the normalization walk dropped, with the owner it had entered.
+    static RECORDED: RefCell<Vec<(CommentOwner, Span)>> = const { RefCell::new(Vec::new()) };
+    /// The owner of the trivia the walk drops next.
+    static OWNER: Cell<CommentOwner> = const { Cell::new(CommentOwner::BlockTail(0)) };
+    /// The source gaps between consecutive elements of every run the walk
+    /// entered, in walk order: the blank-line budget's input.
+    static GAPS: RefCell<Vec<Vec<(u32, u32)>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records one trivia run under the current owner, then drops it.
+fn drop_trivia(t: &mut Vec<Trivia>) {
+    let owner = OWNER.get();
+    RECORDED.with_borrow_mut(|v| v.extend(t.iter().map(|t| (owner, t.span))));
+    t.clear();
+}
+
+/// One source's gate inputs: the normalized-AST dump, every comment with the
+/// top-level declaration that owns it, and the blank-line flags between
+/// consecutive elements. One parse and one normalization walk answer all
+/// three.
+pub struct Probe {
+    /// The normalized `Ast` dump the AST-preservation gate compares.
+    pub shape: String,
+    /// Comments sorted by declaration, then text: the comment budget's input.
+    pub comments: Vec<(CommentOwner, String)>,
+    /// Blank-line flags between consecutive elements of every element run:
+    /// the source's own layout budget, which the formatter may collapse to
+    /// one blank line but must neither drop nor invent.
+    pub blanks: Vec<Vec<bool>>,
+}
+
+/// [`Probe`] over `src`, panicking with rendered diagnostics when it does not
+/// parse.
+pub fn probe(name: &str, src: &str) -> Probe {
     let mut ast = parse_ok(name, src);
+    // Each block's last item and where its format region ends: a block tail
+    // run that starts on that line comments the last item, whatever slot the
+    // parse filed it under.
+    let tails: Vec<Option<(usize, u32)>> = ast
+        .blocks
+        .iter()
+        .map(|b| {
+            b.items
+                .last()
+                .map(|i| (b.items.len() - 1, ds_fmt::item_region(i).1))
+        })
+        .collect();
+    RECORDED.with_borrow_mut(Vec::clear);
+    GAPS.with_borrow_mut(Vec::clear);
     norm_ast(&mut ast);
-    format!("{ast:?}")
+    let mut found = RECORDED.with_borrow_mut(std::mem::take);
+    // The `///` slot repeats trivia the leading run already carries.
+    found.sort_unstable_by_key(|&(owner, s)| (owner, s.start, s.end));
+    found.dedup_by_key(|&mut (owner, s)| (owner, s.start, s.end));
+    let mut comments: Vec<(CommentOwner, String)> = found
+        .into_iter()
+        .map(|(owner, s)| {
+            // The parse files a same-line tail run under the block whenever no
+            // item follows (a separator behind it), and under the item
+            // otherwise: that choice addresses no declaration, so the owner
+            // reads as the last item either way.
+            let owner = match owner {
+                CommentOwner::BlockTail(bi) => match tails[bi] {
+                    Some((ii, end))
+                        if end <= s.start
+                            && !src[end as usize..s.start as usize].contains('\n') =>
+                    {
+                        CommentOwner::Item(bi, ii)
+                    },
+                    _ => owner,
+                },
+                CommentOwner::Item(..) => owner,
+            };
+            (owner, src[s.start as usize..s.end as usize].to_owned())
+        })
+        .collect();
+    comments.sort();
+    let newlines = |from: u32, to: u32| {
+        src[from as usize..to as usize]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+    };
+    let blanks = GAPS
+        .with_borrow_mut(std::mem::take)
+        .into_iter()
+        .map(|gaps| {
+            gaps.into_iter()
+                .map(|(from, to)| newlines(from, to) >= 2)
+                .collect()
+        })
+        .collect();
+    Probe {
+        shape: format!("{ast:?}"),
+        comments,
+        blanks,
+    }
+}
+
+/// The property gates over one source: format once, re-parse the output,
+/// compare the normalized ASTs, then the comment and blank-line budgets.
+/// Panics with rendered diagnostics when the source does not parse.
+pub fn check(name: &str, src: &str) {
+    let out = fmt_once(name, src);
+    // The formatted output must itself parse (a formatter that emits
+    // unparseable text is wrong even before idempotence).
+    let mut files = Files::new();
+    let file = files.add_source(name, &out);
+    if let Err(diags) = parse(&files, file) {
+        panic!(
+            "{name}: formatted output does not parse: {} (labels {})\n--- output:\n{out}",
+            diags[0].message,
+            diags[0].labels.len()
+        );
+    }
+    let out2 = fmt_once(name, &out);
+    assert_eq!(
+        out, out2,
+        "{name} not idempotent\n--- first:\n{out}\n--- second:\n{out2}"
+    );
+    let (a, b) = (probe(name, src), probe(name, &out));
+    assert_eq!(
+        a.shape,
+        b.shape,
+        "{name}: re-parsing the formatted output changed the AST near: {}\n--- output:\n{out}",
+        first_diff(&a.shape, &b.shape)
+    );
+    assert_eq!(
+        a.comments, b.comments,
+        "{name}: comment budget changed (dropped, invented, or moved across declarations)\n--- \
+         src:\n{src}\n--- output:\n{out}"
+    );
+    assert_eq!(
+        a.blanks, b.blanks,
+        "{name}: blank-line budget changed between elements\n--- src:\n{src}\n--- output:\n{out}"
+    );
+}
+
+/// [`check`] over a source that may lie outside the grammar: `false` when the
+/// parse refuses it, so a generated sweep skips it instead of failing.
+pub fn check_if_parses(name: &str, src: &str) -> bool {
+    let mut files = Files::new();
+    let file = files.add_source(name, src);
+    if parse(&files, file).is_err() {
+        return false;
+    }
+    check(name, src);
+    true
+}
+
+/// A short window around the first byte where two shape dumps diverge.
+pub fn first_diff(a: &str, b: &str) -> String {
+    let at = a
+        .bytes()
+        .zip(b.bytes())
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    let window = |s: &str| s[at.saturating_sub(60)..(at + 90).min(s.len())].to_owned();
+    format!(
+        "...\n  src:  {}\n  fmt:  {}",
+        window(a).escape_debug(),
+        window(b).escape_debug()
+    )
 }

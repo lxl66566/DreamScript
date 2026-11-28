@@ -213,11 +213,72 @@ fn trailing_comment_on_last_statement() {
 }
 
 #[test]
+fn deep_trivia_rides_the_element_tail() {
+    // A comment with no attachment slot inside a multi-line list rides the
+    // statement's own last line: the declaration keeps its comment, and the
+    // next element's blank-line probe reads the statement's end, not a
+    // comment offset interior to it.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "fn f() {\n  const xs = [1, // one\n    2]\n  xs\n}\n"
+        ),
+        "fn f() {\n  const xs = [1, 2] // one\n  xs\n}\n"
+    );
+    // Two deep line comments cannot share one line: the line keeps the last
+    // and the rest print directly above the declaration — position moves,
+    // content never disappears.
+    assert_eq!(
+        fmt_once("t.ds", "const x = g(1, // one\n  // two\n  2)\n"),
+        "// one\nconst x = g(1, 2) // two\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "const x = g(1, // a\n  2, // b\n  3)\n"),
+        "// a\nconst x = g(1, 2, 3) // b\n"
+    );
+    // A line comment ends its line, so a block comment behind it moves ahead
+    // of it and the tail line stays valid.
+    assert_eq!(
+        fmt_once("t.ds", "const x = g(1, // one\n  /* two */ 2)\n"),
+        "const x = g(1, 2) /* two */ // one\n"
+    );
+}
+
+#[test]
+fn a_one_line_block_keeps_its_statement_comments() {
+    // A one-line braced block cannot carry a line comment (it would swallow
+    // the closing brace), so every comment inside one is a block comment and
+    // rides its own element inline.
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { g(1, /* c */ 2) }\n"),
+        "fn f() { g(1, 2) /* c */ }\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { /* a */ g() }\n"),
+        "fn f() { /* a */ g() }\n"
+    );
+}
+
+#[test]
+fn a_hole_comment_is_carried_by_its_literal() {
+    // An interpolation hole's comment is part of the literal's bytes, which
+    // re-render verbatim; the trivia copy must not print a second time.
+    assert_eq!(
+        fmt_once("t.ds", "const s = \"x ${1 /* hole */ } y\"\n"),
+        "const s = \"x ${1 /* hole */ } y\"\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { g(\"a ${1 /* h */ } b\") }\n"),
+        "fn f() { g(\"a ${1 /* h */ } b\") }\n"
+    );
+}
+
+#[test]
 fn deep_trivia_migrates_but_never_disappears() {
     // A comment inside a declaration (between header and body) has no deeper
-    // attachment point: it migrates to the item's trailing position (v1
-    // limit, documented in the crate docs). The body keeps its source-driven
-    // layout (it spanned lines, so it opens up).
+    // attachment point: it rides the item's tail line (v1 limit, documented
+    // in the crate docs). The body keeps its source-driven layout (it spanned
+    // lines, so it opens up).
     assert_eq!(
         fmt_once("t.ds", "fn f() /* mid */ { x\n}\n"),
         "fn f() {\n  x\n} /* mid */\n"
@@ -299,6 +360,44 @@ fn verbatim_line_endings_and_ranges_survive_formatting() {
     let re = re_files.add_source("t.ds", &formatted.text);
     let re_ast = parse(&re_files, re).expect("the output parses");
     assert_eq!(format_source(&re_files, re, &re_ast), formatted.text);
+}
+
+/// The above-run splices its comment lines in ahead of the element it
+/// trails: the verbatim ranges the element's own literals recorded must
+/// shift with the splice, or the tracked contract breaks and an EOL
+/// fold rewrites bytes inside a literal.
+#[test]
+fn above_run_splice_keeps_verbatim_ranges_aligned() {
+    let tracked = |src: &str| {
+        let mut files = Files::new();
+        let file = files.add_source("t.ds", src);
+        let ast = parse(&files, file).expect("parses");
+        let formatted = format_source_tracked(&files, file, &ast);
+        let text = formatted.text;
+        (
+            text.clone(),
+            formatted
+                .verbatim
+                .iter()
+                .map(|&(s, e)| text[s..e].to_owned())
+                .collect::<Vec<_>>(),
+        )
+    };
+    // A leading statement forces the splice site past the first byte, so
+    // a stale range would slice the wrong text (or past the end). CRLF
+    // input keeps the same contract: comment spans exclude the line
+    // break, so both spellings track the same three verbatim runs.
+    for eol in ["\n", "\r\n"] {
+        let (text, verbatim) = tracked(&format!(
+            "const y = 0{eol}const x = g(\"s\", // one{eol}  // two{eol}  2){eol}"
+        ));
+        assert_eq!(text, "const y = 0\n// one\nconst x = g(\"s\", 2) // two\n");
+        assert_eq!(verbatim, vec![
+            "// one".to_owned(),
+            "\"s\"".to_owned(),
+            "// two".to_owned()
+        ]);
+    }
 }
 
 #[test]

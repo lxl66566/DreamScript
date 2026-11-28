@@ -14,7 +14,7 @@
 use ds_diag::Span;
 use ds_parse::{
     AssignOp, BinaryOp, BlockExpr, Expr, Ident, Literal, LocalDecl, MatchArm, Param, Pattern, Stmt,
-    UnaryOp,
+    Trivia, TriviaKind, UnaryOp,
 };
 
 use crate::{
@@ -74,7 +74,7 @@ pub(crate) fn push_comment(
     out: &mut String,
     stream: &mut ElemStream,
     indent: usize,
-    t: &ds_parse::Trivia,
+    t: &Trivia,
 ) {
     stream.begin(ctx, out, t.span.start);
     push_indent(out, indent);
@@ -94,54 +94,126 @@ pub(crate) fn stmt_span_start(stmt: &Stmt) -> u32 {
         .map_or(stmt.span.start, |t| t.span.start.min(stmt.span.start))
 }
 
+/// One element's tail comment run, split for rendering: the comments that
+/// ride the element's last line, and the line comments that cannot — a line
+/// comment ends its line, so the line carries at most one, and the others
+/// print on their own lines directly above the element. Block comments print
+/// first so the line comment comes last; comments a verbatim literal already
+/// carries (an interpolation hole's) print nowhere.
+pub(crate) struct TailRun<'a> {
+    /// Own lines directly above the element; content order preserved.
+    pub(crate) above: Vec<&'a Trivia>,
+    /// Appended to the element's last line, block comments first.
+    pub(crate) inline: Vec<&'a Trivia>,
+}
+
+pub(crate) fn tail_run<'a>(ctx: &Ctx, trailing: impl Iterator<Item = &'a Trivia>) -> TailRun<'a> {
+    let mut run = TailRun {
+        above: Vec::new(),
+        inline: Vec::new(),
+    };
+    let mut line = None;
+    for t in trailing {
+        if ctx.carried_verbatim(t.span) {
+            continue;
+        }
+        match t.kind {
+            TriviaKind::Block => run.inline.push(t),
+            TriviaKind::Line => {
+                run.above.extend(line);
+                line = Some(t);
+            },
+        }
+    }
+    run.inline.extend(line);
+    run
+}
+
+/// One comment on its own line at `indent`, appended after the caller has
+/// already written the element's leading separator.
+pub(crate) fn push_comment_line(ctx: &Ctx, out: &mut String, indent: usize, t: &Trivia) {
+    push_indent(out, indent);
+    ctx.push_verbatim(out, t.span);
+    out.push('\n');
+}
+
+/// Splices the above-run's comment lines ahead of the element just
+/// written: the comments render into a side buffer, so the verbatim
+/// ranges the buffer and the element itself recorded rebase onto the
+/// spliced output — the tracked ranges must keep naming the bytes they
+/// were recorded for.
+pub(crate) fn splice_above(
+    ctx: &Ctx,
+    out: &mut String,
+    at: usize,
+    indent: usize,
+    above: &[&Trivia],
+) {
+    let mark = ctx.verbatim_mark();
+    let mut text = String::new();
+    for t in above {
+        push_comment_line(ctx, &mut text, indent, t);
+    }
+    ctx.splice_verbatim(mark, at, text.len());
+    out.insert_str(at, &text);
+}
+
 /// One statement's full element rendering — leading comments as their own
-/// lines, the statement at `indent`, same-line trailing comments inline,
-/// later-line trailing comments back on their own lines — appended through
-/// the caller's element stream.
+/// lines, the statement at `indent`, its tail comment run on the last line —
+/// appended through the caller's element stream.
 pub(crate) fn write_stmt_elem(
     ctx: &Ctx,
     out: &mut String,
     stream: &mut ElemStream,
     indent: usize,
     stmt: &Stmt,
+    extra: &[&Trivia],
 ) {
     for t in &stmt.leading_trivia {
         push_comment(ctx, out, stream, indent, t);
     }
     stream.begin(ctx, out, stmt_span_start(stmt));
+    // The tail run is classified after the statement renders, so a comment
+    // carried inside a literal's bytes (an interpolation hole's) is known to
+    // be already printed; the above-run splices in ahead of the statement.
+    let at = out.len();
     push_indent(out, indent);
     write_stmt(ctx, out, indent, stmt);
-    let end_line = ctx.line(stmt.span.end);
-    for t in &stmt.trailing_trivia {
-        if ctx.line(t.span.start) == end_line {
-            out.push(' ');
-            ctx.push_verbatim(out, t.span);
-        }
+    let tail = tail_run(
+        ctx,
+        stmt.trailing_trivia.iter().chain(extra.iter().copied()),
+    );
+    for t in &tail.inline {
+        out.push(' ');
+        ctx.push_verbatim(out, t.span);
     }
-    stream.end(stmt_span_end(stmt));
-    for t in &stmt.trailing_trivia {
-        if ctx.line(t.span.start) != end_line {
-            push_comment(ctx, out, stream, indent, t);
-        }
+    if !tail.above.is_empty() {
+        splice_above(ctx, out, at, indent, &tail.above);
     }
+    // The element's own end anchors the next element's blank-line probe: a
+    // comment's source offset can lie inside the statement it was migrated
+    // out of, and that interior offset would read the wrong gap.
+    stream.end(
+        extra
+            .iter()
+            .fold(stmt_span_end(stmt), |end, t| end.max(t.span.end)),
+    );
 }
 
 /// Writes a block body: statements (with their leading comments as separate
-/// lines, trailing same-line comments appended inline) plus the comments
-/// before the closing brace. A trailing comment that sits on a later line than
-/// the statement's end (deep trivia the parser attached to the statement)
-/// becomes its own line after the statement — content never disappears.
+/// lines, the tail run on their last line) plus the comments before the
+/// closing brace. Content never disappears.
 /// Answers whether the body wrote any element.
 fn write_block_elems(
     ctx: &Ctx,
     out: &mut String,
     indent: usize,
     stmts: &[Stmt],
-    trailing: &[ds_parse::Trivia],
+    trailing: &[Trivia],
 ) -> bool {
     let mut stream = ElemStream::new(true);
     for stmt in stmts {
-        write_stmt_elem(ctx, out, &mut stream, indent, stmt);
+        write_stmt_elem(ctx, out, &mut stream, indent, stmt, &[]);
     }
     for t in trailing {
         push_comment(ctx, out, &mut stream, indent, t);
@@ -192,13 +264,30 @@ fn write_block_inline(ctx: &Ctx, out: &mut String, b: &BlockExpr) {
             // Grammar: multiple statements need newlines; total anyway.
             out.push(' ');
         }
-        write_stmt(ctx, out, 0, stmt);
+        write_inline_stmt(ctx, out, stmt);
     }
     for t in &b.trailing_trivia {
         out.push(' ');
         ctx.push_verbatim(out, t.span);
     }
     out.push_str(" }");
+}
+
+/// One statement inside a one-line braced block, its comments inline. Such a
+/// block cannot carry a line comment (it would swallow the closing brace), so
+/// every comment here is a block comment riding its own element.
+fn write_inline_stmt(ctx: &Ctx, out: &mut String, stmt: &Stmt) {
+    for t in &stmt.leading_trivia {
+        ctx.push_verbatim(out, t.span);
+        out.push(' ');
+    }
+    write_stmt(ctx, out, 0, stmt);
+    for t in &stmt.trailing_trivia {
+        if !ctx.carried_verbatim(t.span) {
+            out.push(' ');
+            ctx.push_verbatim(out, t.span);
+        }
+    }
 }
 
 fn write_block_multi(ctx: &Ctx, out: &mut String, base: usize, b: &BlockExpr) {

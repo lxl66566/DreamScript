@@ -1,11 +1,11 @@
-//! The acceptance gates over the corpus:
-//! `fmt(fmt(x)) == fmt(x)` and re-parsing the formatted output yields the
-//! same AST, for every `conformance/*.ds` and every positive fixture of the
-//! ds-parse surface.
+//! The acceptance gates over the corpus: `fmt(fmt(x)) == fmt(x)`, re-parsing
+//! the formatted output yields the same AST, and the comment and blank-line
+//! budgets hold, for every `conformance/*.ds` and every positive fixture of
+//! the ds-parse surface.
 
 mod common;
 
-use common::{POSITIVE, fmt_once, shape};
+use common::{POSITIVE, check};
 use ds_diag::Files;
 use ds_fmt::format_source;
 use ds_parse::{parse, parse_script};
@@ -32,36 +32,6 @@ fn script_round_trip(name: &str, src: &str) -> String {
         "{name} not idempotent\n--- first:\n{out}\n--- second:\n{out2}"
     );
     out
-}
-
-/// Runs both gates over one source, with failure messages that name the case.
-fn check(name: &str, src: &str) {
-    let out = fmt_once(name, src);
-    // The formatted output must itself parse (a formatter that emits
-    // unparseable text is wrong even before idempotence).
-    let mut files = Files::new();
-    let file = files.add_source(name, &out);
-    if let Err(diags) = parse(&files, file) {
-        panic!(
-            "{name}: formatted output does not parse: {} (labels {})\n--- output:\n{out}",
-            diags[0].message,
-            diags[0].labels.len()
-        );
-    }
-    // Idempotence.
-    let out2 = fmt_once(name, &out);
-    assert_eq!(
-        out, out2,
-        "{name} not idempotent\n--- first:\n{out}\n--- second:\n{out2}"
-    );
-    // AST preservation: see common/mod.rs for exactly what is compared.
-    let (a, b) = (shape(name, src), shape(name, &out));
-    assert_eq!(
-        a,
-        b,
-        "{name}: re-parsing the formatted output changed the AST near: {}\n--- output:\n{out}",
-        first_diff(&a, &b)
-    );
 }
 
 #[test]
@@ -202,19 +172,4 @@ fn script_entry_separators_stay_between_the_statement_groups() {
             "{name} separator lost or moved\n--- src:\n{src}"
         );
     }
-}
-
-/// A short window around the first byte where two shape dumps diverge.
-fn first_diff(a: &str, b: &str) -> String {
-    let at = a
-        .bytes()
-        .zip(b.bytes())
-        .position(|(x, y)| x != y)
-        .unwrap_or(a.len().min(b.len()));
-    let window = |s: &str| s[at.saturating_sub(60)..(at + 90).min(s.len())].to_owned();
-    format!(
-        "...\n  src:  {}\n  fmt:  {}",
-        window(a).escape_debug(),
-        window(b).escape_debug()
-    )
 }

@@ -1,6 +1,6 @@
-//! Source access for rendering: verbatim slices, line lookup, and the two
-//! layout probes (single-line spans, blank-line gaps) that drive the
-//! formatter's source-driven layout decisions.
+//! Source access for rendering: verbatim slices and the two layout probes
+//! (single-line spans, blank-line gaps) that drive the formatter's
+//! source-driven layout decisions.
 
 use std::cell::RefCell;
 
@@ -9,20 +9,22 @@ use ds_diag::Span;
 /// Rendering context over one file's source text.
 pub(crate) struct Ctx<'s> {
     src: &'s str,
-    /// Byte offsets where each line starts; line 0 starts at 0.
-    line_starts: Vec<u32>,
     /// Output byte ranges of verbatim text pushed since the last
     /// [`Ctx::take_verbatim`], in output order. Interior mutability keeps
     /// the render functions on `&Ctx`.
     verbatim: RefCell<Vec<(usize, usize)>>,
+    /// Source spans emitted verbatim so far (string and raw-string literals,
+    /// foreign types, conversion placeholders, comments): a deep comment
+    /// inside one of them is carried by those bytes already.
+    emitted: RefCell<Vec<Span>>,
 }
 
 impl<'s> Ctx<'s> {
     pub(crate) fn new(src: &'s str) -> Self {
         Self {
             src,
-            line_starts: ds_diag::line_starts_of(src),
             verbatim: RefCell::new(Vec::new()),
+            emitted: RefCell::new(Vec::new()),
         }
     }
 
@@ -38,7 +40,19 @@ impl<'s> Ctx<'s> {
         let text = self.text(span);
         let start = out.len();
         self.verbatim.borrow_mut().push((start, start + text.len()));
+        self.emitted.borrow_mut().push(span);
         out.push_str(text);
+    }
+
+    /// Whether `span` lies inside source text already emitted verbatim. A
+    /// comment the parse attached inside a literal's span (an interpolation
+    /// hole's) answers true: the literal's bytes carry it, so printing the
+    /// trivia would duplicate it.
+    pub(crate) fn carried_verbatim(&self, span: Span) -> bool {
+        self.emitted
+            .borrow()
+            .iter()
+            .any(|s| s.start <= span.start && span.end <= s.end)
     }
 
     /// The verbatim output ranges recorded so far, in output order; the
@@ -48,14 +62,36 @@ impl<'s> Ctx<'s> {
         std::mem::take(&mut *self.verbatim.borrow_mut())
     }
 
+    /// The number of verbatim ranges recorded so far, as a mark for a
+    /// side-buffer render whose ranges must rebase onto the output.
+    pub(crate) fn verbatim_mark(&self) -> usize {
+        self.verbatim.borrow().len()
+    }
+
+    /// Rebases the recorded ranges around a splice: the ranges recorded
+    /// after `mark` belong to a side-rendered buffer landing at `at`
+    /// (shift by `at`); every earlier range at or after `at` was
+    /// recorded in the spliced-into string (shift by `by`). Ranges
+    /// before the splice site stay put. The buffer's ranges land before
+    /// the element's, so a final sort restores the output order the
+    /// tracked contract promises.
+    pub(crate) fn splice_verbatim(&self, mark: usize, at: usize, by: usize) {
+        let mut verbatim = self.verbatim.borrow_mut();
+        for (index, (start, end)) in verbatim.iter_mut().enumerate() {
+            if index >= mark {
+                *start += at;
+                *end += at;
+            } else if *start >= at {
+                *start += by;
+                *end += by;
+            }
+        }
+        verbatim.sort_unstable();
+    }
+
     /// The whole source, for separator recovery over gap windows.
     pub(crate) fn src(&self) -> &'s str {
         self.src
-    }
-
-    /// 0-based line index of a byte offset.
-    pub(crate) fn line(&self, offset: u32) -> usize {
-        self.line_starts.partition_point(|&s| s <= offset) - 1
     }
 
     /// Whether a span lies entirely on one source line. Drives the

@@ -1,7 +1,6 @@
 //! Canonical-form suite: the zero-option form as observable behavior — square-bracket generics,
-//! as observable behavior — square-bracket generics, no angle form, no
-//! trailing commas, 2-space indent, no wrapping, one trailing newline, string
-//! literals verbatim.
+//! no angle form, no trailing commas, 2-space indent, no wrapping, one trailing
+//! newline, string literals verbatim.
 
 mod common;
 
