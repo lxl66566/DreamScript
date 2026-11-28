@@ -1,16 +1,15 @@
 // purpose: the net handle face's lowering end to end — the package-owned
 // net_handle struct with its closing deinit (a native call cannot borrow
 // a deinit-carrying argument, so the send/recv/close_conn handlers read
-// the id word out first), net_connect answering the handle's one inline
-// word directly, and the deinit pairing: a scope end without an explicit
+// the id word out first), net_connect answering `net_handle | net_err`,
+// and the deinit pairing: a scope end without an explicit
 // close_conn still closes the connection, and a close the owner already
 // ran stays a clean no-op (net_close total and idempotent). The fallible
 // reads answer the failure taxonomy's union — each class discriminant
 // lands on the net_err case the error class names, so match, ?, and the
-// .err handler extract real enum cases end to end. The connect keeps the
-// total spelling — the handle is deinit-carrying, so a union member
-// holding it refuses — so its failure prints the net error line and
-// halts on the discriminant.
+// .err handler extract real enum cases end to end. The connect answers
+// `net_handle | net_err`, so a refused connect answers its class instead
+// of halting.
 
 tag int
 tag string
@@ -28,7 +27,7 @@ pub struct net_handle: ~Copyable {
   conn: int
   deinit { net_close(self.conn) }
 }
-extern fn net_connect (host: string, port: int) -> net_handle
+extern fn net_connect (host: string, port: int) -> net_handle | net_err
 extern fn net_send (conn: int, data: string) -> () | net_err
 extern fn net_recv (conn: int, max_bytes: int) -> string | net_err
 extern fn net_close (conn: int) -> ()
@@ -49,6 +48,7 @@ pub fn close_conn (h: net_handle) -> () {
 
 fn main(host: string, port: int) -> string {
   const conn = net_connect(host, port)
+  if conn is net_err { return "connect failed" }
   send(conn, "ping")
   const reply = recv(conn, 64)
   close_conn(conn)
@@ -68,6 +68,7 @@ fn main(host: string, port: int) -> string {
 // the fallible face's own discipline.
 fn drop_closes(host: string, port: int) -> () {
   const conn = net_connect(host, port)
+  if conn is net_err { return }
   match send(conn, "ping") {
     timeout => (),
     refused => (),
@@ -82,15 +83,16 @@ fn drop_closes(host: string, port: int) -> () {
 // keeps the run clean.
 fn closed_then_dropped(host: string, port: int) -> () {
   const conn = net_connect(host, port)
+  if conn is net_err { return }
   const closed = close_conn(conn)
   closed
 }
 
-// A refused connect keeps the printing halt of the total spelling.
-fn fail_connect(host: string, port: int) -> string | net_err {
+// A refused connect answers the net_err class as the union's tag word:
+// the handle member never constructs, so no deinit exists for it.
+fn fail_connect(host: string, port: int) -> net_handle | net_err {
   const conn = net_connect(host, port)
-  const reply = recv(conn, 64)
-  reply
+  conn
 }
 
 // The read's answer over the taxonomy: match splits the union, so the
@@ -140,6 +142,7 @@ fn send_report(h: net_handle, data: string) -> string {
 // transfer, which refuses.
 fn recv_after_close(host: string, port: int) -> string {
   const conn = net_connect(host, port)
+  if conn is net_err { return "connect failed" }
   close_conn(conn)
   const report = recv_report(conn, 64)
   report
@@ -147,24 +150,28 @@ fn recv_after_close(host: string, port: int) -> string {
 
 fn recv_silent(host: string, port: int) -> string {
   const conn = net_connect(host, port)
+  if conn is net_err { return "connect failed" }
   const report = recv_report(conn, 64)
   report
 }
 
 fn send_after_close(host: string, port: int, data: string) -> string {
   const conn = net_connect(host, port)
+  if conn is net_err { return "connect failed" }
   const report = send_report(conn, data)
   report
 }
 
 fn pass_recv(host: string, port: int) -> string | net_err {
   const conn = net_connect(host, port)
+  if conn is net_err { return "connect failed" }
   const reply = recv_pass(conn, 64)
   reply
 }
 
 fn pass_send(host: string, port: int) -> () | net_err {
   const conn = net_connect(host, port)
+  if conn is net_err { return conn }
   const sent = send_pass(conn, "ping")
   sent
 }

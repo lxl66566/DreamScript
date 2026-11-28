@@ -8,19 +8,15 @@
 //! 2000-open loop pins that no descriptor leaks), and the time op
 //! answers a sane epoch-nanos word. The reads answer the io_err union
 //! (`?` and match extract, so a handled failure neither prints nor
-//! halts), while `open_file` keeps the total spelling (the handle is
-//! deinit-carrying, so a union member holding it refuses) and its
-//! failure prints `io error: <message>` and halts on the discriminant,
-//! so a failed run answers the tag.
+//! halts), and `open_file` answers `file_handle | io_err`, so a
+//! missing path answers the `not_found` class instead of halting.
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::{Lowered, lower};
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
-use ds_vm::{
-    FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native, native::PLATFORM_IO_NOT_FOUND,
-};
+use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
 
 /// Builds the module once per test VM: parse -> check -> lower -> write
 /// -> read back -> install. Both native tables must precede the loader's
@@ -109,22 +105,29 @@ fn a_failed_read_answers_the_io_err_member_without_halting() {
     let _ = std::fs::remove_file(probe_path("fail_read"));
 }
 
+/// A missing open path answers the `not_found` class as the union's
+/// tag word: the handle member never constructs, so no deinit exists for
+/// it, and nothing prints or halts.
 #[test]
-fn a_failed_open_prints_the_message_and_halts_on_the_tag() {
-    let (mut vm, _) = build_vm();
+fn a_missing_open_path_answers_the_not_found_class() {
+    let (mut vm, lowered) = build_vm();
+    let not_found = lowered.tag("not_found").expect("the class is a tag");
     let missing = probe_path("absent");
     let _ = std::fs::remove_file(&missing);
     let word = vm.intern_str(missing.to_str().expect("a UTF-8 temp path"));
     vm.capture_output();
+    let answer = vm
+        .run("fsys_time", "fail_open", &[word])
+        .expect("the missing open answers its union");
+    let words = answer.as_slice();
     assert_eq!(
-        vm.run("fsys_time", "fail_open", &[word]),
-        Ok(FrameAnswer::one(Value::Tag(PLATFORM_IO_NOT_FOUND))),
-        "the handler halts on the discriminant, the run result is the tag"
+        words.first(),
+        Some(&Value::Tag(not_found)),
+        "the class tag leads the union answer"
     );
-    let out = String::from_utf8_lossy(vm.captured_output()).into_owned();
-    let rendered = missing.display().to_string();
     assert!(
-        out.starts_with(&format!("io error: {rendered}")),
-        "the printed failure line was {out:?}"
+        matches!(words.get(1), Some(Value::Ref(_))),
+        "the class member carries its path word: {words:?}"
     );
+    assert_eq!(vm.captured_output(), b"", "no failure line prints");
 }

@@ -12,7 +12,7 @@ use std::{
     process::Command,
 };
 
-use ds_ffi::{Answer, Arg, Library, Param, Ret, Sig};
+use ds_ffi::{Answer, Arg, Library, MarshalError, Param, Ret, Sig};
 
 mod support;
 
@@ -104,7 +104,8 @@ fn a_compiled_cdylib_binds_and_enumerates() {
 /// the call-scoped string/bytes pair (alone, mixed with an FP word, and
 /// two pairs filling the word envelope) and the unit return (over a
 /// pair and over no words), the unit call's effect read back through a
-/// word-returning call.
+/// word-returning call. A pair answer's bytes come back copied out of
+/// the callee's buffer on both dispatch tiers.
 #[test]
 fn marshaled_calls_carry_pairs_and_unit_returns() {
     let dir = temp_dir("marshal");
@@ -169,5 +170,87 @@ fn marshaled_calls_carry_pairs_and_unit_returns() {
         symbol("ds_recorded").call(&sig(&[], Ret::Int), &[]),
         Ok(Answer::Int(0)),
         "the empty unit call ran: the record cleared"
+    );
+}
+
+/// The returning direction over both dispatch tiers: the callee answers a
+/// (pointer, length) pair and the face copies its bytes out — the string
+/// answer with no staged word (the enumerated transmute), the bytes
+/// answer beside one word, and the string answer past the envelope (five
+/// staged C words through the libffi CIF path). A repeated answer reuses
+/// the callee's one buffer, so each answer's copy is already independent
+/// of the next.
+#[test]
+fn marshaled_pair_answers_copy_out_of_the_callee_buffer() {
+    let dir = temp_dir("answer");
+    let dylib = build_fixture(&dir);
+    let library = Library::open(&dylib).unwrap_or_else(|error| panic!("{error}"));
+    let symbol = |name: &str| library.symbol(name).expect("the fixture exports the name");
+    let sig = |params: &[Param], ret: Ret| Sig {
+        params: params.to_vec(),
+        ret,
+    };
+    assert_eq!(
+        symbol("ds_answer_text").call(&sig(&[], Ret::Str), &[]),
+        Ok(Answer::Str("dream".to_owned())),
+        "the string answer's bytes copy out of the callee's buffer"
+    );
+    let earlier = symbol("ds_answer_bytes")
+        .call(&sig(&[Param::Int], Ret::Bytes), &[Arg::Int(7)])
+        .expect("the bytes answer copies out");
+    assert_eq!(
+        earlier,
+        Answer::Bytes(vec![7, 0xff]),
+        "the bytes answer copies out whole, zero and 0xFF included"
+    );
+    assert_eq!(
+        symbol("ds_answer_sum").call(&sig(&[Param::Int; 5], Ret::Str), &[
+            Arg::Int(1),
+            Arg::Int(2),
+            Arg::Int(3),
+            Arg::Int(4),
+            Arg::Int(5),
+        ],),
+        Ok(Answer::Str("15".to_owned())),
+        "a pair answer past the envelope rides the CIF path"
+    );
+    // the two answers above filled the callee's one buffer: the earlier
+    // answer's copy still reads its own bytes
+    assert_eq!(
+        earlier,
+        Answer::Bytes(vec![7, 0xff]),
+        "a repeated answer reuses the callee's buffer, the copy staying per call"
+    );
+}
+
+/// A pair answer the callee spells unreadably refuses: a null pointer
+/// with a length, a length past the copy-out cap, and a `string` answer
+/// that is not UTF-8.
+#[test]
+fn marshaled_pair_answers_outside_the_contract_refuse() {
+    let dir = temp_dir("bad-answer");
+    let dylib = build_fixture(&dir);
+    let library = Library::open(&dylib).unwrap_or_else(|error| panic!("{error}"));
+    let symbol = |name: &str| library.symbol(name).expect("the fixture exports the name");
+    let sig = |ret: Ret| Sig {
+        params: Vec::new(),
+        ret,
+    };
+    assert_eq!(
+        symbol("ds_answer_null").call(&sig(Ret::Str), &[]),
+        Err(MarshalError::Pair { len: 4 }),
+        "a null pointer with a length names the pair"
+    );
+    assert_eq!(
+        symbol("ds_answer_long").call(&sig(Ret::Bytes), &[]),
+        Err(MarshalError::Pair {
+            len: ds_ffi::MAX_ANSWER_BYTES + 1
+        }),
+        "a length past the copy-out cap refuses rather than reading past the buffer"
+    );
+    assert_eq!(
+        symbol("ds_answer_invalid").call(&sig(Ret::Str), &[]),
+        Err(MarshalError::Text),
+        "a string answer's bytes must be UTF-8"
     );
 }

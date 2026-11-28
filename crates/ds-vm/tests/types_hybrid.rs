@@ -33,25 +33,25 @@ use ds_vm::{
     },
     assemble,
     native::{
-        BUILTIN_ARENA_AT, BUILTIN_ARENA_NEW, BUILTIN_BOX_EQ, BUILTIN_BOX_NEW, BUILTIN_BOX_SET,
-        BUILTIN_BOX_TAKE, BUILTIN_BYTE_AT, BUILTIN_BYTE_COMPARE, BUILTIN_BYTE_LIST,
-        BUILTIN_BYTE_OF, BUILTIN_BYTES_COMPARE, BUILTIN_BYTES_EQ, BUILTIN_BYTES_HASH,
-        BUILTIN_BYTES_OF, BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_RECV_DEADLINE,
-        BUILTIN_CHAN_SEND_DEADLINE, BUILTIN_CHAR_AT, BUILTIN_CHAR_COMPARE, BUILTIN_CHAR_HASH,
-        BUILTIN_COLLECT, BUILTIN_CONS, BUILTIN_FIBER_RESUME, BUILTIN_FILTER, BUILTIN_FIRST,
-        BUILTIN_FLOAT_HASH, BUILTIN_HEAD, BUILTIN_INT_OF_BYTE, BUILTIN_INT_OF_U32, BUILTIN_JOIN,
-        BUILTIN_LEN, BUILTIN_LIST_CLEAR, BUILTIN_LIST_CONCAT, BUILTIN_LIST_CONTAINS,
-        BUILTIN_LIST_EQ, BUILTIN_LIST_GET, BUILTIN_LIST_INSERT, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_LIST_REMOVE, BUILTIN_LIST_SET, BUILTIN_MAP,
-        BUILTIN_MAP_CONTAINS, BUILTIN_MAP_ENTRIES, BUILTIN_MAP_EQ, BUILTIN_MAP_GET,
-        BUILTIN_MAP_LEN, BUILTIN_MAP_NEW, BUILTIN_MAP_REMOVE, BUILTIN_MAP_SET, BUILTIN_MAX,
-        BUILTIN_MIN, BUILTIN_NURSERY_BOUNDARY, BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_JOIN,
-        BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN, BUILTIN_PAR_MAP, BUILTIN_PAR_REDUCE,
-        BUILTIN_PARTITION, BUILTIN_REDUCE, BUILTIN_ROUND, BUILTIN_SORT, BUILTIN_SORT_BY,
-        BUILTIN_STR_BOOL, BUILTIN_STR_CHAR, BUILTIN_STR_COMPARE, BUILTIN_STR_FLOAT,
-        BUILTIN_STR_HASH, BUILTIN_STR_INT, BUILTIN_TAIL, BUILTIN_TAN, BUILTIN_TIMEOUT,
-        BUILTIN_TOTAL_COMPARE, BUILTIN_TRAP, BUILTIN_U32_OF, BUILTIN_UTF8_DECODE,
-        BUILTIN_UTF8_ENCODE,
+        BUILTIN_ARENA_AT, BUILTIN_ARENA_NEW, BUILTIN_ARENA_REF, BUILTIN_BOX_EQ, BUILTIN_BOX_NEW,
+        BUILTIN_BOX_SET, BUILTIN_BOX_TAKE, BUILTIN_BYTE_AT, BUILTIN_BYTE_COMPARE,
+        BUILTIN_BYTE_LIST, BUILTIN_BYTE_OF, BUILTIN_BYTES_COMPARE, BUILTIN_BYTES_EQ,
+        BUILTIN_BYTES_HASH, BUILTIN_BYTES_OF, BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV,
+        BUILTIN_CHAN_RECV_DEADLINE, BUILTIN_CHAN_SEND_DEADLINE, BUILTIN_CHAR_AT,
+        BUILTIN_CHAR_COMPARE, BUILTIN_CHAR_HASH, BUILTIN_COLLECT, BUILTIN_CONS,
+        BUILTIN_FIBER_RESUME, BUILTIN_FILTER, BUILTIN_FIRST, BUILTIN_FLOAT_HASH, BUILTIN_HEAD,
+        BUILTIN_INT_OF_BYTE, BUILTIN_INT_OF_U32, BUILTIN_JOIN, BUILTIN_LEN, BUILTIN_LIST_CLEAR,
+        BUILTIN_LIST_CONCAT, BUILTIN_LIST_CONTAINS, BUILTIN_LIST_EQ, BUILTIN_LIST_GET,
+        BUILTIN_LIST_INSERT, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW, BUILTIN_LIST_PUSH,
+        BUILTIN_LIST_REMOVE, BUILTIN_LIST_SET, BUILTIN_MAP, BUILTIN_MAP_CONTAINS,
+        BUILTIN_MAP_ENTRIES, BUILTIN_MAP_EQ, BUILTIN_MAP_GET, BUILTIN_MAP_LEN, BUILTIN_MAP_NEW,
+        BUILTIN_MAP_REMOVE, BUILTIN_MAP_SET, BUILTIN_MAX, BUILTIN_MIN, BUILTIN_NURSERY_BOUNDARY,
+        BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_JOIN, BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN,
+        BUILTIN_PAR_MAP, BUILTIN_PAR_REDUCE, BUILTIN_PARTITION, BUILTIN_REDUCE, BUILTIN_REF_DEREF,
+        BUILTIN_ROUND, BUILTIN_SORT, BUILTIN_SORT_BY, BUILTIN_STR_BOOL, BUILTIN_STR_CHAR,
+        BUILTIN_STR_COMPARE, BUILTIN_STR_FLOAT, BUILTIN_STR_HASH, BUILTIN_STR_INT, BUILTIN_TAIL,
+        BUILTIN_TAN, BUILTIN_TIMEOUT, BUILTIN_TOTAL_COMPARE, BUILTIN_TRAP, BUILTIN_U32_OF,
+        BUILTIN_UTF8_DECODE, BUILTIN_UTF8_ENCODE,
     },
     platform::{
         OP_CLOSE_RAW, OP_COUNT, OP_HTTP_GET, OP_NET_CONNECT, OP_NET_RECV, OP_OPEN_FILE, OP_PRINT,
@@ -1183,9 +1183,13 @@ fn both_native_modules_are_installed_and_resolvable() {
     // the owning container's take and content compare (117, 118)
     assert!(reg.resolve_native("builtin", BUILTIN_BOX_TAKE).is_some());
     assert!(reg.resolve_native("builtin", BUILTIN_BOX_EQ).is_some());
+    // the checked reference's read-side pair (119, 120): the arena's mint
+    // and the borrowed deref
+    assert!(reg.resolve_native("builtin", BUILTIN_ARENA_REF).is_some());
+    assert!(reg.resolve_native("builtin", BUILTIN_REF_DEREF).is_some());
     assert!(
-        reg.resolve_native("builtin", 119).is_none(),
-        "119 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 121).is_none(),
+        "121 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the
@@ -1199,7 +1203,8 @@ fn both_native_modules_are_installed_and_resolvable() {
  the timer race's intercepted timeout seam, the channel deadlines' intercepted
  deadline twin seams, the list membership read, the char conversion's str_char seat,
  the owning container's construct/read/store/take/compare quintet, the comparator sort's
- sort_by seat, the generic minimum's reserved seat"
+ sort_by seat, the generic minimum's reserved seat, the checked reference's mint and
+ borrowed deref"
     );
     // the installed platform handler: the dense world-call ABI, every op
     // served by the default platform

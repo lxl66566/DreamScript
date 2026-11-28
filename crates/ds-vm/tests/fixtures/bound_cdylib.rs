@@ -59,3 +59,34 @@ pub extern "C" fn ds_pick4(choose: u8, left: f64, _spare: u8, right: f64) -> f64
         right
     }
 }
+
+/// One answered (pointer, length) pair as the C ABI spells it: a struct
+/// of two integer words, the pointer first.
+#[repr(C)]
+pub struct DsPair {
+    ptr: *const u8,
+    len: usize,
+}
+
+/// The bytes answer's buffer, a library-lifetime static.
+static RECIPE: [u8; 2] = [0x01, 0xFF];
+
+/// Answers a borrowed static string's pair: the pair return's own shape
+/// over no staged words.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_greeting() -> DsPair {
+    DsPair {
+        ptr: b"dream".as_ptr(),
+        len: 5,
+    }
+}
+
+/// Answers a borrowed static byte buffer's pair: the bytes encoding
+/// beside the string one, so the VM mints a bytes object.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_recipe() -> DsPair {
+    DsPair {
+        ptr: RECIPE.as_ptr(),
+        len: RECIPE.len(),
+    }
+}

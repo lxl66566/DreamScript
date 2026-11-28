@@ -2,23 +2,37 @@
 //! vocabulary — the scalar words, a `string` or `bytes` parameter
 //! riding a call-scoped (pointer, length) pair of
 //! GP words, the borrow valid for the call's duration alone (the type
-//! layer forbids the pointer from escaping), and a unit return riding
-//! the absent word. The word boundary counts C words, not parameters: a
+//! layer forbids the pointer from escaping), a unit return riding
+//! the absent word, and a `string`/`bytes` return as the same pair the
+//! callee answers. The word boundary counts C words, not parameters: a
 //! pair parameter occupies two, so two pair parameters fill the
 //! enumerated transmute's envelope exactly.
+//!
+//! A returned pair is a call-scoped borrow too: the callee owns the
+//! buffer it answers and frees or reuses it, the interpreter copies the
+//! bytes out inside the call's return staging, and no allocator crosses
+//! the boundary in either direction. A callee may therefore answer the
+//! same buffer on every call — each answer's copy is independent of the
+//! next.
 //!
 //! Dispatch is two-tier: a signature within [`MAX_PARAMS`] C words
 //! rides the enumerated transmute (the hand-rolled hot path), and a
 //! wider one stages the same word patterns through a libffi CIF — the
-//! arity the vocabulary admits has no cap. The returning direction (a
-//! foreign `char*` answer needing an ownership story) and
-//! deinit-carrying handles are outside this face.
+//! arity the vocabulary admits has no cap.
+//!
+//! An opaque linear handle rides one GP word, the encoding [`Param::Int`]
+//! and [`Ret::Int`] already spell: the foreign side reads the DS value's
+//! one `int` key and the wire shape carries no handle-ness. The owning
+//! side is the declaration's contract — the interpreter binding that
+//! returns or borrows the value closes the resource through the value's
+//! `deinit`, once.
 //!
 //! The language-side consumption runs over this face: the lowering
-//! seam admits the pair encodings and the unit return at the
-//! bound-extern declaration (the pool constant carrying the return's
-//! marshaling word), and the VM stage marshals each staged word per
-//! its own kind onto the signature below.
+//! seam admits the pair encodings, the unit return and the opaque handle
+//! at the bound-extern declaration (the pool constant carrying the
+//! return's marshaling word), and the VM stage marshals each staged word
+//! per its own kind onto the signature below, copying a pair answer into
+//! the interpreter's heap before the foreign frame returns.
 
 use crate::{
     Symbol,
@@ -31,11 +45,16 @@ use crate::{
 /// libffi CIF path.
 pub const MAX_PARAMS: usize = 4;
 
-/// One extern parameter's marshaling encoding: the scalar words
-/// plus the borrowed string/bytes pair.
+/// The most bytes one pair answer copies out: the same 1 MiB per-call
+/// cap the world natives' bounded reads take. A longer answer is a
+/// callee's length bug, refused loudly rather than read past its buffer.
+pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+
+/// One extern parameter's marshaling encoding: the scalar words, the
+/// borrowed string/bytes pair, and the opaque handle's key word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Param {
-    /// The i64 GP word.
+    /// The i64 GP word, an opaque handle's key included.
     Int,
     /// The u8 GP word.
     Bool,
@@ -60,18 +79,22 @@ impl Param {
     }
 }
 
-/// One extern return's marshaling encoding: a scalar word or the
-/// absent word.
+/// One extern return's marshaling encoding: a scalar word, the
+/// callee's (pointer, length) pair, or the absent word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ret {
     /// No return word — the C void.
     Unit,
-    /// The i64 GP word.
+    /// The i64 GP word, an opaque handle's handed-over key included.
     Int,
     /// The u8 GP word.
     Bool,
     /// The f64 FP word.
     Float,
+    /// The callee's (pointer, length) GP pair over UTF-8 bytes.
+    Str,
+    /// The callee's (pointer, length) GP pair over a byte buffer.
+    Bytes,
 }
 
 /// One marshaled extern signature: the parameter encodings in call
@@ -101,8 +124,9 @@ pub enum Arg<'a> {
     Bytes(&'a [u8]),
 }
 
-/// One call's answer: a scalar word or the absent word.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// One call's answer: a scalar word, the callee's pair copied out as
+/// owned bytes, or the absent word.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     /// No return word.
     Unit,
@@ -112,12 +136,17 @@ pub enum Answer {
     Bool(bool),
     /// The f64 word.
     Float(f64),
+    /// The callee's UTF-8 answer, copied out of its buffer.
+    Str(String),
+    /// The callee's byte answer, copied out of its buffer.
+    Bytes(Vec<u8>),
 }
 
 /// Why a marshaled call refused: the libffi interface refused to
-/// prepare the call, or an argument disagrees with its parameter's
+/// prepare the call, an argument disagrees with its parameter's
 /// encoding (a count disagreement names the first index past the
-/// shorter side).
+/// shorter side), or the answer's pair does not describe a readable
+/// buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MarshalError {
     /// The libffi call interface refused to prepare the signature.
@@ -129,6 +158,17 @@ pub enum MarshalError {
         /// The first disagreeing argument's index.
         index: usize,
     },
+    /// The answer's pair does not describe a readable buffer: a null
+    /// pointer with a non-zero length, or a length past
+    /// [`MAX_ANSWER_BYTES`].
+    #[error("the answer's (pointer, length) pair names {len} unreadable bytes")]
+    Pair {
+        /// The length the callee answered.
+        len: usize,
+    },
+    /// A `string` answer's bytes are not UTF-8.
+    #[error("the string answer's bytes are not UTF-8")]
+    Text,
 }
 
 /// One borrowed buffer's (pointer, length) words as the raw GP
@@ -147,6 +187,46 @@ fn pair_words(bytes: &[u8]) -> [ArgWord; 2] {
     pair_gp(bytes).map(ArgWord::Gp)
 }
 
+/// One answered (pointer, length) pair as the C ABI spells it: the two
+/// GP words a two-field struct return rides. The callee owns the buffer
+/// the pair names and frees or reuses it, and the interpreter copies the
+/// bytes out of it inside the call's return staging, so no allocator
+/// crosses the boundary in either direction.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pair {
+    /// The buffer's address, bit-cast into its GP word.
+    ptr: usize,
+    /// The buffer's length in bytes.
+    len: usize,
+}
+
+impl Pair {
+    /// The callee's buffer copied out: an empty pair (a null pointer or a
+    /// zero length) answers no bytes, a null pointer with a length or a
+    /// length past [`MAX_ANSWER_BYTES`] refuses.
+    fn copy_out(self) -> Result<Vec<u8>, MarshalError> {
+        if self.len == 0 {
+            return Ok(Vec::new());
+        }
+        if self.ptr == 0 || self.len > MAX_ANSWER_BYTES {
+            return Err(MarshalError::Pair { len: self.len });
+        }
+        // SAFETY: the callee's contract answers a pair describing a live
+        // buffer of `len` bytes through the call's return staging, which
+        // is exactly this copy.
+        let bytes = unsafe { core::slice::from_raw_parts(self.ptr as *const u8, self.len) };
+        Ok(bytes.to_vec())
+    }
+
+    /// The pair as a `string` answer: the bytes must be UTF-8.
+    fn text(self) -> Result<Answer, MarshalError> {
+        let bytes = self.copy_out()?;
+        let text = String::from_utf8(bytes).map_err(|_| MarshalError::Text)?;
+        Ok(Answer::Str(text))
+    }
+}
+
 /// One CIF argument's storage cell: the value the call's `Arg`
 /// references point into, alive through the call.
 enum Cell {
@@ -163,17 +243,20 @@ impl Symbol {
     /// arguments stage per their encodings — scalar words singly, a
     /// `string`/`bytes` borrow as its call-scoped (pointer, length)
     /// pair — and the answer marshals back, the unit return answering
-    /// [`Answer::Unit`]. Within [`MAX_PARAMS`] C words the call runs
-    /// over the enumerated transmute; a wider signature stages the
-    /// same words through a libffi CIF. The call is blocking and
-    /// synchronous: it pins the calling fiber for its whole duration,
-    /// and a foreign abort kills the process.
+    /// [`Answer::Unit`] and a `string`/`bytes` return its pair's bytes
+    /// copied out of the callee's buffer. Within [`MAX_PARAMS`] C words
+    /// the call runs over the enumerated transmute; a wider signature
+    /// stages the same words through a libffi CIF. The call is blocking
+    /// and synchronous: it pins the calling fiber for its whole
+    /// duration, and a foreign abort kills the process.
     ///
     /// # Errors
     ///
     /// [`MarshalError::Kind`] when an argument's shape disagrees with
-    /// its parameter's encoding, and [`MarshalError::Prep`] when the
-    /// libffi interface refuses to prepare the call.
+    /// its parameter's encoding, [`MarshalError::Pair`] or
+    /// [`MarshalError::Text`] when a pair answer is unreadable or not
+    /// UTF-8, and [`MarshalError::Prep`] when the libffi interface
+    /// refuses to prepare the call.
     pub fn call(&self, sig: &Sig, args: &[Arg<'_>]) -> Result<Answer, MarshalError> {
         if args.len() != sig.params.len() {
             return Err(MarshalError::Kind {
@@ -233,15 +316,19 @@ impl Symbol {
             width,
             "every encoding stages its own word count"
         );
-        Ok(match sig.ret {
+        match sig.ret {
             Ret::Unit => {
                 dispatch!(self, &words, mask, ());
-                Answer::Unit
+                Ok(Answer::Unit)
             },
-            Ret::Int => Answer::Int(dispatch!(self, &words, mask, i64)),
-            Ret::Bool => Answer::Bool(dispatch!(self, &words, mask, u8) != 0),
-            Ret::Float => Answer::Float(dispatch!(self, &words, mask, f64)),
-        })
+            Ret::Int => Ok(Answer::Int(dispatch!(self, &words, mask, i64))),
+            Ret::Bool => Ok(Answer::Bool(dispatch!(self, &words, mask, u8) != 0)),
+            Ret::Float => Ok(Answer::Float(dispatch!(self, &words, mask, f64))),
+            Ret::Str => dispatch!(self, &words, mask, Pair).text(),
+            Ret::Bytes => Ok(Answer::Bytes(
+                dispatch!(self, &words, mask, Pair).copy_out()?,
+            )),
+        }
     }
 
     /// The CIF path past the enumerated envelope: the same word
@@ -249,7 +336,7 @@ impl Symbol {
     /// matching C types preps, and the call runs through it — libffi
     /// owns the register placement the enumerated arms spell by hand.
     fn call_wide(self, sig: &Sig, args: &[Arg<'_>], width: usize) -> Result<Answer, MarshalError> {
-        use libffi::middle::{Arg as CifArg, Cif, CodePtr, Type};
+        use libffi::middle::{Arg as CifArg, Cif, CodePtr, Type, ffi_abi_FFI_DEFAULT_ABI};
 
         let mut cells: Vec<Cell> = Vec::with_capacity(width);
         let mut types: Vec<Type> = Vec::with_capacity(width);
@@ -304,26 +391,40 @@ impl Symbol {
             Ret::Int => Type::i64(),
             Ret::Bool => Type::u8(),
             Ret::Float => Type::f64(),
+            // the pair's struct lays its fields out first: libffi's CIF
+            // prep reads the size and alignment `struct_offsets` computes
+            Ret::Str | Ret::Bytes => {
+                let mut pair = Type::structure([Type::i64(), Type::i64()]);
+                pair.struct_offsets(ffi_abi_FFI_DEFAULT_ABI)
+                    .map_err(|_| MarshalError::Prep)?;
+                pair
+            },
         })
         .map_err(|_| MarshalError::Prep)?;
         let code = CodePtr(self.address() as *mut core::ffi::c_void);
         // Safety: the CIF's declared types spell exactly the C-ABI
         // words the signature staged (the scalar words, a pair's
-        // pointer and length, the return word), so libffi's register
-        // placement matches a callee compiled against the bound
-        // extern's written prototype — the same declaration trust the
-        // enumerated arms assume. The cells live across the call, and
-        // the symbol's address stays valid while its library stays
-        // loaded (the bound module's own contract).
-        Ok(match sig.ret {
+        // pointer and length, the return word or the returned pair), so
+        // libffi's register placement matches a callee compiled against
+        // the bound extern's written prototype — the same declaration
+        // trust the enumerated arms assume. The cells live across the
+        // call, and the symbol's address stays valid while its library
+        // stays loaded (the bound module's own contract).
+        match sig.ret {
             Ret::Unit => {
                 unsafe { cif.call::<()>(code, &cif_args) };
-                Answer::Unit
+                Ok(Answer::Unit)
             },
-            Ret::Int => Answer::Int(unsafe { cif.call::<i64>(code, &cif_args) }),
-            Ret::Bool => Answer::Bool(unsafe { cif.call::<u8>(code, &cif_args) } != 0),
-            Ret::Float => Answer::Float(unsafe { cif.call::<f64>(code, &cif_args) }),
-        })
+            Ret::Int => Ok(Answer::Int(unsafe { cif.call::<i64>(code, &cif_args) })),
+            Ret::Bool => Ok(Answer::Bool(
+                unsafe { cif.call::<u8>(code, &cif_args) } != 0,
+            )),
+            Ret::Float => Ok(Answer::Float(unsafe { cif.call::<f64>(code, &cif_args) })),
+            Ret::Str => unsafe { cif.call::<Pair>(code, &cif_args) }.text(),
+            Ret::Bytes => Ok(Answer::Bytes(
+                unsafe { cif.call::<Pair>(code, &cif_args) }.copy_out()?,
+            )),
+        }
     }
 }
 

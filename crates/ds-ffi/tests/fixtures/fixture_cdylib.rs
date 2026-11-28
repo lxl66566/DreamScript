@@ -1,9 +1,14 @@
 //! The fixture native library the bind e2e compiles with the host's own
 //! rustc (`--crate-type cdylib`): a real C-ABI shared object whose
 //! exported symbols the loading layer binds and the export reader
-//! enumerates, no C toolchain involved.
+//! enumerates, no C toolchain involved. The borrowed-pair parameters and
+//! the pair answers ride the one marshaling vocabulary, both dispatch
+//! tiers included.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    cell::UnsafeCell,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ds_add(left: i64, right: i64) -> i64 {
@@ -78,6 +83,85 @@ pub extern "C" fn ds_recorded() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ds_clear() {
     RECORDED.store(0, Ordering::SeqCst);
+}
+
+/// The one buffer the pair-answering calls borrow: each answer fills it,
+/// so a repeated answer reuses the same bytes — the callee's ownership
+/// story the marshaling face documents.
+struct Scratch(UnsafeCell<[u8; 32]>);
+
+// SAFETY: a bound call pins its fiber, and the interpreter copies each
+// answer out before the library is called again.
+unsafe impl Sync for Scratch {}
+
+static SCRATCH: Scratch = Scratch(UnsafeCell::new([0; 32]));
+
+/// One answered (pointer, length) pair as the C ABI spells it: a struct
+/// of two integer words, the pointer first.
+#[repr(C)]
+pub struct DsPair {
+    ptr: *const u8,
+    len: usize,
+}
+
+/// Fills the shared buffer with `bytes` and answers it: no allocation
+/// crosses the boundary, the callee keeping the buffer.
+fn fill(bytes: &[u8]) -> DsPair {
+    // SAFETY: see SCRATCH
+    let scratch = unsafe { &mut *SCRATCH.0.get() };
+    scratch[..bytes.len()].copy_from_slice(bytes);
+    DsPair {
+        ptr: scratch.as_ptr(),
+        len: bytes.len(),
+    }
+}
+
+/// Answers a string: the pair return over no staged words, the
+/// enumerated transmute's shape.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_answer_text() -> DsPair {
+    fill(b"dream")
+}
+
+/// Answers a two-byte buffer keyed by `kind`: the pair return beside one
+/// staged word.
+#[unsafe(no_mangle)]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub extern "C" fn ds_answer_bytes(kind: i64) -> DsPair {
+    fill(&[kind as u8, 0xFF])
+}
+
+/// Answers the five staged words sum as decimal UTF-8: the pair return
+/// past the fast-path envelope, five C words riding the libffi CIF path.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_answer_sum(a: i64, b: i64, c: i64, d: i64, e: i64) -> DsPair {
+    fill(a.wrapping_add(b).wrapping_add(c).wrapping_add(d).wrapping_add(e).to_string().as_bytes())
+}
+
+/// Answers a null pointer beside a length: a malformed pair the face
+/// refuses.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_answer_null() -> DsPair {
+    DsPair {
+        ptr: std::ptr::null(),
+        len: 4,
+    }
+}
+
+/// Answers the shared buffer under a length past the copy-out cap: the
+/// face refuses rather than reading past the callee's buffer.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_answer_long() -> DsPair {
+    DsPair {
+        ptr: SCRATCH.0.get() as *const u8,
+        len: 1024 * 1024 + 1,
+    }
+}
+
+/// Answers bytes that are not UTF-8: a `string` answer refuses them.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_answer_invalid() -> DsPair {
+    fill(&[0xFF, 0xFE])
 }
 
 /// The borrowed bytes as a slice, an empty one for a null pointer (the

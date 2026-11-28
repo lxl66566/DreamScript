@@ -37,14 +37,22 @@ fn test_cache() -> PathBuf {
 /// The echo-server source: bind, accept (a park under the reactor), echo
 /// the peer's line back, answer the receipt line. No explicit close:
 /// the two deinits fire at `main`'s scope exit, a clean exit their pin.
-/// The fallible recv's match arms each answer the unit a statement
-/// match needs (a bare fallible call cannot stand as a block's own
-/// answer (a bare fallible call cannot stand as a block's own answer).
+/// The handle constructors answer their unions: each failure narrows
+/// away with a printed line and a nonzero status, the success word the
+/// linear handle the rest of the body uses.
 fn source(port: u16) -> String {
     format!(
         r#"fn main() -> int {{
   const l = net_listen("127.0.0.1", {port})
+  if l is net_err {{
+    println("bind failed")
+    return 2
+  }}
   const c = accept(l)
+  if c is net_err {{
+    println("accept failed")
+    return 2
+  }}
   const r = recv(c, 64)
   match r {{
     timeout => println("timeout")
@@ -94,96 +102,180 @@ fn late_peer(port: u16) -> thread::JoinHandle<Vec<u8>> {
     })
 }
 
-/// The failed bind's printing halt: the total spelling pairs with
-/// the fallible native on the shared halt path, so a held port answers
-/// the net error line and a nonzero status (the `net_connect`
-/// precedent, the accepted-side twin pinned by the echo round above).
+/// A held port answers the `addr_in_use` class without halting: the
+/// union's failure arm names the class, the run ends clean.
 #[test]
-fn a_failed_bind_halts_on_the_total_spellings_error_line() {
+fn a_held_port_answers_the_addr_in_use_class() {
     let held = std::net::TcpListener::bind("127.0.0.1:0").expect("the held probe");
     let port = held.local_addr().expect("bound address").port();
     let dir = support::guarded_dir("ds-cli-net-bind-");
     let file = dir.join("bind.ds");
     fs::write(
         &file,
-        format!("fn main() -> int {{\n  const l = net_listen(\"127.0.0.1\", {port})\n  0\n}}\n"),
+        format!(
+            "fn main() -> int {{\n  const r = net_listen(\"127.0.0.1\", {port})\n  \
+             match r {{\n    addr_in_use => println(\"addr in use\")\n    timeout => \
+             println(\"timeout\")\n    refused => println(\"refused\")\n    reset => \
+             println(\"reset\")\n    net_other {{ msg }} => println(\"other: ${{msg}}\")\n    \
+             l => println(\"bound ${{local_addr(l)}}\")\n  }}\n  0\n}}\n"
+        ),
     )
     .expect("source writes");
     let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(
-        !out.status.success(),
-        "a failed bind never reads as clean success: status {:?}",
+        out.status.success(),
+        "the union answer never halts: status {:?} stdout {stdout}",
         out.status.code()
     );
-    // the total spelling's failure halts on the net error line (the
-    // halt note riding stderr alone)
     assert!(
-        stdout.contains(&format!("net error: net_listen 127.0.0.1:{port}:")),
-        "stdout {stdout:?}"
+        stdout.lines().any(|line| line == "addr in use"),
+        "the bound port answers the class: stdout {stdout:?}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The unprovisioned upgrade's printing halt: the CLI host pins no
-/// server identity (a server certificate is the host's own to pin),
-/// so `accept_tls` answers its own refusal and the total spelling
-/// halts on the net error line exactly the failed bind's way — the
-/// raw span's message the fixture round pins.
+/// The unprovisioned upgrade answers its own net floor: the CLI host pins
+/// no server identity (a server certificate is the host's own to pin), so
+/// `accept_tls` answers the `net_other` class carrying the refusal
+/// message, clean-exiting through a match arm.
 #[test]
-fn an_unprovisioned_accept_tls_halts_on_the_net_error_line() {
+fn an_unprovisioned_accept_tls_answers_its_refusal() {
     let dir = support::guarded_dir("ds-cli-net-accept-tls-");
     fs::create_dir_all(&dir).expect("temp dir");
     let file = dir.join("accept_tls.ds");
     fs::write(
         &file,
-        "fn main() -> int {\n  const l = net_listen(\"127.0.0.1\", 0)\n  const c = \
-         accept_tls(l)\n  0\n}\n",
+        r#"fn main() -> int {
+  const l = net_listen("127.0.0.1", 0)
+  if l is net_err {
+    println("bind failed")
+    return 2
+  }
+  const c = accept_tls(l)
+  match c {
+    net_other { msg } => println("other: ${msg}")
+    timeout => println("timeout")
+    refused => println("refused")
+    addr_in_use => println("addr in use")
+    reset => println("reset")
+    _ => println("upgraded")
+  }
+  0
+}
+"#,
     )
     .expect("source writes");
     let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(
-        !out.status.success(),
-        "the refused upgrade never reads as clean success: status {:?}",
+        out.status.success(),
+        "the union answer never halts: status {:?} stdout {stdout}",
         out.status.code()
     );
     assert!(
-        stdout.contains(
-            "net error: net_accept_tls 0: tls refused: the host installed no server config"
-        ),
-        "the total spelling's failure halts on the net error line: stdout {stdout:?}"
+        stdout
+            .lines()
+            .any(|line| line.ends_with("tls refused: the host installed no server config")),
+        "the unprovisioned upgrade answers its floor: stdout {stdout:?}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The failed accept's printing halt: the raw close seam (the
-/// deinit's own idempotent twin) closes the bound listener before the
-/// accept reads it, so the accept answers the unknown-listener floor
-/// and the total spelling halts on the net error line exactly the
-/// failed bind's way (a non-halting accept stays the
-/// optional-over-linear union seam, no accept-specific patch).
+/// The closed listener's accept answers the unknown-listener floor: the
+/// raw close seam (the deinit's own idempotent twin) closes the bound
+/// listener before the accept reads it, and the union's floor arm answers
+/// cleanly instead of halting.
 #[test]
-fn a_failed_accept_halts_on_the_total_spellings_error_line() {
+fn a_closed_listener_answers_the_net_floor() {
     let dir = support::guarded_dir("ds-cli-net-accept-");
     fs::create_dir_all(&dir).expect("temp dir");
     let file = dir.join("accept.ds");
     fs::write(
         &file,
-        "fn main() -> int {\n  const l = net_listen(\"127.0.0.1\", 0)\n  \
-         net_listener_close(l.lid)\n  const c = accept(l)\n  0\n}\n",
+        r#"fn main() -> int {
+  const l = net_listen("127.0.0.1", 0)
+  if l is net_err {
+    println("bind failed")
+    return 2
+  }
+  net_listener_close(l.lid)
+  const c = accept(l)
+  match c {
+    net_other { msg } => println("other: ${msg}")
+    timeout => println("timeout")
+    refused => println("refused")
+    addr_in_use => println("addr in use")
+    reset => println("reset")
+    _ => println("accepted")
+  }
+  0
+}
+"#,
     )
     .expect("source writes");
     let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(
-        !out.status.success(),
-        "the failed accept never reads as clean success: status {:?}",
+        out.status.success(),
+        "the union answer never halts: status {:?} stdout {stdout}",
         out.status.code()
     );
     assert!(
-        stdout.contains("net error: net_accept 0: unknown listener 0"),
-        "the total spelling's failure halts on the net error line: stdout {stdout:?}"
+        stdout
+            .lines()
+            .any(|line| line.ends_with("net_accept 0: unknown listener 0")),
+        "the closed listener answers its floor: stdout {stdout:?}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// An accept whose configured bound expires answers `timed_out`: the
+/// race's deadline cuts the parked accept, whose answer union carries
+/// the io taxonomy's deadline beside the net classes.
+#[test]
+fn an_expired_accept_bound_answers_the_timed_out_class() {
+    let dir = support::guarded_dir("ds-cli-net-accept-bound-");
+    fs::create_dir_all(&dir).expect("temp dir");
+    let file = dir.join("bound.ds");
+    fs::write(
+        &file,
+        r#"fn main() -> int {
+  const l = net_listen("127.0.0.1", 0)
+  if l is net_err {
+    println("bind failed")
+    return 2
+  }
+  const lid = l.lid
+  const r = timeout(50000000, () => {
+    const c = net_accept(lid)
+    c
+  })
+  match r {
+    timed_out => println("timed out")
+    timeout => println("timeout")
+    refused => println("refused")
+    addr_in_use => println("addr in use")
+    reset => println("reset")
+    net_other { msg } => println("other: ${msg}")
+    _ => println("accepted")
+  }
+  0
+}
+"#,
+    )
+    .expect("source writes");
+    let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success(),
+        "the deadline answer never halts: status {:?} stdout {stdout} stderr {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.lines().any(|line| line == "timed out"),
+        "the expired accept answers the deadline: stdout {stdout:?}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -199,9 +291,9 @@ fn a_scheduled_run_parks_its_accept_and_serves_the_peer() {
         fs::write(&file, source(port)).expect("source writes");
         let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        // a stolen port halts the total spelling on its own error line
-        // before the peer dials: re-pick and retry
-        if stdout.contains(&format!("net_listen 127.0.0.1:{port}:")) {
+        // a stolen port answers the bind's class before the peer
+        // dials: re-pick and retry
+        if stdout.contains("bind failed") {
             peer.join().expect("peer lands");
             continue;
         }

@@ -24,13 +24,18 @@ fn test_cache() -> PathBuf {
     support::shared_dir("ds-cli-io-sched-cache-")
 }
 
-/// The parked-recv source: connect, recv (a park under the reactor),
-/// the answer extracted through `.err`'s fallback — a wrong wake or a
-/// lost park prints the fallback, so the assertion names the wake.
+/// The parked-recv source: connect narrowed past its union, recv (a
+/// park under the reactor), the answer extracted through `.err`'s
+/// fallback — a wrong wake or a lost park prints the fallback, so the
+/// assertion names the wake.
 fn source(port: u16) -> String {
     format!(
         r#"fn main() -> int {{
   const h = net_connect("127.0.0.1", {port})
+  if h is net_err {{
+    println("connect failed")
+    return 2
+  }}
   const back = recv(h, 256).err((_: net_err) => "no wake")
   println(back)
   0

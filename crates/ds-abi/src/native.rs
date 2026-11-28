@@ -462,8 +462,17 @@ pub const BUILTIN_BOX_TAKE: u32 = 117;
 /// descending the same way. The `==`/`!=` chain over box operands dispatches here — the string's
 /// EqStr uop reads string objects alone, so the one Ref word's shape needs its own body.
 pub const BUILTIN_BOX_EQ: u32 = 118;
+/// `arena_ref(a: arena[t], h: int) -> ref[t]` — the checked reference a live handle stands for: the
+/// same slot check `arena_at` runs, remembering the arena object's identity mint beside the
+/// element's slot path instead of copying the element. The answer is the reference's two plain
+/// scalar slots.
+pub const BUILTIN_ARENA_REF: u32 = 119;
+/// `ref_deref(r: ref[t]) -> t` — the checked read of the element a reference names: resolve the
+/// arena id, test the object's kind and its identity mint, then the slot's remembered generation,
+/// answering the element's whole word span through the borrowed answer class (no count moved).
+pub const BUILTIN_REF_DEREF: u32 = 120;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BOX_EQ + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_REF_DEREF + 1;
 
 // The comptime reflection module's rows.
 
@@ -594,6 +603,11 @@ pub enum NativeShape {
     /// The tag-less multi-word total: the answer's words carry no discriminant, their kinds the
     /// call's own result type's.
     TaglessTotal,
+    /// The borrowed total: like [`Self::TaglessTotal`], the answer's words carry no discriminant
+    /// and their kinds follow the call's own result type, but the native moves no count — the
+    /// words stand under the owner they read (the checked reference's element, held by its arena)
+    /// and the call site's placement keeps them reach-scoped, never owned.
+    Borrowed,
 }
 
 impl NativeShape {
@@ -608,7 +622,8 @@ impl NativeShape {
             Self::Fallible { .. }
             | Self::FallibleByResultType { .. }
             | Self::Checked
-            | Self::TaglessTotal => 2,
+            | Self::TaglessTotal
+            | Self::Borrowed => 2,
         }
     }
 }
@@ -1382,9 +1397,9 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the read-side aliasing container's seams: the constructor answers the arena's Ref word,
-    // insert the packed (index, generation) handle as one i64 word, remove the unit word, and at's
-    // answer kind is the call's own result type's (the element's one word — the staging's one-word
-    // element policy keeps it there)
+    // insert stages the element's whole word span (the variadic tail) behind the packed
+    // (index, generation) handle word, remove the unit word, and at's answer kind is the call's
+    // own result type's (the element's whole span)
     Native {
         name: "arena_new",
         routing: NativeRouting::Lowered,
@@ -1855,9 +1870,9 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::I64),
     },
     // the listener face: `net_listen` and `net_accept` answer the two-word span (the
-    // bound/accepted handle's word on success, the net error class on failure), while the ambient
-    // declares the total spellings over the deinit-carrying `net_listener` and `net_handle` — the
-    // printing-halt pairing `net_connect` keeps, a failed bind or accept halting on the error line
+    // bound/accepted handle's word on success, the net error class on failure), and the ambient
+    // declares their `net_listener | net_err` and `net_handle | net_err` spellings — the success
+    // word re-spans into the handle member, whose deinit claim the call site registers at the join
     Native {
         name: "net_listen",
         routing: NativeRouting::Lowered,
@@ -1896,9 +1911,8 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::I64),
     },
     // the capture half: `proc_spawn` answers the two-word span (the piped child's handle word on
-    // success, the io error class on failure), while the ambient declares the total spelling over
-    // the deinit-carrying `proc_handle` — the printing-halt pairing `net_listen` keeps, a failed
-    // spawn halting on the io error line
+    // success, the io error class on failure), and the ambient declares its
+    // `proc_handle | io_err` spelling over the deinit-carrying handle
     Native {
         name: "proc_spawn",
         routing: NativeRouting::Lowered,
@@ -2010,9 +2024,8 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::Ref),
     },
     // the listener face's tls upgrade (the tls capability's own op): the accepted connection's
-    // handle word on success, the net error class on failure — the ambient's total `accept_tls`
-    // spelling over the deinit-carrying `net_handle`, the printing-halt pairing `net_accept` keeps
-    // (a failed accept or handshake halting on the net error line)
+    // handle word on success, the net error class on failure — the ambient's
+    // `net_handle | net_err` spelling over the deinit-carrying handle
     Native {
         name: "net_accept_tls",
         routing: NativeRouting::Lowered,
@@ -2132,6 +2145,26 @@ pub const NATIVES: &[Native] = &[
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
         shape: NativeShape::Total(SlotType::Bool),
+    },
+    Native {
+        name: "arena_ref",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_ARENA_REF,
+        params: &[SlotType::Ref, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::TaglessTotal,
+    },
+    // the element's whole span crosses borrowed: the native moves no count, and the arena's own
+    // edge keeps the element alive for the statement the answer's reach ends at
+    Native {
+        name: "ref_deref",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_REF_DEREF,
+        params: &[SlotType::I64, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Borrowed,
     },
 ];
 

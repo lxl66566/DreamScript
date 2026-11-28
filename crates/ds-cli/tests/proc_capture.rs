@@ -7,16 +7,20 @@
 //! non-blocking poll over the same reaped word), and the closing deinit
 //! kills and reaps a still-running child — a program dropping the
 //! handle without a wait still exits clean and promptly. A failed spawn
-//! keeps the total spelling, so it halts on the io error line like a
-//! failed bind halts on the net error line. Every child is the ds
-//! binary itself running a local script: portable everywhere the tests
-//! run, no external commands.
+//! answers `proc_handle | io_err`, so a missing program answers its io
+//! class instead of halting. One child writing both streams answers
+//! each pipe's bytes separately, and a child that writes nothing
+//! answers the orderly end on both. Every child is the ds binary itself
+//! running a local script: portable everywhere the tests run, no
+//! external commands; every run carries a wall bound, so a wedged child
+//! fails the test instead of hanging the gate.
 
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
-    time::Instant,
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 mod support;
@@ -48,14 +52,36 @@ fn ds_str(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Runs `ds run <source>` under the private cache.
+/// The wall bound one fixture run may take: generous against parallel load,
+/// short enough that a wedged child never holds the gate.
+const RUN_BOUND: Duration = Duration::from_secs(60);
+
+/// Runs `ds run <source>` under the private cache, killing the run at
+/// [`RUN_BOUND`] so a hung capture reads as this test's failure.
 fn ds_run(source: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ds"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ds"))
         .env("DS_CACHE", test_cache())
         .arg("run")
         .arg(source)
-        .output()
-        .expect("the ds binary runs")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the ds binary spawns");
+    let deadline = Instant::now() + RUN_BOUND;
+    while child.try_wait().expect("the run polls").is_none() {
+        if Instant::now() >= deadline {
+            child.kill().expect("the wedged run dies");
+            let out = child.wait_with_output().expect("the killed run reports");
+            panic!(
+                "the run exceeded {RUN_BOUND:?}: stdout {} stderr {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().expect("the run lands")
 }
 
 #[test]
@@ -69,17 +95,44 @@ fn the_capture_rows_answer_output_and_status() {
     let source = source_file(
         "capture",
         &format!(
-            "fn main() -> int {{\n  const p = proc_spawn(\"{ds}\", [\"run\", \"{child}\"])\n  \
-             var captured = \"\"\n  var done = false\n  while !done {{\n    const text = \
-             read_out(p, 4096)\n    match text {{\n      not_found => println(\"not_found\")\n      \
-             permission_denied => println(\"permission_denied\")\n      already_exists => \
-             println(\"already_exists\")\n      timed_out => println(\"timed_out\")\n      \
-             unexpected_eof => println(\"unexpected_eof\")\n      io_other {{ msg }} => \
-             println(\"other: ${{msg}}\")\n      out => {{\n        if out == \"\" {{\n          done = \
-             true\n        }} else {{\n          captured = captured + out\n        }}\n      }}\n    \
-             }}\n  }}\n  const status = wait(p).err((_: io_err) => -1)\n  const again = \
-             wait(p).err((_: io_err) => -1)\n  println(\"captured=${{captured}}\")\n  \
-             println(\"status=${{status}} again=${{again}}\")\n  0\n}}\n",
+            r#"fn main() -> int {{
+  const p = proc_spawn("{ds}", ["run", "{child}"])
+  if p is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  const captured = drain(p)
+  const status = wait(p).err((_: io_err) => -1)
+  const again = wait(p).err((_: io_err) => -1)
+  println("captured=${{captured}}")
+  println("status=${{status}} again=${{again}}")
+  0
+}}
+
+fn drain(p: proc_handle) -> string {{
+  var captured = ""
+  var done = false
+  while !done {{
+    const text = read_out(p, 4096)
+    match text {{
+      not_found => println("not_found")
+      permission_denied => println("permission_denied")
+      already_exists => println("already_exists")
+      timed_out => println("timed_out")
+      unexpected_eof => println("unexpected_eof")
+      io_other {{ msg }} => println("other: ${{msg}}")
+      piece => {{
+        if piece == "" {{
+          done = true
+        }} else {{
+          captured = captured + piece
+        }}
+      }}
+    }}
+  }}
+  captured
+}}
+"#,
             ds = ds_path(),
             child = ds_str(&child),
         ),
@@ -104,6 +157,122 @@ fn the_capture_rows_answer_output_and_status() {
 }
 
 #[test]
+fn the_two_streams_answer_their_own_bytes_and_a_silent_child_the_end() {
+    // the loud child writes one line on each stream, the quiet one
+    // writes nothing at all
+    let loud = source_file(
+        "child_loud",
+        "fn main() -> () {\n  println(\"out one\")\n  eprintln(\"err one\")\n}\n",
+    );
+    let quiet = source_file("child_quiet", "fn main() -> () {}\n");
+    let source = source_file(
+        "both",
+        &format!(
+            r#"fn main() -> int {{
+  const loud = proc_spawn("{ds}", ["run", "{loud}"])
+  if loud is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  const out = drain_out(loud)
+  const err = drain_err(loud)
+  const loud_status = wait(loud).err((_: io_err) => -1)
+  println("out=[${{out}}]")
+  println("err=[${{err}}]")
+  println("loud status=${{loud_status}}")
+  const quiet = proc_spawn("{ds}", ["run", "{quiet}"])
+  if quiet is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  const quiet_out = drain_out(quiet)
+  const quiet_err = drain_err(quiet)
+  const quiet_status = wait(quiet).err((_: io_err) => -1)
+  println("quiet out=[${{quiet_out}}] err=[${{quiet_err}}] status=${{quiet_status}}")
+  0
+}}
+
+fn drain_out(p: proc_handle) -> string {{
+  var captured = ""
+  var done = false
+  while !done {{
+    const text = read_out(p, 4096)
+    match text {{
+      not_found => println("not_found")
+      permission_denied => println("permission_denied")
+      already_exists => println("already_exists")
+      timed_out => println("timed_out")
+      unexpected_eof => println("unexpected_eof")
+      io_other {{ msg }} => println("other: ${{msg}}")
+      piece => {{
+        if piece == "" {{
+          done = true
+        }} else {{
+          captured = captured + piece
+        }}
+      }}
+    }}
+  }}
+  captured
+}}
+
+fn drain_err(p: proc_handle) -> string {{
+  var captured = ""
+  var done = false
+  while !done {{
+    const text = read_err(p, 4096)
+    match text {{
+      not_found => println("not_found")
+      permission_denied => println("permission_denied")
+      already_exists => println("already_exists")
+      timed_out => println("timed_out")
+      unexpected_eof => println("unexpected_eof")
+      io_other {{ msg }} => println("other: ${{msg}}")
+      piece => {{
+        if piece == "" {{
+          done = true
+        }} else {{
+          captured = captured + piece
+        }}
+      }}
+    }}
+  }}
+  captured
+}}
+"#,
+            ds = ds_path(),
+            loud = ds_str(&loud),
+            quiet = ds_str(&quiet),
+        ),
+    );
+    let out = ds_run(&source);
+    assert!(
+        out.status.success(),
+        "status {:?} stdout {} stderr {:?}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("out=[out one\n]"),
+        "the child's stdout answers its own pipe byte for byte: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("err=[err one\n]"),
+        "the child's stderr answers the other pipe, never the output buffer: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("loud status=0"),
+        "the loud child exits clean: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("quiet out=[] err=[] status=0"),
+        "a child that writes nothing answers the orderly end on both pipes: {stdout:?}"
+    );
+}
+
+#[test]
 fn the_write_row_feeds_the_childs_stdin() {
     // the child answers one line of its own stdin back on stdout
     let child = source_file(
@@ -114,18 +283,32 @@ fn the_write_row_feeds_the_childs_stdin() {
     let source = source_file(
         "feeds",
         &format!(
-                "fn main() -> int {{\n  const p = proc_spawn(\"{ds}\", [\"run\", \"{child}\"])\n  \
-                 write(p, \"ping\\n\")\n  println(\"wrote\")\n  const text = read_out(p, 4096)\n  \
-                 match text {{\n    not_found => println(\"not_found\")\n    permission_denied => \
-                 println(\"permission_denied\")\n    already_exists => \
-                 println(\"already_exists\")\n    timed_out => println(\"timed_out\")\n    \
-                 unexpected_eof => println(\"unexpected_eof\")\n    io_other {{ msg }} => \
-                 println(\"other: ${{msg}}\")\n    out => println(\"read=${{out}}\")\n  }}\n  \
-                 const status = wait(p).err((_: io_err) => -1)\n  \
-                 println(\"status=${{status}}\")\n  0\n}}\n",
-                ds = ds_path(),
-                child = ds_str(&child),
-            ),
+            r#"fn main() -> int {{
+  const p = proc_spawn("{ds}", ["run", "{child}"])
+  if p is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  write(p, "ping\n")
+  println("wrote")
+  const text = read_out(p, 4096)
+  match text {{
+    not_found => println("not_found")
+    permission_denied => println("permission_denied")
+    already_exists => println("already_exists")
+    timed_out => println("timed_out")
+    unexpected_eof => println("unexpected_eof")
+    io_other {{ msg }} => println("other: ${{msg}}")
+    out => println("read=${{out}}")
+  }}
+  const status = wait(p).err((_: io_err) => -1)
+  println("status=${{status}}")
+  0
+}}
+"#,
+            ds = ds_path(),
+            child = ds_str(&child),
+        ),
     );
     let out = ds_run(&source);
     assert!(
@@ -146,23 +329,32 @@ fn the_write_row_feeds_the_childs_stdin() {
     );
 }
 
+/// A missing program answers the `not_found` class through a match arm:
+/// no handle is constructed, so nothing prints or halts and no deinit
+/// exists for the dropped construction.
 #[test]
-fn a_failed_capture_spawn_halts_on_the_total_spellings_error_line() {
+fn a_missing_program_answers_the_spawns_io_floor() {
     let source = source_file(
         "failed_spawn",
         "fn main() -> int {\n  const p = proc_spawn(\"ds-proc-capture-no-such-program\", [])\n  \
-         println(\"unreachable\")\n  0\n}\n",
+         match p {\n    not_found => println(\"not_found\")\n    permission_denied => \
+         println(\"permission_denied\")\n    already_exists => println(\"already_exists\")\n    \
+         timed_out => println(\"timed_out\")\n    unexpected_eof => println(\"unexpected_eof\")\n    \
+         io_other { msg } => println(\"other: ${msg}\")\n    _ => println(\"spawned\")\n  }\n  \
+         0\n}\n",
     );
     let out = ds_run(&source);
     assert!(
-        !out.status.success(),
-        "a failed spawn never reads as clean success: status {:?}",
-        out.status.code()
+        out.status.success(),
+        "the union answer never halts: status {:?} stdout {:?} stderr {:?}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("io error: ds-proc-capture-no-such-program"),
-        "the total spelling's failure halts on the io error line: {stdout:?}"
+        stdout.lines().any(|line| line == "not_found"),
+        "the missing program answers the not_found class: {stdout:?}"
     );
 }
 
@@ -178,8 +370,16 @@ fn the_closing_deinit_kills_a_still_running_child() {
     let source = source_file(
         "drops",
         &format!(
-            "fn main() -> int {{\n  const p = proc_spawn(\"{ds}\", [\"run\", \"{child}\"])\n  \
-             println(\"spawned\")\n  0\n}}\n",
+            r#"fn main() -> int {{
+  const p = proc_spawn("{ds}", ["run", "{child}"])
+  if p is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  println("spawned")
+  0
+}}
+"#,
             ds = ds_path(),
             child = ds_str(&child),
         ),
@@ -220,17 +420,45 @@ fn the_stdin_close_seam_ends_the_childs_input() {
     let source = source_file(
         "closes_in",
         &format!(
-            "fn main() -> int {{\n  const p = proc_spawn(\"{ds}\", [\"run\", \"{child}\"])\n  \
-             write(p, \"one\\ntwo\\n\")\n  close_in(p)\n  var captured = \"\"\n  var done = \
-             false\n  while !done {{\n    const text = read_out(p, 4096)\n    match text {{\n      \
-             not_found => println(\"not_found\")\n      permission_denied => \
-             println(\"permission_denied\")\n      already_exists => \
-             println(\"already_exists\")\n      timed_out => println(\"timed_out\")\n      \
-             unexpected_eof => println(\"unexpected_eof\")\n      io_other {{ msg }} => \
-             println(\"other: ${{msg}}\")\n      out => {{\n        if out == \"\" {{\n          \
-             done = true\n        }} else {{\n          captured = captured + out\n        }}\n      \
-             }}\n    }}\n  }}\n  const status = wait(p).err((_: io_err) => -1)\n  \
-             println(\"captured=${{captured}}\")\n  println(\"status=${{status}}\")\n  0\n}}\n",
+            r#"fn main() -> int {{
+  const p = proc_spawn("{ds}", ["run", "{child}"])
+  if p is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  write(p, "one\ntwo\n")
+  close_in(p)
+  const captured = drain(p)
+  const status = wait(p).err((_: io_err) => -1)
+  println("captured=${{captured}}")
+  println("status=${{status}}")
+  0
+}}
+
+fn drain(p: proc_handle) -> string {{
+  var captured = ""
+  var done = false
+  while !done {{
+    const text = read_out(p, 4096)
+    match text {{
+      not_found => println("not_found")
+      permission_denied => println("permission_denied")
+      already_exists => println("already_exists")
+      timed_out => println("timed_out")
+      unexpected_eof => println("unexpected_eof")
+      io_other {{ msg }} => println("other: ${{msg}}")
+      piece => {{
+        if piece == "" {{
+          done = true
+        }} else {{
+          captured = captured + piece
+        }}
+      }}
+    }}
+  }}
+  captured
+}}
+"#,
             ds = ds_path(),
             child = ds_str(&child),
         ),
@@ -268,17 +496,43 @@ fn the_stderr_read_row_takes_the_childs_diagnostics() {
     let source = source_file(
         "reads_err",
         &format!(
-            "fn main() -> int {{\n  const p = proc_spawn(\"{ds}\", [\"run\", \"{child}\"])\n  \
-             var captured = \"\"\n  var done = false\n  while !done {{\n    const text = \
-             read_err(p, 4096)\n    match text {{\n      not_found => \
-             println(\"not_found\")\n      permission_denied => \
-             println(\"permission_denied\")\n      already_exists => \
-             println(\"already_exists\")\n      timed_out => println(\"timed_out\")\n      \
-             unexpected_eof => println(\"unexpected_eof\")\n      io_other {{ msg }} => \
-             println(\"other: ${{msg}}\")\n      err => {{\n        if err == \"\" {{\n          \
-             done = true\n        }} else {{\n          captured = captured + err\n        }}\n      \
-             }}\n    }}\n  }}\n  const status = wait(p).err((_: io_err) => -1)\n  \
-             println(\"captured=${{captured}}\")\n  println(\"status=${{status}}\")\n  0\n}}\n",
+            r#"fn main() -> int {{
+  const p = proc_spawn("{ds}", ["run", "{child}"])
+  if p is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  const captured = drain_err(p)
+  const status = wait(p).err((_: io_err) => -1)
+  println("captured=${{captured}}")
+  println("status=${{status}}")
+  0
+}}
+
+fn drain_err(p: proc_handle) -> string {{
+  var captured = ""
+  var done = false
+  while !done {{
+    const text = read_err(p, 4096)
+    match text {{
+      not_found => println("not_found")
+      permission_denied => println("permission_denied")
+      already_exists => println("already_exists")
+      timed_out => println("timed_out")
+      unexpected_eof => println("unexpected_eof")
+      io_other {{ msg }} => println("other: ${{msg}}")
+      piece => {{
+        if piece == "" {{
+          done = true
+        }} else {{
+          captured = captured + piece
+        }}
+      }}
+    }}
+  }}
+  captured
+}}
+"#,
             ds = ds_path(),
             child = ds_str(&child),
         ),
@@ -322,13 +576,34 @@ fn the_try_wait_row_polls_without_blocking() {
     let source = source_file(
         "polls",
         &format!(
-            "fn main() -> int {{\n  const quick = proc_spawn(\"{ds}\", [\"run\", \"{quick}\"])\n  \
-             const status = wait(quick).err((_: io_err) => -1)\n  const again = try_wait(quick)\n  \
-             if again is none {{\n    println(\"again=none\")\n  }} else {{\n    \
-             println(\"again=${{again}}\")\n  }}\n  const sleeper = proc_spawn(\"{ds}\", [\"run\", \
-             \"{sleeper}\"])\n  const poll = try_wait(sleeper)\n  if poll is none {{\n    \
-             println(\"poll=none\")\n  }} else {{\n    println(\"poll=${{poll}}\")\n  }}\n  \
-             println(\"status=${{status}}\")\n  0\n}}\n",
+            r#"fn main() -> int {{
+  const quick = proc_spawn("{ds}", ["run", "{quick}"])
+  if quick is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  const status = wait(quick).err((_: io_err) => -1)
+  const again = try_wait(quick)
+  if again is none {{
+    println("again=none")
+  }} else {{
+    println("again=${{again}}")
+  }}
+  const sleeper = proc_spawn("{ds}", ["run", "{sleeper}"])
+  if sleeper is io_err {{
+    println("spawn failed")
+    return 2
+  }}
+  const poll = try_wait(sleeper)
+  if poll is none {{
+    println("poll=none")
+  }} else {{
+    println("poll=${{poll}}")
+  }}
+  println("status=${{status}}")
+  0
+}}
+"#,
             ds = ds_path(),
             quick = ds_str(&quick),
             sleeper = ds_str(&sleeper),

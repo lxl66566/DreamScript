@@ -8,9 +8,8 @@
 // (`?` and match extract; a handled failure neither prints nor halts)
 // — one immutable byte string per read, `len` counting its payload,
 // `byte_at` the checked indexed read, `bytes_of`/`byte_list` the
-// list[byte] bridges — while open_file keeps the total spelling — the
-// handle is deinit-carrying, so a union member holding it refuses —
-// and its failure still prints and halts on the discriminant.
+// list[byte] bridges — and open_file answers its handle union, so a
+// missing path answers the `not_found` class instead of halting.
 
 tag int
 tag bool
@@ -32,7 +31,7 @@ pub struct file_handle: ~Copyable {
   fd: int
   deinit { close_raw(self.fd) }
 }
-extern fn open_file (path: string) -> file_handle
+extern fn open_file (path: string) -> file_handle | io_err
 extern fn read_raw (fd: int, n: int) -> bytes | io_err
 extern fn close_raw (fd: int) -> ()
 extern fn time () -> int
@@ -49,6 +48,7 @@ fn read_exact (f: file_handle, n: int) -> bytes | io_err {
 
 fn one(path: string) -> int | io_err {
   const f = open_file(path)
+  if f is io_err { return f }
   const b = read_exact(f, 4)?
   len(b)
 }
@@ -69,6 +69,7 @@ fn main(path: string) -> bool {
 
 fn cycle(path: string) -> bool | io_err {
   const f = open_file(path)
+  if f is io_err { return f }
   const a = read_exact(f, 4)?
   const b = read_exact(f, 4)?
   const t = time()
@@ -82,6 +83,7 @@ fn cycle(path: string) -> bool | io_err {
 // match arms turn it into a value without printing or halting.
 fn fail_read(path: string) -> int {
   const f = open_file(path)
+  if f is io_err { return -1 }
   close_raw(f.fd)
   const cell = read_exact(f, 4)
   match cell {
@@ -95,16 +97,7 @@ fn fail_read(path: string) -> int {
   }
 }
 
-fn fail_open(path: string) -> int {
+fn fail_open(path: string) -> file_handle | io_err {
   const f = open_file(path)
-  const cell = read_exact(f, 4)
-  match cell {
-    not_found => -1,
-    permission_denied => -1,
-    already_exists => -1,
-    timed_out => -1,
-    unexpected_eof => -1,
-    io_other { msg } => -1,
-    b => len(b),
-  }
+  f
 }

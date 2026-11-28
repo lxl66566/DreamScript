@@ -74,7 +74,8 @@ fn a_scheduled_run_parks_its_connect_and_speaks_with_the_peer() {
         fs::write(
             &file,
             format!(
-                "fn main() -> int {{\n  const c = net_connect(\"127.0.0.1\", {port})\n  send(c, \
+                "fn main() -> int {{\n  const c = net_connect(\"127.0.0.1\", {port})\n  if c is \
+                 net_err {{\n    println(\"connect failed\")\n    return 2\n  }}\n  send(c, \
                  \"ping\")\n  const r = recv(c, 64)\n  match r {{\n{arms}\n    text => \
                  println(\"got: ${{text}}\")\n  }}\n  0\n}}\n",
             ),
@@ -84,7 +85,7 @@ fn a_scheduled_run_parks_its_connect_and_speaks_with_the_peer() {
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         // a stolen port answers the connect's refusal before the peer
         // serves: re-pick and retry
-        if stdout.contains(&format!("net_connect 127.0.0.1:{port}:")) {
+        if stdout.contains("connect failed") {
             peer.join().expect("peer lands");
             continue;
         }
@@ -109,9 +110,9 @@ fn a_scheduled_run_parks_its_connect_and_speaks_with_the_peer() {
     panic!("no free loopback port answered the connect");
 }
 
-/// A parked connect against a dead port answers the refused class on
-/// the total spelling's own halt path — the machine's wake, not the
-/// deadline, drawing the line.
+/// A parked connect against a dead port answers the `refused` class
+/// without halting — the machine's wake, not the deadline, drawing the
+/// line, and the union's class arm naming it.
 #[test]
 fn a_parked_connect_to_a_dead_port_answers_the_refused_class() {
     let dir = support::guarded_dir("ds-cli-net-refused-");
@@ -124,20 +125,22 @@ fn a_parked_connect_to_a_dead_port_answers_the_refused_class() {
         fs::write(
             &file,
             format!(
-                "fn main() -> int {{\n  const c = net_connect(\"127.0.0.1\", {port})\n  send(c, \
-                 \"late\")\n  0\n}}\n"
+                "fn main() -> int {{\n  const c = net_connect(\"127.0.0.1\", {port})\n  match c \
+                 {{\n    refused => println(\"refused\")\n    timeout => println(\"timeout\")\n    \
+                 addr_in_use => println(\"addr in use\")\n    reset => println(\"reset\")\n    \
+                 net_other {{ msg }} => println(\"other: ${{msg}}\")\n    _ => \
+                 println(\"connected\")\n  }}\n  0\n}}\n"
             ),
         )
         .expect("source writes");
         let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        if stdout.contains(&format!("net_connect 127.0.0.1:{port}:"))
-            && stdout.contains("net error:")
-        {
-            assert!(
-                !out.status.success(),
-                "the refused connect halts nonzero: {stdout:?}"
-            );
+        assert!(
+            out.status.success(),
+            "the refused connect never halts: status {:?} stdout {stdout}",
+            out.status.code()
+        );
+        if stdout.lines().any(|line| line == "refused") {
             let _ = fs::remove_dir_all(&dir);
             return;
         }
@@ -145,6 +148,93 @@ fn a_parked_connect_to_a_dead_port_answers_the_refused_class() {
         // connect landed, so re-pick
     }
     panic!("no dead loopback port answered the refused class");
+}
+
+/// `timeout(net_connect(...))` composes over the connect's union
+/// answer: the race's result carries the net classes beside the deadline
+/// and the adopted handle member reaches the success arm live, so the
+/// send/recv ride the connection the race delivered.
+#[test]
+fn the_race_composes_over_the_connects_union_answer() {
+    let dir = support::guarded_dir("ds-cli-net-connect-race-");
+    let file = dir.join("raced_connect.ds");
+    for _ in 0..8 {
+        let port = free_port();
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the peer rebinds");
+        let peer = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("the peer accepts");
+            sock.set_read_timeout(Some(Duration::from_secs(30)))
+                .expect("timeout");
+            let mut buf = [0; 4];
+            let mut got = 0;
+            while got < buf.len() {
+                match sock.read(&mut buf[got..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            sock.write_all(&buf[..got]).expect("the peer echoes");
+            buf[..got].to_vec()
+        });
+        fs::write(
+            &file,
+            format!(
+                r#"fn main() -> int {{
+  const r = timeout(5000000000, () => {{
+    const c = net_connect("127.0.0.1", {port})
+    c
+  }})
+  match r {{
+    timed_out => println("timed out")
+    timeout => println("timeout")
+    refused => println("refused")
+    addr_in_use => println("addr in use")
+    reset => println("reset")
+    net_other {{ msg }} => println("other: ${{msg}}")
+    h => {{
+      send(h, "ping")
+      const back = recv(h, 64)
+      match back {{
+        timeout => println("recv timeout")
+        refused => println("recv refused")
+        addr_in_use => println("recv addr in use")
+        reset => println("recv reset")
+        net_other {{ msg }} => println("recv other: ${{msg}}")
+        text => println("got: ${{text}}")
+      }}
+    }}
+  }}
+  0
+}}
+"#
+            ),
+        )
+        .expect("source writes");
+        let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if stdout.contains(&format!("net_connect 127.0.0.1:{port}:")) {
+            peer.join().expect("peer lands");
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "status {:?} stdout {stdout} stderr {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.lines().any(|line| line == "got: ping"),
+            "the adopted handle served the exchange: stdout {stdout:?}"
+        );
+        assert_eq!(
+            peer.join().expect("peer lands"),
+            b"ping",
+            "the raced connection's send reached the peer"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    panic!("no free loopback port answered the raced connect");
 }
 
 /// A scheduled plain fetch rides the parked exchange machine: the
@@ -225,10 +315,12 @@ fn a_port_zero_bind_reports_its_live_local_address() {
     fs::write(
         &file,
         format!(
-            "fn main() -> int {{\n  const l = net_listen(\"127.0.0.1\", 0)\n  \
-             println(local_addr(l))\n  const c = accept(l)\n  const r = recv(c, 64)\n  match r \
-             {{\n{arms}\n    text => {{\n      send(c, \"echo: ${{text}}\")\n      \
-             println(\"server got: ${{text}}\")\n    }}\n  }}\n  0\n}}\n",
+            "fn main() -> int {{\n  const l = net_listen(\"127.0.0.1\", 0)\n  if l is net_err \
+             {{\n    println(\"bind failed\")\n    return 2\n  }}\n  println(local_addr(l))\n  \
+             const c = accept(l)\n  if c is net_err {{\n    println(\"accept failed\")\n    \
+             return 2\n  }}\n  const r = recv(c, 64)\n  match r {{\n{arms}\n    text => {{\n      \
+             send(c, \"echo: ${{text}}\")\n      println(\"server got: ${{text}}\")\n    }}\n  \
+             }}\n  0\n}}\n",
         ),
     )
     .expect("source writes");

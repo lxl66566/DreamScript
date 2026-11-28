@@ -8,17 +8,19 @@
 //! the caller hands that path to the loader.
 //!
 //! The marshaling face: a `string`/`bytes` parameter as its call-scoped
-//! (pointer, length) word pair, a unit return as the absent word — the
-//! face the language side consumes, the lowering seam admitting the
-//! pair and unit-return shapes and the VM stage marshaling each staged
-//! word per its own kind onto it, a signature past the fast-path word
-//! boundary riding libffi's CIF path. Its ABI
+//! (pointer, length) word pair, a `string`/`bytes` return as the pair
+//! the callee answers (the interpreter copies the bytes out of the
+//! callee's buffer before the foreign frame returns, so the buffer stays
+//! the callee's and a repeated answer may reuse it), a unit return as
+//! the absent word — the face the language side consumes, the lowering
+//! seam admitting the pair and unit-return shapes and the VM stage
+//! marshaling each staged word per its own kind onto it, a signature past
+//! the fast-path word boundary riding libffi's CIF path. Its ABI
 //! contract clauses, holding from the first bound library: a bound
 //! extern means panic=abort (a foreign panic cannot unwind through the
 //! interpreter), and a blocking foreign call pins its fiber
 //! (cancellation is observed only at VM re-entry). Deinit-carrying
-//! handles and the returning direction of string/bytes marshaling are
-//! outside this face.
+//! handles are outside this face.
 
 mod exports;
 mod marshal;
@@ -26,7 +28,7 @@ mod sys;
 mod word;
 
 pub use exports::{ExportError, enumerate};
-pub use marshal::{Answer, Arg, MAX_PARAMS, MarshalError, Param, Ret, Sig};
+pub use marshal::{Answer, Arg, MAX_ANSWER_BYTES, MAX_PARAMS, MarshalError, Param, Ret, Sig};
 pub use sys::LoadError;
 
 /// A symbol over a raw address, the unit tests' construction seam (a

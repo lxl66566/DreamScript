@@ -124,10 +124,11 @@ pub enum SlotType {
     Raw,
 }
 
-/// One bound extern's return word: the marshaling slice's scalar
-/// words, or the absent word a unit return rides — the pool
-/// `Constant::Bound` return payload, decoded and re-encoded by the
-/// format's compact byte beside the symbol index.
+/// One bound extern's return encoding: the marshaling slice's scalar
+/// words, the `string`/`bytes` (pointer, length) pair, or the absent
+/// word a unit return rides — the pool `Constant::Bound` return
+/// payload, decoded and re-encoded by the format's compact byte beside
+/// the symbol index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BoundRet {
     /// No return word — the C void, the `unit` return's own encoding.
@@ -138,6 +139,12 @@ pub enum BoundRet {
     Bool,
     /// The f64 floating word, `float`'s.
     Float,
+    /// The callee's (pointer, length) GP pair over UTF-8 bytes, copied
+    /// into the interpreter's heap before the foreign frame returns.
+    Str,
+    /// The callee's (pointer, length) GP pair over a byte buffer, copied
+    /// into the interpreter's heap before the foreign frame returns.
+    Bytes,
 }
 
 /// How a generic dispatch's staged real words map onto the table entry's

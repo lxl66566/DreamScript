@@ -11,10 +11,9 @@
 //! failure taxonomy's union: each class discriminant lands on the
 //! `net_err` case the error class names, so match, `?`, and the `.err`
 //! handler extract real enum cases — a closed handle answers `refused`,
-//! a silent socket's bounded wait `timeout`. A refused connect keeps
-//! the total spelling's printing halt (the handle is deinit-carrying,
-//! so a union member holding it refuses), so a failed connect run
-//! answers the tag.
+//! a silent socket's bounded wait `timeout`, and a refused connect
+//! answers the `refused` class as the union's tag word instead of
+//! halting.
 
 use std::{
     io::{Read, Write},
@@ -181,22 +180,25 @@ fn the_deinit_after_an_explicit_close_stays_a_clean_no_op() {
     );
 }
 
+/// A refused connect answers the `refused` class as the union's tag
+/// word: the handle member never constructs, so nothing prints or halts
+/// and no deinit exists for it.
 #[test]
-fn a_refused_connect_prints_the_message_and_halts_on_the_tag() {
+fn a_refused_connect_answers_the_refused_class() {
     let port = closed_port();
-    let (mut vm, _) = build_vm();
+    let (mut vm, lowered) = build_vm();
+    let refused = lowered.tag("refused").expect("the refused class is a tag");
     vm.capture_output();
     let args = address(&mut vm, port);
+    let answer = vm
+        .run("net_handle", "fail_connect", &args)
+        .expect("the refused connect answers its union");
     assert_eq!(
-        vm.run("net_handle", "fail_connect", &args),
-        Ok(FrameAnswer::one(Value::Tag(native::PLATFORM_NET_REFUSED))),
-        "the total spelling halts on the discriminant, the run result is the tag"
+        answer.as_slice().first(),
+        Some(&Value::Tag(refused)),
+        "the class tag leads the union answer"
     );
-    let out = String::from_utf8_lossy(vm.captured_output()).into_owned();
-    assert!(
-        out.starts_with("net error: net_connect 127.0.0.1:"),
-        "the printed failure line was {out:?}"
-    );
+    assert_eq!(vm.captured_output(), b"", "no failure line prints");
 }
 
 /// The fallible reads answer the taxonomy's members: a closed handle's

@@ -3,12 +3,12 @@
 //! symbol tables the lowering validates against — with every out-of-slice
 //! shape refusing at the seam and naming it: a missing artifact entry,
 //! a symbol the library does not export, and every signature outside the
-//! marshaling slice (string and bytes returns, handle and aggregate
-//! parameters, generics, an inferred parameter). The clean shapes — the
-//! scalar words, a string or bytes parameter's pair, a unit return's
-//! absent word — lower to the pool constant the VM's bound tier
-//! dispatches, the C-word arity riding past the fast-path envelope
-//! through libffi's CIF path.
+//! marshaling slice (handle and aggregate parameters, an aggregate
+//! return, generics, an inferred parameter). The clean shapes — the
+//! scalar words, a string or bytes parameter's pair, a string or bytes
+//! return's answered pair, a unit return's absent word — lower to the
+//! pool constant the VM's bound tier dispatches, the C-word arity riding
+//! past the fast-path envelope through libffi's CIF path.
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use ds_mod::{Constant, Hash128};
 use ds_parse::Ast;
 
 /// The fixture artifact's exported symbols, enumeration order.
-const MATH_SYMBOLS: &[&str] = &["ds_add", "ds_clamp", "ds_scale"];
+const MATH_SYMBOLS: &[&str] = &["ds_add", "ds_clamp", "ds_scale", "ds_close"];
 
 /// Parses and checks the probe against the graph's artifact fold,
 /// asserting the source checks clean first (the refusals under test are
@@ -246,10 +246,11 @@ fn a_unit_return_lowers_to_the_absent_word() {
     );
 }
 
-/// A string return refuses: the returning direction of string/bytes
-/// marshaling needs an ownership story the round keeps queued.
+/// A string return lowers onto the pair encoding: the pool constant
+/// spells the return `Str`, the VM copying the callee's bytes into a
+/// fresh interpreter string before the foreign frame returns.
 #[test]
-fn a_string_return_refuses() {
+fn a_string_return_lowers_to_the_pair_encoding() {
     let source = concat!(
         "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
         "extern \"math\" fn ds_add (left: int) -> string\n",
@@ -258,10 +259,147 @@ fn a_string_return_refuses() {
         "ds_add(1)\n",
         "}\n",
     );
+    let lowered = lower_probe(source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Str,
+                }),
+        "the pair return rides the pool constant's Str spelling"
+    );
+}
+
+/// A bytes return lowers at the same seam, its own encoding beside the
+/// string one so the VM mints a bytes object.
+#[test]
+fn a_bytes_return_lowers_to_the_pair_encoding() {
+    let source = concat!(
+        "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
+        "extern \"math\" fn ds_add (left: int) -> bytes\n",
+        "\n",
+        "fn main () -> bytes {\n",
+        "ds_add(1)\n",
+        "}\n",
+    );
+    let lowered = lower_probe(source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Bytes,
+                }),
+        "the bytes pair return rides the pool constant's Bytes spelling"
+    );
+}
+
+/// A return outside the marshaling slice refuses: an aggregate answer
+/// names the seam, the slice carrying one scalar word, a pair, or none.
+#[test]
+fn an_aggregate_return_refuses() {
+    let source = concat!(
+        "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
+        "extern \"math\" fn ds_add (left: int) -> (int, int)\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "ds_add(1)\n",
+        "}\n",
+    );
     refusal(
         source,
         &[("math", MATH_SYMBOLS)],
-        "a string or bytes return is the ownership round's own",
+        "an aggregate return is the ownership round's own",
+    );
+}
+
+/// The opaque handle's prelude: a `~Copyable` struct with one `int`
+/// field and its `deinit`, the shape the C-ABI face stages as one key
+/// word.
+const HANDLE_PRELUDE: &str = concat!(
+    "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n",
+    "trait Copyable { }\n\n",
+    "struct handle: ~Copyable {\n  key: int\n  deinit { ds_close(self.key) }\n}\n",
+    "extern \"math\" fn ds_close (key: int)\n",
+);
+
+/// An opaque handle return lowers onto the one-word encoding: the pool
+/// constant spells the return `Int`, the receiving binding taking the
+/// resource over.
+#[test]
+fn a_handle_return_lowers_to_the_key_word() {
+    let source = format!(
+        "{HANDLE_PRELUDE}extern \"math\" fn ds_add () -> handle\n\nfn main () {{\nconst h = \
+         ds_add()\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the handle return rides the pool constant's one GP word"
+    );
+}
+
+/// An opaque handle parameter lowers: the binding keeps the claim and
+/// the value stages its one key word, the C side reading it as a
+/// borrow.
+#[test]
+fn a_handle_parameter_lowers() {
+    let source = format!(
+        "{HANDLE_PRELUDE}extern \"math\" fn ds_clamp () -> handle\nextern \"math\" fn ds_add (h: \
+         handle, right: int) -> int\n\nfn main () -> int {{\nconst h = ds_clamp()\nconst v = \
+         ds_add(h, 1)\nv\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the borrowed handle stages one word into the call"
+    );
+}
+
+/// A consuming handle parameter refuses: the C side closes nothing over
+/// this seam, so the claim cannot leave the interpreter binding.
+#[test]
+fn a_moved_handle_parameter_refuses() {
+    let source = format!(
+        "{HANDLE_PRELUDE}extern \"math\" fn ds_clamp () -> handle\nextern \"math\" fn ds_add \
+         (move h: handle) -> int\n\nfn main () -> int {{\nconst h = ds_clamp()\nconst v = \
+         ds_add(h)\nv\n}}\n"
+    );
+    refusal(
+        &source,
+        &[("math", MATH_SYMBOLS)],
+        "a `move` opaque handle parameter",
     );
 }
 

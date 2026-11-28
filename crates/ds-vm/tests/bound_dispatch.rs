@@ -4,6 +4,7 @@
 //! `Constant::Bound` callee addresses one export by its enumeration
 //! index, and the CALL and CALLT arms marshal the staged words per their
 //! own kinds and box the foreign answer per the constant's return word —
+//! a pair answer becoming a fresh object on the running fiber's store —
 //! the loader's install validation and the honest refusals pinned beside
 //! the answers.
 
@@ -468,4 +469,72 @@ fn a_unit_return_answers_the_unit_word() {
             if tail { "tail call" } else { "call" }
         );
     }
+}
+
+/// A pair answer boxes into a fresh interpreter object: the callee's
+/// string pair is copied out before the foreign frame returns, and the
+/// answer word names the string the running fiber's store minted under
+/// the calling frame's claim.
+#[test]
+fn a_string_answer_boxes_into_the_interpreter_heap() {
+    let (bytes, path) = fixture("text-answer");
+    let (_, names) = bound_of(&bytes, &path);
+    let index = names
+        .iter()
+        .position(|name| name == "ds_greeting")
+        .expect("the fixture exports ds_greeting");
+    let module = call_module(
+        &[SlotType::Ref],
+        vec![Constant::Bound {
+            module: "math".to_owned(),
+            index: u32::try_from(index).expect("the export index fits u32"),
+            ret: BoundRet::Str,
+        }],
+        false,
+    );
+    let mut vm = vm_over(bound_again(&bytes, &path), &module);
+    let answer = vm
+        .run("app", "main", &[])
+        .expect("the bound string answer runs");
+    let [Value::Ref(word)] = answer.as_slice() else {
+        panic!("the answer is one reference word: {:?}", answer.as_slice());
+    };
+    assert_eq!(
+        vm.objects().str_at(word.id()),
+        Ok("dream"),
+        "the callee's bytes read back as a fresh interpreter string"
+    );
+}
+
+/// The bytes encoding mints a bytes object beside the string one: the
+/// same pair answer class under its own return word.
+#[test]
+fn a_bytes_answer_boxes_into_the_interpreter_heap() {
+    let (bytes, path) = fixture("bytes-answer");
+    let (_, names) = bound_of(&bytes, &path);
+    let index = names
+        .iter()
+        .position(|name| name == "ds_recipe")
+        .expect("the fixture exports ds_recipe");
+    let module = call_module(
+        &[SlotType::Ref],
+        vec![Constant::Bound {
+            module: "math".to_owned(),
+            index: u32::try_from(index).expect("the export index fits u32"),
+            ret: BoundRet::Bytes,
+        }],
+        false,
+    );
+    let mut vm = vm_over(bound_again(&bytes, &path), &module);
+    let answer = vm
+        .run("app", "main", &[])
+        .expect("the bound bytes answer runs");
+    let [Value::Ref(word)] = answer.as_slice() else {
+        panic!("the answer is one reference word: {:?}", answer.as_slice());
+    };
+    assert_eq!(
+        vm.objects().bytes_at(word.id()),
+        Ok(&[0x01, 0xff][..]),
+        "the callee's buffer reads back as a fresh interpreter bytes object"
+    );
 }
