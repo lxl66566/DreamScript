@@ -703,6 +703,14 @@ impl FnLower<'_, '_, '_> {
         // its word after the call
         let window_answer = native_member.is_some_and(|member| member.window);
         let mut window_receiver: Option<TypedPlace> = None;
+        // A checked-reference mint's answer aliases the arena object its
+        // receiver names: the placement keeps that word live for the frame,
+        // or a later deref reads an arena the last source use already freed.
+        let alias_result = match self.members(ty) {
+            [only] => self.shapes.atom_is_ref(*only),
+            _ => false,
+        };
+        let mut alias_receiver: Option<u8> = None;
         // the call's borrow window opens before operand evaluation: a
         // later operand's own use can fire an earlier word's last-use
         // dec there, and the window pins every word this CALL reads
@@ -780,8 +788,11 @@ impl FnLower<'_, '_, '_> {
                 if window_answer {
                     window_receiver = Some(arg_val.clone());
                 }
+                if alias_result {
+                    alias_receiver = Some(arg_val.place.base);
+                }
             }
-            let deinit = self.deinit_claim(arg_val.ty, arg.span())?;
+            let deinit = self.deinit_claims(arg_val.ty, arg.span())?;
             // A deinit-carrying channel payload stages with its hook fact:
             // the claim spends AT the send (the band clears, the hook fact
             // rides the minted stamp into the channel) and the channel's
@@ -790,22 +801,40 @@ impl FnLower<'_, '_, '_> {
             // receiver as today, a loss door fires the kept fact as the
             // buffer's own. The buffer still owns edge counts, never
             // claims: the fact is code identity beside the counts, no
-            // ledger row.
-            chan_claim = if deinit.is_some()
+            // ledger row. A guarded payload — a union, or a value whose
+            // base word is a deinit-carrying union field's tag — keeps the
+            // nested-position refusal: the fact carries one flat span and
+            // no tag guard.
+            let channel_payload = !deinit.is_empty()
                 && matches!(element_slot, Some((slot, _)) if slot == index)
                 && matches!(
                     &target,
                     Callee::Builtin(native)
                         if native.name == "chan_send" || native.name == "chan_send_deadline"
-                ) {
-                match &deinit {
-                    Some(claim) => Some((claim.hook.clone(), arg.span())),
-                    None => unreachable!("the claim exists"),
+                );
+            // the hook fact names one flat payload span: a tuple's
+            // per-element claim anchors inside the span, and a union's
+            // guard has no word to ride
+            let guarded_payload = self.members(arg_val.ty).len() > 1
+                || matches!(&*self.shapes.shape(arg_val.ty)?, Shape::Tuple(_))
+                || deinit.iter().any(|claim| claim.hook.guard.is_some());
+            if channel_payload && guarded_payload {
+                return Err(LowerError::unsupported(
+                    arg.span(),
+                    "a deinit-carrying union payload",
+                    "the channel's hook fact carries one flat payload span and no tag guard; a \
+                     nested union position owns the per-span claim seam",
+                ));
+            }
+            chan_claim = if channel_payload {
+                match deinit.as_slice() {
+                    [claim] => Some((claim.hook.clone(), arg.span())),
+                    _ => unreachable!("the claim exists"),
                 }
             } else {
                 None
             };
-            if deinit.is_some() {
+            if !deinit.is_empty() {
                 // An arena element names its own refusal seam: the slot's
                 // edge retention owns counts exactly a channel buffer's,
                 // so the element's hook has no door at the remove or the
@@ -823,10 +852,7 @@ impl FnLower<'_, '_, '_> {
                 }
                 if chan_claim.is_none()
                     && !matches!(element_slot, Some((slot, _)) if slot == index)
-                    && matches!(
-                        target,
-                        Callee::Builtin(_) | Callee::Generic(_) | Callee::Bound { .. }
-                    )
+                    && matches!(target, Callee::Builtin(_) | Callee::Generic(_))
                 {
                     return Err(LowerError::unsupported(
                         arg.span(),
@@ -836,7 +862,10 @@ impl FnLower<'_, '_, '_> {
                     ));
                 }
                 if tail
-                    && matches!(target, Callee::Local(_) | Callee::Foreign { .. })
+                    && matches!(
+                        target,
+                        Callee::Local(_) | Callee::Foreign { .. } | Callee::Bound { .. }
+                    )
                     && !consuming[index]
                 {
                     return Err(LowerError::unsupported(
@@ -945,16 +974,16 @@ impl FnLower<'_, '_, '_> {
                         && (param_ty != arg_val.ty
                             || !self.place_layout_matches(&arg_val.place, param_ty)?) =>
                 {
-                    // a union member cannot carry a deinit yet (the
-                    // callee's own parameter shapes refuse first), so
-                    // this guard is the staging temp's backstop for the
-                    // deinit arc's landing
-                    if deinit.is_some() {
+                    // A borrow parameter leaves the value with its own
+                    // owner, so a claim re-spanned through the anonymous
+                    // staging temp would strand beside it; only the
+                    // consuming hand-off moves the claim onto the temp.
+                    if !deinit.is_empty() && !consuming[index] {
                         return Err(LowerError::unsupported(
                             arg.span(),
-                            "a deinit-carrying argument into a union parameter",
-                            "the re-span's staging temp is anonymous, so it carries no claim \
-                             contract of its own; the deinit arc owns the seam",
+                            "a deinit-carrying argument into a borrowed union parameter",
+                            "the re-span's staging temp is anonymous, and a borrowed parameter \
+                             never carries the claim: the value's hook stays its own binding's",
                         ));
                     }
                     // a diverging argument never hands its answer to
@@ -963,6 +992,22 @@ impl FnLower<'_, '_, '_> {
                         arg_val
                     } else {
                         let temp = self.temp_span(param_ty)?;
+                        // a tuple's per-element claims each anchor
+                        // their own word, while the union's one guarded
+                        // claim names one payload span
+                        if deinit.len() > 1 {
+                            return Err(LowerError::unsupported(
+                                arg.span(),
+                                "a deinit-carrying tuple argument into a union parameter",
+                                "the union's guarded claim names one element; widen a single \
+                                 carrier",
+                            ));
+                        }
+                        // the consuming hand-off's claim lands on the
+                        // staging temp inside the re-span, before any
+                        // word copies, so the copy forwards the counts
+                        // instead of inc-ing a second set; the temp's own
+                        // hook arms under the tag it reads
                         self.widen_into(&temp, param_ty, &arg_val, arg.span())?;
                         TypedPlace {
                             place: temp,
@@ -1040,6 +1085,11 @@ impl FnLower<'_, '_, '_> {
                     word_arg.push(index);
                 }
             }
+        }
+        // the receiver a reference mint read outlives its own last source
+        // use: every later deref names that arena object
+        if let Some(word) = alias_receiver {
+            self.rc.pin_alias(word);
         }
         // a closure word in a callable-defaulted parameter has no CALLT
         // path: the transfer leaves no post-call position for the borrow
@@ -1251,6 +1301,7 @@ impl FnLower<'_, '_, '_> {
                 NativeShape::Fallible { .. }
                     | NativeShape::FallibleByResultType { .. }
                     | NativeShape::Checked
+                    | NativeShape::Borrowed
             )
         {
             return self.native_span_result(native, ty, tail, callee_span, &staged);
@@ -1718,13 +1769,7 @@ impl FnLower<'_, '_, '_> {
         }
         // a deinit-carrying result owns its hook wherever it lands:
         // the temp holds the value until a binder aliases or discards it
-        if let Some(claim) = self.deinit_claim(ty, span)? {
-            self.overlay_site(&claim.staged, &[SlotType::I64]);
-            let words = self.ref_words(base, ty)?;
-            let band = self.claim_band_word(base)?;
-            self.rc
-                .claimed(&mut self.code, base, claim.hook, band, &words);
-        }
+        self.register_claims(base, ty, span)?;
         let shape = match &*self.shapes.shape(ty)? {
             // the copy-out word's own kind leads: a factory's fn-typed
             // result classifies Ref (the closure its tail constructs),
@@ -1936,7 +1981,7 @@ impl FnLower<'_, '_, '_> {
             };
             let arg_val = self.value(arg)?;
             let direct = offered && self.scalar_dst.take().is_none();
-            if self.deinit_claim(arg_val.ty, arg.span())?.is_some() {
+            if !self.deinit_claims(arg_val.ty, arg.span())?.is_empty() {
                 // a consuming parameter behind a callable word has no
                 // claim contract: the affine pass borrows the argument
                 // at an indirect call (the fn type erases the mode), so
@@ -1978,7 +2023,7 @@ impl FnLower<'_, '_, '_> {
                 {
                     // the same staging-temp backstop as the named
                     // callee path
-                    if self.deinit_claim(arg_val.ty, arg.span())?.is_some() {
+                    if !self.deinit_claims(arg_val.ty, arg.span())?.is_empty() {
                         return Err(LowerError::unsupported(
                             arg.span(),
                             "a deinit-carrying argument into a union parameter",
@@ -2148,15 +2193,83 @@ impl FnLower<'_, '_, '_> {
     }
 }
 
-/// The C words a written parameter type marshals: the scalar words
-/// one, a `string` or `bytes` parameter its call-scoped (pointer,
-/// length) pair — two. `None` for every type outside the marshaling
-/// slice (handles, aggregates, type variables), the same slice the
-/// callee resolution validated.
-pub(super) fn marshal_word(ty: &Type) -> Option<usize> {
-    if scalar_word(ty).is_some() {
-        return Some(1);
+impl FnLower<'_, '_, '_> {
+    /// The C words a written extern parameter marshals: the scalar words
+    /// one, a `string` or `bytes` parameter its call-scoped (pointer,
+    /// length) pair — two — and an opaque handle its one key word. `None`
+    /// for every type outside the marshaling slice (aggregates, type
+    /// variables), the same slice the callee resolution validated.
+    pub(in crate::func) fn marshal_word(&self, ty: &Type) -> Option<usize> {
+        if scalar_word(ty).is_some() || self.handle_word(ty) {
+            return Some(1);
+        }
+        pair_atom(ty).map(|_| 2)
     }
+
+    /// The return's marshaling shape a written return type names: the
+    /// scalar words their own, a `string`/`bytes` return its answered
+    /// (pointer, length) pair, an opaque handle its one key word, and
+    /// anything else none — the unit return rides the absent word the
+    /// caller spells. Shared with the pool constant's return payload, the
+    /// same slice the callee resolution validated.
+    pub(in crate::func) fn bound_ret_word(&self, ty: &Type) -> Option<BoundRet> {
+        if self.handle_word(ty) {
+            // the handle's opaque key is one GP word, the encoding `int`
+            // takes: the wire shape carries no handle-ness, so no
+            // marshaling variant spells one
+            return Some(BoundRet::Int);
+        }
+        if let Some(word) = scalar_word(ty) {
+            return match word {
+                SlotType::I64 => Some(BoundRet::Int),
+                SlotType::Bool => Some(BoundRet::Bool),
+                SlotType::F64 => Some(BoundRet::Float),
+                _ => None,
+            };
+        }
+        match pair_atom(ty) {
+            Some("string") => Some(BoundRet::Str),
+            Some("bytes") => Some(BoundRet::Bytes),
+            _ => None,
+        }
+    }
+
+    /// Whether a written type names an opaque linear handle: a
+    /// `~Copyable` struct declaring one `int` field and its `deinit`. The
+    /// foreign side reads the field alone as the opaque key, so the value
+    /// stages exactly one GP word, and the resource's owner is the
+    /// interpreter binding that holds the value.
+    fn handle_word(&self, ty: &Type) -> bool {
+        let Type::Path { path, args, .. } = ty else {
+            return false;
+        };
+        if !args.is_empty() {
+            return false;
+        }
+        let [one] = &path.segments[..] else {
+            return false;
+        };
+        let Some(atom) = self.path_atom(&one.name) else {
+            return false;
+        };
+        let Some(def) = self.analyzed.decls.defs_of_atoms.get(&atom).copied() else {
+            return false;
+        };
+        let Some(shape) = self.analyzed.decls.structs.get(&def) else {
+            return false;
+        };
+        shape.linear
+            && shape.params.is_empty()
+            && shape.fields.len() == 1
+            && scalar_word(&shape.fields[0].ty) == Some(SlotType::I64)
+            && self.plan.declares_deinit(def)
+    }
+}
+
+/// The borrowed pair a written type names, when it is one of the
+/// marshaling slice's two pair atoms: `string`'s UTF-8 bytes or a
+/// `bytes` buffer. Both marshaling directions read the one spelling.
+pub(super) fn pair_atom(ty: &Type) -> Option<&'static str> {
     let Type::Path { path, args, .. } = ty else {
         return None;
     };
@@ -2167,20 +2280,8 @@ pub(super) fn marshal_word(ty: &Type) -> Option<usize> {
         return None;
     };
     match one.name.as_str() {
-        "string" | "bytes" => Some(2),
-        _ => None,
-    }
-}
-
-/// The return's marshaling word a written return type names: the
-/// scalar words their own, anything else none — the unit return rides
-/// the absent word the caller spells. Shared with the pool constant's
-/// return payload, the same slice the callee resolution validated.
-pub(super) fn bound_ret_word(ty: &Type) -> Option<BoundRet> {
-    match scalar_word(ty)? {
-        SlotType::I64 => Some(BoundRet::Int),
-        SlotType::Bool => Some(BoundRet::Bool),
-        SlotType::F64 => Some(BoundRet::Float),
+        "string" => Some("string"),
+        "bytes" => Some("bytes"),
         _ => None,
     }
 }

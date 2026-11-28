@@ -69,8 +69,11 @@
 //! (a moved claim's hook fires where it lands, never twice), and rides
 //! the drop shape out of the body: the clear op immediately after the
 //! hook call is what the VM's claim directory decodes the band word
-//! from. Band tags live below every user-mintable tag id, so a stale
-//! word in a recycled frame region can never read as a set band.
+//! from. A union claim's band is conditioned on the tag word at its
+//! registration: another member spends it on the spot, so the doors
+//! fire only the member's own hook. Band tags live below every
+//! user-mintable tag id, so a stale word in a recycled frame region can
+//! never read as a set band.
 //!
 //! # Conservative corners (dup or defer rather than risk a premature free)
 //!
@@ -99,7 +102,7 @@ use std::{
 
 use ds_diag::Span;
 
-use super::func::Op;
+use super::func::{GuardJump, Op};
 
 /// One declared deinit hook: the pool index of the struct's
 /// synthesized deinit function, the word width of the value it stages
@@ -114,10 +117,19 @@ pub(crate) struct Hook {
     /// channel native, whose loss doors fire it where no frame drop
     /// shape exists.
     pub(crate) func: u32,
-    /// How many words the dying value spans; the hook stages them all.
+    /// How many words the dying value stages; the hook stages them all.
     pub(crate) width: u8,
+    /// Offset of the staged span from the claim's base word: 0 for a
+    /// bare deinit value, the member's payload offset inside a union
+    /// whose claim anchors at the union base.
+    pub(crate) span: u8,
     /// Offsets of the span's `Ref` words from the claim's base word.
     pub(crate) refs: Rc<[u8]>,
+    /// The union member's tag id whose payload the hook stages: the
+    /// drop and the registration test the claim's base word against it,
+    /// so a union value carrying another member fires nothing. `None`
+    /// for a bare deinit value, whose claim has no second member.
+    pub(crate) guard: Option<u8>,
 }
 
 /// One outstanding reference count this frame must account for.
@@ -284,6 +296,13 @@ pub(crate) struct Placement {
     /// owner's value, so the frame never anchors its deinit claim
     /// there — the owner's own drop site fires the hook.
     borrowed: HashSet<u8>,
+    /// The words a checked-reference mint read (`arena.ref`): the reference
+    /// aliases that arena object at every later use, so the word stays live
+    /// to the frame exit — its release defers past the last source use the
+    /// checker recorded, the conservative reach of an alias the frame may
+    /// hold in a field, a tuple, or a collection. Keyed by slot, since a
+    /// mut window re-stores the receiver's word there.
+    aliases: HashSet<u8>,
     /// Loop nesting depth of the current walk position.
     loop_depth: usize,
     /// The words owned at each enclosing loop's entry: a loop-carried
@@ -293,6 +312,12 @@ pub(crate) struct Placement {
     loop_claims: Vec<HashSet<u8>>,
     /// The open native-call borrow windows, outermost first.
     windows: Vec<Window>,
+    /// The establishment band each claim site anchors: keyed by the
+    /// site's base word, so every branch arm landing a claim at that
+    /// destination writes the same one — the join's intersection
+    /// compares the owned entries whole, and a band varying by arm would
+    /// drop the claim there.
+    site_bands: HashMap<u8, u8>,
     /// The words one value block's tail answer stages past its own
     /// scope end: the block's consumer claims them outside, so the
     /// leaving binders' release must not spend their counts first.
@@ -326,6 +351,7 @@ impl Placement {
         Self {
             facts,
             owned: BTreeMap::new(),
+            site_bands: HashMap::new(),
             binders: HashMap::new(),
             binder_words: HashMap::new(),
             registered: HashMap::new(),
@@ -335,6 +361,7 @@ impl Placement {
             seen: HashMap::new(),
             forwarded: HashSet::new(),
             borrowed: HashSet::new(),
+            aliases: HashSet::new(),
             loop_depth: 0,
             loop_claims: Vec::new(),
             windows: Vec::new(),
@@ -431,7 +458,9 @@ impl Placement {
     /// (a literal's temp bound in place writes nothing) and re-SETs one
     /// an intra-frame transfer spent — the claim moved with its word
     /// inside this frame, and the doors must read it live at the slot
-    /// it landed on.
+    /// it wrote into. A union claim's band is conditioned on the tag it
+    /// reads: the guard spends it on the spot when the value carries
+    /// another member, so no door fires a hook the member never owns.
     pub(crate) fn claimed(
         &mut self,
         code: &mut Vec<Op>,
@@ -466,6 +495,14 @@ impl Placement {
                 Self::emit_band(code, band, true);
             },
             _ => Self::emit_band(code, band, true),
+        }
+        if let Some(guard) = hook.guard {
+            // the disarm runs for every other member's value: the deinit
+            // member's tag jumps over the band clear, so its claim stays
+            // armed for the teardown doors
+            Self::emit_guard(code, base, guard, GuardJump::Equal);
+            Self::emit_band(code, band, false);
+            code.push(Op::LocalLabel);
         }
         match self.owned.get_mut(&base) {
             Some(owned) => {
@@ -515,6 +552,18 @@ impl Placement {
             .is_some_and(|owned| owned.hook.is_some())
     }
 
+    /// The establishment band one claim site records at `base`, if the
+    /// site allocated one.
+    pub(crate) fn site_band(&self, base: u8) -> Option<u8> {
+        self.site_bands.get(&base).copied()
+    }
+
+    /// Records one claim site's band at its base word: every arm landing
+    /// a claim there re-anchors it under this band.
+    pub(crate) fn record_site_band(&mut self, base: u8, band: u8) {
+        self.site_bands.insert(base, band);
+    }
+
     /// The establishment band word of the claim anchored at `base`, for
     /// re-registering one site (a literal's temp at its binder): the
     /// band is per site, so both registrations write the same word.
@@ -524,11 +573,15 @@ impl Placement {
 
     /// The base word of the span claim covering `word`, if one does: a
     /// folded word of a deinit value answers its claim's base, so a
-    /// hand-off can fire the claim while the value's words are live.
+    /// hand-off can fire the claim while the value's words are live. A
+    /// union claim covers its member's payload span (the base word's tag
+    /// included), so a payload word maps back to the union's base.
     pub(crate) fn claim_base_of(&self, word: u8) -> Option<u8> {
         self.owned.iter().find_map(|(base, owned)| {
             let hook = owned.hook.as_ref()?;
-            (word >= *base && usize::from(word - base) < usize::from(hook.width)).then_some(*base)
+            (word >= *base
+                && usize::from(word - base) < usize::from(hook.span) + usize::from(hook.width))
+            .then_some(*base)
         })
     }
 
@@ -547,10 +600,13 @@ impl Placement {
         else {
             return;
         };
+        if let Some(guard) = hook.guard {
+            Self::emit_guard(code, word, guard, GuardJump::NotEqual);
+        }
         for index in 0..hook.width {
             code.push(Op::Mov {
                 dst: super::func::Slot::overlay(index),
-                src: super::func::Slot::body(word + index),
+                src: super::func::Slot::body(word + hook.span + index),
             });
         }
         code.push(Op::Call {
@@ -558,6 +614,9 @@ impl Placement {
             nargs: hook.width,
         });
         Self::emit_band(code, band, false);
+        if hook.guard.is_some() {
+            code.push(Op::LocalLabel);
+        }
         for &offset in hook.refs.iter() {
             let count_word = word + offset;
             if !escaping.contains(&count_word) {
@@ -591,6 +650,16 @@ impl Placement {
         self.pin_bound = true;
     }
 
+    /// The receiver word one checked-reference mint read: the answer aliases
+    /// that arena object at later uses, so the word's release defers to the
+    /// frame exit instead of its last source use — the conservative reach of
+    /// an alias the frame may store in a field, a tuple, or a collection. The
+    /// slot-keyed record survives the mut window's re-store of the same word.
+    pub(crate) fn pin_alias(&mut self, word: u8) {
+        self.aliases.insert(word);
+        self.death.remove(&word);
+    }
+
     /// A borrowing binder's registration (a parameter, a handler's
     /// member alias, a pattern field): `base` is the aliased value's
     /// own word, so it joins the borrowed set — a local later binding
@@ -602,6 +671,16 @@ impl Placement {
         // drop seam must not find them: an alias's death is its owner's
         self.borrowed.insert(base);
         self.bound(binder, words);
+    }
+
+    /// A native's borrowed answer at `base`: the words stand under the
+    /// owner that read them (the native moved no count), so the frame never
+    /// owns, dups, or releases them — their last use is the enclosing
+    /// statement, which ends at the first `mut` window over that owner. The
+    /// registration also keeps a deinit claim from anchoring at a borrowed
+    /// base.
+    pub(crate) fn borrowed_answer(&mut self, base: u8) {
+        self.borrowed.insert(base);
     }
 
     /// Whether the frame may anchor a deinit claim at `base`: a
@@ -679,6 +758,11 @@ impl Placement {
         // forced moves (the consuming use that transfers ownership) may
         // claim it at a use.
         if self.owned.get(&word).is_some_and(|owned| owned.pinned) {
+            return;
+        }
+        // One arena object a reference was minted against outlives every
+        // source use of its word: a later deref still names it.
+        if self.aliases.contains(&word) {
             return;
         }
         let death = self
@@ -1116,7 +1200,7 @@ impl Placement {
     /// native window's CALL still reads the word defers instead: the dec
     /// moves to that window's flush, after the CALL, and the word stays
     /// owned so the count dies exactly once, at the flush.
-    fn drop_word(&mut self, code: &mut Vec<Op>, word: u8) {
+    pub(crate) fn drop_word(&mut self, code: &mut Vec<Op>, word: u8) {
         if self.defer_death(word) {
             return;
         }
@@ -1133,17 +1217,23 @@ impl Placement {
 
     /// Emits one drop without touching the ownership map — the exit path
     /// emits from a snapshot so sibling paths keep their counts. A claim
-    /// stages its whole span, calls the hook, clears its establishment
-    /// band (the clear op the VM's claim directory decodes the band word
+    /// stages its span, calls the hook, clears its establishment band
+    /// (the clear op the VM's claim directory decodes the band word
     /// from, so it must sit immediately after the call), then decs every
-    /// `Ref` word of the span (the hook's refs); an unclaimed count decs
-    /// alone.
+    /// `Ref` word of the claim's span (the hook's refs); an unclaimed
+    /// count decs alone. A union claim's hook first tests the value's tag
+    /// word: the staging, the call and the band clear land past the
+    /// marker when the value carries another member, whose payload words
+    /// dec bare.
     fn emit_drop(code: &mut Vec<Op>, word: u8, owned: Owned) {
         if let Some(hook) = owned.hook {
+            if let Some(guard) = hook.guard {
+                Self::emit_guard(code, word, guard, GuardJump::NotEqual);
+            }
             for index in 0..hook.width {
                 code.push(Op::Mov {
                     dst: super::func::Slot::overlay(index),
-                    src: super::func::Slot::body(word + index),
+                    src: super::func::Slot::body(word + hook.span + index),
                 });
             }
             code.push(Op::Call {
@@ -1152,6 +1242,9 @@ impl Placement {
             });
             if let Some(band) = owned.band {
                 Self::emit_band(code, band, false);
+            }
+            if hook.guard.is_some() {
+                code.push(Op::LocalLabel);
             }
             for &offset in hook.refs.iter() {
                 code.push(Op::RcDec {
@@ -1165,6 +1258,19 @@ impl Placement {
                 src: super::func::Slot::body(word),
             });
         }
+    }
+
+    /// One union claim's tag guard on its base word `word`: finalize
+    /// resolves the pseudo-op into a tag test plus the jump that lands on
+    /// the next `LocalLabel` marker. The guarded region follows the
+    /// marker's predecessor (the staging, or a registration's band
+    /// clear), and `jump` names the tag-test side that skips it.
+    fn emit_guard(code: &mut Vec<Op>, word: u8, guard: u8, jump: GuardJump) {
+        code.push(Op::TagGuard {
+            src: super::func::Slot::body(word),
+            tag: guard,
+            jump,
+        });
     }
 
     /// Writes one establishment band word: `set` lands the SET tag of a
@@ -1410,7 +1516,9 @@ mod tests {
             pool,
             func: 9,
             width,
+            span: 0,
             refs: Rc::from(refs),
+            guard: None,
         }
     }
 
@@ -1489,6 +1597,93 @@ mod tests {
                 },
             ],
             "a scalar claim never decs; its band still clears"
+        );
+    }
+
+    /// The guarded registration arms the band for the deinit member's
+    /// value and disarms it for every other member: the tag test jumps
+    /// over the band clear on the member's tag, so a teardown door
+    /// reading the band fires the hook only while the deinit member's
+    /// value lives in the slot. The drop's own guard runs the hook for
+    /// that member alone.
+    #[test]
+    fn a_guarded_registration_arms_the_band_and_disarms_it_for_other_members() {
+        let guarded = Hook {
+            guard: Some(4),
+            ..hook(42, 1, &[0])
+        };
+        let mut rc = placement();
+        let mut code = Vec::new();
+        rc.claimed(&mut code, 3, guarded.clone(), 9, &[3]);
+        assert_eq!(
+            code,
+            vec![
+                Op::TagNew {
+                    dst: Slot::body(9),
+                    tag: super::super::shape::CLAIM_BAND_SET,
+                },
+                Op::TagGuard {
+                    src: Slot::body(3),
+                    tag: 4,
+                    jump: GuardJump::Equal,
+                },
+                Op::TagNew {
+                    dst: Slot::body(9),
+                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                },
+                Op::LocalLabel,
+            ],
+            "the registration sets the band, then disarms it only when the base word carries \
+             another member"
+        );
+        // the re-registration over the live band emits no second SET;
+        // the disarm re-runs for the value's current member
+        let mut code = Vec::new();
+        rc.claimed(&mut code, 3, guarded, 9, &[3]);
+        assert_eq!(
+            code,
+            vec![
+                Op::TagGuard {
+                    src: Slot::body(3),
+                    tag: 4,
+                    jump: GuardJump::Equal,
+                },
+                Op::TagNew {
+                    dst: Slot::body(9),
+                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                },
+                Op::LocalLabel,
+            ],
+            "the band sets once per site; the disarm re-runs per landing"
+        );
+        // the drop fires the hook for the guard's member alone: every
+        // other member's value skips the staging, the call and the clear
+        let mut code = Vec::new();
+        rc.drop_word(&mut code, 3);
+        assert_eq!(
+            code,
+            vec![
+                Op::TagGuard {
+                    src: Slot::body(3),
+                    tag: 4,
+                    jump: GuardJump::NotEqual,
+                },
+                Op::Mov {
+                    dst: Slot::overlay(0),
+                    src: Slot::body(3),
+                },
+                Op::Call {
+                    callee: 42,
+                    nargs: 1,
+                },
+                Op::TagNew {
+                    dst: Slot::body(9),
+                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                },
+                Op::LocalLabel,
+                Op::RcDec { src: Slot::body(3) },
+            ],
+            "another member's value jumps over the hook; the member's fires once"
         );
     }
 

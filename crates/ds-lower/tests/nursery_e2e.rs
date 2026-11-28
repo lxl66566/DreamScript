@@ -630,6 +630,182 @@ fn main() -> () {
     );
 }
 
+/// A union-typed `cancel` operand crosses as its live member's whole
+/// flat word span in every region shape the boundary admits: a scalar
+/// run, a leading or trailing reference word, two references, and a
+/// tuple field. Each child stages its member's words flat behind the
+/// minted tag, the boundary re-spans the list into the joiner's return
+/// union (one claim per `Ref` word), and the caller reads every field
+/// back; every shape's counts drain.
+#[test]
+fn a_union_typed_cancel_payload_crosses_every_word_shape() {
+    const TEMPLATE: &str = r#"
+struct payload { @FIELDS@ }
+
+fn f(x: payload | none) -> payload | none {
+  nursery {
+    spawn {
+      cancel(x)
+    }
+  }
+  none
+}
+
+fn main() -> () {
+  match f(payload { @INIT@ }) {
+    none => println("clean")
+    e => {
+      @READ@
+    }
+  }
+  ()
+}
+"#;
+    const SHAPES: &[(&str, &str, &str, &str)] = &[
+        ("a: int", "a: 7", "println(\"caught ${e.a}\")", "caught 7\n"),
+        (
+            "a: int, b: int",
+            "a: 11, b: 12",
+            "println(\"caught ${e.a} ${e.b}\")",
+            "caught 11 12\n",
+        ),
+        (
+            "a: int, b: int, c: int",
+            "a: 1, b: 2, c: 3",
+            "println(\"caught ${e.a} ${e.b} ${e.c}\")",
+            "caught 1 2 3\n",
+        ),
+        (
+            "a: string, b: int",
+            "a: \"hi\", b: 9",
+            "println(\"caught ${e.a} ${e.b}\")",
+            "caught hi 9\n",
+        ),
+        (
+            "a: int, b: string",
+            "a: 9, b: \"hi\"",
+            "println(\"caught ${e.a} ${e.b}\")",
+            "caught 9 hi\n",
+        ),
+        (
+            "a: string, b: string",
+            "a: \"hi\", b: \"there\"",
+            "println(\"caught ${e.a} ${e.b}\")",
+            "caught hi there\n",
+        ),
+        (
+            "a: string, b: int, c: string",
+            "a: \"x\", b: 4, c: \"y\"",
+            "println(\"caught ${e.a} ${e.b} ${e.c}\")",
+            "caught x 4 y\n",
+        ),
+        (
+            "a: int, b: string, c: int",
+            "a: 1, b: \"y\", c: 3",
+            "println(\"caught ${e.a} ${e.b} ${e.c}\")",
+            "caught 1 y 3\n",
+        ),
+        (
+            "pair: (int, string)",
+            "pair: (5, \"five\")",
+            "const (n, text) = e.pair\n      println(\"caught ${n} ${text}\")",
+            "caught 5 five\n",
+        ),
+    ];
+    for (fields, init, read, expect) in SHAPES {
+        let source = TEMPLATE
+            .replace("@FIELDS@", fields)
+            .replace("@INIT@", init)
+            .replace("@READ@", read);
+        let (vm, out) = run_main(&source, false);
+        assert_eq!(out, *expect, "the `{fields}` payload crossed whole");
+        assert!(
+            vm.objects().is_empty(),
+            "the `{fields}` payload's counts drain ({} live)",
+            vm.objects().len()
+        );
+    }
+}
+
+/// The staged span is the widest payloaded member's word count: the dead
+/// words past a narrower member's width stay the inert integer zero, so a
+/// narrower member's delivery never carries a stale reference. Both
+/// members answer, and both runs drain.
+#[test]
+fn a_narrower_cancel_member_leaves_the_wider_words_inert() {
+    let (vm, out) = run_main(
+        r#"
+struct wide { n: int, s: string }
+struct narrow { s: string }
+
+fn f(x: wide | narrow | none) -> wide | narrow | none {
+  nursery {
+    spawn {
+      cancel(x)
+    }
+  }
+  none
+}
+
+fn main() -> () {
+  match f(narrow { s: "n" }) {
+    none => println("clean")
+    e => {
+      if e is narrow { println("narrow ${e.s}") } else { println("wide ${e.s}") }
+    }
+  }
+  match f(wide { n: 1, s: "w" }) {
+    none => println("clean")
+    e => {
+      if e is narrow { println("narrow ${e.s}") } else { println("wide ${e.s}") }
+    }
+  }
+  ()
+}
+"#,
+        false,
+    );
+    assert_eq!(out, "narrow n\nwide w\n");
+    assert!(
+        vm.objects().is_empty(),
+        "both members' counts drain ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// A bare `cancel` payload crosses the boundary as its member's tag
+/// word alone.
+#[test]
+fn a_bare_cancel_payload_crosses_as_its_tag() {
+    let (vm, out) = run_main(
+        r#"
+fn f() -> int | net_err {
+  nursery {
+    spawn {
+      cancel(timeout)
+    }
+  }
+  3
+}
+
+fn main() -> () {
+  match f() {
+    timeout => println("timeout")
+    refused => println("refused")
+    v => println("kept ${v}")
+  }
+}
+"#,
+        false,
+    );
+    assert_eq!(out, "timeout\n");
+    assert!(
+        vm.objects().is_empty(),
+        "the bare payload's counts drain ({} live)",
+        vm.objects().len()
+    );
+}
+
 /// The generic-application clause: a union member over `list[int]`
 /// cancels end to end. The member claims one Ref word (the heap
 /// application's shape), the child stages the captured list behind its

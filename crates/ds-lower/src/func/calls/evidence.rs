@@ -316,6 +316,11 @@ impl FnLower<'_, '_, '_> {
             ("arena", "insert") => ("arena_insert", false, false),
             ("arena", "remove") => ("arena_remove", false, false),
             ("arena", "at") => ("arena_at", false, false),
+            // the checked reference's mint and its one read: the mint copies
+            // nothing, so the element keeps its arena edge and the deref's
+            // answer is the borrowed class
+            ("arena", "ref") => ("arena_ref", false, false),
+            ("ref", "deref") => ("ref_deref", false, false),
             ("box", "get") => ("box_get", false, false),
             ("box", "unbox") => ("box_take", false, false),
             ("box", "set") => ("box_set", true, false),
@@ -332,6 +337,7 @@ impl FnLower<'_, '_, '_> {
             ("list", "partition") => ("partition", false, false),
             ("list", "reduce") => ("reduce", false, false),
             ("list", "sort_by") => ("sort_by", false, false),
+            ("list", "join") => ("join", false, false),
             // the collection count and the string concatenation, one
             // member spelling per collection face over the one generic
             // native each
@@ -365,6 +371,19 @@ impl FnLower<'_, '_, '_> {
             ("string", "contains") => ("contains", false, false),
             ("string", "index_of") => ("index_of", false, false),
             ("string", "replace") => ("replace", false, false),
+            // the format family: bodiless spellings over the private
+            // core seams, the receiver feeding the first argument
+            ("int", "hex") => ("hex", false, false),
+            ("string", "pad_left") => ("pad_left", false, false),
+            ("string", "pad_right") => ("pad_right", false, false),
+            // the zero-copy view: the string receiver's constructor and
+            // the view's own members over the private core seams
+            ("string", "view") => ("view", false, false),
+            ("string_view", "len") => ("view_len", false, false),
+            ("string_view", "char_at") => ("view_char_at", false, false),
+            ("string_view", "slice") => ("view_slice", false, false),
+            ("string_view", "eq") => ("view_eq", false, false),
+            ("string_view", "text") => ("view_text", false, false),
             _ => return None,
         };
         let &impl_site = self.analyzed.decls.inherent_impls.get(&method)?;
@@ -1182,12 +1201,13 @@ impl FnLower<'_, '_, '_> {
     /// its installed library exports — the FuncRef addressing the
     /// artifact's native module at the symbol's enumeration index. The
     /// signature must be the marshaling slice's own shape (the scalar
-    /// words, a `string`/`bytes` parameter's call-scoped pair, and the
+    /// words, a `string`/`bytes` parameter's call-scoped pair, an opaque
+    /// handle's one key word, the same pair a `string`/`bytes` return
+    /// answers, the one word an opaque handle return answers, and the
     /// absent word a unit return rides, any C-word arity — within the
-    /// fast-path envelope the enumerated transmute serves the call,
-    /// past it libffi's CIF path does, a pair counting two words);
-    /// anything richer refuses here naming the seam, before any run
-    /// starts.
+    /// fast-path envelope the enumerated transmute serves the call, past
+    /// it libffi's CIF path does, a pair counting two words); anything
+    /// richer refuses here naming the seam, before any run starts.
     pub(in crate::func) fn bound_callee(
         &self,
         def: DefId,
@@ -1231,23 +1251,39 @@ impl FnLower<'_, '_, '_> {
                         .to_owned(),
                 ));
             };
-            if marshal_word(ty).is_none() {
+            // the handle's owner stays the interpreter binding: the C side
+            // reads the opaque key and closes nothing, so a consuming
+            // hand-off has no claim contract over this seam
+            if self.handle_word(ty) && matches!(param.mode, ds_parse::ParamMode::Consume(_)) {
+                return Err(refuse(
+                    "a `move` opaque handle parameter; the C-ABI seam borrows the handle — the \
+                     interpreter binding owns it and its deinit closes the resource once"
+                        .to_owned(),
+                ));
+            }
+            if self.marshal_word(ty).is_none() {
                 return Err(refuse(
                     "the C-ABI marshaling slice rules int, bool, float, string, and bytes \
-                     parameters; handle and aggregate marshaling is the ownership round's own"
+                     parameters beside an opaque handle (a ~Copyable struct with one int field \
+                     and its deinit); aggregate marshaling is the ownership round's own"
                         .to_owned(),
                 ));
             }
         }
-        // a unit return rides the absent word; the returning direction of
-        // string/bytes marshaling needs an ownership story the round
-        // keeps queued
+        // a unit return rides the absent word, a scalar return its own
+        // word, a `string`/`bytes` return the pair the callee answers
+        // (the interpreter copies it into its own heap, the callee keeping
+        // its buffer), and an opaque handle its one key word (the callee
+        // hands the resource over, so the receiving binding's deinit owns
+        // it); every other return names the seam
         if let Some(ret) = &sig.ret
-            && scalar_word(ret).is_none()
+            && self.bound_ret_word(ret).is_none()
         {
             return Err(refuse(
-                "the C-ABI marshaling slice answers one scalar word or none (a unit return rides \
-                 the absent word); a string or bytes return is the ownership round's own"
+                "the C-ABI marshaling slice answers one scalar word, a string or bytes (pointer, \
+                 length) pair, an opaque handle (a ~Copyable struct with one int field and its \
+                 deinit), or none (a unit return rides the absent word); an aggregate return is \
+                 the ownership round's own"
                     .to_owned(),
             ));
         }

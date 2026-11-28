@@ -269,30 +269,10 @@ fn a_tuple_member_wide_element_flows_over_the_region() {
 }
 
 /// The refusals the whole-span layout does not lift keep their honest
-/// names: a union
-/// element inside a tuple field (the product distributes) and a
-/// deinit-carrying element in every inline position (the span claims no
-/// hook of its own).
+/// names: a deinit-carrying element in every inline position (the span
+/// claims no hook of its own).
 #[test]
 fn the_refusal_openings_keep_their_honest_names() {
-    // a tuple product over a union element: the field's own refusal
-    // names the distributed product (the literal forces the field's
-    // shape), the same note the tuple value's construction keeps
-    refuses(
-        "refuse_union_field",
-        concat!(
-            "tag int\n",
-            "tag string\n",
-            "struct outer { x: (int | string, int) }\n",
-            "fn main() -> () {\n",
-            "  const box = outer { x: (1, 2) }\n",
-            "  println(\"unreachable\")\n",
-            "}\n",
-            "extern fn println (msg: string) -> ()\n",
-        ),
-        "a tuple with a union-typed element",
-        "the product distributed into several tuple atoms",
-    );
     // the wider map value opening the map value channel owns (map_set
     // stages the value's whole word span); its run pins live in
     // map_value_channel_e2e
@@ -336,10 +316,11 @@ fn the_refusal_openings_keep_their_honest_names() {
         "a struct payload field",
         "per-span deinit claims own the seam",
     );
-    // a deinit-carrying element inside a union's tuple member: the
-    // payload region owns no per-element hook claim
-    refuses(
-        "refuse_deinit_tuple_member",
+    // a deinit-carrying element inside a union's tuple member lowers
+    // now: the union's guarded claim stages that element (the runtime
+    // pins live in the deinit suite)
+    let out = runs(
+        "deinit_tuple_member",
         concat!(
             "tag int\n",
             "tag string\n",
@@ -350,9 +331,106 @@ fn the_refusal_openings_keep_their_honest_names() {
             "  deinit { println(\"freed ${self.user}\") }\n",
             "}\n",
             "fn sink(v: (session, int) | miss) -> int { 0 }\n",
-            "fn main() -> int { sink(miss) }\n",
+            "fn main() -> () {\n",
+            "  const v: (session, int) | miss = (session { user: \"u\" }, 1)\n",
+            "  sink(v)\n",
+            "  ()\n",
+            "}\n",
         ),
-        "a deinit-carrying tuple element",
-        "per-span deinit claims own the seam",
+    );
+    assert_eq!(out, "freed u\n");
+}
+
+/// A union element inside a tuple field distributes the product: the
+/// field carries the union of the tuple atoms' tag-plus-region span, the
+/// store re-spans the member value behind its tag, a parameter and a
+/// return cross the whole span, the trailing field stays readable, and
+/// structural equality splits the two members.
+#[test]
+fn a_union_element_inside_a_tuple_field_distributes() {
+    let out = runs(
+        "union_tuple_field",
+        concat!(
+            "tag int\n",
+            "tag string\n",
+            "extern fn println (s: string) -> ()\n",
+            "struct outer { x: (int | string, int), y: int }\n",
+            "fn wrap(v: (int | string, int)) -> (int | string, int) { v }\n",
+            "fn main() -> () {\n",
+            "  const a = outer { x: (1, 2), y: 7 }\n",
+            "  const b = outer { x: (\"s\", 2), y: 8 }\n",
+            "  const c = outer { x: wrap(a.x), y: 9 }\n",
+            "  println(\"${a.y} ${b.y} ${c.y}\")\n",
+            "  println(if a.x == c.x { \"eq\" } else { \"ne\" })\n",
+            "  println(if a.x == b.x { \"eq\" } else { \"ne\" })\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(
+        out,
+        "7 8 9
+eq
+ne
+"
+    );
+}
+
+/// A union element nested inside the tuple's own tuple element
+/// distributes the same way, one level deeper.
+#[test]
+fn a_nested_union_element_inside_a_tuple_field_distributes() {
+    let out = runs(
+        "nested_union_tuple_field",
+        concat!(
+            "tag int\n",
+            "tag string\n",
+            "extern fn println (s: string) -> ()\n",
+            "struct deep { x: ((int | string, int), int), y: int }\n",
+            "fn wrap(v: ((int | string, int), int)) -> ((int | string, int), int) { v }\n",
+            "fn main() -> () {\n",
+            "  const a = deep { x: ((1, 2), 3), y: 7 }\n",
+            "  const b = deep { x: ((\"s\", 2), 3), y: 8 }\n",
+            "  const c = deep { x: wrap(a.x), y: 9 }\n",
+            "  println(\"${a.y} ${b.y} ${c.y}\")\n",
+            "  println(if a.x == c.x { \"eq\" } else { \"ne\" })\n",
+            "  println(if a.x == b.x { \"eq\" } else { \"ne\" })\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(
+        out,
+        "7 8 9
+eq
+ne
+"
+    );
+}
+
+/// A nested tuple element in a declaration destructuring binds at its own
+/// offsets: the const convention aliases the tuple's words in place, and
+/// a destructuring `var` gives each leaf its own re-storable slot, so an
+/// assignment through a leaf re-stores that leaf alone.
+#[test]
+fn nested_tuple_patterns_bind_in_declaration_destructuring() {
+    let out = runs(
+        "nested_declaration",
+        concat!(
+            "tag int\n",
+            "tag string\n",
+            "extern fn println (s: string) -> ()\n",
+            "fn main() -> () {\n",
+            "  const (((a, b), c), d) = (((1, 2), 3), 4)\n",
+            "  const outer = ((5, 6), 7)\n",
+            "  const ((e, f), g) = outer\n",
+            "  var ((h, i), j) = ((8, 9), 10)\n",
+            "  h = 11\n",
+            "  println(\"${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h} ${i} ${j}\")\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(
+        out,
+        "1 2 3 4 5 6 7 11 9 10
+"
     );
 }

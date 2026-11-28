@@ -137,7 +137,7 @@ impl FnLower<'_, '_, '_> {
         let arm_atoms: Vec<Vec<TypeId>> = arms
             .iter()
             .map(|arm| {
-                self.pattern_atoms(&arm.pat).and_then(|atoms| {
+                self.arm_pattern_atoms(&arm.pat, scrut).and_then(|atoms| {
                     atoms
                         .into_iter()
                         .map(|atom| self.pattern_member_atom(scrut, atom, arm.span))

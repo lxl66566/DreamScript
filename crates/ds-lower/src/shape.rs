@@ -698,25 +698,6 @@ impl<'a> Shapes<'a> {
         None
     }
 
-    /// A union member that declares a deinit refuses: the union's
-    /// death decs the live member's payload words through the placement
-    /// and frees nested objects through the VM cascade, but neither
-    /// carries the member value's own hook — storing a deinit value in
-    /// a union payload would silently skip its deinit.
-    fn guard_deinit_member(&self, atom: TypeId) -> Result<(), LowerError> {
-        let Some(def) = self.analyzed.decls.defs_of_atoms.get(&atom) else {
-            return Ok(());
-        };
-        if self.declared_deinits.contains(def) {
-            return Err(unsupported(
-                "a deinit-carrying union member",
-                "the union's death decs the member's payload words and frees nested objects, but \
-                 dispatches no user deinit; a deinit value's death is its own binding's",
-            ));
-        }
-        Ok(())
-    }
-
     /// Whether an atom is one of the checker's minted type variables: a
     /// generic parameter of an impl, function, or alias, named `$...`
     /// (`$` sits outside the identifier charset). Outside an
@@ -791,7 +772,7 @@ impl<'a> Shapes<'a> {
 
     /// Whether one nominal atom or application's constructor declares a
     /// deinit.
-    fn atom_declares_deinit(&self, atom: TypeId) -> bool {
+    pub(crate) fn atom_declares_deinit(&self, atom: TypeId) -> bool {
         let def = self
             .analyzed
             .decls
@@ -807,6 +788,26 @@ impl<'a> Shapes<'a> {
                 },
             );
         def.is_some_and(|def| self.declared_deinits.contains(&def))
+    }
+
+    /// Whether one atom's value carries a deinit claim: the atom declares
+    /// one, or a tuple atom holds an element that does. Deliberately
+    /// narrower than the lowering's claim walk: an atom claiming only
+    /// through a base-word union field is not reserved, because the
+    /// enclosing union's claim walk refuses every value of such a member
+    /// before any word is laid — lifting that refusal must grow this
+    /// predicate in step, or another member's field would share a word
+    /// with the unreserved claim's span.
+    pub(crate) fn atom_carries_claim(&self, atom: TypeId) -> bool {
+        if self.atom_declares_deinit(atom) {
+            return true;
+        }
+        match self.universe.atom_decl(atom).map(|decl| &decl.kind) {
+            Ok(ds_check::AtomKind::Tuple(elements)) => elements
+                .iter()
+                .any(|element| self.atom_carries_claim(*element)),
+            _ => false,
+        }
     }
 
     /// The key one atom takes, recursively including every tuple element
@@ -1016,17 +1017,28 @@ impl<'a> Shapes<'a> {
     /// strategy. A member's `claimed` set scopes to that member alone:
     /// members share region words by kind, one member's fields never
     /// share a word among themselves.
+    ///
+    /// A deinit-carrying member's whole payload span is reserved
+    /// exclusively instead: the union's one claim anchors at its base
+    /// and the drop stages exactly that span, so no other member's field
+    /// may share one of its words. The span grows the region contiguously
+    /// from its end.
     fn union_shape(&mut self, members: &[TypeId], depth: usize) -> Result<Shape, LowerError> {
         let mut region: Vec<SlotType> = Vec::new();
+        let mut reserved: Vec<bool> = Vec::new();
         let mut shapes = Vec::with_capacity(members.len());
         for atom in members {
             let tag = self.tag_id(*atom)?;
-            self.guard_deinit_member(*atom)?;
+            let exclusive = self.atom_carries_claim(*atom);
             let payload = self.payload_fields(*atom, depth)?;
             let mut claimed = vec![false; region.len()];
             let mut fields = Vec::with_capacity(payload.len());
             for field in payload {
-                let word = claim_span(&mut region, &mut claimed, &field.slots)?;
+                let word = if exclusive {
+                    reserve_span(&mut region, &mut claimed, &mut reserved, &field.slots)?
+                } else {
+                    claim_span(&mut region, &mut claimed, &mut reserved, &field.slots)?
+                };
                 fields.push(MemberField {
                     name: field.name,
                     slots: field.slots,
@@ -1107,13 +1119,6 @@ impl<'a> Shapes<'a> {
                 let mut fields = Vec::with_capacity(elements.len());
                 let mut cursor = 0usize;
                 for element in elements {
-                    if self.atom_declares_deinit(*element) {
-                        return Err(unsupported(
-                            "a deinit-carrying tuple element",
-                            "the tuple has no per-element deinit claim; per-span deinit claims \
-                             own the seam",
-                        ));
-                    }
                     let callable = matches!(
                         self.universe.atom_decl(*element).map(|decl| &decl.kind),
                         Ok(ds_check::AtomKind::FnSig(..))
@@ -1135,10 +1140,10 @@ impl<'a> Shapes<'a> {
                 }
                 Ok(Shape::Tuple(StructShape { fields }))
             },
-            // a heap-reference application: one Ref word, the object
-            // behind it owned by the runtime (the list object)
+            // a heap-reference application: the shared constructor row's
+            // word span, a runtime object behind its one `Ref` word
             ds_check::AtomKind::Apply(ctor, _) if self.heap_ref(*ctor) => {
-                Ok(Shape::Word(SlotType::Ref))
+                Ok(self.heap_ref_shape(*ctor)?)
             },
             // A user-declared generic struct's application: the solved
             // field signature over the application's arguments, laid out
@@ -1243,13 +1248,6 @@ impl<'a> Shapes<'a> {
             ds_check::AtomKind::Tuple(elements) => {
                 let mut out = Vec::with_capacity(elements.len());
                 for element in elements {
-                    if self.atom_declares_deinit(*element) {
-                        return Err(unsupported(
-                            "a deinit-carrying tuple element",
-                            "the tuple has no per-element deinit claim; per-span deinit claims \
-                             own the seam",
-                        ));
-                    }
                     let callable = matches!(
                         self.universe.atom_decl(*element).map(|decl| &decl.kind),
                         Ok(ds_check::AtomKind::FnSig(..))
@@ -1273,16 +1271,19 @@ impl<'a> Shapes<'a> {
             // construction guard, so the word reaching a payload slot is
             // the scalar FuncRef.
             ds_check::AtomKind::FnSig(..) => Ok(vec![PayloadField::word(None, SlotType::Fn)]),
-            // A heap-reference application member (a list, a map): the
-            // same one Ref word `atom_shape` rules the bare value — the
-            // object behind it owned by the runtime — claimed
-            // positionally exactly like a tuple member's element word
-            ds_check::AtomKind::Apply(ctor, _) if self.heap_ref(*ctor) => {
-                Ok(vec![PayloadField::word(None, SlotType::Ref)])
-            },
+            // A heap-reference application member (a list, a map, a
+            // reference): the same word span `atom_shape` rules the bare
+            // value — a runtime object behind the one `Ref` word, or the
+            // reference's two plain slots — claimed positionally exactly
+            // like a tuple member's element words
+            ds_check::AtomKind::Apply(ctor, _) if self.heap_ref(*ctor) => Ok(self
+                .heap_ref_slots(*ctor)?
+                .into_iter()
+                .map(|slot| PayloadField::word(None, slot))
+                .collect()),
             // A user-declared generic struct's application as a union
             // member: its solved fields claim the region exactly like a
-            // struct member's (the deinit guard `union_shape` runs
+            // struct member's (the reservation `union_shape` runs
             // already resolved the constructor's own hook)
             ds_check::AtomKind::Apply(..) if !self.is_enum_application(atom) => {
                 let Some(fields) = self.apply_fields_of(atom) else {
@@ -1332,11 +1333,138 @@ impl<'a> Shapes<'a> {
         }
     }
 
+    /// Whether a written tuple element list distributes: some element
+    /// spells a union at any depth, so the product names several tuple
+    /// atoms instead of one.
+    pub(crate) fn distributes(elements: &[TypeExpr]) -> bool {
+        elements.iter().any(|element| match element {
+            TypeExpr::Union(..) => true,
+            TypeExpr::Tuple(inner) => Self::distributes(inner),
+            _ => false,
+        })
+    }
+
+    /// The solved tuple atoms one written tuple field distributes over:
+    /// each element's alternative atoms (a union's members, a nested
+    /// tuple product's atoms), the product taken across the elements.
+    /// `None` marks a spelling outside the atom vocabulary, or a product
+    /// the checker never solved.
+    pub(crate) fn tuple_products(
+        &mut self,
+        elements: &[TypeExpr],
+        depth: usize,
+    ) -> Result<Option<Vec<TypeId>>, LowerError> {
+        const SPAN_DEPTH_LIMIT: usize = 32;
+        if depth >= SPAN_DEPTH_LIMIT {
+            return Err(unsupported(
+                "a struct payload field",
+                "the field's inline span nests past the depth budget; a cyclic field type has no \
+                 finite span",
+            ));
+        }
+        let mut products: Vec<Vec<TypeId>> = vec![Vec::new()];
+        for element in elements {
+            let Some(alternatives) = self.element_atoms(element, depth + 1)? else {
+                return Ok(None);
+            };
+            let mut next = Vec::with_capacity(products.len() * alternatives.len());
+            for prefix in &products {
+                for alternative in &alternatives {
+                    let mut combo = prefix.clone();
+                    combo.push(*alternative);
+                    next.push(combo);
+                }
+            }
+            products = next;
+        }
+        let mut atoms = Vec::with_capacity(products.len());
+        for combo in products {
+            let Some(atom) = self.universe.tuple_lookup(&combo) else {
+                return Ok(None);
+            };
+            atoms.push(atom);
+        }
+        atoms.sort();
+        atoms.dedup();
+        Ok(Some(atoms))
+    }
+
+    /// One written tuple element's alternative atoms: an atom itself, a
+    /// union's sides, or a nested tuple product's atoms.
+    fn element_atoms(
+        &mut self,
+        element: &TypeExpr,
+        depth: usize,
+    ) -> Result<Option<Vec<TypeId>>, LowerError> {
+        match element {
+            TypeExpr::Atom(id) => Ok(Some(vec![*id])),
+            TypeExpr::Union(left, right) => {
+                let Some(mut atoms) = self.element_atoms(left, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some(right) = self.element_atoms(right, depth + 1)? else {
+                    return Ok(None);
+                };
+                atoms.extend(right);
+                Ok(Some(atoms))
+            },
+            TypeExpr::Tuple(inner) => self.tuple_products(inner, depth + 1),
+            _ => Ok(None),
+        }
+    }
+
+    /// The member atoms a written union spells, in the interned solved
+    /// set's own order (so a field's layout is the one its checked reads
+    /// shape): an atom side its own atom, a tuple side the tuple atoms
+    /// its product solves to — one member beside the scalar members, the
+    /// product's whole span the region it claims. `None` marks a side the
+    /// walk cannot name (a trait constraint, the empty tuple, whose
+    /// zero-width field the span vocabulary refuses).
+    pub(crate) fn union_members(
+        &mut self,
+        expr: &TypeExpr,
+        depth: usize,
+    ) -> Result<Option<Vec<TypeId>>, LowerError> {
+        let Some(mut members) = self.side_atoms(expr, depth)? else {
+            return Ok(None);
+        };
+        members.sort();
+        members.dedup();
+        Ok(Some(members))
+    }
+
+    /// One written union side's atoms: an atom its own, a nested union's
+    /// sides concatenated, a tuple the tuple atoms its product solves to.
+    fn side_atoms(
+        &mut self,
+        expr: &TypeExpr,
+        depth: usize,
+    ) -> Result<Option<Vec<TypeId>>, LowerError> {
+        match expr {
+            TypeExpr::Atom(id) => Ok(Some(vec![*id])),
+            TypeExpr::Union(left, right) => {
+                let Some(mut atoms) = self.side_atoms(left, depth + 1)? else {
+                    return Ok(None);
+                };
+                let Some(right) = self.side_atoms(right, depth + 1)? else {
+                    return Ok(None);
+                };
+                atoms.extend(right);
+                Ok(Some(atoms))
+            },
+            TypeExpr::Tuple(elements) if elements.is_empty() => Ok(None),
+            TypeExpr::Tuple(elements) => self.tuple_products(elements, depth + 1),
+            _ => Ok(None),
+        }
+    }
+
     /// The word span of a written field type: a primitive or unit one
     /// word, a type variable's Raw word, a struct's whole flattened
     /// inline span (its fields' spans concatenated), a tuple's elements'
-    /// whole spans at consecutive words, a union's own tag-plus-region
-    /// span, and a heap application's one Ref word. `None` is the shared refusal: any
+    /// whole spans at consecutive words (a union element distributing the
+    /// product into a union of tuples, whose own span the field carries),
+    /// a union's own tag-plus-region span, and a heap application's one
+    /// Ref word. `None` is the shared refusal: any
     /// other shape stays outside the inline-span vocabulary. `depth`
     /// bounds the recursion — a cyclic field type has no finite span,
     /// and the budget refuses it typed instead of recursing.
@@ -1365,19 +1493,18 @@ impl<'a> Shapes<'a> {
                 let [first, rest @ ..] = &elements[..] else {
                     return Ok(None);
                 };
+                // A union element distributes the product into several
+                // tuple atoms: the solved field is a union of tuples, so
+                // the field carries that union's tag-plus-region span.
+                if Self::distributes(elements) {
+                    let Some(members) = self.tuple_products(elements, depth + 1)? else {
+                        return Ok(None);
+                    };
+                    let shape = self.union_shape(&members, depth + 1)?;
+                    return Ok(Some(shape_words(&shape)));
+                }
                 let mut slots = Vec::new();
                 for element in std::iter::once(first).chain(rest) {
-                    // the union element names its own refusal instead of
-                    // the walk's generic outside-the-vocabulary sentence:
-                    // the product distributed into several tuple atoms,
-                    // the same note the tuple value's construction keeps
-                    if matches!(element, TypeExpr::Union(..)) {
-                        return Err(unsupported(
-                            "a tuple with a union-typed element",
-                            "the product distributed into several tuple atoms; narrow the element \
-                             through a match before the tuple",
-                        ));
-                    }
                     match self.field_span(element, depth + 1)? {
                         Some(element_slots) => slots.extend(element_slots),
                         None => return Ok(None),
@@ -1386,9 +1513,10 @@ impl<'a> Shapes<'a> {
                 Ok(Some(slots))
             },
             // the union's own span: tag word plus payload region, the
-            // same layout the checked reads shape
+            // same layout the checked reads shape — a tuple side claims
+            // its whole span as one member
             TypeExpr::Union(..) => {
-                let Some(members) = expr_members(expr) else {
+                let Some(members) = self.union_members(expr, depth + 1)? else {
                     return Ok(None);
                 };
                 let shape = self.members_shape(&members, depth + 1)?;
@@ -1438,10 +1566,10 @@ impl<'a> Shapes<'a> {
                     payload.into_iter().flat_map(|field| field.slots).collect(),
                 ))
             },
-            // a heap-reference application (a list, a map): the one Ref
-            // word `atom_shape` rules the bare value
+            // a heap-reference application (a list, a map, a reference):
+            // the word span `atom_shape` rules the bare value
             ds_check::AtomKind::Apply(ctor, _) if self.heap_ref(*ctor) => {
-                Ok(Some(vec![SlotType::Ref]))
+                Ok(Some(self.heap_ref_slots(*ctor)?))
             },
             // a fn-typed field holds the closure Ref word: the heap
             // position's word, whose count the span's traffic covers — a
@@ -1512,6 +1640,25 @@ impl<'a> Shapes<'a> {
         }
     }
 
+    /// One tuple atom's element atoms, in positional order: the walk a
+    /// nested declaration pattern and the tuple-product distribution
+    /// recurse through. `None` for any other atom.
+    pub(crate) fn tuple_atom_elements(&self, atom: TypeId) -> Option<Vec<TypeId>> {
+        match self.universe.atom_decl(atom).map(|decl| &decl.kind) {
+            Ok(ds_check::AtomKind::Tuple(elements)) => Some(elements.clone()),
+            _ => None,
+        }
+    }
+
+    /// One tuple type's element atoms, in positional order. `None` for a
+    /// type that is not one tuple atom.
+    pub(crate) fn tuple_elements(&self, ty: Ty) -> Option<Vec<TypeId>> {
+        let [only] = self.universe.members(ty) else {
+            return None;
+        };
+        self.tuple_atom_elements(*only)
+    }
+
     /// The element type of one whole-list application: iteration
     /// and membership read it. `None` for any other type — a union of
     /// lists, a non-list application, a non-application.
@@ -1530,8 +1677,8 @@ impl<'a> Shapes<'a> {
 
     /// The element type of one whole-arena application: the insert's
     /// staging reads it (a bare member value re-spanning into the
-    /// element type before the store, and the one-word policy checking
-    /// the staged width). `None` for any other type — a union of
+    /// element type before the store, the staged width checking the
+    /// element's whole span). `None` for any other type — a union of
     /// arenas, a non-arena application, a non-application.
     pub(crate) fn arena_element(&self, ty: Ty) -> Option<Ty> {
         self.heap_arg(ty, "arena", 0)
@@ -1558,6 +1705,23 @@ impl<'a> Shapes<'a> {
             ds_check::AtomKind::Apply(ctor, _)
                 if universe.atom_decl(*ctor).is_ok_and(|ctor| {
                     ds_check::import::heap_ref(&ctor.name).is_some_and(|row| row.name == "box")
+                })
+        )
+    }
+
+    /// Whether one declared atom is a checked-reference application: the
+    /// mint's answer aliases an arena object, so the placement keeps the
+    /// arena word it read live for the frame.
+    pub(crate) fn atom_is_ref(&self, atom: TypeId) -> bool {
+        let universe = &self.universe;
+        let Ok(decl) = universe.atom_decl(atom) else {
+            return false;
+        };
+        matches!(
+            &decl.kind,
+            ds_check::AtomKind::Apply(ctor, _)
+                if universe.atom_decl(*ctor).is_ok_and(|ctor| {
+                    ds_check::import::heap_ref(&ctor.name).is_some_and(|row| row.name == "ref")
                 })
         )
     }
@@ -1618,6 +1782,49 @@ impl<'a> Shapes<'a> {
             .universe
             .atom_decl(ctor)
             .is_ok_and(|decl| ds_check::import::heap_ref(&decl.name).is_some())
+    }
+
+    /// The word span one heap-reference application occupies, from the
+    /// shared constructor row: a container naming a runtime object answers
+    /// its one `Ref` word, while `ref[t]` spans two plain scalar slots (the
+    /// arena object id with the element's slot index, the object's identity
+    /// mint with the remembered generation).
+    fn heap_ref_slots(&self, ctor: TypeId) -> Result<Vec<SlotType>, LowerError> {
+        let universe = &self.analyzed.decls.universe;
+        let name = universe
+            .atom_decl(ctor)
+            .map_or_else(|_| String::new(), |decl| decl.name.clone());
+        let row = ds_check::import::heap_ref(&name).ok_or_else(|| {
+            unsupported(
+                "a heap-reference application",
+                "its constructor carries no row of the shared heap-reference table",
+            )
+        })?;
+        Ok(match row.slots {
+            ds_check::import::HeapRefSlots::Object => vec![SlotType::Ref],
+            ds_check::import::HeapRefSlots::Scalars(width) => vec![SlotType::I64; width],
+        })
+    }
+
+    /// The value shape of one heap-reference application: a one-word
+    /// container is the bare word, a wider span (`ref[t]`'s two halves) an
+    /// anonymous product whose words each claim one positional field.
+    fn heap_ref_shape(&self, ctor: TypeId) -> Result<Shape, LowerError> {
+        let slots = self.heap_ref_slots(ctor)?;
+        Ok(match slots.as_slice() {
+            [only] => Shape::Word(*only),
+            _ => Shape::Tuple(StructShape {
+                fields: slots
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, slot)| MemberField {
+                        name: None,
+                        slots: vec![slot],
+                        word: u8::try_from(at).expect("a container's span fits a frame"),
+                    })
+                    .collect(),
+            }),
+        })
     }
 
     /// The builtin instance one declared atom names — the one vocabulary
@@ -1842,52 +2049,59 @@ pub(crate) fn var_param_name(universe: &Universe, atom: TypeId) -> Option<String
 fn claim_span(
     region: &mut Vec<SlotType>,
     claimed: &mut Vec<bool>,
+    reserved: &mut Vec<bool>,
     span: &[SlotType],
 ) -> Result<u8, LowerError> {
     debug_assert!(!span.is_empty(), "a payload field spans at least one word");
     let start = (0..=region.len())
-        .find(|&start| span_fits(region, claimed, span, start))
+        .find(|&start| span_fits(region, claimed, reserved, span, start))
         .expect("a span fits by growing past the region end");
     while region.len() < start + span.len() {
         region.push(span[region.len() - start]);
         claimed.push(false);
+        reserved.push(false);
     }
     claimed[start..start + span.len()].fill(true);
     word_of(start + 1)
 }
 
+/// Grows the region with `span`'s own words and marks them reserved:
+/// the exclusive span a deinit-carrying member's payload holds, which no
+/// other member's field may claim. Always placed at the region's end, so
+/// the reservation stays contiguous.
+fn reserve_span(
+    region: &mut Vec<SlotType>,
+    claimed: &mut Vec<bool>,
+    reserved: &mut Vec<bool>,
+    span: &[SlotType],
+) -> Result<u8, LowerError> {
+    debug_assert!(!span.is_empty(), "a payload field spans at least one word");
+    let start = region.len();
+    region.extend_from_slice(span);
+    claimed.resize(region.len(), true);
+    reserved.resize(region.len(), true);
+    word_of(start + 1)
+}
+
 /// Whether `span` fits contiguously at `start`: each of its words either
 /// matches a free region word of its own type or sits past the region
-/// end, where the claim grows the region.
-fn span_fits(region: &[SlotType], claimed: &[bool], span: &[SlotType], start: usize) -> bool {
+/// end, where the claim grows the region. A reserved word belongs to a
+/// deinit-carrying member's exclusive span alone.
+fn span_fits(
+    region: &[SlotType],
+    claimed: &[bool],
+    reserved: &[bool],
+    span: &[SlotType],
+    start: usize,
+) -> bool {
     (0..span.len()).all(|k| {
         let pos = start + k;
-        pos >= region.len() || (region[pos] == span[k] && !claimed[pos])
+        pos >= region.len() || (region[pos] == span[k] && !claimed[pos] && !reserved[pos])
     })
 }
 
 fn word_of(index: usize) -> Result<u8, LowerError> {
     u8::try_from(index).map_err(|_| unsupported("a value span", "more than 255 payload words"))
-}
-
-/// The member atoms a written union of atoms names, read-only: an atom
-/// itself, or a union of such sides, sorted and deduplicated — the
-/// interned solved set's own order, so a field's layout is the one its
-/// checked reads shape. `None` marks a side the walk cannot name
-/// without solving (a tuple product, a trait constraint); those field
-/// types keep their refusal.
-pub(crate) fn expr_members(expr: &TypeExpr) -> Option<Vec<TypeId>> {
-    match expr {
-        TypeExpr::Atom(id) => Some(vec![*id]),
-        TypeExpr::Union(a, b) => {
-            let mut members = expr_members(a)?;
-            members.extend(expr_members(b)?);
-            members.sort();
-            members.dedup();
-            Some(members)
-        },
-        _ => None,
-    }
 }
 
 /// The word types of one shape's span.
@@ -1920,9 +2134,12 @@ mod tests {
     /// `union_shape` processes one member.
     fn claim_member(region: &mut Vec<SlotType>, spans: &[&[SlotType]]) -> Vec<u8> {
         let mut claimed = vec![false; region.len()];
+        let mut reserved = vec![false; region.len()];
         spans
             .iter()
-            .map(|span| claim_span(region, &mut claimed, span).expect("the span claims"))
+            .map(|span| {
+                claim_span(region, &mut claimed, &mut reserved, span).expect("the span claims")
+            })
             .collect()
     }
 

@@ -65,7 +65,7 @@ pub(super) fn walk_entry(
     at: u32,
 ) -> Result<(), LowerError> {
     let analyzed = found.analyzed;
-    let (name, bounds, subst, file, body, comptime_instance) = {
+    let (name, bounds, subst, file, body, comptime_instance, comptime_path, comptime_stack) = {
         let entry = &plan.functions[at as usize];
         (
             entry.name.clone(),
@@ -74,14 +74,20 @@ pub(super) fn walk_entry(
             entry.lambda.span().file,
             entry_body(entry).clone(),
             entry.comptime_instance.clone(),
+            entry.comptime_path.clone(),
+            entry.comptime_stack.clone(),
         )
     };
-    // The walked entry's expansion scope rides the walk: a per-instance
-    // `for comptime` loop inside descends the instance tables' copies,
-    // and a lambda or spawned child minted inside one inherits the
-    // scope exactly as it inherits the substitution. The body's own
-    // copy path starts empty — nested loops push their own indices.
-    let saved_path = std::mem::take(&mut found.comptime_path);
+    // The walked entry's expansion scope and mint site ride the walk: a
+    // per-instance `for comptime` loop inside descends the instance
+    // tables' copies, a lambda or spawned child minted inside one
+    // inherits the scope exactly as it inherits the substitution, and a
+    // record minted inside a written copy starts at that copy's path so
+    // its synthesized body reads the same per-copy tables the minting
+    // copy does. A named body starts empty; nested loops push their own
+    // indices past the seed.
+    let saved_path = std::mem::replace(&mut found.comptime_path, comptime_path);
+    let saved_stack = std::mem::replace(&mut found.comptime_stack, comptime_stack);
     let saved_scope = found.comptime_instance.take();
     found.comptime_instance = comptime_instance;
     let ctx = MintCtx {
@@ -93,6 +99,7 @@ pub(super) fn walk_entry(
     };
     let walked = discover_expr(plan, found, &ctx, &body);
     found.comptime_path = saved_path;
+    found.comptime_stack = saved_stack;
     found.comptime_instance = saved_scope;
     walked
 }
@@ -493,6 +500,8 @@ impl Plan {
                 })),
                 subst: Some(subst),
                 comptime_instance: Some(Rc::new((generic.def, Rc::clone(&solved_args)))),
+                comptime_path: Vec::new(),
+                comptime_stack: Vec::new(),
             });
             self.instances.insert((generic.def, key), index);
             planned = true;

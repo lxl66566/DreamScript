@@ -98,35 +98,42 @@ impl FnLower<'_, '_, '_> {
 
     /// A struct literal: a fresh span, fields written by name.
     pub(super) fn struct_literal(&mut self, e: &Expr, static_ty: Ty) -> Result<Place, LowerError> {
-        let Expr::Struct { fields, .. } = e else {
+        let Expr::Struct { path, fields, .. } = e else {
             return Err(mismatch("a struct literal"));
         };
-        // an annotated union destination names its member here (the
-        // checker propagated the annotation into the literal): a
-        // deinit-carrying member refuses at the literal's own span
-        if self.members(static_ty).len() > 1 {
-            for atom in self.members(static_ty) {
-                if let Some(def) = self.analyzed.decls.defs_of_atoms.get(atom).copied()
-                    && self.plan.declares_deinit(def)
-                {
-                    return Err(LowerError::unsupported(
-                        e.span(),
-                        "a deinit-carrying union member",
-                        "the union's death decs the member's payload words and frees nested \
-                         objects, but dispatches no user deinit; a deinit value's death is its \
-                         own binding's",
-                    ));
-                }
-            }
-        }
+        // The literal's own struct atom: a union destination names its
+        // member through the path (the checker propagated the annotation
+        // into the literal), and the fields write at that member's region.
         let shape = self.shapes.shape(static_ty)?;
-        let Shape::Struct(s) = &*shape else {
-            return Err(mismatch("a struct literal"));
-        };
+        // The destination's claim position is validated before any field
+        // lands: one deinit-carrying union field at the value's base word
+        // is the only nested shape the literal can anchor.
+        self.validate_claim_position(static_ty, e.span())?;
         let target = self.temp_span(static_ty)?;
+        let mut atom = None;
+        let field_list = match &*shape {
+            Shape::Struct(s) => s.fields.as_slice(),
+            Shape::Union(u) => {
+                let written = self
+                    .path_atom(&path.segments[0].name)
+                    .ok_or_else(|| mismatch("a struct literal's path"))?;
+                atom = Some(written);
+                let member = u
+                    .member(written)
+                    .ok_or_else(|| mismatch("a union member"))?;
+                // the member's region carries its tag and zeroed dead
+                // payload words before the fields
+                self.emit(Op::TagNew {
+                    dst: Slot::body(target.base),
+                    tag: member.tag,
+                });
+                self.zero_init_member(target.base, &u.words, &member.fields)?;
+                member.fields.as_slice()
+            },
+            _ => return Err(mismatch("a struct literal")),
+        };
         for (name, value) in fields {
-            let index = s
-                .fields
+            let index = field_list
                 .iter()
                 .position(|f| f.name.as_deref() == Some(name.name.as_str()))
                 .ok_or_else(|| {
@@ -137,7 +144,7 @@ impl FnLower<'_, '_, '_> {
                          or foreign-typed field), so the planned shape carries no such field",
                     )
                 })?;
-            let field = &s.fields[index];
+            let field = &field_list[index];
             let (v, value_span) = if let Some(expr) = value {
                 let v = self.value(expr)?;
                 (v, expr.span())
@@ -162,11 +169,28 @@ impl FnLower<'_, '_, '_> {
             let addrs = self
                 .word_addrs(&v.place, v.ty)
                 .map_err(|err| err.respanned(value_span))?;
+            // The value's own claim is the only field claim the literal
+            // anchors: a union field at the base word holds it (the
+            // member value's claim transfers there and the literal's
+            // registration takes it over). Any other claim-carrying value
+            // flattens into the field's words and would fire nothing.
+            let union_base = field.word == 0 && addrs.len() != field.width();
+            if !union_base && !self.deinit_claims(v.ty, value_span)?.is_empty() {
+                return Err(LowerError::unsupported(
+                    value_span,
+                    "a deinit-carrying struct field",
+                    "the field's words flatten into the value's span with no claim of their own; \
+                     the guarded claim anchors at a value's base word alone",
+                ));
+            }
             if addrs.len() != field.width() {
                 // A member value into a union-typed field re-spans
                 // through the field's own region; anything else is the
                 // honest mismatch.
-                let members = self.field_members(static_ty, index);
+                let members = match atom {
+                    Some(atom) => self.field_members_of(atom, index)?,
+                    None => self.field_members(static_ty, index)?,
+                };
                 self.store_union_member_field(
                     target.base + field.word,
                     members.as_deref(),
@@ -188,13 +212,7 @@ impl FnLower<'_, '_, '_> {
         }
         // the constructed value's deinit claim anchors its base word
         // the value dies unnamed unless a binder aliases it
-        if let Some(claim) = self.deinit_claim(static_ty, e.span())? {
-            self.overlay_site(&claim.staged, &[SlotType::I64]);
-            let words = self.ref_words(target.base, static_ty)?;
-            let band = self.claim_band_word(target.base)?;
-            self.rc
-                .claimed(&mut self.code, target.base, claim.hook, band, &words);
-        }
+        self.register_claims(target.base, static_ty, e.span())?;
         Ok(target)
     }
 
@@ -203,17 +221,46 @@ impl FnLower<'_, '_, '_> {
     /// union store reads the field's own union sides — a nominal
     /// struct's written field type, an application value's solved field
     /// type.
-    pub(super) fn field_members(&self, ty: Ty, index: usize) -> Option<Vec<TypeId>> {
-        let atom = self.only_atom(ty, no_span()).ok()?;
-        let decl = self.universe().atom_decl(atom).ok()?;
-        match &decl.kind {
-            AtomKind::Struct(fields) => fields.get(index).and_then(|f| expr_members(&f.ty)),
-            AtomKind::Apply(..) => {
-                let fields = self.shapes.apply_fields_of(atom)?;
-                let field = fields.get(index)?;
-                Some(self.universe().members(field.ty).to_vec())
+    pub(super) fn field_members(
+        &mut self,
+        ty: Ty,
+        index: usize,
+    ) -> Result<Option<Vec<TypeId>>, LowerError> {
+        let atom = self.only_atom(ty, no_span())?;
+        self.field_members_of(atom, index)
+    }
+
+    /// [`field_members`](Self::field_members) over a struct atom already
+    /// resolved: a union-destined literal names its member through the
+    /// path, so the field's union sides read off that member.
+    pub(super) fn field_members_of(
+        &mut self,
+        atom: TypeId,
+        index: usize,
+    ) -> Result<Option<Vec<TypeId>>, LowerError> {
+        let decl = self.universe().atom_decl(atom).ok();
+        match decl.map(|decl| &decl.kind) {
+            Some(AtomKind::Struct(fields)) => {
+                let Some(field) = fields.get(index) else {
+                    return Ok(None);
+                };
+                // a tuple field with a union element distributes into the
+                // union of tuple atoms the store re-spans through; a
+                // union field names its members the same walk, a tuple
+                // side contributing the tuple atoms its product solves to
+                if let TypeExpr::Tuple(elements) = &field.ty
+                    && Shapes::distributes(elements)
+                {
+                    return self.shapes.tuple_products(elements, 0);
+                }
+                self.shapes.union_members(&field.ty, 0)
             },
-            _ => None,
+            Some(AtomKind::Apply(..)) => Ok(self.shapes.apply_fields_of(atom).and_then(|fields| {
+                fields
+                    .get(index)
+                    .map(|field| self.universe().members(field.ty).to_vec())
+            })),
+            _ => Ok(None),
         }
     }
 
@@ -255,6 +302,10 @@ impl FnLower<'_, '_, '_> {
             tag,
         });
         self.zero_init_member(region_base, &u.words, &member.fields)?;
+        // the member value's own claim moves into the field: the field's
+        // guarded claim re-anchors it at the region's base word, and the
+        // source temp must not fire it too
+        self.transfer_claims(region_base, v.place.base, v.ty, false)?;
         let addrs = self.word_addrs(&v.place, v.ty)?;
         let srcs = ordered_field_srcs(&addrs, &member.fields)?;
         for (field, srcs) in member.fields.iter().zip(srcs) {
@@ -305,8 +356,15 @@ impl FnLower<'_, '_, '_> {
             if addrs.len() != field.width() {
                 return Err(mismatch("a tuple element's span"));
             }
+            // the element's own claim anchors the element's word: the
+            // store moves the value whole, so the claim travels before
+            // any counted word copies
+            self.transfer_claims(target.base + field.word, v.place.base, v.ty, true)?;
             self.store_field_span(target.base, field, &addrs);
         }
+        // the constructed tuple's claims anchor their element words; the
+        // value dies unnamed unless a binder aliases it
+        self.register_claims(target.base, ty, span)?;
         Ok(target)
     }
 }

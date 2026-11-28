@@ -38,11 +38,11 @@ impl FnLower<'_, '_, '_> {
         span: Span,
     ) -> Result<(), LowerError> {
         let mut words = self.tracked_words(&tp.place, tp.ty)?;
-        if self.deinit_claim(tp.ty, span)?.is_some()
-            && self.rc.anchors_claim(tp.place.base)
-            && !words.contains(&tp.place.base)
-        {
-            words.push(tp.place.base);
+        for claim in self.deinit_claims(tp.ty, span)? {
+            let anchor = tp.place.base + claim.offset;
+            if self.rc.anchors_claim(anchor) && !words.contains(&anchor) {
+                words.push(anchor);
+            }
         }
         self.rc.stage_tail_answer(&words);
         Ok(())
@@ -186,7 +186,7 @@ impl FnLower<'_, '_, '_> {
                  the body's evidence words; generic calls name their callee directly",
             ));
         }
-        let Some(mint) = self.plan.minted(self.index, span) else {
+        let Some(mint) = self.plan.minted(self.index, span, &self.comptime_path) else {
             return Err(LowerError::unsupported(
                 span,
                 "a block fn",
@@ -250,27 +250,6 @@ impl FnLower<'_, '_, '_> {
     /// later assignment re-stores the same slots — the rebindable local
     /// keeps its slot span for the function's whole body, so the
     /// placement pass will see one stable storage per var.
-    /// A deinit value stored in a union payload refuses at its own span:
-    /// the union's death decs the member's payload words and frees
-    /// nested objects, but dispatches no user deinit — the member
-    /// value's hook would never run.
-    pub(super) fn guard_deinit_union_member(
-        &mut self,
-        src_ty: Ty,
-        dst_ty: Ty,
-        span: Span,
-    ) -> Result<(), LowerError> {
-        if self.deinit_claim(src_ty, span)?.is_some() && self.members(dst_ty).len() > 1 {
-            return Err(LowerError::unsupported(
-                span,
-                "a deinit-carrying union member",
-                "the union's death decs the member's payload words and frees nested objects, but \
-                 dispatches no user deinit; a deinit value's death is its own binding's",
-            ));
-        }
-        Ok(())
-    }
-
     pub(super) fn local_stmt(&mut self, local: &LocalDecl) -> Result<TypedPlace, LowerError> {
         // A one-element paren pattern `(a)` is the inner pattern; the
         // parser keeps the tuple node and both layers collapse it.
@@ -312,7 +291,6 @@ impl FnLower<'_, '_, '_> {
                 ));
             }
             self.refuse_closure_widen(&init, declared, local.span)?;
-            self.guard_deinit_union_member(init.ty, declared, local.span)?;
             // A destructuring var owns one re-storable slot per
             // element: each element's span copies into its own var
             // slot at the binding, so an assignment through an
@@ -347,7 +325,6 @@ impl FnLower<'_, '_, '_> {
         };
         match pat {
             Pattern::Binding { span, name } => {
-                self.guard_deinit_union_member(init.ty, declared, local.span)?;
                 self.binders.insert(*span, place.clone());
                 // the place's own word classification leads: a const
                 // aliasing a closure word binds the Ref word the declared
@@ -355,7 +332,7 @@ impl FnLower<'_, '_, '_> {
                 self.rc_bind(*span, &place, declared)?;
                 self.scope_insert(&name.name, *span);
             },
-            Pattern::Tuple { pats, .. } => {
+            Pattern::Tuple { pats, span, .. } => {
                 // a mutable tuple already bound its per-element var
                 // slots; the const convention aliases in place
                 if !local.mutable {
@@ -365,6 +342,7 @@ impl FnLower<'_, '_, '_> {
                             place: place.clone(),
                             ty: declared,
                         },
+                        *span,
                         false,
                     )?;
                 }
@@ -426,7 +404,6 @@ impl FnLower<'_, '_, '_> {
         let target = self.temp_span(fact.ty)?;
         self.scalar_const_into(constant, Slot::body(target.base));
         let place = self.place_of_ty(target.base, fact.ty)?;
-        self.guard_deinit_union_member(fact.ty, fact.ty, local.span)?;
         self.binders.insert(*span, place.clone());
         self.rc_bind(*span, &place, fact.ty)?;
         self.scope_insert(&name.name, *span);
@@ -468,81 +445,125 @@ impl FnLower<'_, '_, '_> {
         }
         let addrs = self.word_addrs(&init.place, declared)?;
         let srcs = ordered_field_srcs(&addrs, &s.fields)?;
-        for ((sub, field), src) in pats.iter().zip(s.fields.iter()).zip(srcs) {
-            let Pattern::Binding { span, name } = sub else {
-                match sub {
-                    Pattern::Wildcard(_) => continue,
-                    _ => {
+        let elements = self
+            .shapes
+            .tuple_elements(declared)
+            .ok_or_else(|| mismatch("a destructuring var binding"))?;
+        self.var_tuple_elements(pats, &srcs, &elements)
+    }
+
+    /// Binds one destructuring `var`'s elements at their own word
+    /// slices: each leaf binds a fresh re-storable slot span, and a
+    /// nested tuple element recurses into its own words.
+    fn var_tuple_elements(
+        &mut self,
+        pats: &[Pattern],
+        srcs: &[&[WordAddr]],
+        elements: &[TypeId],
+    ) -> Result<(), LowerError> {
+        for ((sub, src), atom) in pats.iter().zip(srcs).zip(elements) {
+            match sub {
+                Pattern::Wildcard(_) => {},
+                Pattern::Tuple { pats: sub_pats, .. } => {
+                    let Some(inner) = self.shapes.tuple_atom_elements(*atom) else {
                         return Err(LowerError::unsupported(
                             pattern_span(sub),
-                            "a var destructuring element pattern",
-                            "elements bind as plain names or skip as `_`; literals test at match \
-                             time and never bind",
-                        ))
-                    },
-                }
-            };
-            let Some(fact) = self.binder_fact(*span)? else {
-                return Err(mismatch("a var destructuring binder"));
-            };
-            if self.is_var_ty(fact.ty) {
-                return Err(LowerError::unsupported(
-                    *span,
-                    "a var element over a type variable",
-                    "a reassignment would drop the previous word's count by runtime kind, and the \
-                     placement has no overwrite contract for it yet",
-                ));
-            }
-            let base = src
-                .first()
-                .ok_or_else(|| mismatch("a tuple element's span"))?
-                .slot;
-            let place = if let Shape::Word(slot) = &*self.shapes.shape(fact.ty)? {
-                if *slot != field.slot() {
-                    return Err(mismatch("a var destructuring element word"));
-                }
-                let target = self.temp_word(*slot)?;
-                self.emit(Op::Mov {
-                    dst: Slot::body(target),
-                    src: Slot::body(base),
-                });
-                if src[0].slot_ty == SlotType::Ref {
-                    self.rc.copied(&mut self.code, target, base);
-                }
-                Place {
-                    base: target,
-                    shape: PlaceShape::Word(*slot),
-                }
-            } else {
-                // a wide element owns a fresh slot span: the element's
-                // words copy in word for word, so an assignment
-                // re-stores the span alone while the source tuple
-                // keeps its words
-                let words = self.shapes.words(fact.ty)?;
-                if words.len() != src.len()
-                    || words.iter().zip(src.iter()).any(|(w, a)| *w != a.slot_ty)
-                {
-                    return Err(mismatch("a var destructuring element word"));
-                }
-                let target = self.temp_span(fact.ty)?;
-                for (offset, addr) in src.iter().enumerate() {
-                    let word = target.base + u8::try_from(offset).expect("element span fits u8");
-                    self.emit(Op::Mov {
-                        dst: Slot::body(word),
-                        src: Slot::body(addr.slot),
-                    });
-                    if addr.slot_ty == SlotType::Ref {
-                        self.rc.copied(&mut self.code, word, addr.slot);
+                            "a nested tuple pattern",
+                            "the element's type is not one tuple; bind the element and \
+                             destructure it in the body",
+                        ));
+                    };
+                    let shape = self.shapes.atom_shape(*atom)?;
+                    let Shape::Tuple(inner_shape) = &*shape else {
+                        return Err(mismatch("a nested tuple pattern"));
+                    };
+                    if sub_pats.len() != inner_shape.fields.len() {
+                        return Err(mismatch("a tuple pattern's arity"));
                     }
-                }
-                Place {
-                    base: target.base,
-                    shape: PlaceShape::Span(fact.ty),
-                }
-            };
-            self.binders.insert(*span, place.clone());
-            self.rc_bind(*span, &place, fact.ty)?;
-            self.scope_insert(&name.name, *span);
+                    let inner_srcs = ordered_field_srcs(src, &inner_shape.fields)?;
+                    self.var_tuple_elements(sub_pats, &inner_srcs, &inner)?;
+                },
+                Pattern::Binding { span, name } => {
+                    let Some(fact) = self.binder_fact(*span)? else {
+                        return Err(mismatch("a var destructuring binder"));
+                    };
+                    if self.is_var_ty(fact.ty) {
+                        return Err(LowerError::unsupported(
+                            *span,
+                            "a var element over a type variable",
+                            "a reassignment would drop the previous word's count by runtime kind, \
+                             and the placement has no overwrite contract for it yet",
+                        ));
+                    }
+                    let base = src
+                        .first()
+                        .ok_or_else(|| mismatch("a tuple element's span"))?
+                        .slot;
+                    let place = if let Shape::Word(slot) = &*self.shapes.shape(fact.ty)? {
+                        if *slot != src[0].slot_ty {
+                            return Err(mismatch("a var destructuring element word"));
+                        }
+                        let target = self.temp_word(*slot)?;
+                        // the element's claim moves with the copy: the
+                        // source tuple's entry must not fire beside the
+                        // fresh slot's
+                        self.transfer_claims(target, base, fact.ty, true)?;
+                        self.emit(Op::Mov {
+                            dst: Slot::body(target),
+                            src: Slot::body(base),
+                        });
+                        if src[0].slot_ty == SlotType::Ref {
+                            self.rc.copied(&mut self.code, target, base);
+                        }
+                        Place {
+                            base: target,
+                            shape: PlaceShape::Word(*slot),
+                        }
+                    } else {
+                        // a wide element owns a fresh slot span: the
+                        // element's words copy in word for word, so an
+                        // assignment re-stores the span alone while the
+                        // source tuple keeps its words
+                        let words = self.shapes.words(fact.ty)?;
+                        if words.len() != src.len()
+                            || words.iter().zip(src.iter()).any(|(w, a)| *w != a.slot_ty)
+                        {
+                            return Err(mismatch("a var destructuring element word"));
+                        }
+                        let target = self.temp_span(fact.ty)?;
+                        // a deinit-carrying element's claim travels with
+                        // its whole span: the source temp's copy must not
+                        // stay armed beside the fresh slot's
+                        self.transfer_claims(target.base, base, fact.ty, true)?;
+                        for (offset, addr) in src.iter().enumerate() {
+                            let word =
+                                target.base + u8::try_from(offset).expect("element span fits u8");
+                            self.emit(Op::Mov {
+                                dst: Slot::body(word),
+                                src: Slot::body(addr.slot),
+                            });
+                            if addr.slot_ty == SlotType::Ref {
+                                self.rc.copied(&mut self.code, word, addr.slot);
+                            }
+                        }
+                        Place {
+                            base: target.base,
+                            shape: PlaceShape::Span(fact.ty),
+                        }
+                    };
+                    self.binders.insert(*span, place.clone());
+                    self.rc_bind(*span, &place, fact.ty)?;
+                    self.scope_insert(&name.name, *span);
+                },
+                _ => {
+                    return Err(LowerError::unsupported(
+                        pattern_span(sub),
+                        "a var destructuring element pattern",
+                        "elements bind as plain names, skip as `_`, or destructure as a nested \
+                         tuple; literals test at match time and never bind",
+                    ));
+                },
+            }
         }
         Ok(())
     }

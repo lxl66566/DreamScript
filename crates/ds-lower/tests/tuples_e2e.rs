@@ -7,9 +7,7 @@
 //! initializer copies into, so an assignment through an element re-stores
 //! its slot alone while the const convention aliases the tuple's words). The multi-word
 //! corners reject at the lowering boundary with their own notes: a union-typed
-//! element distributes the product into several tuple atoms, and a tuple arm
-//! in a member-test position resolves no member (the arm binds the member and
-//! destructures it in the body).
+//! element distributes the product into several tuple atoms.
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
@@ -113,13 +111,6 @@ fn multi_word_tuple_corners_reject_at_the_lowering_boundary() {
             "the product distributed into several tuple atoms",
         ),
         (
-            // a tuple arm in a member-test position resolves no member:
-            // the arm binds the member and destructures in the body
-            "fn pick() -> (int, int) | none { (1, 2) }\nfn main() -> int { match pick() { (a, b) \
-             => a, none => 0 } }",
-            "bind the member and destructure it in the arm body",
-        ),
-        (
             // a var destructuring element binds: literals test at match
             // time and a declaration cannot fail a test
             "fn main() -> int { var (a, 0) = (1, 0)\n a }",
@@ -142,25 +133,19 @@ fn multi_word_tuple_corners_reject_at_the_lowering_boundary() {
     }
 }
 
-/// A deinit-carrying element keeps its refusal: the tuple owns no
-/// per-element hook claim.
+/// A deinit-carrying element lowers: the element's own word anchors its
+/// claim, so the tuple's death emits the hook (the runtime pin lives in
+/// the deinit suite).
 #[test]
-fn a_deinit_carrying_tuple_element_refuses() {
-    let Err(error) = lower_inline(concat!(
+fn a_deinit_carrying_tuple_element_lowers() {
+    lower_inline(concat!(
         "extern fn println (s: string) -> ()\n",
         "struct session: ~Copyable { x: int\n",
         "  deinit { println(\"drop\") }\n",
         "}\n",
         "fn main() -> int { const t = (session { x: 1 }, 2)\n 0 }\n",
-    )) else {
-        panic!("the deinit-carrying tuple element lowers");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("a deinit-carrying tuple element"),
-        "the refusal names the missing claim: {error}"
-    );
+    ))
+    .expect("the deinit-carrying tuple element lowers");
 }
 
 /// The empty tuple `()` is the unit value — the frame's one canonical

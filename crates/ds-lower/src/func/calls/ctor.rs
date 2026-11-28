@@ -18,8 +18,8 @@ impl<'a> FnLower<'a, '_, '_> {
     /// members (the enum-in-optional shape), so the element's own tag
     /// already names a result member. A deinit-carrying element refuses
     /// (the list's edge retention owns counts, never claims; per-span
-    /// deinit claims own the seam), and a union member cannot carry one
-    /// (the union's own shape refuses the declaration).
+    /// deinit claims own the seam), a union element carrying one
+    /// included.
     /// A callable element must prove scalar provenance: a closure word (or
     /// a callable-defaulted parameter that may hold one at runtime) would
     /// leave its count invisible to the element staging and read back as a
@@ -66,19 +66,15 @@ impl<'a> FnLower<'a, '_, '_> {
         what: &'static str,
         allow_claim: bool,
     ) -> Result<TypedPlace, LowerError> {
+        if !allow_claim && self.carries_claim(val.ty, span)? {
+            return Err(LowerError::unsupported(
+                span,
+                what,
+                "a deinit-carrying element's hook has no claim inside the list's edge retention; \
+                 per-span deinit claims own the seam",
+            ));
+        }
         match &*self.shapes.shape(val.ty)? {
-            Shape::Struct(_) => {
-                // the list's edge retention owns counts, never claims
-                if !allow_claim && self.deinit_hook(val.ty, span)?.is_some() {
-                    return Err(LowerError::unsupported(
-                        span,
-                        what,
-                        "a deinit-carrying element's hook has no claim inside the list's edge \
-                         retention; per-span deinit claims own the seam",
-                    ));
-                }
-                Ok(val)
-            },
             // a fn-typed element stages through the heap classification:
             // the word is the closure Ref the channel's count traffic
             // covers, a proven scalar fn wrapping into its static closure
@@ -506,8 +502,8 @@ impl<'a> FnLower<'a, '_, '_> {
                 .box_element(elem)
                 .ok_or_else(|| mismatch("the box constructor's element type"))?;
             let incoming = self.value(&value.value)?;
-            let claim = self.deinit_claim(incoming.ty, value.value.span())?;
-            if claim.is_some() {
+            let claim = self.deinit_claims(incoming.ty, value.value.span())?;
+            if !claim.is_empty() {
                 return Err(LowerError::unsupported(
                     value.value.span(),
                     "a deinit-carrying box value",
@@ -873,7 +869,7 @@ impl<'a> FnLower<'a, '_, '_> {
             if addrs.len() != field.width() {
                 // a member value into a union-typed payload field re-spans
                 // through the field's own region, the literal store's rule
-                let members = self.field_members(ty, position);
+                let members = self.field_members(ty, position)?;
                 self.store_union_member_field(
                     target.base + field.word,
                     members.as_deref(),

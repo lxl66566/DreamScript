@@ -127,12 +127,17 @@ impl FnLower<'_, '_, '_> {
         // content's counts are still live, and the span claim's drop decs
         // every `Ref` word of the value — the folded words carry no entry
         // of their own
-        if self.deinit_claim(declared, e.span())?.is_some() {
-            self.rc.store_over(&mut self.code, &[place.base]);
-        } else {
+        let claims = self.deinit_claims(declared, e.span())?;
+        if claims.is_empty() {
             for word in self.count_words(place.base, declared)? {
                 self.rc.store_over(&mut self.code, &[word]);
             }
+        } else {
+            let anchors: Vec<u8> = claims
+                .iter()
+                .map(|claim| place.base + claim.offset)
+                .collect();
+            self.rc.store_over(&mut self.code, &anchors);
         }
         // A diverging right-hand side (`exit(1)` as the assigned value)
         // never hands its answer to the store: the call's own exit ends
@@ -140,7 +145,6 @@ impl FnLower<'_, '_, '_> {
         // dead words over a mismatched shape
         if !self.diverges_at(right.span()) {
             self.refuse_closure_widen(&assigned, declared, e.span())?;
-            self.guard_deinit_union_member(assigned.ty, declared, e.span())?;
             self.widen_into(&place, declared, &assigned, e.span())?;
         }
         // An assignment inside a lambda body to the frame's own captured
@@ -170,15 +174,11 @@ impl FnLower<'_, '_, '_> {
         // teardown doors read the slot dead and the value the frame still
         // holds never fires its hook — the same re-registration a binder
         // performs over a moved-in claim.
-        if let Some(claim) = self.deinit_claim(declared, e.span())?
-            && self.rc.has_claim(place.base)
-            && self.rc.anchors_claim(place.base)
-        {
-            self.overlay_site(&claim.staged, &[SlotType::I64]);
-            let words = self.tracked_words(&place, declared)?;
-            let band = self.claim_band_word(place.base)?;
-            self.rc
-                .claimed(&mut self.code, place.base, claim.hook, band, &words);
+        for claim in self.deinit_claims(declared, e.span())? {
+            let anchor = place.base + claim.offset;
+            if self.rc.has_claim(anchor) && self.rc.anchors_claim(anchor) {
+                self.register_claim(anchor, claim)?;
+            }
         }
         Ok(self.unit_value(e.span())?.place)
     }
@@ -356,18 +356,33 @@ impl FnLower<'_, '_, '_> {
         Ok(self.unit_value(*span)?.place)
     }
 
-    /// The projected fields of the loop at `span`: an active expansion's
-    /// from the instance tables under the walked fn's definition and
-    /// solved arguments — a written loop nested inside a per-instance
-    /// copy projects only there, the once-check never walking it — then
-    /// the once-check's table. A per-instance loop with no active
-    /// expansion — the ONE body lowering over its variables — refuses:
-    /// its fields are a fact of each concrete entering shape, and a
-    /// variable's shape names none.
-    pub(super) fn comptime_loop_info(
+    /// The projected fields of the loop at `span` under the enclosing
+    /// copy path `parent`: a nested `fields(f.type)` projection from the
+    /// nested table (the enclosing copy's own field type), then an
+    /// active expansion's from the instance tables under the walked fn's
+    /// definition and solved arguments — a written loop nested inside a
+    /// per-instance copy projects only there, the once-check never
+    /// walking it — then the once-check's table. A per-instance loop
+    /// with no active expansion — the ONE body lowering over its
+    /// variables — refuses: its fields are a fact of each concrete
+    /// entering shape, and a variable's shape names none.
+    pub(super) fn comptime_loop_info_at(
         &self,
         span: Span,
+        parent: &[u32],
     ) -> Result<ds_check::type_of::ComptimeLoop, LowerError> {
+        let scope = self
+            .comptime_instance
+            .as_ref()
+            .map(|run| (run.0, Rc::clone(&run.1)));
+        if let Some(info) =
+            self.analyzed
+                .checked
+                .comptime_nested_loops
+                .get(&(scope, parent.to_vec(), span))
+        {
+            return Ok(info.clone());
+        }
         if let Some(scope) = &self.comptime_instance
             && let Some(info) = self.analyzed.checked.comptime_instance_loops.get(&(
                 scope.0,
@@ -402,6 +417,15 @@ impl FnLower<'_, '_, '_> {
         })
     }
 
+    /// The loop info at the walk's active copy path: the enclosing path
+    /// every nested projection keys by.
+    pub(super) fn comptime_loop_info(
+        &self,
+        span: Span,
+    ) -> Result<ds_check::type_of::ComptimeLoop, LowerError> {
+        self.comptime_loop_info_at(span, &self.comptime_path)
+    }
+
     /// The comptime constant a keyed access's name expression spells:
     /// exactly `<record binder>.name`, answering the field name of the
     /// active copy at the binder's depth.
@@ -429,9 +453,11 @@ impl FnLower<'_, '_, '_> {
             .iter()
             .rposition(|(_, binder)| binder == bind)?;
         let (loop_span, _) = self.comptime_stack.get(depth).copied()?;
-        let fields = &self.comptime_loop_info(loop_span).ok()?.fields;
+        let info = self
+            .comptime_loop_info_at(loop_span, &self.comptime_path[..depth])
+            .ok()?;
         let index = *self.comptime_path.get(depth)?;
-        fields.get(index as usize).cloned()
+        info.fields.get(index as usize).cloned()
     }
 
     /// The copy's own field fact when a receiver expression names an
@@ -453,7 +479,9 @@ impl FnLower<'_, '_, '_> {
             .iter()
             .rposition(|(_, binder)| binder == bind)?;
         let (loop_span, _) = self.comptime_stack.get(depth).copied()?;
-        let info = self.comptime_loop_info(loop_span).ok()?;
+        let info = self
+            .comptime_loop_info_at(loop_span, &self.comptime_path[..depth])
+            .ok()?;
         let index = *self.comptime_path.get(depth)?;
         let name = info.fields.get(index as usize)?.clone();
         let tag = info.tags.get(index as usize)?.clone();
@@ -740,7 +768,7 @@ impl FnLower<'_, '_, '_> {
                 self.rc_bind(*bind_span, &elem_place, element)?;
                 self.scope_insert(&name.name, *bind_span);
             },
-            Pattern::Tuple { pats, .. } => {
+            Pattern::Tuple { pats, span, .. } => {
                 // the destructuring elements bind at their addresses in
                 // the fetched element's span, borrowed the const
                 // convention — the binding sites' own machinery
@@ -750,6 +778,7 @@ impl FnLower<'_, '_, '_> {
                         place: elem_place.clone(),
                         ty: element,
                     },
+                    *span,
                     false,
                 )?;
             },
@@ -1005,7 +1034,7 @@ impl FnLower<'_, '_, '_> {
             Shape::Struct(_) => {
                 // the list's edge retention owns counts, never claims
                 // (the element guard's own refusal)
-                if self.deinit_hook(element, span)?.is_some() {
+                if self.carries_claim(element, span)? {
                     return Err(LowerError::unsupported(
                         span,
                         "a deinit-carrying list element",

@@ -302,7 +302,7 @@ impl FnLower<'_, '_, '_> {
         // `Ref` words dec-ing behind the hook. The value itself — the
         // returned type carries the deinit — keeps its claim with the
         // transfer.
-        if self.deinit_claim(src_ty, no_span())?.is_none() {
+        if self.deinit_claims(src_ty, no_span())?.is_empty() {
             let escaping = self.word_addrs(place, src_ty)?;
             let words: Vec<u8> = escaping.iter().map(|addr| addr.slot).collect();
             let mut fired = Vec::new();
@@ -355,7 +355,7 @@ impl FnLower<'_, '_, '_> {
             Shape::Struct(s) => {
                 let target = self.temp_span(self.ret_ty)?;
                 let addrs = self.word_addrs(place, src_ty)?;
-                self.transfer_claim(target.base, place, src_ty)?;
+                self.transfer_claims(target.base, place.base, src_ty, true)?;
                 let srcs = ordered_field_srcs(&addrs, &s.fields)?;
                 for (field, srcs) in s.fields.iter().zip(srcs) {
                     self.store_field_span(target.base, field, srcs);
@@ -378,7 +378,7 @@ impl FnLower<'_, '_, '_> {
             Shape::Tuple(s) => {
                 let target = self.temp_span(self.ret_ty)?;
                 let addrs = self.word_addrs(place, src_ty)?;
-                self.transfer_claim(target.base, place, src_ty)?;
+                self.transfer_claims(target.base, place.base, src_ty, true)?;
                 let srcs = ordered_field_srcs(&addrs, &s.fields)?;
                 for (field, srcs) in s.fields.iter().zip(srcs) {
                     self.store_field_span(target.base, field, srcs);
@@ -450,6 +450,9 @@ impl FnLower<'_, '_, '_> {
                     no_span(),
                 )?;
                 let target = self.temp_span(self.ret_ty)?;
+                // the value's claim moves to the return temp: the caller's
+                // registration owns it from the transfer on
+                self.transfer_claims(target.base, place.base, src_ty, false)?;
                 let tag = self.shapes.tag_id(atom)?;
                 self.emit(Op::TagNew {
                     dst: Slot::body(target.base),
@@ -486,7 +489,25 @@ impl FnLower<'_, '_, '_> {
             return Err(mismatch("a `?` exit in a non-union return"));
         }
         let target = self.temp_span(self.ret_ty)?;
+        // the propagated value's claim moves with its words when the
+        // return union carries one: the source's entry lands on the target
+        // before the re-span copies anything, so the copy forwards the
+        // counts instead of inc-ing a second set and the frame exit below
+        // fires no hook the target owns next; the target registers its own
+        // guard over its layout. A claim-less target keeps the copy
+        // discipline and drops the source's claim behind the copy.
+        let claimed = !self.deinit_claims(self.ret_ty, no_span())?.is_empty();
+        let source_claim = self.rc.claim_base_of(src_place.base);
+        if claimed && let Some(claim) = source_claim {
+            self.rc.copied(&mut self.code, target.base, claim);
+        }
         self.respan_into(&target, self.ret_ty, src_place, member)?;
+        if claimed {
+            let band = self.claim_site_band(target.base)?;
+            self.register_claim_at(target.base, self.ret_ty, band)?;
+        } else if let Some(claim) = source_claim {
+            self.rc.drop_word(&mut self.code, claim);
+        }
         let n = self.shapes.words(self.ret_ty)?.len();
         // the span's references transfer out with the return
         let transferred: Vec<u8> = (0..u8::try_from(n).expect("span width fits u8"))
@@ -567,24 +588,6 @@ impl FnLower<'_, '_, '_> {
         Ok(())
     }
 
-    /// Writes one value into a destination span: same-type word moves, or
-    /// a member construction with TAG_NEW into a union.
-    /// Moves a deinit value's claim from its source base word to a
-    /// re-span destination's base: the movs write a fresh copy of
-    /// the words, and a pinned copy never dups, so the claim transfers
-    /// silently. In-place spans and claim-less sources do nothing.
-    fn transfer_claim(&mut self, dst_base: u8, src: &Place, src_ty: Ty) -> Result<(), LowerError> {
-        let addrs = self.word_addrs(src, src_ty)?;
-        let [first] = addrs.as_slice() else {
-            return Ok(());
-        };
-        if first.slot == dst_base || !self.rc.has_claim(first.slot) {
-            return Ok(());
-        }
-        self.rc.copied(&mut self.code, dst_base, first.slot);
-        Ok(())
-    }
-
     pub(super) fn widen_into(
         &mut self,
         dst: &Place,
@@ -592,7 +595,22 @@ impl FnLower<'_, '_, '_> {
         src: &TypedPlace,
         span: Span,
     ) -> Result<(), LowerError> {
-        self.transfer_claim(dst.base, &src.place, src.ty)?;
+        // the site's band is allocated ahead of the claim's transfer: every
+        // arm landing the destination's claim re-anchors it here, so the
+        // branch join's intersection keeps it whatever source band the arm
+        // brought
+        let band = if matches!(&*self.shapes.shape(dst_ty)?, Shape::Union(_))
+            && !self.deinit_claims(dst_ty, no_span())?.is_empty()
+        {
+            Some(self.claim_site_band(dst.base)?)
+        } else {
+            None
+        };
+        // the claims move to the destination under its own layout: a
+        // tuple keeps the element offsets, a union re-anchors them at
+        // its guarded base word
+        let same_layout = !matches!(&*self.shapes.shape(dst_ty)?, Shape::Union(_));
+        self.transfer_claims(dst.base, src.place.base, src.ty, same_layout)?;
         // Two applications of distinct generic enums with equal word
         // layouts move whole when an instance the shapes share lowered
         // the value: the shared body keyed the first site's nominal
@@ -636,20 +654,26 @@ impl FnLower<'_, '_, '_> {
             if addrs.len() > dst_width {
                 return Err(mismatch("a widened destination span"));
             }
-            if addrs.iter().enumerate().all(|(index, addr)| {
+            let in_place = addrs.iter().enumerate().all(|(index, addr)| {
                 addr.slot == dst.base + u8::try_from(index).expect("span width fits u8")
-            }) {
-                return Ok(()); // already in place
-            }
-            for (index, addr) in addrs.iter().enumerate() {
-                let word = dst.base + u8::try_from(index).expect("span width fits u8");
-                self.emit(Op::Mov {
-                    dst: Slot::body(word),
-                    src: Slot::body(addr.slot),
-                });
-                if matches!(addr.slot_ty, SlotType::Ref | SlotType::Raw) {
-                    self.rc.copied(&mut self.code, word, addr.slot);
+            });
+            if !in_place {
+                for (index, addr) in addrs.iter().enumerate() {
+                    let word = dst.base + u8::try_from(index).expect("span width fits u8");
+                    self.emit(Op::Mov {
+                        dst: Slot::body(word),
+                        src: Slot::body(addr.slot),
+                    });
+                    if matches!(addr.slot_ty, SlotType::Ref | SlotType::Raw) {
+                        self.rc.copied(&mut self.code, word, addr.slot);
+                    }
                 }
+            }
+            // the site's band re-anchors the moved claim even on the
+            // in-place move: the arm that stored another member's words
+            // registered under the same site band
+            if let Some(band) = band {
+                self.register_claim_at(dst.base, dst_ty, band)?;
             }
             return Ok(());
         }
@@ -710,6 +734,9 @@ impl FnLower<'_, '_, '_> {
                         });
                     }
                     self.bind_label(continue_lbl);
+                    if let Some(band) = band {
+                        self.register_claim_at(dst.base, dst_ty, band)?;
+                    }
                     return Ok(());
                 }
                 let atom = self.only_atom(src.ty, span)?;
@@ -748,6 +775,9 @@ impl FnLower<'_, '_, '_> {
                 let srcs = ordered_field_srcs(&addrs, &member.fields)?;
                 for (field, srcs) in member.fields.iter().zip(srcs) {
                     self.store_field_span(dst.base, field, srcs);
+                }
+                if let Some(band) = band {
+                    self.register_claim_at(dst.base, dst_ty, band)?;
                 }
                 Ok(())
             },

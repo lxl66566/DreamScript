@@ -36,7 +36,7 @@ impl FnLower<'_, '_, '_> {
         // minted it for this span, so the site stages the plan's answer
         // (index, captures, evidence) instead of minting mid-walk — one
         // mint truth between discovery and the walk.
-        let Some(mint) = self.plan.minted(self.index, *span) else {
+        let Some(mint) = self.plan.minted(self.index, *span, &self.comptime_path) else {
             return Err(LowerError::unsupported(
                 *span,
                 "a lambda value",
@@ -100,7 +100,7 @@ impl FnLower<'_, '_, '_> {
             // closure object outlives the frame, but its death frees the
             // captured counts through the object cascade — the VM side
             // dispatches no user code there
-            if self.deinit_claim(ty, span)?.is_some() {
+            if !self.deinit_claims(ty, span)?.is_empty() {
                 return Err(LowerError::unsupported(
                     span,
                     "a lambda capturing a `~Copyable` value with a deinit",
@@ -537,7 +537,7 @@ impl FnLower<'_, '_, '_> {
         // edge retention owns counts, never claims, so a deinit-carrying
         // answer refuses exactly like a list literal element — the hook
         // has no drop position inside the channel.
-        if self.deinit_hook(ret, *span)?.is_some() {
+        if self.carries_claim(ret, *span)? {
             return Err(LowerError::unsupported(
                 *span,
                 "a spawn body's answer",
@@ -567,7 +567,7 @@ impl FnLower<'_, '_, '_> {
         // site's own checks above read, so the site stages the plan's
         // answer instead of minting mid-walk — one mint truth between
         // discovery and the walk.
-        let Some(mint) = self.plan.minted(self.index, *span) else {
+        let Some(mint) = self.plan.minted(self.index, *span, &self.comptime_path) else {
             return Err(LowerError::unsupported(
                 *span,
                 "a spawned child",

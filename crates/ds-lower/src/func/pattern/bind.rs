@@ -46,9 +46,9 @@ impl FnLower<'_, '_, '_> {
         if !words.contains(&SlotType::Ref) {
             return Ok(None);
         }
-        if self
-            .deinit_claim(scrut.ty, pattern_span(&arm.pat))?
-            .is_some()
+        if !self
+            .deinit_claims(scrut.ty, pattern_span(&arm.pat))?
+            .is_empty()
         {
             return Err(LowerError::unsupported(
                 arm.span,
@@ -94,7 +94,7 @@ impl FnLower<'_, '_, '_> {
                 self.scope_insert(&name.name, *span);
                 Ok(())
             },
-            Pattern::Tuple { pats, .. } => self.bind_tuple_pattern(pats, copy, true),
+            Pattern::Tuple { pats, span, .. } => self.bind_tuple_pattern(pats, copy, *span, true),
             Pattern::Struct { .. } | Pattern::Call { .. } | Pattern::Or { .. } => {
                 self.bind_arm_pattern(pat, copy)
             },
@@ -882,6 +882,73 @@ impl FnLower<'_, '_, '_> {
         }
     }
 
+    /// The member atoms one dispatch arm tests: a tuple pattern names the
+    /// union's tuple member its arity pairs — the arm binds the tuple's
+    /// elements at that member's claimed region offsets — every other
+    /// pattern answers its head's member.
+    pub(super) fn arm_pattern_atoms(
+        &mut self,
+        pat: &Pattern,
+        scrut: &TypedPlace,
+    ) -> Result<Vec<TypeId>, LowerError> {
+        match pat {
+            Pattern::Tuple { pats, span, .. } => {
+                for sub in pats {
+                    // a section tests its own payload words at the member's
+                    // claimed offsets; a tuple element's test would ride
+                    // that walk, which binds alone here
+                    if Self::word_sub_kind(sub, "a tuple arm element")? == ValueArmKind::Tested {
+                        return Err(LowerError::unsupported(
+                            pattern_span(sub),
+                            "a tested tuple element in a union arm",
+                            "the dispatch tests the member's tag alone; test the element inside \
+                             the arm body",
+                        ));
+                    }
+                }
+                Ok(vec![self.tuple_arm_member(scrut.ty, pats.len(), *span)?])
+            },
+            _ => self.pattern_atoms(pat),
+        }
+    }
+
+    /// The one tuple member a union arm's tuple pattern names: the member
+    /// atom whose element count the pattern's arity pairs. Two such
+    /// members refuse — the arm's binders would sit at each member's own
+    /// region offsets, so one section cannot bind them both.
+    pub(super) fn tuple_arm_member(
+        &mut self,
+        ty: Ty,
+        arity: usize,
+        span: Span,
+    ) -> Result<TypeId, LowerError> {
+        let matched: Vec<TypeId> = self
+            .members(ty)
+            .iter()
+            .copied()
+            .filter(|atom| {
+                self.shapes
+                    .tuple_atom_elements(*atom)
+                    .is_some_and(|elements| elements.len() == arity)
+            })
+            .collect();
+        match matched.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(LowerError::unsupported(
+                span,
+                "a tuple pattern in a member-test position",
+                "the scrutinee carries no tuple member of the pattern's arity; bind the member \
+                 and destructure it in the arm body",
+            )),
+            _ => Err(LowerError::unsupported(
+                span,
+                "a tuple arm over two tuple members of one arity",
+                "each member claims its own region offsets, so one arm cannot bind both; split \
+                 the members into separate arms",
+            )),
+        }
+    }
+
     /// The member atoms a pattern tests; empty for a catchall arm. A
     /// bare identifier names a member test when the type namespace
     /// carries it — the same resolution the checker applies, so the
@@ -920,9 +987,9 @@ impl FnLower<'_, '_, '_> {
             | Pattern::Call { path, .. } => self.label_pattern_atoms(path),
             Pattern::Tuple { .. } => Err(LowerError::unsupported(
                 pattern_span(pat),
-                "a tuple pattern in a member-test position",
-                "the dispatch resolves a member arm from the pattern's own shape, and a tuple \
-                 pattern names no member; bind the member and destructure it in the arm body",
+                "a tuple pattern inside an or-alternative",
+                "an alternative contributes member atoms alone, so it names no tuple member; \
+                 spell the tuple pattern as its own arm",
             )),
             // a case constructor pattern names its case's atom: the
             // dispatch jumps in on the case's tag and the section tests
@@ -1386,8 +1453,8 @@ impl FnLower<'_, '_, '_> {
                 }
                 Ok(())
             },
-            Pattern::Tuple { pats, .. } => {
-                self.bind_tuple_pattern(pats, scrut, true)?;
+            Pattern::Tuple { pats, span, .. } => {
+                self.bind_tuple_pattern(pats, scrut, *span, true)?;
                 Ok(())
             },
             Pattern::Or { pats, .. } => {
@@ -1417,21 +1484,61 @@ impl FnLower<'_, '_, '_> {
         &mut self,
         pats: &[Pattern],
         scrut: &TypedPlace,
+        span: Span,
         arm: bool,
     ) -> Result<(), LowerError> {
         let shape = self.shapes.shape(scrut.ty)?;
-        let Shape::Tuple(s) = &*shape else {
-            return Err(mismatch("a tuple destructuring"));
-        };
-        if pats.len() != s.fields.len() {
-            return Err(mismatch("a tuple pattern's arity"));
-        }
         // the elements bind at their whole-word addresses — consecutive
         // words for a bare tuple, the member's claimed offsets for a
         // tuple member read out of a union region
-        let addrs = self.word_addrs(&scrut.place, scrut.ty)?;
-        let srcs = ordered_field_srcs(&addrs, &s.fields)?;
-        for (raw, addrs) in pats.iter().zip(srcs) {
+        let (fields, addrs, elements) = match &*shape {
+            Shape::Tuple(s) => (
+                s.fields.clone(),
+                self.word_addrs(&scrut.place, scrut.ty)?,
+                self.shapes
+                    .tuple_elements(scrut.ty)
+                    .ok_or_else(|| mismatch("a tuple destructuring"))?,
+            ),
+            Shape::Union(_) => {
+                let atom = self.tuple_arm_member(scrut.ty, pats.len(), span)?;
+                let PlaceShape::Span(underlying) = scrut.place.shape else {
+                    return Err(mismatch("a union tuple arm's scrutinee"));
+                };
+                let layout = self.shapes.shape(underlying)?;
+                let fields = layout
+                    .member_fields(atom)
+                    .ok_or_else(|| mismatch("a union member read"))?
+                    .to_vec();
+                let mut addrs = Vec::new();
+                for field in &fields {
+                    addrs.extend(field_addrs(scrut.place.base, field));
+                }
+                let elements = self
+                    .shapes
+                    .tuple_atom_elements(atom)
+                    .ok_or_else(|| mismatch("a tuple destructuring"))?;
+                (fields, addrs, elements)
+            },
+            _ => return Err(mismatch("a tuple destructuring")),
+        };
+        if pats.len() != fields.len() {
+            return Err(mismatch("a tuple pattern's arity"));
+        }
+        let srcs = ordered_field_srcs(&addrs, &fields)?;
+        self.bind_tuple_elements(pats, &srcs, &elements, arm)
+    }
+
+    /// Binds one tuple pattern's elements at their own word slices. A
+    /// nested tuple element recurses at its own offsets in a declaration
+    /// pattern; a match arm keeps the nested tuple sub-pattern's refusal.
+    fn bind_tuple_elements(
+        &mut self,
+        pats: &[Pattern],
+        srcs: &[&[WordAddr]],
+        elements: &[TypeId],
+        arm: bool,
+    ) -> Result<(), LowerError> {
+        for ((raw, addrs), atom) in pats.iter().zip(srcs).zip(elements) {
             let base = addrs
                 .first()
                 .ok_or_else(|| mismatch("a tuple element's span"))?
@@ -1458,6 +1565,25 @@ impl FnLower<'_, '_, '_> {
                         self.rc_bind_borrowed(*span, base, fact.ty)?;
                     }
                     self.scope_insert(&name.name, *span);
+                },
+                Pattern::Tuple { pats: sub_pats, .. } if !arm => {
+                    let Some(inner) = self.shapes.tuple_atom_elements(*atom) else {
+                        return Err(LowerError::unsupported(
+                            pattern_span(sub),
+                            "a nested tuple pattern",
+                            "the element's type is not one tuple; bind the element and \
+                             destructure it in the body",
+                        ));
+                    };
+                    let shape = self.shapes.atom_shape(*atom)?;
+                    let Shape::Tuple(inner_shape) = &*shape else {
+                        return Err(mismatch("a nested tuple pattern"));
+                    };
+                    if sub_pats.len() != inner_shape.fields.len() {
+                        return Err(mismatch("a tuple pattern's arity"));
+                    }
+                    let inner_srcs = ordered_field_srcs(addrs, &inner_shape.fields)?;
+                    self.bind_tuple_elements(sub_pats, &inner_srcs, &inner, arm)?;
                 },
                 Pattern::Literal { .. } | Pattern::Str { .. } | Pattern::RawStr { .. } if arm => {},
                 _ => {

@@ -16,6 +16,20 @@ impl FnLower<'_, '_, '_> {
         callee_span: Span,
         staged: &[SlotType],
     ) -> Result<Place, LowerError> {
+        // the borrowed answer class: the element's words stand under the
+        // arena's own edge, so the answer's reach is the enclosing
+        // statement and it can never leave the frame
+        if matches!(native.shape, NativeShape::Borrowed) {
+            if tail {
+                return Err(LowerError::unsupported(
+                    callee_span,
+                    "a tail call to a borrowed native",
+                    "the answer borrows the owner's words for the enclosing statement, so it \
+                     cannot ride a return; bind it and read it here instead",
+                ));
+            }
+            return self.borrowed_native_result(native, ty, staged);
+        }
         if tail {
             let (what, reason) = if matches!(
                 native.shape,
@@ -62,6 +76,55 @@ impl FnLower<'_, '_, '_> {
             return self.keyed_native_result(native, ty, fail_payload, spelling.classes, staged);
         }
         self.checked_native_result(Callee::Builtin(native), ty, staged, staged.len())
+    }
+
+    /// One borrowed native call: the answer's words are the call's own result
+    /// type's span, staged with no count moved. The words stand under the
+    /// owner that read them (the arena's own edge on the element), so the
+    /// placement classifies every word borrowed — no acquire, no death — and
+    /// the answer's reach is the enclosing statement, which ends at the first
+    /// `mut` window over that owner.
+    pub(in crate::func) fn borrowed_native_result(
+        &mut self,
+        native: &'static Native,
+        ty: Ty,
+        staged: &[SlotType],
+    ) -> Result<Place, LowerError> {
+        // a deinit-carrying answer has no death position inside the borrow's
+        // reach (the words carry no claim of their own), so it keeps its own
+        // refusal rather than dropping its hook silently
+        if !self.deinit_claims(ty, no_span())?.is_empty() {
+            return Err(LowerError::unsupported(
+                no_span(),
+                "a deinit-carrying borrowed answer",
+                "a borrowed word carries no claim of its own, so the value's hook has no death \
+                 position inside the statement the borrow's reach ends at; keep the element out \
+                 of the reference's answer",
+            ));
+        }
+        let result_words = self.shapes.words(ty)?.to_vec();
+        self.guard_staged_count(staged.len().max(result_words.len()))?;
+        self.overlay_site(staged, &result_words);
+        let kidx = self.pool(self.funcref_const(Callee::Builtin(native)));
+        self.emit(Op::Call {
+            callee: kidx,
+            nargs: u8::try_from(staged.len()).expect("argument count fits u8"),
+        });
+        self.rc.native_done(&mut self.code);
+        let base = self.alloc(&result_words)?;
+        for (index, _) in result_words.iter().enumerate() {
+            self.emit(Op::Mov {
+                dst: Slot::body(base + u8::try_from(index).expect("result width fits u8")),
+                src: Slot::overlay(u8::try_from(index).expect("result word fits u8")),
+            });
+        }
+        if result_words
+            .iter()
+            .any(|slot| matches!(slot, SlotType::Ref | SlotType::Raw))
+        {
+            self.rc.borrowed_answer(base);
+        }
+        self.place_of_ty(base, ty)
     }
 
     /// The one-word instantiation boundary of the runtime-evidence seam:
@@ -331,7 +394,8 @@ impl FnLower<'_, '_, '_> {
             return false;
         };
         let res = &self.analyzed.resolutions[tail.span().file.as_u32() as usize];
-        !collect_captures(tail, res, &self.analyzed.checked.binders).is_empty()
+        let binder_ty = |span: Span| self.capture_binder_ty(span);
+        !collect_captures(tail, res, &binder_ty).is_empty()
     }
 
     /// The result word types a callee's return lands on the overlay as.
@@ -356,14 +420,17 @@ impl FnLower<'_, '_, '_> {
                 NativeShape::Checked => Err(mismatch("a checked-read native result")),
                 NativeShape::TotalByInstance => Err(mismatch("an instance-keyed native result")),
                 // the call's own checked result type's words (`chan_recv`
-                // answering the payload type's one word)
-                NativeShape::TotalByResultType => self.shapes.words(ty),
+                // answering the payload type's one word), and the tag-less
+                // total's (`arena_ref`'s two-slot mint, no discriminant)
+                NativeShape::TotalByResultType | NativeShape::TaglessTotal => self.shapes.words(ty),
                 // call_impl routes the keyed fallible span through its
                 // own re-span path; this generic copy never sees it
                 NativeShape::FallibleByResultType { .. } => {
                     Err(mismatch("a fallible native result"))
                 },
-                NativeShape::TaglessTotal => Err(mismatch("a tag-less-total native result")),
+                // a borrowed answer stages its words without a discriminant
+                // too, but its classification rides `native_span_result`
+                NativeShape::Borrowed => Err(mismatch("a borrowed native result")),
             },
             Callee::Generic(generic) => match generic.shape {
                 NativeShape::Total(slot) => Ok(Rc::from([slot])),
@@ -378,6 +445,7 @@ impl FnLower<'_, '_, '_> {
                 NativeShape::TotalByResultType | NativeShape::TaglessTotal => self.shapes.words(ty),
                 NativeShape::Fallible { .. }
                 | NativeShape::Checked
+                | NativeShape::Borrowed
                 | NativeShape::FallibleByResultType { .. } => {
                     Err(mismatch("a generic builtin result"))
                 },
@@ -445,11 +513,12 @@ impl FnLower<'_, '_, '_> {
     /// One fallible native call: the two-word platform span (discriminant
     /// at overlay word 0, payload at word 1) lands like any call result.
     /// The success-typed union spelling types the call site as the
-    /// failure union itself (`string | io_err`, `int | parse_err`), so
-    /// the span re-spans into it per member over the error-class mapping
+    /// failure union itself (`string | io_err`, `int | parse_err`, or a
+    /// deinit-carrying handle member beside its class set), so the span
+    /// re-spans into it per member over the error-class mapping
     /// ([`fn classed_native_union`](Self::classed_native_union)); a total
-    /// spelling (a deinit-carrying handle row such as `open_file`, or a
-    /// file-owned extern declaring the success type alone) extracts the
+    /// spelling (a row such as `http_get`, or a file-owned extern
+    /// declaring the success type alone) extracts the
     /// payload into the call's result temp, and failure prints
     /// `<prefix><detail>` through println and halts on the discriminant
     /// — the stand-in for the unhandled-failure handler the `error`
@@ -665,7 +734,9 @@ impl FnLower<'_, '_, '_> {
     /// the checked call type is the failure union itself (`string |
     /// io_err`, `int | parse_err`), so the two-word platform span
     /// re-spans into it — success constructs the union's success value
-    /// per [`SuccessShape`], failure the class member the discriminant's
+    /// per [`SuccessShape`] (a deinit-carrying success member anchors its
+    /// one claim at the join, its tag guard spending the band on every
+    /// class arm), failure the class member the discriminant's
     /// error-class mapping names (each discriminant paired with the
     /// ambient failure-taxonomy member it lands on; a bare member adopts
     /// no word, a one-field member adopts word 1 as its payload — the
@@ -889,6 +960,15 @@ impl FnLower<'_, '_, '_> {
         }
         self.arm_epilogue(dying.last().expect("the ok arm's dying set"));
         self.bind_label(join);
+        // the answer span re-spans into the result union here, so a
+        // deinit-carrying success member anchors its one claim at the
+        // join: the registration's tag guard spends the band on every
+        // failure arm, whose class member made no handle, so no hook ever
+        // names a value the construction failed to make
+        if !self.deinit_claims(ty, no_span())?.is_empty() {
+            let band = self.claim_site_band(result.base)?;
+            self.register_claim_at(result.base, ty, band)?;
+        }
         Ok(result)
     }
 
@@ -937,14 +1017,34 @@ impl FnLower<'_, '_, '_> {
         Ok(class_members)
     }
 
+    /// A single-atom native result union carrying a deinit member refuses
+    /// here: the seam re-spans a plain deinit value with no boundary
+    /// hand-off, so the racer's own frame would fire the hook before the
+    /// caller reads the word (the multi-atom adoption keeps the winner's
+    /// own tagged span, whose claim the hand-off carries, and the static
+    /// classed seam registers its success member's claim at the join).
+    /// The result-type-keyed answer seam (the timer race) keeps its DS4009
+    /// bare-tail refusal beside this one.
+    pub(in crate::func) fn guard_deinit_union_answer(&mut self, ty: Ty) -> Result<(), LowerError> {
+        if !self.deinit_claims(ty, no_span())?.is_empty() {
+            return Err(LowerError::unsupported(
+                no_span(), // re-pointed at the call site
+                "a deinit-carrying union member",
+                "the result-type-keyed native answer lands its span with no claim registration, \
+                 so the guarded claim's answer-span adoption owns the seam",
+            ));
+        }
+        Ok(())
+    }
+
     /// A result-type-keyed fallible native's union path (the timer race,
     /// the channel deadline twins): the success members are the union's
     /// own non-class members, the payload's word span resolving from
     /// them — exactly the `reduce` keying's derivation over the call's
     /// result type, over a span instead of a bare word. A deinit hook on
-    /// any member refuses at the union shape's own walk (the per-span
-    /// deinit-claim seam), so the members that reach here stage their
-    /// whole word span: one member's fields the flat payload words, a
+    /// any member refuses (the answer lands here with no claim
+    /// registration), so the members that reach here stage their whole
+    /// word span: one member's fields the flat payload words, a
     /// multi-atom answer the winner's own union span crossing verbatim
     /// behind the layout-equality check. The shared classed machinery
     /// re-spans the winner span into the union: `?`, `.err`, and match
@@ -1024,6 +1124,14 @@ impl FnLower<'_, '_, '_> {
                 }
                 (SuccessShape::Adopt, u.words.clone())
             };
+        // a single-atom answer re-spans a plain deinit value into the
+        // result union with no boundary hand-off: the racer's own frame
+        // fires the hook before the caller reads the word, so the payload
+        // plan keeps its refusal. The multi-atom adoption copies the
+        // winner's own tagged span, whose claim the hand-off carried.
+        if !matches!(success, SuccessShape::Adopt) {
+            self.guard_deinit_union_answer(ty)?;
+        }
         self.classed_native_union(
             native,
             ty,
@@ -1088,6 +1196,7 @@ impl FnLower<'_, '_, '_> {
                 "the call's result type must be the `t | none` union",
             ));
         };
+        self.guard_deinit_union_answer(ty)?;
         let none_member = u
             .member(TypeId::NONE)
             .ok_or_else(|| mismatch("a checked read's none member"))?;
@@ -1251,6 +1360,23 @@ impl FnLower<'_, '_, '_> {
         Ok(result)
     }
 
+    /// Re-anchors one extraction answer's claim at the answer span under
+    /// the call site's own band word: the arms land the claim from
+    /// different source bands, and the join's intersection compares the
+    /// owned entries whole, so one shared band keeps the single claim
+    /// across every arm.
+    fn reanchor_answer(
+        &mut self,
+        place: &Place,
+        ty: Ty,
+        band: Option<u8>,
+    ) -> Result<(), LowerError> {
+        match band {
+            Some(band) => self.register_claim_at(place.base, ty, band),
+            None => Ok(()),
+        }
+    }
+
     /// The `.err` handler: tag tests for the handled members jump to an
     /// inlined handler body; the success value widens into the result.
     pub(in crate::func) fn err_value(
@@ -1284,6 +1410,21 @@ impl FnLower<'_, '_, '_> {
             None => set_diff(self.members(src_ty), self.members(ty)),
         };
         let result = self.temp_span(ty)?;
+        // the answer's claim re-anchors under this site's own band: every
+        // arm lands it from a different source band, and the join's
+        // intersection compares the owned entries whole. A claim-less
+        // answer allocates no band word.
+        let answer_claims = self.deinit_claims(ty, site)?;
+        if answer_claims.len() > 1 {
+            return Err(LowerError::unsupported(
+                site,
+                "a deinit-carrying tuple answer",
+                "the handler's arms land one claim under one site band; a wider answer needs \
+                 per-element bands",
+            ));
+        }
+        let answer_band =
+            if answer_claims.is_empty() { None } else { Some(self.claim_site_band(result.base)?) };
         let handler_lbl = self.label();
         let join = self.label();
         for member in &handled {
@@ -1313,6 +1454,14 @@ impl FnLower<'_, '_, '_> {
         // result's only writer and must survive the reconcile instead
         // of dying at the join as one arm's divergent count
         let flow_dead = kept.is_empty();
+        // the kept value leaves with the claim: the operand's entry lands
+        // on the result before the re-span copies any word, so the copy
+        // forwards the counts instead of inc-ing a second set and the
+        // operand's own death fires nothing. The result's own hook over
+        // its layout arms under the tag it reads.
+        if !flow_dead && let Some(claim) = self.rc.claim_base_of(src.place.base) {
+            self.rc.copied(&mut self.code, result.base, claim);
+        }
         if kept.len() == 1 && !self.is_span_ty(ty) {
             // the result is the one kept atom itself: claiming that
             // atom is honest — the word-address path extracts the
@@ -1349,6 +1498,13 @@ impl FnLower<'_, '_, '_> {
                 self.bind_label(label);
                 self.respan_into(&result, ty, &src.place, *member)?;
             }
+        }
+        // the result registers its own claim over its layout: the moved
+        // entry carries the operand's hook, whose guarded span resolves
+        // the destination's words — a collapsed struct result re-anchors
+        // the plain hook instead
+        if !flow_dead {
+            self.reanchor_answer(&result, ty, answer_band)?;
         }
         let arm_ok = self.rc.take();
         let ok_div = self.rc.diverged();
@@ -1392,6 +1548,10 @@ impl FnLower<'_, '_, '_> {
                 )?;
                 self.widen_into(&result, ty, &body_tp, body.span())?;
             }
+            if let Some(claim) = self.rc.claim_base_of(src.place.base) {
+                self.rc.drop_word(&mut self.code, claim);
+            }
+            self.reanchor_answer(&result, ty, answer_band)?;
             self.scope_pop();
         }
         let arm_err = self.rc.take();
@@ -1455,6 +1615,20 @@ impl FnLower<'_, '_, '_> {
             None => self.ok_side(param, body, src_ty)?,
         };
         let result = self.temp_span(ty)?;
+        // err_value's site band: every arm lands the answer's claim under
+        // one band, so the join's intersection keeps it. A claim-less
+        // answer allocates no band word.
+        let answer_claims = self.deinit_claims(ty, site)?;
+        if answer_claims.len() > 1 {
+            return Err(LowerError::unsupported(
+                site,
+                "a deinit-carrying tuple answer",
+                "the handler's arms land one claim under one site band; a wider answer needs \
+                 per-element bands",
+            ));
+        }
+        let answer_band =
+            if answer_claims.is_empty() { None } else { Some(self.claim_site_band(result.base)?) };
         let handler_lbl = self.label();
         let join = self.label();
         for member in &handled {
@@ -1480,6 +1654,12 @@ impl FnLower<'_, '_, '_> {
         // err_value's kept-empty arm): the handler's answer is the
         // result's only writer and must survive the reconcile
         let flow_dead = remainder.is_empty();
+        // the flowing value leaves with the claim, exactly err_value's
+        // kept side: the entry lands on the result before the re-span
+        // copies any word
+        if !flow_dead && let Some(claim) = self.rc.claim_base_of(src.place.base) {
+            self.rc.copied(&mut self.code, result.base, claim);
+        }
         if remainder.is_empty() {
             // every member jumps to the handler; the fallthrough is dead
             self.emit(Op::Jmp { target: join });
@@ -1498,6 +1678,7 @@ impl FnLower<'_, '_, '_> {
                 },
                 recv.span(),
             )?;
+            self.reanchor_answer(&result, ty, answer_band)?;
             flow_jmps.push(self.code.len());
             self.emit(Op::Jmp { target: join });
         } else if self.members(src_ty).len() == 1 {
@@ -1511,6 +1692,7 @@ impl FnLower<'_, '_, '_> {
                 },
                 recv.span(),
             )?;
+            self.reanchor_answer(&result, ty, answer_band)?;
             flow_jmps.push(self.code.len());
             self.emit(Op::Jmp { target: join });
         } else {
@@ -1534,6 +1716,7 @@ impl FnLower<'_, '_, '_> {
             for (member, label) in remainder.iter().zip(labels) {
                 self.bind_label(label);
                 self.respan_into(&result, ty, &src.place, *member)?;
+                self.reanchor_answer(&result, ty, answer_band)?;
                 flow_jmps.push(self.code.len());
                 self.emit(Op::Jmp { target: join });
             }
@@ -1567,6 +1750,13 @@ impl FnLower<'_, '_, '_> {
                 )?;
                 self.widen_into(&result, ty, &body_tp, body.span())?;
             }
+            // the operand dies here (err_value's handler arm): the
+            // narrowed alias ended with the body, and an answer that is
+            // not the value itself leaves nothing else holding it
+            if let Some(claim) = self.rc.claim_base_of(src.place.base) {
+                self.rc.drop_word(&mut self.code, claim);
+            }
+            self.reanchor_answer(&result, ty, answer_band)?;
             self.scope_pop();
         }
         let arm_ok = self.rc.take();

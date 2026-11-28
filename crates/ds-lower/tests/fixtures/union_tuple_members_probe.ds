@@ -1,0 +1,120 @@
+// Probe: a union whose side is a tuple product lowers as one member
+// beside the scalar members — the product's whole span claims the
+// region, so the written field type, the parameter, the return, the
+// `var` re-store, and the value equality all cross it — and a tuple
+// pattern names that member at the arm's token position, binding the
+// tuple's elements where the tuple is spelled.
+
+tag int
+tag string
+tag bool
+
+extern fn println (s: string) -> ()
+
+// the written field type is the union: the tag word plus the region both
+// members claim
+struct carrier { slot: (int, int) | string }
+
+// a union of tuples: the product is one member per element set
+struct both { slot: (int, int) | (string, bool, int) }
+
+struct point { x: int, y: int }
+
+enum wrap { scored { v: (int, int) | string } }
+
+fn describe(v: (int, int) | string) -> string {
+  if v is (int, int) {
+    const (a, b) = v
+    "pair ${a},${b}"
+  } else {
+    v
+  }
+}
+
+fn describe_both(v: (int, int) | (string, bool, int)) -> string {
+  if v is (int, int) {
+    const (a, b) = v
+    "pair ${a},${b}"
+  } else {
+    const (s, flag, n) = v
+    "text ${s},${flag},${n}"
+  }
+}
+
+fn score(b: bool) -> (int, int) | none {
+  if b {
+    (4, 5)
+  } else {
+    none
+  }
+}
+
+fn describe_score(v: (int, int) | none) -> string {
+  if v is (int, int) {
+    const (a, b) = v
+    "scored ${a},${b}"
+  } else {
+    "miss"
+  }
+}
+
+fn echo(k: carrier) -> carrier {
+  k
+}
+
+fn arm_pair(v: (int, int) | string) -> string {
+  match v {
+    (a, b) => "arm ${a},${b}",
+    s => s,
+  }
+}
+
+fn arm_both(v: (int, int) | (string, bool, int)) -> string {
+  match v {
+    (a, b) => "arm ${a},${b}",
+    (s, flag, n) => "arm ${s},${flag},${n}",
+  }
+}
+
+fn arm_wide(v: (point, string) | none) -> int {
+  match v {
+    (p, s) => p.x + p.y + if s == "ab" { 10 } else { 0 },
+    none => 0 - 1,
+  }
+}
+
+fn main() -> bool {
+  const c = carrier { slot: (1, 2) }
+  println(describe(c.slot))
+  const flat = carrier { slot: "flat" }
+  println(describe(flat.slot))
+  println(describe(echo(c).slot))
+  var moved = carrier { slot: (0, 0) }
+  moved.slot = (7, 8)
+  println(describe(moved.slot))
+  const w = both { slot: ("x", true, 6) }
+  println(describe_both(w.slot))
+  const p = both { slot: (3, 4) }
+  println(describe_both(p.slot))
+  println(describe_score(score(true)))
+  println(describe_score(score(false)))
+  match scored(v: (9, 1)) {
+    scored { v } => println(describe(v)),
+  }
+  println(arm_pair(c.slot))
+  println(arm_pair(flat.slot))
+  println(arm_both(w.slot))
+  println(arm_both(p.slot))
+  const wide = (point { x: 2, y: 3 }, "ab")
+  println("${arm_wide(wide)}")
+  println("${arm_wide(none)}")
+  const pair_left: (int, int) | string = (1, 2)
+  const pair_right: (int, int) | string = (1, 2)
+  const flat_right: (int, int) | string = "s"
+  println("${pair_left == pair_right}")
+  println("${pair_left == flat_right}")
+  const text_left: (int, int) | (string, bool, int) = ("a", true, 2)
+  const text_right: (int, int) | (string, bool, int) = ("a", true, 2)
+  println("${text_left == text_right}")
+  pair_left == pair_right && text_left == text_right && pair_left != flat_right
+}

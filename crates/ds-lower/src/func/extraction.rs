@@ -727,14 +727,13 @@ impl FnLower<'_, '_, '_> {
                 self.emit(Op::Jmp { target: call });
             }
             self.bind_label(call);
-            // the staged kinds: word 0 the tag, the tail one set per index
-            // across the members (mixed indices widen to Raw)
-            for (_, fields) in &arms {
-                let mut staged = vec![SlotType::Tag];
-                staged.extend(fields.iter().flat_map(|f| f.slots.iter().copied()));
-                self.overlay_site(&staged, &[]);
-            }
-            self.overlay_site(&[], &[SlotType::I64]);
+            // The staged kinds: word 0 the tag, the tail `Raw` — a member's
+            // own span writes each tail word, while the dead words past a
+            // narrower member's width carry the inert I64 zero, so no fixed
+            // kind describes one index across the arms.
+            let mut staged = vec![SlotType::Raw; 1 + width];
+            staged[0] = SlotType::Tag;
+            self.overlay_site(&staged, &[SlotType::I64]);
             let kidx = self.pool(Constant::FuncRef {
                 key: self.native_key(native.module),
                 func: native.index,

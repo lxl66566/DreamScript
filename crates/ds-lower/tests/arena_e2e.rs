@@ -4,13 +4,14 @@
 //! handle as one int word, `remove` tombstoning with the generation
 //! bumping at the removal, and `at` answering the element behind a
 //! live handle as one counted share, the arena keeping its own — a
-//! mutating native on the shared-count answer copies, so building
-//! cyclic graphs through `at` answers is dead for reference elements
-//! until the read-side aliasing round. A dangling handle traps
-//! deterministically at either member. The one-word element policy
-//! refuses at the insert's staging with the arena's own named seam (a
-//! multi-word record, a deinit-carrying value), and the free `len`
-//! counts the live slots through the arena's instance.
+//! mutating native on the shared-count answer copies, so a graph walk
+//! that mints no copy per hop reads through `ref` (the reference's own
+//! graph e2e) rather than through `at` answers. A dangling handle traps
+//! deterministically at either member. The insert's staging carries the
+//! element's whole word span (a multi-word record stores and reads
+//! whole) and a deinit-carrying element refuses at the arena's own named
+//! seam; the free `len` counts the live slots through the arena's
+//! instance.
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
@@ -176,8 +177,8 @@ const ATOMS: &str = concat!(
 /// rows traverses the handles the inserts seeded (a fresh value each,
 /// the arena owning its own copy), and a mutating native on the answer
 /// lands on its copy under the shared count — the stored row keeps its
-/// seed, so building cyclic graphs through `at` answers is dead for
-/// reference elements until the read-side aliasing round.
+/// seed, so a graph walk that mints no copy per hop reads through `ref`
+/// (the reference's own graph e2e).
 #[test]
 fn the_at_answer_reads_as_a_value_and_a_mutation_lands_on_its_copy() {
     let out = runs(&with_ambient(concat!(

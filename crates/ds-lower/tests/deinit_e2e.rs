@@ -297,20 +297,200 @@ fn a_closure_capturing_a_deinit_value_refuses() {
     );
 }
 
-/// A deinit value stored in a union payload refuses: the union's death
-/// decs the member's payload words and frees nested objects, but
-/// dispatches no user deinit.
+/// A deinit value in a union payload fires its hook on the arm it was
+/// constructed on: the union's one claim anchors at its base word and
+/// the drop tests the tag before staging the member's payload, so the
+/// handle arm fires once and the error arm's value fires nothing.
 #[test]
-fn a_deinit_value_in_a_union_payload_refuses() {
-    refused(
+fn a_deinit_value_in_a_union_payload_fires_on_its_own_arm() {
+    acceptance(
+        "deinit_union_payload",
         &source(concat!(
             "fn main() -> int {\n",
-            "  const r: res | oops = res { id: 3 }\n",
+            "  const a: res | oops = res { id: 3 }\n",
+            "  const b: res | oops = oops\n",
+            "  println(\"built\")\n",
             "  0\n",
             "}\n",
         )),
-        "dispatches no user deinit",
+        Value::I64(0),
+        b"built\ndying 3\n",
     );
+}
+
+/// A union payload holding a `Ref` word fires the hook off the member's
+/// own words and decs them once: the dead arm's words carry the interned
+/// empty string, which the same claim's decs release on either arm.
+#[test]
+fn a_union_payload_with_a_ref_word_fires_and_drains() {
+    let source = format!(
+        "{ATOMS}struct named: ~Copyable {{\n  label: string\n  deinit {{ println(\"bye \
+         ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  const a: named | oops = named {{ \
+         label: \"alpha\" }}\n  const b: named | oops = oops\n  println(\"built\")\n  0\n}}\n",
+    );
+    acceptance(
+        "deinit_union_ref_word",
+        &source,
+        Value::I64(0),
+        b"built\nbye alpha\n",
+    );
+}
+
+/// A return transfers the union value's claim with the frame: the
+/// callee's exit fires nothing, and the caller's own scope end fires the
+/// hook once.
+#[test]
+fn a_returned_union_value_fires_at_the_receiving_frames_scope_end() {
+    acceptance(
+        "deinit_union_return",
+        &source(concat!(
+            "fn mk(n: int) -> res | oops {\n",
+            "  const r = res { id: n }\n",
+            "  r\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v = mk(6)\n",
+            "  println(\"made\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"made\ndying 6\n",
+    );
+}
+
+/// A branch join writes both arms into one union temp: the member's claim
+/// re-registers under the union's own hook, so the joined value fires
+/// once on the handle arm and never on the error arm.
+#[test]
+fn a_joined_union_value_fires_on_the_handle_arm_alone() {
+    acceptance(
+        "deinit_union_join",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a: res | oops = if 1 < 2 { res { id: 4 } } else { oops }\n",
+            "  const b: res | oops = if 2 < 1 { res { id: 5 } } else { oops }\n",
+            "  println(\"joined\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"joined\ndying 4\n",
+    );
+}
+
+/// A match over the union keeps its one claim: the catchall binder
+/// aliases the owner's span and a member pattern's fields bind borrowed,
+/// so the hook fires once at the owner's scope end.
+#[test]
+fn a_match_over_the_union_fires_the_hook_once() {
+    acceptance(
+        "deinit_union_match",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a: res | oops = res { id: 8 }\n",
+            "  match a {\n",
+            "    v => println(\"caught\"),\n",
+            "  }\n",
+            "  const b: res | oops = res { id: 9 }\n",
+            "  match b {\n",
+            "    res { id } => println(\"id ${id}\"),\n",
+            "    oops => println(\"err\"),\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"caught\nid 9\ndying 8\ndying 9\n",
+    );
+}
+
+/// A union carrying two deinit members refuses: one claim word and one
+/// tag guard name one hook, so the second member has no door.
+#[test]
+fn a_second_deinit_member_in_a_union_refuses() {
+    refused(
+        &source(concat!(
+            "struct more: ~Copyable {\n",
+            "  id: int\n",
+            "  deinit { println(\"more ${self.id}\") }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v: res | more = res { id: 1 }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a second deinit-carrying union member",
+    );
+}
+
+/// A cancelled nursery's already-completed spawn fires its guarded
+/// claim at its own scope end: the value's spawn runs to its ordinary
+/// exit before the cancel spawn lands, so the hook fires once for the
+/// handle arm's value and never for the error arm's, and the cut spares
+/// the already-dead frame. Both runs drain the heap.
+#[test]
+fn a_cancelled_frame_fires_the_union_claim_on_the_handle_arm_alone() {
+    let preamble = format!("{ATOMS}tag timeout\npub extern fn cancel[t] (e: t) -> ()\n{RES}");
+    let spun = |arm: &str| {
+        format!(
+            "{preamble}fn spun() -> int | oops {{\n  nursery {{\n    spawn {{\n      const v: res \
+             | oops = {arm}\n      var i = 0\n      while i < 1000000 {{\n        i = i + 1\n      \
+             }}\n      i\n    }}\n    spawn {{\n      cancel(oops)\n    }}\n  }}\n  0\n}}\n\nfn \
+             main() -> int {{\n  match spun() {{\n    oops => println(\"cancelled\"),\n    n => \
+             println(\"kept ${{n}}\"),\n  }}\n  0\n}}\n"
+        )
+    };
+    for (arm, stdout) in [
+        ("res { id: 5 }", b"dying 5\ncancelled\n".as_slice()),
+        ("oops", b"cancelled\n".as_slice()),
+    ] {
+        let source = spun(arm);
+        let (vm, got) = run_source("deinit_union_teardown", &source);
+        assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+        assert_eq!(vm.captured_output(), stdout, "the golden stdout ({arm})");
+        assert!(
+            vm.objects().is_empty(),
+            "the heap drains after the cut ({} live, {arm})",
+            vm.objects().len()
+        );
+    }
+}
+
+/// The cancel-cut door over a live guarded claim: the cancel spawn lands
+/// first, so the value's spawn dies at its first back edge with the claim
+/// still live — the door reads the establishment band, which the
+/// registration armed for the handle arm's value and spent for every
+/// other member's, so the cut fires the hook exactly once for the one
+/// and nothing for the other.
+#[test]
+fn a_cancel_cut_over_a_live_guarded_claim_fires_on_the_band_alone() {
+    let preamble = format!("{ATOMS}tag timeout\npub extern fn cancel[t] (e: t) -> ()\n{RES}");
+    let spun = |arm: &str| {
+        format!(
+            "{preamble}fn spun() -> int | oops {{\n  nursery {{\n    spawn {{\n      \
+             cancel(oops)\n    }}\n    spawn {{\n      const v: res | oops = {arm}\n      var i = \
+             0 \n      while i < 1000000 {{\n        i = i + 1\n      }}\n      i\n    }}\n  }}\n  \
+             0\n}}\n\nfn main() -> int {{\n  match spun() {{\n    oops => \
+             println(\"cancelled\"),\n  n => println(\"kept ${{n}}\"),\n  }}\n  0\n}}\n"
+        )
+    };
+    for (arm, stdout) in [
+        ("res { id: 5 }", b"dying 5\ncancelled\n".as_slice()),
+        ("oops", b"cancelled\n".as_slice()),
+    ] {
+        let source = spun(arm);
+        let (vm, got) = run_source("deinit_union_cut_door", &source);
+        assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+        assert_eq!(vm.captured_output(), stdout, "the golden stdout ({arm})");
+        assert!(
+            vm.objects().is_empty(),
+            "the heap drains after the cut ({} live, {arm})",
+            vm.objects().len()
+        );
+    }
 }
 
 /// A deinit value staged into a tail call refuses: the tail call reuses
@@ -567,5 +747,774 @@ fn a_value_blocks_tail_read_fires_the_claim_at_the_consumers_death() {
         &source,
         Value::I64(0),
         b"kept 7\ndying 7\n",
+    );
+}
+
+/// The `.err` handler over the guarded union keeps one claim: the kept
+/// `res` arm re-spans into the answer union under the union's own hook,
+/// so the hook fires once at the answer's death.
+#[test]
+fn an_err_handler_over_the_guarded_union_keeps_one_claim() {
+    acceptance(
+        "deinit_union_err",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a: res | oops = res { id: 11 }\n",
+            "  const b = a.err((e: oops) => 0)\n",
+            "  match b {\n",
+            "    res { id } => println(\"kept ${id}\"),\n",
+            "    n => println(\"handled ${n}\"),\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"kept 11\ndying 11\n",
+    );
+}
+
+/// The `.ok` handler over the guarded union keeps one claim: the
+/// narrowed handler binder aliases the member, and the value dies at
+/// the handler's own hand-off, so the hook fires once there.
+#[test]
+fn an_ok_handler_over_the_guarded_union_keeps_one_claim() {
+    acceptance(
+        "deinit_union_ok",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a: res | oops = res { id: 12 }\n",
+            "  const b = a.ok((r: res) => r.id)\n",
+            "  match b {\n",
+            "    oops => println(\"err\"),\n",
+            "    n => println(\"got ${n}\"),\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 12\ngot 12\n",
+    );
+}
+
+/// The error arm's handler carries no claim: the union value there holds
+/// the bare `oops`, so the answer's registration spends its band on the
+/// spot and no door fires a hook.
+#[test]
+fn an_error_arm_handler_over_the_guarded_union_keeps_no_hook() {
+    acceptance(
+        "deinit_union_err_arm",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a: res | oops = oops\n",
+            "  const b = a.err((e: oops) => 0)\n",
+            "  match b {\n",
+            "    res { id } => println(\"kept ${id}\"),\n",
+            "    n => println(\"handled ${n}\"),\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"handled 0\n",
+    );
+}
+
+/// A tail `?` over the guarded union: every member re-spans into the
+/// return union under the guarded claim, so the handle arm's answer
+/// fires its hook at the caller's death and the error arm's fires none.
+#[test]
+fn a_tail_try_propagates_the_guarded_union() {
+    acceptance(
+        "deinit_union_tail_try",
+        &source(concat!(
+            "fn inner(bad: int) -> res | oops {\n",
+            "  if bad > 0 {\n",
+            "    return oops\n",
+            "  }\n",
+            "  res { id: 21 }\n",
+            "}\n",
+            "\n",
+            "fn outer(bad: int) -> res | oops {\n",
+            "  inner(bad)?\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const a = outer(1)\n",
+            "  const b = outer(0)\n",
+            "  println(\"done\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"done\ndying 21\n",
+    );
+}
+
+/// A narrowed member's field read escaping fires the hook at the
+/// hand-off: the read word maps back to the union's claim base, whose
+/// guard names the handle arm.
+#[test]
+fn a_narrowed_members_field_read_fires_at_the_hand_off() {
+    acceptance(
+        "deinit_union_narrowed_read",
+        &source(concat!(
+            "fn last(n: int) -> int {\n",
+            "  const a: res | oops = res { id: n }\n",
+            "  match a {\n",
+            "    res { id } => id,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(\"last ${last(31)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 31\nlast 31\n",
+    );
+}
+
+/// A handler whose answer arm is the union value keeps one claim: the
+/// handled arm's answer re-spans under the guarded registration, so the
+/// hook fires once where the answer dies.
+#[test]
+fn a_handler_answering_the_union_keeps_one_claim() {
+    acceptance(
+        "deinit_union_handler_answer",
+        &source(concat!(
+            "fn rescue(n: int) -> res | oops {\n",
+            "  const a: res | oops = if n > 0 { res { id: n } } else { oops }\n",
+            "  a.err((e: oops) => if 1 < 2 { res { id: 9 } } else { oops })\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const a = rescue(5)\n",
+            "  const b = rescue(0)\n",
+            "  println(\"done\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"done\ndying 5\ndying 9\n",
+    );
+}
+
+/// A consuming union-typed parameter takes the claim through the
+/// re-span's staging temp: the callee's own parameter anchors it, so
+/// the hook fires once at the callee's scope end.
+#[test]
+fn a_consuming_union_parameter_carries_the_claim() {
+    acceptance(
+        "deinit_union_param_move",
+        &source(concat!(
+            "fn adopt(move u: res | oops) -> int {\n",
+            "  match u {\n",
+            "    res { id } => id,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const r = res { id: 44 }\n",
+            "  println(\"v ${adopt(r)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 44\nv 44\n",
+    );
+}
+
+/// A borrowed union-typed parameter keeps the refusal: its anonymous
+/// re-span temp would strand the claim beside the owner's.
+#[test]
+fn a_borrowed_union_parameter_refuses_a_deinit_argument() {
+    refused(
+        &source(concat!(
+            "fn look(u: res | oops) -> int { 0 }\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const r = res { id: 3 }\n",
+            "  const v = look(r)\n",
+            "  println(\"v ${v}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying argument into a borrowed union parameter",
+    );
+}
+
+/// A deinit-carrying union field at a struct's base word owns the value's
+/// one claim: the member value's guarded claim anchors at the field's tag
+/// word, which is the struct's own base, so the handle arm fires once at
+/// the struct's death and the error arm fires nothing.
+#[test]
+fn a_deinit_union_field_at_the_base_word_fires_on_its_arm() {
+    acceptance(
+        "deinit_union_field",
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "  note: string\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  if 1 < 2 {\n",
+            "    const w = held { inner: res { id: 3 }, note: \"held\" }\n",
+            "    println(\"${w.note}\")\n",
+            "  }\n",
+            "  const e = held { inner: oops, note: \"err\" }\n",
+            "  println(\"built\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"held\ndying 3\nbuilt\n",
+    );
+}
+
+/// The replaced content's claim fires at the store that overwrites it, not
+/// at the frame exit: the `var` re-store drops the struct's base word (the
+/// field's tag word) before the incoming words widen in, and the incoming
+/// error arm spends its band on the spot.
+#[test]
+fn a_deinit_union_field_dies_at_the_store_that_replaces_it() {
+    acceptance(
+        "deinit_union_field_store",
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var w = held { inner: res { id: 4 } }\n",
+            "  w = held { inner: oops }\n",
+            "  println(\"replaced\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 4\nreplaced\n",
+    );
+}
+
+/// A field read moving the union value out hands the claim over: the
+/// struct keeps no claim behind, so the hook fires once, at the moved
+/// value's death.
+#[test]
+fn a_deinit_union_field_hands_its_claim_to_the_moved_value() {
+    acceptance(
+        "deinit_union_field_move",
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "  note: string\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const w = held { inner: res { id: 5 }, note: \"n\" }\n",
+            "  println(\"built ${w.note}\")\n",
+            "  const moved: res | oops = w.inner\n",
+            "  println(\"moved\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"built n\nmoved\ndying 5\n",
+    );
+}
+
+/// A struct carrying the union claim returns like any deinit value: the
+/// callee's exit transfers it with the frame, and the caller's scope end
+/// fires the hook once.
+#[test]
+fn a_returned_union_field_fires_at_the_receiving_frame() {
+    acceptance(
+        "deinit_union_field_return",
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "}\n",
+            "\n",
+            "fn mk(n: int) -> held {\n",
+            "  held { inner: res { id: n } }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const w = mk(7)\n",
+            "  println(\"made\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"made\ndying 7\n",
+    );
+}
+
+/// A second deinit-carrying union field refuses: the value's one claim word
+/// names one hook.
+#[test]
+fn a_second_deinit_union_field_refuses() {
+    refused(
+        &source(concat!(
+            "struct two {\n",
+            "  a: res | oops\n",
+            "  b: res | oops\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v = two { a: res { id: 1 }, b: oops }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a second deinit-carrying union field",
+    );
+}
+
+/// A union field past the value's base word refuses: its guarded claim
+/// would need the value's drop to emit a second claim.
+#[test]
+fn a_deinit_union_field_past_the_base_word_refuses() {
+    refused(
+        &source(concat!(
+            "struct pair {\n",
+            "  n: int\n",
+            "  inner: res | oops\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const p = pair { n: 1, inner: res { id: 2 } }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "the guarded claim anchors at the value's base word alone",
+    );
+}
+
+/// A value that declares its own deinit cannot also hold a union field's
+/// claim: the one claim word at its base names one hook.
+#[test]
+fn a_deinit_union_field_of_a_self_deiniting_value_refuses() {
+    refused(
+        &source(concat!(
+            "struct outer: ~Copyable {\n",
+            "  inner: res | oops\n",
+            "  deinit { println(\"outer\") }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v = outer { inner: res { id: 1 } }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "the value already declares its own deinit",
+    );
+}
+
+/// A narrowed member read across the field fires the hook at the hand-off:
+/// the field's word maps back to the struct's claim base, whose guard
+/// names the handle arm.
+#[test]
+fn a_deinit_union_fields_narrowed_read_fires_at_the_hand_off() {
+    acceptance(
+        "deinit_union_field_narrowed",
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "}\n",
+            "\n",
+            "fn last(n: int) -> int {\n",
+            "  const w = held { inner: res { id: n } }\n",
+            "  match w.inner {\n",
+            "    res { id } => id,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(\"last ${last(31)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 31\nlast 31\n",
+    );
+}
+
+/// A consuming parameter takes the struct's claim through the re-span's
+/// staging temp: the callee's own parameter anchors it, so the hook fires
+/// once at the callee's scope end.
+#[test]
+fn a_consuming_union_field_parameter_carries_the_claim() {
+    acceptance(
+        "deinit_union_field_param",
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "}\n",
+            "\n",
+            "fn adopt(move w: held) -> int {\n",
+            "  match w.inner {\n",
+            "    res { id } => id,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const w = held { inner: res { id: 44 } }\n",
+            "  println(\"v ${adopt(w)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 44\nv 44\n",
+    );
+}
+
+/// A case payload holding the base-word union field keeps the value's one
+/// claim: the payload store hands it to the case's region, so the handle
+/// arm fires once at the enum value's death and the error arm fires
+/// nothing.
+#[test]
+fn a_case_payload_holding_a_union_field_fires_on_its_arm() {
+    for (arm, stdout) in [
+        (
+            "full(held { inner: res { id: 3 } })",
+            b"in\ndying 3\nbuilt\n".as_slice(),
+        ),
+        ("full(held { inner: oops })", b"in\nbuilt\n".as_slice()),
+    ] {
+        let source = format!(
+            "{ATOMS}{RES}enum holder {{\n  empty\n  full(held)\n}}\n\nstruct held {{\n  inner: \
+             res | oops\n}}\n\nfn main() -> int {{\n  if 1 < 2 {{\n    const h = {arm}\n    \
+             println(\"in\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+        );
+        acceptance(
+            &format!("deinit_union_field_case_{}", stdout.len()),
+            &source,
+            Value::I64(0),
+            stdout,
+        );
+    }
+}
+
+/// A tuple whose element carries a deinit hook: the hook anchors the
+/// element's own word, so the tuple's death fires it once — while the
+/// tuple is live, its other elements stay readable, and the heap drains.
+#[test]
+fn a_tuple_element_claim_fires_at_the_tuple_death() {
+    acceptance(
+        "deinit_tuple_binding",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  if 1 < 2 {\n",
+            "    const t = (res { id: 3 }, 7)\n",
+            "    println(\"in\")\n",
+            "  }\n",
+            "  println(\"built\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"in\ndying 3\nbuilt\n",
+    );
+}
+
+/// Two deinit-carrying elements in one tuple: each anchors its own word,
+/// so the tuple's death emits both hooks in element order.
+#[test]
+fn two_tuple_element_claims_each_fire_once() {
+    acceptance(
+        "deinit_tuple_two",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  if 1 < 2 {\n",
+            "    const t = (res { id: 1 }, res { id: 2 }, 9)\n",
+            "    println(\"two\")\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"two\ndying 1\ndying 2\n",
+    );
+}
+
+/// A tuple element that is a struct with a base-word deinit union field:
+/// the element walks the same claim path as the whole value, so its
+/// guarded claim anchors the element's own word and fires once at the
+/// tuple's death. The error arm's value carries no claim, so nothing
+/// fires for it.
+#[test]
+fn a_tuple_element_struct_with_a_base_word_union_field_claims_at_its_word() {
+    let held = concat!(
+        "struct held {\n",
+        "  inner: res | oops\n",
+        "  note: string\n",
+        "}\n",
+        "\n",
+    );
+    let main = |arm: &str| {
+        source(&format!(
+            "{held}fn main() -> int {{\n  const t = (held {{ inner: {arm}, note: \"held\" }}, \
+             9)\n  println(\"built\")\n  0\n}}\n"
+        ))
+    };
+    acceptance(
+        "deinit_tuple_nested_field",
+        &main("res { id: 3 }"),
+        Value::I64(0),
+        b"built\ndying 3\n",
+    );
+    acceptance(
+        "deinit_tuple_nested_field",
+        &main("oops"),
+        Value::I64(0),
+        b"built\n",
+    );
+}
+
+/// A `var` re-store of a tuple fires the replaced element's claim at the
+/// store and re-anchors the incoming one, which fires at the frame exit.
+#[test]
+fn a_tuple_element_claim_dies_at_the_store_that_replaces_it() {
+    acceptance(
+        "deinit_tuple_store",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  var t = (res { id: 4 }, 1)\n",
+            "  t = (res { id: 5 }, 2)\n",
+            "  println(\"replaced\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 4\nreplaced\ndying 5\n",
+    );
+}
+
+/// A returned tuple carries its element's claim to the caller's binding:
+/// the hook fires once, at the caller's death.
+#[test]
+fn a_returned_tuple_element_claim_fires_at_the_receiver() {
+    acceptance(
+        "deinit_tuple_return",
+        &source(concat!(
+            "fn mk(n: int) -> (res, int) { (res { id: n }, 1) }\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const t = mk(7)\n",
+            "  println(\"made\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"made\ndying 7\n",
+    );
+}
+
+/// A consuming tuple parameter owns the element's claim: the staging
+/// moves it, so the callee's death fires the hook once.
+#[test]
+fn a_consuming_tuple_parameter_carries_the_element_claim() {
+    acceptance(
+        "deinit_tuple_param",
+        &source(concat!(
+            "fn adopt(move t: (res, int)) -> int {\n",
+            "  const (r, n) = t\n",
+            "  n\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const a = adopt((res { id: 44 }, 3))\n",
+            "  println(\"v ${a}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 44\nv 3\n",
+    );
+}
+
+/// A declaration destructuring binds the element's words in place: the
+/// claim stays on the source word and fires at the element binder's
+/// scope end.
+#[test]
+fn a_destructured_tuple_element_claim_fires_at_its_binder() {
+    acceptance(
+        "deinit_tuple_destructure",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  if 1 < 2 {\n",
+            "    const (r, n) = (res { id: 31 }, 2)\n",
+            "    println(\"n ${n}\")\n",
+            "  }\n",
+            "  println(\"after\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"n 2\ndying 31\nafter\n",
+    );
+}
+
+/// A tuple element over a deinit-carrying union: the product distributes
+/// into a union of tuples, and the union's guarded claim stages the
+/// handle tuple's element. The handle arm fires once at the value's
+/// death; the error arm constructs no handle and fires nothing.
+#[test]
+fn a_union_of_tuples_fires_on_its_handle_arm_alone() {
+    acceptance(
+        "deinit_union_tuple_arms",
+        &source(concat!(
+            "fn pick(bad: int) -> (res, int) | oops {\n",
+            "  if bad > 0 {\n",
+            "    return oops\n",
+            "  }\n",
+            "  (res { id: 9 }, 1)\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const a = pick(1)\n",
+            "  const b = pick(0)\n",
+            "  println(\"done\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"done\ndying 9\n",
+    );
+}
+
+/// A tuple arm over the union narrows to the handle tuple: the binder
+/// reads the element while the value is live, and the value's death at
+/// its owner's scope end fires the hook once.
+#[test]
+fn a_union_of_tuples_narrows_over_its_tuple_arm() {
+    acceptance(
+        "deinit_union_tuple_arm",
+        &source(concat!(
+            "fn sum(v: (res, int) | oops) -> int {\n",
+            "  match v {\n",
+            "    (r, n) => r.id + n,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v: (res, int) | oops = (res { id: 5 }, 2)\n",
+            "  println(\"s ${sum(v)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"s 7\ndying 5\n",
+    );
+}
+
+/// A consuming union-of-tuples parameter takes the guarded claim through
+/// its staging temp: the callee's own parameter anchors it, so the hook
+/// fires once at the callee's scope end.
+#[test]
+fn a_consuming_union_of_tuples_parameter_carries_the_claim() {
+    acceptance(
+        "deinit_union_tuple_param",
+        &source(concat!(
+            "fn adopt(move v: (res, int) | oops) -> int {\n",
+            "  match v {\n",
+            "    (r, n) => r.id + n,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const a = adopt((res { id: 6 }, 3))\n",
+            "  println(\"a ${a}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 6\na 9\n",
+    );
+}
+
+/// A `var` re-store of the union fires the replaced handle's claim at the
+/// store and re-arms the incoming one, which fires at the frame exit.
+#[test]
+fn a_union_of_tuples_dies_at_the_store_that_replaces_it() {
+    acceptance(
+        "deinit_union_tuple_store",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  var t: (res, int) | oops = (res { id: 7 }, 1)\n",
+            "  t = (res { id: 8 }, 2)\n",
+            "  println(\"replaced\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 7\nreplaced\ndying 8\n",
+    );
+}
+
+/// A destructuring `var` copies each element into its own re-storable
+/// slot: the element's claim moves with the words, so the hook fires
+/// once — at the fresh slot's scope end — and the assignment through the
+/// sibling element stays count-free.
+#[test]
+fn a_var_destructured_tuple_element_claim_moves_to_its_slot() {
+    acceptance(
+        "deinit_tuple_var_destructure",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  if 1 < 2 {\n",
+            "    var (r, n) = (res { id: 33 }, 4)\n",
+            "    n = 5\n",
+            "    println(\"n ${n}\")\n",
+            "  }\n",
+            "  println(\"after\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"n 5\ndying 33\nafter\n",
+    );
+}
+
+/// A tuple element's hook reads its `Ref` fields while they are still
+/// live, and the claim's folded dec releases them at the same death: the
+/// heap drains.
+#[test]
+fn a_tuple_element_claim_reads_its_ref_fields_at_the_hook() {
+    let source = format!(
+        "{ATOMS}struct named: ~Copyable {{\n  user: string\n  deinit {{ println(\"freed \
+         ${{self.user}}\") }}\n}}\n\nfn main() -> int {{\n  if 1 < 2 {{\n    const t = (named {{ \
+         user: \"u\" }}, 5)\n    println(\"in\")\n  }}\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_tuple_ref_field",
+        &source,
+        Value::I64(0),
+        b"in\nfreed u\n",
+    );
+}
+
+/// A union member carries one guarded claim: a tuple with two
+/// deinit-carrying elements would need a second guard row, so the
+/// widening into that member refuses.
+#[test]
+fn a_second_tuple_element_inside_a_union_member_refuses() {
+    refused(
+        &source(concat!(
+            "fn adopt(move v: (res, res) | oops) -> int { 0 }\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const a = adopt((res { id: 1 }, res { id: 2 }))\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a second deinit-carrying tuple element",
     );
 }

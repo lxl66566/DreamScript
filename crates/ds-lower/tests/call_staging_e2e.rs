@@ -204,24 +204,24 @@ fn an_inline_payload_case_argument_re_spans_into_the_parameter_region() {
 }
 
 /// A type-keyed shape refusal (a struct field outside the inline-span
-/// vocabulary — a union-typed field) reports at the struct literal whose
-/// lowering shaped it, never at the sentinel span that renders against
-/// another file.
+/// vocabulary — the empty tuple's zero-width element) reports at the
+/// struct literal whose lowering shaped it, never at the sentinel span
+/// that renders against another file.
 #[test]
 fn a_shape_refusal_reports_at_the_observing_literal() {
     refused(
         concat!(
             "tag int\n",
             "tag string\n",
-            "struct outer { x: (int | string, int) }\n",
+            "struct outer { x: (int, ()) }\n",
             "fn main() -> () {\n",
-            "  const box = outer { x: (1, 2) }\n",
+            "  const box = outer { x: (1, ()) }\n",
             "  println(\"unreachable\")\n",
             "}\n",
             "extern fn println (msg: string) -> ()\n",
         ),
-        "a tuple with a union-typed element",
-        "outer { x: (1, 2) }",
+        "a struct payload field",
+        "outer { x: (1, ()) }",
     );
 }
 
@@ -233,12 +233,12 @@ fn a_shape_refusal_through_a_parameter_reports_at_the_parameter() {
         concat!(
             "tag int\n",
             "tag string\n",
-            "struct outer { x: (int | string, int) }\n",
+            "struct outer { x: (int, ()) }\n",
             "fn take(o: outer) -> int { 0 }\n",
             "fn main() -> () { println(\"unreachable\") }\n",
             "extern fn println (msg: string) -> ()\n",
         ),
-        "a tuple with a union-typed element",
+        "a struct payload field",
         "o: outer",
     );
 }

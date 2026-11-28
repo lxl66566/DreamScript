@@ -207,6 +207,23 @@ impl<'a> FnLower<'a, '_, '_> {
     /// lens. `Ok(None)` keeps the site's own no-record handling; a belt
     /// refusal (`Err`) re-spans at the binder and never lowers a
     /// variable's word for an instance.
+    /// One binder's declared type for a capture scan: a copy-local
+    /// binder's fact lives in the copy's record, and a `for comptime`
+    /// record binder never joins a capture list (it declares no runtime
+    /// word).
+    pub(super) fn capture_binder_ty(&self, span: Span) -> Option<Ty> {
+        if self
+            .comptime_stack
+            .iter()
+            .any(|(_, binder)| *binder == span)
+        {
+            return None;
+        }
+        self.copy_binder(span)
+            .or_else(|| self.analyzed.checked.binders.get(&span).copied())
+            .map(|fact| fact.ty)
+    }
+
     pub(super) fn binder_fact(&self, span: Span) -> Result<Option<BinderFact>, LowerError> {
         let Some(fact) = self
             .copy_binder(span)

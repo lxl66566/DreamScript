@@ -73,7 +73,7 @@ impl FnLower<'_, '_, '_> {
                             "a subscript store element",
                             false,
                         )?;
-                        if self.deinit_claim(value.ty, *span)?.is_some() {
+                        if !self.deinit_claims(value.ty, *span)?.is_empty() {
                             return Err(LowerError::unsupported(
                                 *span,
                                 "a deinit-carrying subscript element",
@@ -144,7 +144,6 @@ impl FnLower<'_, '_, '_> {
                 value
             };
             self.refuse_closure_widen(&assigned, leaf_ty, *span)?;
-            self.guard_deinit_union_member(assigned.ty, leaf_ty, *span)?;
             self.widen_into(&place.place, leaf_ty, &assigned, *span)?;
         }
         // the pending store-backs unwind innermost-first: the mutated

@@ -392,6 +392,7 @@ where
         types: &mut types,
         deinits: &deinits,
         comptime_path: Vec::new(),
+        comptime_stack: Vec::new(),
         comptime_instance: None,
     };
     for tree in asts {
@@ -505,6 +506,17 @@ where
     let tags = shapes.tag_rows();
     for row in &tags {
         module = module.with_tag(row.decl.clone(), row.name.clone(), row.id);
+    }
+    // each declared generic body's template rides beside the function
+    // table: a dependent package re-instantiates the body over its own
+    // call sites, never the shapes this module solved
+    for template in plan.template_rows(analyzed) {
+        module = module.with_template(
+            template.name,
+            template.file,
+            template.tree,
+            template.records,
+        );
     }
     module = module.with_pc_spans(span_table(analyzed, served_spans, spliced, &marks));
     Ok(Lowered {

@@ -863,11 +863,7 @@ impl FnLower<'_, '_, '_> {
                 if let Some(word) = self.collection_atom_word(atom)? {
                     return Ok(vec![word]);
                 }
-                let shape = self.shapes.atom_shape(atom)?;
-                let Shape::Word(slot) = &*shape else {
-                    return Err(mismatch("an equality plan"));
-                };
-                Ok(vec![WordEq::Scalar(eq_op(*slot)?)])
+                self.span_word_plan(atom)
             },
         }
     }
@@ -991,12 +987,24 @@ impl FnLower<'_, '_, '_> {
                 if let Some(word) = self.collection_atom_word(atom)? {
                     return Ok(vec![word]);
                 }
-                let shape = self.shapes.atom_shape(atom)?;
-                let Shape::Word(slot) = &*shape else {
-                    return Err(mismatch("an equality plan"));
-                };
-                Ok(vec![WordEq::Scalar(eq_op(*slot)?)])
+                self.span_word_plan(atom)
             },
+        }
+    }
+
+    /// One atom's own bare word span as a compare plan: a scalar word's own
+    /// compare, or the checked reference's two plain halves walked word for
+    /// word. A shape whose words carry a content compare resolves through
+    /// [`Self::collection_atom_word`] ahead of this plan.
+    fn span_word_plan(&mut self, atom: TypeId) -> Result<Vec<WordEq>, LowerError> {
+        match &*self.shapes.atom_shape(atom)? {
+            Shape::Word(slot) => Ok(vec![WordEq::Scalar(eq_op(*slot)?)]),
+            Shape::Tuple(s) => s
+                .fields
+                .iter()
+                .map(|field| Ok(WordEq::Scalar(eq_op(field.slot())?)))
+                .collect(),
+            _ => Err(mismatch("an equality plan")),
         }
     }
 
@@ -1008,7 +1016,11 @@ impl FnLower<'_, '_, '_> {
         match expr {
             TypeExpr::Atom(id) => self.atom_word_plan(*id),
             TypeExpr::Union(..) => {
-                let members = expr_members(expr).ok_or_else(|| mismatch("an equality plan"))?;
+                let members = self
+                    .shapes
+                    .union_members(expr, 0)
+                    .map_err(|_| mismatch("an equality plan"))?
+                    .ok_or_else(|| mismatch("an equality plan"))?;
                 let shape = self
                     .shapes
                     .members_shape(&members, 0)

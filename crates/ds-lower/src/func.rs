@@ -38,7 +38,7 @@ use crate::{
     place::{AffineFacts, Hook, Owned, Placement, State},
     shape::{
         MemberField, MemberShape, Shape, ShapeKey, Shapes, SpanWords, StructShape, UnionShape,
-        expr_members, shape_words,
+        shape_words,
     },
     types::Subst,
 };
@@ -344,6 +344,36 @@ pub(crate) enum Op {
     /// into the running fiber's ring under its error-trace switch, and
     /// falls through otherwise.
     ErrMark,
+    /// One union claim's tag guard on the claim's base word: finalize
+    /// resolves the pseudo-op into a `TagTest` against the bare `tag`
+    /// plus the conditional jump that lands on the next `LocalLabel`
+    /// marker. `jump` names the tag-test side that skips the guarded
+    /// region that follows. A pseudo-op — it emits two words and borrows
+    /// one frame scratch bool the pass appends — because the placement's
+    /// drop paths run in spliced epilogues, where the function's own label
+    /// space is out of reach.
+    TagGuard {
+        src: Slot,
+        tag: u8,
+        jump: GuardJump,
+    },
+    /// A resolved landing point for a `TagGuard`'s skip: emits no word,
+    /// and the guard jumps to the instruction that follows it.
+    LocalLabel,
+}
+
+/// Which side of a `TagGuard`'s tag test jumps over the guarded region
+/// that follows it: a claim's death stages and fires the deinit member's
+/// hook alone (`NotEqual`, so every other member skips the region), while
+/// a registration disarms the establishment band for every other
+/// member's value (`Equal`, so the deinit member's claim stays armed for
+/// the teardown doors).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GuardJump {
+    /// The jump fires when the word differs from the tag.
+    NotEqual,
+    /// The jump fires when the word equals the tag.
+    Equal,
 }
 
 /// How the words of a place are shaped: a solved type's span, or a single
@@ -432,8 +462,10 @@ fn field_addrs(base: u8, field: &MemberField) -> Vec<WordAddr> {
         .collect()
 }
 
-/// One value's declared deinit claim: what the drop site stages.
+/// One deinit claim a value carries: what the drop site stages.
 struct DeinitClaim {
+    /// The claim's anchor word, as an offset from the value's base word.
+    offset: u8,
     /// The synthesized deinit's pool constant, staged width, and `Ref`
     /// word offsets (the decs fire per span word).
     hook: Hook,
@@ -744,11 +776,23 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
         } else {
             let fn_ty = match planned.def {
                 Some(def) => analyzed.checked.def_types.get(&def).copied(),
-                None => analyzed
-                    .checked
-                    .expr_types
-                    .get(&planned.lambda.span())
-                    .map(|val| val.ty),
+                // a lambda minted inside a `for comptime` copy carries its
+                // checked type in the copy's record, the mint site's path
+                None => copy_record_at(
+                    &analyzed.checked,
+                    planned.comptime_instance.as_deref(),
+                    &planned.comptime_path,
+                    planned.lambda.span(),
+                )
+                .and_then(|rec| rec.val)
+                .or_else(|| {
+                    analyzed
+                        .checked
+                        .expr_types
+                        .get(&planned.lambda.span())
+                        .copied()
+                })
+                .map(|val| val.ty),
             }
             .ok_or_else(|| {
                 LowerError::unsupported(
@@ -825,8 +869,8 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             capture_word: None,
             capture_index: HashMap::new(),
             spawn_child: planned.spawn_child,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
+            comptime_path: planned.comptime_path.clone(),
+            comptime_stack: planned.comptime_stack.clone(),
             comptime_instance: planned.comptime_instance.clone(),
             unit_slot: None,
             value_ends: Vec::new(),

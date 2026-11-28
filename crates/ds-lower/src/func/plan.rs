@@ -75,6 +75,16 @@ pub(crate) struct PlannedFn {
     /// instance entry carries its own; a lambda or spawned child minted
     /// inside one inherits it; every other entry is `None`.
     pub(crate) comptime_instance: Option<Rc<ds_check::type_of::InstanceScope>>,
+    /// The active `for comptime` copy path at the site that minted this
+    /// record, outer-to-inner copy indices: the synthesized body's
+    /// per-copy record reads key by it, and a written loop inside the
+    /// body pushes its own indices past it. Empty for named bodies.
+    pub(crate) comptime_path: Vec<u32>,
+    /// The enclosing `for comptime` loops' (loop span, record binder
+    /// span) pairs at the minting site, innermost last: a record binder
+    /// read inside the synthesized body resolves its loop and copy index
+    /// through them, exactly as the enclosing copy's walk does.
+    pub(crate) comptime_stack: Vec<(Span, Span)>,
 }
 
 impl PlannedFn {
@@ -286,13 +296,14 @@ pub(crate) struct Plan {
     /// table the dispatches walk lazily, one hop per call.
     pub(super) chain_memo: HashMap<(MethodId, InstanceId, Option<Vec<TypeId>>), u32>,
     /// Every minted record's site answer, keyed by the lambda's or
-    /// spawn's own span inside its enclosing entry: the table index, the
+    /// spawn's own span inside its enclosing entry and the `for
+    /// comptime` copy path active at the site: the table index, the
     /// capture list, and the evidence pairs the record's body stages —
-    /// the facts the minting site's walk reads instead of minting, so the
-    /// walk and the plan hold one mint truth. The enclosing entry keys
-    /// too: one lambda site mints one record per instantiation of the
-    /// body holding it.
-    pub(super) mints: HashMap<(Span, u32), Minted>,
+    /// the facts the minting site's walk reads instead of minting, so
+    /// the walk and the plan hold one mint truth. The enclosing entry
+    /// and the copy path key too: one lambda site mints one record per
+    /// copy and per instantiation of the body holding it.
+    pub(super) mints: HashMap<(Span, u32, Vec<u32>), Minted>,
     /// The defs whose initializers planned as the evaluation slice's
     /// zero-parameter bodies: a value use of one keeps the top-level
     /// refusal (the planned entry answers the fenced run, it is not a
@@ -455,6 +466,8 @@ impl Plan {
             instance: None,
             subst: None,
             comptime_instance: None,
+            comptime_path: Vec::new(),
+            comptime_stack: Vec::new(),
         });
     }
 
@@ -478,6 +491,8 @@ impl Plan {
             instance: None,
             subst: None,
             comptime_instance: None,
+            comptime_path: Vec::new(),
+            comptime_stack: Vec::new(),
         });
     }
 
@@ -490,13 +505,12 @@ impl Plan {
     /// so the name never shadows a user-declared one.
     pub(crate) fn push_lambda(
         &mut self,
-        enclosing: u32,
+        scope: MintScope,
         lambda: &Expr,
         captures: Rc<Vec<(Span, Ty)>>,
         evidence: Rc<Vec<RuntimePair>>,
-        bounds: Rc<HashMap<String, HashSet<TraitId>>>,
-        subst: Option<Rc<Subst>>,
     ) -> u32 {
+        let enclosing = scope.enclosing;
         let index = u32::try_from(self.functions.len()).expect("function index fits u32");
         let name = format!("{}${index}", self.functions[enclosing as usize].name);
         let comptime_instance = self.functions[enclosing as usize].comptime_instance.clone();
@@ -509,21 +523,24 @@ impl Plan {
             decl: None,
             ret: None,
             evidence: evidence.clone(),
-            bounds,
+            bounds: scope.bounds,
             spawn_child: false,
             free_generic: false,
             instance: None,
-            subst,
+            subst: scope.subst,
             comptime_instance,
+            comptime_path: scope.comptime_path.clone(),
+            comptime_stack: scope.comptime_stack,
         });
         let Expr::Lambda { span, .. } = lambda else {
             unreachable!("push_lambda receives a lambda");
         };
-        self.mints.insert((*span, enclosing), Minted {
-            index,
-            captures,
-            evidence,
-        });
+        self.mints
+            .insert((*span, enclosing, scope.comptime_path), Minted {
+                index,
+                captures,
+                evidence,
+            });
         index
     }
 
@@ -539,14 +556,13 @@ impl Plan {
     /// demands the same way.
     pub(crate) fn push_spawn(
         &mut self,
-        enclosing: u32,
+        scope: MintScope,
         spawn: &Expr,
         captures: Rc<Vec<(Span, Ty)>>,
         ret: Ty,
         evidence: Rc<Vec<RuntimePair>>,
-        bounds: Rc<HashMap<String, HashSet<TraitId>>>,
-        subst: Option<Rc<Subst>>,
     ) -> u32 {
+        let enclosing = scope.enclosing;
         let Expr::Spawn { span, body, .. } = spawn else {
             unreachable!("push_spawn receives a spawn expression");
         };
@@ -570,26 +586,29 @@ impl Plan {
             decl: None,
             ret: Some(ret),
             evidence: evidence.clone(),
-            bounds,
+            bounds: scope.bounds,
             spawn_child: true,
             free_generic: false,
             instance: None,
-            subst,
+            subst: scope.subst,
             comptime_instance,
+            comptime_path: scope.comptime_path.clone(),
+            comptime_stack: scope.comptime_stack,
         });
-        self.mints.insert((*span, enclosing), Minted {
-            index,
-            captures,
-            evidence,
-        });
+        self.mints
+            .insert((*span, enclosing, scope.comptime_path), Minted {
+                index,
+                captures,
+                evidence,
+            });
         index
     }
 
     /// One mint site's plan answer: the record the discovery pushed for
     /// this lambda's or spawn's own span inside the entry `enclosing`,
     /// for the walk that reaches the site to stage instead of minting.
-    pub(crate) fn minted(&self, enclosing: u32, span: Span) -> Option<MintSite> {
-        let minted = self.mints.get(&(span, enclosing))?;
+    pub(crate) fn minted(&self, enclosing: u32, span: Span, path: &[u32]) -> Option<MintSite> {
+        let minted = self.mints.get(&(span, enclosing, path.to_vec()))?;
         Some(MintSite {
             index: minted.index,
             captures: minted.captures.clone(),
@@ -641,6 +660,8 @@ impl Plan {
             instance: None,
             subst: None,
             comptime_instance: None,
+            comptime_path: Vec::new(),
+            comptime_stack: Vec::new(),
         });
         index
     }
@@ -678,6 +699,8 @@ impl Plan {
             instance: None,
             subst: None,
             comptime_instance: None,
+            comptime_path: Vec::new(),
+            comptime_stack: Vec::new(),
         });
         index
     }
@@ -725,6 +748,8 @@ impl Plan {
             instance: None,
             subst: None,
             comptime_instance: None,
+            comptime_path: Vec::new(),
+            comptime_stack: Vec::new(),
         });
         index
     }
@@ -788,6 +813,8 @@ impl Plan {
             instance: None,
             subst: None,
             comptime_instance: None,
+            comptime_path: Vec::new(),
+            comptime_stack: Vec::new(),
         });
     }
 
@@ -856,6 +883,32 @@ impl Plan {
         self.functions.iter().map(|f| f.name.clone()).collect()
     }
 
+    /// The templates the finished module carries beside its lowered
+    /// bodies: one row per declared free generic fn, in definition order,
+    /// holding the derive-expanded body tree a dependent package
+    /// re-instantiates from and the checked records it replays under. A
+    /// generic body holds no table entry of its own, so the row addresses
+    /// it by the fn's source name.
+    pub(crate) fn template_rows(&self, analyzed: &Analyzed) -> Vec<ds_mod::Template> {
+        let mut defs: Vec<DefId> = self.generics.keys().copied().collect();
+        defs.sort_by_key(|def| def.index());
+        defs.into_iter()
+            .filter_map(|def| {
+                let generic = self.generics.get(&def)?;
+                let span = generic.lambda.span();
+                let file = &analyzed.span_files[span.file.as_u32() as usize];
+                Some(ds_mod::Template {
+                    name: generic.name.clone(),
+                    file: file.name().to_owned(),
+                    tree: postcard::to_allocvec(&generic.lambda).expect("the body tree serializes"),
+                    // the checked-records bundle: the template payload's
+                    // version 1, the name-mapped tables of this body's span
+                    records: ds_dsi::encode_records(analyzed, span),
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn has_main(&self) -> bool {
         self.functions.iter().any(|f| f.name == "main")
     }
@@ -873,13 +926,13 @@ impl Plan {
 pub(super) fn collect_captures(
     lambda: &Expr,
     res: &Resolutions,
-    binders: &HashMap<Span, BinderFact>,
+    binder_ty: &dyn Fn(Span) -> Option<Ty>,
 ) -> Vec<(Span, Ty)> {
     let start = lambda.span().start;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     visit_uses(lambda, &mut |span| {
-        capture_use(span, start, res, binders, &mut seen, &mut out);
+        capture_use(span, start, res, binder_ty, &mut seen, &mut out);
     });
     out
 }
@@ -1122,7 +1175,7 @@ pub(super) fn capture_use(
     span: Span,
     start: u32,
     res: &Resolutions,
-    binders: &HashMap<Span, BinderFact>,
+    binder_ty: &dyn Fn(Span) -> Option<Ty>,
     seen: &mut HashSet<Span>,
     out: &mut Vec<(Span, Ty)>,
 ) {
@@ -1132,8 +1185,8 @@ pub(super) fn capture_use(
     if bind.start >= start || !seen.insert(*bind) {
         return;
     }
-    if let Some(fact) = binders.get(bind) {
-        out.push((*bind, fact.ty));
+    if let Some(ty) = binder_ty(*bind) {
+        out.push((*bind, ty));
     }
 }
 
@@ -1327,6 +1380,11 @@ pub(crate) struct Discovery<'a, 't> {
     /// Every span-keyed record read routes through it: inside a copy
     /// the checker's facts live in the per-copy tables.
     pub(crate) comptime_path: Vec<u32>,
+    /// The enclosing `for comptime` loops' (loop span, record binder
+    /// span) pairs, innermost last: a record minted inside a copy
+    /// inherits them, so the synthesized body resolves its record
+    /// binder reads through the same loops the minting copy does.
+    pub(crate) comptime_stack: Vec<(Span, Span)>,
     /// The per-instance expansion the walk descends (the walked fn's
     /// definition and solved arguments), set from the planned entry
     /// `walk_entry` lowers; `None` outside one.
@@ -1358,6 +1416,31 @@ pub(super) struct MintCtx<'a> {
     pub(super) res: &'a Resolutions,
 }
 
+/// The facts one minted record inherits from its site: the enclosing
+/// entry, the declared bounds, the substitution, and the active `for
+/// comptime` copy — the mint key's third component and the seed the
+/// synthesized body's per-copy record reads start from.
+pub(crate) struct MintScope {
+    pub(super) enclosing: u32,
+    pub(super) bounds: Rc<HashMap<String, HashSet<TraitId>>>,
+    pub(super) subst: Option<Rc<Subst>>,
+    pub(super) comptime_path: Vec<u32>,
+    pub(super) comptime_stack: Vec<(Span, Span)>,
+}
+
+impl MintCtx<'_> {
+    /// The mint scope this site mints under.
+    pub(super) fn scope(&self, found: &Discovery<'_, '_>) -> MintScope {
+        MintScope {
+            enclosing: self.enclosing,
+            bounds: self.bounds.clone(),
+            subst: self.subst.clone(),
+            comptime_path: found.comptime_path.clone(),
+            comptime_stack: found.comptime_stack.clone(),
+        }
+    }
+}
+
 /// The runtime-evidence demands one minted record's body stages: empty
 /// outside a bounds-carrying body, the propagated pairs inside one — the
 /// same rule the minting walk applied at the site.
@@ -1382,26 +1465,39 @@ pub(super) fn mint_evidence(
 /// The spawned child's answer type: the body's checked value, the
 /// spawn's own type where the body diverges or answers nothing — the
 /// same derivation the spawning walk applied at the site.
-pub(super) fn spawn_return(analyzed: &Analyzed, span: Span, body: &BlockExpr) -> Option<Ty> {
-    let answer = analyzed.checked.expr_types.get(&body.span).copied();
+pub(super) fn spawn_return(
+    analyzed: &Analyzed,
+    instance: Option<&ds_check::type_of::InstanceScope>,
+    path: &[u32],
+    span: Span,
+    body: &BlockExpr,
+) -> Option<Ty> {
+    let at = |span: Span| {
+        copy_record_at(&analyzed.checked, instance, path, span)
+            .and_then(|rec| rec.val)
+            .or_else(|| analyzed.checked.expr_types.get(&span).copied())
+    };
+    let answer = at(body.span);
     let usable = answer
         .is_some_and(|val| !val.diverges && !analyzed.decls.universe.members(val.ty).is_empty());
     if usable {
         return answer.map(|val| val.ty);
     }
-    analyzed.checked.expr_types.get(&span).map(|val| val.ty)
+    at(span).map(|val| val.ty)
 }
 
 /// The enclosing bindings one lambda or spawned block captures, as the
 /// body lowering them reads the types: under an instantiation each
-/// capture's type is the substituted one.
+/// capture's type is the substituted one, and inside a `for comptime`
+/// copy the fact comes from the copy's own record.
 pub(super) fn captures_under(
     found: &mut Discovery<'_, '_>,
     subst: Option<&Rc<Subst>>,
     lambda: &Expr,
     res: &Resolutions,
 ) -> Result<Vec<(Span, Ty)>, LowerError> {
-    let captures = collect_captures(lambda, res, &found.analyzed.checked.binders);
+    let binder_ty = |span: Span| binder_ty_at(found, span);
+    let captures = collect_captures(lambda, res, &binder_ty);
     let Some(subst) = subst else {
         return Ok(captures);
     };
@@ -1409,6 +1505,30 @@ pub(super) fn captures_under(
         .into_iter()
         .map(|(span, ty)| Ok((span, found.types.substitute(subst, ty)?)))
         .collect()
+}
+
+/// One binder's declared type as the plan-side walks read it: a
+/// copy-local binding's fact lives in the per-copy tables, the
+/// body-wide table holding the rest. A `for comptime` record binder
+/// declares no runtime word — its uses project a member constant — so
+/// it never joins a capture list.
+pub(super) fn binder_ty_at(found: &Discovery<'_, '_>, span: Span) -> Option<Ty> {
+    if found
+        .comptime_stack
+        .iter()
+        .any(|(_, binder)| *binder == span)
+    {
+        return None;
+    }
+    copy_record_at(
+        &found.analyzed.checked,
+        found.comptime_instance.as_deref(),
+        &found.comptime_path,
+        span,
+    )
+    .and_then(|rec| rec.binder)
+    .or_else(|| found.analyzed.checked.binders.get(&span).copied())
+    .map(|fact| fact.ty)
 }
 
 /// Whether this call site inlines its last lambda argument instead of
@@ -1503,17 +1623,38 @@ pub(super) fn copy_record_at<'a>(
     checked.comptime_records.get(&(path.to_vec(), span))
 }
 
-/// The copy count of the `for comptime` loop at `span`, the same
-/// precedence the lowering's `comptime_loop_info` reads: the active
-/// expansion's instance record first, the once-check's table second.
-/// `None` walks the body once with no copy path — a per-instance loop
-/// at a body lowering over its own variables, whose facts no plan
-/// record carries (the lowering refuses the loop loudly there).
+/// The record binder's span one `for comptime` pattern binds: the
+/// loop stack's second component, the same span the lowering's copy
+/// walk pushes. A destructuring pattern binds no record (the checker and
+/// the lowering refuse it there), so the loop's own span stands in.
+pub(super) fn loop_binder_span(pat: &Pattern, loop_span: Span) -> Span {
+    match pat {
+        Pattern::Binding { span, .. } => *span,
+        _ => loop_span,
+    }
+}
+
+/// The copy count of the `for comptime` loop at `span` under the
+/// enclosing copy path `parent`, the same precedence the lowering's
+/// `comptime_loop_info` reads: a nested `fields(f.type)` projection
+/// first, then the active expansion's instance record, then the
+/// once-check's table. `None` walks the body once with no copy path — a
+/// per-instance loop at a body lowering over its own variables, whose
+/// facts no plan record carries (the lowering refuses the loop loudly
+/// there).
 pub(super) fn loop_copy_count(
     checked: &ds_check::type_of::Checked,
     instance: Option<&ds_check::type_of::InstanceScope>,
+    parent: &[u32],
     span: Span,
 ) -> Option<usize> {
+    let scope = instance.map(|(def, args)| (*def, Rc::clone(args)));
+    if let Some(info) = checked
+        .comptime_nested_loops
+        .get(&(scope, parent.to_vec(), span))
+    {
+        return Some(info.fields.len());
+    }
     if let Some((def, args)) = instance
         && let Some(info) = checked
             .comptime_instance_loops
@@ -1593,14 +1734,7 @@ pub(super) fn discover_expr(
             }
             let evidence = mint_evidence(plan, found.analyzed, ctx, body);
             let captures = captures_under(found, ctx.subst.as_ref(), e, ctx.res)?;
-            let index = plan.push_lambda(
-                ctx.enclosing,
-                e,
-                Rc::new(captures),
-                evidence,
-                ctx.bounds.clone(),
-                ctx.subst.clone(),
-            );
+            let index = plan.push_lambda(ctx.scope(found), e, Rc::new(captures), evidence);
             let nested = MintCtx {
                 enclosing: index,
                 enclosing_name: format!("{}${index}", ctx.enclosing_name),
@@ -1611,7 +1745,13 @@ pub(super) fn discover_expr(
             discover_expr(plan, found, &nested, body)?;
         },
         Expr::Spawn { span, body } => {
-            let Some(ret) = spawn_return(found.analyzed, *span, body) else {
+            let Some(ret) = spawn_return(
+                found.analyzed,
+                found.comptime_instance.as_deref(),
+                &found.comptime_path,
+                *span,
+                body,
+            ) else {
                 return Ok(()); // no checked answer: the walk's own refusal owns the site
             };
             let ret = match &ctx.subst {
@@ -1625,15 +1765,7 @@ pub(super) fn discover_expr(
                 &Expr::Block(body.clone()),
                 ctx.res,
             )?;
-            let index = plan.push_spawn(
-                ctx.enclosing,
-                e,
-                Rc::new(captures),
-                ret,
-                evidence,
-                ctx.bounds.clone(),
-                ctx.subst.clone(),
-            );
+            let index = plan.push_spawn(ctx.scope(found), e, Rc::new(captures), ret, evidence);
             let nested = MintCtx {
                 enclosing: index,
                 enclosing_name: format!("{}${index}", ctx.enclosing_name),
@@ -1780,7 +1912,12 @@ pub(super) fn discover_expr(
             discover_block(plan, found, ctx, body)?;
         },
         Expr::For {
-            span, iter, body, comptime, ..
+            span,
+            pat,
+            iter,
+            body,
+            comptime,
+            ..
         } => {
             discover_expr(plan, found, ctx, iter)?;
             // The comptime expansion loop descends one copy per
@@ -1792,13 +1929,21 @@ pub(super) fn discover_expr(
             // per-instance record no plan carries there.
             if *comptime
                 && let Some(copies) =
-                    loop_copy_count(&found.analyzed.checked, found.comptime_instance.as_deref(), *span)
+                    loop_copy_count(
+                        &found.analyzed.checked,
+                        found.comptime_instance.as_deref(),
+                        &found.comptime_path,
+                        *span,
+                    )
             {
+                let binder = loop_binder_span(pat, *span);
                 for index in 0..copies {
                     found
                         .comptime_path
                         .push(u32::try_from(index).expect("copy index fits u32"));
+                    found.comptime_stack.push((*span, binder));
                     discover_expr(plan, found, ctx, body)?;
+                    found.comptime_stack.pop();
                     found.comptime_path.pop();
                 }
                 return Ok(());
@@ -1862,14 +2007,7 @@ pub(super) fn discover_stmt(
             let evidence = mint_evidence(plan, found.analyzed, ctx, &synth);
             let mut captures = captures_under(found, ctx.subst.as_ref(), &synth, ctx.res)?;
             captures.retain(|(bind, _)| !found.analyzed.checked.self_fns.contains(bind));
-            let index = plan.push_lambda(
-                ctx.enclosing,
-                &synth,
-                Rc::new(captures),
-                evidence,
-                ctx.bounds.clone(),
-                ctx.subst.clone(),
-            );
+            let index = plan.push_lambda(ctx.scope(found), &synth, Rc::new(captures), evidence);
             let nested = MintCtx {
                 enclosing: index,
                 enclosing_name: format!("{}${index}", ctx.enclosing_name),
@@ -2404,7 +2542,8 @@ impl PairWalk<'_> {
                 // fields) walks once — its sites solve per concrete
                 // instance, never a declared-body demand.
                 if *comptime
-                    && let Some(copies) = loop_copy_count(&self.analyzed.checked, None, *span)
+                    && let Some(copies) =
+                        loop_copy_count(&self.analyzed.checked, None, &self.comptime_path, *span)
                 {
                     for index in 0..copies {
                         self.comptime_path

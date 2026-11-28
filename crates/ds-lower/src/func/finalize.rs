@@ -212,6 +212,46 @@ impl FnLower<'_, '_, '_> {
                 *pos = base - removed + added;
             }
         }
+        // A union claim's tag guard tests into one frame scratch bool
+        // word: the pass appends it exactly when the body carries a guard,
+        // so an ordinary frame keeps its layout. `words` maps each op
+        // position to the stream word it starts at — a marker emits
+        // nothing, a guard emits the test and the jump.
+        let guard_scratch = if self.code.iter().any(|op| matches!(op, Op::TagGuard { .. })) {
+            let word = u8::try_from(self.slots.len()).map_err(|_| LowerError::FrameTooWide {
+                name: self.name.clone(),
+                need: self.slots.len() + 1,
+            })?;
+            self.slots.push(SlotType::Bool);
+            Some(word)
+        } else {
+            None
+        };
+        let mut words = Vec::with_capacity(self.code.len() + 1);
+        let mut word = 1u32;
+        for op in &self.code {
+            words.push(word);
+            word += match op {
+                Op::LocalLabel => 0,
+                Op::TagGuard { .. } => 2,
+                _ => 1,
+            };
+        }
+        words.push(word);
+        // each guard skips to the marker that follows it
+        let mut landings: Vec<u32> = vec![0; self.code.len()];
+        let mut marker: Option<usize> = None;
+        for index in (0..self.code.len()).rev() {
+            match self.code[index] {
+                Op::LocalLabel => marker = Some(index),
+                Op::TagGuard { .. } => {
+                    landings[index] = marker
+                        .map(|at| words[at])
+                        .expect("a guard is followed by its marker");
+                },
+                _ => {},
+            }
+        }
         let body_len = self.slots.len();
         // one word type per overlay slot, or Raw when shapes mix there
         let mut overlay_words = Vec::with_capacity(self.overlay_len);
@@ -241,19 +281,36 @@ impl FnLower<'_, '_, '_> {
                 }
             })?;
         let len = self.code.len();
-        let mut placed = Vec::with_capacity(len + 1);
-        let mut code = Vec::with_capacity(len + 1);
+        let mut placed: Vec<PlacedOp> = Vec::with_capacity(len + 1);
         let funcf = Uop::Funcf {
             frame_slots: u16::try_from(total).expect("frame slots fit u16"),
         };
         placed.push(PlacedOp::Uop(funcf));
-        code.push(ds_abi::Inst::Uop(funcf));
-        for op in &self.code {
+        for (index, op) in self.code.iter().enumerate() {
             let body = |slot: Slot| resolve(slot, body_len);
-            // FUNCF occupies stream word 0, so op i sits at word i + 1
-            let target =
-                |label: usize| u32::try_from(self.labels[label] + 1).expect("jump target fits u32");
+            let target = |label: usize| words[self.labels[label]];
             let rendered = match *op {
+                // the marker emits nothing: its body is the next op's word
+                Op::LocalLabel => continue,
+                Op::TagGuard { src, tag, jump } => {
+                    let scratch = guard_scratch.expect("a guard appended its scratch word");
+                    placed.push(PlacedOp::Uop(Uop::TagTest {
+                        dst: scratch,
+                        src: body(src),
+                        tag,
+                    }));
+                    let target = landings[index];
+                    match jump {
+                        GuardJump::NotEqual => PlacedOp::Uop(Uop::JmpifNot {
+                            cond: scratch,
+                            target,
+                        }),
+                        GuardJump::Equal => PlacedOp::Uop(Uop::Jmpif {
+                            cond: scratch,
+                            target,
+                        }),
+                    }
+                },
                 Op::Kimm { dst, kidx } => PlacedOp::Uop(Uop::Kimm {
                     dst: body(dst),
                     kidx: ConstIdx(kidx),
@@ -327,31 +384,33 @@ impl FnLower<'_, '_, '_> {
                 Op::Halt { slot } => PlacedOp::Uop(Uop::Halt { slot: body(slot) }),
                 Op::ErrMark => PlacedOp::Uop(Uop::ErrMark),
             };
-            code.push(match rendered {
-                PlacedOp::Uop(uop) => ds_abi::Inst::Uop(uop),
-                PlacedOp::Rc(rc) => ds_abi::Inst::Rc(rc),
-            });
             placed.push(rendered);
         }
+        let code: Vec<ds_abi::Inst> = placed
+            .iter()
+            .map(|op| match op {
+                PlacedOp::Uop(uop) => ds_abi::Inst::Uop(*uop),
+                PlacedOp::Rc(rc) => ds_abi::Inst::Rc(*rc),
+            })
+            .collect();
         let function = ds_mod::Function::new(self.name.clone(), layout, self.pool, code)
             .map_err(|error| LowerError::Build(error.to_string()))?;
-        // FUNCF occupies stream word 0, so every recorded value end sits
-        // one word above its pre-finalize index; the leading zero is the
-        // body's start — the target that runs everything, standing for
-        // the value end of the zeroth statement
+        // every recorded position names an op slot: `words` turns it into
+        // the stream word the op lands on (the leading zero is the body's
+        // start — the target that runs everything, standing for the value
+        // end of the zeroth statement)
         let facts = crate::FnFacts {
             value_ends: std::iter::once(0)
-                .chain(self.value_ends.iter().map(|end| end + 1))
+                .chain(self.value_ends.iter().map(|end| words[*end as usize]))
                 .collect(),
             registered: self.rc.take_registered(),
         };
-        // FUNCF occupies stream word 0, so every span mark's final pc is
-        // one word above its op position; regions merge nothing here —
-        // the module's table build merges adjacent equal locations.
+        // regions merge nothing here — the module's table build merges
+        // adjacent equal locations
         let marks = self
             .span_marks
             .into_iter()
-            .map(|(pos, span)| (u32::try_from(pos + 1).expect("code length fits u32"), span))
+            .map(|(pos, span)| (words[pos], span))
             .collect();
         Ok((function, placed, facts, marks))
     }
@@ -388,11 +447,11 @@ impl FnLower<'_, '_, '_> {
                 func: native.index,
             },
             Callee::Bound { def, index } => {
-                // the pool constant carries the return's marshaling word
-                // the parameters marshal per the staged words' own
-                // kinds, so the return alone needs a payload — the scalar
-                // word read off the signature the resolution already
-                // validated, an absent return the unit word
+                // the pool constant carries the return's marshaling shape
+                // the parameters marshal by the staged words' own kinds,
+                // so the return alone needs a payload — the shape read off
+                // the signature the resolution already validated, an absent
+                // return the unit word
                 let sig = self
                     .analyzed
                     .decls
@@ -408,7 +467,7 @@ impl FnLower<'_, '_, '_> {
                     ret: sig
                         .ret
                         .as_ref()
-                        .and_then(calls::bound_ret_word)
+                        .and_then(|ret| self.bound_ret_word(ret))
                         .unwrap_or(BoundRet::Unit),
                 }
             },
