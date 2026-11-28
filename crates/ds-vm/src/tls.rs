@@ -50,7 +50,7 @@ use rustls::{
 
 use crate::{
     native::{NativeResult, OutputSink, i64_arg, ref_arg},
-    net::{self, Scheme},
+    net::{self, Connections, Scheme},
     object::Heaps,
     value::Value,
     vm::Trap,
@@ -90,6 +90,12 @@ pub(crate) fn http_get_tls_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let url = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
+    // the threadpool bridge: both legs are owned exchanges on a side thread
+    if out.bridge_active() {
+        return Ok(NativeResult::Park(crate::sched::WorldWait::owned_fetch(
+            "http_get", &url, false,
+        )));
+    }
     // both legs ride their parked machines under a reactor (the staged
     // connect `net_connect` parks on): the plain exchange its own, the
     // rustls session the tls tier's readiness-driven twin
@@ -127,6 +133,14 @@ pub(crate) fn https_get_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let url = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
+    // the threadpool bridge: the https-only owned exchange on a side thread
+    if out.bridge_active() {
+        return Ok(NativeResult::Park(crate::sched::WorldWait::owned_fetch(
+            "https_get",
+            &url,
+            true,
+        )));
+    }
     #[cfg(target_os = "linux")]
     {
         let (scheme, rest) = net::scheme_of(&url);
@@ -151,6 +165,17 @@ pub(crate) fn https_get_fn(
 /// the class mapping reads its class off. `https_only` is the
 /// `https_get` op's scheme discipline.
 fn fetch(out: &mut OutputSink, url: &str, https_only: bool) -> Result<String, io::Error> {
+    fetch_owned(url, https_only, out.net().timeout(), out.net().tls_config())
+}
+
+/// [`fetch`]'s thread-side body: the same exchange over a self-owned bounded connection,
+/// no VM table touched — the threadpool bridge's fetch twin.
+pub(crate) fn fetch_owned(
+    url: &str,
+    https_only: bool,
+    timeout: Duration,
+    config: Arc<ClientConfig>,
+) -> Result<String, io::Error> {
     let (scheme, rest) = net::scheme_of(url);
     let tls = match scheme {
         Scheme::Https => true,
@@ -166,15 +191,13 @@ fn fetch(out: &mut OutputSink, url: &str, https_only: bool) -> Result<String, io
         },
     };
     let (host, port, authority, path) = net::split_target(rest).map_err(io::Error::other)?;
-    let timeout = out.net().timeout();
     if !tls {
-        let mut stream = out.net().open(&host, port)?;
+        let mut stream = Connections::open_owned(&host, port, timeout)?;
         return net::exchange(&mut stream, &net::request(&authority, &path), timeout);
     }
-    let config = out.net().tls_config();
     let name = ServerName::try_from(host.clone())
         .map_err(|_| io::Error::other("invalid server name in the URL"))?;
-    let sock = out.net().open(&host, port)?;
+    let sock = Connections::open_owned(&host, port, timeout)?;
     let conn = ClientConnection::new(config, name).map_err(io::Error::other)?;
     let mut stream = CloseTolerant(StreamOwned::new(conn, sock));
     net::exchange(&mut stream, &net::request(&authority, &path), timeout)
@@ -255,7 +278,7 @@ impl TlsFetch {
 /// request, drain the plaintext — until the OS answers would-block
 /// (the interest named) or the exchange answers. Every terminal runs
 /// the same finish the plain machine and the blocking twin share.
-pub(crate) fn step(machine: &mut TlsFetch, net: &mut net::Connections) -> net::FetchWake {
+pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchWake {
     use crate::reactor::Direction;
     // the connect stage: the plain machine's own probe (the resolve
     // step first — a resolving row advancing at its posted eventfd, the
@@ -377,7 +400,7 @@ pub(crate) fn step(machine: &mut TlsFetch, net: &mut net::Connections) -> net::F
 /// reads the socket's own EOF the same way; a TLS protocol failure
 /// carries the InvalidData wrap rustls's own `complete_io` gives it
 /// (the net class mapping folds it into the `net_other` floor).
-fn read_once(machine: &mut TlsFetch, net: &mut net::Connections) -> Option<net::FetchWake> {
+fn read_once(machine: &mut TlsFetch, net: &mut Connections) -> Option<net::FetchWake> {
     use crate::reactor::Direction;
     let sock = match net.stream(machine.conn) {
         Ok(sock) => sock,
@@ -463,17 +486,15 @@ fn parked_tls_fetch(
     }
 }
 
-/// `net_accept_tls(lid: int) -> int | net_err` (the raw seam behind the
-/// ambient's total `accept_tls`): takes one pending connection off the
+/// `net_accept_tls(lid: int) -> net_handle | net_err` (the raw seam behind the
+/// ambient's `accept_tls`): takes one pending connection off the
 /// bound listener and upgrades it over the tls capability's server
 /// half — the host-pinned rustls server identity
 /// ([`crate::Vm::set_tls_server_config`], no default) answering the
 /// accepted connection's handle, the stream registering with its
 /// session so the connection owns the full `net_handle` face over
-/// the tls records. The ambient keeps the total spelling the
-/// deinit-carrying handle forces, so a failed accept or
-/// handshake halts on the net error line — `net_listen`'s own
-/// printing-halt pairing.
+/// the tls records. A failed accept or handshake answers its net
+/// class to the caller, `net_listen`'s own union.
 pub(crate) fn net_accept_tls_fn(
     heaps: &mut Heaps,
     out: &mut OutputSink,

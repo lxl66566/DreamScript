@@ -98,11 +98,9 @@ impl Files {
     }
 }
 
-/// `open_file(path: string) -> file_handle`: opens `path` for reading and
+/// `open_file(path: string) -> file_handle | io_err`: opens `path` for reading and
 /// answers the fresh handle's one inline word (the table key) as the
-/// fallible span's success payload. The declared spelling stays total
-/// (the handle is deinit-carrying, so a union member holding it
-/// refuses), so the span's failure side prints and halts.
+/// fallible span's success payload, the span's failure side its io class.
 pub(crate) fn open_fn(
     heaps: &mut Heaps,
     out: &mut OutputSink,

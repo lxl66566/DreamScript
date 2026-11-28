@@ -40,6 +40,10 @@ pub struct OutputSink {
     /// one door the sink's own state reaches the wait table through,
     /// since a native body sees exactly the store and the sink.
     closed: Vec<(crate::sched::CloseSeam, i64)>,
+    /// The threadpool bridge's pool (`crate::bridge`): `None` runs every blocking twin on
+    /// the calling thread, the default. A host with no readiness driver opts in through
+    /// [`crate::Vm::enable_threadpool_bridge`].
+    bridge: Option<crate::bridge::Bridge>,
 }
 
 /// The write target of an [`OutputSink`].
@@ -77,6 +81,7 @@ impl OutputSink {
             procs: crate::proc::Procs::default(),
             files: crate::fsys::Files::default(),
             closed: Vec::new(),
+            bridge: None,
         }
     }
 
@@ -149,6 +154,24 @@ impl OutputSink {
     /// outlives the call that wrote it.
     pub(crate) fn take_closed(&mut self) -> Vec<(crate::sched::CloseSeam, i64)> {
         std::mem::take(&mut self.closed)
+    }
+
+    /// Installs the threadpool bridge: the completion-shaped net ops (accept, recv, send,
+    /// and the owned http(s) exchange) park instead of pinning the drive, each running its
+    /// blocking twin on a side thread and answering through the bridge's own door.
+    pub(crate) fn enable_threadpool_bridge(&mut self) {
+        self.bridge = Some(crate::bridge::Bridge::new());
+    }
+
+    /// The bridge's pool, when the host opted in.
+    pub(crate) fn bridge(&self) -> Option<&crate::bridge::Bridge> {
+        self.bridge.as_ref()
+    }
+
+    /// Whether the completion-shaped net ops offload. An installed reactor's readiness
+    /// discipline owns every shape, so the bridge stays inert beside one.
+    pub(crate) fn bridge_active(&self) -> bool {
+        self.bridge.is_some() && !self.net.parking()
     }
 
     /// Bounds every blocking net wait ([`crate::net`]) — the connect,

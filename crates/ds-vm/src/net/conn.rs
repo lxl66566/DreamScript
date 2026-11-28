@@ -143,10 +143,21 @@ impl Connections {
     /// Opens a connected, timeout-bounded stream to `host:port` without
     /// registering it (the `http_get` ephemeral path).
     pub(crate) fn open(&self, host: &str, port: u16) -> io::Result<TcpStream> {
+        Self::open_owned(host, port, self.timeout)
+    }
+
+    /// Opens a connected, timeout-bounded stream to `host:port` with no table behind it:
+    /// the blocking exchange's own open and the threadpool bridge's fetch twin run one
+    /// body.
+    pub(crate) fn open_owned(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
         let mut last = io::Error::new(ErrorKind::NotFound, "no address resolved");
         for addr in (host, port).to_socket_addrs()? {
-            match TcpStream::connect_timeout(&addr, self.timeout) {
-                Ok(stream) => return self.bounded(stream),
+            match TcpStream::connect_timeout(&addr, timeout) {
+                Ok(stream) => {
+                    stream.set_read_timeout(Some(timeout))?;
+                    stream.set_write_timeout(Some(timeout))?;
+                    return Ok(stream);
+                },
                 // try the next resolved address; the last error is the report
                 Err(err) => last = err,
             }
@@ -247,6 +258,27 @@ impl Connections {
     /// accepted connection), its position in the table.
     fn tls_row(&self, conn: i64) -> Option<usize> {
         self.tls_servers.iter().position(|(id, _)| *id == conn)
+    }
+
+    /// Whether handle `conn` names a session-backed row: its data natives ride the
+    /// rustls session, which owns no thread-side completion twin, so the threadpool
+    /// bridge keeps the blocking twin for it (the readiness/completion asymmetry).
+    pub(crate) fn is_tls_row(&self, conn: i64) -> bool {
+        self.tls_row(conn).is_some()
+    }
+
+    /// A clone of handle `conn`'s plain stream for the threadpool bridge's recv and
+    /// send twins: the duplicate shares the socket, so the thread's blocking op leaves
+    /// the row in the table for the close seam and the later natives.
+    pub(crate) fn clone_stream(&mut self, conn: i64) -> io::Result<TcpStream> {
+        if self.is_tls_row(conn) {
+            return Err(io::Error::other(format!(
+                "connection {conn} is session-backed"
+            )));
+        }
+        let timeout = self.timeout;
+        let stream = self.stream(conn)?.try_clone()?;
+        self.bounded(stream).map_err(|err| normalize(err, timeout))
     }
 
     /// One non-blocking recv attempt on a session-backed row: the tls

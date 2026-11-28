@@ -154,8 +154,8 @@ pub(crate) const HTTP_CHUNK: usize = 8192;
 
 /// The poll interval of the blocking accept's bounded wait (std's
 /// listener carries no OS accept timeout, so the non-blocking socket
-/// polls to its deadline).
-const ACCEPT_POLL: Duration = Duration::from_millis(1);
+/// polls to its deadline). The bridge's accept twin keeps the same cadence.
+pub(crate) const ACCEPT_POLL: Duration = Duration::from_millis(1);
 
 /// One non-blocking attempt's outcome: the completed (or failed) op, or
 /// the would-block the caller parks on.
@@ -294,6 +294,12 @@ impl Listeners {
         self.stop = stop;
     }
 
+    /// The host's stop flag, cloned for the bridge's accept twin: the offloaded poll keeps
+    /// the blocking twin's own cut.
+    pub(crate) fn stop_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
+    }
+
     /// The configured accept bound.
     #[must_use]
     pub(crate) fn timeout(&self) -> Duration {
@@ -389,6 +395,13 @@ impl Listeners {
         }
     }
 
+    /// A clone of handle `lid`'s listener for the threadpool bridge's accept twin: the
+    /// duplicate shares the listening queue, so the thread takes the connection while the
+    /// row stays in the table for `local_addr` and the close seam.
+    pub(crate) fn clone_handle(&mut self, lid: i64) -> io::Result<TcpListener> {
+        self.listener(lid)?.try_clone()
+    }
+
     /// Closes handle `lid` and removes it from the table; later uses of
     /// the handle answer "unknown listener". Total and idempotent: an
     /// unknown handle is a no-op (the deinit pairing's contract).
@@ -472,7 +485,7 @@ fn unknown_accept(accept: i64) -> io::Error {
 /// "resource temporarily unavailable", so the `net_err` message says
 /// what happened. The `TimedOut` kind survives the rewrite, so the
 /// class mapping reads the class off the rendered error too.
-fn normalize(err: io::Error, timeout: Duration) -> io::Error {
+pub(crate) fn normalize(err: io::Error, timeout: Duration) -> io::Error {
     match err.kind() {
         // read/write timeouts surface as EAGAIN on Unix, EWOULDBLOCK on
         // Windows; connect timeouts as ETIMEDOUT
@@ -712,6 +725,15 @@ pub(crate) fn net_send_fn(
 ) -> Result<NativeResult, Trap> {
     let conn = i64_arg(args, 0)?;
     let data = heaps.str_at(ref_arg(args, 1)?)?.to_owned();
+    if out.bridge_active() && !out.net().is_tls_row(conn) {
+        // the threadpool bridge: the full drain on the socket's clone runs on a side
+        // thread (the staged bytes copied once, the frame's own word keeping its count)
+        return Ok(NativeResult::Park(crate::sched::WorldWait::send(
+            conn,
+            data.into_bytes(),
+            std::time::Instant::now() + out.net().timeout(),
+        )));
+    }
     if out.net().parking() {
         // the parking discipline: drain what the buffer takes now, park
         // on the remainder (the staged bytes copied once; the frame's
@@ -767,6 +789,16 @@ pub(crate) fn net_recv_fn(
         ));
     }
     let max = usize::try_from(max).unwrap_or(NET_CAP).min(NET_CAP);
+    if out.bridge_active() && !out.net().is_tls_row(conn) {
+        // the threadpool bridge: one blocking read on the socket's clone runs on a side
+        // thread, its answer staged at this call site; a session-backed row keeps the
+        // blocking twin below (no thread-side completion twin exists for a rustls session)
+        return Ok(NativeResult::Park(crate::sched::WorldWait::recv(
+            conn,
+            max,
+            std::time::Instant::now() + out.net().timeout(),
+        )));
+    }
     if out.net().parking() {
         // the parking discipline: one non-blocking attempt, the
         // would-block answered as the park request (the scheduler owns
@@ -843,10 +875,9 @@ pub(crate) fn net_close_fn(
 
 /// `net_listen(host: string, port: int) -> int | net_err`: binds a
 /// listener on `host:port` and answers its handle. The bound failure
-/// classes land on their tags (`addr_in_use` among them); the ambient
-/// declares the total `net_listener` spelling over this span, so a
-/// failed bind prints the net error line and halts (`net_connect`'s
-/// own printing-halt pairing).
+/// classes land on their tags (`addr_in_use` among them), and the
+/// ambient's `net_listener | net_err` spelling hands them to the
+/// caller instead of halting.
 pub(crate) fn net_listen_fn(
     heaps: &mut Heaps,
     out: &mut OutputSink,
@@ -893,6 +924,11 @@ pub(crate) fn net_accept_fn(
 ) -> Result<NativeResult, Trap> {
     let lid = i64_arg(args, 0)?;
     let target = lid.to_string();
+    if out.bridge_active() {
+        // the threadpool bridge: the blocking accept's bounded poll runs on a side
+        // thread over the listener's clone, so the drive keeps running its other fibers
+        return Ok(NativeResult::Park(crate::sched::WorldWait::accept(lid)));
+    }
     if out.listeners().parking() {
         return match out.listeners().try_accept(lid) {
             NetAttempt::Done(Ok(stream)) => Ok(ok(Value::I64(out.net().register(stream)))),
@@ -963,6 +999,15 @@ pub(crate) fn http_get_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let url = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
+    // the threadpool bridge: the owned exchange opens its own connection on a side thread;
+    // the plain leg only, https keeping the tls tier's own op
+    if out.bridge_active()
+        && let (Scheme::Http, _) = scheme_of(&url)
+    {
+        return Ok(NativeResult::Park(crate::sched::WorldWait::owned_fetch(
+            "http_get", &url, false,
+        )));
+    }
     // the plain exchange rides the parked machine under a reactor (the
     // staged connect `net_connect` parks on); https keeps the tls
     // tier's own body

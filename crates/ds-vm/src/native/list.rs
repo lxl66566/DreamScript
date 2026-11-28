@@ -26,6 +26,8 @@
 //! call site; growth is the backing buffer's amortized doubling
 //! (`list_concat` reserves the joined length up front).
 
+use ds_rt::Reference;
+
 use super::{
     sink::{i64_arg, ref_arg},
     *,
@@ -399,4 +401,35 @@ pub(super) fn arena_at_fn(
             words: words.to_vec(),
         },
     })
+}
+
+// total: the Result is the calling convention every native shares, not this
+// body's
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn arena_ref_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let arena = ref_arg(args, 0)?;
+    let handle = i64_arg(args, 1)?;
+    // the reference's two plain slots: the same live-slot check `arena_at`
+    // runs, remembering rather than copying the element
+    let reference = heaps.arena_ref(arena, handle)?;
+    Ok(NativeResult::Total {
+        words: reference.words().map(Value::I64).to_vec(),
+    })
+}
+
+pub(super) fn ref_deref_fn(
+    heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    // the reference is two slots, no `Ref` word and no count of its own
+    let reference = Reference::from_words([i64_arg(args, 0)?, i64_arg(args, 1)?]);
+    let words = heaps.arena_deref(reference)?;
+    // the borrowed staging: the element's whole span crosses with no count
+    // moved, its arena's edge keeping it alive for the answer's reach
+    Ok(NativeResult::Total { words })
 }

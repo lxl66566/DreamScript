@@ -111,6 +111,7 @@
 pub use ds_abi::native::EVIDENCE_MODULE;
 
 pub mod bound;
+mod bridge;
 mod claims;
 pub mod comptime;
 pub mod fiber;
@@ -156,5 +157,5 @@ pub use value::{
 };
 pub use vm::{
     BacktraceFrame, Breakpoint, BreakpointHit, DebugStop, ErrorTraceFrame, FrameAnswer, FramePc,
-    IoDrive, ProfileRow, SourceLocation, Trap, Vm,
+    IoDrive, ProfileRow, SourceLocation, StaleReferenceCause, Trap, Vm,
 };
