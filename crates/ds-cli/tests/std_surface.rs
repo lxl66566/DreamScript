@@ -83,18 +83,19 @@ fn split_takes_the_string_separator_beside_the_char() {
 }
 
 #[test]
-fn join_takes_the_string_separator_beside_the_char() {
+fn the_join_member_takes_the_string_separator_beside_the_char() {
     let (status, stdout, stderr) = run_source(
         r#"fn main() -> () {
-  println(join(["a", "b"], "-"))
-  println(join(["a", "b"], '-'))
+  println(["a", "b"].join("-"))
+  println(["a", "b"].join('-'))
   var sep = "--"
-  println(join(["a", "b", "c"], sep))
+  println(["a", "b", "c"].join(sep))
+  println(list[string]().join(","))
 }
 "#,
     );
     assert!(status.success(), "the join spellings run clean: {stderr}");
-    assert_eq!(stdout, "a-b\na-b\na--b--c\n");
+    assert_eq!(stdout, "a-b\na-b\na--b--c\n\n");
 }
 
 #[test]
@@ -146,15 +147,18 @@ fn the_int_magnitude_traps_at_the_words_floor() {
 fn the_format_family_answers_over_the_builtin_faces() {
     let (status, stdout, stderr) = run_source(
         r#"fn main() -> () {
+  const n = 255
+  const zero = 0
+  const neg = -26
   println(3.14159.str_fixed(2))
   println((1.0 / 3.0).str_fixed(4))
   println(2.0.str_fixed(0))
-  println(hex(255))
-  println(hex(0))
-  println(hex(-26))
-  println(pad_left("7", 3, '0'))
-  println(pad_left("abc", 2, '0'))
-  println(pad_right("7", 3, '.'))
+  println(n.hex())
+  println(zero.hex())
+  println(neg.hex())
+  println("7".pad_left(3, '0'))
+  println("abc".pad_left(2, '0'))
+  println("7".pad_right(3, '.'))
 }
 "#,
     );
@@ -163,6 +167,29 @@ fn the_format_family_answers_over_the_builtin_faces() {
         stdout, "3.14\n0.3333\n2\nff\n0\n-1a\n007\nabc\n7..\n",
         "the fixed-point width, the hex digits, and the two alignments answer"
     );
+}
+
+/// The format family's member spellings live behind the core's private
+/// seams: a bare call refuses at the boundary with the hint naming the
+/// member form.
+#[test]
+fn the_format_family_free_spellings_name_the_member_form() {
+    for (call, hint) in [
+        ("hex(255)", "`n.hex()`"),
+        ("pad_left(\"7\", 3, '0')", "`s.pad_left(width, pad)`"),
+        ("pad_right(\"7\", 3, '.')", "`s.pad_right(width, pad)`"),
+    ] {
+        let (status, _stdout, stderr) =
+            run_source(&format!("fn main() -> () {{\n  println({call})\n}}\n"));
+        assert!(
+            !status.success(),
+            "the retired free spelling `{call}` refuses"
+        );
+        assert!(
+            stderr.contains("DS4017") && stderr.contains(hint),
+            "the refusal names the member spelling for `{call}`: {stderr}"
+        );
+    }
 }
 
 #[test]
@@ -178,4 +205,66 @@ fn a_non_numeric_abs_argument_refuses_at_the_check() {
         stderr.contains("DS2013") && stderr.contains("no method `abs` accepts receiver `string`"),
         "the refusal names the member tier's owners: {stderr}"
     );
+}
+
+#[test]
+fn the_zero_copy_view_answers_over_the_string_and_the_view() {
+    let (status, stdout, stderr) = run_source(
+        r#"fn main() -> () {
+  const base = "hello, dreamscript world"
+  match base.view(7, 12) {
+    none => println("no view")
+    v => {
+      println("${v.len()} ${v.char_at(0).unwrap_or('?')} ${v.text()}")
+      println("${v.eq("dream")} ${v.eq("world")}")
+      match v.slice(0, 5) {
+        none => println("no slice")
+        s => println("${s.text()} ${s.len()}")
+      }
+      match v.slice(0, 9) {
+        none => println("beyond-the-view slice refused")
+        s => println("unreachable ${s.text()}")
+      }
+    }
+  }
+  match base.view(20, 99) {
+    none => println("range refused")
+    v => println("unreachable ${v.len()}")
+  }
+}
+"#,
+    );
+    assert!(status.success(), "the view face runs clean: {stderr}");
+    assert_eq!(
+        stdout, "5 d dream\ntrue false\ndream 5\nbeyond-the-view slice refused\nrange refused\n",
+        "the view's construction, length, checked read, slice, equality, and text answer"
+    );
+}
+
+/// The zero-copy view's member spellings live behind the core's private
+/// seams: each bare call refuses at the boundary with the hint naming
+/// the member form.
+#[test]
+fn the_view_free_spellings_name_the_member_form() {
+    for (call, hint) in [
+        ("view(\"abc\", 0, 1)", "`s.view(start, end)`"),
+        ("view_len(v)", "`v.len()`"),
+        ("view_char_at(v, 0)", "`v.char_at(i)`"),
+        ("view_slice(v, 0, 1)", "`v.slice(start, end)`"),
+        ("view_eq(v, \"a\")", "`v.eq(other)`"),
+        ("view_text(v)", "`v.text()`"),
+    ] {
+        let (status, _stdout, stderr) = run_source(&format!(
+            "fn main() -> () {{\n  match \"abc\".view(0, 1) {{\n    none => {{}}\n    v => \
+             println(str({call}))\n  }}\n}}\n"
+        ));
+        assert!(
+            !status.success(),
+            "the retired free spelling `{call}` refuses"
+        );
+        assert!(
+            stderr.contains("DS4017") && stderr.contains(hint),
+            "the refusal names the member spelling for `{call}`: {stderr}"
+        );
+    }
 }

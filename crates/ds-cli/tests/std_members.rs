@@ -252,7 +252,7 @@ const STRINGS_MAIN: &str = concat!(
     "  const t = \"  Hello World  \".trim()\n",
     "  println(\"${t}\")\n",
     "  println(\"${t.to_upper()} ${t.to_lower()}\")\n",
-    "  println(join(t.split(' '), '-'))\n",
+    "  println(t.split(' ').join('-'))\n",
     "  println(t.substring(0, 5).unwrap_or(\"none\"))\n",
     "  println(\"${t.char_at(1).unwrap_or('?')}\")\n",
     "  println(\"${t.contains(\"World\")} ${t.index_of(\"World\").err((_: none) => -1)}\")\n",
@@ -438,11 +438,11 @@ fn a_std_declared_root_serves_the_combinator_member_and_refuses_the_retired_spel
     assert_eq!(
         out.status.code(),
         Some(1),
-        "the retired free spelling refuses over the core"
+        "the free spelling refuses over the core"
     );
     assert!(
         text(&out.stderr).contains("unknown name `zip`"),
-        "the refusal names the retired spelling: {}",
+        "the refusal names the member spelling: {}",
         text(&out.stderr)
     );
     fs::remove_dir_all(&bare).expect("the temp tree removes");
@@ -620,4 +620,261 @@ fn a_std_declared_root_refuses_bare_prng_and_binds_the_link() {
         text(&out.stdout)
     );
     fs::remove_dir_all(&seeded).expect("the temp tree removes");
+}
+
+/// The list-side separator lives on the member tier in the ambient
+/// core, so a std-declaring root carries it in the ambient band with no
+/// import: the member spellings answer over either separator and the
+/// empty list, while the free spelling refuses with the boundary
+/// hint naming the member form and the linked selection refuses as a
+/// non-exported name (the core's private seam).
+#[test]
+fn a_std_declared_root_serves_the_join_member_and_refuses_the_free_spelling() {
+    let member = write_root("join-member", &std_manifest(), &[(
+        "app.ds",
+        concat!(
+            "fn main() -> int {\n",
+            "  const xs = [\"alpha\", \"beta\", \"gamma\"]\n",
+            "  println(xs.join(','))\n",
+            "  println(xs.join(\"-\"))\n",
+            "  println(list[string]().join(\",\"))\n",
+            "  0\n",
+            "}\n",
+        ),
+    )]);
+    let out = run(&["run", &entry_of(&member)]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the member run exits 0: {}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "alpha,beta,gamma\nalpha-beta-gamma\n\n",
+        "the join member answers over both separator kinds"
+    );
+    fs::remove_dir_all(&member).expect("the temp tree removes");
+
+    let bare = write_root("join-free", &std_manifest(), &[(
+        "app.ds",
+        "fn main() -> int {\n  join([\"a\"], \"-\")\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&bare)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the free spelling refuses over the core"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS4017") && err.contains("`xs.join(sep)`"),
+        "the refusal names the member spelling: {err}"
+    );
+    fs::remove_dir_all(&bare).expect("the temp tree removes");
+
+    let linked = write_root("join-link", &std_manifest(), &[(
+        "app.ds",
+        "import @std (join)\n\nfn main() -> int {\n  0\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&linked)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the linked import refuses the selection"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS4018") && err.contains("`join`"),
+        "the refusal names the non-exported seam: {err}"
+    );
+    fs::remove_dir_all(&linked).expect("the temp tree removes");
+}
+
+/// The format family lives on the scalar types' member tiers in the
+/// ambient core, so a std-declaring root carries it in the ambient band
+/// with no import: the member spellings answer over their receivers,
+/// and the free spellings refuse with the boundary hint naming
+/// the member form while the linked selection refuses as a non-exported
+/// name (the core's private seam).
+#[test]
+fn a_std_declared_root_serves_the_format_family_members() {
+    let member = write_root("format-member", &std_manifest(), &[(
+        "app.ds",
+        concat!(
+            "fn main() -> int {\n",
+            "  const n = 255\n",
+            "  println(n.hex())\n",
+            "  println(\"7\".pad_left(3, '0'))\n",
+            "  println(\"7\".pad_right(3, '.'))\n",
+            "  0\n",
+            "}\n",
+        ),
+    )]);
+    let out = run(&["run", &entry_of(&member)]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the member run exits 0: {}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "ff\n007\n7..\n",
+        "the format family answers over its receivers"
+    );
+    fs::remove_dir_all(&member).expect("the temp tree removes");
+
+    let bare = write_root("format-free", &std_manifest(), &[(
+        "app.ds",
+        "fn main() -> int {\n  hex(255)\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&bare)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the free spelling refuses over the core"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS4017") && err.contains("`n.hex()`"),
+        "the refusal names the member spelling: {err}"
+    );
+    fs::remove_dir_all(&bare).expect("the temp tree removes");
+
+    let linked = write_root("format-link", &std_manifest(), &[(
+        "app.ds",
+        "import @std (pad_left)\n\nfn main() -> int {\n  0\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&linked)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the linked import refuses the selection"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS4018") && err.contains("`pad_left`"),
+        "the refusal names the non-exported seam: {err}"
+    );
+    fs::remove_dir_all(&linked).expect("the temp tree removes");
+}
+
+/// The zero-copy view sits on the string and view member tiers in the
+/// ambient core, so a std-declaring root carries it in the ambient band
+/// with no import: the constructor and the view's own members answer,
+/// while the free spellings refuse with the boundary hint naming
+/// the member form and the linked selection refuses over the shared
+/// ambient declaration (the bundle's core member declares the same name
+/// the registered ambient already carries).
+#[test]
+fn a_std_declared_root_serves_the_view_members() {
+    let member = write_root("view-member", &std_manifest(), &[(
+        "app.ds",
+        concat!(
+            "fn main() -> int {\n",
+            "  const base = \"hello, dreamscript world\"\n",
+            "  match base.view(7, 12) {\n",
+            "    none => println(\"no view\")\n",
+            "    v => {\n",
+            "      println(\"${v.len()} ${v.char_at(0).unwrap_or('?')}\") \n",
+            "      println(\"${v.eq(\"dream\")} ${v.text()}\")\n",
+            "    }\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        ),
+    )]);
+    let out = run(&["run", &entry_of(&member)]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the member run exits 0: {}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "5 d\ntrue dream\n",
+        "the view members answer over the string and the view"
+    );
+    fs::remove_dir_all(&member).expect("the temp tree removes");
+
+    let bare = write_root("view-free", &std_manifest(), &[(
+        "app.ds",
+        "fn main() -> int {\n  view_slice(\"abc\", 0, 1)\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&bare)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the free spelling refuses over the core"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS4017") && err.contains("`v.slice(start, end)`"),
+        "the refusal names the member spelling: {err}"
+    );
+    fs::remove_dir_all(&bare).expect("the temp tree removes");
+
+    let linked = write_root("view-link", &std_manifest(), &[(
+        "app.ds",
+        "import @std (string_view)\n\nfn main() -> int {\n  0\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&linked)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the linked import refuses the selection"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS4021") && err.contains("already declares `string_view`"),
+        "the refusal names the shared declaration: {err}"
+    );
+    fs::remove_dir_all(&linked).expect("the temp tree removes");
+}
+
+/// The timed race rides the ambient core with the pair it bounds, so a
+/// std-declaring root serves it in the ambient band with no import: the
+/// member answers the first arrival under its deadline, while the
+/// linked selection refuses at the private race body's name (the core's
+/// private seam).
+#[test]
+fn a_std_declared_root_serves_the_select_member() {
+    let member = write_root("select-member", &std_manifest(), &[(
+        "app.ds",
+        concat!(
+            "fn main() -> int {\n",
+            "  const raced = [() => 5].select(500000000).err((e) => -1)\n",
+            "  println(\"raced ${raced}\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    )]);
+    let out = run(&["run", &entry_of(&member)]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the member run exits 0: {}",
+        text(&out.stderr)
+    );
+    assert_eq!(text(&out.stdout), "raced 5\n", "the select member answers");
+    fs::remove_dir_all(&member).expect("the temp tree removes");
+
+    let linked = write_root("select-link", &std_manifest(), &[(
+        "app.ds",
+        "import @std (select_race)\n\nfn main() -> int {\n  0\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&linked)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the linked import refuses the selection"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS4018") && err.contains("`select_race`"),
+        "the refusal names the non-exported seam: {err}"
+    );
+    fs::remove_dir_all(&linked).expect("the temp tree removes");
 }

@@ -62,12 +62,12 @@
 //!   `send`/`recv`/`close_conn` handlers reading its id word out to the raw `net_send`/`net_recv`/
 //!   `net_close` externs, the deinit closing the connection, and `net_close` total and idempotent
 //!   for the deinit pairing. The json face (`json`, `parse_json`, `to_json`, the typed readers) is
-//!   the @std package's own source (json.ds) and the string face (the pure string operations over
-//!   the core `concat`/`str` pair) its own (strings.ds), both composed back after the core for
-//!   every composing reading and into the @std bundle's core member. The failure taxonomy, by
-//!   contrast, is ambient-owned (`io_err`, `net_err`, `parse_err` — the discriminants the platform
-//!   natives answer), so the fallible reads (`read_file`, `parse_int`, the file face's reads)
-//!   return real success unions.
+//!   the @std package's own source (json.ds), composed back after the core for every composing
+//!   reading and into the @std bundle's core member; the pure string operations and the zero-copy
+//!   view sit on the scalar tiers' member tier in the core itself, so no composed face remains
+//!   beside the json one. The failure taxonomy, by contrast, is ambient-owned (`io_err`, `net_err`,
+//!   `parse_err` — the discriminants the platform natives answer), so the fallible reads
+//!   (`read_file`, `parse_int`, the file face's reads) return real success unions.
 //! * `max`/`min` are the int and float member pairs beside the ord-routed generic free pair in the
 //!   ambient core, so every registration carries them. Likewise `u32` is a distinct atom
 //!   (mixed-width arithmetic is the corpus's staged noise).
@@ -213,26 +213,6 @@ pub const JSON_FILE: &str = "std/json.ds";
 /// linked surface alone.
 pub const JSON_SOURCE: &str = include_str!("json.ds");
 
-/// The `@std` string face's file name: the pure string operations (the
-/// separator pair, the case pair, the checked slice and char read,
-/// the search family, the parses) that left the ambient core as the
-/// reserved package's own source. Like the json face it rides composed
-/// into the @std bundle's core member — the json face's free calls
-/// into it (`char_at`, `substring`, the parses) stay same-file there
-/// — not as the bundle's own member file.
-pub const STRINGS_FILE: &str = "std/strings.ds";
-
-/// The `@std` string face's text: each declaration names a builtin
-/// core native the lowering routes by name, so the package owns the
-/// spelling while the engine owns the seam. Both composing readings
-/// fold it back beside the core (the merged source and the entry
-/// script session's — the bare and UFCS spellings stay load-bearing),
-/// while a declaring graph binds the face through the linked surface
-/// alone. The declarations mint no atoms and no tags, so their
-/// relocation to the composed tail leaves the ambient's atom mint
-/// order and tag ids untouched.
-pub const STRINGS_SOURCE: &str = include_str!("strings.ds");
-
 /// The @std serialization driver face's file name: the two traits every
 /// format driver implements over its document type, the derive
 /// synthesis's closed target. Rides as the bundle's own member and
@@ -271,35 +251,26 @@ pub const ERROR_FILE: &str = "std/error.ds";
 pub const ERROR_SOURCE: &str = include_str!("error.ds");
 
 /// The @std bundle's core member: the shrunk core with the json face
-/// and the string face composed after it, the bundle's own
-/// `std/ambient.ds` — the package's self-contained first member (its
-/// own compile registers no ambient, so every name the faces resolve
-/// must live in the package, and their free seam calls — the json
-/// face's into the core's private collection externs, its string-face
-/// calls into the string face — must stay same-file).
-pub const BUNDLE_CORE_SOURCE: &str = concat!(
-    include_str!("ambient.ds"),
-    "\n",
-    include_str!("json.ds"),
-    "\n",
-    include_str!("strings.ds")
-);
+/// composed after it, the bundle's own `std/ambient.ds` — the
+/// package's self-contained first member (its own compile registers no
+/// ambient, so every name the face resolves must live in the package,
+/// and its free seam calls into the core's private collection and
+/// string externs must stay same-file).
+pub const BUNDLE_CORE_SOURCE: &str =
+    concat!(include_str!("ambient.ds"), "\n", include_str!("json.ds"));
 
 /// The session composition's ambient text: the shrunk core with the
-/// @std json and string faces and the bodied members composed after
-/// it — the implicit resolution every entry-session registration
-/// serves (`ds run`/`ds build` over the implicit `@std` graph, the
-/// `ds check` driver, and the LSP session), holding the bare
-/// load-bearing migrated names alive (the json spellings, the string
-/// spellings, and the derive walks included) while the data-shaped
-/// members stay bound through the linked surface. The merged
+/// @std json face and the bodied members composed after it — the
+/// implicit resolution every entry-session registration serves (`ds
+/// run`/`ds build` over the implicit `@std` graph, the `ds check`
+/// driver, and the LSP session), holding the bare load-bearing migrated
+/// names alive (the json spellings and the derive walks included) while
+/// the data-shaped members stay bound through the linked surface. The merged
 /// [`AMBIENT_SOURCE`] serves every undeclaring package registration.
 pub const AMBIENT_SESSION_SOURCE: &str = concat!(
     include_str!("ambient.ds"),
     "\n",
     include_str!("json.ds"),
-    "\n",
-    include_str!("strings.ds"),
     "\n",
     include_str!("bodied.ds"),
     "\n",
@@ -312,16 +283,14 @@ pub const AMBIENT_SESSION_SOURCE: &str = concat!(
 
 /// The ambient package member's text: the stdlib's checked declarations. The merged reading —
 /// stdlib surface. The merged reading — the core composed with the
-/// migrated @std json and string faces, the members, and the bodied
-/// members after it, so the sources are one namespace and every
-/// undeclaring registration keeps the exact pre-un-merge surface.
+/// migrated @std json face, the members, and the bodied members after
+/// it, so the sources are one namespace and every undeclaring
+/// registration keeps the exact pre-un-merge surface.
 /// Register it as a package member before the user's files.
 pub const AMBIENT_SOURCE: &str = concat!(
     include_str!("ambient.ds"),
     "\n",
     include_str!("json.ds"),
-    "\n",
-    include_str!("strings.ds"),
     "\n",
     include_str!("std_members.ds"),
     "\n",
@@ -343,8 +312,8 @@ pub const STD_PACKAGE_NAME: &str = "@std";
 
 /// The default `@std` package's bundle: the manifest (`@std` at the
 /// toolchain's own version, dependency-free) plus the bundle's core
-/// member (the shrunk ambient with the json and string faces composed
-/// into it), the codec face, the bodied members' file, and the
+/// member (the shrunk ambient with the json face composed into it),
+/// the codec face, the bodied members' file, and the
 /// migrated members' own source — the core beside the members so the
 /// package's own compile (which registers no ambient ahead of it)
 /// still resolves every name, the members' files the migration home
@@ -486,6 +455,8 @@ pub fn declared_rows() -> &'static DeclaredRows {
 
 #[cfg(test)]
 mod tests {
+    use ds_check::MethodOwner;
+
     use super::*;
 
     /// The ambient parses clean and collects with no duplicate definition:
@@ -858,10 +829,10 @@ mod tests {
             bundle_package.lookup_value("parse_json").is_some(),
             "`parse_json` lives in the bundle's core member (the composed face)"
         );
-        for name in ["trim", "substring", "char_at", "parse_int"] {
+        for name in ["trim", "substring", "char_at", "parse_int", "view_len"] {
             assert!(
                 bundle_package.lookup_value(name).is_some(),
-                "`{name}` lives in the bundle's core member (the composed string face)"
+                "`{name}` lives in the bundle's core member (the string face's private seam)"
             );
         }
         let diags = collect.add_file(&codec_ast);
@@ -1083,10 +1054,35 @@ mod tests {
                 "`{name}` left the shrunk core (the @std json face's own source)"
             );
         }
-        for name in ["join", "hex", "pad_left", "pad_right", "view_len"] {
+        for name in ["hex", "pad_left", "pad_right"] {
             assert!(
-                core_package.lookup_value(name).is_none(),
-                "`{name}` stayed in the @std string face's own source"
+                core_package.lookup_value(name).is_some(),
+                "the `{name}` seam rides the core (private, the member tier's routing)"
+            );
+            assert!(
+                core_package.method_candidates(name).next().is_some(),
+                "the `{name}` registers as a member"
+            );
+        }
+        // the view face: the private seams and the members they route,
+        // each member registered under its own receiver's tier
+        for (seam, member, owner) in [
+            ("view", "view", "string"),
+            ("view_len", "len", "string_view"),
+            ("view_char_at", "char_at", "string_view"),
+            ("view_slice", "slice", "string_view"),
+            ("view_eq", "eq", "string_view"),
+            ("view_text", "text", "string_view"),
+        ] {
+            assert!(
+                core_package.lookup_value(seam).is_some(),
+                "the `{seam}` seam rides the core (private, the member tier's routing)"
+            );
+            assert!(
+                core_package
+                    .method_candidates(member)
+                    .any(|id| matches!(&core_package.method(id).owner, MethodOwner::Inherent(t) if t.as_str() == owner)),
+                "the `{member}` registers as a member over `{owner}`"
             );
         }
         for name in [
@@ -1115,6 +1111,7 @@ mod tests {
             "pow",
             "abs",
             "str_fixed",
+            "join",
         ] {
             assert!(
                 core_package.lookup_value(name).is_some(),
@@ -1140,9 +1137,108 @@ mod tests {
         );
     }
 
+    /// The member-tier migration's audit: no free spelling stays an
+    /// exported declaration of the merged reading. The
+    /// fsys path face's `remove` and the generic `max`/`min` pair stay
+    /// exported as globals (a global op over a path, and the ord-routed
+    /// pair whose int and float members serve the disjoint receivers),
+    /// so neither is listed.
+    #[test]
+    fn no_retired_free_spelling_stays_exported() {
+        let mut files = ds_diag::Files::new();
+        let merged = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
+        let ast = ds_parse::parse(&files, merged).expect("the merged ambient parses");
+        let (package, _, diags) = ds_check::resolve_package(&[ast]);
+        assert!(
+            diags.is_empty(),
+            "the merged ambient resolves clean: {diags:?}"
+        );
+        for name in [
+            // the collection member tier
+            "get",
+            "set",
+            "push",
+            "clear",
+            "concat",
+            "len",
+            "first",
+            "map",
+            "filter",
+            "partition",
+            "reduce",
+            "cons",
+            "tail",
+            "collect",
+            "sort",
+            "sort_by",
+            "take",
+            "drop",
+            "enumerate",
+            "flatten",
+            "sum",
+            "fold",
+            "zip",
+            "join",
+            "firstof",
+            "interleave",
+            "select",
+            "keys",
+            "entries",
+            // the string face
+            "trim",
+            "parse_int",
+            "parse_float",
+            "split",
+            "substring",
+            "to_upper",
+            "to_lower",
+            "char_at",
+            "contains",
+            "index_of",
+            "replace",
+            // the float and int math families
+            "sqrt",
+            "sin",
+            "cos",
+            "tan",
+            "atan2",
+            "floor",
+            "ceil",
+            "round",
+            "trunc",
+            "ln",
+            "exp",
+            "pow",
+            "abs",
+            "str_fixed",
+            // the format family and the zero-copy view
+            "hex",
+            "pad_left",
+            "pad_right",
+            "view",
+            "view_len",
+            "view_char_at",
+            "view_slice",
+            "view_eq",
+            "view_text",
+        ] {
+            let exported: Vec<&str> = package
+                .defs()
+                .filter(|def| {
+                    def.name == name && def.vis.exported() && !def.kind.in_type_namespace()
+                })
+                .map(|def| def.name.as_str())
+                .collect();
+            assert!(
+                exported.is_empty(),
+                "`{name}` left the free surface for the member tier (still exported: {exported:?})"
+            );
+        }
+    }
+
     /// The two composing readings keep the load-bearing bare spellings:
     /// the entry script session's composition (the core with the json
-    /// and string faces and the bodied members back) keeps the bare
+    /// face and the bodied members back) keeps the bare
     /// spellings resolving while the data-shaped members stay
     /// link-bound, and the merged composition keeps the exact
     /// pre-un-merge surface, the composition order the consts pin.
@@ -1214,16 +1310,10 @@ mod tests {
                 "`{name}` stays link-bound in the session shape"
             );
         }
-        for name in ["join", "hex", "pad_left", "view_len"] {
-            assert!(
-                session_package.lookup_value(name).is_some(),
-                "the session composition keeps the string face's free `{name}`"
-            );
-        }
-        for name in ["trim", "parse_int", "substring", "contains"] {
+        for name in ["trim", "parse_int", "substring", "contains", "join"] {
             assert!(
                 session_package.method_candidates(name).next().is_some(),
-                "the session composition registers the string face's `{name}` member"
+                "the session composition registers the scalar tiers' `{name}` member"
             );
         }
 
@@ -1322,26 +1412,20 @@ mod tests {
             "index_of",
             "replace",
             "parse_float",
+            "join",
         ] {
             assert!(
                 merged_package.method_candidates(name).next().is_some(),
                 "the merged reading registers the `{name}` member (namespace-identical)"
             );
         }
-        for name in ["join", "hex", "pad_left", "view_len"] {
-            assert!(
-                merged_package.lookup_value(name).is_some(),
-                "the merged reading keeps the string face's free `{name}` (namespace-identical)"
-            );
-        }
         // the composition rules the consts pin: the session text is
-        // the core, the json face, the string face, the bodied file,
-        // the codec face, then the datetime face; the merged text the
+        // the core, the json face, the bodied file, the codec face,
+        // then the datetime face; the merged text the
         // same with the members' file before the bodied one
         let session_parts = [
             AMBIENT_CORE_SOURCE,
             JSON_SOURCE,
-            STRINGS_SOURCE,
             BODIED_SOURCE,
             CODEC_SOURCE,
             DATETIME_SOURCE,
@@ -1350,13 +1434,12 @@ mod tests {
         assert_eq!(
             AMBIENT_SESSION_SOURCE,
             session_parts.join("\n"),
-            "the session source is the core, the json file, the string face, the bodied file, \
-             then the codec face, then the error-box face, one newline between neighbors"
+            "the session source is the core, the json file, the bodied file, then the codec face, \
+             then the error-box face, one newline between neighbors"
         );
         let merged_parts = [
             AMBIENT_CORE_SOURCE,
             JSON_SOURCE,
-            STRINGS_SOURCE,
             STD_MEMBERS_SOURCE,
             BODIED_SOURCE,
             CODEC_SOURCE,
@@ -1366,9 +1449,8 @@ mod tests {
         assert_eq!(
             AMBIENT_SOURCE,
             merged_parts.join("\n"),
-            "the merged source is the core, the json file, the string face, the members' file, \
-             the bodied file, then the codec face, then the error-box face, one newline between \
-             neighbors"
+            "the merged source is the core, the json file, the members' file, the bodied file, \
+             then the codec face, then the error-box face, one newline between neighbors"
         );
     }
 }

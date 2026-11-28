@@ -5,19 +5,19 @@
 // view-refusals: stage: run
 // main: stage: run
 
-// The held cursor: construction inside the range, the length, the
-// checked char read, the composing slice, the equality against a whole
-// string, and the materializing text.
+// The held cursor: the string receiver's construction inside the range,
+// the length, the checked char read, the composing slice, the equality
+// against a whole string, and the materializing text.
 fn view_roundtrip() -> string {
   const base = "hello, dreamscript world"
-  match view(base, 7, 12) {
+  match base.view(7, 12) {
     none => "no view"
     v => {
-      if view_len(v) != 5 { return "wrong len" }
-      if view_char_at(v, 0).unwrap_or('?') != 'd' { return "wrong char" }
-      match view_slice(v, 0, 5) {
+      if v.len() != 5 { return "wrong len" }
+      if v.char_at(0).unwrap_or('?') != 'd' { return "wrong char" }
+      match v.slice(0, 5) {
         none => "no slice"
-        s => if view_eq(s, "dream") { view_text(s) } else { "content mismatch" }
+        s => if s.eq("dream") { s.text() } else { "content mismatch" }
       }
     }
   }
@@ -29,23 +29,23 @@ fn view_roundtrip() -> string {
 fn view_refusals() -> int {
   const base = "alpha"
   var refused = 0
-  match view(base, 0, 99) {
+  match base.view(0, 99) {
     none => refused += 1
     v => refused += 100
   }
-  match view(base, 3, 2) {
+  match base.view(3, 2) {
     none => refused += 1
     v => refused += 100
   }
-  const whole = view(base, 0, 5)
+  const whole = base.view(0, 5)
   match whole {
     none => refused += 100
     w => {
-      match view_slice(w, 2, 9) {
+      match w.slice(2, 9) {
         none => refused += 1
         s => refused += 100
       }
-      if view_char_at(w, 5).unwrap_or('!') != '!' { refused += 100 }
+      if w.char_at(5).unwrap_or('!') != '!' { refused += 100 }
     }
   }
   refused

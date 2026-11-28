@@ -18,13 +18,14 @@
 // (std/json.ds, the serialization substrate's interim step), composed
 // back after this core for every reading that does not declare the
 // dep, so the two stay namespace-identical while the migration runs.
-// The string face is the same shape again (std/strings.ds): the pure
-// string operations left as extern entries naming the builtin
-// natives, composed back after the json face, while the core string
-// face stays here (`str`, `concat`, the sort key and content hash,
-// the codepoint pair). The net face rides the file face's shape: the `net_handle` struct
+// The string face stays here entirely: the pure string operations, the
+// format family, and the zero-copy view are the scalar tiers' member
+// tier, and the core string face (`str`, `concat`, the sort key and
+// content hash, the codepoint pair) is their private routing seam, so
+// no composed face sits beside the json one. The net face rides the
+// file face's shape: the `net_handle` struct
 // below is the package's own linear connection handle, `net_connect`
-// answers it directly, and the ds-source `send`/`recv`/`close_conn`
+// answers `net_handle | net_err`, and the ds-source `send`/`recv`/`close_conn`
 // handlers read its id word out to the raw `net_send`/`net_recv`/
 // `net_close` externs, the deinit closing the connection.
 // Every extern here names a callee the lowering answers (a native, a
@@ -32,11 +33,10 @@
 // no table answers was the dead-name footgun this surface shed.
 // The library-boundary un-merge's first slice: this file is the shrunk
 // core — the members that migrated to the reserved @std package's own
-// source (std_members.ds, the demo residue, beside the json and string
-// faces' own files) left it, and the merged ambient every undeclaring
-// registration serves composes that member file back after this one,
-// so the two readings stay namespace-identical while the migration
-// runs.
+// source (std_members.ds, the demo residue, beside the json face's own
+// file) left it, and the merged ambient every undeclaring registration
+// serves composes that member file back after this one, so the two
+// readings stay namespace-identical while the migration runs.
 
 // The default platform: the `ds` CLI is this platform's
 // provider, and the checker verifies the package's world usage stays
@@ -325,6 +325,170 @@ impl string {
   fn replace (self, needle: string, with: string) -> string
 }
 
+// The format family: the members that render a scalar's text — the
+// int's lowercase hex digits and the string face's two alignments.
+// Each routes through the private seam below (a plain ds body, the
+// receiver feeding its first argument), so no free spelling of these
+// names survives outside this file.
+/// The int's format member.
+impl int {
+  /// The lowercase hex digits of the word; a negative value keeps its
+  /// sign.
+  fn hex (self) -> string
+}
+/// The string face's alignment members.
+impl string {
+  /// The text padded on the left to the width with the pad char; a
+  /// longer text answers itself.
+  fn pad_left (self, width: int, pad: char) -> string
+  /// The text padded on the right to the width with the pad char; a
+  /// longer text answers itself.
+  fn pad_right (self, width: int, pad: char) -> string
+}
+
+// The string's lowercased hex digits: the word's nibbles read out
+// over the codepoint reader, the digits' code points the scalars.
+fn hex (n: int) -> string {
+  if n < 0 {
+    return "-${hex(-n)}"
+  }
+  if n == 0 {
+    return "0"
+  }
+  var out = ""
+  var v = n
+  while v > 0 {
+    const nibble = v & 15
+    // the codepoint reader answers the char word; the digit codes are
+    // scalars, so the fallback never fires
+    const digit = char_of(if nibble < 10 { 48 + nibble } else { 87 + nibble }).unwrap_or('\0')
+    out = "${digit}${out}"
+    v = v >> 4
+  }
+  out
+}
+
+// The two alignments: the pad char repeated to the missing width, the
+// left one ahead of the text and the right one behind it.
+fn pad_left (s: string, width: int, pad: char) -> string {
+  const missing = width - len(s)
+  if missing <= 0 {
+    return s
+  }
+  var fill = ""
+  var i = 0
+  while i < missing {
+    fill = "${fill}${pad}"
+    i += 1
+  }
+  "${fill}${s}"
+}
+
+fn pad_right (s: string, width: int, pad: char) -> string {
+  const missing = width - len(s)
+  if missing <= 0 {
+    return s
+  }
+  var fill = ""
+  var i = 0
+  while i < missing {
+    fill = "${fill}${pad}"
+    i += 1
+  }
+  "${s}${fill}"
+}
+
+/// A zero-copy view: a counted share of a base string and the
+/// half-open char range [start, end) into it.
+pub struct string_view { s: string, start: int, end: int }
+
+// The zero-copy parsing face: the bounds-checked construction from the
+// string receiver and the view's own tier over it. The `s` field's Ref
+// word is a counted share, safe under precise counting with no model
+// change, and every position is a char index — the checked reads' own
+// vocabulary — so a view composes with `char_at` and `substring` with no
+// boundary translation and the range spells its two bounds instead of a
+// length. Construction validates the range against the base's char count
+// (the checked-API convention: the none member outside it, never
+// clamping and never a trap), the members answer without substring
+// allocation, and `text` is the one materializing door — a parser holds
+// cursors into a shared base and pays the copy only at the exit that
+// needs the text. Each member routes through the private seam below.
+/// The string's view constructor.
+impl string {
+  /// The validated view over the range, none outside the base's char
+  /// count.
+  fn view (self, start: int, end: int) -> string_view | none
+}
+/// The view's own member tier.
+impl string_view {
+  /// The view's char count.
+  fn len (self) -> int
+  /// The char at the view-relative index, none outside the view.
+  fn char_at (self, i: int) -> char | none
+  /// The inner view over a view-relative range, none outside this
+  /// view's bounds.
+  fn slice (self, start: int, end: int) -> string_view | none
+  /// Whether the view's text equals the string's, without allocation.
+  fn eq (self, other: string) -> bool
+  /// The view's text, materialized — the face's one allocating read.
+  fn text (self) -> string
+}
+
+// The view face's private seams: plain ds bodies, the receiver feeding
+// each member's first argument.
+fn view (s: string, start: int, end: int) -> string_view | none {
+  if start < 0 || end < start || end > len(s) { none }
+  else { string_view { s: s, start: start, end: end } }
+}
+
+fn view_len (v: string_view) -> int {
+  v.end - v.start
+}
+
+fn view_char_at (v: string_view, i: int) -> char | none {
+  if i < 0 || i >= v.end - v.start {
+    none
+  } else {
+    const c = char_at(v.s, v.start + i)
+    c
+  }
+}
+
+// The slice composes a further view: the range validated against this
+// view's own bounds, so the composed view can never fall off the base it
+// already sits inside.
+fn view_slice (v: string_view, start: int, end: int) -> string_view | none {
+  if start < 0 || end < start || v.start + end > v.end {
+    none
+  } else {
+    const inner = view(v.s, v.start + start, v.start + end)
+    inner
+  }
+}
+
+// The content equality against a whole string: the length read first,
+// then the char walk over both — no substring allocation on either side
+// of the compare.
+fn view_eq (v: string_view, other: string) -> bool {
+  if v.end - v.start != len(other) { return false }
+  var i = 0
+  var same = true
+  while i < v.end - v.start {
+    if char_at(v.s, v.start + i).unwrap_or('\0') != char_at(other, i).unwrap_or('\0') {
+      same = false
+    }
+    i += 1
+  }
+  same
+}
+
+// The materializing read back out: the one door that allocates, over a
+// range construction already validated.
+fn view_text (v: string_view) -> string {
+  substring(v.s, v.start, v.end).unwrap_or("")
+}
+
 // The collection face's member tier: the inherent members the
 // runtime seam lowers over the builtin collections. A member whose
 // parameter or answer spans the collection's own type variable has no
@@ -564,6 +728,46 @@ impl[t] list[fn() -> t] {
     }
     out
   }
+  /// The race under one deadline: the first arrival, or the deadline's
+  /// `timed_out` when no candidate answers in time. The losers are cut
+  /// at their parks with their kept deinits firing; an empty candidate
+  /// set parks the answers channel into the honest deadlock.
+  fn select (self, nanos: int) -> t | io_err::timed_out {
+    const candidates = self.len()
+    const answers = chan[t](candidates)
+    if candidates == 0 {
+      return answers.recv()
+    }
+    const _ = select_race(self, answers, nanos)
+    answers.recv_deadline(0)
+  }
+}
+
+// The bounded race's shared body: every candidate runs as its own racer
+// under the deadline; the first to settle deposits its answer into the
+// bounded answers channel and ends the race through the nursery's
+// first-failure door, which cuts the siblings at their parks with their
+// kept deinits firing; a candidate that outlives the deadline ends the
+// race through the same door carrying no answer. The cancel payload is a
+// bare marker — the answer rides the channel — carried on the ambient
+// `bool` member so the race needs no tag of its own; a free fn holds the
+// body because an impl member's body cannot match over its head
+// variable.
+fn select_race[t] (thunks: list[fn() -> t], answers: chan[t], nanos: int) -> bool | none {
+  const _ = nursery {
+    for x in thunks {
+      spawn {
+        match timeout(nanos, x) {
+          timed_out => cancel(true)
+          v => {
+            answers.send(v)
+            cancel(true)
+          }
+        }
+      }
+    }
+  }
+  none
 }
 
 // The int list's own total, the reduce seam's specialized member: the
@@ -574,6 +778,18 @@ impl list[int] {
   fn sum (self) -> int {
     self.reduce(0, (a: int, x: int) => a + x)
   }
+}
+
+// The string list's separator spelling: `join` renders the neighbors'
+// texts around the separator, the empty list answering the empty one.
+// The separator is the ordinary tagged `char | string` union (a char
+// the integer slot's code point, a string the text Ref) and the native
+// reads that payload back, so the call stages the union's span.
+/// The string list's separator spelling.
+impl list[string] {
+  /// The list's texts rendered around the separator; the empty list
+  /// answers the empty string.
+  fn join (self, sep: char | string) -> string
 }
 
 // The channel face: the net handle's plain receiver discipline (the
@@ -605,8 +821,8 @@ impl[t] chan[t] {
   fn recv_deadline (self, nanos: int) -> t | io_err::timed_out
 }
 
-// The arena face (the read-side aliasing container): every member
-// takes the `mut` window over the arena's own word (the one
+// The arena face (the read-side aliasing container): the mutating members
+// take the `mut` window over the arena's own word (the one
 // exclusively-held owner mutates and reads; handles cross calls as
 // plain copyable ints). `insert` answers the packed handle, `remove`
 // the tombstone (the slot's generation bumping at the removal, every
@@ -615,7 +831,10 @@ impl[t] chan[t] {
 // own — a mutating native on the shared-count answer copies, so
 // building cyclic graphs through `at` answers is dead for reference
 // elements until the read-side aliasing round — and a dangling handle
-// traps deterministically at either member.
+// traps deterministically at either member. `ref` mints the checked
+// reference to the element behind a live handle, remembering the slot
+// instead of copying it (the same check `at` runs); see the reference
+// type below for the read the mint grants.
 /// The arena's member tier.
 impl[t] arena[t] {
   /// Stores one element, answering its packed handle.
@@ -624,8 +843,23 @@ impl[t] arena[t] {
   fn remove (mut self, h: int) -> ()
   /// The element behind a live handle; a stale handle traps.
   fn at (mut self, h: int) -> t
+  /// The checked reference to the element behind a live handle, minted
+  /// through the same check `at` runs and copying nothing.
+  fn ref (self, h: int) -> ref[t]
   /// The element count.
   fn len (self) -> int
+}
+
+// The checked reference's member tier: the one read the read-side grant
+// carries, and no write surface beside it.
+/// The checked reference's member tier.
+impl[t] ref[t] {
+  /// The element the reference names, read under the O(1) check: a
+  /// removed slot or a reused arena object id traps deterministically
+  /// instead of naming a reused element. The answer borrows its words —
+  /// no count moves — so its reach is the enclosing statement, ending
+  /// at the first `mut` window over the arena.
+  fn deref (self) -> t
 }
 
 // The owning container's member tier: the runtime seam lowers over the
@@ -719,6 +953,22 @@ pub struct chan[t]
 /// The handle-addressed slot array: insert answers a packed
 /// handle, a stale handle traps.
 pub struct arena[t]
+
+// The checked reference: one live arena element named without copying
+// it. Two plain scalar slots (the arena object id with the element's
+// slot index, the arena object's identity mint with the slot's
+// remembered generation), so a reference carries no count of its own
+// and copies freely. The mint exists because object ids are reused: a
+// reference names which arena object it was minted against, not merely
+// where that object sat. The deref is the checked read — the arena's
+// identity mint and the slot's generation both have to agree, so a
+// removed element or a replaced arena traps deterministically instead
+// of ever reading a stale slot, and a write through a reference
+// refuses. The domain is the arena's owning fiber: a type whose
+// transitive mention carries a reference refuses at every cross-fiber
+// seam.
+/// The checked reference to one live arena element.
+pub struct ref[t]
 
 // The owning container: the explicit pointer to one heap-held value —
 // the recursion spelling a self-containing field refuses inline. One
@@ -814,17 +1064,17 @@ pub tag parse_err { pos: int }
 pub tag utf8_err
 
 // The file face: the package-owned linear handle over the fsys
-// capability. `open_file` answers this type directly (its one inline word is
-// the handle), while `read_exact` and `close_file` are ds-source
-// handlers over the raw `read_raw`/`close_raw` externs — a native
-// call cannot borrow a deinit-carrying argument, so the handlers read
-// the fd word out and hand the raw seam an int. The deinit closes the
-// handle (a file binding dropped without an explicit close_file still ends
-// clean), and `close_raw` is idempotent because the deinit may fire on
-// a handle the owner already closed. The handle word is an opaque
-// table key, never the OS descriptor, and `read_exact` answers
-// `bytes | io_err` (the read's payload is one immutable byte string,
-// one counted block per read).
+// capability. `open_file` answers `file_handle | io_err` (the handle's
+// one inline word on the success arm), while `read_exact` and
+// `close_file` are ds-source handlers over the raw `read_raw`/
+// `close_raw` externs — a native call cannot borrow a deinit-carrying
+// argument, so the handlers read the fd word out and hand the raw seam
+// an int. The deinit closes the handle (a file binding dropped without
+// an explicit close_file still ends clean), and `close_raw` is
+// idempotent because the deinit may fire on a handle the owner already
+// closed. The handle word is an opaque table key, never the OS
+// descriptor, and `read_exact` answers `bytes | io_err` (the read's
+// payload is one immutable byte string, one counted block per read).
 /// The linear file handle; the deinit closes it.
 pub struct file_handle: ~Copyable {
   fd: int
@@ -833,13 +1083,12 @@ pub struct file_handle: ~Copyable {
 
 // The net face: the same shape over the net capability — the
 // package-owned linear handle whose one inline word is the connection
-// table's key. `net_connect` answers this type directly (the total
-// spelling, since the handle is deinit-carrying), while `send`,
-// `recv`, and `close_conn` are ds-source handlers over the raw
-// `net_send`/`net_recv`/`net_close` externs — a native call cannot
-// borrow a deinit-carrying argument, so the handlers read the id word
-// out and hand the raw seams an int, the fallible reads answering the
-// `net_err` union. The deinit closes the connection
+// table's key. `net_connect` answers `net_handle | net_err` directly,
+// while `send`, `recv`, and `close_conn` are ds-source handlers over
+// the raw `net_send`/`net_recv`/`net_close` externs — a native call
+// cannot borrow a deinit-carrying argument, so the handlers read the
+// id word out and hand the raw seams an int, the fallible reads
+// answering the `net_err` union. The deinit closes the connection
 // (a binding dropped without an explicit close_conn still ends clean),
 // and `net_close` is idempotent because the deinit may fire on a
 // handle the owner already closed. The handle word is an opaque table
@@ -939,6 +1188,14 @@ extern fn arena_new[t] () -> arena[t]
 extern fn arena_insert[t] (a: mut arena[t], x: t) -> int
 extern fn arena_remove[t] (a: mut arena[t], h: int) -> ()
 extern fn arena_at[t] (a: mut arena[t], h: int) -> t
+// The checked reference's native face: `arena_ref` mints through the
+// live-slot check `arena_at` runs (remembering the slot instead of
+// copying the element), and `ref_deref` runs the O(1) check and
+// answers the element's words borrowed — no count moves on the read
+// side, the arena's own edge keeping the words alive for the answer's
+// reach.
+extern fn arena_ref[t] (a: arena[t], h: int) -> ref[t]
+extern fn ref_deref[t] (r: ref[t]) -> t
 // The bytes collection's native face: `bytes_of` is the construction
 // seam (the `list[byte]` bridge in — one payload byte per element word),
 // `byte_list` the bridge back out (one word per byte), `byte_at`
@@ -1075,23 +1332,23 @@ impl int {
 // `concat` member above routes its calls here, and the bytes show body
 // below calls it — the core body's same-file call pins it here. The
 // seam is the native the operator lowers through directly, so the
-// private spelling never leaves this file. The pure string
-// operations over the face (the checked slice and char read, the
-// case pair, the separator pair, the search family, the parses) are
-// the @std string face's own source (std/strings.ds), composed back
-// after the json face for every reading that does not declare the
-// dep.
+// private spelling never leaves this file. The pure string operations
+// over the face (the checked slice and char read, the case pair, the
+// separator pair, the search family, the parses) are the string type's
+// member tier above, their own externs below.
 extern fn concat (a: string, b: string) -> string
 // The pure string operations' native seams, the member tier's own
 // natives beside the `concat` one: the string-receiving free spellings
-// the @std string face once served retired to the string type's member
-// tier (the impl above), so these externs are the private routing
-// seams their calls lower through — the composed readings keep the
-// face's own free calls same-file with them.
+// retired to the string type's member tier (the impl above), so these
+// externs are the private routing seams their calls lower through —
+// same-file here, invisible to every other file.
 extern fn trim (s: string) -> string
 extern fn parse_int (s: string) -> int | parse_err
 extern fn parse_float (s: string) -> float | parse_err
 extern fn split (s: string, sep: char | string) -> list[string]
+// The string list's separator seam beside them: the `join` member over
+// `list[string]` routes here, the receiver feeding the first argument.
+extern fn join (parts: list[string], sep: char | string) -> string
 extern fn substring (s: string, start: int, end: int) -> string | none
 extern fn to_upper (s: string) -> string
 extern fn to_lower (s: string) -> string
@@ -1249,9 +1506,9 @@ pub extern fn mkdir (path: string) -> () | io_err
 pub extern fn remove (path: string) -> () | io_err
 /// The entry's byte count, or its io failure.
 pub extern fn fs_size (path: string) -> int | io_err
-/// Opens the path's file, answering the linear handle; a failed
-/// open halts.
-pub extern fn open_file (path: string) -> file_handle
+/// Opens the path's file, answering the linear handle or its io
+/// failure.
+pub extern fn open_file (path: string) -> file_handle | io_err
 /// Reads up to n bytes from the raw descriptor, or its io failure.
 pub extern fn read_raw (fd: int, n: int) -> bytes | io_err
 /// Closes the raw descriptor, idempotently.
@@ -1317,8 +1574,8 @@ pub extern fn proc_run (cmd: string, args: list[string]) -> int | io_err
 /// Ends the process with the status; never answers.
 pub extern fn exit (code: int) -> never
 /// Connects to the host and port, answering the linear
-/// connection handle; a failed connect halts.
-pub extern fn net_connect (host: string, port: int) -> net_handle
+/// connection handle or its net failure.
+pub extern fn net_connect (host: string, port: int) -> net_handle | net_err
 /// Sends the text over the connection, or its net failure.
 pub extern fn net_send (conn: int, data: string) -> () | net_err
 /// Reads up to the byte count from the connection, or its net
@@ -1353,9 +1610,7 @@ pub extern fn map_err[t, e, e2] (x: t | e, f: fn(e) -> e2) -> t | e2
 // the value staying owned by its binding (the deinit closes what an
 // explicit `close_file` already closed, idempotently). The read's
 // failure rides the io_err union out to the caller, so `?`, the
-// `.ok`/`.err` handlers, is-narrowing, and match all extract it; the
-// total spelling stays `open_file`'s alone, since `file_handle` is
-// deinit-carrying and a union member that declares a deinit refuses.
+// `.ok`/`.err` handlers, is-narrowing, and match all extract it.
 /// Reads up to n bytes from the file, or its io failure.
 pub fn read_exact (f: file_handle, n: int) -> bytes | io_err {
   const b = read_raw(f.fd, n)
@@ -1377,9 +1632,8 @@ pub fn close_file (f: file_handle) -> () {
 // mapping), so `?`, the `.err` handler, is-narrowing, and match extract
 // a real enum case — and they bind their answer before returning it: a
 // trailing call would sit in tail position and a tail call to a
-// fallible native refuses. `net_connect` keeps the total spelling for
-// `open_file`'s own reason: the handle is deinit-carrying, so a union
-// member holding it refuses.
+// fallible native refuses. `open_file` and `net_connect` ride the
+// same union, the handle's success arm the union's member.
 /// Sends the text over the connection, or its net failure.
 pub fn send (h: net_handle, data: string) -> () | net_err {
   const sent = net_send(h.conn, data)
@@ -1402,19 +1656,15 @@ pub fn close_conn (h: net_handle) -> () {
 // The net face's server half: the same
 // discipline as the connection half over the package-owned linear
 // `net_listener`, whose one inline word is the listener table's key.
-// `net_listen` answers this type directly — the total spelling for
-// `net_connect`'s own reason (the handle is deinit-carrying, so a union
-// member holding it refuses), so a failed bind prints the net error
-// line and halts — and `accept` is a ds-source handler over the raw
-// `net_accept` extern, reading the id word out the way `send`/`recv`
-// do (a native call cannot borrow a deinit-carrying argument) and
-// answering the connection half's own `net_handle`: the accepted
-// connection registers like a connecting one, so it owns that face in
-// full. `accept` keeps the total spelling for the same reason, so a
-// failed accept (the configured wait's bound expiring with no pending
-// connection among its classes) halts on the net error line too; a
-// non-halting accept needs a union member holding a deinit-carrying
-// handle, which the checker refuses (an open author question). The deinit
+// `net_listen` answers the listener or its net failure — a failed bind
+// returns its class instead of halting — and `accept` is a ds-source
+// handler over the raw `net_accept` extern, reading the id word out
+// the way `send`/`recv` do (a native call cannot borrow a
+// deinit-carrying argument) and answering the connection half's own
+// `net_handle` or its net failure: the accepted connection registers
+// like a connecting one, so it owns that face in full. A failed accept
+// (the configured wait's bound expiring with no pending connection
+// among its classes) rides the same union. The deinit
 // closes the listener (a binding dropped without an explicit
 // close_listener still ends clean), and `net_listener_close` is
 // idempotent because the deinit may fire on a handle the owner already
@@ -1425,12 +1675,12 @@ pub struct net_listener: ~Copyable {
   lid: int
   deinit { net_listener_close(self.lid) }
 }
-/// Binds the host and port, answering the listener; a failed
-/// bind halts.
-pub extern fn net_listen (host: string, port: int) -> net_listener
+/// Binds the host and port, answering the listener or its net
+/// failure.
+pub extern fn net_listen (host: string, port: int) -> net_listener | net_err
 /// Accepts one connection over the listener id, answering its
-/// handle; a failed accept halts.
-pub extern fn net_accept (lid: int) -> net_handle
+/// handle or the net failure.
+pub extern fn net_accept (lid: int) -> net_handle | net_err
 /// Closes the listener id, idempotently.
 pub extern fn net_listener_close (lid: int) -> ()
 /// The listener's bound local address, "host:port".
@@ -1443,16 +1693,14 @@ pub extern fn net_local_addr (lid: int) -> string
 // own. The host pins the identity (no default exists, a server
 // certificate being the host's own), the unprovisioned call answering
 // its own net_err; the tls-omitting host keeps the op unserved. The
-// total spelling `accept` keeps is this op's too (the handle is
-// deinit-carrying, so a union member holding it refuses), so a failed
-// accept or handshake halts on the net error line; a non-halting
-// upgrade needs the same optional-over-linear union seam.
-/// Accepts one connection and upgrades it over TLS; a failed
-/// accept or handshake halts.
-pub extern fn net_accept_tls (lid: int) -> net_handle
+// upgrade answers the accepted `net_handle` or its net failure like
+// the plain accept.
+/// Accepts one connection and upgrades it over TLS, answering its
+/// handle or the net failure.
+pub extern fn net_accept_tls (lid: int) -> net_handle | net_err
 /// Accepts one connection over the listener, answering its
-/// handle; a failed accept halts.
-pub fn accept (l: net_listener) -> net_handle {
+/// handle or the net failure.
+pub fn accept (l: net_listener) -> net_handle | net_err {
   const conn = net_accept(l.lid)
   conn
 }
@@ -1474,22 +1722,19 @@ pub fn local_addr (l: net_listener) -> string {
 }
 // The listener's tls upgrade: the raw seam's id word out the same way
 // `accept` reads it, answering the upgraded connection's own
-// `net_handle` — the total spelling the raw extern keeps, a failed
-// accept or handshake halting on the net error line.
-/// Accepts and upgrades one connection over the listener; a
-/// failed accept or handshake halts.
-pub fn accept_tls (l: net_listener) -> net_handle {
+// `net_handle` or the net failure the accept or handshake raised.
+/// Accepts and upgrades one connection over the listener, answering
+/// its handle or the net failure.
+pub fn accept_tls (l: net_listener) -> net_handle | net_err {
   const conn = net_accept_tls(l.lid)
   conn
 }
 
 // The process face's capture half: the same discipline as the other
 // handle faces over the package-owned linear `proc_handle`, whose one
-// inline word is the process table's key. `proc_spawn` answers this
-// type directly — the total spelling for the same reason every
-// deinit-carrying handle keeps it (a union member holding one
-// refuses), so a failed spawn prints the io error line and halts —
-// and the child's standard input, output, and error ride pipes, so
+// inline word is the process table's key. `proc_spawn` answers
+// `proc_handle | io_err` directly, and the child's standard input,
+// output, and error ride pipes, so
 // `write` hands the child input (the pipe staying open across calls
 // until `close_in` ends it) while `read_out` takes its captured
 // output and `read_err` its captured diagnostics, one read of at most
@@ -1516,8 +1761,8 @@ pub struct proc_handle: ~Copyable {
   deinit { proc_close(self.id) }
 }
 /// Spawns the child over the argument list with piped streams,
-/// answering its handle; a failed spawn halts.
-pub extern fn proc_spawn (cmd: string, args: list[string]) -> proc_handle
+/// answering its handle or its io failure.
+pub extern fn proc_spawn (cmd: string, args: list[string]) -> proc_handle | io_err
 /// Hands the child the text on its stdin, or the io failure.
 pub extern fn proc_write (pid: int, data: string) -> () | io_err
 /// Reads up to the byte count of the child's captured output,

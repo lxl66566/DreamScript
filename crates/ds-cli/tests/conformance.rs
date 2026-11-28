@@ -12,7 +12,11 @@
 //! multi-package corpus (conformance/packages/) composes producer and
 //! consumer through the same binary paths.
 
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use ds_check::corpus::{item_stages, stages};
 use ds_diag::Files;
@@ -541,5 +545,41 @@ fn the_float_surface_answers_the_family_and_the_ordering_pair() {
     run_golden(
         "float_surface.ds",
         "unary true\nlimits true\norder true\nnan true\ngeneric nan true\n",
+    );
+}
+
+/// The corpus index's file list names every single-file corpus file
+/// and nothing else: the table's first column and `conformance/*.ds`
+/// are one set, so a corpus file without a row fails here instead of
+/// drifting silently, and a removed file leaves no stale row.
+#[test]
+fn the_readme_file_list_names_every_corpus_file() {
+    let root = ds_corpus_path::dir();
+    let readme =
+        fs::read_to_string(root.join("README.md")).expect("conformance/README.md is checked in");
+    let mut rows: Vec<String> = readme
+        .lines()
+        .filter_map(|line| line.strip_prefix("| "))
+        .filter_map(|line| line.split('|').next())
+        .map(str::trim)
+        .filter(|cell| Path::new(cell).extension().is_some_and(|ext| ext == "ds"))
+        .map(str::to_owned)
+        .collect();
+    let mut files: Vec<String> = fs::read_dir(&root)
+        .expect("the corpus directory reads")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter_map(|path| {
+            (path.extension().is_some_and(|ext| ext == "ds"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    rows.sort();
+    files.sort();
+    let unlisted: Vec<&String> = files.iter().filter(|file| !rows.contains(file)).collect();
+    let orphaned: Vec<&String> = rows.iter().filter(|row| !files.contains(row)).collect();
+    assert!(
+        unlisted.is_empty() && orphaned.is_empty(),
+        "the file list and conformance/*.ds disagree: unlisted {unlisted:?}, rows without a file \
+         {orphaned:?}"
     );
 }
