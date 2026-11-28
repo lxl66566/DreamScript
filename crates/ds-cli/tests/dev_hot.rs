@@ -1227,16 +1227,24 @@ fn a_parked_accept_wakes_at_the_watch_windows_pump() {
     for _ in 0..8 {
         let port = free_port();
         let source = format!(
-            "fn main() {{\n  const l = net_listen(\"127.0.0.1\", {port})\n  \
-             println(\"listening\")\n  const c = accept(l)\n  println(\"accepted\")\n  0\n}}\n"
+            "fn main() {{\n  const l = net_listen(\"127.0.0.1\", {port})\n  match l {{\n    \
+             timeout => println(\"bind failed\")\n    refused => println(\"bind failed\")\n    \
+             addr_in_use => println(\"bind failed\")\n    reset => println(\"bind failed\")\n    \
+             net_other {{ msg }} => println(\"bind failed\")\n    l => {{\n      \
+             println(\"listening\")\n      const c = accept(l)\n      match c {{\n        timeout \
+             => println(\"accept failed\")\n        refused => println(\"accept failed\")\n        \
+             addr_in_use => println(\"accept failed\")\n        reset => println(\"accept \
+             failed\")\n        net_other {{ msg }} => println(\"accept failed\")\n        _ => \
+             println(\"accepted\")\n      }}\n    }}\n  }}\n}}\n"
         );
         swap_source(&prog, &source).expect("the source writes");
         let mut dev = Dev::spawn(&prog, 50);
         let listening = dev.line();
         if listening != "listening" {
-            // a stolen port halts the failed bind before the park: re-pick
+            // a stolen port answers the bind's failure arm before the
+            // park: re-pick
             assert!(
-                listening.contains("net error:"),
+                listening.contains("bind failed"),
                 "the first round prints or halts: {listening}"
             );
             dev.kill();

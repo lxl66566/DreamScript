@@ -294,10 +294,10 @@ fn a_saved_dep_serves_a_package_run_and_build() {
             },
             Dep {
                 name: "@lib".to_owned(),
-                content_hash: Hash128::compute(LIB_MEMBER.as_bytes()),
+                content_hash: lib_id,
             },
         ],
-        "the writer records the ambient and the resolved package's identities"
+        "the writer records the ambient and the package's transitive bundle identity"
     );
     assert_eq!(module.name(), "app");
 
@@ -429,9 +429,10 @@ fn a_warm_package_run_serves_the_dep_members_from_the_cache() {
     );
     assert_eq!(
         run_artifacts(&cache).len(),
-        10,
-        "the repinned resolution re-keys the root, both graph dep members, and the moved member's \
-         shared artifact"
+        11,
+        "the repinned resolution re-keys the root, both graph dep members, and both shared \
+         artifacts: the middle package's row moves with the transitive identity although its own \
+         member bytes stayed"
     );
 
     let (ok, warm_two, err) = ds_debug(&cache, &["run", "--print-result", entry]);
@@ -468,7 +469,7 @@ fn a_warm_package_run_serves_the_dep_members_from_the_cache() {
         2,
         "the original member artifacts remain: {err}"
     );
-    assert_eq!(run_artifacts(&cache).len(), 10, "nothing rewrites");
+    assert_eq!(run_artifacts(&cache).len(), 11, "nothing rewrites");
 
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -543,10 +544,7 @@ fn a_built_artifact_runs_through_the_walk_on_the_shared_dep_tier() {
 /// An edited dep re-keys the bare artifact walk: the edit moves the
 /// demanded dep's own member bytes, so the rebuilt artifact's link for
 /// it re-keys and the new content serves, while the old artifact's own
-/// world stays cached under its own identities and keeps running. The
-/// re-keying rides on the dep rows' member identities — an edit deeper
-/// in the graph that leaves the demanded member's bytes unmoved keeps
-/// the row, and is outside this test's claim.
+/// world stays cached under its own identities and keeps running.
 #[test]
 fn an_edited_dep_rekeys_the_bare_artifact_walk() {
     let (work, lib_id) = fixtures("barewalk-rekey");
@@ -568,7 +566,7 @@ fn an_edited_dep_rekeys_the_bare_artifact_walk() {
     assert!(ok, "the build exits 0 (stderr: {err})");
 
     // the edit: @lib's own member bytes move as a version bump and the
-    // root repins, so the moved member identity re-keys every tier the
+    // root repins, so the moved bundle identity re-keys every tier the
     // walk names
     let lib_member_v2 = LIB_MEMBER.replace("base() + n", "base() + n + 1");
     let deep_id = bundle_identity(&deep_manifest(), &[("deep.ds", DEEP_MEMBER)]);
@@ -612,6 +610,108 @@ fn an_edited_dep_rekeys_the_bare_artifact_walk() {
     let old = old_artifact.to_str().expect("temp path is UTF-8");
     let (ok, out, err) = ds(&["run", "--print-result", old]);
     assert!(ok, "the old artifact keeps its own world (stderr: {err})");
+    assert_eq!(out, "hi\n42\n");
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A transitive-only repin keeps the bare walk's worlds apart: the
+/// deepest package's content moves while the middle package's own
+/// member bytes stay, so only the transitive bundle identity tells the
+/// two compiles of that member apart. The shared tier holds both worlds
+/// under their own keys and each artifact runs the world its own dep
+/// rows pin, and an artifact run where its world was never compiled
+/// refuses naming the fill instead of serving whichever world compiled
+/// first.
+#[test]
+fn a_transitive_only_repin_keeps_the_bare_walks_worlds_apart() {
+    let work = temp_dir("barewalk-transitive");
+    let first = work.join("cache-first");
+    let second = work.join("cache-second");
+    for cache in [&first, &second] {
+        fs::create_dir_all(cache).expect("the private cache creates");
+    }
+    // world one into both caches: the bundles the resolution reads and,
+    // through the run below, the shared tier each artifact's walk reads
+    let lib_id = warm_fixtures(&work, &first);
+    let world_one = work.join("deep");
+    let lib_one = work.join("lib");
+    for cache in [&first, &second] {
+        save_into(cache, &world_one);
+        save_into(cache, &lib_one);
+    }
+    let root = write_root(&work, &root_manifest(lib_id, false), ROOT_SOURCE);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    for cache in [&first, &second] {
+        let (ok, out, err) = ds_env(cache, None, &["run", "--print-result", entry]);
+        assert!(ok, "the first world's run exits 0 (stderr: {err})");
+        assert_eq!(out, "hi\n42\n");
+    }
+    let old_artifact = work.join("old.dsmod");
+    let (ok, _, err) = ds_env(&first, None, &[
+        "build",
+        entry,
+        "--out",
+        old_artifact.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the first world's build exits 0 (stderr: {err})");
+
+    // the transitive-only repin: @deep's member moves, @lib's own
+    // member bytes stay, its manifest repins @deep and the root repins
+    // @lib — so @lib's row moves only through its bundle identity
+    let deep_two = DEEP_MEMBER.replace("21", "22");
+    let deep_two_dir = work.join("deep-two");
+    write_pkg(&deep_two_dir, &deep_manifest(), &[("deep.ds", &deep_two)]);
+    let deep_two_id = bundle_identity(&deep_manifest(), &[("deep.ds", &deep_two)]);
+    let lib_two_manifest = lib_manifest(deep_two_id);
+    let lib_two_dir = work.join("lib-two");
+    write_pkg(&lib_two_dir, &lib_two_manifest, &[(
+        "helper.ds",
+        LIB_MEMBER,
+    )]);
+    let lib_two_id = bundle_identity(&lib_two_manifest, &[("helper.ds", LIB_MEMBER)]);
+    assert_ne!(lib_two_id, lib_id, "the repinned pin names another bundle");
+    // world two lands in the first cache alone: the second cache keeps
+    // world one only, the shape a bare artifact meets off its builder
+    save_into(&first, &deep_two_dir);
+    save_into(&first, &lib_two_dir);
+    let root_two = write_root(&work, &root_manifest(lib_two_id, false), ROOT_SOURCE);
+    let entry_two = root_two.join("app.ds");
+    let entry_two = entry_two.to_str().expect("temp path is UTF-8");
+    let new_artifact = work.join("new.dsmod");
+    let (ok, _, err) = ds_env(&first, None, &[
+        "build",
+        entry_two,
+        "--out",
+        new_artifact.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the second world's build exits 0 (stderr: {err})");
+
+    // both worlds live in the first cache: each artifact runs the world
+    // its own rows pin
+    let old = old_artifact.to_str().expect("temp path is UTF-8");
+    let new = new_artifact.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&first, None, &["run", "--print-result", new]);
+    assert!(ok, "the rebuilt artifact runs (stderr: {err})");
+    assert_eq!(
+        out, "hi\n43\n",
+        "the rebuilt artifact answers its own transitive world"
+    );
+    let (ok, out, err) = ds_env(&first, None, &["run", "--print-result", old]);
+    assert!(ok, "the old artifact still runs (stderr: {err})");
+    assert_eq!(out, "hi\n42\n", "the old artifact keeps its own world");
+
+    // the second cache never compiled world two: the artifact refuses
+    // loudly naming the fill, and world one's artifact still runs there
+    let (ok, _, err) = ds_env(&second, None, &["run", "--print-result", new]);
+    assert!(!ok, "a world nothing compiled refuses");
+    assert!(
+        err.contains("run or build the package beside its manifest once"),
+        "the refusal names the fill: {err}"
+    );
+    let (ok, out, err) = ds_env(&second, None, &["run", "--print-result", old]);
+    assert!(ok, "the first world's artifact runs there (stderr: {err})");
     assert_eq!(out, "hi\n42\n");
 
     fs::remove_dir_all(&work).expect("the temp tree removes");
@@ -920,8 +1020,8 @@ fn a_multi_member_package_composes_one_module() {
             "}\n",
         ),
     );
-    // the composed identity the writer records: the ascending-path fold
-    // over the members, not any single member's text hash
+    // the members' composed fold, kept as the negative against the row's
+    // identity: the writer records the dep's transitive bundle hash
     let folded = {
         let mut buffer = Vec::new();
         for (path, text) in members {
@@ -952,10 +1052,11 @@ fn a_multi_member_package_composes_one_module() {
         module.deps(),
         &[Dep {
             name: "@wide".to_owned(),
-            content_hash: folded,
+            content_hash: wide_id,
         }],
-        "the writer records the composed member identity"
+        "the writer records the dep's transitive bundle identity"
     );
+    assert_ne!(folded, wide_id, "the member fold is not the row's identity");
     assert_ne!(
         folded,
         Hash128::compute(a_member.as_bytes()),
@@ -1350,7 +1451,7 @@ version = \"0.1.0\"
 ",
             "  println(greeting)
 ",
-            "  println(join([\"a\", \"b\"], initial))
+            "  println([\"a\", \"b\"].join(initial))
 ",
             "  println(\"ratio = ${ratio}\")
 ",
@@ -1410,7 +1511,7 @@ version = \"0.1.0\"
 ",
             "  println(w.greeting)
 ",
-            "  println(join([\"a\", \"b\"], w.initial))
+            "  println([\"a\", \"b\"].join(w.initial))
 ",
             "  println(\"ratio = ${w.ratio}\")
 ",
@@ -3661,10 +3762,10 @@ fn a_package_run_serves_the_script_cache_across_runs() {
             },
             Dep {
                 name: "@lib".to_owned(),
-                content_hash: Hash128::compute(LIB_MEMBER.as_bytes()),
+                content_hash: lib_id,
             },
         ],
-        "the run-path writer records the ambient and the resolved package's identities"
+        "the run-path writer records the ambient and the package's bundle identity"
     );
 
     fs::remove_dir_all(&work).expect("the temp tree removes");
@@ -4929,14 +5030,18 @@ fn a_pub_import_reexport_crosses_the_middle_package() {
             },
             Dep {
                 name: "@lib".to_owned(),
-                content_hash: Hash128::compute(REEXPORT_LIB_MEMBER.as_bytes()),
+                content_hash: lib_id,
             },
             Dep {
                 name: "@deep".to_owned(),
-                content_hash: Hash128::compute(REEXPORT_DEEP_MEMBER.as_bytes()),
+                content_hash: bundle_identity(&deep_manifest(), &[(
+                    "deep.ds",
+                    REEXPORT_DEEP_MEMBER
+                )]),
             },
         ],
-        "the writer records the declared rows and the re-export's origin"
+        "the writer records the declared rows and the re-export's origin at their bundle \
+         identities"
     );
 
     // the private import's binding never joins the surface: a root
@@ -5258,9 +5363,12 @@ fn a_cross_module_tail_transfer_runs_a_ten_million_hop_loop_over_a_linked_packag
         module.deps(),
         &[Dep {
             name: "@tloop".to_owned(),
-            content_hash: Hash128::compute(TAIL_LOOP_MEMBER.as_bytes()),
+            content_hash: bundle_identity("name = \"@tloop\"\nversion = \"1.0.0\"\n", &[(
+                "loop.ds",
+                TAIL_LOOP_MEMBER
+            )],),
         }],
-        "the writer records the linked loop package at its member identity"
+        "the writer records the linked loop package at its bundle identity"
     );
     let main = module
         .functions()
@@ -5509,9 +5617,12 @@ fn a_cross_module_tail_transfer_hands_a_counted_ref_word() {
                 module.deps(),
                 &[Dep {
                     name: "@lend".to_owned(),
-                    content_hash: Hash128::compute(LEND_MEMBER.as_bytes()),
+                    content_hash: bundle_identity("name = \"@lend\"\nversion = \"1.0.0\"\n", &[(
+                        "loop.ds",
+                        LEND_MEMBER
+                    )],),
                 }],
-                "the writer records the counted-word package at its member identity"
+                "the writer records the counted-word package at its bundle identity"
             );
             let main = module
                 .functions()
@@ -5549,8 +5660,8 @@ const PATH_DEEP_MEMBER: &str = "pub fn base() -> int {\n7\n}\n";
 /// reads the package from source (nothing installs it ahead of the run),
 /// the content identity lands in the store as a cache fill, the dep's
 /// own path dep nests transitively, and the built artifact's link table
-/// records the dep at the member identity the directory's sources fold
-/// — the same reproducibility story a registry pin buys.
+/// records the dep at its transitive bundle identity — the nested
+/// source-read edge included, so a deeper edit re-keys the row.
 #[test]
 fn a_local_path_dep_serves_a_package_run() {
     let work = temp_dir("pathdep");
@@ -5596,7 +5707,7 @@ fn a_local_path_dep_serves_a_package_run() {
     );
 
     // and the built artifact's link table records the deps at their
-    // source-folded member identities
+    // transitive bundle identities
     let out_path = work.join("app.dsmod");
     let (ok, _, err) = ds_env(&cache, None, &[
         "build",
@@ -5611,9 +5722,8 @@ fn a_local_path_dep_serves_a_package_run() {
         module
             .deps()
             .iter()
-            .any(|dep| dep.name == "@lib"
-                && dep.content_hash == Hash128::compute(lib_member.as_bytes())),
-        "the writer records the path dep at its member identity"
+            .any(|dep| dep.name == "@lib" && dep.content_hash == lib_id),
+        "the writer records the path dep at its transitive bundle identity"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -6355,4 +6465,44 @@ fn a_condition_outside_the_vocabulary_refuses() {
         );
     }
     fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A linked signature naming the checked reference refuses at the import:
+/// the word names one store's own arena object, so no package link
+/// translates it (DS2058).
+#[test]
+fn a_linked_signature_naming_a_reference_refuses_at_the_import() {
+    let work = temp_dir("reference-signature");
+    let dep = work.join("dep");
+    let manifest = "name = \"@refdep\"\nversion = \"1.0.0\"\n".to_owned();
+    let member = concat!(
+        "pub fn take(r: ref[int]) -> int {\n",
+        "  r.deref()\n",
+        "}\n",
+    );
+    let members = [("helper.ds", member)];
+    write_pkg(&dep, &manifest, &members);
+    let (ok, _, err) = ds(&["save", dep.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the bundle installs (stderr: {err})");
+    let dep_id = bundle_identity(&manifest, &members);
+    let root_manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@refdep = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{dep_id}\" }}\n"
+    );
+    let source = concat!(
+        "import @refdep/helper (take)\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  0\n",
+        "}\n",
+    );
+    let root = write_root(&work, &root_manifest, source);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds(&["run", "--print-result", entry]);
+    assert!(!ok, "the linked signature refuses at the import");
+    assert!(
+        err.contains("DS2058") && err.contains("no package link carries it"),
+        "the refusal names the uncarriable surface (stderr: {err})"
+    );
 }

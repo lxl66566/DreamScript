@@ -861,21 +861,39 @@ impl Package {
                 },
                 ForeignKind::Fn => {
                     if let Some((bad, kind)) = self.unspellable_type(entry, member_surface) {
-                        let what = match kind {
-                            Unspellable::Unbound => format!(
-                                "`{}`'s signature names `{}`, a linked type whose name this \
-                                 package or another linked package already owns [G4]",
-                                sel.name.name, bad
+                        let (code, what, label) = match kind {
+                            Unspellable::Unbound => (
+                                ErrorCode::ImportUnsupportedShape,
+                                format!(
+                                    "`{}`'s signature names `{}`, a linked type whose name this \
+                                     package or another linked package already owns [G4]",
+                                    sel.name.name, bad
+                                ),
+                                "the signature names a foreign type",
                             ),
-                            Unspellable::Unknown => format!(
-                                "`{}`'s signature names `{}`, which this package cannot spell; \
-                                 cross-package types wait on the artifact round [G4]",
-                                sel.name.name, bad
+                            Unspellable::Unknown => (
+                                ErrorCode::ImportUnsupportedShape,
+                                format!(
+                                    "`{}`'s signature names `{}`, which this package cannot \
+                                     spell; cross-package types wait on the artifact round [G4]",
+                                    sel.name.name, bad
+                                ),
+                                "the signature names a foreign type",
+                            ),
+                            Unspellable::Reference => (
+                                ErrorCode::ReferenceUncarriable,
+                                format!(
+                                    "`{}`'s signature names the checked reference `{}`; a \
+                                     reference's word names one store's own arena object, so no \
+                                     package link carries it [C4b]",
+                                    sel.name.name, bad
+                                ),
+                                "a reference word cannot cross a package link",
                             ),
                         };
                         diags.push(
-                            Diagnostic::error(ErrorCode::ImportUnsupportedShape, what)
-                                .with_primary(sel.span, "the signature names a foreign type")
+                            Diagnostic::error(code, what)
+                                .with_primary(sel.span, label)
                                 .with_secondary(entry.decl_span, "declared here"),
                         );
                         continue;
@@ -1051,6 +1069,12 @@ impl Package {
             Type::Path { path, args, .. } => {
                 if let [only] = path.segments.as_slice() {
                     let head = &only.name;
+                    // the checked reference spells in every local
+                    // position but names one store's own arena object:
+                    // the link translates no word for it
+                    if is_reference_word(head) {
+                        return Some((head.clone(), Unspellable::Reference));
+                    }
                     let refusal = if let Some(entry) = surface.entry(head) {
                         // The linked package's own type spells when its
                         // fact registered; a local declaration of the same

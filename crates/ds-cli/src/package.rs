@@ -13,10 +13,12 @@
 //! writer so the artifacts pin the content they link. The light key
 //! entry [`resolve_identities`] serves the cache probes — `ds info`'s
 //! prefix tier, the LSP's linked surfaces — the resolved graph's key
-//! inputs alone, the deps' member identities carried from the provider
-//! seam (folded where the provider decoded each demanded bundle — one
-//! pinned file per demand, never a store-wide scan — so beyond the
-//! resolution walk itself a probe loads and decodes no dep bundle),
+//! inputs alone, the deps' identities — a non-`@std` dep's transitive
+//! bundle identity, the reserved row's member identity — carried from the
+//! provider seam (answered where the provider decoded each demanded
+//! bundle — one pinned file per demand, never a store-wide scan — so
+//! beyond the resolution walk itself a probe loads and decodes no dep
+//! bundle),
 //! stopping ahead of the artifact installs and the graph assembly the
 //! run paths pay.
 
@@ -52,12 +54,13 @@ pub(crate) struct Member {
     text: String,
 }
 
-/// The member identity the dep-list writer records and the walk
-/// validates, delegated to the ds-pkg fold so a root's walked
-/// members and a dep's resolved bundle share one identity definition:
-/// a single member's source hash, or the composed fold over every
-/// member in ascending path order — one length-prefixed path and text
-/// pair per member, so the composition is byte-stable and a member
+/// The member identity a package root's cache keys fold — and the
+/// reserved `@std` dep row, since every other dep row records the
+/// bundle content hash instead — delegated to the ds-pkg fold so a
+/// root's walked members and a dep's resolved bundle share one identity
+/// definition: a single member's source hash, or the composed fold over
+/// every member in ascending path order — one length-prefixed path and
+/// text pair per member, so the composition is byte-stable and a member
 /// rename or text edit changes it. The package-root caches fold the
 /// same identity over the root's own members, so a sibling edit
 /// re-keys them exactly as a dep's moved content re-keys the dep folds.
@@ -84,7 +87,7 @@ struct LinkedPackage {
 /// The graph one package run serves from: each resolved dependency's
 /// member files, keyed by link name and held as one shared slice
 /// (the memoized compile reads the same members, no second copy), the
-/// member identities the dep-list writer records, the graph's native
+/// dep identities the dep-list writer records, the graph's native
 /// artifacts (installed content-addressed ahead of the walk), and the
 /// compiled packages those identities pin, memoized by link name so a
 /// package the walk and the surface builder both demand compiles once.
@@ -118,14 +121,15 @@ pub(crate) struct Graph {
 }
 
 /// The resolved graph's cache-key inputs: each resolved dep's link name
-/// over the member identity the resolution seam carries, and each
+/// over the identity it is recorded at — a non-`@std` dep's transitive
+/// bundle identity, the reserved `@std` row's member identity — and each
 /// declared native artifact's name over its content pin — the maps the
 /// script and prefix cache keys fold. [`resolve_identities`] answers
 /// these alone, so a cache probe pays no dep bundle load, no artifact
 /// install, and no graph assembly.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct GraphKeys {
-    /// Each resolved dep's identity.
+    /// Each resolved dep's recorded identity.
     pub(crate) identities: BTreeMap<String, Hash128>,
     /// Each declared native artifact's content pin, name-keyed.
     pub(crate) artifact_pins: BTreeMap<String, Hash128>,
@@ -215,15 +219,17 @@ fn resolve_front(entry: &Path) -> Result<Option<Front>> {
 
 /// The per-dep member sets the run's graph retains, link-name keyed.
 type Members = BTreeMap<String, Rc<[Member]>>;
-/// The per-dep identities the dep-list writer records, link-name keyed.
+/// The per-dep identities the dep-list writer records, link-name keyed:
+/// each non-`@std` dep's transitive bundle identity, the reserved row's
+/// member identity.
 type Identities = BTreeMap<String, Hash128>;
 
 /// Each resolved dep's member set, the run path's own fold: one store
 /// bundle load and validation per dep, the members the run's graph
 /// retains — the identities both graph entries record ride the
-/// resolution seam instead (the provider folded them where it decoded
-/// the bundle), so the light key entry never loads a bundle and the
-/// heavy entry's own identities are the seam's by construction.
+/// resolution seam instead (the provider answered them off the decoded
+/// bundle), so the light key entry never loads a bundle and the heavy
+/// entry's own identities are the seam's by construction.
 ///
 /// # Errors
 ///
@@ -247,15 +253,27 @@ fn dep_members(store: &Store, resolved: &ds_pkg::Resolved) -> Result<Members> {
     Ok(members)
 }
 
-/// The resolved graph's per-dep identities, link-name keyed: the member
-/// folds the resolution seam carried out of the provider — folded where
-/// the provider decoded the demand's pinned bundle — one value for the
-/// light key entry and the run's graph alike.
+/// The resolved graph's per-dep identities, link-name keyed, one value
+/// for the light key entry and the run's graph alike: each dep's
+/// transitive bundle identity — the content hash over its bundle bytes,
+/// its own manifest's dep pins included — so a repin anywhere below a
+/// dep re-keys every dependent's recorded row. A dep's member fold keys
+/// nothing of the consumer's: two worlds compiled against different
+/// transitive content can share one member fold and would then share a
+/// cache entry. The reserved `@std` row keeps the bundle's member
+/// identity, the hash the checked-in ambient artifact serves under.
 fn identities_of(resolved: &ds_pkg::Resolved) -> Identities {
     resolved
         .deps()
         .iter()
-        .map(|(name, package)| (name.clone(), package.member_identity))
+        .map(|(name, package)| {
+            let identity = if name == ds_stdlib::STD_PACKAGE_NAME {
+                package.member_identity
+            } else {
+                package.content_hash
+            };
+            (name.clone(), identity)
+        })
         .collect()
 }
 
@@ -794,8 +812,9 @@ fn ensure_artifact(
 
 impl Graph {
     /// The link-name identities the dep-list writer records: each
-    /// resolved name at the source hash of the module the walk serves
-    /// for it.
+    /// resolved name at the transitive bundle identity of the module the
+    /// walk serves for it (the reserved `@std` row at the ambient
+    /// bundle's member identity).
     pub(crate) fn identities(&self) -> &BTreeMap<String, Hash128> {
         &self.identities
     }
@@ -963,6 +982,10 @@ impl Graph {
         members: &[Member],
         dep_dsi: Option<&crate::run_cache::RunCache>,
     ) -> Result<CompiledSource> {
+        // the module header carries the identity the consumer's row pins:
+        // a non-`@std` dep's transitive bundle identity, so a module built
+        // against another transitive world has another header and no cache
+        // entry answers both
         let identity = self.identities[name];
         let sources: Vec<(String, String)> = members
             .iter()
@@ -1499,9 +1522,9 @@ mod tests {
     /// The light key entry answers the heavy graph's own folds over a
     /// two-package tree — the dep installed in the store, the root
     /// manifest pinning it — so the identities and pins the cache keys
-    /// fold are the same values either entry computes, and the dep's
-    /// two members land the composed ascending-path fold through the
-    /// seam.
+    /// fold are the same values either entry computes, and the dep's row
+    /// lands its transitive bundle identity: the very hash the root's pin
+    /// names, never its own members' fold.
     #[test]
     fn the_light_key_entry_answers_the_heavy_graph_folds() {
         let work =
@@ -1571,12 +1594,17 @@ mod tests {
         );
         let dep = light.identities.get("@dep").expect("the dep resolved");
         assert_eq!(
+            *dep, hash,
+            "the row records the dep's transitive bundle identity"
+        );
+        assert_ne!(
             *dep,
             ds_pkg::member_identity([
                 ("dep.ds", member.as_bytes()),
                 ("extra.ds", sibling.as_bytes()),
             ])
-            .expect("the fixture members fold")
+            .expect("the fixture members fold"),
+            "the member fold is not the row's identity"
         );
     }
 

@@ -51,7 +51,9 @@ const SIGTERM: i32 = 15;
 fn source() -> String {
     "struct holder: ~Copyable {\n\x20 id: int\n\x20 deinit { println(\"freed ${self.id}\") \
      }\n}\nfn main() -> int {\n\x20 const h = holder { id: 7 }\n\x20 const l = \
-     net_listen(\"127.0.0.1\", 0)\n\x20 println(\"serving\")\n\x20 const c = accept(l)\n\x20 \
+     net_listen(\"127.0.0.1\", 0)\n\x20 if l is net_err {\n\x20   println(\"bind failed\")\n\x20   \
+     return 2\n\x20 }\n\x20 println(\"serving\")\n\x20 const c = accept(l)\n\x20 if c is net_err \
+     {\n\x20   println(\"accept failed\")\n\x20   return 2\n\x20 }\n\x20 \
      println(\"accepted\")\n\x20 0\n}\n"
         .to_owned()
 }
@@ -149,8 +151,10 @@ fn the_parked_accept_holds_past_the_default_bound_for_a_late_peer() {
     fs::write(
         &file,
         format!(
-            "fn main() -> int {{\n\x20 const l = net_listen(\"127.0.0.1\", {port})\n\x20 const c \
-             = accept(l)\n\x20 const r = recv(c, 64)\n\x20 match r {{\n\x20   timeout => \
+            "fn main() -> int {{\n\x20 const l = net_listen(\"127.0.0.1\", {port})\n\x20 if l is \
+             net_err {{\n\x20   println(\"bind failed\")\n\x20   return 2\n\x20 }}\n\x20 const c \
+             = accept(l)\n\x20 if c is net_err {{\n\x20   println(\"accept failed\")\n\x20   \
+             return 2\n\x20 }}\n\x20 const r = recv(c, 64)\n\x20 match r {{\n\x20   timeout => \
              println(\"timeout\")\n\x20   refused => println(\"refused\")\n\x20   addr_in_use => \
              println(\"addr in use\")\n\x20   reset => println(\"reset\")\n\x20   net_other {{ \
              msg }} => println(\"other\")\n\x20   text => println(\"server got: \

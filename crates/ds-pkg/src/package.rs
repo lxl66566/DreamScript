@@ -193,10 +193,12 @@ impl Package {
 
     /// The member identity over this bundle's source members (the
     /// reserved manifest member aside): the composed fold
-    /// [`member_identity`] records, answered over the members in hand —
-    /// the identity a cache key or a dep-list writer folds for the
-    /// package, so the provider seam computes it once where the bundle
-    /// is decoded instead of every consumer decoding again.
+    /// [`member_identity`] records, answered over the members in hand.
+    /// A consumer keys a dep at the bundle's content hash, which its
+    /// manifest's own dep pins ride; the reserved `@std` dep row is the
+    /// one identity a member fold still serves, and the provider seam
+    /// computes it once where the bundle is decoded rather than every
+    /// consumer decoding again.
     ///
     /// # Errors
     ///
@@ -232,8 +234,9 @@ pub fn bundle_content_hash(bytes: &[u8]) -> Hash128 {
 /// path-and-content record each in ascending path order — byte-stable
 /// whatever order the members arrived in, so a member rename or text
 /// edit re-keys it. A bundle's own fold ([`Package::member_identity`])
-/// and a package root's walked files share this one definition, so a
-/// dep's identity and a root's stay the same fold by construction.
+/// and a package root's walked files share this one definition, so the
+/// reserved `@std` dep row and a root's composed identity stay the same
+/// fold by construction.
 ///
 /// # Errors
 ///

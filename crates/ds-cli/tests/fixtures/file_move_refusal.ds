@@ -4,10 +4,11 @@
 
 fn eat(move f: file_handle) -> () { }
 
-fn moved(path: string) -> () {
-  const f = open_file(path)
+fn moved(path: string) -> () | io_err {
+  const f = open_file(path)?
   eat(f)
   const b = read_exact(f, 4)
 }
 
-moved("file_time_probe.txt")
+const attempt = moved("file_time_probe.txt")
+if attempt is io_err { println("the move refused") }

@@ -6,10 +6,11 @@
 //! same member's checked prefix — its `.dsi`, written beside the dsmod
 //! under the same key so `ds info` and the LSP hover serve the surface a
 //! run of the same graph cached — the dep families keyed on the member's
-//! own link name and content identity over the same graph fold, so a
-//! warm package run serves the walk's dep demands from disk and compiles
-//! nothing in-process; and the shared dep tier over the graph-free fold, the compiled module any
-//! walk naming the member's own demand consumes, a bare built package artifact's links among them.
+//! own link name and transitive bundle identity over the same graph fold,
+//! so a warm package run serves the walk's dep demands from disk and
+//! compiles nothing in-process; and the shared dep tier over the graph-free fold, the compiled
+//! module any walk naming the member's own demand consumes, a bare built package artifact's links
+//! among them.
 //! None of the caches ever fails a run: a root that cannot resolve, an artifact that cannot be read
 //! or validated, and a write that cannot land all silently fall back to the in-process
 //! source pipeline.
@@ -44,16 +45,19 @@ fn read_artifact(path: &Path) -> Result<MappedModule, LoadError> {
 const DEBUG_ENV: &str = "DS_RUN_CACHE_DEBUG";
 
 /// The fold's domain tag, bumped when the folded component set changes:
-/// old artifacts must never answer a new fold.
-const KEY_DOMAIN: &[u8] = b"ds-run-cache-v2";
+/// old artifacts must never answer a new fold. Bumped to v3 when the
+/// folded dep identity became the transitive bundle identity, so every
+/// entry an earlier fold keyed answers no lookup.
+const KEY_DOMAIN: &[u8] = b"ds-run-cache-v3";
 
 /// The dep-member fold's domain tag: a linked package's compiled module
 /// is its own artifact family, never the root's — the root compile and
 /// a dep compile of the same name and content answer different modules
 /// (the entry session's host member and the root's entry folding ride
 /// the root compile alone), so the two folds share components but never
-/// a domain.
-const DEP_KEY_DOMAIN: &[u8] = b"ds-dep-cache-v2";
+/// a domain. The member's identity is its transitive bundle identity, so
+/// a repin anywhere below re-keys every dependent's artifact here.
+const DEP_KEY_DOMAIN: &[u8] = b"ds-dep-cache-v3";
 
 /// The shared dep fold's domain tag: the graph-free compiled-dep tier a
 /// bare built artifact's walk consumes. The graph-keyed dep fold pins
@@ -62,8 +66,11 @@ const DEP_KEY_DOMAIN: &[u8] = b"ds-dep-cache-v2";
 /// only what the dep module's own bytes commit to, so any walk naming
 /// the member's `(name, identity)` demand consumes it — a built package
 /// artifact's links among them. The dep folds share components but
-/// never a domain, and neither answers the other's file.
-const SHARED_DEP_KEY_DOMAIN: &[u8] = b"ds-dep-shared-v1";
+/// never a domain, and neither answers the other's file. Bumped to v2
+/// with the dep identity's move to the transitive bundle identity: two
+/// worlds compiled against different transitive content once shared a
+/// key here, and the first-compiled world served both.
+const SHARED_DEP_KEY_DOMAIN: &[u8] = b"ds-dep-shared-v2";
 
 /// The artifact-pin list's marker inside a fold: the dep list and the
 /// artifact list share the name-then-hash pair framing, so the marker
@@ -162,9 +169,11 @@ impl RunCache {
     /// compile over a graph that resolved `@std` lowers the shrunk
     /// core, an entry script session the session composition, so
     /// `script` follows the shape the session picks); `identities` are
-    /// the resolved graph's dep content identities, which the source
-    /// text alone does not determine, so the key folds them and a dep
-    /// whose resolved content changed is another key; `artifacts` are
+    /// the resolved graph's dep identities — a non-`@std` dep's
+    /// transitive bundle identity, the reserved row's member identity —
+    /// which the source text alone does not determine, so the key folds
+    /// them and a dep whose resolved content, or any content below it,
+    /// changed is another key; `artifacts` are
     /// the resolved graph's native-artifact pins, each artifact's name
     /// over the content hash of the library the resolution installed —
     /// a bound constant addresses an export by the installed library's
@@ -260,9 +269,11 @@ impl RunCache {
     /// content the graph pinned: `None` is the miss every caller falls
     /// back from. A name the graph never resolved (the ambient's merged
     /// reading, a zero-marker link) is no lookup — the ordinary serve
-    /// answers those. The header check re-validates the artifact's
-    /// name and source hash against the demand, exactly the pair the
-    /// load walk itself validates.
+    /// answers those. A served module's header carries the transitive
+    /// bundle identity the demand names — the module compiled against
+    /// any other transitive world has another header — so the header
+    /// check pins the artifact to the demand's own world and never to a
+    /// member fold two worlds can share.
     pub(crate) fn lookup_dep(&self, name: &str, linked: Hash128) -> Option<Module> {
         let root = self.root.as_ref()?;
         if self.deps.get(name) != Some(&linked) {
@@ -414,11 +425,13 @@ impl RunCache {
     ///   multi-member root's composed member fold, so a sibling edit is another key;
     /// - the ambient identity: the stdlib ambient's text hash when its impl bodies lower into the
     ///   module, a marker byte when `--no-ambient` compiles without it;
-    /// - each resolved dep's link name and content hash in ascending name order: the identities
-    ///   package resolution pinned, which the source text alone does not determine, so a dep whose
-    ///   resolved content changed is another key and never serves an artifact linked against the
-    ///   old content. A plain script folds the empty list — its recorded dep hashes are pure
-    ///   functions of the components above (the ambient's for `@std`, the zero marker otherwise);
+    /// - each resolved dep's link name and recorded identity in ascending name order: a non-`@std`
+    ///   dep's transitive bundle identity (its own manifest's dep pins included) and the reserved
+    ///   row's member identity. The source text alone does not determine them, so a dep whose
+    ///   resolved content — or any content below it — changed is another key and never serves an
+    ///   artifact linked against the old world. A plain script folds the empty list — its recorded
+    ///   dep hashes are pure functions of the components above (the ambient's for `@std`, the zero
+    ///   marker otherwise);
     /// - each resolved native artifact's name and content hash in ascending name order, over the
     ///   list's own marker: a bound constant addresses an export by the installed library's
     ///   enumeration index, so a repinned library (a moved `[artifacts]` hash under one name) is
@@ -434,26 +447,25 @@ impl RunCache {
     }
 
     /// The dep-member fold: the same component set over its own domain
-    /// tag, keyed on the member's link name and content identity. The
-    /// graph identities and artifact pins ride the fold like the root's:
-    /// a dep module's own dep list pins the content its imports linked
-    /// at, so any dep's moved identity is another key for every member,
-    /// and a moved artifact pin re-keys the member the same way — an
-    /// artifact linked against a transitive dep's old content never
-    /// serves a new resolution.
+    /// tag, keyed on the member's link name and its transitive bundle
+    /// identity. The graph identities and artifact pins ride the fold like
+    /// the root's: a dep module's own dep list pins the content its
+    /// imports linked at, so any dep's moved identity is another key for
+    /// every member, and a moved artifact pin re-keys the member the same
+    /// way — an artifact linked against a transitive dep's old content
+    /// never serves a new resolution.
     fn dep_key(&self, name: &str, identity: Hash128) -> Hash128 {
         self.fold(DEP_KEY_DOMAIN, name, identity)
     }
 
-    /// The shared dep-member fold: the member's link name and content
-    /// identity over the ambient identity, the format version, and the
-    /// build identity — the components the dep module's own bytes commit
-    /// to, never the consuming graph's. The dep module's own link table
-    /// pins its transitive content and the walk's install-time checks
-    /// judge it, so a graph-free artifact can never serve a wrong world:
-    /// a demand it cannot honest-answer is a miss, and a served module
-    /// whose transitive links disagree with what the walk installs
-    /// refuses loudly naming both hashes.
+    /// The shared dep-member fold: the member's link name and transitive
+    /// bundle identity over the ambient identity, the format version, and
+    /// the build identity — the components the dep module's own bytes
+    /// commit to, never the consuming graph's. The dep module's own link
+    /// table pins its transitive content and the walk's install-time
+    /// checks judge it, so the tier never dresses one world's module as
+    /// another: two transitive worlds land two keys, and a demand no key
+    /// answers is a miss whose refusal names the fill.
     fn shared_dep_key(&self, name: &str, identity: Hash128) -> Hash128 {
         fold_components(
             SHARED_DEP_KEY_DOMAIN,
@@ -781,7 +793,8 @@ mod tests {
     /// collides with the graph-keyed dep fold — the property a bare
     /// built artifact's walk stands on, since any graph's fill must
     /// serve it and a served artifact must never answer a foreign
-    /// member identity.
+    /// member identity. The member identity here is the transitive
+    /// bundle identity, so two worlds never share one entry.
     #[test]
     fn the_shared_dep_fold_is_graph_free() {
         let member = Hash128::compute(b"pub fn twice(n: int) -> int { 2 * n }");

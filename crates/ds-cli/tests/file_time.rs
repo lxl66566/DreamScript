@@ -69,6 +69,47 @@ fn the_file_time_face_runs_through_the_ambient() {
     );
 }
 
+/// A missing open path answers the `not_found` class through the real
+/// ambient: the handle member never constructs, so nothing prints or
+/// halts and no deinit exists for it.
+#[test]
+fn a_missing_open_path_answers_the_not_found_class() {
+    let dir = workdir("missing");
+    let file = dir.join("missing_open.ds");
+    fs::write(
+        &file,
+        r#"fn main() -> int {
+  const f = open_file("ds-file-time-absent.bin")
+  match f {
+    not_found => println("not_found")
+    permission_denied => println("permission_denied")
+    already_exists => println("already_exists")
+    timed_out => println("timed_out")
+    unexpected_eof => println("unexpected_eof")
+    io_other { msg } => println("other: ${msg}")
+    h => {
+      close_file(h)
+      println("opened")
+    }
+  }
+  0
+}
+"#,
+    )
+    .expect("source writes");
+    let out = run(ds_in(&dir).arg("run").arg(&file), &dir);
+    assert!(
+        out.status.success(),
+        "the union answer never halts: {out:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "not_found
+",
+        "the missing path answers its class"
+    );
+}
+
 /// The linear discipline: a file binding consumed by a `move` window
 /// and used afterwards refuses at the affine pass — the handle's
 /// ownership is a compile-time fact, never a runtime close error.

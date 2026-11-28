@@ -1203,11 +1203,13 @@ pub(crate) fn script_module_name(path: &Path) -> Result<String> {
 /// (the `os` and `arch` keys), so a false condition leaves its name out
 /// and a condition outside the vocabulary joins nothing while the
 /// checker refuses it. The content hash is the linked module's source
-/// hash: the ambient member's for `@std` — the checked-in @std dsmod
-/// serves under exactly that identity — the caller-supplied identity for
-/// a name package resolution pinned, and the zero marker for every name
-/// whose content nothing supplies; a zero link names a dep at no pinned
-/// content, which the load walk's validation refuses.
+/// hash, which for every non-`std` name is the resolution's transitive
+/// bundle identity — the dep's manifest's own dep pins included, so a
+/// repin anywhere below re-keys the row. The reserved `@std` name links
+/// the ambient bundle's member identity — the checked-in @std dsmod
+/// serves under exactly that identity — and every name whose content
+/// nothing supplies links the zero marker, which the load walk's
+/// validation refuses.
 /// Whether one import declaration joins this compile: unconditional, or
 /// a condition the compiler's own target satisfies (the `os` and `arch`
 /// keys against lowercase target-triple words). A condition outside the

@@ -372,14 +372,17 @@ impl DevSession {
     /// and the root recompiles through the same compile `ds run`
     /// drives, the swap installing through the deps-first walk (an
     /// already-installed dep validates at its recorded identity and
-    /// skips, so only the root's slot moves). A dep whose resolved
+    /// skips, so only the root's slot moves). A dep whose recorded
     /// identity moved since the session installed it hot-swaps under
-    /// its own name before the walk — the same two-slot swap semantics
-    /// the root rides, the re-checks refusing a staged word or a live
-    /// call site whose named identity the incoming table moves or
-    /// drops — so the walk validates the moved link against the
-    /// swapped slot; a dep that finished swapping stays swapped when a
-    /// later step refuses, exactly the walk's own partial-install rule.
+    /// its own name before the walk — a non-`@std` dep's identity is its
+    /// transitive bundle identity, so a repin anywhere below moves the
+    /// dependent's identity too and the swap rebuilds it against the new
+    /// world — the same two-slot swap semantics the root rides, the
+    /// re-checks refusing a staged word or a live call site whose named
+    /// identity the incoming table moves or drops — so the walk validates
+    /// the moved link against the swapped slot; a dep that finished
+    /// swapping stays swapped when a later step refuses, exactly the
+    /// walk's own partial-install rule.
     /// The compile is cold every round, the package run's own rule.
     /// Answers `Some` with the graph's resolved path dep directories
     /// (empty for a pin-only graph) when the round installs, and `None`

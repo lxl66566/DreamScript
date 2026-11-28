@@ -8,9 +8,9 @@
 //! walk installs the linked graph before the root, and the same
 //! script-mode caches — the dsmod artifact, the checked-prefix `.dsi`,
 //! and the dep-member dsmod artifacts, each linked package's own
-//! compiled module keyed on its content identity — serve the root and
-//! the walk's dep demands across runs under keys that fold the root's
-//! own member identity and the graph's dep identities. A built package
+//! compiled module keyed on its transitive bundle identity — serve the
+//! root and the walk's dep demands across runs under keys that fold the
+//! root's own member identity and the graph's dep identities. A built package
 //! artifact — the dsmod `ds build` wrote over a manifest root — runs
 //! the same way: its dep table is the resolution record, so the module
 //! installs through the same deps-first walk, every linked demand
@@ -29,7 +29,7 @@ use ds_diag::{Files, human};
 use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
     ArenaMisuse, ArenaPackError, FIBER_ROOT, FramePc, LoadError as VmLoadError, ModuleBuildError,
-    ModuleRegistry, ReplEntry, StagedSite, Trap, Value, Vm,
+    ModuleRegistry, ReplEntry, StagedSite, StaleReferenceCause, Trap, Value, Vm,
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
     platform::Platform,
 };
@@ -1113,6 +1113,23 @@ fn describe_trap(trap: &Trap) -> String {
                  never held or already retired (a handle copy taken before the removal)"
             )
         },
+        Trap::StaleReference {
+            arena,
+            slot,
+            mint,
+            generation,
+            cause,
+        } => match cause {
+            StaleReferenceCause::Reused => format!(
+                "a reference to arena {arena} slot {slot} remembers generation {generation} but \
+                 was minted against another arena object (identity {mint}): the arena id was \
+                 reused"
+            ),
+            StaleReferenceCause::Retired { current } => format!(
+                "a reference to arena {arena} slot {slot} remembers generation {generation}, \
+                 which the slot retired (it stands at generation {current})"
+            ),
+        },
         Trap::SchedulerDeadlock => "the IO scheduler found nothing runnable and nothing able to \
                                     wake (every fiber parked on a wait no reactor interest, no \
                                     deadline, and no live fiber answers — a channel every fiber \
@@ -1123,7 +1140,7 @@ fn describe_trap(trap: &Trap) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ds_vm::{ReplEntry, Trap};
+    use ds_vm::{ReplEntry, StaleReferenceCause, Trap};
 
     use super::describe_trap;
 
@@ -1148,6 +1165,35 @@ mod tests {
                 entry: ReplEntry::DropBinding
             }),
             "no live REPL session holds the binding"
+        );
+    }
+
+    /// A stale reference names the arena id, the slot, the remembered
+    /// generation and the slot's current one; a reused arena id names the
+    /// mint the reference remembered instead.
+    #[test]
+    fn a_stale_reference_names_its_arena_slot_and_generations() {
+        assert_eq!(
+            describe_trap(&Trap::StaleReference {
+                arena: 3,
+                slot: 7,
+                mint: 11,
+                generation: 4,
+                cause: StaleReferenceCause::Retired { current: 5 },
+            }),
+            "a reference to arena 3 slot 7 remembers generation 4, which the slot retired (it \
+             stands at generation 5)"
+        );
+        assert_eq!(
+            describe_trap(&Trap::StaleReference {
+                arena: 3,
+                slot: 7,
+                mint: 11,
+                generation: 4,
+                cause: StaleReferenceCause::Reused,
+            }),
+            "a reference to arena 3 slot 7 remembers generation 4 but was minted against another \
+             arena object (identity 11): the arena id was reused"
         );
     }
 }

@@ -4,12 +4,12 @@
 // one the run prints instructions and exits 0 (no local test server
 // assumed); with one, a listener answers and the run prints its reply.
 // The reads answer the failure taxonomy's union, so the match names
-// the net_err case each failure landed on; the connect keeps the total
-// spelling (the handle is deinit-carrying, so a union member holding it
-// refuses), and the binding's scope end closes the connection even
-// past the explicit close_conn, idempotently. The hermetic proof lives
-// in the ds-vm net_io fixtures plus the CLI integration test, which
-// spins an in-process listener.
+// the net_err case each failure landed on; the connect answers
+// net_handle | net_err, so a refused connect names its class through
+// the same match instead of halting, and the binding's scope end
+// closes the connection even past the explicit close_conn,
+// idempotently. The hermetic proof lives in the ds-vm net_io fixtures
+// plus the CLI integration test, which spins an in-process listener.
 
 fn main() -> () {
   const argv = args()
@@ -23,17 +23,26 @@ fn main() -> () {
       println("the port argument is not an int: ${first}")
     } else {
       const conn = net_connect("127.0.0.1", port)
-      send(conn, "ping from DreamScript")
-      match recv(conn, 64) {
-        timeout => println("recv timed out")
-        refused => println("recv refused")
-        addr_in_use => println("recv addr in use")
-        reset => println("recv reset")
-        net_other { msg } => println("recv other: ${msg}")
-        reply => println("server replied: ${reply}")
+      match conn {
+        timeout => println("connect timed out")
+        refused => println("connect refused")
+        addr_in_use => println("connect addr in use")
+        reset => println("connect reset")
+        net_other { msg } => println("connect other: ${msg}")
+        h => {
+          send(h, "ping from DreamScript")
+          match recv(h, 64) {
+            timeout => println("recv timed out")
+            refused => println("recv refused")
+            addr_in_use => println("recv addr in use")
+            reset => println("recv reset")
+            net_other { msg } => println("recv other: ${msg}")
+            reply => println("server replied: ${reply}")
+          }
+          const closed = close_conn(h)
+          closed
+        }
       }
-      const closed = close_conn(conn)
-      closed
     }
   }
 }

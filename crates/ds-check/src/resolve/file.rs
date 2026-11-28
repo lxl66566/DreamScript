@@ -500,6 +500,7 @@ impl FileResolver<'_> {
                 "reduce" => "; the member spelling is `xs.reduce(init, f)`",
                 "sort" => "; the member spelling is `xs.sort()`",
                 "sort_by" => "; the member spelling is `xs.sort_by(cmp)`",
+                "join" => "; the member spelling is `xs.join(sep)`",
                 "concat" => "; the member spelling is `s.concat(t)`",
                 // the float math family and the string face's retired
                 // seams
@@ -520,6 +521,17 @@ impl FileResolver<'_> {
                 "contains" => "; the member spelling is `s.contains(needle)`",
                 "index_of" => "; the member spelling is `s.index_of(needle)`",
                 "replace" => "; the member spelling is `s.replace(needle, with)`",
+                // the format family and the zero-copy view's member
+                // spellings sit on their receiver's own tier
+                "hex" => "; the member spelling is `n.hex()`",
+                "pad_left" => "; the member spelling is `s.pad_left(width, pad)`",
+                "pad_right" => "; the member spelling is `s.pad_right(width, pad)`",
+                "view" => "; the member spelling is `s.view(start, end)`",
+                "view_len" => "; the member spelling is `v.len()`",
+                "view_char_at" => "; the member spelling is `v.char_at(i)`",
+                "view_slice" => "; the member spelling is `v.slice(start, end)`",
+                "view_eq" => "; the member spelling is `v.eq(other)`",
+                "view_text" => "; the member spelling is `v.text()`",
                 _ => "",
             };
             self.diags.push(

@@ -61,15 +61,18 @@ pub enum Demand<'a> {
 /// One row of provider metadata: the manifest the provider serves plus
 /// the content hash of the package it names (a registry index row's
 /// pin) and the member identity folded over the bundle's source
-/// members where the provider decoded them — the value a consumer keys
-/// a cache with, so asking for an identity never decodes a bundle.
+/// members where the provider decoded them — the two identities a
+/// consumer may record, so asking for either never decodes a bundle.
 #[derive(Clone, Debug)]
 pub struct ProvidedPackage {
     /// The served manifest; its name and version must match the demand.
     pub manifest: Manifest,
     /// The package's blake3-128 content identity at that version.
     pub content_hash: Hash128,
-    /// The composed member identity over the package's source members.
+    /// The composed member identity over the package's source members,
+    /// the reserved `@std` row's identity: a consumer records every
+    /// other dep at the bundle content hash beside it, since a member
+    /// fold cannot tell two transitive worlds apart.
     pub member_identity: Hash128,
 }
 
@@ -319,8 +322,8 @@ pub struct ResolvedPackage {
     /// The content pin that validated this package.
     pub content_hash: Hash128,
     /// The composed member identity over the package's source members,
-    /// carried from the provider seam: the fold a cache key or a
-    /// dep-list writer records, available without loading the bundle.
+    /// carried from the provider seam: the reserved `@std` row records
+    /// it, every other row the transitive bundle identity beside it.
     pub member_identity: Hash128,
     /// The manifest at the resolved version.
     pub manifest: Manifest,

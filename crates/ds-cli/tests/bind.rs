@@ -4,8 +4,9 @@
 //! the library bytes — `ds bind` then binds the installed library and
 //! reports its exported C symbols, while the extern consumption seam
 //! serves the marshaling slice's shapes end to end — the scalar words,
-//! a string/bytes parameter's call-scoped pair, a unit return's absent
-//! word — its out-of-slice shapes keeping the honest lowering
+//! a string/bytes parameter's call-scoped pair, a string/bytes return's
+//! answered pair (copied into the interpreter's heap), a unit return's
+//! absent word — its out-of-slice shapes keeping the honest lowering
 //! refusals.
 //! The host's rustc (cargo sets `RUSTC` for the test binary) builds the
 //! fixtures, so a build failure is a test failure, never a silent pass.
@@ -511,17 +512,17 @@ fn a_missing_symbol_refuses_the_run() {
 }
 
 /// A signature outside the marshaling slice refuses at lowering, the
-/// refusal naming the slice: a string return here (the returning
-/// direction is outside this face).
+/// refusal naming the slice: an aggregate return here (the slice answers
+/// one scalar word, a string/bytes pair, or none).
 #[test]
 fn a_wrong_signature_refuses_the_run() {
     let (root, cache, _) = fixture_source(
         "wrong-signature",
         true,
         concat!(
-            "extern \"math\" fn ds_add (left: string, right: string) -> string\n",
+            "extern \"math\" fn ds_add (left: string, right: string) -> list[int]\n",
             "\n",
-            "fn main() -> string {\n",
+            "fn main () -> list[int] {\n",
             "ds_add(\"a\", \"b\")\n",
             "}\n",
         ),
@@ -532,6 +533,218 @@ fn a_wrong_signature_refuses_the_run() {
     assert!(
         err.contains("the bound extern `ds_add` refuses") && err.contains("C-ABI marshaling slice"),
         "the refusal names the slice (stdout: {out}, stderr: {err})"
+    );
+}
+
+/// The returning direction's fixture: one shared buffer every answer
+/// borrows, so a repeated call overwrites the bytes an earlier answer
+/// named — the interpreter's copy-out is what keeps them apart.
+const ANSWER_FIXTURE_SOURCE: &str = r#"
+use std::cell::UnsafeCell;
+
+struct Scratch(UnsafeCell<[u8; 32]>);
+
+unsafe impl Sync for Scratch {}
+
+static SCRATCH: Scratch = Scratch(UnsafeCell::new([0; 32]));
+
+#[repr(C)]
+pub struct DsPair {
+    ptr: *const u8,
+    len: usize,
+}
+
+fn fill(bytes: &[u8]) -> DsPair {
+    let scratch = unsafe { &mut *SCRATCH.0.get() };
+    scratch[..bytes.len()].copy_from_slice(bytes);
+    DsPair { ptr: scratch.as_ptr(), len: bytes.len() }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_echo(data: *const u8, len: usize) -> DsPair {
+    if data.is_null() {
+        return fill(&[]);
+    }
+    fill(unsafe { std::slice::from_raw_parts(data, len) })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_greeting() -> DsPair {
+    fill(b"dream")
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_recipe() -> DsPair {
+    fill(b"hi")
+}
+"#;
+
+/// A `string`/`bytes` return answers through `ds run` over the installed
+/// artifact: the callee's pair is copied into the interpreter's heap
+/// before the foreign frame dies, so an answer taken before a second call
+/// still reads its own bytes (every answer borrows the one callee
+/// buffer), and the `bytes` encoding mints a bytes object beside the
+/// string one.
+#[test]
+fn the_marshaled_pair_answers_copy_into_the_interpreter_heap() {
+    let source = concat!(
+        "extern \"math\" fn ds_echo (data: string) -> string\n",
+        "extern \"math\" fn ds_greeting () -> string\n",
+        "extern \"math\" fn ds_recipe () -> bytes\n",
+        "\n",
+        "fn greet () -> string { ds_greeting() }\n",
+        "\n",
+        "fn main () -> (bool, bool, bool, bool, bool) {\n",
+        "const first = ds_echo(\"ab\")\n",
+        "const second = ds_echo(\"cdef\")\n",
+        "const greeting = ds_greeting()\n",
+        "const recipe = ds_recipe()\n",
+        "const a = first == \"ab\"\n",
+        "const b = second == \"cdef\"\n",
+        "const c = greeting == \"dream\"\n",
+        "const d = recipe == utf8_encode(\"hi\")\n",
+        "const e = greet() == \"dream\"\n",
+        "(a, b, c, d, e)\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("answers", true, ANSWER_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the pair answers run (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 5, "five answers print (stdout: {out})");
+    assert!(
+        lines.iter().all(|line| *line == "true"),
+        "every pair answer reads its own bytes back (stdout: {out})"
+    );
+}
+
+/// The deinit-carrying handle fixture: a table of open handles whose
+/// keys the exports hand out, read, and close. The close counter is the
+/// deinit's witness — a handle closed twice or never reads wrong.
+const HANDLE_FIXTURE_SOURCE: &str = r#"
+use std::sync::atomic::{AtomicI64, Ordering};
+
+static CLOSED: AtomicI64 = AtomicI64::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_open_handle() -> i64 {
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_use_handle(key: i64) -> i64 {
+    key * 10
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_close_handle(key: i64) {
+    let _ = key;
+    CLOSED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_closed() -> i64 {
+    CLOSED.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_consume_handle(key: i64) -> i64 {
+    key
+}
+"#;
+
+/// The source over both handle directions: the struct's `deinit` calls
+/// the fixture's close, a bound extern hands a fresh handle over (through
+/// a helper's tail position), and a borrowed one reads its key twice.
+/// The `~Copyable` return transfers the resource to the receiving
+/// binding, so the deinit fires exactly once at its scope end and the
+/// borrows fire none.
+const HANDLE_SOURCE: &str = concat!(
+    "struct fixture_handle: ~Copyable {\n",
+    "  key: int\n",
+    "  deinit { ds_close_handle(self.key) }\n",
+    "}\n",
+    "\n",
+    "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
+    "extern \"math\" fn ds_use_handle (h: fixture_handle) -> int\n",
+    "extern \"math\" fn ds_close_handle (key: int)\n",
+    "extern \"math\" fn ds_closed () -> int\n",
+    "\n",
+    "fn opened () -> fixture_handle {\n",
+    "  ds_open_handle()\n",
+    "}\n",
+    "\n",
+    "fn borrow_twice () -> int {\n",
+    "  const h = opened()\n",
+    "  ds_use_handle(h) + ds_use_handle(h)\n",
+    "}\n",
+    "\n",
+    "fn main () -> (int, int) {\n",
+    "  const used = borrow_twice()\n",
+    "  (used, ds_closed())\n",
+    "}\n",
+);
+
+/// An opaque linear handle crosses the marshaling seam: a bound extern's
+/// `~Copyable` return hands the resource to the receiving binding, whose
+/// `deinit` closes it exactly once, and a bound extern's handle
+/// parameter borrows the opaque key — a second read fires no second
+/// deinit.
+#[test]
+fn the_deinit_carrying_handle_answers_over_the_installed_artifact() {
+    let (root, cache, _) = fixture_both("handle", true, HANDLE_FIXTURE_SOURCE, HANDLE_SOURCE);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the handle run answers (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "20",
+        "both borrows read the returned handle's key (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "1",
+        "the returned handle's deinit closed it exactly once (stdout: {out})"
+    );
+}
+
+/// A consuming handle parameter refuses at the seam: the marshaling face
+/// borrows the key, so the receiving binding would close a resource the
+/// C side already closed.
+#[test]
+fn a_moved_handle_parameter_refuses_the_run() {
+    let source = concat!(
+        "struct fixture_handle: ~Copyable {\n",
+        "  key: int\n",
+        "  deinit { ds_close_handle(self.key) }\n",
+        "}\n",
+        "\n",
+        "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
+        "extern \"math\" fn ds_use_handle (move h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_close_handle (key: int)\n",
+        "\n",
+        "fn main () -> int {\n",
+        "  const h = ds_open_handle()\n",
+        "  ds_use_handle(h)\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("handle-move", true, HANDLE_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &["run", entry.to_str().expect("the path is UTF-8")]);
+    assert!(!ok, "the moved handle refuses (stdout: {out})");
+    assert!(
+        err.contains("the bound extern `ds_use_handle` refuses")
+            && err.contains("`move` opaque handle parameter"),
+        "the refusal names the consuming hand-off (stdout: {out}, stderr: {err})"
     );
 }
 

@@ -7,12 +7,13 @@
 // read, the payload count), and the ambient's own json
 // reader/writer pair. The reads and the probe write answer the io_err
 // union (`?`, the annotated `.err` handler, and `is` narrowing
-// extracting), while `open_file` keeps the total spelling: an io
-// failure there prints the error line and halts. The script runs with
-// the fixture's directory as the working directory.
+// extracting), and `open_file` rides the same union, so a missing path
+// answers its class instead of halting. The script runs with the
+// fixture's directory as the working directory.
 
 fn read_head(path: string) -> int | io_err {
   const f = open_file(path)
+  if f is io_err { return f }
   const a = read_exact(f, 4)?
   const b = read_exact(f, 4)?
   a.len() + b.len() * 10
@@ -20,6 +21,7 @@ fn read_head(path: string) -> int | io_err {
 
 fn one_read(path: string) -> int | io_err {
   const f = open_file(path)
+  if f is io_err { return f }
   const b = read_exact(f, 4)?
   b.len()
 }
@@ -29,6 +31,7 @@ fn one_read(path: string) -> int | io_err {
 // payload count.
 fn read_probe(path: string) -> string | io_err {
   const f = open_file(path)
+  if f is io_err { return f }
   const a = read_exact(f, 4)?
   const back = bytes_of(byte_list(a))
   const head = byte_at(a, 0)
