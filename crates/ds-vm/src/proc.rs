@@ -260,6 +260,15 @@ struct ProcEntry {
     /// own lifetime rule, closed at the entry's close.
     #[cfg(target_os = "linux")]
     pidfd: Option<std::os::fd::OwnedFd>,
+    /// Whether the parked read twin already armed stdout's
+    /// non-blocking flag (linux only, where the parked twin runs): the
+    /// flag lives on the open file description and nothing ever clears
+    /// it, so the first parked attempt pays the flip and the rest read.
+    #[cfg(target_os = "linux")]
+    out_armed: bool,
+    /// The stderr pipe's own armed row, [`Self::out_armed`]'s twin.
+    #[cfg(target_os = "linux")]
+    err_armed: bool,
 }
 
 /// The process table of the capture half: the piped children
@@ -323,6 +332,10 @@ impl Procs {
             status: None,
             #[cfg(target_os = "linux")]
             pidfd: None,
+            #[cfg(target_os = "linux")]
+            out_armed: false,
+            #[cfg(target_os = "linux")]
+            err_armed: false,
         }));
         id
     }
@@ -451,14 +464,25 @@ impl Procs {
         let mut buf = vec![0; max];
         let read = match (pipe, entry.stdout.as_mut(), entry.stderr.as_mut()) {
             (ProcPipe::Out, Some(out), _) => {
-                if let Err(err) = raw_proc::set_nonblocking(out.as_raw_fd()) {
-                    return crate::net::NetAttempt::Done(Err(err));
+                if !entry.out_armed {
+                    // the parked discipline arms the pipe once: the flag
+                    // lives on the open file description, the blocking
+                    // twins run only while parking is off (each native
+                    // dispatch picks its twin by the same flag), so
+                    // nothing ever clears what this sets
+                    if let Err(err) = raw_proc::set_nonblocking(out.as_raw_fd()) {
+                        return crate::net::NetAttempt::Done(Err(err));
+                    }
+                    entry.out_armed = true;
                 }
                 out.read(&mut buf)
             },
             (ProcPipe::Err, _, Some(err_end)) => {
-                if let Err(err) = raw_proc::set_nonblocking(err_end.as_raw_fd()) {
-                    return crate::net::NetAttempt::Done(Err(err));
+                if !entry.err_armed {
+                    if let Err(err) = raw_proc::set_nonblocking(err_end.as_raw_fd()) {
+                        return crate::net::NetAttempt::Done(Err(err));
+                    }
+                    entry.err_armed = true;
                 }
                 err_end.read(&mut buf)
             },

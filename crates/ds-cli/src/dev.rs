@@ -423,7 +423,7 @@ impl DevSession {
                 return None;
             },
         };
-        let compiled = match package::compile_root(path, members, &graph, false, None, None) {
+        let compiled = match package::compile_root(path, &members, &graph, false, None, None) {
             Ok(compiled) => compiled,
             Err(error) => {
                 eprintln!("dev: {error:#}");

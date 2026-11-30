@@ -86,7 +86,7 @@ fn build_root(
     );
     package::compile_root(
         file,
-        package::root_members(file)?,
+        &package::root_members(file)?,
         graph,
         script,
         Some(&linked),

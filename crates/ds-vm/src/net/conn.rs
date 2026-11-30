@@ -37,7 +37,14 @@ pub(crate) struct Connections {
     /// Whether the parking discipline owns the data natives: a reactor
     /// installed on the VM flips this, new registrations go
     /// non-blocking, and `net_recv`/`net_send` answer park requests on
-    /// a would-block instead of blocking the thread.
+    /// a would-block instead of blocking the thread. The flip is
+    /// one-way, and the discipline carries the table's non-blocking
+    /// invariant with it: while it holds, every row in `streams` is
+    /// non-blocking — each insertion point (`register`, `adopt`,
+    /// `adopt_tls`) sets the flag when it inserts and
+    /// [`Connections::enable_parking`] sweeps the rows that predate it —
+    /// and nothing ever sets the flag back, so the parked attempt paths
+    /// read and write without re-arming.
     parking: bool,
     /// The in-progress raw connects, keyed by the pre-minted handle ids
     /// their completion registers under (the fd and the address it
@@ -208,7 +215,6 @@ impl Connections {
         let Ok(stream) = self.stream(conn) else {
             return NetAttempt::Done(Err(unknown(conn)));
         };
-        let _ = stream.set_nonblocking(true);
         let mut buf = vec![0; max];
         match stream.read(&mut buf) {
             Ok(n) => {
@@ -236,7 +242,6 @@ impl Connections {
         let Ok(stream) = self.stream(conn) else {
             return NetAttempt::Done(Err(unknown(conn)));
         };
-        let _ = stream.set_nonblocking(true);
         let mut sent = 0;
         while sent < data.len() {
             match stream.write(&data[sent..]) {
@@ -288,7 +293,6 @@ impl Connections {
         let Some(sa) = self.streams.iter().position(|(id, _)| *id == conn) else {
             return NetAttempt::Done(Err(unknown(conn)));
         };
-        let _ = self.streams[sa].1.set_nonblocking(true);
         let (_, sock) = &mut self.streams[sa];
         let (_, session) = &mut self.tls_servers[at];
         crate::tls::server_recv_step(session, sock, max)
@@ -301,7 +305,6 @@ impl Connections {
         let Some(sa) = self.streams.iter().position(|(id, _)| *id == conn) else {
             return NetAttempt::Done(Err(unknown(conn)));
         };
-        let _ = self.streams[sa].1.set_nonblocking(true);
         let (_, sock) = &mut self.streams[sa];
         let (_, session) = &mut self.tls_servers[at];
         crate::tls::server_send_step(session, sock, data)

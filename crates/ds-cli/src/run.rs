@@ -459,7 +459,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     );
     let compiled = package::compile_root(
         &args.file,
-        members,
+        &members,
         graph,
         script,
         Some(&prefix),

@@ -1728,7 +1728,7 @@ impl Graph {
 /// validation refusal of the recorded imports.
 pub(crate) fn compile_root(
     file: &Path,
-    members: Vec<Member>,
+    members: &[Member],
     graph: &Graph,
     script: bool,
     prefix_cache: Option<&crate::dsi_cache::PrefixCache>,
@@ -2088,7 +2088,7 @@ mod tests {
                 .expect("the entry resolves")
                 .expect("the root carries a manifest");
             let members = super::root_members(entry).expect("the root's members walk");
-            super::compile_root(entry, members, &graph, false, None, None)
+            super::compile_root(entry, &members, &graph, false, None, None)
                 .expect("the package compiles and lowers")
         };
         let replayed = compile(&app.join("main.ds"));
