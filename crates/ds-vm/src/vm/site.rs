@@ -315,6 +315,75 @@ impl KstrRows {
     }
 }
 
+/// The dynamic face's facts memo (the CALLS arm and the sentinel
+/// evidence dispatches): the same bank and key discipline the static
+/// CALL/CALLT arms fill — the caller function's identity, the pc, and
+/// the install generation — with the entry's resolution validated
+/// against the (version, func) the call reached, so a polymorphic
+/// site's target change refills. A hit leaves the entry standing; a
+/// miss derives the facts against `caller_layout` once and fills, the
+/// refusal riding the entry like a static site's, re-raised at the
+/// call seam. Answers the entry's slot for the caller's borrow. The
+/// disjoint cache and registry parameters keep the fill composeable
+/// with the other field borrows an arm already holds (the staged
+/// capture block, the pinned callee row).
+pub(super) fn fill_dynamic_facts(
+    cache: &mut [Option<CallSite>],
+    registry: &ModuleRegistry,
+    caller: usize,
+    caller_layout: &FrameLayout,
+    pc: u32,
+    version: VersionIdx,
+    func: u32,
+) -> usize {
+    let at = pc as usize & (CALL_CACHE_SLOTS - 1);
+    let stamp = registry.generation();
+    let hit = cache[at].as_ref().is_some_and(|entry| {
+        entry.caller == caller
+            && entry.pc == pc
+            && entry.stamp == stamp
+            && matches!(
+                &entry.callee,
+                CachedCallee::Uop {
+                    version: site_version,
+                    func: site_func,
+                    ..
+                } if *site_version == version && *site_func == func
+            )
+    });
+    if !hit {
+        let target = &registry.pinned(version).functions()[func as usize];
+        let facts = SiteFacts::derive(caller_layout, &target.layout);
+        cache[at] = Some(CallSite {
+            caller,
+            pc,
+            stamp,
+            callee: CachedCallee::Uop {
+                version,
+                func,
+                facts,
+            },
+        });
+    }
+    at
+}
+
+/// The memoized facts a dynamic face's fill left standing. The cache
+/// slice is the borrow's only owner, so the facts ride beside the
+/// transfer's disjoint stack borrows.
+pub(super) fn dynamic_facts(cache: &[Option<CallSite>], at: usize) -> &SiteFacts {
+    match &cache[at]
+        .as_ref()
+        .expect("the fill stood this site's entry")
+        .callee
+    {
+        CachedCallee::Uop { facts, .. } => facts,
+        CachedCallee::Native { .. } | CachedCallee::Bound { .. } => {
+            unreachable!("a dynamic face's entry is always a uop")
+        },
+    }
+}
+
 impl Vm {
     /// The current-table index a pool FuncRef's uop target resolves to for
     /// a caller running `caller_row`: the verbatim index unless the caller

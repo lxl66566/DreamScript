@@ -2088,16 +2088,34 @@ impl Vm {
                         // the raw-staged check, the callee's metadata word in
                         // the caller's call word, the args overlaid. No tail
                         // variant exists, so this is an ordinary push. The
-                        // callee is runtime data (the staged word named it), so
-                        // the facts derive here, once per call. The resolved
+                        // callee is runtime data (the staged word named it),
+                        // but the site hangs its facts on the same bank the
+                        // static CALL arms fill — the caller function's
+                        // identity, the pc, and the install generation key
+                        // the entry, and the entry's resolution is validated
+                        // against the (version, func) this call reached, so
+                        // a polymorphic site's target change refills — and a
+                        // hit serves the entry's own facts, the derive and
+                        // its raw-word staging run once per (site, target,
+                        // install) instead of once per call. The resolved
                         // handle moves through the call into the transfer
                         // (one mint per call, CALL's own discipline), and the
                         // capture copy-in re-derives its layout borrow from
                         // the transfer's handle.
-                        let facts = SiteFacts::derive(&f.layout, &target.layout);
+                        let caller_site = std::ptr::from_ref(f) as usize;
+                        let cache_at = fill_dynamic_facts(
+                            &mut self.call_cache,
+                            &self.registry,
+                            caller_site,
+                            &f.layout,
+                            pc.0,
+                            version,
+                            func_id,
+                        );
+                        let facts = dynamic_facts(&self.call_cache, cache_at);
                         let t = {
                             let mut st = stack_state!();
-                            st.call(version, func_id, &facts, &f.layout, fp, pc.0 + 1)
+                            st.call(version, func_id, facts, &f.layout, fp, pc.0 + 1)
                                 .map_err(|e| (e, pc))?
                         };
                         if let Some(block) = captures.filter(|block| !block.is_empty()) {
@@ -2214,12 +2232,23 @@ impl Vm {
                                 &self.registry.pinned(version).functions()[func_id as usize];
                             debug_assert_eq!(target.entry.tier1_prologue(), func_id as usize);
                             // the serving body is runtime data (the frame's
-                            // evidence word named it), so the facts derive
-                            // here, once per call
-                            let facts = SiteFacts::derive(&f.layout, &target.layout);
+                            // evidence word named it), but the site's facts
+                            // memoize on the CALL bank, validated against
+                            // the serving body this dispatch reached
+                            let caller_site = std::ptr::from_ref(f) as usize;
+                            let cache_at = fill_dynamic_facts(
+                                &mut self.call_cache,
+                                &self.registry,
+                                caller_site,
+                                &f.layout,
+                                pc.0,
+                                version,
+                                func_id,
+                            );
+                            let facts = dynamic_facts(&self.call_cache, cache_at);
                             let mut st = stack_state!();
                             let t = st
-                                .call(version, func_id, &facts, &f.layout, fp, pc.0 + 1)
+                                .call(version, func_id, facts, &f.layout, fp, pc.0 + 1)
                                 .map_err(|e| (e, pc))?;
                             active = Active {
                                 version: t.version,
@@ -2500,14 +2529,28 @@ impl Vm {
                                 &self.registry.pinned(version).functions()[func_id as usize];
                             debug_assert_eq!(target.entry.tier1_prologue(), func_id as usize);
                             // the serving body is runtime data (the frame's
-                            // evidence word named it), so the facts derive
-                            // here, once per call
-                            let facts = SiteFacts::derive(&f.layout, &target.layout);
+                            // evidence word named it), but the site's facts
+                            // memoize on the CALL bank, validated against
+                            // the serving body this dispatch reached; the
+                            // entry stands until the transfer (nothing
+                            // inside a drive installs), so the facts are
+                            // borrowed after the observation's own steps
+                            let caller_site = std::ptr::from_ref(f) as usize;
+                            let cache_at = fill_dynamic_facts(
+                                &mut self.call_cache,
+                                &self.registry,
+                                caller_site,
+                                &f.layout,
+                                pc.0,
+                                version,
+                                func_id,
+                            );
                             tail_transfer_observation!();
                             self.arena_frame_close(fp);
+                            let facts = dynamic_facts(&self.call_cache, cache_at);
                             let mut st = stack_state!();
                             let t = st
-                                .tail_call(version, func_id, &facts, &f.layout, fp)
+                                .tail_call(version, func_id, facts, &f.layout, fp)
                                 .map_err(|e| (e, pc))?;
                             active = Active {
                                 version: t.version,

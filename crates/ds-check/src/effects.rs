@@ -81,7 +81,7 @@ use ds_parse::{
     LocalDecl, MatchArm, Path, Pattern, StmtKind, StrPart, StructMember, TraitDecl, TraitMember,
     UnaryOp,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     platform::WorldCaps,
@@ -305,8 +305,10 @@ pub struct Effects {
     /// past the first ([`of_name`]'s base tier below the growth map).
     base_names: Option<ServedEffectNames>,
     /// Every walked expression's own row (its subtree's intrinsics plus
-    /// its uses' masked callee rows), keyed by the expression's span.
-    expr_rows: FxHashMap<Span, EffectRow>,
+    /// its uses' masked callee rows), sorted by span (file, start, end):
+    /// the exact lookup binary-searches, and the spatial queries scan
+    /// only their own file's run instead of the whole table.
+    expr_rows: Vec<(Span, EffectRow)>,
 }
 
 impl Effects {
@@ -333,16 +335,28 @@ impl Effects {
     /// the walk recorded no entry there.
     #[must_use]
     pub fn expr_row(&self, span: Span) -> Option<EffectRow> {
-        self.expr_rows.get(&span).copied()
+        let at = self
+            .expr_rows
+            .partition_point(|(s, _)| span_key(*s) < span_key(span));
+        self.expr_rows
+            .get(at)
+            .filter(|(s, _)| span_key(*s) == span_key(span))
+            .map(|(_, row)| *row)
     }
 
     /// Every recorded row inside `span` (same file, the recorded
     /// span contained in it): the walk a producer's link gate reads to
-    /// refuse an effect-carrying exported body.
+    /// refuse an effect-carrying exported body. Contained spans start no
+    /// earlier than `span` and no later than its end, so the answer is
+    /// one contiguous run of the sorted table.
     pub fn rows_under(&self, span: Span) -> impl Iterator<Item = EffectRow> + '_ {
-        self.expr_rows
+        let (lo, end) = self.file_run(span.file);
+        let from = &self.expr_rows[lo..end];
+        let first = from.partition_point(|(s, _)| s.start < span.start);
+        let last = first + from[first..].partition_point(|(s, _)| s.start <= span.end);
+        from[first..last]
             .iter()
-            .filter(move |(s, _)| s.file == span.file && span.start <= s.start && s.end <= span.end)
+            .filter(move |(s, _)| s.end <= span.end)
             .map(|(_, row)| *row)
     }
 
@@ -352,11 +366,27 @@ impl Effects {
     /// (the caller falls back to the definition grain).
     #[must_use]
     pub fn covering_row(&self, span: Span) -> Option<EffectRow> {
-        self.expr_rows
-            .iter()
-            .filter(|(s, _)| s.file == span.file && s.start <= span.start && span.end <= s.end)
-            .min_by_key(|(s, _)| s.end - s.start)
-            .map(|(_, row)| *row)
+        let (lo, end) = self.file_run(span.file);
+        let run = &self.expr_rows[lo..end];
+        // Candidates start at or before `span`: scan backward from the
+        // first later start. Every candidate contains `span.end`, so a
+        // record starting `tightest` bytes further left is already
+        // longer — the scan stops there. Covering spans are strictly
+        // nested, so no two candidates tie on length.
+        let mut at = run.partition_point(|(s, _)| s.start <= span.start);
+        let mut best: Option<(u32, EffectRow)> = None;
+        while at > 0 {
+            let (s, row) = run[at - 1];
+            at -= 1;
+            let len = s.end - s.start;
+            if s.end >= span.end && best.is_none_or(|(tightest, _)| len < tightest) {
+                best = Some((len, row));
+            }
+            if best.is_some_and(|(tightest, _)| span.end - s.start >= tightest) {
+                break;
+            }
+        }
+        best.map(|(_, row)| row)
     }
 
     /// The tightest recorded expression row covering the position — a
@@ -365,15 +395,45 @@ impl Effects {
     /// is scanned). `None` when no recorded span covers it.
     #[must_use]
     pub fn row_at(&self, file: FileId, offset: u32) -> Option<EffectRow> {
-        self.expr_rows
-            .iter()
-            .filter(|(s, _)| {
-                s.file == file
-                    && ((s.start < s.end && s.start <= offset && offset < s.end)
-                        || (s.start == s.end && s.start == offset))
-            })
-            .min_by_key(|(s, _)| s.end - s.start)
-            .map(|(_, row)| *row)
+        let (lo, end) = self.file_run(file);
+        let run = &self.expr_rows[lo..end];
+        // Same backward scan as [`Effects::covering_row`]: every
+        // covering record starts at or before `offset`, and one starting
+        // `tightest` bytes further left is already longer than the
+        // tightest answer so far.
+        let mut at = run.partition_point(|(s, _)| s.start <= offset);
+        let mut best: Option<(u32, EffectRow)> = None;
+        while at > 0 {
+            let (s, row) = run[at - 1];
+            at -= 1;
+            let covers = (s.start < s.end && s.start <= offset && offset < s.end)
+                || (s.start == s.end && s.start == offset);
+            if covers {
+                let len = s.end - s.start;
+                if best.is_none_or(|(tightest, _)| len < tightest) {
+                    best = Some((len, row));
+                    if len == 0 {
+                        break;
+                    }
+                }
+            }
+            if best.is_some_and(|(tightest, _)| offset - s.start >= tightest) {
+                break;
+            }
+        }
+        best.map(|(_, row)| row)
+    }
+
+    /// The sorted table's half-open run for `file`, the frame every
+    /// spatial query of one file binary-searches inside.
+    fn file_run(&self, file: FileId) -> (usize, usize) {
+        let lo = self
+            .expr_rows
+            .partition_point(|(s, _)| s.file.as_u32() < file.as_u32());
+        let end = self
+            .expr_rows
+            .partition_point(|(s, _)| s.file.as_u32() <= file.as_u32());
+        (lo, end)
     }
 
     /// Every row-bearing definition, in declaration order.
@@ -675,7 +735,7 @@ fn graph_of<T>(
     declared: &DeclaredRows,
     world: &WorldCaps,
     graph: &mut FxHashMap<Node, Info>,
-) -> FxHashMap<Span, ExprAcc>
+) -> Vec<(Span, ExprAcc)>
 where
     T: std::borrow::Borrow<Ast>,
 {
@@ -703,7 +763,7 @@ where
             edges: Vec::new(),
         });
     }
-    let mut exprs = FxHashMap::default();
+    let mut exprs = Vec::new();
     for (ast, res) in asts.iter().zip(resolutions) {
         let ast = ast.borrow();
         let mut walker = Walker {
@@ -726,15 +786,21 @@ where
     exprs
 }
 
+/// The spans' sort key: (file, start, end) — the per-expression table's
+/// layout order, the frame its queries binary-search inside.
+fn span_key(span: Span) -> (u32, u32, u32) {
+    (span.file.as_u32(), span.start, span.end)
+}
+
 /// Finalizes the walk's per-span accumulators against the solved nodes:
 /// each pending row unions its edges' masked callee rows (the seeded
 /// ambient nodes answering like any solved callee on the served path).
 /// Same inputs as the node fixpoint, read once — no second walk.
 fn finalize_expr_rows(
-    exprs: FxHashMap<Span, ExprAcc>,
+    exprs: Vec<(Span, ExprAcc)>,
     solved: &FxHashMap<Node, (EffectRow, u8)>,
-) -> FxHashMap<Span, EffectRow> {
-    exprs
+) -> Vec<(Span, EffectRow)> {
+    let mut rows: Vec<(Span, EffectRow)> = exprs
         .into_iter()
         .map(|(span, acc)| {
             let mut row = acc.base;
@@ -747,7 +813,9 @@ fn finalize_expr_rows(
             }
             (span, row)
         })
-        .collect()
+        .collect();
+    rows.sort_unstable_by_key(|(span, _)| span_key(*span));
+    rows
 }
 
 /// Assembles the solved rows into the package's [`Effects`]: one entry
@@ -761,7 +829,7 @@ fn finalize_expr_rows(
 fn assemble(
     package: &Package,
     solved: &FxHashMap<Node, (EffectRow, u8)>,
-    expr_rows: FxHashMap<Span, EffectRow>,
+    expr_rows: Vec<(Span, EffectRow)>,
     park: Option<&crate::Park<ServedEffectNames>>,
 ) -> Effects {
     let count = u32::try_from(package.len()).expect("definition count fits u32");
@@ -835,34 +903,52 @@ fn assemble(
 /// rows, and its capability set unions its base with its edges' callee
 /// sets (unmasked — the error masks never touch world), until nothing
 /// grows. Both lattices only grow and are finite, so this terminates.
+///
+/// The worklist walks the change front: a node whose value moved wakes
+/// only its dependents (the edges into it), so a deep chain costs one
+/// pass down the chain instead of a whole-table rescan per round. The
+/// least fixpoint is order-independent, so the answer matches the
+/// round-based walk it replaced.
 fn solve(graph: &FxHashMap<Node, Info>) -> FxHashMap<Node, (EffectRow, u8)> {
     let mut solved: FxHashMap<Node, (EffectRow, u8)> = graph
         .iter()
         .map(|(node, info)| (*node, (info.base, info.base_caps)))
         .collect();
-    loop {
-        let mut changed = false;
-        for (node, info) in graph {
-            let mut row = info.base;
-            let mut caps = info.base_caps;
-            for edge in &info.edges {
-                let (callee_row, callee_caps) = solved
-                    .get(&edge.callee)
-                    .copied()
-                    .unwrap_or((EffectRow::PURE, 0));
-                row = row.union(callee_row.minus(edge.mask));
-                caps |= callee_caps;
-            }
-            let entry = solved.get_mut(node).expect("every node is seeded");
-            if *entry != (row, caps) {
-                *entry = (row, caps);
-                changed = true;
-            }
-        }
-        if !changed {
-            return solved;
+    // The reverse edges: every node whose inputs read the callee.
+    let mut dependents: FxHashMap<Node, Vec<Node>> = FxHashMap::default();
+    for (node, info) in graph {
+        for edge in &info.edges {
+            dependents.entry(edge.callee).or_default().push(*node);
         }
     }
+    let mut queue: Vec<Node> = graph.keys().copied().collect();
+    let mut queued: FxHashSet<Node> = queue.iter().copied().collect();
+    while let Some(node) = queue.pop() {
+        queued.remove(&node);
+        let Some(info) = graph.get(&node) else {
+            continue;
+        };
+        let mut row = info.base;
+        let mut caps = info.base_caps;
+        for edge in &info.edges {
+            let (callee_row, callee_caps) = solved
+                .get(&edge.callee)
+                .copied()
+                .unwrap_or((EffectRow::PURE, 0));
+            row = row.union(callee_row.minus(edge.mask));
+            caps |= callee_caps;
+        }
+        let entry = solved.get_mut(&node).expect("every node is seeded");
+        if *entry != (row, caps) {
+            *entry = (row, caps);
+            for dependent in dependents.get(&node).into_iter().flatten() {
+                if queued.insert(*dependent) {
+                    queue.push(*dependent);
+                }
+            }
+        }
+    }
+    solved
 }
 
 /// One file's walk: fills the graph under the node each item enters,
@@ -879,10 +965,11 @@ struct Walker<'a, 'g> {
     /// source.
     holes: &'a HoleShowDispatches,
     graph: &'g mut FxHashMap<Node, Info>,
-    /// Finished per-expression accumulators, keyed by span: the table's
-    /// pre-fixpoint form, shared across the package's files (spans carry
-    /// their file, so entries never collide).
-    exprs: &'g mut FxHashMap<Span, ExprAcc>,
+    /// Finished per-expression accumulators, one per walked expression:
+    /// the table's pre-fixpoint form, shared across the package's files
+    /// (spans carry their file, so entries never collide; the finalize
+    /// sorts them into the query layout).
+    exprs: &'g mut Vec<(Span, ExprAcc)>,
     /// The enclosing expressions' pending rows, innermost last: while
     /// non-empty, contributions land on the top and merge upward as each
     /// expression exits, so the node's own inputs are exactly what its
@@ -1258,7 +1345,7 @@ impl Walker<'_, '_> {
             info.base |= base;
             info.edges.extend_from_slice(edges);
         }
-        self.exprs.insert(span, acc);
+        self.exprs.push((span, acc));
     }
 
     /// Interpolation: expression holes walk; `$x` holes are value uses.
