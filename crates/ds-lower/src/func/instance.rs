@@ -554,7 +554,7 @@ impl Plan {
             &body,
             generic.lambda.span(),
             &generic.lambda,
-            Some((generic.def, args)),
+            Some((ds_check::type_of::InstanceBody::Fn(generic.def), args)),
             generic.replay.as_deref(),
         )?;
         let mut planned = false;
@@ -635,7 +635,10 @@ impl Plan {
                     params: params.into(),
                 })),
                 subst: Some(subst),
-                comptime_instance: Some(Rc::new((generic.def, Rc::clone(&solved_args)))),
+                comptime_instance: Some(Rc::new((
+                    ds_check::type_of::InstanceBody::Fn(generic.def),
+                    Rc::clone(&solved_args),
+                ))),
                 comptime_path: Vec::new(),
                 comptime_stack: Vec::new(),
                 replay: generic.replay.clone(),
@@ -691,15 +694,24 @@ pub(super) fn instance_key(
     body: &[Ty],
     within: Span,
     tree: &Expr,
-    scope: Option<(DefId, &[Ty])>,
+    scope: Option<(ds_check::type_of::InstanceBody, &[Ty])>,
     replay: Option<&ReplayBody>,
 ) -> Result<Rc<InstanceKey>, LowerError> {
     let mut fold = KeyFold::default();
-    if let Some((def, args)) = scope {
-        fold.in_flight.insert((def, args.to_vec()));
+    if let Some((body, args)) = &scope {
+        fold.in_flight.insert((body.clone(), args.to_vec()));
     }
     let keys = key_fold_keys(
-        plan, found, subst, body, within, tree, scope, replay, true, &mut fold,
+        plan,
+        found,
+        subst,
+        body,
+        within,
+        tree,
+        scope.as_ref(),
+        replay,
+        true,
+        &mut fold,
     )?;
     Ok(Rc::from(keys))
 }
@@ -713,8 +725,8 @@ pub(super) fn instance_key(
 /// caller), and the depth under the plan's own runaway guard.
 #[derive(Default)]
 struct KeyFold {
-    in_flight: HashSet<(DefId, Vec<Ty>)>,
-    memo: HashMap<(DefId, Vec<Ty>), u64>,
+    in_flight: HashSet<(ds_check::type_of::InstanceBody, Vec<Ty>)>,
+    memo: HashMap<(ds_check::type_of::InstanceBody, Vec<Ty>), u64>,
     depth: usize,
 }
 
@@ -732,7 +744,7 @@ fn key_fold_keys(
     body: &[Ty],
     within: Span,
     tree: &Expr,
-    scope: Option<(DefId, &[Ty])>,
+    scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
     replay: Option<&ReplayBody>,
     strict: bool,
     fold: &mut KeyFold,
@@ -928,7 +940,7 @@ fn call_callee_keys(
     subst: &Subst,
     within: Span,
     tree: &Expr,
-    scope: Option<(DefId, &[Ty])>,
+    scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
     replay: Option<&ReplayBody>,
     fold: &mut KeyFold,
     keys: &mut Vec<ShapeKey>,
@@ -965,11 +977,12 @@ fn call_callee_keys(
             }
             sites.push((*at, args));
         }
-        if let Some((def, args)) = scope {
+        if let Some((body, args)) = scope {
+            let args: &[Ty] = args;
             for ((row_def, row_args, _, at), rec) in
                 &found.analyzed.checked.comptime_instance_records
             {
-                if *row_def != def || row_args.as_slice() != args || !inside(*at) {
+                if *row_def != *body || row_args.as_slice() != args || !inside(*at) {
                     continue;
                 }
                 if let Some(solved) = &rec.generic_call {
@@ -1025,11 +1038,17 @@ fn call_callee_keys(
                 continue;
             }
         }
-        if let Some(&digest) = fold.memo.get(&(callee_def, args.clone())) {
+        if let Some(&digest) = fold.memo.get(&(
+            ds_check::type_of::InstanceBody::Fn(callee_def),
+            args.clone(),
+        )) {
             digests.push(digest);
             continue;
         }
-        if !fold.in_flight.insert((callee_def, args.clone())) {
+        if !fold.in_flight.insert((
+            ds_check::type_of::InstanceBody::Fn(callee_def),
+            args.clone(),
+        )) {
             continue;
         }
         fold.depth += 1;
@@ -1056,6 +1075,7 @@ fn callee_key_digest(
 ) -> Result<u64, LowerError> {
     let body = body_types(found.analyzed, generic);
     let subst = found.types.subst(body_vars(found.analyzed, generic, args));
+    let scope = (ds_check::type_of::InstanceBody::Fn(generic.def), args);
     let keys = key_fold_keys(
         plan,
         found,
@@ -1063,7 +1083,7 @@ fn callee_key_digest(
         &body,
         generic.lambda.span(),
         &generic.lambda,
-        Some((generic.def, args)),
+        Some(&scope),
         generic.replay.as_deref(),
         false,
         fold,
@@ -1076,7 +1096,13 @@ fn callee_key_digest(
             .try_into()
             .expect("a digest holds eight bytes"),
     );
-    fold.memo.insert((generic.def, args.to_vec()), digest);
+    fold.memo.insert(
+        (
+            ds_check::type_of::InstanceBody::Fn(generic.def),
+            args.to_vec(),
+        ),
+        digest,
+    );
     Ok(digest)
 }
 
@@ -1092,13 +1118,14 @@ fn callee_key_digest(
 /// reads none.
 fn copy_dispatch_keys(
     found: &Discovery<'_, '_>,
-    scope: Option<(DefId, &[Ty])>,
+    scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
     within: Span,
     keys: &mut Vec<ShapeKey>,
 ) {
-    let Some((def, args)) = scope else {
+    let Some((body, args)) = scope else {
         return;
     };
+    let args: &[Ty] = args;
     let inside =
         |at: Span| at.file == within.file && at.start >= within.start && at.end <= within.end;
     let mut staged: Vec<(Vec<u32>, u32, u32, Vec<ShapeKey>)> = found
@@ -1107,7 +1134,7 @@ fn copy_dispatch_keys(
         .comptime_instance_records
         .iter()
         .filter(|((row_def, row_args, _, at), rec)| {
-            *row_def == def
+            *row_def == *body
                 && row_args.as_slice() == args
                 && inside(*at)
                 && (rec.trait_call.is_some()
@@ -1154,14 +1181,15 @@ fn copy_bound_keys(
     plan: &Plan,
     found: &mut Discovery<'_, '_>,
     subst: &Subst,
-    scope: Option<(DefId, &[Ty])>,
+    scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
     within: Span,
     tree: &Expr,
     keys: &mut Vec<ShapeKey>,
 ) -> Result<(), LowerError> {
-    let Some((def, args)) = scope else {
+    let Some((body, args)) = scope else {
         return Ok(());
     };
+    let args: &[Ty] = args;
     let universe = &found.analyzed.decls.universe;
     let ord = universe.trait_by_name("ord");
     let inside =
@@ -1171,7 +1199,7 @@ fn copy_bound_keys(
     // and the ord re-solve wants the row's own span
     let mut rows: Vec<(&Vec<u32>, Span, bool, &ds_check::type_of::CopyRecords)> = Vec::new();
     for ((row_def, row_args, path, at), rec) in &found.analyzed.checked.comptime_instance_records {
-        if *row_def != def || row_args.as_slice() != args || !inside(*at) {
+        if *row_def != *body || row_args.as_slice() != args || !inside(*at) {
             continue;
         }
         if rec.generic_bounds.is_some() {

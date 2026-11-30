@@ -12,7 +12,7 @@ impl Bodies<'_> {
         }
         let path = self.comptime_path.clone();
         match &self.instance {
-            Some(run) => RecordScope::Instance(run.def, Rc::clone(&run.args), path),
+            Some(run) => RecordScope::Instance(run.body.clone(), Rc::clone(&run.args), path),
             None => RecordScope::Written(path),
         }
     }
@@ -58,7 +58,8 @@ impl Bodies<'_> {
         // The site the expansion worklist reads: every solved call into
         // a fn whose body could hold a per-instance loop must be
         // reachable here, the walk mode never hiding it.
-        self.comptime_sites.insert(span, (def, solved.clone()));
+        self.comptime_sites
+            .insert(span, (InstanceBody::Fn(def), solved.clone()));
         match self.record_scope() {
             RecordScope::Body => {
                 self.generic_calls.insert(span, solved);

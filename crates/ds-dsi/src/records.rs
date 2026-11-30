@@ -120,12 +120,17 @@ impl RecordsError {
     }
 }
 
-/// The key of one per-instance copy row: the walked fn's definition,
+/// The key of one per-instance copy row: the walked body's identity,
 /// the entering site's solved arguments, the copy path, and the span.
-type InstanceCopyKey = (DefId, std::rc::Rc<Vec<Ty>>, Vec<u32>, Span);
+type InstanceCopyKey = (
+    ds_check::type_of::InstanceBody,
+    std::rc::Rc<Vec<Ty>>,
+    Vec<u32>,
+    Span,
+);
 
 /// The key of one per-instance loop row.
-type InstanceLoopKey = (DefId, std::rc::Rc<Vec<Ty>>, Span);
+type InstanceLoopKey = (ds_check::type_of::InstanceBody, std::rc::Rc<Vec<Ty>>, Span);
 
 /// The key of one nested `fields(...)` loop row.
 type NestedLoopKey = (Option<ds_check::type_of::InstanceScope>, Vec<u32>, Span);
@@ -543,7 +548,10 @@ struct NestedLoopRowData {
     looped: ComptimeLoopData,
 }
 
-/// The walked fn's definition plus the entering site's solved arguments.
+/// The walked body's identity plus the entering site's solved arguments.
+/// Only the Fn arm crosses the artifact: the bundle addresses a free
+/// generic body's definition by name, and a member row never reaches
+/// the encoder (`scope_def`'s assertion).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct InstanceScopeData {
     def: u32,
@@ -666,7 +674,7 @@ pub fn body_records(analyzed: &Analyzed, body: Span) -> BodyRecords {
             .filter(|((_, _, _, at), _)| inside(body, *at))
             .map(|((def, args, path, at), records)| {
                 (
-                    (*def, std::rc::Rc::clone(args), path.clone(), *at),
+                    (def.clone(), std::rc::Rc::clone(args), path.clone(), *at),
                     records.clone(),
                 )
             })
@@ -676,7 +684,7 @@ pub fn body_records(analyzed: &Analyzed, body: Span) -> BodyRecords {
             .iter()
             .filter(|((_, _, at), _)| inside(body, *at))
             .map(|((def, args, at), looped)| {
-                ((*def, std::rc::Rc::clone(args), *at), looped.clone())
+                ((def.clone(), std::rc::Rc::clone(args), *at), looped.clone())
             })
             .collect(),
         comptime_nested_loops: checked
@@ -1282,6 +1290,26 @@ fn args_key<'u>(universe: &'u Universe, args: &[Ty]) -> Vec<&'u [TypeId]> {
     args.iter().map(|ty| universe.members(*ty)).collect()
 }
 
+/// The free-fn definition one encoded per-instance row's scope names.
+/// A member scope row never reaches the encoder: `body_records` filters
+/// every table to the declared generic body's own span, and a member
+/// body's rows sit inside its impl item, outside every free body —
+/// so the Member arm asserts that invariant and the row drops.
+fn scope_def(body: &ds_check::type_of::InstanceBody) -> Option<&DefId> {
+    match body {
+        ds_check::type_of::InstanceBody::Fn(def) => Some(def),
+        ds_check::type_of::InstanceBody::Member { .. } => {
+            debug_assert!(
+                false,
+                "a member instance row never reaches the encoder: body_records filters rows to \
+                 the declared generic body's own span, and a member body's rows sit inside its \
+                 impl item"
+            );
+            None
+        },
+    }
+}
+
 fn instance_copy_rows(
     records: &BodyRecords,
     names: &mut Names,
@@ -1292,8 +1320,14 @@ fn instance_copy_rows(
     let mut rows: Vec<InstanceCopyRow> = records
         .comptime_instance_records
         .iter()
-        .map(|((def, args, path, at), records)| {
-            (def, args.as_slice(), path.as_slice(), *at, records)
+        .filter_map(|((body, args, path, at), records)| {
+            Some((
+                scope_def(body)?,
+                args.as_slice(),
+                path.as_slice(),
+                *at,
+                records,
+            ))
         })
         .collect();
     rows.sort_unstable_by(|a, b| {
@@ -1334,7 +1368,9 @@ fn instance_loop_rows(
     let mut rows: Vec<(&DefId, &[Ty], Span, &ComptimeLoop)> = records
         .comptime_instance_loops
         .iter()
-        .map(|((def, args, at), looped)| (def, args.as_slice(), *at, looped))
+        .filter_map(|((body, args, at), looped)| {
+            Some((scope_def(body)?, args.as_slice(), *at, looped))
+        })
         .collect();
     rows.sort_unstable_by(|a, b| {
         (
@@ -1372,7 +1408,9 @@ fn nested_loop_rows(
         .comptime_nested_loops
         .iter()
         .map(|((scope, path, at), looped)| {
-            let scope = scope.as_ref().map(|(def, args)| (def, args.as_slice()));
+            let scope = scope
+                .as_ref()
+                .and_then(|(body, args)| scope_def(body).map(|def| (def, args.as_slice())));
             (scope, path.as_slice(), *at, looped)
         })
         .collect();
@@ -1503,7 +1541,12 @@ pub fn rebase_records(records: &mut BodyRecords, map: &impl Fn(Span) -> Span) {
         .iter()
         .map(|((def, args, path, at), rec)| {
             (
-                (*def, std::rc::Rc::clone(args), path.clone(), map(*at)),
+                (
+                    def.clone(),
+                    std::rc::Rc::clone(args),
+                    path.clone(),
+                    map(*at),
+                ),
                 rec.clone(),
             )
         })
@@ -1512,10 +1555,13 @@ pub fn rebase_records(records: &mut BodyRecords, map: &impl Fn(Span) -> Span) {
         .comptime_instance_loops
         .iter()
         .map(|((def, args, at), looped)| {
-            ((*def, std::rc::Rc::clone(args), map(*at)), ComptimeLoop {
-                binder: map(looped.binder),
-                ..looped.clone()
-            })
+            (
+                (def.clone(), std::rc::Rc::clone(args), map(*at)),
+                ComptimeLoop {
+                    binder: map(looped.binder),
+                    ..looped.clone()
+                },
+            )
         })
         .collect();
     records.comptime_nested_loops = records
@@ -1551,7 +1597,7 @@ fn take_set(
 mod tests {
     use std::rc::Rc;
 
-    use ds_check::{DefId, InstanceEnv, Package, Universe};
+    use ds_check::{DefId, InstanceEnv, Package, Universe, type_of::InstanceBody};
     use ds_diag::{FileId, Span};
 
     use super::{BodyRecords, CopyRecords, encode_body_records};
@@ -1593,7 +1639,7 @@ mod tests {
                 let index = if reverse { 11 - index } else { index };
                 records.comptime_instance_records.insert(
                     (
-                        DefId::from_raw(0),
+                        InstanceBody::Fn(DefId::from_raw(0)),
                         Rc::new(vec![args[index]]),
                         Vec::new(),
                         at,

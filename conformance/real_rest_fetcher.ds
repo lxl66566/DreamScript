@@ -2,6 +2,7 @@
 // purpose: a REST fetch client with per-attempt deadline races and transient-class retry: the transport is a recorded per-URL fixture (the net face cannot be driven deterministically from a corpus run), the deadline rides the real timer race, the retry policy distinguishes transient net members from fatal ones, and a nursery probe fetches the plan concurrently with the answers joined in spawn order
 // items:
 // deliver: stage: run
+// fetch_outcome: stage: run
 // scripted_transport: stage: run
 // describe_net: stage: run
 // is_transient: stage: run

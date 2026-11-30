@@ -26,7 +26,7 @@ use crate::{
     decls::{Decls, FnSig, linear_marker},
     expr::TypeExpr,
     resolve::{DefId, DefKind, DotRes, MethodId, Package, Res, Resolutions},
-    type_of::{Checked, TraitCall, Val},
+    type_of::{Checked, InstanceBody, TraitCall, Val},
     universe::Ty,
 };
 
@@ -374,26 +374,39 @@ pub fn comptime_copy_counts(checked: &Checked) -> ComptimeCopyCounts {
 /// shared across expansions. Copyability folds conjunctively (one
 /// linear shape makes the binding linear in every expansion),
 /// mutability disjunctively, and the type rides the smallest
-/// expansion's (declaration order, then the solved arguments'
+/// expansion's (body identity order, then the solved arguments'
 /// interning order) so the fold is process-deterministic.
 /// A fold row's key: the copy path and the binder span the records share
 /// across expansions.
 type CopyFoldKey = (Vec<u32>, Span);
-/// The fold's working row: the smallest expansion's `(definition, solved
-/// arguments)` order beside the conjunctive/disjunctive fact.
-type CopyFoldRow = ((u32, Vec<u32>), BinderFact);
+/// The fold's working row: the smallest expansion's `(body identity,
+/// solved arguments)` order beside the conjunctive/disjunctive fact.
+type CopyFoldRow = ((ScopeOrder, Vec<u32>), BinderFact);
+
+type ScopeOrder = (u32, u32, String);
+
+/// The deterministic ordering of one expansion's body identity: the
+/// variant's tag first, then the arm's own order — a free fn's
+/// definition index, a member's impl item span start then member name —
+/// keeping the smallest-row pick total over both arms.
+fn scope_order(body: &InstanceBody) -> ScopeOrder {
+    match body {
+        InstanceBody::Fn(def) => (0, def.index(), String::new()),
+        InstanceBody::Member { impl_site, member } => (1, impl_site.start, member.clone()),
+    }
+}
 
 /// The per-instance expansions' folded binder rows: the public read over
 /// the folded map the affine audit consults.
 #[must_use]
 pub fn comptime_instance_facts(checked: &Checked) -> FxHashMap<CopyFoldKey, BinderFact> {
     let mut folds: FxHashMap<CopyFoldKey, CopyFoldRow> = FxHashMap::default();
-    for ((def, args, path, span), rec) in &checked.comptime_instance_records {
+    for ((body, args, path, span), rec) in &checked.comptime_instance_records {
         let Some(fact) = rec.binder else {
             continue;
         };
         let order = (
-            def.index(),
+            scope_order(body),
             args.iter().map(|ty| ty.index()).collect::<Vec<_>>(),
         );
         let fold = folds

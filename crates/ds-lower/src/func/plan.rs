@@ -1668,17 +1668,18 @@ pub(super) fn copy_record_at<'a>(
     if path.is_empty() {
         return None;
     }
-    if let Some((def, args)) = instance {
-        if let Some(rec) =
-            checked
-                .comptime_instance_records
-                .get(&(*def, Rc::clone(args), path.to_vec(), span))
-        {
+    if let Some((body, args)) = instance {
+        if let Some(rec) = checked.comptime_instance_records.get(&(
+            body.clone(),
+            Rc::clone(args),
+            path.to_vec(),
+            span,
+        )) {
             return Some(rec);
         }
         for depth in (0..path.len() - 1).rev() {
             if let Some(rec) = checked.comptime_instance_records.get(&(
-                *def,
+                body.clone(),
                 Rc::clone(args),
                 path[..=depth].to_vec(),
                 span,
@@ -1726,17 +1727,18 @@ pub(super) fn loop_copy_count(
     parent: &[u32],
     span: Span,
 ) -> Option<usize> {
-    let scope = instance.map(|(def, args)| (*def, Rc::clone(args)));
+    let scope = instance.map(|(body, args)| (body.clone(), Rc::clone(args)));
     if let Some(info) = checked
         .comptime_nested_loops
         .get(&(scope, parent.to_vec(), span))
     {
         return Some(info.fields.len());
     }
-    if let Some((def, args)) = instance
-        && let Some(info) = checked
-            .comptime_instance_loops
-            .get(&(*def, Rc::clone(args), span))
+    if let Some((body, args)) = instance
+        && let Some(info) =
+            checked
+                .comptime_instance_loops
+                .get(&(body.clone(), Rc::clone(args), span))
     {
         return Some(info.fields.len());
     }

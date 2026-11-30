@@ -4,6 +4,7 @@
 // bin_op: stage: run
 // expr: stage: run
 // stmt: stage: run
+// block: stage: run
 // fault: stage: run
 // tok: stage: run
 // is_dec_digit: stage: run

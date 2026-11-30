@@ -61,7 +61,7 @@ impl<'a> FnLower<'a, '_, '_> {
             // an own-package body takes over the analyzed tables
             if let Some(scope) = &self.comptime_instance {
                 if let Some(rec) = replay.comptime_instance_records.get(&(
-                    scope.0,
+                    scope.0.clone(),
                     Rc::clone(&scope.1),
                     self.comptime_path.clone(),
                     span,
@@ -70,7 +70,7 @@ impl<'a> FnLower<'a, '_, '_> {
                 }
                 for depth in (0..self.comptime_path.len() - 1).rev() {
                     if let Some(rec) = replay.comptime_instance_records.get(&(
-                        scope.0,
+                        scope.0.clone(),
                         Rc::clone(&scope.1),
                         self.comptime_path[..=depth].to_vec(),
                         span,
@@ -99,7 +99,7 @@ impl<'a> FnLower<'a, '_, '_> {
         }
         if let Some(scope) = &self.comptime_instance {
             if let Some(rec) = self.analyzed.checked.comptime_instance_records.get(&(
-                scope.0,
+                scope.0.clone(),
                 Rc::clone(&scope.1),
                 self.comptime_path.clone(),
                 span,
@@ -108,7 +108,7 @@ impl<'a> FnLower<'a, '_, '_> {
             }
             for depth in (0..self.comptime_path.len() - 1).rev() {
                 if let Some(rec) = self.analyzed.checked.comptime_instance_records.get(&(
-                    scope.0,
+                    scope.0.clone(),
                     Rc::clone(&scope.1),
                     self.comptime_path[..=depth].to_vec(),
                     span,

@@ -326,10 +326,30 @@ pub struct ComptimeLoop {
 }
 
 /// The solved generic arguments one per-instance expansion walks under:
-/// the walked fn's definition plus the entering site's solved argument
+/// the walked body's identity plus the entering site's solved argument
 /// types, in declaration order. Two sites solving the same arguments
 /// share one expansion, exactly as they share one instance body.
-pub type InstanceScope = (DefId, Rc<Vec<Ty>>);
+pub type InstanceScope = (InstanceBody, Rc<Vec<Ty>>);
+
+/// The walked body one per-instance expansion keys by: a free generic
+/// fn by its definition, a member fn by the impl item's span plus the
+/// member name — the identity the member tables already key, since a
+/// member's bare name is not unique across owners and no member
+/// definition crosses to a consumer.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum InstanceBody {
+    /// A declared free generic fn's body.
+    Fn(DefId),
+    /// A generic impl member, or a trait's declared default body, keyed
+    /// by the impl item's own span and the member name.
+    Member {
+        /// The declaring impl item's span (the trait's own name span for
+        /// a declared default body).
+        impl_site: Span,
+        /// The member's name.
+        member: String,
+    },
+}
 
 /// Where one record write lands.
 enum RecordScope {
@@ -337,20 +357,20 @@ enum RecordScope {
     Body,
     /// A written `for comptime` loop's copy, by copy path.
     Written(Vec<u32>),
-    /// A per-instance expansion's copy, by the walked fn's definition,
+    /// A per-instance expansion's copy, by the walked body's identity,
     /// the solved arguments, and the copy path.
-    Instance(DefId, Rc<Vec<Ty>>, Vec<u32>),
+    Instance(InstanceBody, Rc<Vec<Ty>>, Vec<u32>),
 }
 
-/// The per-instance expansion one body walk runs under: the walked fn's
-/// definition and the entering site's solved argument types. The walk
-/// pushes these as the fn's generic scope instead of minting fresh
+/// The per-instance expansion one body walk runs under: the walked
+/// body's identity and the entering site's solved argument types. The
+/// walk pushes these as the fn's generic scope instead of minting fresh
 /// variables, so a loop over the fn's own type variable projects the
 /// instance's fields, and every record write routes to the instance
 /// tables.
 #[derive(Clone)]
 struct InstanceRun {
-    def: DefId,
+    body: InstanceBody,
     args: Rc<Vec<Ty>>,
 }
 
@@ -369,9 +389,10 @@ pub struct PlaceStore {
 }
 
 /// The per-instance `for comptime` expansions' per-copy records, keyed
-/// by the walked fn's definition, the solved arguments, the copy path,
+/// by the walked body's identity, the solved arguments, the copy path,
 /// and the entering site's span.
-pub type ComptimeInstanceRecords = FxHashMap<(DefId, Rc<Vec<Ty>>, Vec<u32>, Span), CopyRecords>;
+pub type ComptimeInstanceRecords =
+    FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Vec<u32>, Span), CopyRecords>;
 
 /// The result of one package check: diagnostics in walk order plus the
 /// memoized type of every top-level binding.
@@ -510,18 +531,18 @@ pub struct Checked {
     /// its expansions live in `comptime_instance_loops`.
     pub comptime_loops: FxHashMap<Span, ComptimeLoop>,
     /// The per-copy records of every per-instance `for comptime`
-    /// expansion, keyed by the walked fn's definition and solved
+    /// expansion, keyed by the walked body's identity and solved
     /// arguments, the copy path, and the span. The once-check cannot
     /// walk a loop over the fn's own type variable; each entering
     /// site's re-walk of the fn body under its own substitution lands
     /// its copies' facts here.
     pub comptime_instance_records: ComptimeInstanceRecords,
     /// The projected fields of every per-instance expansion, keyed by
-    /// the walked fn's definition, the solved arguments, and the loop's
-    /// own span.
-    pub comptime_instance_loops: FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop>,
+    /// the walked body's identity, the solved arguments, and the
+    /// loop's own span.
+    pub comptime_instance_loops: FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop>,
     /// The projected fields of every nested `fields(<record>.type)`
-    /// loop, keyed by the walked fn's definition and solved arguments
+    /// loop, keyed by the walked body's identity and solved arguments
     /// (both absent in the once-check), the enclosing copy path, and
     /// the nested loop's own span. The projected struct is the
     /// enclosing copy's own field type, so the span-keyed tables cannot
@@ -932,11 +953,11 @@ where
     let mut comptime_records: FxHashMap<(Vec<u32>, Span), CopyRecords> = FxHashMap::default();
     let mut comptime_loops: FxHashMap<Span, ComptimeLoop> = FxHashMap::default();
     let mut instance_records: ComptimeInstanceRecords = FxHashMap::default();
-    let mut instance_loops: FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop> =
+    let mut instance_loops: FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop> =
         FxHashMap::default();
     let mut nested_loops: FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop> =
         FxHashMap::default();
-    let mut comptime_sites: FxHashMap<Span, (DefId, Vec<Ty>)> = FxHashMap::default();
+    let mut comptime_sites: FxHashMap<Span, (InstanceBody, Vec<Ty>)> = FxHashMap::default();
     for (ast, res) in trees.iter().zip(resolutions) {
         let mut bodies = Bodies {
             files,
@@ -1128,8 +1149,8 @@ where
     // the nested sites each walk re-records (a generic callee entered
     // through the walked body), so instances compose.
     let mut instance_records =
-        FxHashMap::<(DefId, Rc<Vec<Ty>>, Vec<u32>, Span), CopyRecords>::default();
-    let mut instance_loops: FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop> =
+        FxHashMap::<(InstanceBody, Rc<Vec<Ty>>, Vec<u32>, Span), CopyRecords>::default();
+    let mut instance_loops: FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop> =
         FxHashMap::default();
     let instance_diags = expand_comptime_instances(
         files,
@@ -1261,9 +1282,9 @@ fn expand_comptime_instances(
     decls: &mut Decls,
     def_types: &FxHashMap<DefId, Ty>,
     comptime_loops: &mut FxHashMap<Span, ComptimeLoop>,
-    sites: &mut FxHashMap<Span, (DefId, Vec<Ty>)>,
+    sites: &mut FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
     instance_records: &mut ComptimeInstanceRecords,
-    instance_loops: &mut FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop>,
+    instance_loops: &mut FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop>,
     nested_loops: &mut FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
     self_fns: &mut FxHashSet<Span>,
 ) -> Vec<Diagnostic> {
@@ -1278,18 +1299,18 @@ fn expand_comptime_instances(
     // Sites seeded in walk order; each walk's own nested sites join in
     // span order, so the expansions, their atom mints, and the merged
     // diagnostics stay deterministic run to run.
-    let mut seen: HashSet<(DefId, Vec<Ty>)> = HashSet::new();
-    let mut queue: Vec<(DefId, Rc<Vec<Ty>>)> = Vec::new();
+    let mut seen: HashSet<(InstanceBody, Vec<Ty>)> = HashSet::new();
+    let mut queue: Vec<(InstanceBody, Rc<Vec<Ty>>)> = Vec::new();
     let mut seeded: Vec<Span> = sites.keys().copied().collect();
     seeded.sort_by_key(|span| (span.file.as_u32(), span.start));
     for span in seeded {
-        let (def, args) = &sites[&span];
-        if seen.insert((*def, args.clone()))
+        let (body, args) = &sites[&span];
+        if seen.insert((body.clone(), args.clone()))
             && args
                 .iter()
                 .all(|&ty| names_no_variable(&decls.universe, ty))
         {
-            queue.push((*def, Rc::new(args.clone())));
+            queue.push((body.clone(), Rc::new(args.clone())));
         }
     }
     let positions = FilePositions::new(trees);
@@ -1298,8 +1319,17 @@ fn expand_comptime_instances(
     let mut walked = 0usize;
     let mut at = 0usize;
     while at < queue.len() {
-        let (def, args) = queue[at].clone();
+        let (body, args) = queue[at].clone();
         at += 1;
+        let InstanceBody::Fn(def) = body else {
+            // Nothing seeds a member body yet; its walk lands with the
+            // member-site seeding.
+            debug_assert!(
+                false,
+                "a member instance body has no walk yet: nothing seeds the Member arm"
+            );
+            continue;
+        };
         let Some((ast, lambda)) = fn_lambda(trees, package, def) else {
             continue;
         };
@@ -1362,9 +1392,9 @@ fn expand_comptime_instances(
         // (callee, args) pair owes its own expansion — a span-keyed
         // snapshot would never re-queue the second shape's callee, the
         // instance tables then missing the rows its lowering reads.
-        let sites_before: HashSet<(Span, DefId, Vec<Ty>)> = sites
+        let sites_before: HashSet<(Span, InstanceBody, Vec<Ty>)> = sites
             .iter()
-            .map(|(&span, (def, args))| (span, *def, args.clone()))
+            .map(|(&span, (body, args))| (span, body.clone(), args.clone()))
             .collect();
         let mut bodies = Bodies {
             files,
@@ -1424,7 +1454,7 @@ fn expand_comptime_instances(
             expected_ty_span: None,
             comptime: ComptimeCtx::default(),
             instance: Some(InstanceRun {
-                def,
+                body: InstanceBody::Fn(def),
                 args: Rc::clone(&args),
             }),
         };
@@ -1434,18 +1464,20 @@ fn expand_comptime_instances(
         // arguments changed counts), in walk order.
         let mut fresh: Vec<Span> = sites
             .iter()
-            .filter(|&(span, (def, args))| !sites_before.contains(&(*span, *def, args.clone())))
+            .filter(|&(span, (body, args))| {
+                !sites_before.contains(&(*span, body.clone(), args.clone()))
+            })
             .map(|(&span, _)| span)
             .collect();
         fresh.sort_by_key(|span| (span.file.as_u32(), span.start));
         for span in fresh {
             let (callee, callee_args) = &sites[&span];
-            if seen.insert((*callee, callee_args.clone()))
+            if seen.insert((callee.clone(), callee_args.clone()))
                 && callee_args
                     .iter()
                     .all(|&ty| names_no_variable(&decls.universe, ty))
             {
-                queue.push((*callee, Rc::new(callee_args.clone())));
+                queue.push((callee.clone(), Rc::new(callee_args.clone())));
             }
         }
         for diag in walk_diags.drain(..) {
@@ -1626,13 +1658,13 @@ struct Bodies<'a> {
     /// empty table rides every construction but the expansion walks.
     comptime_instance_records: &'a mut ComptimeInstanceRecords,
     /// The per-instance expansions' projected fields, same keying.
-    comptime_instance_loops: &'a mut FxHashMap<(DefId, Rc<Vec<Ty>>, Span), ComptimeLoop>,
+    comptime_instance_loops: &'a mut FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop>,
     /// The nested `fields(<record>.type)` loops' projections, keyed by
     /// the enclosing copy path and the nested loop's span.
     comptime_nested_loops: &'a mut FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
-    /// Every solved free-fn call site: the callee definition and the
-    /// solved argument types, the expansion worklist's source.
-    comptime_sites: &'a mut FxHashMap<Span, (DefId, Vec<Ty>)>,
+    /// Every solved free-fn call site: the callee's body identity and
+    /// the solved argument types, the expansion worklist's source.
+    comptime_sites: &'a mut FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
     /// The active per-instance expansion walk, if this walk is one.
     instance: Option<InstanceRun>,
     diags: Vec<Diagnostic>,

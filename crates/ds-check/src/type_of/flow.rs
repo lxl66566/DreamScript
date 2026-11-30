@@ -384,7 +384,7 @@ impl Bodies<'_> {
         let scope = self
             .instance
             .as_ref()
-            .map(|run| (run.def, Rc::clone(&run.args)));
+            .map(|run| (run.body.clone(), Rc::clone(&run.args)));
         if nested {
             // The projection is the enclosing copy's own field type, so
             // it lands under the enclosing copy path: a deeper nested
@@ -395,7 +395,7 @@ impl Bodies<'_> {
                 .insert((scope, parent, span), info);
         } else if let Some(scope) = &scope {
             self.comptime_instance_loops
-                .insert((scope.0, Rc::clone(&scope.1), span), info);
+                .insert((scope.0.clone(), Rc::clone(&scope.1), span), info);
         } else {
             self.comptime_loops.insert(span, info);
         }
@@ -886,7 +886,7 @@ impl Bodies<'_> {
         let scope = self
             .instance
             .as_ref()
-            .map(|run| (run.def, Rc::clone(&run.args)));
+            .map(|run| (run.body.clone(), Rc::clone(&run.args)));
         if let Some(info) = self
             .comptime_nested_loops
             .get(&(scope, parent.to_vec(), span))
@@ -896,7 +896,7 @@ impl Bodies<'_> {
         if let Some(run) = &self.instance {
             return self
                 .comptime_instance_loops
-                .get(&(run.def, Rc::clone(&run.args), span))
+                .get(&(run.body.clone(), Rc::clone(&run.args), span))
                 .or_else(|| self.comptime_loops.get(&span));
         }
         self.comptime_loops.get(&span)

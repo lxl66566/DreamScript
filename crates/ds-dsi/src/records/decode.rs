@@ -434,7 +434,12 @@ fn resolve_scope(
     row: &InstanceScopeData,
 ) -> Result<ds_check::type_of::InstanceScope, RecordsError> {
     let args = resolve_sets(ctx, &row.args)?;
-    Ok((resolve_def(ctx, row.def)?, std::rc::Rc::new(args)))
+    // Only the Fn arm crosses the artifact; a member row never reaches
+    // the encoder, so the bundle never carries one.
+    Ok((
+        ds_check::type_of::InstanceBody::Fn(resolve_def(ctx, row.def)?),
+        std::rc::Rc::new(args),
+    ))
 }
 
 fn resolve_res_row(ctx: &mut Ctx, row: &ResRowData) -> Result<Res, RecordsError> {

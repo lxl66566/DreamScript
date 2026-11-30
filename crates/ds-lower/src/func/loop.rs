@@ -387,7 +387,7 @@ impl FnLower<'_, '_, '_> {
         let scope = self
             .comptime_instance
             .as_ref()
-            .map(|run| (run.0, Rc::clone(&run.1)));
+            .map(|run| (run.0.clone(), Rc::clone(&run.1)));
         let replay = self.replay();
         if let Some(info) = replay
             .and_then(|recs| {
@@ -410,14 +410,14 @@ impl FnLower<'_, '_, '_> {
             if let Some(info) = replay
                 .and_then(|recs| {
                     recs.comptime_instance_loops
-                        .get(&(scope.0, Rc::clone(&scope.1), span))
+                        .get(&(scope.0.clone(), Rc::clone(&scope.1), span))
                 })
                 .cloned()
             {
                 return Ok(info);
             }
             if let Some(info) = self.analyzed.checked.comptime_instance_loops.get(&(
-                scope.0,
+                scope.0.clone(),
                 Rc::clone(&scope.1),
                 span,
             )) {

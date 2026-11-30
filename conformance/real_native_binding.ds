@@ -1,7 +1,10 @@
 // source: the real-program corpus slice 2 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
 // purpose: the native-library binding program: a small C library (a byte digest, an ASCII uppercaser, an int mixer, and a byte weight) binds through extern "math" under a package manifest's artifact pin, and the ds side wraps each extern in a typed helper, recomputes the same answers in pure ds, and reports each comparison — the run rides the installed artifact, so the golden lives in the harness test that builds the library, pins the manifest, and byte-pins the report
 // items:
-// check_row: stage: run
+// ds_fnv: stage: run
+// ds_upper: stage: run
+// ds_mix: stage: run
+// ds_weight: stage: run
 // samples: stage: run
 // triples: stage: run
 // c_fnv_of: stage: run
@@ -12,6 +15,7 @@
 // ds_mix_of: stage: run
 // c_weight_of: stage: run
 // ds_weight_of: stage: run
+// check_row: stage: run
 // say_match: stage: run
 // fnv_leg: stage: run
 // upper_leg: stage: run

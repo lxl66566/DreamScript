@@ -1,12 +1,13 @@
 ---
 id: match-catchall-refine
 description: "Corpus-found: a multi-case enum arm head does not refine the catchall binder (DS2014), and a literal bool match refuses DS2003 naming bool"
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [M2, M, correctness, corpus-found]
+assignee: r2x
 created_at: 2026-11-29T14:10:06.999604214Z
-updated_at: 2026-11-29T14:10:06.999604214Z
+updated_at: 2026-11-29T14:18:32.144808716Z
 ---
 Found 2026-11-29 by the real-program corpus (lane r2p; both reproduce on pristine main; repros in conformance/records-real-programs.md):
 
