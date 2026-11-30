@@ -374,8 +374,8 @@ fn map_function(
 /// name swaps the slots.
 ///
 /// The module is consumed: each record's body words reach the installed
-/// table without a copy, and a failed install drops the record (rebuild
-/// the module before retrying).
+/// table without a copy, and a failed install drops the consumed
+/// module (rebuild the module before retrying).
 ///
 /// # Errors
 ///

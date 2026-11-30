@@ -1,0 +1,36 @@
+// purpose: the owning container over a deinit-carrying held value — the
+// claim rides the container as a hook fact (code identity beside the
+// counts), fired at whichever door ends the held value's life: the
+// container's own death cascade, the store's replaced value, or the
+// take's move-out (the answer's own claim registration owning the hook
+// from there), while the member read borrows (no count moves, the
+// answer reaching no past the enclosing statement). The show face
+// rides the same borrowed read: a derived show on the held value
+// renders through the box's own show instance without firing the
+// claim.
+
+#[derive(show)]
+struct owned: ~Copyable {
+  n: int
+  deinit { println("owned ${self.n} dies") }
+}
+
+struct holder {
+  h: box[owned]
+}
+
+fn main() -> int {
+  const b = box[owned](owned { n: 1 })
+  println("held ${b.get().n}")
+  const u = b.unbox()
+  println("unboxed ${u.n}")
+  const d = box[owned](owned { n: 4 })
+  const c = box[owned](owned { n: 2 })
+  c.set(owned { n: 3 })
+  println("set ${c.get().n}")
+  const h = holder { h: box[owned](owned { n: 5 }) }
+  const s = box[owned](owned { n: 6 })
+  println("shown ${s.show()}")
+  println("post ${s.get().n}")
+  0
+}

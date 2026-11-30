@@ -1,0 +1,17 @@
+// purpose: the owning container over a deinit-carrying held value — the
+// container itself is `~Copyable` (a shared-count copy would duplicate
+// the hook fact), so the checker's move discipline owns the surviving
+// receiver's unbox: the take must be the receiver's last use, and a
+// use after the move refuses at the check.
+
+struct owned: ~Copyable {
+  n: int
+  deinit { println("owned ${self.n} dies") }
+}
+
+fn main() -> int {
+  const b = box[owned](owned { n: 1 })
+  const u = b.unbox()
+  println("first ${b.get().n}")
+  0
+}

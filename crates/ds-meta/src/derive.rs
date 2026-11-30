@@ -6,7 +6,7 @@
 //! emission paths knows a derive exists.
 //!
 //! `show`, `ord`, `hash`, `clone`, `default`, `from_json`, and
-//! `to_json` are the landed families, one module each; this module
+//! `to_json` are the families, one module each; this module
 //! dispatches a derive argument to the family that owns it, and every
 //! family mints through the shared vocabulary of `mint`.
 //!
@@ -247,8 +247,7 @@ fn expand_item(
             // seed and `enc_*`/`dec_*` members stay the shared codec face),
             // the driver's obligation — a declared document type binding
             // the face — discharging at the check through the driver's own
-            // declaration, never an engine-side registry (the closed
-            // synthesis set keeps G1's no-registration rule intact).
+            // declaration, never an engine-side registry.
             if let Some(driver) = name.strip_prefix("to_").filter(|d| !d.is_empty()) {
                 match driver_encode(item, attr, &mut mint, linear, driver, diags) {
                     Some(impl_item) => extra.push(impl_item),

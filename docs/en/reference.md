@@ -1473,7 +1473,7 @@ The owning container's member tier.
 ```ds
 impl[t] box[t] {
   fn get(self) -> t
-  fn set(mut self, x: t) -> box[t]
+  fn set(mut self, move x: t) -> box[t]
   fn unbox(move self) -> t
 }
 ```

@@ -493,14 +493,20 @@ impl<'a> Heaps<'a> {
     /// The owning container's store door, [`Heaps::list_mutation_word`]'s
     /// cell shape.
     pub(crate) fn cell_mutation_word(&mut self, cell: RefId) -> Result<(RefId, Value), Trap> {
-        if self.count_is_unique(cell)? {
-            self.inc(cell)?;
-            return Ok((cell, Value::Ref(cell)));
+        if !self.count_is_unique(cell)? {
+            // a claimed held value cannot duplicate: the copy-before-write
+            // door's fresh container would carry the hook fact beside the
+            // original's, one death firing twice
+            if self.store(cell)?.cell_hook(cell.id())?.is_some() {
+                return Err(Trap::ClaimCopy { obj: cell.id() });
+            }
+            return match self.copy_cell(cell)? {
+                Value::Ref(word) => Ok((word, Value::Ref(word))),
+                _ => unreachable!("a fresh cell is its reference word"),
+            };
         }
-        match self.copy_cell(cell)? {
-            Value::Ref(word) => Ok((word, Value::Ref(word))),
-            _ => unreachable!("a fresh cell is its reference word"),
-        }
+        self.inc(cell)?;
+        Ok((cell, Value::Ref(cell)))
     }
 
     /// A fresh list over `list`'s element words on the running fiber's
@@ -544,7 +550,7 @@ impl<'a> Heaps<'a> {
     /// the caller's claim.
     fn copy_cell(&mut self, cell: RefId) -> Result<Value, Trap> {
         let words = self.store(cell)?.cell_words(cell.id())?;
-        self.alloc_cell(&words)
+        self.alloc_cell(&words, None)
     }
 
     /// Allocates a fresh bounded channel of capacity `cap` on the
@@ -569,7 +575,11 @@ impl<'a> Heaps<'a> {
     /// posting through the pending funnel), the staged words' own
     /// counts dying at the call's window flush, so the fresh object's
     /// edges are its own.
-    pub(crate) fn alloc_cell(&mut self, words: &[Value]) -> Result<Value, Trap> {
+    pub(crate) fn alloc_cell(
+        &mut self,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<Value, Trap> {
         let mut held = Vec::with_capacity(words.len());
         for value in words {
             if let Value::Ref(word) = value {
@@ -577,14 +587,29 @@ impl<'a> Heaps<'a> {
             }
             held.push(*value);
         }
-        let id = self.current.alloc_cell(held);
+        let id = self.current.alloc_cell(held, hook);
         Ok(self.claimed_alloc(id))
+    }
+
+    /// The held word span of owning container `cell`, borrowed: no count
+    /// moves and no claim registers — the claimed held value's read seam
+    /// (`box_read`), the container's hook fact owning the value's death.
+    pub(crate) fn cell_read(&mut self, cell: RefId) -> Result<Vec<Value>, Trap> {
+        let words = self.store(cell)?.cell_words(cell.id())?;
+        Ok(words)
     }
 
     /// The held word span of owning container `cell`, one fresh count
     /// per `Ref` word retained for the reading frame (the container
     /// keeps its own) — the checked list read-out's contract.
     pub(crate) fn cell_get(&mut self, cell: RefId) -> Result<Vec<Value>, Trap> {
+        // a claimed held value cannot copy out: the read hands the span
+        // out under fresh counts with no claim to carry, the hook
+        // staying behind — the holder would read a value whose death it
+        // never owns
+        if self.store(cell)?.cell_hook(cell.id())?.is_some() {
+            return Err(Trap::ClaimCopy { obj: cell.id() });
+        }
         let words = self.store(cell)?.cell_words(cell.id())?;
         for value in &words {
             if let Value::Ref(word) = value {
@@ -603,7 +628,10 @@ impl<'a> Heaps<'a> {
     /// container whole).
     pub(crate) fn cell_take(&mut self, cell: RefId) -> Result<Vec<Value>, Trap> {
         if self.count_is_unique(cell)? {
-            let words = self.store(cell)?.cell_take_words(cell.id())?;
+            let (words, hook) = self.store(cell)?.cell_take_words(cell.id())?;
+            // the fact dies with the emptied container: the answer's own
+            // claim registration owns the hook from here
+            let _ = hook;
             for value in &words {
                 if let Value::Ref(word) = value {
                     self.adopt_claim(self.owner, *word);
@@ -619,8 +647,13 @@ impl<'a> Heaps<'a> {
     /// mutation lands on the container's store, the incoming span's
     /// acquired counts beside it and the held span's releases routed
     /// after the swap.
-    pub(crate) fn cell_set(&mut self, cell: RefId, words: &[Value]) -> Result<(), Trap> {
-        self.store(cell)?.set_cell(cell.id(), words)?;
+    pub(crate) fn cell_set(
+        &mut self,
+        cell: RefId,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
+        self.store(cell)?.set_cell(cell.id(), words, hook)?;
         self.settle(cell.fiber())
     }
 

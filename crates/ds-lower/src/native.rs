@@ -102,7 +102,7 @@ mod tests {
             );
             assert!(crate::shape::CLAIM_BAND_CLEAR < NURSERY_BOUNDARY_ERR);
             assert!(
-                ds_abi::native::CHAN_HOOK_STAMP >= crate::shape::FIRST_RESERVED_TAG,
+                ds_abi::native::HOOK_STAMP >= crate::shape::FIRST_RESERVED_TAG,
                 "the hook stamp sits inside the reserved run"
             );
         }

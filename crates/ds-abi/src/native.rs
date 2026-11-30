@@ -31,10 +31,11 @@ use crate::{BuiltinInstance, SlotType, Staging};
 /// The success discriminant of every fallible native's result span: the top of the reservation. One
 /// shared value disambiguates nothing, since the caller knows which native it called.
 pub const PLATFORM_IO_OK: u8 = u8::MAX;
-/// The channel hook fact's stamp: the trailing word a deinit-carrying channel send stages after
-/// its payload span (the hook's function-table index rides the word before it). Nothing else
-/// writes the value, so the send's last staged word decides the staging's shape.
-pub const CHAN_HOOK_STAMP: u8 = u8::MAX - 1;
+/// The hook fact's stamp: the trailing word a deinit-carrying hand-off stages after its payload
+/// span (the hook's function-table index rides the word before it) — the channel send's payload
+/// and the owning container's constructed or stored held value alike. Nothing else writes the
+/// value, so the last staged word decides the staging's shape.
+pub const HOOK_STAMP: u8 = u8::MAX - 1;
 /// The parse reader's failure discriminant; the payload word carries the position it gave up at.
 pub const PLATFORM_PARSE_ERR: u8 = u8::MAX - 3;
 /// The predeclared `none` atom's tag id: every checked read's miss answer and every optional
@@ -435,15 +436,20 @@ pub const BUILTIN_LIST_CONTAINS: u32 = 110;
 pub const BUILTIN_STR_CHAR: u32 = 111;
 /// `box_new(x: element words) -> box[t]` — the owning container's construction seam: one heap
 /// object holding one value's whole word span inline, one owned count per `Ref` word. The value
-/// stages variadic over its whole span.
+/// stages variadic over its whole span; a deinit-carrying value stages the hook fact's stamp
+/// after it (the `$deinit` index, then the stamp tag), the dispatcher minting the fact the
+/// container's death fires.
 pub const BUILTIN_BOX_NEW: u32 = 112;
 /// `box_get(b: box[t]) -> t` — the copy-out read: the held value's whole word span handed out
 /// under one fresh count per `Ref` word, the container keeping its own.
 pub const BUILTIN_BOX_GET: u32 = 113;
 /// `box_set(b: mut box[t], x: element words) -> box` — the store: the held words' `Ref`
 /// counts release, the incoming span stores under its own counts, and a shared-count receiver
-/// copies before the store. The member tier's `box[t].set` routes here, the answer the receiver's
-/// post-mutation word under one count the call site re-stores through the receiver's window.
+/// copies before the store. A deinit-carrying incoming value stages the hook fact's stamp after
+/// its span; the replaced value's fact fires through the store's fire queue, and a claimed
+/// container refuses the shared-count copy (a claimed value cannot duplicate). The member tier's
+/// `box[t].set` routes here, the answer the receiver's post-mutation word under one count the call
+/// site re-stores through the receiver's window.
 pub const BUILTIN_BOX_SET: u32 = 114;
 /// `sort_by`'s builtin slot, appended after the core run: the
 /// comparator-taking sort riding the same stable merge sort body, the
@@ -471,8 +477,14 @@ pub const BUILTIN_ARENA_REF: u32 = 119;
 /// arena id, test the object's kind and its identity mint, then the slot's remembered generation,
 /// answering the element's whole word span through the borrowed answer class (no count moved).
 pub const BUILTIN_REF_DEREF: u32 = 120;
+/// `box_read(b: box[t]) -> t` — the borrowed read over a claimed held value: the held span's
+/// words answer with no count moved and no claim registered, the value's hook fact staying
+/// anchored in the container (its own death fires the hook). The member tier's `box[t].get`
+/// reroutes here whenever the held type carries a deinit claim, where the copy-out read would
+/// hand a claimed value's words out with no claim to carry.
+pub const BUILTIN_BOX_READ: u32 = 121;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_REF_DEREF + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BOX_READ + 1;
 
 // The comptime reflection module's rows.
 
@@ -2163,6 +2175,17 @@ pub const NATIVES: &[Native] = &[
         module: NativeModule::Builtin,
         index: BUILTIN_REF_DEREF,
         params: &[SlotType::I64, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Borrowed,
+    },
+    // the borrowed read over a claimed held value: the held span's words answer with no count
+    // moved, the value's hook fact staying anchored in the container whose own death fires it
+    Native {
+        name: "box_read",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_BOX_READ,
+        params: &[SlotType::Ref],
         variadic: false,
         shape: NativeShape::Borrowed,
     },

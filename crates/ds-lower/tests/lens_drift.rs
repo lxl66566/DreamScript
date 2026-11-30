@@ -1,6 +1,6 @@
 //! The lens discipline pin: an instance's walk lowers a generic body by
 //! reading every checked record through the FnLower lens helpers (the
-//! substitution applied at the record's read site) or through the
+//! substitution applied at each record's read site) or through the
 //! written_* helpers where a dispatch decision intentionally reads the
 //! body as its own checking wrote it. This test pins the lowerer's own
 //! sources so a new direct `checked.<record>` read outside the helpers

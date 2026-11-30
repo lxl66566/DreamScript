@@ -1523,6 +1523,13 @@ impl Vm {
                                         },
                                         TimerOutcome::Parked(event) => return Ok(event),
                                     }
+                                } else if let Some(cell) = nf.cell {
+                                    // the owning container's hooked seam:
+                                    // the held value's hook fact mints
+                                    // from the calling frame's context
+                                    self.cell_switch(cell, &active, fp, &f.layout, nargs)
+                                        .map_err(|e| (e, pc))?;
+                                    pc.0 += 1;
                                 } else {
                                     let mut heaps = Heaps::new(
                                         self.current,
@@ -1645,7 +1652,25 @@ impl Vm {
                                 if let Some(caller_area) = self.caller_arg_area() {
                                     check_native_overlay(caller_area, nf).map_err(|e| (e, pc))?;
                                 }
-                                if let Some(channel) = nf.channel {
+                                if let Some(cell) = nf.cell {
+                                    // the owning container's hooked seam
+                                    // mints its fact from the calling
+                                    // frame's context, the answer the
+                                    // tail position's value
+                                    let module = self
+                                        .registry
+                                        .module_id(self.registry.pinned(active.version).name())
+                                        .unwrap_or(u32::MAX);
+                                    self.cell_step(
+                                        cell,
+                                        fp,
+                                        &f.layout,
+                                        nargs,
+                                        active.version,
+                                        module,
+                                    )
+                                    .map_err(|e| (e, pc))?
+                                } else if let Some(channel) = nf.channel {
                                     // the channel step runs in place of
                                     // the body; a park pops the frame
                                     // exactly the net tail park would

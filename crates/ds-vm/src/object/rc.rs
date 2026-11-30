@@ -287,7 +287,27 @@ impl Objects {
             let owned = match self.heap.payload_mut::<Object>(header) {
                 Object::List(data) => std::mem::take(&mut data.elems),
                 Object::Closure(closure) => std::mem::take(&mut closure.captures),
-                Object::Cell(data) => std::mem::take(&mut data.words),
+                Object::Cell(data) => {
+                    // a fact-carrying container holds its words back from
+                    // the plain dec: the held value's hook fires under a
+                    // hosted drive the cascade cannot host, the fire
+                    // releasing its held edge counts after the hook
+                    // returns. The fact-free container decs exactly as
+                    // before.
+                    match std::mem::take(&mut data.hook) {
+                        Some(hook) => {
+                            let words = std::mem::take(&mut data.words);
+                            let held: Vec<Value> = words
+                                .iter()
+                                .filter(|word| matches!(word, Value::Ref(_)))
+                                .copied()
+                                .collect();
+                            self.fires.push(ChanFire { hook, words, held });
+                            Vec::new()
+                        },
+                        None => std::mem::take(&mut data.words),
+                    }
+                },
                 Object::Map(data) => {
                     let vstride = data.vstride;
                     for key in data.keys.drain(..) {

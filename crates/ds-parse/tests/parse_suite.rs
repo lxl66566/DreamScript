@@ -124,9 +124,11 @@ fn imports_take_the_sigil_or_plain_path_form() {
 
 #[test]
 fn two_items_on_one_line_rejected() {
-    // newline-terminated: no semicolons, `}` or newline must end an item
+    // newline-terminated: no semicolons, `}` or newline must end an
+    // item; the second `tag` fails the line as a reserved word naming
+    // itself, the way every keyword at a refusal position now does
     let (code, ..) = err("tag a tag b\n");
-    assert_eq!(code, ErrorCode::UnexpectedToken);
+    assert_eq!(code, ErrorCode::ReservedWord);
 }
 
 #[test]
@@ -617,6 +619,37 @@ fn comparison_chain_refuses_at_conversion() {
 }
 
 #[test]
+fn a_reserved_word_in_name_position_names_itself_at_its_own_span() {
+    // A keyword refusing a name position answers the reserved-word
+    // diagnostic at the word's own span, naming the word, where the
+    // generic token list read as if an identifier were expected. The
+    // struct literal's field list is the reported shape; the parameter
+    // list, the named argument, and the binding spell the same refusal.
+    let (code, starts, labels) =
+        err("struct zc {\n  n: int,\n}\nfn main() -> int {\n  const x = zc { tag: 3 }\n  0\n}\n");
+    assert_eq!(code, ErrorCode::ReservedWord);
+    assert_eq!(labels, 1);
+    assert_eq!(starts[0], Location { line: 5, col: 18 });
+
+    let (code, starts, ..) = err("fn f(tag: int) -> int {\n  0\n}\n");
+    assert_eq!(code, ErrorCode::ReservedWord);
+    assert_eq!(starts[0], Location { line: 1, col: 6 });
+
+    let (code, ..) = err("fn g(n: int) -> int {\n  0\n}\nfn main() -> int {\n  g(tag: 3)\n}\n");
+    assert_eq!(code, ErrorCode::ReservedWord);
+
+    let (code, ..) = err("fn main() -> int {\n  const tag = 3\n  0\n}\n");
+    assert_eq!(code, ErrorCode::ReservedWord);
+
+    // A keyword in a position its rule serves keeps parsing, and a
+    // failure beside one (the missing `: type` after a keyword-named
+    // field) keeps the generic diagnostic.
+    let _ = ok("pub tag zi {\n  payload: int,\n}\n");
+    let (code, ..) = err("struct zs {\n  tag,\n}\n");
+    assert_eq!(code, ErrorCode::UnexpectedToken);
+}
+
+#[test]
 fn parenthesized_regrouping_and_one_comparison_parse() {
     // The refusal names the unparenthesized chain only: one comparison
     // per level keeps parsing, and a parenthesized group stands as one
@@ -789,13 +822,10 @@ fn constructor_brackets_admit_fn_types() {
         "the map key position holds the fn type"
     );
     // a fn type never parses outside the constructor brackets: `fn` heads
-    // no value expression
+    // no value expression, and the refusal names the reserved word at its
+    // own span
     let (code, ..) = err("const bad = fn(int) -> int\n");
-    assert_eq!(
-        code,
-        ErrorCode::UnexpectedToken,
-        "a bare fn type is no value"
-    );
+    assert_eq!(code, ErrorCode::ReservedWord, "a bare fn type is no value");
     // malformed fn types report at their own spans (pairing, not a fn error)
     let (code, ..) = err("const bad = list[fn(int -> int]()\n");
     assert_eq!(code, ErrorCode::UnbalancedDelimiter);
@@ -1012,7 +1042,7 @@ fn malformed_enum_blocks_report_the_unexpected_token() {
     // same as every other malformed declaration body.
     for (src, code) in [
         ("enum e { 1 }\n", ErrorCode::UnexpectedToken),
-        ("enum e { fn f() { } }\n", ErrorCode::UnexpectedToken),
+        ("enum e { fn f() { } }\n", ErrorCode::ReservedWord),
         ("enum e { case field: int }\n", ErrorCode::UnexpectedToken),
         // an unclosed delimiter is the lexscan's DS1008, before grammar
         ("enum e { a(\n", ErrorCode::UnbalancedDelimiter),
@@ -1697,8 +1727,10 @@ fn at_sign_and_dollar_rejected_in_code() {
 fn keywords_are_reserved() {
     for kw in ["const", "fn", "match", "is", "in", "type", "trait"] {
         let src = format!("const {kw} = 1\n");
-        let (code, ..) = err(&src);
-        assert_eq!(code, ErrorCode::UnexpectedToken, "keyword {kw}");
+        let (code, starts, labels) = err(&src);
+        assert_eq!(code, ErrorCode::ReservedWord, "keyword {kw}");
+        assert_eq!(labels, 1, "keyword {kw}");
+        assert_eq!(starts[0], Location { line: 1, col: 7 }, "keyword {kw}");
     }
 }
 

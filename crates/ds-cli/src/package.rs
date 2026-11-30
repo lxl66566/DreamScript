@@ -475,6 +475,64 @@ pub(crate) fn open_root(root: &Path, no_ambient: bool) -> Result<Option<Graph>> 
     open(&root.join(MANIFEST_FILE), no_ambient)
 }
 
+/// The save-time compile gate over one package root: the same linked
+/// compile a consumer's walk runs when it demands the saved package.
+/// The manifest's own deps resolve over the store's knowledge (`ds
+/// save` of a dep filling the row, a `$DS_REGISTRY` registry filling
+/// the misses) and the walked members compile under the link name and
+/// bundle identity the install reports, `main_required` waived the
+/// linked-member way, the recorded imports validating against the same
+/// graph. A producer whose members refuse — syntax, check, linearity,
+/// the comptime fence, lowering, or a link its own graph cannot
+/// resolve — refuses the save naming its own error, where without the
+/// gate the refusal surfaced only when a consumer's link compile
+/// failed. The native `[artifacts]` installs stay the run path's step
+/// (the gate installs and fetches nothing), but the compile itself
+/// enumerates a bound extern's library from the store — the export
+/// table the extern's declaration validates against — so a bound
+/// artifact absent from the local store refuses the save naming the
+/// install, exactly the refusal a consumer's resolution carries.
+///
+/// # Errors
+///
+/// Every resolution refusal the manifest's graph reports, and every
+/// pipeline failure the linked compile and its link validation report.
+pub(crate) fn compile_for_save(
+    root: &Path,
+    name: &str,
+    sources: &[(String, String)],
+    identity: Hash128,
+) -> Result<()> {
+    let Some(front) = resolve_front(&root.join(MANIFEST_FILE))? else {
+        return Ok(());
+    };
+    let graph = Graph {
+        members: dep_members(&front.store, &front.resolved)?,
+        identities: identities_of(&front.resolved),
+        versions: versions_of(&front.resolved),
+        artifacts: front.resolved.artifacts().clone(),
+        path_dirs: front.resolved.path_dirs(),
+        store: front.store,
+        no_ambient: false,
+        linked: RefCell::new(BTreeMap::new()),
+        in_progress: RefCell::new(BTreeSet::new()),
+    };
+    let compiled = source::compile_linked(
+        name,
+        sources,
+        identity,
+        false,
+        false,
+        false,
+        graph.identities(),
+        Some(&graph),
+        None,
+        None,
+        source::BundleAfter::Drop,
+    )?;
+    validate_links(name, compiled.lowered.module().deps(), graph.identities())
+}
+
 /// The default `@std` bundle's source members, in-process: the tree's
 /// own package bytes — the same members the default install serves
 /// into the content-addressed store when package resolution demands
@@ -1134,7 +1192,10 @@ impl Graph {
         // into the fold in export order — the table a bound extern's
         // declaration validates against and the VM install binds below.
         // An artifact nothing binds enumerates nothing: a library the
-        // host never loads costs the compile its export read never
+        // host never loads costs the compile its export read never; an
+        // artifact a bind names reads its installed library's export
+        // table from this store, so a locally-absent artifact refuses
+        // the compile here
         let mut binds = BTreeSet::new();
         for ast in &asts[ambient_files..] {
             for block in &ast.blocks {

@@ -17,8 +17,9 @@ use std::{
     process::Command,
 };
 
+use ds_diag::FileId;
 use ds_mod::Hash128;
-use ds_pkg::Store;
+use ds_pkg::{Manifest, Package, Store};
 
 mod support;
 
@@ -214,17 +215,19 @@ fn ds(cache: &Path, args: &[&str]) -> (bool, String, String) {
 }
 
 /// The fixture package: the cdylib bytes, their artifact identity, and
-/// the root tree saved into the cache's store (the bundle only — the
-/// artifact bytes install separately, the registry fetch the run path
-/// composes).
-fn fixture(tag: &str, install_artifact: bool) -> (PathBuf, PathBuf, Hash128) {
-    fixture_source(tag, install_artifact, ROOT_SOURCE)
+/// the root tree saved into the cache's store. The save gate's compile
+/// enumerates the bound extern's library from the store, so the
+/// artifact installs ahead of the save; `keep_artifact` false removes
+/// it again after, leaving a store whose demand for it stays
+/// unsatisfied — the missing-artifact refusals' shape.
+fn fixture(tag: &str, keep_artifact: bool) -> (PathBuf, PathBuf, Hash128) {
+    fixture_source(tag, keep_artifact, ROOT_SOURCE)
 }
 
 /// The same fixture with a custom root source: the source writes before
 /// the save, so the installed bundle's identity covers the exact bytes
 /// the run compiles.
-fn fixture_source(tag: &str, install_artifact: bool, source: &str) -> (PathBuf, PathBuf, Hash128) {
+fn fixture_source(tag: &str, keep_artifact: bool, source: &str) -> (PathBuf, PathBuf, Hash128) {
     let work = temp_dir(tag);
     let dylib = build_fixture(&work);
     let identity = ds_pkg::artifact_content_hash(&dylib);
@@ -233,25 +236,29 @@ fn fixture_source(tag: &str, install_artifact: bool, source: &str) -> (PathBuf, 
     fs::write(root.join("ds.pkg"), root_manifest(identity)).expect("the manifest writes");
     fs::write(root.join("app.ds"), source).expect("the source writes");
     let cache = test_cache();
+    Store::open(&cache)
+        .install_artifact(identity, &dylib)
+        .expect("the fixture library installs into the store");
     let (ok, out, err) = ds(&cache, &["save", root.to_str().expect("the path is UTF-8")]);
     assert!(ok, "ds save exits 0 (stderr: {err})");
     assert!(
         out.starts_with("saved "),
         "the install reports (stdout: {out})"
     );
-    if install_artifact {
-        Store::open(&cache)
-            .install_artifact(identity, &dylib)
-            .expect("the fixture library installs into the store");
+    if !keep_artifact {
+        fs::remove_file(Store::open(&cache).artifact_path(identity))
+            .expect("the fixture library removes from the store");
     }
     (root, cache, identity)
 }
 
-/// The fixture package over both custom sides: the dylib source and the
-/// root source, saved and its library installed under its own identity.
+/// The fixture package over both custom sides: the dylib source and
+/// the root source, saved with its library installed ahead of the
+/// save's gate and kept under its own identity when `keep_artifact`
+/// answers true.
 fn fixture_both(
     tag: &str,
-    install_artifact: bool,
+    keep_artifact: bool,
     dylib: &str,
     source: &str,
 ) -> (PathBuf, PathBuf, Hash128) {
@@ -263,17 +270,50 @@ fn fixture_both(
     fs::write(root.join("ds.pkg"), root_manifest(identity)).expect("the manifest writes");
     fs::write(root.join("app.ds"), source).expect("the source writes");
     let cache = test_cache();
+    Store::open(&cache)
+        .install_artifact(identity, &dylib_bytes)
+        .expect("the fixture library installs into the store");
     let (ok, out, err) = ds(&cache, &["save", root.to_str().expect("the path is UTF-8")]);
     assert!(ok, "ds save exits 0 (stderr: {err})");
     assert!(
         out.starts_with("saved "),
         "the install reports (stdout: {out})"
     );
-    if install_artifact {
-        Store::open(&cache)
-            .install_artifact(identity, &dylib_bytes)
-            .expect("the fixture library installs into the store");
+    if !keep_artifact {
+        fs::remove_file(Store::open(&cache).artifact_path(identity))
+            .expect("the fixture library removes from the store");
     }
+    (root, cache, identity)
+}
+
+/// The fixture package whose source refuses the compile a consumer's
+/// walk runs — the missing-symbol and the out-of-slice shapes: the
+/// library installs and the bundle installs straight into the store,
+/// the row a registry fetch would leave, keeping the run-path refusal
+/// the tests pin where the save gate now stops the same package.
+fn fixture_refusing(tag: &str, source: &str) -> (PathBuf, PathBuf, Hash128) {
+    let work = temp_dir(tag);
+    let dylib = build_fixture(&work);
+    let identity = ds_pkg::artifact_content_hash(&dylib);
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    let manifest = root_manifest(identity);
+    fs::write(root.join("ds.pkg"), &manifest).expect("the manifest writes");
+    fs::write(root.join("app.ds"), source).expect("the source writes");
+    let cache = test_cache();
+    let store = Store::open(&cache);
+    store
+        .install_artifact(identity, &dylib)
+        .expect("the fixture library installs into the store");
+    let manifest = Manifest::parse(&manifest, FileId::new(0)).expect("fixture manifest parses");
+    let bundle = Package::new(&manifest, [(
+        "app.ds".to_owned(),
+        source.as_bytes().to_vec(),
+    )])
+    .expect("fixture bundle builds");
+    store
+        .install(&bundle)
+        .expect("the fixture bundle installs into the store");
     (root, cache, identity)
 }
 
@@ -490,9 +530,8 @@ fn the_marshaled_pair_and_unit_shapes_answer_over_the_installed_artifact() {
 /// refusal naming the symbol and the artifact.
 #[test]
 fn a_missing_symbol_refuses_the_run() {
-    let (root, cache, _) = fixture_source(
+    let (root, cache, _) = fixture_refusing(
         "missing-symbol",
-        true,
         concat!(
             "extern \"math\" fn ds_missing () -> int\n",
             "\n",
@@ -516,9 +555,8 @@ fn a_missing_symbol_refuses_the_run() {
 /// one scalar word, a string/bytes pair, or none).
 #[test]
 fn a_wrong_signature_refuses_the_run() {
-    let (root, cache, _) = fixture_source(
+    let (root, cache, _) = fixture_refusing(
         "wrong-signature",
-        true,
         concat!(
             "extern \"math\" fn ds_add (left: string, right: string) -> list[int]\n",
             "\n",

@@ -1,35 +1,39 @@
-//! # The owning container's natives (indices 112-118)
+//! # The owning container's natives (indices 112-121)
 //!
 //! A `box[t]` value is one RC'd heap object — the held value's whole
 //! word span inline in a single object-table entry (the shared payload
 //! layout; see [`crate::object::Objects`]). The held words are plain
 //! value words under one owned count per `Ref` word, the list edge
-//! contract. The constructor adopts the staged span under fresh counts
-//! (the staged words' own counts die at the call's window flush), the
-//! read hands the span out under fresh counts, the take moves the span
-//! out whole (the container freeing at the caller's dying share), the
-//! store releases the held span's counts before adopting the incoming
-//! one, and the content compare walks both held spans. The
-//! constructor, the read, and the compare are pure; the take and the
-//! store read the container's count first — a shared-count receiver
-//! copies (the other holders keep the value), a unique one moves or
-//! stores in place — and the store answers the receiver's
-//! post-mutation word under one count the member's call site re-stores
-//! through the receiver's window.
+//! contract. The construction and the store are the dispatcher's hooked
+//! seams (`box_new`/`box_set`, whose slot bodies refuse): a
+//! deinit-carrying held value stages the hook fact's stamp after its
+//! span, and the mint needs the calling frame's version row and module
+//! id. The copy-out read hands the span out under fresh counts and
+//! refuses a claimed held value (the claim cannot copy), the borrowed
+//! read answers the span with no count moved, the take moves the span
+//! out whole (the container freeing at the caller's dying share, its
+//! fact dying with the emptied container), and the content compare
+//! walks both held spans. The read, the borrowed read, the take, and
+//! the compare are pure; the take reads the container's count first — a
+//! shared-count receiver refuses a claimed held value and copies a
+//! free one (the other holders keep the value), a unique one moves in
+//! place.
 
 use super::{sink::ref_arg, *};
 
-// total: the Result is the calling convention every native shares, not
-// this body's
-#[allow(clippy::unnecessary_wraps)]
-pub(super) fn box_new_fn(
-    heaps: &mut Heaps,
+/// The hooked seams' refusal stub: the dispatcher's cell step owns the
+/// construction and the store (the hook fact's mint needs the calling
+/// frame's context), so a body reaching either slot names a seam the
+/// lowering never emits.
+pub(super) fn box_seam_fn(
+    _heaps: &mut Heaps,
     _out: &mut OutputSink,
-    args: &[Value],
+    _args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    // the variadic tail is the held value's whole word span
-    let held = heaps.alloc_cell(args)?;
-    Ok(NativeResult::Word(held))
+    Err(Trap::UnknownCallee {
+        module: BUILTIN_MODULE.to_owned(),
+        func: u32::MAX,
+    })
 }
 
 pub(super) fn box_get_fn(
@@ -56,18 +60,26 @@ pub(super) fn box_get_fn(
     })
 }
 
-pub(super) fn box_set_fn(
+/// The borrowed read over a claimed held value: the held span's words
+/// answer with no count moved and no claim registered, the container's
+/// hook fact owning the value's death. The member tier's `get` reroutes
+/// here whenever the held type carries a deinit claim, where the
+/// copy-out read would hand a claimed value's words out with no claim
+/// to carry.
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn box_read_fn(
     heaps: &mut Heaps,
     _out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let cell = ref_arg(args, 0)?;
-    // the variadic tail is the incoming value's whole word span; the
-    // copy-before-write door answers a shared-count receiver's fresh
-    // copy, a unique one storing in place
-    let (target, answer) = heaps.cell_mutation_word(cell)?;
-    heaps.cell_set(target, &args[1..])?;
-    Ok(NativeResult::Word(answer))
+    let words = heaps.cell_read(cell)?;
+    Ok(match words.as_slice() {
+        [only] => NativeResult::Word(*only),
+        words => NativeResult::Total {
+            words: words.to_vec(),
+        },
+    })
 }
 
 pub(super) fn box_take_fn(

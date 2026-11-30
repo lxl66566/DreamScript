@@ -96,7 +96,7 @@
 //! outcomes are the host API's ([`crate::Vm::join_nursery`]); an
 //! in-language surface over them lands with the checker/lowerer rounds.
 
-use cell::{box_eq_fn, box_get_fn, box_new_fn, box_set_fn, box_take_fn};
+use cell::{box_eq_fn, box_get_fn, box_read_fn, box_seam_fn, box_take_fn};
 /// The reserved native modules, the row indices, and the discriminants: the one vocabulary the
 /// lowering and this VM read.
 pub use ds_abi::native::BUILTIN_MODULE;
@@ -243,6 +243,17 @@ pub enum ControlNative {
 /// sites — the channel step needs the scheduler's run queue and the
 /// pool's fiber states, which a native body never sees — so the table
 /// bodies are placeholders that refuse if some path ever runs them.
+/// The owning container's hooked seams the dispatcher intercepts: the
+/// construction and the store mint the held value's hook fact, whose
+/// version row and module id are the calling frame's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellNative {
+    /// `box_new`: the held span plus the optional hook-fact stamp.
+    New,
+    /// `box_set`: the incoming span plus the optional hook-fact stamp.
+    Set,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelNative {
     /// `chan_new(cap)`: allocate the channel object on the calling
@@ -417,6 +428,11 @@ pub struct NativeFunction {
     /// `CALLT` sites (the race is the dispatcher's, like the channel
     /// step); `None` for every ordinary native.
     pub timer: Option<TimerNative>,
+    /// Marks the owning container's hooked seams the dispatcher
+    /// intercepts at `CALL` and `CALLT` sites (the hook fact's mint is
+    /// the dispatcher's, like the channel step); `None` for every
+    /// ordinary native.
+    pub cell: Option<CellNative>,
     /// The body.
     pub func: NativeFn,
 }
@@ -482,6 +498,7 @@ fn reserved_entry(func: NativeFn) -> NativeFunction {
         control: None,
         channel: None,
         timer: None,
+        cell: None,
         func,
     }
 }
@@ -509,6 +526,7 @@ pub fn builtin_module() -> Vec<NativeFunction> {
             Dispatch::Control(control) => slot.control = Some(*control),
             Dispatch::Channel(channel) => slot.channel = Some(*channel),
             Dispatch::Timer(timer) => slot.timer = Some(*timer),
+            Dispatch::Cell(cell) => slot.cell = Some(*cell),
         }
     }
     debug_assert_eq!(fns.len(), BUILTIN_TABLE_LEN as usize);
@@ -545,9 +563,9 @@ const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     map_contains_fn, map_entries_fn, arena_new_fn, arena_insert_fn,
     arena_remove_fn, arena_at_fn, round_fn, trunc_fn,
     log_fn, exp_fn, tan_fn, chan_refuse_fn,
-    chan_refuse_fn, chan_refuse_fn, list_contains_fn, str_char_fn, box_new_fn,
-    box_get_fn, box_set_fn, builtin_reserved_115, builtin_reserved_116,
-    box_take_fn, box_eq_fn, arena_ref_fn, ref_deref_fn,
+    chan_refuse_fn, chan_refuse_fn, list_contains_fn, str_char_fn, box_seam_fn,
+    box_get_fn, box_seam_fn, builtin_reserved_115, builtin_reserved_116,
+    box_take_fn, box_eq_fn, arena_ref_fn, ref_deref_fn, box_read_fn,
 ];
 
 /// How the dispatcher intercepts a slot ahead of its body.
@@ -558,6 +576,9 @@ enum Dispatch {
     Channel(ChannelNative),
     /// The timer race, which needs the run queue and the deadline wheel.
     Timer(TimerNative),
+    /// The owning container's hooked seam, which mints the held value's
+    /// hook fact from the calling frame's context.
+    Cell(CellNative),
 }
 
 /// The intercepted slots; every other slot runs its body directly.
@@ -591,6 +612,8 @@ const BUILTIN_DISPATCH: &[(u32, Dispatch)] = &[
         Dispatch::Control(ControlNative::ReplPark),
     ),
     (BUILTIN_CHAN_NEW, Dispatch::Channel(ChannelNative::New)),
+    (BUILTIN_BOX_NEW, Dispatch::Cell(CellNative::New)),
+    (BUILTIN_BOX_SET, Dispatch::Cell(CellNative::Set)),
     (BUILTIN_CHAN_SEND, Dispatch::Channel(ChannelNative::Send)),
     (BUILTIN_CHAN_RECV, Dispatch::Channel(ChannelNative::Recv)),
     (BUILTIN_TIMEOUT, Dispatch::Timer(TimerNative::Timeout)),

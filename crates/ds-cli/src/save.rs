@@ -2,8 +2,11 @@
 //! content-addressed store — the manifest below the root plus every .ds
 //! source under it, framed as the canonical bundle and installed under
 //! its own identity, which the install reports so a dependent's manifest
-//! can pin it. Saving never compiles and compiling never installs: the
-//! two CLI verbs stay orthogonal.
+//! can pin it. The save compiles first — the same linked compile a
+//! consumer's link walk runs over the saved package — so a producer
+//! whose members refuse names its own error at the save boundary
+//! instead of a consumer's failed link. The install stays the verb's
+//! only store write.
 
 use std::{
     fs,
@@ -28,7 +31,8 @@ pub struct SaveArgs {
 /// # Errors
 ///
 /// An unreadable or drifting manifest, a root with no .ds source, a
-/// bundle the framing refuses, and a store the platform will not write.
+/// bundle the framing refuses, a package the save-time compile or its
+/// own resolution refuses, and a store the platform will not write.
 pub fn save(args: &SaveArgs) -> Result<()> {
     let manifest = package::read_manifest(&args.dir.join(MANIFEST_FILE))?;
     if manifest.name == ds_stdlib::STD_PACKAGE_NAME {
@@ -39,6 +43,7 @@ pub fn save(args: &SaveArgs) -> Result<()> {
         );
     }
     let sources = collect_members(&args.dir)?;
+    let texts = member_texts(&sources)?;
     let bundle = Package::new(&manifest, sources).map_err(|error| anyhow!("{error}"))?;
     let Some(root) = ds_pkg::store::cache_root() else {
         bail!(
@@ -46,6 +51,13 @@ pub fn save(args: &SaveArgs) -> Result<()> {
              into the package store below it"
         );
     };
+    // The save-time compile gate: the package compiles exactly as a
+    // consumer's link walk compiles it, so a producer-side refusal
+    // (a spoofed ambient-trait declaration among the check refusals)
+    // names the producer's own error here, and nothing installs over a
+    // broken artifact.
+    package::compile_for_save(&args.dir, &manifest.name, &texts, bundle.content_hash())
+        .context("ds save refuses to install a package a consumer's link compile would refuse")?;
     let store = Store::open(&root);
     let identity = store.install(&bundle).map_err(|error| anyhow!("{error}"))?;
     println!(
@@ -81,4 +93,23 @@ fn collect_members(root: &Path) -> Result<Vec<(String, Vec<u8>)>> {
         bail!("{} holds no .ds source member", root.display());
     }
     Ok(members)
+}
+
+/// The walked members as the text pairs the compile reads: a member the
+/// platform encodes outside UTF-8 refuses — a source member compiles or
+/// it does not save.
+///
+/// # Errors
+///
+/// A member whose bytes are not UTF-8 text.
+fn member_texts(members: &[(String, Vec<u8>)]) -> Result<Vec<(String, String)>> {
+    members
+        .iter()
+        .map(|(path, bytes)| {
+            let text = std::str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| anyhow!("package member `{path}` is not UTF-8 source text"))?;
+            Ok((path.clone(), text))
+        })
+        .collect()
 }

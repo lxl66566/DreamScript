@@ -336,6 +336,7 @@ pub fn platform_module(platform: &Platform) -> Vec<NativeFunction> {
                 unserved
             };
             NativeFunction {
+                cell: None,
                 name: row.name,
                 params: row.params,
                 variadic: false,

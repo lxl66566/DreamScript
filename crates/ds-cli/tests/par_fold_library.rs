@@ -1,6 +1,6 @@
-//! The par_reduce associativity residual's library answer end to end
+//! The par_reduce associativity answer's library check end to end
 //! through the `ds` binary: the chunked fold — the caller splits k
-//! chunks over the landed list members (the range-for split, the
+//! chunks over the list members (the range-for split, the
 //! take/drop slices, the fold member), folds each chunk, and merges the
 //! partials in input order — answers the flat fold's own answer on
 //! every shape, the empty-input and over-chunked edges included, and

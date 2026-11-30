@@ -92,8 +92,12 @@ impl FnLower<'_, '_, '_> {
     ) -> Result<Place, LowerError> {
         // a deinit-carrying answer has no death position inside the borrow's
         // reach (the words carry no claim of their own), so it keeps its own
-        // refusal rather than dropping its hook silently
-        if !self.deinit_claims(ty, no_span())?.is_empty() {
+        // refusal rather than dropping its hook silently. The claimed held
+        // value's read seam is the exception: `box_read`'s answer is the
+        // claimed span by design — no claim registers, and the container's
+        // hook fact fires at the container's own death, so the answer's
+        // limited reach is the claim's carrier
+        if native.name != "box_read" && !self.deinit_claims(ty, no_span())?.is_empty() {
             return Err(LowerError::unsupported(
                 no_span(),
                 "a deinit-carrying borrowed answer",
@@ -1022,10 +1026,11 @@ impl FnLower<'_, '_, '_> {
     /// A checked-read native's result union carrying a deinit element
     /// refuses here: the ok/none span re-spans a plain deinit value with
     /// no boundary hand-off, so the element's own frame would fire the
-    /// hook before the caller reads the word. The keyed answer seam (the
-    /// timer race, the channel deadline twins) no longer lands here: its
-    /// answer crosses a fiber or channel boundary whose hand-off carries
-    /// the claim, and the join's registration arms the receiver's own.
+    /// hook before the caller reads the word. The keyed answer seam
+    /// (the timer race, the channel deadline twins) stays clear of this
+    /// refusal: its answer crosses a fiber or channel boundary
+    /// whose hand-off carries the claim, and the join's registration
+    /// arms the receiver's own.
     /// The result-type-keyed answer seam keeps its DS4009 bare-tail
     /// refusal beside this one.
     pub(in crate::func) fn guard_deinit_union_answer(&mut self, ty: Ty) -> Result<(), LowerError> {

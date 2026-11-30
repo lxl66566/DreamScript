@@ -15,7 +15,7 @@ use std::{
 
 use ds_diag::FileId;
 use ds_mod::{Dep, Hash128, Module, TargetClass, write as write_module};
-use ds_pkg::{Manifest, Package};
+use ds_pkg::{Manifest, Package, Store};
 use ds_vm::abi::{FrameLayout, SlotType};
 
 mod support;
@@ -93,6 +93,26 @@ fn bundle_identity(manifest: &str, sources: &[(&str, &str)]) -> Hash128 {
     )
     .expect("fixture bundle builds");
     bundle.content_hash()
+}
+
+/// Installs one fixture bundle straight into the shared test store, in
+/// process, answering the identity the install records: rows a
+/// consumer's link compile would refuse — the packages the save gate
+/// exists to stop at the boundary — stay reachable as store rows the
+/// way a pre-gate save or a registry fetch leaves one, so the
+/// consumer-side refusals over them keep their coverage.
+fn install_bundle(manifest: &str, sources: &[(&str, &str)]) -> Hash128 {
+    let manifest = Manifest::parse(manifest, FileId::new(0)).expect("fixture manifest parses");
+    let bundle = Package::new(
+        &manifest,
+        sources
+            .iter()
+            .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec())),
+    )
+    .expect("fixture bundle builds");
+    Store::open(&test_cache())
+        .install(&bundle)
+        .expect("the fixture bundle installs")
 }
 
 /// Writes one package tree: the manifest plus its sources.
@@ -1666,21 +1686,17 @@ version = \"0.1.0\"
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
-/// Saves one single-member fixture package under `@probe` and answers
-/// its bundle identity: the dep-side const evaluation's refusal tests'
-/// producer, its member the caller's own text.
+/// Installs one single-member fixture package under `@probe` and
+/// answers its bundle identity: the dep-side const evaluation's
+/// refusal tests' producer, its member the caller's own text. The
+/// member's exported const refuses the compile, so the bundle installs
+/// straight into the store — the row the gate keeps the save path from
+/// writing lands the way a registry fetch would leave it.
 fn probe_fixtures(tag: &str, member: &str) -> (PathBuf, String) {
     let work = temp_dir(tag);
-    let pkg = work.join("probe");
-    let manifest = "name = \"@probe\"
-version = \"1.0.0\"
-"
-    .to_owned();
+    let manifest = "name = \"@probe\"\nversion = \"1.0.0\"\n";
     let members = [("probe.ds", member)];
-    write_pkg(&pkg, &manifest, &members);
-    let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
-    assert!(ok, "the probe fixture installs (stderr: {err})");
-    let pkg_id = bundle_identity(&manifest, &members).to_string();
+    let pkg_id = install_bundle(manifest, &members).to_string();
     (work, pkg_id)
 }
 
@@ -2774,6 +2790,17 @@ fn bespoke_pkg(tag: &str, member: &str) -> (PathBuf, String) {
     (work, pkg_id)
 }
 
+/// One bespoke fixture package installed straight into the test store,
+/// in process, without the save gate: a member whose consumer-side walk
+/// refuses rides the store the way a pre-gate save or a registry fetch
+/// leaves the row, so the refusal the test pins stays the walk's.
+fn bespoke_pkg_row(tag: &str, member: &str) -> (PathBuf, String) {
+    let work = temp_dir(tag);
+    let manifest = "name = \"@lib\"\nversion = \"1.0.0\"\n";
+    let pkg_id = install_bundle(manifest, &[("lib.ds", member)]).to_string();
+    (work, pkg_id)
+}
+
 /// One bespoke root over the installed fixture: the run's flattened
 /// outcome.
 fn bespoke_run(work: &Path, pkg_id: &str, source: &str) -> (bool, String, String) {
@@ -2915,7 +2942,7 @@ fn the_uncarriable_default_bodies_refuse_at_the_producer() {
              effect row",
         ),
     ] {
-        let (work, pkg_id) = bespoke_pkg(tag, member);
+        let (work, pkg_id) = bespoke_pkg_row(tag, member);
         let root_source = match tag {
             "demanded-body" => "import @lib (chained)\n\nfn main() -> int {\n  7\n}\n",
             _ => "import @lib (noisy)\n\nfn main() -> int {\n  7\n}\n",
@@ -3775,24 +3802,17 @@ fn a_self_importing_package_refuses_with_the_cycle_error() {
         "  v + v\n",
         "}\n",
     );
-    let pkg = work.join("loop");
-    write_pkg(&pkg, manifest, &[("loop.ds", member)]);
-    let (ok, out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
-    assert!(
-        ok,
-        "ds save installs the self-importing package (stderr: {err})"
-    );
-    assert!(
-        out.starts_with("saved "),
-        "the install reports its identity"
-    );
+    // the self-importing member refuses the save gate — a consumer's
+    // link compile of it refuses — so the row lands in the store the
+    // way a registry fetch leaves one, keeping the cycle refusal the
+    // link walk raises on the consumer's walk under test
+    let pkg_id = install_bundle(manifest, &[("loop.ds", member)]).to_string();
     let root = work.join("root");
     write_pkg(
         &root,
         &format!(
             "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@loop = {{ ver = \"1.0.0\", hash = \
-             \"blake3:{}\" }}\n",
-            bundle_identity(manifest, &[("loop.ds", member)])
+             \"blake3:{pkg_id}\" }}\n",
         ),
         &[(
             "app.ds",
@@ -3842,26 +3862,19 @@ fn mutual_source_imports_refuse_with_the_cycle_error() {
         "  f(n)\n",
         "}\n",
     );
-    let ma = work.join("ma");
-    write_pkg(&ma, first_manifest, &[("a.ds", first_member)]);
-    let mb = work.join("mb");
-    write_pkg(&mb, second_manifest, &[("b.ds", second_member)]);
-    for dir in [&ma, &mb] {
-        let (ok, out, err) = ds(&["save", dir.to_str().expect("temp path is UTF-8")]);
-        assert!(ok, "ds save installs {} (stderr: {err})", dir.display());
-        assert!(
-            out.starts_with("saved "),
-            "the install reports its identity"
-        );
-    }
+    // the mutual imports refuse the save gate — a consumer's link walk
+    // of the pair refuses — so both rows land in the store the way a
+    // registry fetch leaves them, keeping the cycle refusal the walk
+    // raises under test
+    let first_id = install_bundle(first_manifest, &[("a.ds", first_member)]).to_string();
+    let second_id = install_bundle(second_manifest, &[("b.ds", second_member)]).to_string();
     let root = work.join("root");
     write_pkg(
         &root,
         &format!(
             "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@ma = {{ ver = \"1.0.0\", hash = \
-             \"blake3:{}\" }}\n@mb = {{ ver = \"1.0.0\", hash = \"blake3:{}\" }}\n",
-            bundle_identity(first_manifest, &[("a.ds", first_member)]),
-            bundle_identity(second_manifest, &[("b.ds", second_member)])
+             \"blake3:{first_id}\" }}\n@mb = {{ ver = \"1.0.0\", hash = \"blake3:{second_id}\" \
+             }}\n",
         ),
         &[(
             "app.ds",

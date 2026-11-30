@@ -1,7 +1,7 @@
 //! Channel steps: the send and receive fast paths, rendezvous parking, and
 //! the deadline and wake seams.
 
-use ds_abi::native::CHAN_HOOK_STAMP;
+use ds_abi::native::HOOK_STAMP;
 
 use super::*;
 
@@ -399,7 +399,7 @@ impl Vm {
     ) -> Result<(Vec<Value>, Option<ChanHook>), Trap> {
         let stamp = control_word(&self.stack, fp, caller, usize::from(nargs) - 1)?;
         let hook = match stamp {
-            Value::Tag(tag) if tag == CHAN_HOOK_STAMP => {
+            Value::Tag(tag) if tag == HOOK_STAMP => {
                 let idx = control_i64(&self.stack, fp, caller, usize::from(nargs) - 2)?;
                 payload.pop();
                 let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;

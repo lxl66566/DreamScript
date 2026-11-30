@@ -229,6 +229,17 @@ pub enum Trap {
         /// The refused key word.
         key: RefId,
     },
+    /// A shared-count owning container refused the copy its read or
+    /// mutation needs: the held value carries a deinit claim, and the
+    /// copy would duplicate the hook fact beside the original's — one
+    /// death firing the hook twice. The honest shapes move the
+    /// container (the take at its last use) instead of copying through
+    /// a shared holder; the static layer cannot prove the runtime
+    /// count, so the door traps loud naming the container.
+    ClaimCopy {
+        /// The container object's table id.
+        obj: u32,
+    },
     /// An indexed mutation (an element store, a removal, an insertion)
     /// named an index outside the list's live element range: the
     /// checked reads answer the `none` member because the caller can

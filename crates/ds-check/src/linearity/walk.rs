@@ -1382,6 +1382,30 @@ impl<'a> Lin<'a> {
                 _ => {},
             }
         }
+        // The box constructor `box[t](x)`: the callee's bracketed form is
+        // the type application and the held value moves into the
+        // container, so the value argument walks consuming like a list
+        // literal's items — a borrowed walk leaves the source binding
+        // live after the move-in.
+        if let Expr::Index { recv, .. } = callee
+            && let Expr::Path { path, .. } = peel(recv)
+            && path.segments.len() == 1
+            && path.segments[0].name.as_str() == "box"
+            && let Some(def) = self.package.lookup_type("box")
+            && self
+                .decls
+                .structs
+                .get(&def)
+                .is_some_and(|shape| shape.params.len() == 1 && shape.fields.is_empty())
+        {
+            for arg in args {
+                self.expr(&arg.value, true);
+            }
+            if let Some(tail) = trailing.as_deref() {
+                self.expr(tail, true);
+            }
+            return self.expr_diverges(e.span());
+        }
         // An indirect or unknown callee: borrow everything (call-scoped
         // windows close at the call).
         self.expr(callee, false);

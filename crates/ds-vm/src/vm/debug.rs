@@ -427,6 +427,14 @@ impl Vm {
         loop {
             match self.execute_host_step::<FUELED>(active, pc, usize::MAX) {
                 Ok(DriveOutcome::Died(answer)) => {
+                    // the program's other last boundary, the HALT arm's
+                    // own door: a fact queued in the root's exit drops —
+                    // a container's death cascade inside the final
+                    // scope's drop sequence — fires before the host
+                    // takes the answer
+                    if self.chan_fires_pending() {
+                        self.drain_chan_fires()?;
+                    }
                     self.host_release();
                     // the completed root's whole answer span crosses to
                     // the host, one delivered word per span word

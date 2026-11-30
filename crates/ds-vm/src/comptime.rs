@@ -175,6 +175,7 @@ pub fn comptime_module() -> Vec<NativeFunction> {
     ds_abi::native::rows(ds_abi::NativeModule::Comptime)
         .zip(bodies)
         .map(|(row, func)| NativeFunction {
+            cell: None,
             name: row.name,
             params: row.params,
             variadic: row.variadic,

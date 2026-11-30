@@ -7,8 +7,10 @@
 //! while the branch cascade frees the tree. The refusal legs pin the
 //! classes the round keeps: the cyclic-field refusal unchanged for the
 //! spellings without `box` (the check stays clean, the run refuses at
-//! the depth budget), the `~Copyable` value refusing the constructor at
-//! the check, and a callable held value refusing the structural
+//! the depth budget), a guarded union member refusing the hook fact at
+//! the lowering, a claimed held value's unbox refusing under a
+//! surviving receiver at the check (the container itself being
+//! `~Copyable`), and a callable held value refusing the structural
 //! equality at the plan.
 
 use std::{
@@ -95,23 +97,86 @@ fn the_cyclic_field_refusal_stays_without_box() {
     );
 }
 
-/// A `~Copyable` value refuses the constructor at the check: the
-/// container's death owns counts, never claims, so the value's deinit
-/// has no firing position.
+/// A deinit-carrying held value rides the container as a hook fact,
+/// fired at whichever door ends its life: the take's move-out hands
+/// the claim to the answer's own registration (its death firing once),
+/// the store fires the replaced value's fact and re-arms the incoming
+/// one, the container's own death cascade fires the held claim exactly
+/// once (a surviving holder's last use included, a claimed box crossing
+/// a struct field included), and the member read borrows — the answer
+/// reaching no past the enclosing statement, the container's fact
+/// owning the value's death.
 #[test]
-fn the_linear_held_value_refuses_the_box() {
+fn the_claimed_held_value_fires_once_per_death_door() {
     let dir = workdir("linear");
-    let out = run(
-        ds_in(&dir)
-            .arg("check")
-            .arg(fixture("box_linear_refusal.ds")),
+    let out = run(ds_in(&dir).arg("run").arg(fixture("box_linear.ds")), &dir);
+    assert!(out.status.success(), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        concat!(
+            "held 1\n",
+            "unboxed 1\n",
+            "owned 2 dies\n",
+            "owned 3 dies\n",
+            "set 3\n",
+            "shown box(owned { n: 6 })\n",
+            "owned 6 dies\n",
+            "post 6\n",
+            "owned 1 dies\n",
+            "owned 4 dies\n",
+            "owned 5 dies\n",
+        ),
+        "the claimed held value's golden stdout drifted: {stderr}"
+    );
+}
+
+/// A guarded union member refuses the construction at the lowering:
+/// the hook fact carries one flat payload span and no tag guard, so a
+/// union position owns the per-span claim seam (the check stays clean,
+/// the refusal is the lowerer's own).
+#[test]
+fn a_guarded_union_member_refuses_the_hook_fact() {
+    let dir = workdir("guard");
+    let checked = run(
+        ds_in(&dir).arg("check").arg(fixture("box_guard_union.ds")),
         &dir,
     );
-    assert!(!out.status.success(), "{out:?}");
-    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("refuses the box"),
-        "the check refuses the linear held value: {stderr}"
+        checked.status.success(),
+        "the guarded construction checks clean: {}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let executed = run(
+        ds_in(&dir).arg("run").arg(fixture("box_guard_union.ds")),
+        &dir,
+    );
+    assert!(!executed.status.success(), "{executed:?}");
+    let stderr = String::from_utf8_lossy(&executed.stderr);
+    assert!(
+        stderr.contains("one flat payload span"),
+        "the run refuses the guarded payload: {stderr}"
+    );
+}
+
+/// A claimed held value's unbox under a surviving receiver refuses at
+/// the check: the container itself is `~Copyable` (a shared-count copy
+/// would duplicate the hook fact), so the unbox must be the receiver's
+/// last use and a later use answers the move discipline's refusal.
+#[test]
+fn the_claimed_unbox_refuses_a_surviving_receiver() {
+    let dir = workdir("surviving");
+    let checked = run(
+        ds_in(&dir)
+            .arg("check")
+            .arg(fixture("box_claimed_unbox_survives.ds")),
+        &dir,
+    );
+    assert!(!checked.status.success(), "{checked:?}");
+    let stderr = String::from_utf8_lossy(&checked.stderr);
+    assert!(
+        stderr.contains("is no longer usable"),
+        "the check refuses the surviving receiver's unbox: {stderr}"
     );
 }
 

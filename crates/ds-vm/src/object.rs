@@ -196,10 +196,14 @@ enum Object {
 }
 
 /// The owning container's payload: the held value's whole word span,
-/// replaced whole by the store.
+/// replaced whole by the store. A deinit-carrying held value's hook fact
+/// rides beside the span (code identity, no count and no ledger row):
+/// the container's death cascade fires it, the store fires the replaced
+/// value's, and the take's move-out drops it with the emptied container.
 #[derive(Debug)]
 pub(crate) struct CellData {
     pub(crate) words: Vec<Value>,
+    pub(crate) hook: Option<ChanHook>,
 }
 
 /// A channel's payload: the bound, the FIFO buffer, and the fibers

@@ -1060,6 +1060,10 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::CaptureIndex { obj, idx } => {
             format!("capture store addresses index {idx} past closure object {obj}'s block")
         },
+        Trap::ClaimCopy { obj } => format!(
+            "owning container {obj} holds a claimed value, which cannot copy through a shared \
+             count; move the container (the take at its last use) instead"
+        ),
         Trap::ForeignMapKey { obj, key } => format!(
             "map object {obj} refuses a fresh row keyed by foreign reference {key:?}: the key \
              must live on the map's own heap for any content probe to find it"

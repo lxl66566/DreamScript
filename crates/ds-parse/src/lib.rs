@@ -158,6 +158,34 @@ fn run_grammar(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diagnos
     }
 }
 
+/// The reserved word one failure position sits on: the identifier-shaped
+/// token starting at `pos` exactly spelling one of the grammar's
+/// keywords. A parse failure landing on such a word is the word refusing
+/// the position, and the diagnostic names it instead of the generic
+/// token list, whose expectations read as if the word were an identifier
+/// the grammar missed.
+fn reserved_at(src: &str, pos: usize) -> Option<&str> {
+    let rest = src.get(pos..)?;
+    let mut end = 0;
+    for c in rest.chars() {
+        let is_word = if end == 0 {
+            c.is_ascii_alphabetic() || c == '_'
+        } else {
+            c.is_ascii_alphanumeric() || c == '_'
+        };
+        if !is_word {
+            break;
+        }
+        end += c.len_utf8();
+    }
+    if end == 0 {
+        return None;
+    }
+    DsParser::parse(Rule::keyword, &rest[..end])
+        .ok()
+        .map(|_| &rest[..end])
+}
+
 /// Maps a pest failure onto a single-span diagnostic at the furthest
 /// position that failed to match.
 fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnostic {
@@ -170,6 +198,20 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
     let code = if at_eof { ErrorCode::UnexpectedEof } else { ErrorCode::UnexpectedToken };
     let message = match err.variant {
         ErrorVariant::ParsingError { positives, .. } => {
+            if let Some(word) = reserved_at(src, pos) {
+                return Diagnostic::error(
+                    ErrorCode::ReservedWord,
+                    format!("`{word}` is a reserved word"),
+                )
+                .with_primary(
+                    Span::new(file, pos as u32, (pos + word.len()) as u32),
+                    "reserved word",
+                )
+                .with_note(
+                    "reserved words head their own declaration forms; spell this position with a \
+                     non-reserved identifier",
+                );
+            }
             // Positives repeat the same rule across the precedence chain's
             // attempts, so each phrase is kept once, in report order.
             let mut expected: Vec<String> = Vec::new();

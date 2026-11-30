@@ -132,7 +132,8 @@ enum CrossOutcome {
     Served(CrossSet),
     /// A refusal the seam's own guard names.
     Refused(String),
-    /// Not a linked name the seam can serve: the landed refusal's path.
+    /// Not a linked name the seam can serve: the plain rename path's
+    /// refusal.
     NotCross,
 }
 
@@ -388,7 +389,7 @@ impl Session {
 
     /// The answer at a position no session resolution names: the
     /// cross-package edit set when the seam serves every piece of it,
-    /// the landed refusal when it cannot, or the plain
+    /// the refusal the seam names when it cannot, or the plain
     /// names-nothing refusal when the position names no linked name.
     fn unnamed_position_answer(
         &mut self,
@@ -425,7 +426,7 @@ impl Session {
     /// member binding the same spelling, a re-export or module-alias row
     /// whose dependents and qualified uses ride no recorded table, a use
     /// outside the open documents — answers [`CrossOutcome::NotCross`],
-    /// keeping the landed refusal.
+    /// keeping the refusal the seam names.
     fn cross_package_edit(
         &mut self,
         file: FileId,
@@ -439,7 +440,8 @@ impl Session {
             return Ok(CrossOutcome::NotCross);
         };
         // the position's own document binds the name: a word only
-        // another member's rows select keeps the landed refusal, since
+        // another member's rows select keeps the refusal the seam
+        // names, since
         // its own file's occurrences would bind nothing
         if !rows.iter().any(|row| row.file == file) {
             return Ok(CrossOutcome::NotCross);

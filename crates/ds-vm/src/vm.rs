@@ -79,9 +79,9 @@ use crate::{
     loader::{LoadError, StagedSite},
     module::{ModuleRegistry, ModuleVersion, VersionIdx},
     native::{
-        ChannelNative, ControlNative, NURSERY_BOUNDARY_ERR, NURSERY_BOUNDARY_OK, NativeFunction,
-        NativeResult, OutputSink, PLATFORM_CANCELLED, PLATFORM_IO_OK, PLATFORM_IO_TIMED_OUT,
-        PLATFORM_NONE, TimerNative,
+        CellNative, ChannelNative, ControlNative, NURSERY_BOUNDARY_ERR, NURSERY_BOUNDARY_OK,
+        NativeFunction, NativeResult, OutputSink, PLATFORM_CANCELLED, PLATFORM_IO_OK,
+        PLATFORM_IO_TIMED_OUT, PLATFORM_NONE, TimerNative,
     },
     nursery::{ChildOutcome, JoinOutcome, Nursery, NurseryId, NurseryState, Race},
     object::{ChanFire, ChanHook, ChanPop, ChanSender, Heaps, Objects},
@@ -92,6 +92,7 @@ use crate::{
 };
 
 mod call;
+mod cell;
 mod chan;
 mod debug;
 mod execute;

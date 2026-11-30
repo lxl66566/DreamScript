@@ -29,7 +29,7 @@
 use super::{mint::*, *};
 
 /// Synthesizes `impl <decl> { fn from_json(v: json) -> Self | parse_err { ... } }`:
-/// the receiverless decode member over the landed typed readers
+/// the receiverless decode member over the typed readers
 /// (`json_member` plus the `json_as_*` family, each read answering
 /// `parse_err` on a wrong shape) — the per-target walk the ds-source
 /// face pinned as a plain user function, now the engine's own

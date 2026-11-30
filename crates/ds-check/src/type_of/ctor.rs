@@ -452,10 +452,10 @@ impl Bodies<'_> {
             return Some(self.empty_val());
         };
         // the owning container's construction: the held value stages
-        // against the written element type and moves in; a `~Copyable`
-        // value refuses — the box object owns one count per `Ref` word
-        // and its death has no position to fire a user deinit, so a
-        // linear value's hook would die with the container
+        // against the written element type and moves in; a claimed
+        // (deinit-carrying) value rides the construction as a hook
+        // fact stamped at the end of the value's staging, fired when
+        // the container dies
         if is_box(self) {
             if trailing.is_some() {
                 self.error(
@@ -479,16 +479,6 @@ impl Bodies<'_> {
             };
             let val = self.expr(&value.value, None);
             self.expect_contains(val, elem, value.value.span(), "the box value");
-            if !crate::linearity::ty_copyable(self.decls, elem, &self.linear_vars) {
-                self.error(
-                    ErrorCode::TypeMismatch,
-                    "a `~Copyable` value refuses the box: the container's death owns counts, \
-                     never claims, so the value's deinit has no firing position"
-                        .to_owned(),
-                    value.value.span(),
-                    "non-copyable box value",
-                );
-            }
             let ty = self.applied_box_ty(elem)?;
             return Some(Val {
                 ty,

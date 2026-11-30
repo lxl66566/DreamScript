@@ -128,6 +128,8 @@ error_codes! {
     ElseChainTooDeep => "DS1018", Parse,
     /// Two comparison operators over one operand list (`a < b < c`); each comparison binds one pair, so parenthesize the grouping or join the separate tests with `&&`.
     ComparisonChain => "DS1019", Parse,
+    /// A reserved word appears where the grammar takes no keyword; the message names the word at its own span.
+    ReservedWord => "DS1020", Parse,
 
     /// Value's type is not contained in the expected type.
     TypeMismatch => "DS2001", Type,
@@ -348,6 +350,7 @@ mod tests {
             ("ArrowChainTooDeep", "DS1017", ErrorClass::Parse),
             ("ElseChainTooDeep", "DS1018", ErrorClass::Parse),
             ("ComparisonChain", "DS1019", ErrorClass::Parse),
+            ("ReservedWord", "DS1020", ErrorClass::Parse),
             ("TypeMismatch", "DS2001", ErrorClass::Type),
             ("InferenceFailed", "DS2002", ErrorClass::Type),
             ("NonExhaustiveMatch", "DS2003", ErrorClass::Type),

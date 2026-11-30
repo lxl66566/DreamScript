@@ -723,9 +723,10 @@ impl FnLower<'_, '_, '_> {
         self.rc.native_open();
         let mut consts: Vec<(usize, ScalarConst)> = Vec::new();
         // the one element slot's deinit claim when the call is a channel
-        // send: the claim spends at the send, its hook fact riding the
-        // minted stamp (the element slot is unique per send)
-        let mut chan_claim: Option<(Hook, Span)> = None;
+        // send or an owning container's store: the claim spends at the
+        // call, its hook fact riding the minted stamp (the element slot
+        // is unique per send or store)
+        let mut hook_claim: Option<(Hook, Span)> = None;
         // the claim payload's first staged word (its base): set inside the
         // staging loop, read by the moves loop
         let mut claim_base_at: Option<usize> = None;
@@ -797,24 +798,29 @@ impl FnLower<'_, '_, '_> {
                 }
             }
             let deinit = self.deinit_claims(arg_val.ty, arg.span())?;
-            // A deinit-carrying channel payload stages with its hook fact:
-            // the claim spends AT the send (the band clears, the hook fact
-            // rides the minted stamp into the channel) and the channel's
-            // own doors fire the fact at whichever wait-ending edge ends
-            // the element's wait — delivery hands the claim to the
-            // receiver as today, a loss door fires the kept fact as the
-            // buffer's own. The buffer still owns edge counts, never
-            // claims: the fact is code identity beside the counts, no
-            // ledger row. A guarded payload — a union, or a value whose
-            // base word is a deinit-carrying union field's tag — keeps the
-            // nested-position refusal: the fact carries one flat span and
-            // no tag guard.
-            let channel_payload = !deinit.is_empty()
+            // A deinit-carrying element payload stages with its hook
+            // fact: the claim spends AT the call (the band clears, the
+            // hook fact riding the minted stamp into the channel or the
+            // container) — a channel send's doors fire the fact at
+            // whichever wait-ending edge ends the element's wait
+            // (delivery hands the claim to the receiver as today, a
+            // loss door firing the kept fact as the buffer's own)
+            // while an owning container's cascade, store, and take
+            // doors own it. The channel buffer and the box object
+            // still own edge counts, never claims: the fact is code
+            // identity beside the counts, no ledger row. A guarded
+            // payload — a union, or a value whose base word is a
+            // deinit-carrying union field's tag — keeps the
+            // nested-position refusal: the fact carries one flat span
+            // and no tag guard.
+            let hook_payload = !deinit.is_empty()
                 && matches!(element_slot, Some((slot, _)) if slot == index)
                 && matches!(
                     &target,
                     Callee::Builtin(native)
-                        if native.name == "chan_send" || native.name == "chan_send_deadline"
+                        if native.name == "chan_send"
+                            || native.name == "chan_send_deadline"
+                            || native.name == "box_set"
                 );
             // the hook fact names one flat payload span: a tuple's
             // per-element claim anchors inside the span, and a union's
@@ -822,29 +828,29 @@ impl FnLower<'_, '_, '_> {
             let guarded_payload = self.members(arg_val.ty).len() > 1
                 || matches!(&*self.shapes.shape(arg_val.ty)?, Shape::Tuple(_))
                 || deinit.iter().any(|claim| claim.hook.guard.is_some());
-            if channel_payload && guarded_payload {
+            if hook_payload && guarded_payload {
                 return Err(LowerError::unsupported(
                     arg.span(),
-                    "a deinit-carrying union payload",
-                    "the channel's hook fact carries one flat payload span and no tag guard; a \
-                     nested union position owns the per-span claim seam",
+                    "a deinit-carrying union or tuple payload",
+                    "the hook fact carries one flat payload span and no tag guard; a union or \
+                     tuple position owns the per-span claim seam",
                 ));
             }
-            chan_claim = if channel_payload {
+            hook_claim = if hook_payload {
                 match deinit.as_slice() {
                     [claim] => Some((claim.hook.clone(), arg.span())),
                     // the multi-claim enumeration reaches a struct
                     // payload whose tuple field carries several
                     // deinit elements: the hook fact names one flat
-                    // span and one claim, so the send refuses the
-                    // same way the guarded payloads do
+                    // span and one claim, so the send and the store
+                    // refuse the same way the guarded payloads do
                     _ => {
                         return Err(LowerError::unsupported(
                             arg.span(),
-                            "a multi-claim channel payload",
-                            "the channel's hook fact names one claim; a payload whose claims span \
-                             several words keeps the element-slot refusal; per-span deinit claims \
-                             own the seam",
+                            "a multi-claim payload",
+                            "the hook fact names one claim; a payload whose claims span several \
+                             words keeps the element-slot refusal; per-span deinit claims own the \
+                             seam",
                         ));
                     },
                 }
@@ -867,7 +873,7 @@ impl FnLower<'_, '_, '_> {
                          per-span deinit claims own the seam",
                     ));
                 }
-                if chan_claim.is_none()
+                if hook_claim.is_none()
                     && !matches!(element_slot, Some((slot, _)) if slot == index)
                     && matches!(target, Callee::Builtin(_) | Callee::Generic(_))
                 {
@@ -910,7 +916,7 @@ impl FnLower<'_, '_, '_> {
                 // would strand it behind a clean check (unreachable today —
                 // a union member carries no deinit — but the guard keeps
                 // the staging honest if that lifts)
-                if chan_claim.is_some()
+                if hook_claim.is_some()
                     && channel_ty
                         .is_some_and(|ty| ty != arg_val.ty && !self.diverges_at(arg.span()))
                 {
@@ -932,7 +938,7 @@ impl FnLower<'_, '_, '_> {
                     };
                 }
                 arg_val =
-                    self.stage_heap_element(arg_val, arg.span(), what, chan_claim.is_some())?;
+                    self.stage_heap_element(arg_val, arg.span(), what, hook_claim.is_some())?;
             }
             // a map_set's key stages exactly one word: the probe
             // resolution and the row index hash whole words, so a wider
@@ -1055,7 +1061,7 @@ impl FnLower<'_, '_, '_> {
             } else {
                 // the claim payload's first staged word is the claim's
                 // anchor: the moves loop spends the claim there
-                if chan_claim.is_some() {
+                if hook_claim.is_some() {
                     claim_base_at = Some(staged.len());
                 }
                 let addrs = self
@@ -1157,13 +1163,13 @@ impl FnLower<'_, '_, '_> {
             counted.push(false);
             word_arg.push(usize::MAX);
         }
-        // the channel hook fact's stamp: a deinit-carrying payload
+        // the hook fact's stamp: a deinit-carrying payload
         // stages two trailing words — the payload's `$deinit`
         // function-table index, then the reserved stamp tag — so the
-        // send's last staged word decides the staging's shape (nothing
+        // call's last staged word decides the staging's shape (nothing
         // else writes the stamp tag, and a payload without a claim
         // stages no stamp at all)
-        if let Some((hook, _)) = chan_claim.as_ref() {
+        if let Some((hook, _)) = hook_claim.as_ref() {
             self.guard_staged_count(staged.len() + 2)?;
             let at = staged.len();
             staged.push(SlotType::I64);
@@ -1179,7 +1185,7 @@ impl FnLower<'_, '_, '_> {
             });
             self.emit(Op::TagNew {
                 dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
-                tag: ds_abi::native::CHAN_HOOK_STAMP,
+                tag: ds_abi::native::HOOK_STAMP,
             });
         }
         self.guard_staged_count(staged.len())?;
@@ -1216,7 +1222,7 @@ impl FnLower<'_, '_, '_> {
             // flush (the hook fact rides the minted stamp, never this
             // frame)
             if claim_base_at == Some(index) {
-                let (hook, _) = chan_claim.as_ref().expect("the claim base stages");
+                let (hook, _) = hook_claim.as_ref().expect("the claim base stages");
                 self.rc.staged_chan_send(&mut self.code, slot, hook);
             } else if counted[index] {
                 // a staged Ref: a local callee's borrow parameter owns the
@@ -1273,29 +1279,73 @@ impl FnLower<'_, '_, '_> {
                 self.rc.staged_move(&mut self.code, slot);
             }
         }
+        // the held value of the call's box receiver carries a deinit
+        // claim (the box's hook fact names it): the take's move-out is
+        // the claim's only carrier, and the member read must borrow
+        // instead of copying out
+        let claimed_box = matches!(
+            target,
+            Callee::Builtin(native) if native.name == "box_take" || native.name == "box_get"
+        ) && match receiver_ty.and_then(|ty| self.shapes.box_element(ty)) {
+            Some(elem) => !self.deinit_claims(elem, callee_span)?.is_empty(),
+            None => false,
+        };
         // The unbox's take is the move-out only at the receiver's own
         // death: a word that survives this call keeps its holder, so the
         // site specializes to the plain read and every holder keeps the
-        // container whole (the value door). The receiver is the call's
+        // container whole (the value door). A claimed held value keeps
+        // the take instead: the read the surviving receiver would take
+        // hands out a copy no claim rides. The receiver is the call's
         // one staged argument.
         let target = if matches!(target, Callee::Builtin(native) if native.name == "box_take") {
-            match moves.first() {
-                Some(&(_, slot)) if !self.rc.dies_at(slot) => {
-                    // the ambient's own member mapping names the read
-                    // native; a missing row is a corrupt ambient, never
-                    // a panic (DS2005 already guards the name against a
-                    // user declaration)
-                    let Some(def) = self.analyzed.package.lookup_value("box_get") else {
-                        return Err(LowerError::unsupported(
-                            callee_span,
-                            "the box read specialization",
-                            "the ambient declares no `box_get` for the surviving receiver's                              plain read",
-                        ));
-                    };
-                    self.resolve_callee(def, callee_span, *span)?
-                },
-                _ => target,
+            if claimed_box {
+                if let Some(&(_, slot)) = moves.first()
+                    && !self.rc.dies_at(slot)
+                {
+                    return Err(LowerError::unsupported(
+                        callee_span,
+                        "an unbox of a claimed held value",
+                        "the take's move-out is the claim's only carrier; a surviving receiver \
+                         reads a copy the claim cannot ride; unbox at the receiver's last use",
+                    ));
+                }
+                target
+            } else {
+                match moves.first() {
+                    Some(&(_, slot)) if !self.rc.dies_at(slot) => {
+                        // the ambient's own member mapping names the read
+                        // native; a missing row is a corrupt ambient, never
+                        // a panic (DS2005 already guards the name against a
+                        // user declaration)
+                        let Some(def) = self.analyzed.package.lookup_value("box_get") else {
+                            return Err(LowerError::unsupported(
+                                callee_span,
+                                "the box read specialization",
+                                "the ambient declares no `box_get` for the surviving receiver's \
+                                 plain read",
+                            ));
+                        };
+                        self.resolve_callee(def, callee_span, *span)?
+                    },
+                    _ => target,
+                }
             }
+        } else if matches!(target, Callee::Builtin(native) if native.name == "box_get")
+            && claimed_box
+        {
+            // the claimed held value's member read borrows: the answer
+            // registers no claim and moves no count, the container's
+            // hook fact owning the value's death, while the copy-out
+            // would hand the reading frame a value whose death it never
+            // owns
+            let Some(def) = self.analyzed.package.lookup_value("box_read") else {
+                return Err(LowerError::unsupported(
+                    callee_span,
+                    "the claimed box read routing",
+                    "the ambient declares no `box_read` for the claimed held value's borrowed read",
+                ));
+            };
+            self.resolve_callee(def, callee_span, *span)?
         } else {
             target
         };
