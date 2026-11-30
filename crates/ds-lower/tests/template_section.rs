@@ -195,6 +195,7 @@ fn the_ambient_generic_bodies_records_are_a_fixpoint() {
             &mut universe,
             &analyzed.package,
             &analyzed.decls.instances,
+            None,
         )
         .unwrap_or_else(|error| panic!("{}'s records decode: {error}", row.name));
         let again = ds_dsi::encode_body_records(

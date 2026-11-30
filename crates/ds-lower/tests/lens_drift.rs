@@ -50,6 +50,8 @@ const FILES: &[Scanned] = &[
             "callee_demands",
             "lower",
             "hole_show_dispatch",
+            "seed_replay",
+            "replay_vars",
         ],
     },
     // the call staging was repointed wholesale except the dispatch

@@ -310,6 +310,12 @@ error_codes! {
     DefIdBlockOverflow => "DS4023", Module,
     /// An import's condition spells nothing the target vocabulary evaluates: a condition names the `os` or `arch` key against one lowercase target-triple word.
     ImportConditionMalformed => "DS4024", Module,
+    /// A linked generic body's records bundle names a producer declaration this compile's link surface does not bind (or one two linked declarations both answer): a definition, a method, a trait, an instance, or a module alias. The message names the linked generic and the refused name.
+    ReplayDeclarationUnbound => "DS4025", Module,
+    /// A linked generic body carries a comptime per-instance expansion: the bundle's instance-keyed rows address the producer's own instances, which this compile never walks, so the replay refuses the body instead of lowering an expansion whose facts never exist here.
+    ReplayComptimeExpansion => "DS4026", Module,
+    /// A linked generic body's records bundle names an atom — a type, one of the producer's minted variables — this compile's universe cannot resolve. The message names the linked generic and the refused name.
+    ReplayAtomUnresolved => "DS4027", Module,
 }
 
 #[cfg(test)]
@@ -436,6 +442,9 @@ mod tests {
             ("ImportDuplicate", "DS4022", ErrorClass::Module),
             ("DefIdBlockOverflow", "DS4023", ErrorClass::Module),
             ("ImportConditionMalformed", "DS4024", ErrorClass::Module),
+            ("ReplayDeclarationUnbound", "DS4025", ErrorClass::Module),
+            ("ReplayComptimeExpansion", "DS4026", ErrorClass::Module),
+            ("ReplayAtomUnresolved", "DS4027", ErrorClass::Module),
         ];
         assert_eq!(
             ErrorCode::ALL.len(),
@@ -452,7 +461,7 @@ mod tests {
     /// Machine checks the snapshot cannot express alone: every code string is
     /// a well-formed `DSnnnn`, its number sits inside its class's thousands
     /// range, strings are unique, `ALL` is strictly ascending, and the table
-    /// is terminal at DS4024.
+    /// is terminal at DS4027.
     #[test]
     fn all_codes_well_formed_in_range_unique_and_ascending() {
         let mut prev = 0;
@@ -473,6 +482,6 @@ mod tests {
             assert!(n > prev, "{code} ({n}) breaks ascending order after {prev}");
             prev = n;
         }
-        assert_eq!(prev, 4024, "the table's highest code is DS4024");
+        assert_eq!(prev, 4027, "the table's highest code is DS4027");
     }
 }

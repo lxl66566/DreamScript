@@ -36,7 +36,7 @@ impl FnLower<'_, '_, '_> {
                 "qualified places resolve through modules [G4, M7]",
             ));
         };
-        let binder = match self.res.get(only.span) {
+        let binder = match self.res().get(only.span) {
             Some(Res::Local { bind: binder }) => *binder,
             Some(Res::Def(_)) => {
                 return Err(LowerError::unsupported(
@@ -375,6 +375,16 @@ impl FnLower<'_, '_, '_> {
             .comptime_instance
             .as_ref()
             .map(|run| (run.0, Rc::clone(&run.1)));
+        let replay = self.replay();
+        if let Some(info) = replay
+            .and_then(|recs| {
+                recs.comptime_nested_loops
+                    .get(&(scope.clone(), parent.to_vec(), span))
+            })
+            .cloned()
+        {
+            return Ok(info);
+        }
         if let Some(info) =
             self.analyzed
                 .checked
@@ -383,16 +393,27 @@ impl FnLower<'_, '_, '_> {
         {
             return Ok(info.clone());
         }
-        if let Some(scope) = &self.comptime_instance
-            && let Some(info) = self.analyzed.checked.comptime_instance_loops.get(&(
+        if let Some(scope) = &self.comptime_instance {
+            if let Some(info) = replay
+                .and_then(|recs| {
+                    recs.comptime_instance_loops
+                        .get(&(scope.0, Rc::clone(&scope.1), span))
+                })
+                .cloned()
+            {
+                return Ok(info);
+            }
+            if let Some(info) = self.analyzed.checked.comptime_instance_loops.get(&(
                 scope.0,
                 Rc::clone(&scope.1),
                 span,
-            ))
-        {
-            return Ok(info.clone());
+            )) {
+                return Ok(info.clone());
+            }
         }
-        let marked = self.analyzed.checked.comptime_loops.get(&span);
+        let marked = replay
+            .and_then(|recs| recs.comptime_loops.get(&span))
+            .or_else(|| self.analyzed.checked.comptime_loops.get(&span));
         if marked.is_some_and(|info| info.per_instance.is_some()) {
             if self.comptime_instance.is_none() {
                 return Err(LowerError::unsupported(
@@ -445,7 +466,7 @@ impl FnLower<'_, '_, '_> {
         let [only] = path.segments.as_slice() else {
             return None;
         };
-        let Res::Local { bind } = self.res.get(only.span)? else {
+        let Res::Local { bind } = self.res().get(only.span)? else {
             return None;
         };
         let depth = self
@@ -471,7 +492,7 @@ impl FnLower<'_, '_, '_> {
         let [only] = path.segments.as_slice() else {
             return None;
         };
-        let Res::Local { bind } = self.res.get(only.span)? else {
+        let Res::Local { bind } = self.res().get(only.span)? else {
             return None;
         };
         let depth = self

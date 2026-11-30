@@ -466,19 +466,24 @@ impl Bodies<'_> {
             .as_ref()
             .and_then(|r| self.solve_here(r))
             .unwrap_or_else(|| self.unit());
-        let params_boxed: Box<[Ty]> = param_tys.into();
-        let ty = self
-            .decls
+        Val {
+            ty: self.fn_atom_of_solved(&param_tys, ret),
+            diverges: false,
+            poisoned: false,
+        }
+    }
+
+    /// The fn type over already-solved parameter and return types: the
+    /// foreign generic signature's own minting, whose variables the
+    /// declaration's written parameter names name.
+    pub(super) fn fn_atom_of_solved(&mut self, params: &[Ty], ret: Ty) -> Ty {
+        let params_boxed: Box<[Ty]> = params.to_vec().into();
+        self.decls
             .universe
             .fn_atom(&params_boxed, ret)
             .ok()
             .and_then(|atom| self.decls.universe.atom_ty(atom).ok())
-            .unwrap_or_else(|| self.empty());
-        Val {
-            ty,
-            diverges: false,
-            poisoned: false,
-        }
+            .unwrap_or_else(|| self.empty())
     }
 
     pub(super) fn span_text(&self, span: Span) -> String {

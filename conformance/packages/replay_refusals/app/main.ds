@@ -1,0 +1,15 @@
+// source: todo item 180 slice 2, the linked generic body's typed replay refusal classes (the 2026-11-25 ruling's replay door)
+// purpose: a member import seeds every generic body the member declares, and each replay names its typed door — the body calling a fn of the producer's other member refuses naming the unbound declaration, the body carrying a comptime per-instance expansion refuses (its instance-keyed rows address the producer's own instances, which this compile never walks), and the body binding a struct of the producer's other member refuses naming the atom nothing mints; the affirmative surface (the shapes that replay and run) is pinned in the ds-cli package suite
+// items:
+// loud: stage: reject the body names the producer's cross-member hidden, which no import of the loud member binds (DS4025)
+// spread: stage: reject the body's comptime per-instance expansion cannot re-instantiate here (DS4026)
+// peek: stage: reject the body binds the producer's cross-member holder, an atom this compile does not carry (DS4027)
+// main: stage: typecheck
+
+import @gen/loud (loud)
+import @gen/spread (spread, cell)
+import @gen/peek (peek)
+
+fn main() -> int {
+  loud(20, 3) + spread(cell { a: 7 }) + peek(20, 3)
+}

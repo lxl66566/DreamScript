@@ -85,6 +85,11 @@ pub(crate) struct PlannedFn {
     /// read inside the synthesized body resolves its loop and copy index
     /// through them, exactly as the enclosing copy's walk does.
     pub(crate) comptime_stack: Vec<(Span, Span)>,
+    /// The decoded replayed body this entry lowers, when it is one of a
+    /// linked generic fn's (the ONE body or an instance): the lens and
+    /// the walk read its bundle where an own-package entry reads the
+    /// analyzed tables.
+    pub(crate) replay: Option<Rc<ReplayBody>>,
 }
 
 impl PlannedFn {
@@ -468,6 +473,7 @@ impl Plan {
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
+            replay: None,
         });
     }
 
@@ -493,6 +499,7 @@ impl Plan {
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
+            replay: None,
         });
     }
 
@@ -531,6 +538,9 @@ impl Plan {
             comptime_instance,
             comptime_path: scope.comptime_path.clone(),
             comptime_stack: scope.comptime_stack,
+            // a lambda value minted inside a replayed body inherits the
+            // body's bundle, its reads routing the same tables
+            replay: self.functions[enclosing as usize].replay.clone(),
         });
         let Expr::Lambda { span, .. } = lambda else {
             unreachable!("push_lambda receives a lambda");
@@ -594,6 +604,7 @@ impl Plan {
             comptime_instance,
             comptime_path: scope.comptime_path.clone(),
             comptime_stack: scope.comptime_stack,
+            replay: None,
         });
         self.mints
             .insert((*span, enclosing, scope.comptime_path), Minted {
@@ -662,6 +673,7 @@ impl Plan {
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
+            replay: generic.replay.clone(),
         });
         index
     }
@@ -701,6 +713,7 @@ impl Plan {
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
+            replay: None,
         });
         index
     }
@@ -750,6 +763,7 @@ impl Plan {
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
+            replay: None,
         });
         index
     }
@@ -815,6 +829,7 @@ impl Plan {
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
+            replay: None,
         });
     }
 
@@ -893,6 +908,11 @@ impl Plan {
         let mut defs: Vec<DefId> = self.generics.keys().copied().collect();
         defs.sort_by_key(|def| def.index());
         defs.into_iter()
+            // a replayed linked body rides no row here: its producer's
+            // artifact carries the body, and re-emitting one under this
+            // compile's name would offer a foreign declaration the
+            // package does not own
+            .filter(|def| !analyzed.package.foreign().contains_key(def))
             .filter_map(|def| {
                 let generic = self.generics.get(&def)?;
                 let span = generic.lambda.span();
@@ -1414,6 +1434,10 @@ pub(super) struct MintCtx<'a> {
     pub(super) bounds: Rc<HashMap<String, HashSet<TraitId>>>,
     pub(super) subst: Option<Rc<Subst>>,
     pub(super) res: &'a Resolutions,
+    /// The replayed body this walk descends, when the walked entry is
+    /// one of a linked generic fn's: the plan-side dispatch reads route
+    /// its decoded bundle ahead of the analyzed tables.
+    pub(super) replay: Option<&'a ReplayBody>,
 }
 
 /// The facts one minted record inherits from its site: the enclosing
@@ -1456,6 +1480,7 @@ pub(super) fn mint_evidence(
     Rc::new(runtime_pairs(
         analyzed,
         ctx.res,
+        ctx.replay,
         &ctx.bounds,
         body,
         &plan.demands,
@@ -1467,6 +1492,7 @@ pub(super) fn mint_evidence(
 /// same derivation the spawning walk applied at the site.
 pub(super) fn spawn_return(
     analyzed: &Analyzed,
+    replay: Option<&ReplayBody>,
     instance: Option<&ds_check::type_of::InstanceScope>,
     path: &[u32],
     span: Span,
@@ -1475,6 +1501,11 @@ pub(super) fn spawn_return(
     let at = |span: Span| {
         copy_record_at(&analyzed.checked, instance, path, span)
             .and_then(|rec| rec.val)
+            .or_else(|| {
+                replay
+                    .and_then(|replay| replay.records.expr_types.get(&span))
+                    .copied()
+            })
             .or_else(|| analyzed.checked.expr_types.get(&span).copied())
     };
     let answer = at(body.span);
@@ -1495,8 +1526,9 @@ pub(super) fn captures_under(
     subst: Option<&Rc<Subst>>,
     lambda: &Expr,
     res: &Resolutions,
+    replay: Option<&ReplayBody>,
 ) -> Result<Vec<(Span, Ty)>, LowerError> {
-    let binder_ty = |span: Span| binder_ty_at(found, span);
+    let binder_ty = |span: Span| binder_ty_at(found, replay, span);
     let captures = collect_captures(lambda, res, &binder_ty);
     let Some(subst) = subst else {
         return Ok(captures);
@@ -1512,7 +1544,11 @@ pub(super) fn captures_under(
 /// body-wide table holding the rest. A `for comptime` record binder
 /// declares no runtime word — its uses project a member constant — so
 /// it never joins a capture list.
-pub(super) fn binder_ty_at(found: &Discovery<'_, '_>, span: Span) -> Option<Ty> {
+pub(super) fn binder_ty_at(
+    found: &Discovery<'_, '_>,
+    replay: Option<&ReplayBody>,
+    span: Span,
+) -> Option<Ty> {
     if found
         .comptime_stack
         .iter()
@@ -1527,8 +1563,24 @@ pub(super) fn binder_ty_at(found: &Discovery<'_, '_>, span: Span) -> Option<Ty> 
         span,
     )
     .and_then(|rec| rec.binder)
+    .or_else(|| {
+        replay
+            .and_then(|replay| replay.records.binders.get(&span))
+            .copied()
+    })
     .or_else(|| found.analyzed.checked.binders.get(&span).copied())
     .map(|fact| fact.ty)
+}
+
+/// Whether the checked walk marked the span a block-local `fn`'s own
+/// name: the replay-routed read beside the analyzed table.
+pub(super) fn self_fns_contains(
+    found: &Discovery<'_, '_>,
+    replay: Option<&ReplayBody>,
+    span: Span,
+) -> bool {
+    replay.is_some_and(|replay| replay.records.self_fns.contains(&span))
+        || found.analyzed.checked.self_fns.contains(&span)
 }
 
 /// Whether this call site inlines its last lambda argument instead of
@@ -1541,6 +1593,7 @@ pub(super) fn inlines_lambda_arg(
     found: &Discovery<'_, '_>,
     plan: &Plan,
     res: &Resolutions,
+    replay: Option<&ReplayBody>,
     callee: &Expr,
     call_span: Span,
 ) -> bool {
@@ -1556,7 +1609,7 @@ pub(super) fn inlines_lambda_arg(
         },
         Expr::Field { name, .. } => match res.get(name.span) {
             Some(Res::Dot(DotRes::Free { func, fed_param: 0 }))
-                if !member_routed(found, call_span) =>
+                if !member_routed(found, replay, call_span) =>
             {
                 Some(*func)
             },
@@ -1697,7 +1750,11 @@ pub(super) fn loop_copy_count(
 /// The plan-side dispatch reads over the active copy view: a
 /// copy-local site's records are per-copy facts the body-wide tables
 /// never hold.
-fn copy_trait_call(found: &Discovery<'_, '_>, span: Span) -> Option<TraitCall> {
+fn copy_trait_call(
+    found: &Discovery<'_, '_>,
+    replay: Option<&ReplayBody>,
+    span: Span,
+) -> Option<TraitCall> {
     copy_record_at(
         &found.analyzed.checked,
         found.comptime_instance.as_deref(),
@@ -1705,10 +1762,19 @@ fn copy_trait_call(found: &Discovery<'_, '_>, span: Span) -> Option<TraitCall> {
         span,
     )
     .and_then(|rec| rec.trait_call.clone())
+    .or_else(|| {
+        replay
+            .and_then(|replay| replay.records.trait_calls.get(&span))
+            .cloned()
+    })
     .or_else(|| found.analyzed.checked.trait_calls.get(&span).cloned())
 }
 
-fn copy_inherent_call(found: &Discovery<'_, '_>, span: Span) -> Option<MethodId> {
+fn copy_inherent_call(
+    found: &Discovery<'_, '_>,
+    replay: Option<&ReplayBody>,
+    span: Span,
+) -> Option<MethodId> {
     copy_record_at(
         &found.analyzed.checked,
         found.comptime_instance.as_deref(),
@@ -1716,10 +1782,19 @@ fn copy_inherent_call(found: &Discovery<'_, '_>, span: Span) -> Option<MethodId>
         span,
     )
     .and_then(|rec| rec.inherent_call)
+    .or_else(|| {
+        replay
+            .and_then(|replay| replay.records.inherent_calls.get(&span))
+            .copied()
+    })
     .or_else(|| found.analyzed.checked.inherent_calls.get(&span).copied())
 }
 
-fn copy_hole_show(found: &Discovery<'_, '_>, span: Span) -> Option<MethodId> {
+fn copy_hole_show(
+    found: &Discovery<'_, '_>,
+    replay: Option<&ReplayBody>,
+    span: Span,
+) -> Option<MethodId> {
     copy_record_at(
         &found.analyzed.checked,
         found.comptime_instance.as_deref(),
@@ -1727,6 +1802,11 @@ fn copy_hole_show(found: &Discovery<'_, '_>, span: Span) -> Option<MethodId> {
         span,
     )
     .and_then(|rec| rec.hole_show)
+    .or_else(|| {
+        replay
+            .and_then(|replay| replay.records.hole_show.get(&span))
+            .copied()
+    })
     .or_else(|| {
         found
             .analyzed
@@ -1739,10 +1819,16 @@ fn copy_hole_show(found: &Discovery<'_, '_>, span: Span) -> Option<MethodId> {
 
 /// Whether the checker routed one dot-call onto the member tier: a
 /// trait or inherent dispatch record answers at the call span (the
-/// copy's own record inside a copy). The free-tier fallback reads
-/// the same test, so a routed dot-call never plans a free fn body.
-pub(super) fn member_routed(found: &Discovery<'_, '_>, call_span: Span) -> bool {
-    copy_trait_call(found, call_span).is_some() || copy_inherent_call(found, call_span).is_some()
+/// copy's own record inside a copy, the decoded bundle's inside a
+/// replayed body). The free-tier fallback reads the same test, so a
+/// routed dot-call never plans a free fn body.
+pub(super) fn member_routed(
+    found: &Discovery<'_, '_>,
+    replay: Option<&ReplayBody>,
+    call_span: Span,
+) -> bool {
+    copy_trait_call(found, replay, call_span).is_some()
+        || copy_inherent_call(found, replay, call_span).is_some()
 }
 
 /// The pre-order discovery walk itself.
@@ -1758,7 +1844,7 @@ pub(super) fn discover_expr(
                 return Ok(()); // the walk refuses a generic lambda value; nothing inside it lowers
             }
             let evidence = mint_evidence(plan, found.analyzed, ctx, body);
-            let captures = captures_under(found, ctx.subst.as_ref(), e, ctx.res)?;
+            let captures = captures_under(found, ctx.subst.as_ref(), e, ctx.res, ctx.replay)?;
             let index = plan.push_lambda(ctx.scope(found), e, Rc::new(captures), evidence);
             let nested = MintCtx {
                 enclosing: index,
@@ -1766,12 +1852,14 @@ pub(super) fn discover_expr(
                 bounds: ctx.bounds.clone(),
                 subst: ctx.subst.clone(),
                 res: ctx.res,
+                replay: ctx.replay,
             };
             discover_expr(plan, found, &nested, body)?;
         },
         Expr::Spawn { span, body } => {
             let Some(ret) = spawn_return(
                 found.analyzed,
+                ctx.replay,
                 found.comptime_instance.as_deref(),
                 &found.comptime_path,
                 *span,
@@ -1789,6 +1877,7 @@ pub(super) fn discover_expr(
                 ctx.subst.as_ref(),
                 &Expr::Block(body.clone()),
                 ctx.res,
+                ctx.replay,
             )?;
             let index = plan.push_spawn(ctx.scope(found), e, Rc::new(captures), ret, evidence);
             let nested = MintCtx {
@@ -1797,6 +1886,7 @@ pub(super) fn discover_expr(
                 bounds: ctx.bounds.clone(),
                 subst: ctx.subst.clone(),
                 res: ctx.res,
+                replay: ctx.replay,
             };
             discover_block(plan, found, &nested, body)?;
         },
@@ -1807,7 +1897,7 @@ pub(super) fn discover_expr(
             trailing,
             ..
         } => {
-            let inlines = inlines_lambda_arg(found, plan, ctx.res, callee, *span);
+            let inlines = inlines_lambda_arg(found, plan, ctx.res, ctx.replay, callee, *span);
             // A call entering a free generic fn plans the body it enters
             // before anything lowers: the instance over the site's solved
             // shape, or the ONE body of a site still naming a variable.
@@ -1876,7 +1966,7 @@ pub(super) fn discover_expr(
                     StrPart::Text { .. } => None,
                 };
                 if let Some(hole_span) = hole_span
-                    && copy_hole_show(found, hole_span).is_some()
+                    && copy_hole_show(found, ctx.replay, hole_span).is_some()
                 {
                     let recv_span = match part {
                         StrPart::Expr { expr, .. } => Some(expr.span()),
@@ -2030,8 +2120,9 @@ pub(super) fn discover_stmt(
                 return Ok(()); // the grammar keeps a statement's body present
             };
             let evidence = mint_evidence(plan, found.analyzed, ctx, &synth);
-            let mut captures = captures_under(found, ctx.subst.as_ref(), &synth, ctx.res)?;
-            captures.retain(|(bind, _)| !found.analyzed.checked.self_fns.contains(bind));
+            let mut captures =
+                captures_under(found, ctx.subst.as_ref(), &synth, ctx.res, ctx.replay)?;
+            captures.retain(|(bind, _)| !self_fns_contains(found, ctx.replay, *bind));
             let index = plan.push_lambda(ctx.scope(found), &synth, Rc::new(captures), evidence);
             let nested = MintCtx {
                 enclosing: index,
@@ -2039,6 +2130,7 @@ pub(super) fn discover_stmt(
                 bounds: ctx.bounds.clone(),
                 subst: ctx.subst.clone(),
                 res: ctx.res,
+                replay: ctx.replay,
             };
             // the descent enters the synthesized body directly: routing
             // it through the lambda arm would mint the record twice
@@ -2055,6 +2147,7 @@ pub(super) fn discover_stmt(
 pub(crate) fn runtime_pairs(
     analyzed: &Analyzed,
     res: &Resolutions,
+    replay: Option<&ReplayBody>,
     bounds: &HashMap<String, HashSet<TraitId>>,
     body: &Expr,
     demands: &Demands,
@@ -2062,6 +2155,7 @@ pub(crate) fn runtime_pairs(
     let mut walk = PairWalk {
         analyzed,
         res,
+        replay,
         bounds,
         demands,
         seen: HashSet::new(),
@@ -2134,6 +2228,10 @@ pub(super) fn peeled_param(universe: &ds_check::Universe, atom: TypeId) -> Optio
 pub(super) struct PairWalk<'a> {
     pub(super) analyzed: &'a Analyzed,
     pub(super) res: &'a Resolutions,
+    /// The replayed body this walk descends, when the walked entry is
+    /// one of a linked generic fn's: the plan-side dispatch reads route
+    /// its decoded bundle ahead of the analyzed tables.
+    pub(super) replay: Option<&'a ReplayBody>,
     pub(super) bounds: &'a HashMap<String, HashSet<TraitId>>,
     pub(super) demands: &'a Demands,
     pub(super) seen: HashSet<(String, MethodId)>,
@@ -2154,10 +2252,17 @@ impl PairWalk<'_> {
         copy_record_at(&self.analyzed.checked, None, &self.comptime_path, span)
     }
 
-    /// The checked receiver type at one span, the copy-routed read.
+    /// The checked receiver type at one span, the copy-routed read
+    /// with the replayed body's bundle between the per-copy tables and
+    /// the analyzed ones.
     fn recv_val(&self, span: Span) -> Option<Val> {
         self.copy_record(span)
             .and_then(|rec| rec.val)
+            .or_else(|| {
+                self.replay
+                    .and_then(|replay| replay.records.expr_types.get(&span))
+                    .copied()
+            })
             .or_else(|| self.analyzed.checked.expr_types.get(&span).copied())
     }
 
@@ -2224,6 +2329,11 @@ impl PairWalk<'_> {
             .copy_record(span)
             .and_then(|rec| rec.hole_show)
             .or_else(|| {
+                self.replay
+                    .and_then(|replay| replay.records.hole_show.get(&span))
+                    .copied()
+            })
+            .or_else(|| {
                 self.analyzed
                     .checked
                     .hole_show_dispatches
@@ -2236,6 +2346,10 @@ impl PairWalk<'_> {
         let routed = self
             .copy_record(span)
             .is_some_and(|rec| rec.trait_call.is_some() || rec.inherent_call.is_some())
+            || self.replay.is_some_and(|replay| {
+                replay.records.trait_calls.contains_key(&span)
+                    || replay.records.inherent_calls.contains_key(&span)
+            })
             || self.analyzed.checked.trait_calls.contains_key(&span)
             || self.analyzed.checked.inherent_calls.contains_key(&span);
         if routed {
@@ -2292,6 +2406,11 @@ impl PairWalk<'_> {
                     let Some(method) = self
                         .copy_record(call)
                         .and_then(|rec| rec.inherent_call)
+                        .or_else(|| {
+                            self.replay
+                                .and_then(|replay| replay.records.inherent_calls.get(&call))
+                                .copied()
+                        })
                         .or_else(|| self.analyzed.checked.inherent_calls.get(&call).copied())
                     else {
                         return;
@@ -2333,6 +2452,11 @@ impl PairWalk<'_> {
                 self.copy_record(call)
                     .and_then(|rec| rec.generic_bounds.clone())
                     .or_else(|| {
+                        self.replay
+                            .and_then(|replay| replay.records.generic_call_bounds.get(&call))
+                            .cloned()
+                    })
+                    .or_else(|| {
                         self.analyzed
                             .checked
                             .generic_call_bounds
@@ -2343,6 +2467,11 @@ impl PairWalk<'_> {
             let member_record = || {
                 self.copy_record(call)
                     .and_then(|rec| rec.inherent_bounds.clone())
+                    .or_else(|| {
+                        self.replay
+                            .and_then(|replay| replay.records.inherent_call_bounds.get(&call))
+                            .cloned()
+                    })
                     .or_else(|| {
                         self.analyzed
                             .checked

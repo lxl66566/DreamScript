@@ -66,6 +66,47 @@ pub enum LowerError {
         /// What disagreed.
         detail: String,
     },
+    /// A linked generic body's records bundle names a producer
+    /// declaration this compile's link surface does not bind — or one
+    /// two linked declarations both answer: a definition, a method,
+    /// a trait, an instance, a module alias. The replay refuses the
+    /// body rather than lower a call onto an arbitrary def.
+    #[error(
+        "the linked generic `{name}`'s body names a producer declaration this compile's link \
+         surface does not bind: {refused}"
+    )]
+    ReplayDeclarationUnbound {
+        /// The linked generic fn's own name.
+        name: String,
+        /// The decode's own refusal, its wording naming the refused kind.
+        refused: ds_dsi::RecordsError,
+    },
+    /// A linked generic body carries a comptime per-instance expansion:
+    /// the bundle's instance-keyed rows address the producer's own
+    /// instances, which this compile never walks, so the replay refuses
+    /// the body instead of lowering an expansion whose facts never
+    /// exist here.
+    #[error(
+        "the linked generic `{name}`'s body carries a comptime per-instance expansion, which a \
+         replay cannot re-instantiate"
+    )]
+    ReplayComptimeExpansion {
+        /// The linked generic fn's own name.
+        name: String,
+    },
+    /// A linked generic body's records bundle names an atom — a type,
+    /// one of the producer's minted variables — this compile's universe
+    /// cannot resolve, so no decoded type could land on a declaration
+    /// here.
+    #[error(
+        "the linked generic `{name}`'s body names a type this compile cannot resolve: {refused}"
+    )]
+    ReplayAtomUnresolved {
+        /// The linked generic fn's own name.
+        name: String,
+        /// The decode's own refusal, its wording naming the refused name.
+        refused: ds_dsi::RecordsError,
+    },
     /// A linked module's tag-table row cannot join this compile's own
     /// table: two linked modules disagreeing on one id is a cross-wire
     /// no remap can fix (their code immediates are frozen in their
@@ -83,6 +124,23 @@ pub enum LowerError {
 }
 
 impl LowerError {
+    /// The refusal's registered code when it names a typed door of the
+    /// replay seam; `None` for every package-level condition that
+    /// renders one line without a code.
+    #[must_use]
+    pub fn code(&self) -> Option<ds_diag::ErrorCode> {
+        match self {
+            Self::ReplayDeclarationUnbound { .. } => {
+                Some(ds_diag::ErrorCode::ReplayDeclarationUnbound)
+            },
+            Self::ReplayComptimeExpansion { .. } => {
+                Some(ds_diag::ErrorCode::ReplayComptimeExpansion)
+            },
+            Self::ReplayAtomUnresolved { .. } => Some(ds_diag::ErrorCode::ReplayAtomUnresolved),
+            _ => None,
+        }
+    }
+
     /// The offending node's span, for diagnostics; `None` for the
     /// package-level errors.
     #[must_use]

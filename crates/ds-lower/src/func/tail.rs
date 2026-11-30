@@ -57,7 +57,7 @@ impl FnLower<'_, '_, '_> {
                 // one function), and lowers in place (CALLS plus return)
                 // where tracking cannot prove it
                 !matches!(
-                    self.res.get(*span),
+                    self.res().get(*span),
                     Some(Res::Def(def))
                         if self.extraction_def(*def).is_some()
                             || self.ambient_extern(*def, AmbientExtern::Str)
@@ -82,8 +82,10 @@ impl FnLower<'_, '_, '_> {
                 // path, whose tail contract decides CALLT against the
                 // in-place CALLS plus return by the callee word's own
                 // proof, so it reports a transfer like a local binding's.
-                self.analyzed.checked.field_calls.contains(call_span)
-                    || match self.res.get(name.span) {
+                self.replay()
+                    .is_some_and(|recs| recs.field_calls.contains(&call_span))
+                    || self.analyzed.checked.field_calls.contains(call_span)
+                    || match self.res().get(name.span) {
                         Some(Res::Dot(DotRes::Free { func, .. })) => {
                             self.extraction_def(*func).is_none() && !self.comptime_def(*func)
                         },

@@ -1,0 +1,15 @@
+pub struct cell {
+  a: int
+}
+
+pub fn spread[t](p: t) -> int {
+  var total = 0
+  for f in fields(t) {
+    total += p.[f.name]
+  }
+  total
+}
+
+fn seed() -> int {
+  spread(cell { a: 5 })
+}

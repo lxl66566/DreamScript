@@ -2241,6 +2241,7 @@ fn linked_surface(
     }
     let tags = module.tags().to_vec();
     MemberSurface {
+        templates: Vec::new(),
         entries,
         tags,
         impls: Vec::new(),
@@ -2319,6 +2320,7 @@ fn origin_surface(
     ];
     let tags = module.tags().to_vec();
     MemberSurface {
+        templates: Vec::new(),
         entries,
         tags,
         impls: Vec::new(),
@@ -2393,6 +2395,7 @@ fn middle_surface(
     });
     let tags = module.tags().to_vec();
     MemberSurface {
+        templates: Vec::new(),
         entries,
         tags,
         impls: Vec::new(),
@@ -2470,6 +2473,7 @@ fn std_surface(pkg: &ds_check::Analyzed, map: &HashMap<FileId, FileId>) -> Membe
         .and_then(|local| ConstFact::of_expr(&local.init));
     entry("urls", urls, ForeignKind::Binding, None, value, None);
     MemberSurface {
+        templates: Vec::new(),
         entries,
         tags: Vec::new(),
         impls: Vec::new(),

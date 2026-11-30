@@ -13,7 +13,9 @@ use crate::{EffectRow, Vis, decls::FnSig};
 mod graph;
 mod word;
 
-pub use graph::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface};
+pub use graph::{
+    ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface, TemplateRow,
+};
 use word::WordSolver;
 pub use word::{
     HeapRefSlots, HeapRefWord, PrimitiveWord, ScalarWord, TypeWord, heap_ref, is_reference_word,
@@ -1759,6 +1761,7 @@ mod tests {
             std: false,
         };
         let surface = crate::MemberSurface {
+            templates: Vec::new(),
             tags: Vec::new(),
             impls: Vec::new(),
             inherent: Vec::new(),
@@ -2332,6 +2335,7 @@ mod tests {
             payload: super::CasePayload::Unit,
         };
         let surface = crate::MemberSurface {
+            templates: Vec::new(),
             tags: Vec::new(),
             impls: Vec::new(),
             inherent: Vec::new(),
@@ -2544,6 +2548,7 @@ mod tests {
             ])
         };
         let surface = crate::MemberSurface {
+            templates: Vec::new(),
             tags: Vec::new(),
             impls: Vec::new(),
             inherent: Vec::new(),

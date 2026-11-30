@@ -59,6 +59,7 @@ fn pooled_linked_of(
             imports.add(
                 import.span,
                 ds_check::ImportSurface::Linked(ds_check::MemberSurface {
+                    templates: Vec::new(),
                     tags: Vec::new(),
                     impls: Vec::new(),
                     inherent: Vec::new(),

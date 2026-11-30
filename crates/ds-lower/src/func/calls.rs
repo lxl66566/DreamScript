@@ -116,7 +116,7 @@ impl FnLower<'_, '_, '_> {
         let case_ctor = match callee.as_ref() {
             Expr::Path { path, .. } => {
                 let label = path.segments.last().map(|segment| segment.span);
-                match label.and_then(|span| self.res.get(span)) {
+                match label.and_then(|span| self.res().get(span)) {
                     Some(Res::Def(def)) => {
                         if let Some(case) = self.analyzed.decls.cases.get(def)
                             && !matches!(case.payload, EnumPayload::None)
@@ -193,10 +193,14 @@ impl FnLower<'_, '_, '_> {
             // the field read's word holds the heap closure's Ref, so
             // the computed-callee path binds it through the temporary
             // before the arguments stage.
-            if self.analyzed.checked.field_calls.contains(&call_span) {
+            if self.analyzed.checked.field_calls.contains(&call_span)
+                || self
+                    .replay()
+                    .is_some_and(|recs| recs.field_calls.contains(&call_span))
+            {
                 return self.computed_callee_call(callee, ty, args, trailing.as_deref(), tail);
             }
-            match self.res.get(name.span) {
+            match self.res().get(name.span) {
                 Some(Res::Handler) => {
                     // the `.err`/`.ok` handlers: tag dispatch plus an
                     // inlined handler body
@@ -381,7 +385,7 @@ impl FnLower<'_, '_, '_> {
             // solved instance at the call's own span like the dot form,
             // and the receiver is the first written argument
             let qualified = match path.segments.as_slice() {
-                [.., last] if matches!(self.res.get(last.span), Some(Res::TraitMethod(_))) => {
+                [.., last] if matches!(self.res().get(last.span), Some(Res::TraitMethod(_))) => {
                     Some(last.span)
                 },
                 _ => None,
@@ -397,7 +401,7 @@ impl FnLower<'_, '_, '_> {
                 )
             } else if path.segments.len() == 2
                 && let [.., last] = path.segments.as_slice()
-                && let Some(Res::Def(def)) = self.res.get(last.span)
+                && let Some(Res::Def(def)) = self.res().get(last.span)
                 && matches!(
                     self.analyzed.package.def(*def).kind,
                     ds_check::DefKind::Tag | ds_check::DefKind::Case
@@ -408,14 +412,14 @@ impl FnLower<'_, '_, '_> {
                 // the bare spelling, over the call's own checked type
                 // (a unit label's call never leaves the checker).
                 return self.case_value_for(args, ty, *def, call_span);
-            } else if let Some(Res::Def(def)) = self.res.get(*span) {
+            } else if let Some(Res::Def(def)) = self.res().get(*span) {
                 (
                     Some(*def),
                     *span,
                     args.iter().map(|arg| &arg.value).collect(),
                     None,
                 )
-            } else if let Some(Res::Local { bind }) = self.res.get(*span) {
+            } else if let Some(Res::Local { bind }) = self.res().get(*span) {
                 // a clean check makes this a fn-typed binding: the
                 // call dispatches through its Fn word
                 let mut arg_exprs: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
@@ -1856,7 +1860,7 @@ impl FnLower<'_, '_, '_> {
             Some(place) => place,
             // a block-local `fn`'s own name calling itself: no slot binds
             // it, the call stages the fn's own word
-            None if self.analyzed.checked.self_fns.contains(&bind) => self.self_fn_word()?,
+            None if self.self_fn_name(&bind) => self.self_fn_word()?,
             None => return Err(self.missing_binder(callee_span)),
         };
         // the callee word: a Fn-classified slot directly (a scalar word or

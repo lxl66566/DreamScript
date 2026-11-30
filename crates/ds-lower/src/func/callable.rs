@@ -93,7 +93,7 @@ impl FnLower<'_, '_, '_> {
                 // a block-local `fn`'s own name captured by a nested
                 // callable: the staged word is the fn's own, built in
                 // this frame exactly as a use inside the body builds it
-                None if self.analyzed.checked.self_fns.contains(&bind) => self.self_fn_word()?,
+                None if self.self_fn_name(&bind) => self.self_fn_word()?,
                 None => return Err(self.missing_binder(span)),
             };
             // a captured deinit value's hook has no death site: the

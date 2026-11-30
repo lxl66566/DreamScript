@@ -1137,6 +1137,7 @@ fn a_linked_const_binds_through_its_literal_fact() {
         }
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -1323,6 +1324,7 @@ fn a_linked_type_registers_before_selections_validate() {
         linear: false,
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -1405,6 +1407,7 @@ fn a_linked_zero_field_struct_binds_through_its_empty_layout() {
     let ast = parse(&files, file).expect("the source parses");
     let at = Span::new(file, 1, 1);
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -1532,6 +1535,7 @@ fn the_widened_link_shapes_bind_at_the_walk() {
         }
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -1725,6 +1729,7 @@ fn a_linked_enum_case_named_none_registers_through_the_reserved_atom() {
     };
     let unit_case = || ds_check::import::CasePayload::Unit;
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -1826,6 +1831,7 @@ fn a_linked_enum_case_named_none_registers_through_the_reserved_atom() {
     let file = files.add_source("r.ds", refusal);
     let ast = parse(&files, file).expect("the source parses");
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -1860,6 +1866,7 @@ fn resolve_over_linked_cell(source: &str) -> Vec<Diagnostic> {
     let ast = parse(&files, file).expect("the source parses");
     let at = Span::new(file, 1, 1);
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -2050,6 +2057,7 @@ fn a_linked_enum_registers_its_cases_beside_it() {
         ])
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -2219,6 +2227,7 @@ fn resolve_pub_import(source: &str) -> (Package, Vec<Diagnostic>) {
             std: false,
         };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),

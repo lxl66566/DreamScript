@@ -810,3 +810,27 @@ pub(super) fn res_data(res: &Res) -> ResData {
         Res::Module(module) => ResData::Module(module.index()),
     }
 }
+
+/// Whether one definition lives in the package's type namespace: the
+/// checked-records bundle's name rows carry the namespace beside the
+/// name, since a package keeps one table per namespace and a tag and
+/// a fn may share one label.
+#[must_use]
+pub fn type_namespaced(kind: ds_check::DefKind) -> bool {
+    matches!(
+        kind,
+        ds_check::DefKind::Struct
+            | ds_check::DefKind::Enum
+            | ds_check::DefKind::Tag
+            | ds_check::DefKind::Case
+            | ds_check::DefKind::Trait
+            | ds_check::DefKind::TypeAlias
+    )
+}
+
+/// The value-namespace complement of [`type_namespaced`]: the kinds a
+/// definition use or a call callee resolves through.
+#[must_use]
+pub fn value_namespaced(kind: ds_check::DefKind) -> bool {
+    !type_namespaced(kind)
+}

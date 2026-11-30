@@ -1,0 +1,8 @@
+pub fn loud[t](x: t, y: t) -> t {
+  const n = hidden(1)
+  if n > 0 {
+    x
+  } else {
+    y
+  }
+}

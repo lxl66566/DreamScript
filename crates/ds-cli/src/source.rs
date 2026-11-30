@@ -1146,17 +1146,21 @@ fn reject(files: &Files, diags: &[Diagnostic], summary: &str) -> anyhow::Error {
 }
 
 /// One lowering failure: spanned constructs render as diagnostics; the
+/// replay seam's typed refusals render their own registered codes; the
 /// package-level errors stay one line.
 pub(crate) fn lower_error(files: &Files, error: &LowerError) -> anyhow::Error {
-    match error.span() {
-        Some(span) => {
-            let diagnostic = Diagnostic::error(ErrorCode::LowerUnsupported, error.to_string())
-                .with_primary(span, "outside the M3 lowering contract");
-            eprint!("{}", render::human(&diagnostic, files));
-            anyhow!("the source does not lower under the M3 contract")
-        },
-        None => anyhow!("{error}"),
+    if let Some(span) = error.span() {
+        let diagnostic = Diagnostic::error(ErrorCode::LowerUnsupported, error.to_string())
+            .with_primary(span, "outside the M3 lowering contract");
+        eprint!("{}", render::human(&diagnostic, files));
+        return anyhow!("the source does not lower under the M3 contract");
     }
+    if let Some(code) = error.code() {
+        let diagnostic = Diagnostic::error(code, error.to_string());
+        eprint!("{}", render::human(&diagnostic, files));
+        return anyhow!("the source does not lower under the M3 contract");
+    }
+    anyhow!("{error}")
 }
 
 /// The script rule's module name: the file's stem. `builtin` and `std`

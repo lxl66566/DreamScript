@@ -59,6 +59,7 @@ mod cond;
 mod convert;
 mod guardtail;
 mod lexscan;
+pub mod rebase;
 mod worker;
 
 use ds_diag::{Diagnostic, ErrorCode, FileId, Files, Span};

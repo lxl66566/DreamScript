@@ -46,6 +46,36 @@ impl Package {
         &self.linked_inherent
     }
 
+    /// The alias spelling one module reference bound.
+    #[must_use]
+    pub fn module_alias(&self, id: ModuleId) -> &str {
+        &self.module_ref(id).alias
+    }
+
+    /// The module id one alias spelling bound in this compile, if any.
+    #[must_use]
+    pub fn module_by_alias(&self, alias: &str) -> Option<ModuleId> {
+        self.module_refs
+            .iter()
+            .position(|reference| reference.alias == alias)
+            .map(|at| ModuleId::from_raw(u32::try_from(at).expect("module count fits u32")))
+    }
+
+    /// The linked members' generic bodies' template rows, keyed by the
+    /// foreign def each selection registered: the lowering seeds its
+    /// replay from these, decoding each tree and records bundle under
+    /// the def the consumer's own namespace minted.
+    #[must_use]
+    pub fn linked_templates(
+        &self,
+    ) -> &[(
+        DefId,
+        ds_mod::Template,
+        std::rc::Rc<std::collections::HashMap<ds_diag::FileId, ds_diag::FileId>>,
+    )] {
+        &self.linked_templates
+    }
+
     /// One linked type name's def: the link table's row, which the
     /// local `type_names` walk never holds — a name resolves through
     /// both before a local declaration's own row wins.

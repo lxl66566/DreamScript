@@ -270,15 +270,22 @@ pub(super) fn enter_member_site(
     let analyzed = found.analyzed;
     // The dispatch records, the copy-routed read: inside a `for
     // comptime` copy the checker's facts live in the per-copy tables,
-    // the active expansion's instance records first.
+    // the active expansion's instance records first, and inside a
+    // replayed body in the decoded bundle.
     let copy_record = copy_record_at(
         &analyzed.checked,
         found.comptime_instance.as_deref(),
         &found.comptime_path,
         call_span,
     );
+    let replayed = ctx.replay;
     let (generic, recv, site) = if let Some(tc) = copy_record
         .and_then(|rec| rec.trait_call.clone())
+        .or_else(|| {
+            replayed
+                .and_then(|replay| replay.records.trait_calls.get(&call_span))
+                .cloned()
+        })
         .or_else(|| analyzed.checked.trait_calls.get(&call_span).cloned())
         && let Some(impl_site) = tc.impl_site
     {
@@ -305,6 +312,11 @@ pub(super) fn enter_member_site(
         }
     } else if let Some(method) = copy_record
         .and_then(|rec| rec.inherent_call)
+        .or_else(|| {
+            replayed
+                .and_then(|replay| replay.records.inherent_calls.get(&call_span))
+                .copied()
+        })
         .or_else(|| analyzed.checked.inherent_calls.get(&call_span).copied())
         && let Some(&impl_site) = analyzed.decls.inherent_impls.get(&method)
     {
@@ -319,6 +331,11 @@ pub(super) fn enter_member_site(
             .and_then(|span| {
                 copy_record
                     .and_then(|rec| rec.val)
+                    .or_else(|| {
+                        replayed
+                            .and_then(|replay| replay.records.expr_types.get(&span))
+                            .copied()
+                    })
                     .or_else(|| analyzed.checked.expr_types.get(&span).copied())
             })
             .map(|val| val.ty)
@@ -519,6 +536,7 @@ impl Plan {
             comptime_instance: None,
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
+            replay: None,
         });
         index
     }
@@ -553,7 +571,16 @@ impl Plan {
         // No expansion scope rides a member body: its per-instance copies
         // refuse at lowering, so no copy dispatch can bake and the fold
         // reads none.
-        let key = instance::instance_key(found, &subst, &body, generic.body.span(), None)?;
+        let key = instance::instance_key(
+            self,
+            found,
+            &subst,
+            &body,
+            generic.body.span(),
+            &generic.body,
+            None,
+            None,
+        )?;
         let mut planned = false;
         let index = if let Some(&index) =
             self.member_instances
@@ -636,6 +663,7 @@ impl Plan {
                 comptime_instance: None,
                 comptime_path: Vec::new(),
                 comptime_stack: Vec::new(),
+                replay: None,
             });
             self.member_instances
                 .insert((generic.impl_site, generic.member.clone(), key), index);

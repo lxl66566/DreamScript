@@ -30,6 +30,23 @@ pub(crate) struct GenericFn {
     pub(crate) pairs: Rc<Vec<RuntimePair>>,
     /// The fn's declared bounds, by parameter name.
     pub(crate) bounds: Rc<HashMap<String, HashSet<TraitId>>>,
+    /// The decoded replayed body: the producer's checked records and
+    /// name resolutions rebased onto this compile's own file space and
+    /// tables. `None` on every own-package declaration, whose facts the
+    /// analyzed package carries.
+    pub(crate) replay: Option<Rc<ReplayBody>>,
+}
+
+/// One linked generic body the plan replays: the decoded checked-records
+/// bundle beside the decoded name resolutions, both rebased onto this
+/// compile's own file ids. The discovery and the lens read these where
+/// an own-package body reads `analyzed.checked`, since a producer body
+/// holds no consumer-checked span-keyed row at all.
+pub(crate) struct ReplayBody {
+    /// The decoded records.
+    pub(crate) records: ds_dsi::BodyRecords,
+    /// The decoded resolutions, span-sorted.
+    pub(crate) res: Resolutions,
 }
 
 /// One instantiation of a free generic fn: the body lowered over the
@@ -65,7 +82,7 @@ pub(super) fn walk_entry(
     at: u32,
 ) -> Result<(), LowerError> {
     let analyzed = found.analyzed;
-    let (name, bounds, subst, file, body, comptime_instance, comptime_path, comptime_stack) = {
+    let (name, bounds, subst, file, body, comptime_instance, comptime_path, comptime_stack, replay) = {
         let entry = &plan.functions[at as usize];
         (
             entry.name.clone(),
@@ -76,6 +93,7 @@ pub(super) fn walk_entry(
             entry.comptime_instance.clone(),
             entry.comptime_path.clone(),
             entry.comptime_stack.clone(),
+            entry.replay.clone(),
         )
     };
     // The walked entry's expansion scope and mint site ride the walk: a
@@ -95,7 +113,14 @@ pub(super) fn walk_entry(
         enclosing_name: name,
         bounds,
         subst,
-        res: &analyzed.resolutions[file.as_u32() as usize],
+        replay: replay.as_deref(),
+        res: match &replay {
+            // a replayed body reads the producer's resolutions, rebased
+            // onto this compile's own file space; the file the tree's
+            // spans name indexes an own-file table it never holds rows in
+            Some(body) => &body.res,
+            None => &analyzed.resolutions[file.as_u32() as usize],
+        },
     };
     let walked = discover_expr(plan, found, &ctx, &body);
     found.comptime_path = saved_path;
@@ -115,14 +140,15 @@ pub(super) fn enter_site(
     callee: &Expr,
     call_span: Span,
 ) -> Result<(), LowerError> {
-    let Some(def) = free_callee_def(found, ctx.res, callee, call_span) else {
+    let Some(def) = free_callee_def(found, ctx.res, ctx.replay, callee, call_span) else {
         return Ok(());
     };
     let Some(generic) = plan.generic_fn(def) else {
         return Ok(());
     };
     // The site's solved arguments, the copy-routed read: inside a
-    // `for comptime` copy the record lives in the per-copy tables.
+    // `for comptime` copy the record lives in the per-copy tables, and
+    // inside a replayed body in the decoded bundle.
     let solved = copy_record_at(
         &found.analyzed.checked,
         found.comptime_instance.as_deref(),
@@ -130,6 +156,11 @@ pub(super) fn enter_site(
         call_span,
     )
     .and_then(|rec| rec.generic_call.clone())
+    .or_else(|| {
+        ctx.replay
+            .and_then(|replay| replay.records.generic_calls.get(&call_span))
+            .cloned()
+    })
     .or_else(|| {
         found
             .analyzed
@@ -164,6 +195,7 @@ pub(super) fn enter_site(
 fn free_callee_def(
     found: &Discovery<'_, '_>,
     res: &Resolutions,
+    replay: Option<&ReplayBody>,
     callee: &Expr,
     call_span: Span,
 ) -> Option<DefId> {
@@ -174,7 +206,7 @@ fn free_callee_def(
         },
         Expr::Field { name, .. } => match res.get(name.span) {
             Some(Res::Dot(DotRes::Free { func, fed_param: 0 }))
-                if !member_routed(found, call_span) =>
+                if !member_routed(found, replay, call_span) =>
             {
                 Some(*func)
             },
@@ -201,6 +233,104 @@ fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> Vec<Ty> {
         out.extend_from_slice(params);
         out.push(ret);
     }
+    // A replayed body reads the decoded bundle: the producer's records
+    // rebased onto this compile's tables, never the consumer-checked
+    // rows a producer body holds none of.
+    let Some(replay) = &generic.replay else {
+        fill_body_types(analyzed, &inside, &mut out);
+        out.sort_unstable_by_key(|ty: &Ty| ty.index());
+        out.dedup();
+        return out;
+    };
+    let checked = &replay.records;
+    for (_, val) in &checked.expr_types {
+        out.push(val.ty);
+    }
+    for (_, fact) in &checked.binders {
+        out.push(fact.ty);
+    }
+    for (_, solved) in &checked.generic_calls {
+        out.extend(solved.iter().copied());
+    }
+    for (_, bounds) in &checked.generic_call_bounds {
+        out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
+    }
+    for (_, call) in &checked.trait_calls {
+        out.push(call.recv);
+    }
+    for (_, params) in &checked.member_call_params {
+        out.extend(params.iter().copied());
+    }
+    for (_, solved) in &checked.member_call_clauses {
+        out.extend(solved.iter().copied());
+    }
+    for (_, ty) in &checked.is_tests {
+        out.push(*ty);
+    }
+    for (_, store) in &checked.place_stores {
+        out.push(store.root_ty);
+        for step in &store.steps {
+            match step {
+                PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
+                    out.push(*ty);
+                },
+            }
+        }
+    }
+    for (_, rec) in &checked.comptime_records {
+        push_copy_types(rec, &mut out);
+    }
+    out.sort_unstable_by_key(|ty: &Ty| ty.index());
+    out.dedup();
+    out
+}
+
+/// The checked-record types of one `for comptime` copy record, the
+/// body-walk's own order: every keyed read's type joins the
+/// substitution domain.
+fn push_copy_types(rec: &ds_check::type_of::CopyRecords, out: &mut Vec<Ty>) {
+    if let Some(val) = &rec.val {
+        out.push(val.ty);
+    }
+    if let Some(fact) = &rec.binder {
+        out.push(fact.ty);
+    }
+    if let Some(solved) = &rec.generic_call {
+        out.extend(solved.iter().copied());
+    }
+    if let Some(bounds) = &rec.generic_bounds {
+        out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
+    }
+    if let Some(call) = &rec.trait_call {
+        out.push(call.recv);
+    }
+    if let Some(params) = &rec.member_params {
+        out.extend(params.iter().copied());
+    }
+    if let Some(solved) = &rec.member_clause {
+        out.extend(solved.iter().copied());
+    }
+    if let Some(ty) = rec.is_test {
+        out.push(ty);
+    }
+    if let Some(store) = &rec.place_store {
+        out.push(store.root_ty);
+        for step in &store.steps {
+            match step {
+                PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
+                    out.push(*ty);
+                },
+            }
+        }
+    }
+    if let Some(ty) = rec.handler_handled {
+        out.push(ty);
+    }
+}
+
+/// The own-package body's recorded types: the analyzed tables filtered
+/// to the body's span, in the fixed order the substitution domain reads.
+fn fill_body_types(analyzed: &Analyzed, inside: &impl Fn(Span) -> bool, out: &mut Vec<Ty>) {
     let checked = &analyzed.checked;
     for (at, val) in &checked.expr_types {
         if inside(*at) {
@@ -302,9 +432,6 @@ fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> Vec<Ty> {
         // label's tag use lowers through the same shapes the val records
         // carry, so the key covers it transitively.
     }
-    out.sort_unstable_by_key(|ty: &Ty| ty.index());
-    out.dedup();
-    out
 }
 
 /// The body's own variable atoms to the solved argument types: the fn's
@@ -421,11 +548,14 @@ impl Plan {
             found.types.substitute(&subst, ty)?;
         }
         let key = instance_key(
+            self,
             found,
             &subst,
             &body,
             generic.lambda.span(),
+            &generic.lambda,
             Some((generic.def, args)),
+            generic.replay.as_deref(),
         )?;
         let mut planned = false;
         let index = if let Some(&index) = self.instances.get(&(generic.def, key.clone())) {
@@ -508,6 +638,7 @@ impl Plan {
                 comptime_instance: Some(Rc::new((generic.def, Rc::clone(&solved_args)))),
                 comptime_path: Vec::new(),
                 comptime_stack: Vec::new(),
+                replay: generic.replay.clone(),
             });
             self.instances.insert((generic.def, key), index);
             planned = true;
@@ -554,22 +685,398 @@ impl Plan {
 /// recorded type's shape, over the substituted type the discovery
 /// resolved it to, plus the ord seams the body bakes at lowering.
 pub(super) fn instance_key(
+    plan: &Plan,
     found: &mut Discovery<'_, '_>,
     subst: &Subst,
     body: &[Ty],
     within: Span,
+    tree: &Expr,
     scope: Option<(DefId, &[Ty])>,
+    replay: Option<&ReplayBody>,
 ) -> Result<Rc<InstanceKey>, LowerError> {
+    let mut fold = KeyFold::default();
+    if let Some((def, args)) = scope {
+        fold.in_flight.insert((def, args.to_vec()));
+    }
+    let keys = key_fold_keys(
+        plan, found, subst, body, within, tree, scope, replay, true, &mut fold,
+    )?;
+    Ok(Rc::from(keys))
+}
+
+/// The per-fold recursion under one instance key: the (def, args) pairs
+/// whose key this fold is computing above the current frame (a cycle
+/// assumes the twin's contribution equal — the same (def, args) plans
+/// the same body, so the skipped entry cannot split shapes agreeing
+/// everywhere else), the completed callees' digests (the key is a pure
+/// function of the checker's rows, so one computation serves every
+/// caller), and the depth under the plan's own runaway guard.
+#[derive(Default)]
+struct KeyFold {
+    in_flight: HashSet<(DefId, Vec<Ty>)>,
+    memo: HashMap<(DefId, Vec<Ty>), u64>,
+    depth: usize,
+}
+
+/// The depth the callee-key recursion reaches before it contributes
+/// nothing further. A generic body instantiating itself over growing
+/// argument shapes never reaches a fixed point; the plan's own instance
+/// cap refuses that walk later, and this cap only keeps the key
+/// computation finite under it.
+const CALLEE_KEY_DEPTH: usize = 64;
+
+fn key_fold_keys(
+    plan: &Plan,
+    found: &mut Discovery<'_, '_>,
+    subst: &Subst,
+    body: &[Ty],
+    within: Span,
+    tree: &Expr,
+    scope: Option<(DefId, &[Ty])>,
+    replay: Option<&ReplayBody>,
+    strict: bool,
+    fold: &mut KeyFold,
+) -> Result<Vec<ShapeKey>, LowerError> {
     let deinits = found.deinits.clone();
     let mut probe = Shapes::new(found.analyzed, found.types, deinits);
     let mut keys = Vec::with_capacity(body.len());
     for &ty in body {
         let ty = found.types.substituted(subst, ty).unwrap_or(ty);
+        // The strict fold is the planned instance's own key: a type the
+        // substitution never binds refuses there, the loud belt the
+        // walk's reads lean on. The callee folds ride one level out —
+        // their digests only split shapes, so a variable the callee's
+        // own argument shapes never bind contributes nothing instead of
+        // refusing a program whose walk never keys that callee.
+        if !strict && crate::types::has_variables(found.types.universe(), ty) {
+            continue;
+        }
         keys.push(probe.type_key(ty)?);
     }
     ord_seam_keys(found, subst, within, &mut keys)?;
     copy_dispatch_keys(found, scope, within, &mut keys);
-    Ok(Rc::from(keys))
+    call_callee_keys(
+        plan, found, subst, within, tree, scope, replay, fold, &mut keys,
+    )?;
+    Ok(keys)
+}
+
+/// The callee expression of the call whose own span is `at`, found by
+/// the same descent the discovery walk runs: the plan's records key by
+/// the walk's own spans, so the scan mirrors its coverage and the
+/// resolver answers the callee's definition from the same name the
+/// walk read.
+fn call_callee_at<'a>(e: &'a Expr, at: Span) -> Option<&'a Expr> {
+    if let Expr::Call { span, callee, .. } = e
+        && *span == at
+    {
+        return Some(callee);
+    }
+    match e {
+        Expr::Str { parts, .. } => {
+            for part in parts {
+                if let StrPart::Expr { expr, .. } = part
+                    && let Some(callee) = call_callee_at(expr, at)
+                {
+                    return Some(callee);
+                }
+            }
+            None
+        },
+        Expr::Lambda { body, .. } => call_callee_at(body, at),
+        Expr::Struct { fields, .. } => {
+            for (_, value) in fields {
+                if let Some(value) = value
+                    && let Some(callee) = call_callee_at(value, at)
+                {
+                    return Some(callee);
+                }
+            }
+            None
+        },
+        Expr::Tuple { items, .. } | Expr::List { items, .. } => {
+            for item in items {
+                if let Some(callee) = call_callee_at(item, at) {
+                    return Some(callee);
+                }
+            }
+            None
+        },
+        Expr::Call {
+            callee,
+            args,
+            trailing,
+            ..
+        } => {
+            if let Some(callee) = call_callee_at(callee, at) {
+                return Some(callee);
+            }
+            for arg in args {
+                if let Some(callee) = call_callee_at(&arg.value, at) {
+                    return Some(callee);
+                }
+            }
+            if let Some(tail) = trailing {
+                return call_callee_at(tail, at);
+            }
+            None
+        },
+        Expr::Paren { inner, .. }
+        | Expr::Unary { expr: inner, .. }
+        | Expr::Is { expr: inner, .. }
+        | Expr::Try { expr: inner, .. } => call_callee_at(inner, at),
+        Expr::Binary { left, right, .. }
+        | Expr::Range {
+            start: left,
+            end: right,
+            ..
+        }
+        | Expr::Assign { left, right, .. } => {
+            call_callee_at(left, at).or_else(|| call_callee_at(right, at))
+        },
+        Expr::Field { recv, .. } => call_callee_at(recv, at),
+        Expr::FieldKey { recv, name, .. } => {
+            call_callee_at(recv, at).or_else(|| call_callee_at(name, at))
+        },
+        Expr::Index { recv, index, .. } => {
+            call_callee_at(recv, at).or_else(|| call_callee_at(index, at))
+        },
+        Expr::MapApply { key, value, .. } => {
+            call_callee_at(key, at).or_else(|| call_callee_at(value, at))
+        },
+        Expr::If {
+            cond, then, else_, ..
+        } => {
+            if let Some(callee) = call_callee_at(cond, at) {
+                return Some(callee);
+            }
+            if let Some(callee) = call_callee_block(then, at) {
+                return Some(callee);
+            }
+            else_.as_ref().and_then(|e| call_callee_at(e, at))
+        },
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            if let Some(callee) = call_callee_at(scrutinee, at) {
+                return Some(callee);
+            }
+            for arm in arms {
+                if let Some(guard) = &arm.guard
+                    && let Some(callee) = call_callee_at(guard, at)
+                {
+                    return Some(callee);
+                }
+                if let Some(callee) = call_callee_at(&arm.body, at) {
+                    return Some(callee);
+                }
+            }
+            None
+        },
+        Expr::While { cond, body, .. } => {
+            call_callee_at(cond, at).or_else(|| call_callee_block(body, at))
+        },
+        Expr::For { iter, body, .. } => {
+            call_callee_at(iter, at).or_else(|| call_callee_at(body, at))
+        },
+        Expr::Return { expr, .. } => expr.as_ref().and_then(|e| call_callee_at(e, at)),
+        Expr::Nursery { body, .. } | Expr::Defer { body, .. } | Expr::Spawn { body, .. } => {
+            call_callee_block(body, at)
+        },
+        Expr::Block(block) => call_callee_block(block, at),
+        Expr::Literal { .. }
+        | Expr::RawStr { .. }
+        | Expr::Path { .. }
+        | Expr::FnType { .. }
+        | Expr::Break(_)
+        | Expr::Continue(_)
+        | Expr::Invalid(_) => None,
+    }
+}
+
+/// The block arm of the callee scan.
+fn call_callee_block(block: &BlockExpr, at: Span) -> Option<&Expr> {
+    for stmt in &block.stmts {
+        let found = match &stmt.kind {
+            StmtKind::Expr(e) => call_callee_at(e, at),
+            StmtKind::Local(local) => call_callee_at(&local.init, at),
+            StmtKind::Fn(f) => f.body.as_ref().and_then(|b| call_callee_block(b, at)),
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// The generic-call sites the body stages: each solved call into a fn
+/// whose body could hold a per-instance loop bakes the callee's
+/// function-table index, and the index follows the callee's planned
+/// body — two entering shapes whose solved arguments take the same
+/// shape plan distinct callee bodies when the callee's own copy
+/// dispatch or its own callees differentiate, so the callee's
+/// transitive key rides the caller's key as one digest per site. The
+/// sites sort by span and the digests dedup, keeping the key (and the
+/// instance names it digests) deterministic run to run, and the
+/// recursion reads the checker's own rows only — no plan state moves,
+/// which is what the served splice pins.
+#[allow(clippy::too_many_arguments)]
+fn call_callee_keys(
+    plan: &Plan,
+    found: &mut Discovery<'_, '_>,
+    subst: &Subst,
+    within: Span,
+    tree: &Expr,
+    scope: Option<(DefId, &[Ty])>,
+    replay: Option<&ReplayBody>,
+    fold: &mut KeyFold,
+    keys: &mut Vec<ShapeKey>,
+) -> Result<(), LowerError> {
+    if fold.depth >= CALLEE_KEY_DEPTH {
+        return Ok(());
+    }
+    let inside =
+        |at: Span| at.file == within.file && at.start >= within.start && at.end <= within.end;
+    let mut sites: Vec<(Span, Vec<Ty>)> = Vec::new();
+    // A replayed body reads the decoded bundle's call rows alone: its
+    // spans address this compile's own files, and the comptime
+    // expansion rows the own-body scope arm reads refuse at the seed
+    // before a replayed body ever plans.
+    if let Some(replay) = replay {
+        for (at, solved) in &replay.records.generic_calls {
+            if !inside(*at) {
+                continue;
+            }
+            let mut args = Vec::with_capacity(solved.len());
+            for &ty in solved {
+                args.push(found.types.substitute(subst, ty)?);
+            }
+            sites.push((*at, args));
+        }
+    } else {
+        for (at, solved) in &found.analyzed.checked.generic_calls {
+            if !inside(*at) {
+                continue;
+            }
+            let mut args = Vec::with_capacity(solved.len());
+            for &ty in solved {
+                args.push(found.types.substitute(subst, ty)?);
+            }
+            sites.push((*at, args));
+        }
+        if let Some((def, args)) = scope {
+            for ((row_def, row_args, _, at), rec) in
+                &found.analyzed.checked.comptime_instance_records
+            {
+                if *row_def != def || row_args.as_slice() != args || !inside(*at) {
+                    continue;
+                }
+                if let Some(solved) = &rec.generic_call {
+                    sites.push((*at, solved.clone()));
+                }
+            }
+        }
+    }
+    sites.sort_by(|left, right| {
+        (left.0.file.as_u32(), left.0.start, left.0.end).cmp(&(
+            right.0.file.as_u32(),
+            right.0.start,
+            right.0.end,
+        ))
+    });
+    let res = match replay {
+        Some(replay) => &replay.res,
+        None => &found.analyzed.resolutions[within.file.as_u32() as usize],
+    };
+    let mut digests: Vec<u64> = Vec::new();
+    for (at, args) in sites {
+        let Some(callee) = call_callee_at(tree, at) else {
+            continue;
+        };
+        let Some(callee_def) = free_callee_def(found, res, replay, callee, at) else {
+            continue;
+        };
+        let Some(generic) = plan.generic_fn(callee_def) else {
+            continue;
+        };
+        // The walk's own gate: an argument list naming a variable (or
+        // absent) keeps the ONE body, its index the def's own — no
+        // per-shape fact to key.
+        let concrete = !args.is_empty()
+            && args
+                .iter()
+                .all(|&ty| !crate::types::has_variables(found.types.universe(), ty));
+        if !concrete {
+            continue;
+        }
+        // The staging span's own belt: arguments whose value span
+        // exceeds the u8 word index never stage — the walk refuses the
+        // entering shape before any callee index bakes — so the fold
+        // contributes nothing for them and a shape growing by self
+        // entry stays finite under the depth cap.
+        {
+            let mut probe = Shapes::new(found.analyzed, found.types, found.deinits.clone());
+            let mut width = 0usize;
+            for &ty in &args {
+                width += shape_words(probe.shape(ty)?.as_ref()).len();
+            }
+            if width > u8::MAX as usize {
+                continue;
+            }
+        }
+        if let Some(&digest) = fold.memo.get(&(callee_def, args.clone())) {
+            digests.push(digest);
+            continue;
+        }
+        if !fold.in_flight.insert((callee_def, args.clone())) {
+            continue;
+        }
+        fold.depth += 1;
+        let digest = callee_key_digest(plan, found, &generic, &args, fold)?;
+        fold.depth -= 1;
+        digests.push(digest);
+    }
+    digests.sort_unstable();
+    digests.dedup();
+    keys.extend(digests.into_iter().map(ShapeKey::CalleeShape));
+    Ok(())
+}
+
+/// One callee's transitive instance key, digested: the same fold the
+/// callee's own planning runs, over its own substitution and expansion
+/// scope, rendered and hashed so the caller's key carries one
+/// deterministic entry per staging site.
+fn callee_key_digest(
+    plan: &Plan,
+    found: &mut Discovery<'_, '_>,
+    generic: &Rc<GenericFn>,
+    args: &[Ty],
+    fold: &mut KeyFold,
+) -> Result<u64, LowerError> {
+    let body = body_types(found.analyzed, generic);
+    let subst = found.types.subst(body_vars(found.analyzed, generic, args));
+    let keys = key_fold_keys(
+        plan,
+        found,
+        &subst,
+        &body,
+        generic.lambda.span(),
+        &generic.lambda,
+        Some((generic.def, args)),
+        generic.replay.as_deref(),
+        false,
+        fold,
+    )?;
+    let deinits = found.deinits.clone();
+    let probe = Shapes::new(found.analyzed, found.types, deinits);
+    let rendered = probe.render_key(&keys);
+    let digest = u64::from_le_bytes(
+        Hash128::compute(rendered.as_bytes()).as_bytes()[..8]
+            .try_into()
+            .expect("a digest holds eight bytes"),
+    );
+    fold.memo.insert((generic.def, args.to_vec()), digest);
+    Ok(digest)
 }
 
 /// The dispatch identities one planned instance's per-instance copy

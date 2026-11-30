@@ -269,6 +269,13 @@ pub(crate) enum ShapeKey {
     /// dispatch inside a per-instance copy's expansion stages: the id
     /// names the impl item the baked body reaches.
     DispatchMethod(u32),
+    /// The transitive instance key one generic-call site's callee
+    /// plans under, digested: two entering shapes whose solved
+    /// arguments take the same shape plan distinct callee bodies when
+    /// the callee's own copy dispatch or its own callees differentiate,
+    /// so the callee's key rides the caller's key unshared — the ord
+    /// seam's precedent one level out.
+    CalleeShape(u64),
 }
 
 /// The key one union takes: each member's atom with its payload fields'
@@ -975,6 +982,9 @@ impl<'a> Shapes<'a> {
             },
             ShapeKey::DispatchMethod(id) => {
                 write!(out, "disp-m:{id}").expect("a String write");
+            },
+            ShapeKey::CalleeShape(digest) => {
+                write!(out, "callee:{digest:016x}").expect("a String write");
             },
             ShapeKey::Union(members) => {
                 out.push_str("union(");
@@ -2633,6 +2643,7 @@ mod tests {
         };
         let unit = || ds_check::import::CasePayload::Unit;
         let surface = ds_check::MemberSurface {
+            templates: Vec::new(),
             tags: Vec::new(),
             impls: Vec::new(),
             inherent: Vec::new(),

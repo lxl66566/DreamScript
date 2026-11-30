@@ -382,6 +382,11 @@ where
         &analyzed.decls.apply_structs,
         &analyzed.decls.apply_enums,
     );
+    // the linked packages' generic bodies replay onto this compile
+    // before anything plans: the decoded bodies join the plan's
+    // generics, and every entering site lowers them like an
+    // own-package declaration's
+    func::seed_replay(analyzed, &mut types, &mut plan)?;
     // every struct declaring a `deinit`: the instance keys read the set
     // before the plan's own deinit table completes (it fills in only
     // after all items plan), and a deinit-carrying struct keys an
@@ -998,6 +1003,7 @@ fn plan_item(
             lambda: local.init.clone(),
             pairs,
             bounds,
+            replay: None,
         });
         return;
     }
@@ -1010,7 +1016,10 @@ fn plan_item(
 /// name (not a minted atom) because the declaration and each call
 /// site's checking mint their own variables; a bound naming no trait
 /// (an affine marker, a non-single-segment path) bounds nothing.
-fn fn_bounds(def: ds_check::DefId, analyzed: &Analyzed) -> HashMap<String, HashSet<TraitId>> {
+pub(crate) fn fn_bounds(
+    def: ds_check::DefId,
+    analyzed: &Analyzed,
+) -> HashMap<String, HashSet<TraitId>> {
     let mut out: HashMap<String, HashSet<TraitId>> = HashMap::new();
     let Some(sig) = analyzed.decls.fns.get(&def) else {
         return out;
@@ -1451,6 +1460,7 @@ where
         let pairs = Rc::new(func::runtime_pairs(
             analyzed,
             body.res,
+            None,
             &body.bounds,
             &body.expr,
             &table,
@@ -1464,6 +1474,7 @@ where
             let pairs = Rc::new(func::runtime_pairs(
                 analyzed,
                 body.res,
+                None,
                 &body.bounds,
                 &body.expr,
                 &current,
@@ -1653,7 +1664,13 @@ fn lower_all<'b>(
     let affine = Rc::new(place::AffineFacts::from_linearity(lin));
     let mut index = functions.len();
     while let Some(planned) = plan.function(index).cloned() {
-        let res = &analyzed.resolutions[planned.lambda.span().file.as_u32() as usize];
+        // a replayed body reads the producer's decoded resolutions; the
+        // file the rebased spans name indexes an own-file table it never
+        // holds rows in, so the entry itself answers here
+        let res = match &planned.replay {
+            Some(replay) => &replay.res,
+            None => &analyzed.resolutions[planned.lambda.span().file.as_u32() as usize],
+        };
         // this entry lowers under its own instantiation's substitution
         // (a free generic fn's instance, or the enclosing instance a
         // lambda or spawned child was minted inside); every other

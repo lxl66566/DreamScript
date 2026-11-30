@@ -32,7 +32,7 @@ pub enum ImportSurface {
 }
 
 /// One linked member's exported surface.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MemberSurface {
     /// The member's top-level definitions, declaration order.
     pub entries: Vec<ForeignEntry>,
@@ -57,6 +57,57 @@ pub struct MemberSurface {
     /// compile mints no atom for (the producer's private atoms) ride
     /// verbatim, consuming their ids.
     pub tags: Vec<ds_mod::MemberTag>,
+    /// The linked module's generic bodies' template rows, one per
+    /// declared generic fn the module lowers: the derive-expanded tree
+    /// and the checked-records bundle a dependent re-instantiates the
+    /// body from. Only the linked members' own rows ride here — a
+    /// member that composed the ambient in carries no row of it (the
+    /// ambient's own compile serves those) — so a replaying consumer
+    /// never registers a foreign compile's bodies twice.
+    pub templates: Vec<TemplateRow>,
+}
+
+/// One linked member's template row beside the file map its spans
+/// rebase through: the row's tree and records bundle carry the
+/// producing compile's own file ids, and the consuming compile's
+/// registration of the same member files answers each — the decode
+/// rewrites both halves onto this compile's registry before the plan
+/// sees them.
+#[derive(Clone, Debug)]
+pub struct TemplateRow {
+    /// The row itself: the fn's plan name, the declaring file's name in
+    /// this compile's registry, and the two payloads.
+    pub template: ds_mod::Template,
+    /// The producing compile's file id to this compile's own, per
+    /// member file the surface registered.
+    pub files: std::rc::Rc<std::collections::HashMap<ds_diag::FileId, ds_diag::FileId>>,
+}
+
+impl PartialEq for MemberSurface {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.impls == other.impls
+            && self.inherent == other.inherent
+            && self.tags == other.tags
+            && self.templates.len() == other.templates.len()
+            && self
+                .templates
+                .iter()
+                .zip(other.templates.iter())
+                .all(|(a, b)| a.template == b.template)
+    }
+}
+
+impl Eq for MemberSurface {}
+
+impl MemberSurface {
+    /// The template row one exported generic name carries, if any: the
+    /// row is what makes a generic selection bindable, its absence the
+    /// refusal the binding arm names.
+    #[must_use]
+    pub fn template(&self, name: &str) -> Option<&TemplateRow> {
+        self.templates.iter().find(|row| row.template.name == name)
+    }
 }
 
 /// One linked member's top-level definitions, the import-side shape: the

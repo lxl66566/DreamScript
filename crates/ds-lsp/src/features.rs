@@ -524,6 +524,7 @@ impl Session {
             imports.add(
                 row.import_span,
                 ImportSurface::Linked(MemberSurface {
+                    templates: Vec::new(),
                     entries: vec![ForeignEntry {
                         name: first.own.clone(),
                         vis: ds_check::Vis::Pub,

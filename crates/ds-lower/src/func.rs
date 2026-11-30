@@ -70,7 +70,7 @@ mod value;
 use emit::*;
 use extraction::AmbientExtern;
 use facts::*;
-pub(crate) use instance::GenericFn;
+pub(crate) use instance::{GenericFn, ReplayBody};
 use instance::{Instance, InstanceKey};
 pub(crate) use member::{GenericMember, MemberSiteKey};
 use op::*;
@@ -557,7 +557,14 @@ enum Callee {
 /// One function's lowering state.
 pub(crate) struct FnLower<'a, 'p, 's> {
     analyzed: &'a Analyzed,
-    res: &'a Resolutions,
+    /// This body's name resolutions, cloned by refcount from the
+    /// analyzed walk's own table or the replayed body's decoded one
+    /// (a replayed entry's spans name no own-file walk).
+    res: Resolutions,
+    /// The decoded replayed body this frame lowers, when it is one of a
+    /// linked generic fn's: the lens helpers read its bundle where an
+    /// own-package frame reads the analyzed tables.
+    replay: Option<Rc<ReplayBody>>,
     plan: &'p mut Plan,
     shapes: &'s mut Shapes<'a>,
     name: String,
@@ -696,9 +703,9 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
     /// Lowers one planned function to a validated ds-mod function record
     /// plus its placed (RC-bearing) op sequence.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn lower(
+    pub(crate) fn lower<'r>(
         analyzed: &'a Analyzed,
-        res: &'a Resolutions,
+        res: &'r Resolutions,
         plan: &'p mut Plan,
         shapes: &'s mut Shapes<'a>,
         facts: &Rc<AffineFacts>,
@@ -727,6 +734,10 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
         // and the pool-call slide checks words against the callee's
         // typed parameters — so those members refuse here: no static
         // word shape exists for them.
+        // The replayed body's decoded bundle, when this frame lowers
+        // one: every lens read below routes it ahead of the analyzed
+        // tables, since a producer body holds no consumer-checked row.
+        let replay = planned.replay.clone();
         // A generic body is the exception — the ONE body of a free
         // generic fn or any of its instances: the ONE body's parameters
         // and returns over the fn's own type variables are the Raw-word
@@ -737,7 +748,11 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             && !planned.is_generic_body()
         {
             for param in decl.params.iter() {
-                let Some(fact) = analyzed.checked.binders.get(&param.name.span) else {
+                let Some(fact) = replay
+                    .as_ref()
+                    .and_then(|replay| replay.records.binders.get(&param.name.span))
+                    .or_else(|| analyzed.checked.binders.get(&param.name.span))
+                else {
                     continue;
                 };
                 if let [only] = shapes.universe().members(fact.ty)
@@ -777,7 +792,9 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             let fn_ty = match planned.def {
                 Some(def) => analyzed.checked.def_types.get(&def).copied(),
                 // a lambda minted inside a `for comptime` copy carries its
-                // checked type in the copy's record, the mint site's path
+                // checked type in the copy's record, the mint site's path;
+                // a lambda minted inside a replayed body carries it in the
+                // decoded bundle's own table
                 None => copy_record_at(
                     &analyzed.checked,
                     planned.comptime_instance.as_deref(),
@@ -785,6 +802,12 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
                     planned.lambda.span(),
                 )
                 .and_then(|rec| rec.val)
+                .or_else(|| {
+                    replay
+                        .as_ref()
+                        .and_then(|replay| replay.records.expr_types.get(&planned.lambda.span()))
+                        .copied()
+                })
                 .or_else(|| {
                     analyzed
                         .checked
@@ -830,7 +853,8 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
         }
         let mut this = Self {
             analyzed,
-            res,
+            res: res.clone(),
+            replay: planned.replay.clone(),
             plan,
             shapes,
             name: planned.name.clone(),
@@ -921,6 +945,17 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
     // ---- frame and buffer --------------------------------------------------
 
     // ---- the type lens -------------------------------------------------------
+
+    /// The name resolutions this body's uses read: a replayed body the
+    /// producer's decoded rows (rebased onto this compile's files),
+    /// every other body its own file's walk. The tree's spans address
+    /// this compile's registry either way.
+    fn res(&self) -> &Resolutions {
+        match &self.replay {
+            Some(replay) => &replay.res,
+            None => &self.res,
+        }
+    }
 }
 
 /// Strips parentheses around an expression (for-in iterables and
@@ -944,4 +979,239 @@ fn last_alt(pat: &Pattern) -> &Pattern {
         } if pats.len() == 1 => last_alt(&pats[0]),
         _ => pat,
     }
+}
+
+/// The replay's seeding: each linked member's template rows decode onto
+/// this compile's own universe and tables, their spans rebase onto the
+/// registered files, and the plan's generics gain the decoded bodies —
+/// the discovery and the lens read them exactly like an own-package
+/// declaration's, the only difference the bundle their facts ride.
+///
+/// # Errors
+///
+/// [`LowerError::ServedDrift`] when a row's payloads refuse to decode —
+/// a corrupt or foreign artifact is a serve seam, never a run-path
+/// condition — and the typed refusals the decode names on a body the
+/// consumer's link surface cannot serve.
+pub(crate) fn seed_replay(
+    analyzed: &Analyzed,
+    types: &mut crate::types::Types<'_>,
+    plan: &mut Plan,
+) -> Result<(), LowerError> {
+    let rows = analyzed.package.linked_templates();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    // Decode first, so a nested replayed callee's demands read a
+    // complete body list: the walk below iterates to its own fixpoint
+    // over the decoded trees.
+    struct Decoded {
+        def: DefId,
+        name: String,
+        lambda: Expr,
+        replay: Rc<ReplayBody>,
+        bounds: Rc<HashMap<String, HashSet<TraitId>>>,
+    }
+    let mut decoded: Vec<Decoded> = Vec::with_capacity(rows.len());
+    for (def, row, files) in rows {
+        // the fn's own parameter names to this compile's minted
+        // variables: the decode resolves every `$`-spelled producer
+        // variable through it, so the substitution the instance
+        // discovery later runs keys the atoms the decoded types carry
+        let vars = replay_vars(analyzed, *def);
+        let mut records = ds_dsi::decode_records(
+            &row.records,
+            types.universe_mut(),
+            &analyzed.package,
+            &analyzed.decls.instances,
+            Some(&vars),
+        )
+        .map_err(|refused| replay_refusal(&row.name, refused))?;
+        // A comptime per-instance expansion's rows address the
+        // producer's own instances — this compile never walks them, so
+        // a body carrying one refuses the replay instead of lowering
+        // an expansion whose facts never exist here.
+        if !records.comptime_instance_records.is_empty()
+            || !records.comptime_instance_loops.is_empty()
+        {
+            return Err(LowerError::ReplayComptimeExpansion {
+                name: row.name.clone(),
+            });
+        }
+        // Both halves rebase onto this compile's registry: the tree's
+        // and the bundle's spans carry the producing compile's file ids,
+        // and every lookup and mint downstream keys in this compile's
+        // file space.
+        let rebase = |span: Span| {
+            let file = files.get(&span.file).copied().unwrap_or(span.file);
+            Span::new(file, span.start, span.end)
+        };
+        ds_dsi::rebase_records(&mut records, &rebase);
+        let mut lambda: Expr =
+            postcard::from_bytes(&row.tree).map_err(|_| LowerError::ServedDrift {
+                detail: format!("the linked generic `{}`'s tree does not decode", row.name),
+            })?;
+        ds_parse::rebase::walk_expr(&mut lambda, &rebase);
+        let res = Resolutions::from_uses(records.resolutions.clone());
+        decoded.push(Decoded {
+            def: *def,
+            name: row.name.clone(),
+            lambda,
+            replay: Rc::new(ReplayBody { records, res }),
+            bounds: Rc::new(crate::fn_bounds(*def, analyzed)),
+        });
+    }
+    // The runtime-evidence demands: the same propagation walk an
+    // own-package body takes, over the decoded trees, iterated until no
+    // body's list grows (a nested replayed callee's own list feeds the
+    // caller's).
+    struct DemandBody {
+        id: BodyId,
+        res: Resolutions,
+        replay: Rc<ReplayBody>,
+        bounds: Rc<HashMap<String, HashSet<TraitId>>>,
+        expr: Rc<Expr>,
+    }
+    let bodies: Vec<DemandBody> = decoded
+        .iter()
+        .filter(|body| !body.bounds.is_empty())
+        .map(|body| {
+            let Expr::Lambda { body: block, .. } = &body.lambda else {
+                unreachable!("a template row carries the generic body's lambda");
+            };
+            DemandBody {
+                id: BodyId::Free(body.def),
+                res: body.replay.res.clone(),
+                replay: Rc::clone(&body.replay),
+                bounds: Rc::clone(&body.bounds),
+                expr: Rc::new((**block).clone()),
+            }
+        })
+        .collect();
+    if !bodies.is_empty() {
+        let mut table = std::mem::take(&mut plan.demands);
+        for body in &bodies {
+            let pairs = Rc::new(runtime_pairs(
+                analyzed,
+                &body.res,
+                Some(&body.replay),
+                &body.bounds,
+                &body.expr,
+                &table,
+            ));
+            table.insert(body.id.clone(), pairs);
+        }
+        loop {
+            let current = table.clone();
+            let mut changed = false;
+            for body in &bodies {
+                let pairs = Rc::new(runtime_pairs(
+                    analyzed,
+                    &body.res,
+                    Some(&body.replay),
+                    &body.bounds,
+                    &body.expr,
+                    &current,
+                ));
+                changed |= current.get(&body.id) != Some(pairs.as_slice());
+                table.insert(body.id.clone(), pairs);
+            }
+            if !changed {
+                break;
+            }
+        }
+        plan.demands = table;
+    }
+    for body in decoded {
+        let pairs = plan.demand(&BodyId::Free(body.def));
+        plan.register_generic(GenericFn {
+            name: body.name,
+            def: body.def,
+            lambda: body.lambda,
+            pairs,
+            bounds: body.bounds,
+            replay: Some(body.replay),
+        });
+    }
+    Ok(())
+}
+
+/// The typed door a decode refusal crosses: an unbound declaration is
+/// the link surface's own refusal to own (the replay never lowers a
+/// call onto an arbitrary def), an unresolvable atom the universe's,
+/// and a malformed bundle a serve seam — the drift the caller falls
+/// back from, never a source problem.
+fn replay_refusal(name: &str, refused: ds_dsi::RecordsError) -> LowerError {
+    if refused.names_declaration() {
+        return LowerError::ReplayDeclarationUnbound {
+            name: name.to_owned(),
+            refused,
+        };
+    }
+    match refused {
+        ds_dsi::RecordsError::Unresolved { .. } | ds_dsi::RecordsError::Ambiguous { .. } => {
+            LowerError::ReplayAtomUnresolved {
+                name: name.to_owned(),
+                refused,
+            }
+        },
+        decode @ ds_dsi::RecordsError::Decode(_) => LowerError::ServedDrift {
+            detail: format!("the linked generic `{name}`'s records: {decode}"),
+        },
+    }
+}
+
+/// The replayed body's own parameter names to this compile's minted
+/// variable atoms: the def type the checker minted over the foreign
+/// signature carries them, and the decode resolves the producer's
+/// `$`-spelled variables onto exactly these — a variable the fn's own
+/// parameters do not declare refuses at the decode instead of landing
+/// on a same-spelled atom this universe minted for something else.
+fn replay_vars(analyzed: &Analyzed, def: DefId) -> ds_dsi::VarMap {
+    let mut out = ds_dsi::VarMap::default();
+    let Some(&fn_ty) = analyzed.checked.def_types.get(&def) else {
+        return out;
+    };
+    let universe = &analyzed.decls.universe;
+    fn walk_ty(universe: &ds_check::Universe, ty: Ty, out: &mut ds_dsi::VarMap) {
+        for &atom in universe.members(ty) {
+            walk_atom(universe, atom, out);
+        }
+    }
+    fn walk_atom(universe: &ds_check::Universe, atom: TypeId, out: &mut ds_dsi::VarMap) {
+        if crate::shape::is_var_atom(universe, atom)
+            && let Some(name) = crate::shape::var_param_name(universe, atom)
+        {
+            out.insert(name, atom);
+        }
+        let Ok(decl) = universe.atom_decl(atom) else {
+            return;
+        };
+        match &decl.kind {
+            AtomKind::Apply(_, args) => {
+                for &arg in args {
+                    walk_ty(universe, arg, out);
+                }
+            },
+            AtomKind::Tuple(elements) => {
+                for &element in elements {
+                    walk_atom(universe, element, out);
+                }
+            },
+            AtomKind::FnSig(params, ret) => {
+                for &param in params {
+                    walk_ty(universe, param, out);
+                }
+                walk_ty(universe, *ret, out);
+            },
+            _ => {},
+        }
+    }
+    if let Some((params, ret)) = fn_sig_of(universe, fn_ty) {
+        for &param in params {
+            walk_ty(universe, param, &mut out);
+        }
+        walk_ty(universe, ret, &mut out);
+    }
+    out
 }

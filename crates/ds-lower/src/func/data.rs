@@ -17,7 +17,7 @@ impl FnLower<'_, '_, '_> {
                 // linked binding's def at the member's span, so the value embeds
                 // through the same literal fact the selection spelling lowers
                 // — no receiver word exists.
-                if let Some(&Res::Def(def)) = self.res.get(name.span)
+                if let Some(&Res::Def(def)) = self.res().get(name.span)
                     && let Some(fact) = self.analyzed.decls.foreign_consts.get(&def).cloned()
                 {
                     return self.embed_const_fact(fact, static_ty, name.span);

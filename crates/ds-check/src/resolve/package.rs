@@ -93,6 +93,13 @@ pub struct Package {
     /// dispatches through, deduplicated per linked impl — two imports
     /// of one package share the row the first registered.
     pub(super) linked_impls: Vec<crate::import::ImplFact>,
+    /// The linked members' generic bodies' template rows, keyed by the
+    /// foreign def each selection registered beside the file map its
+    /// spans rebase through: the replay's seeding reads the tree and the
+    /// checked-records bundle under the def the consumer's own namespace
+    /// minted. Duplicate registrations (two imports of one package) ride
+    /// twice on the same def; the seed is idempotent per def.
+    pub(super) linked_templates: Vec<LinkedTemplates>,
     /// The linked members' inherent-impl facts the link pass collected,
     /// each member row beside the method id its own registration
     /// minted (`None` for a member a root registration owns — the
@@ -172,6 +179,15 @@ impl PackageBase {
 /// runs and the same name resolutions (the drift gates' served-vs-fresh
 /// comparison — one side carries the served base, the other a flat
 /// walk).
+/// One linked generic body's replay seed: the foreign def each
+/// selection registered, the template row, and the file map its spans
+/// rebase through.
+pub(super) type LinkedTemplates = (
+    DefId,
+    ds_mod::Template,
+    std::rc::Rc<std::collections::HashMap<ds_diag::FileId, ds_diag::FileId>>,
+);
+
 impl PartialEq for Package {
     fn eq(&self, other: &Self) -> bool {
         self.defs().eq(other.defs())
@@ -517,6 +533,30 @@ impl Package {
                             // duplicate rows (two imports of one package)
                             // ride twice and the seed stays idempotent
                             self.linked_tags.extend(member_surface.tags.iter().cloned());
+                            // the generic bodies' template rows collect
+                            // keyed by the def each selection registered:
+                            // the replay seeds the plan's generics under
+                            // the def the consumer's namespace minted, and
+                            // two imports of one package register the same
+                            // def, so the seed stays idempotent
+                            for entry in &member_surface.entries {
+                                if entry.kind != ForeignKind::Fn || !entry.generic {
+                                    continue;
+                                }
+                                let Some(&def) =
+                                    self.foreign_defs.get(&(entry.link, entry.name.clone()))
+                                else {
+                                    continue;
+                                };
+                                let Some(row) = member_surface.template(&entry.name) else {
+                                    continue;
+                                };
+                                self.linked_templates.push((
+                                    def,
+                                    row.template.clone(),
+                                    std::rc::Rc::clone(&row.files),
+                                ));
+                            }
                             // the trait-impl facts collect deduplicated:
                             // the declaration pass declares one instance
                             // per row, so a second registration of the
@@ -838,14 +878,9 @@ impl Package {
             // a literal const through its value fact, a flat struct
             // through its registered structural fact.
             let bindable = match entry.kind {
-                ForeignKind::Fn if entry.generic || entry.defaulted => {
-                    let what = if entry.generic {
-                        "a generic function: its bodies are per-instantiation facts the linked \
-                         module serves"
-                    } else {
-                        "a function with a defaulted parameter: the default stages at the linked \
-                         module's own call sites"
-                    };
+                ForeignKind::Fn if entry.defaulted => {
+                    let what = "a function with a defaulted parameter: the default stages at the \
+                                linked module's own call sites";
                     diags.push(
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
@@ -855,6 +890,23 @@ impl Package {
                             ),
                         )
                         .with_primary(sel.span, "not bindable across packages")
+                        .with_secondary(entry.decl_span, "declared here"),
+                    );
+                    continue;
+                },
+                ForeignKind::Fn
+                    if entry.generic && member_surface.template(&entry.name).is_none() =>
+                {
+                    diags.push(
+                        Diagnostic::error(
+                            ErrorCode::ImportUnsupportedShape,
+                            format!(
+                                "`{}` cannot bind across packages this round: a generic function \
+                                 whose linked module carries no template row for its body [G4]",
+                                sel.name.name
+                            ),
+                        )
+                        .with_primary(sel.span, "no template row serves the body")
                         .with_secondary(entry.decl_span, "declared here"),
                     );
                     continue;
@@ -1043,15 +1095,25 @@ impl Package {
         surface: &MemberSurface,
     ) -> Option<(String, Unspellable)> {
         let sig = entry.sig.as_ref()?;
+        // A generic signature's own type parameters spell in the fn's
+        // scope alone: the declaration's written `[t]` names them, the
+        // call sites' structural matching solves them, and a template
+        // row's replay lowers the body over their substitution — none
+        // of which the package's own namespace answers.
+        let own: Vec<&str> = sig
+            .generics
+            .iter()
+            .map(|param| param.name.as_str())
+            .collect();
         for param in &sig.params {
             if let Some(ty) = &param.ty
-                && let Some(found) = self.type_refusal(ty, false, surface)
+                && let Some(found) = self.type_refusal(ty, false, surface, &own)
             {
                 return Some(found);
             }
         }
         if let Some(ret) = &sig.ret {
-            return self.type_refusal(ret, false, surface);
+            return self.type_refusal(ret, false, surface, &own);
         }
         None
     }
@@ -1064,6 +1126,7 @@ impl Package {
         ty: &Type,
         in_union: bool,
         surface: &MemberSurface,
+        own_generics: &[&str],
     ) -> Option<(String, Unspellable)> {
         match ty {
             Type::Path { path, args, .. } => {
@@ -1074,6 +1137,11 @@ impl Package {
                     // the link translates no word for it
                     if is_reference_word(head) {
                         return Some((head.clone(), Unspellable::Reference));
+                    }
+                    // the signature's own generic parameter: the fn's
+                    // scope names it, no package namespace answers
+                    if own_generics.contains(&head.as_str()) {
+                        return None;
                     }
                     let refusal = if let Some(entry) = surface.entry(head) {
                         // The linked package's own type spells when its
@@ -1110,29 +1178,29 @@ impl Package {
                     }
                 }
                 args.iter()
-                    .find_map(|arg| self.type_refusal(arg, false, surface))
+                    .find_map(|arg| self.type_refusal(arg, false, surface, own_generics))
             },
             // the optional marker adds `none` to the union, so everything
             // under it rides a tag word
-            Type::Optional { inner, .. } => self.type_refusal(inner, true, surface),
+            Type::Optional { inner, .. } => self.type_refusal(inner, true, surface, own_generics),
             Type::Union { left, right, .. }
             | Type::Intersect { left, right, .. }
             | Type::Difference { left, right, .. } => self
-                .type_refusal(left, true, surface)
-                .or_else(|| self.type_refusal(right, true, surface)),
+                .type_refusal(left, true, surface, own_generics)
+                .or_else(|| self.type_refusal(right, true, surface, own_generics)),
             Type::Paren { inner, .. } | Type::Negation { inner, .. } | Type::Ptr { inner, .. } => {
-                self.type_refusal(inner, in_union, surface)
+                self.type_refusal(inner, in_union, surface, own_generics)
             },
             Type::Tuple { items, .. } => items
                 .iter()
-                .find_map(|item| self.type_refusal(item, in_union, surface)),
+                .find_map(|item| self.type_refusal(item, in_union, surface, own_generics)),
             Type::Fn { params, ret, .. } => params
                 .iter()
                 .filter_map(|param| param.ty.as_ref())
-                .find_map(|ty| self.type_refusal(ty, in_union, surface))
+                .find_map(|ty| self.type_refusal(ty, in_union, surface, own_generics))
                 .or_else(|| {
                     ret.as_ref()
-                        .and_then(|ty| self.type_refusal(ty, in_union, surface))
+                        .and_then(|ty| self.type_refusal(ty, in_union, surface, own_generics))
                 }),
             Type::Unit(_) | Type::TypeKw(_) | Type::Foreign { .. } => None,
         }

@@ -13,6 +13,22 @@ impl<'a> FnLower<'a, '_, '_> {
         self.shapes.universe()
     }
 
+    /// The decoded bundle this frame lowers, when it is a replayed
+    /// linked body's: the span-keyed reads route it ahead of the
+    /// analyzed tables, since a producer body holds no consumer-checked
+    /// row at all.
+    pub(super) fn replay(&self) -> Option<&ds_dsi::BodyRecords> {
+        self.replay.as_ref().map(|body| &body.records)
+    }
+
+    /// Whether the span names a block-local `fn`'s own declaration: the
+    /// replay-routed read beside the analyzed table.
+    pub(super) fn self_fn_name(&self, span: &Span) -> bool {
+        self.replay()
+            .is_some_and(|recs| recs.self_fns.contains(span))
+            || self.analyzed.checked.self_fns.contains(span)
+    }
+
     /// The checked `Val` recorded at one span, read through the lens:
     /// under an instantiation every type the checker recorded for the
     /// body is the one the plan's discovery substituted it to, so the
@@ -37,6 +53,47 @@ impl<'a> FnLower<'a, '_, '_> {
     /// innermost enclosing copy that declared it (a binder bound in the
     /// enclosing copy reads its fact at the deeper path).
     pub(super) fn copy_record(&self, span: Span) -> Option<&ds_check::type_of::CopyRecords> {
+        if let Some(replay) = self.replay()
+            && !replay.comptime_records.is_empty()
+        {
+            // the replayed body's decoded bundle: its per-copy tables
+            // answer exactly the spans its tree carries, the same reads
+            // an own-package body takes over the analyzed tables
+            if let Some(scope) = &self.comptime_instance {
+                if let Some(rec) = replay.comptime_instance_records.get(&(
+                    scope.0,
+                    Rc::clone(&scope.1),
+                    self.comptime_path.clone(),
+                    span,
+                )) {
+                    return Some(rec);
+                }
+                for depth in (0..self.comptime_path.len() - 1).rev() {
+                    if let Some(rec) = replay.comptime_instance_records.get(&(
+                        scope.0,
+                        Rc::clone(&scope.1),
+                        self.comptime_path[..=depth].to_vec(),
+                        span,
+                    )) {
+                        return Some(rec);
+                    }
+                }
+            }
+            if let Some(rec) = replay
+                .comptime_records
+                .get(&(self.comptime_path.clone(), span))
+            {
+                return Some(rec);
+            }
+            for depth in (0..self.comptime_path.len() - 1).rev() {
+                if let Some(rec) = replay
+                    .comptime_records
+                    .get(&(self.comptime_path[..=depth].to_vec(), span))
+                {
+                    return Some(rec);
+                }
+            }
+        }
         if self.comptime_path.is_empty() {
             return None;
         }
@@ -119,6 +176,12 @@ impl<'a> FnLower<'a, '_, '_> {
         if let Some(method) = self.copy_record(span).and_then(|rec| rec.inherent_call) {
             return Some(method);
         }
+        if let Some(method) = self
+            .replay()
+            .and_then(|recs| recs.inherent_calls.get(&span))
+        {
+            return Some(*method);
+        }
         self.analyzed.checked.inherent_calls.get(&span).copied()
     }
 
@@ -127,6 +190,9 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn has_trait_record(&self, span: Span) -> bool {
         self.copy_record(span)
             .is_some_and(|rec| rec.trait_call.is_some())
+            || self
+                .replay()
+                .is_some_and(|recs| recs.trait_calls.contains_key(&span))
             || self.analyzed.checked.trait_calls.contains_key(&span)
     }
 
@@ -135,6 +201,9 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn has_inherent_record(&self, span: Span) -> bool {
         self.copy_record(span)
             .is_some_and(|rec| rec.inherent_call.is_some())
+            || self
+                .replay()
+                .is_some_and(|recs| recs.inherent_calls.contains_key(&span))
             || self.analyzed.checked.inherent_calls.contains_key(&span)
     }
 
@@ -145,11 +214,10 @@ impl<'a> FnLower<'a, '_, '_> {
         if let Some(atom) = self.copy_record(span).and_then(|rec| rec.directed_tag) {
             return self.shapes.substituted_case_atom(atom).or(Some(atom));
         }
-        self.analyzed
-            .checked
-            .directed_tags
-            .get(&span)
+        self.replay()
+            .and_then(|recs| recs.directed_tags.get(&span))
             .copied()
+            .or_else(|| self.analyzed.checked.directed_tags.get(&span).copied())
             .and_then(|atom| self.shapes.substituted_case_atom(atom).or(Some(atom)))
     }
 
@@ -158,11 +226,16 @@ impl<'a> FnLower<'a, '_, '_> {
         if let Some(method) = self.copy_record(span).and_then(|rec| rec.hole_show) {
             return Some(method);
         }
-        self.analyzed
-            .checked
-            .hole_show_dispatches
-            .get(&span)
+        self.replay()
+            .and_then(|recs| recs.hole_show.get(&span))
             .copied()
+            .or_else(|| {
+                self.analyzed
+                    .checked
+                    .hole_show_dispatches
+                    .get(&span)
+                    .copied()
+            })
     }
 
     /// Whether the checked walk marked the expression at this span
@@ -174,20 +247,25 @@ impl<'a> FnLower<'a, '_, '_> {
         if !self.comptime_path.is_empty() {
             return self.copy_val(span).is_some_and(|val| val.diverges);
         }
-        self.analyzed
-            .checked
-            .expr_types
-            .get(&span)
-            .is_some_and(|val| val.diverges)
+        self.replay()
+            .and_then(|recs| recs.expr_types.get(&span))
+            .map(|val| val.diverges)
+            .or_else(|| {
+                self.analyzed
+                    .checked
+                    .expr_types
+                    .get(&span)
+                    .map(|val| val.diverges)
+            })
+            .unwrap_or(false)
     }
 
     pub(super) fn val(&self, span: Span) -> Result<Val, LowerError> {
         let val = if self.comptime_path.is_empty() {
-            self.analyzed
-                .checked
-                .expr_types
-                .get(&span)
+            self.replay()
+                .and_then(|recs| recs.expr_types.get(&span))
                 .copied()
+                .or_else(|| self.analyzed.checked.expr_types.get(&span).copied())
                 .ok_or_else(|| {
                     LowerError::unsupported(span, "an expression", "it has no checked type")
                 })?
@@ -223,11 +301,10 @@ impl<'a> FnLower<'a, '_, '_> {
                 )
             });
         }
-        self.analyzed
-            .checked
-            .expr_types
-            .get(&span)
+        self.replay()
+            .and_then(|recs| recs.expr_types.get(&span))
             .copied()
+            .or_else(|| self.analyzed.checked.expr_types.get(&span).copied())
             .ok_or_else(|| LowerError::unsupported(span, "an expression", "it has no checked type"))
     }
 
@@ -248,6 +325,11 @@ impl<'a> FnLower<'a, '_, '_> {
             return None;
         }
         self.copy_binder(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.binders.get(&span))
+                    .copied()
+            })
             .or_else(|| self.analyzed.checked.binders.get(&span).copied())
             .map(|fact| fact.ty)
     }
@@ -255,6 +337,11 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn binder_fact(&self, span: Span) -> Result<Option<BinderFact>, LowerError> {
         let Some(fact) = self
             .copy_binder(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.binders.get(&span))
+                    .copied()
+            })
             .or_else(|| self.analyzed.checked.binders.get(&span).copied())
         else {
             return Ok(None);
@@ -283,6 +370,11 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn trait_call(&self, span: Span) -> Result<Option<TraitCall>, LowerError> {
         let Some(call) = self
             .copy_trait_call(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.trait_calls.get(&span))
+                    .cloned()
+            })
             .or_else(|| self.analyzed.checked.trait_calls.get(&span).cloned())
         else {
             return Ok(None);
@@ -299,6 +391,11 @@ impl<'a> FnLower<'a, '_, '_> {
     /// frame's own written variable.
     pub(super) fn written_trait_call(&self, span: Span) -> Option<TraitCall> {
         self.copy_trait_call(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.trait_calls.get(&span))
+                    .cloned()
+            })
             .or_else(|| self.analyzed.checked.trait_calls.get(&span).cloned())
     }
 
@@ -306,6 +403,11 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn is_test(&self, span: Span) -> Result<Option<Ty>, LowerError> {
         let Some(ty) = self
             .copy_is_test(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.is_tests.get(&span))
+                    .copied()
+            })
             .or_else(|| self.analyzed.checked.is_tests.get(&span).copied())
         else {
             return Ok(None);
@@ -322,6 +424,11 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn generic_call(&self, span: Span) -> Result<Option<Vec<Ty>>, LowerError> {
         let Some(solved) = self
             .copy_generic_call(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.generic_calls.get(&span))
+                    .cloned()
+            })
             .or_else(|| self.analyzed.checked.generic_calls.get(&span).cloned())
         else {
             return Ok(None);
@@ -346,11 +453,16 @@ impl<'a> FnLower<'a, '_, '_> {
         {
             return Some(bounds);
         }
-        self.analyzed
-            .checked
-            .generic_call_bounds
-            .get(&span)
+        self.replay()
+            .and_then(|recs| recs.generic_call_bounds.get(&span))
             .cloned()
+            .or_else(|| {
+                self.analyzed
+                    .checked
+                    .generic_call_bounds
+                    .get(&span)
+                    .cloned()
+            })
     }
 
     /// The checked bound answers one inherent member call carries,
@@ -363,17 +475,27 @@ impl<'a> FnLower<'a, '_, '_> {
         {
             return Some(bounds);
         }
-        self.analyzed
-            .checked
-            .inherent_call_bounds
-            .get(&span)
+        self.replay()
+            .and_then(|recs| recs.inherent_call_bounds.get(&span))
             .cloned()
+            .or_else(|| {
+                self.analyzed
+                    .checked
+                    .inherent_call_bounds
+                    .get(&span)
+                    .cloned()
+            })
     }
 
     /// The member call's solved parameter types, read through the lens.
     pub(super) fn member_call_params(&self, span: Span) -> Result<Option<Vec<Ty>>, LowerError> {
         let Some(params) = self
             .copy_member_params(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.member_call_params.get(&span))
+                    .cloned()
+            })
             .or_else(|| self.analyzed.checked.member_call_params.get(&span).cloned())
         else {
             return Ok(None);
@@ -391,13 +513,21 @@ impl<'a> FnLower<'a, '_, '_> {
     /// discovery appended behind the head arguments at the instance's
     /// site key.
     pub(super) fn member_call_clause(&self, span: Span) -> Result<Option<Vec<Ty>>, LowerError> {
-        let Some(solved) = self.copy_member_clause(span).or_else(|| {
-            self.analyzed
-                .checked
-                .member_call_clauses
-                .get(&span)
-                .cloned()
-        }) else {
+        let Some(solved) = self
+            .copy_member_clause(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.member_call_clauses.get(&span))
+                    .cloned()
+            })
+            .or_else(|| {
+                self.analyzed
+                    .checked
+                    .member_call_clauses
+                    .get(&span)
+                    .cloned()
+            })
+        else {
             return Ok(None);
         };
         let solved = solved
@@ -414,6 +544,11 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn handler_handled(&self, span: Span) -> Result<Option<Ty>, LowerError> {
         let Some(set) = self
             .copy_handler_handled(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.handler_handled.get(&span))
+                    .copied()
+            })
             .or_else(|| self.analyzed.checked.handler_handled.get(&span).copied())
         else {
             return Ok(None);
@@ -427,6 +562,11 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn place_store(&self, span: Span) -> Result<Option<PlaceStore>, LowerError> {
         let Some(store) = self
             .copy_place_store(span)
+            .or_else(|| {
+                self.replay()
+                    .and_then(|recs| recs.place_stores.get(&span))
+                    .cloned()
+            })
             .or_else(|| self.analyzed.checked.place_stores.get(&span).cloned())
         else {
             return Ok(None);

@@ -616,3 +616,71 @@ fn the_per_instance_copys_dispatch_keys_its_own_instances() {
         );
     }
 }
+
+/// The generic callee a body stages keys its own planned body: two
+/// entering shapes whose solved arguments take the same shape (one
+/// integer word each) hand same-shaped but impl-distinct records to a
+/// generic callee whose own per-instance copy dispatches on them —
+/// inner[ta] and inner[tc] plan distinct bodies, and the caller's fold
+/// riding the callee's transitive key alone stages each shape's own
+/// callee. The copy-local site and the variable-argument site (its
+/// instances expanded by the concrete entering calls beside it) both
+/// pin; served and fresh agree.
+#[test]
+fn the_generic_callees_transitive_key_keys_the_staged_callee_bodies() {
+    let copy_local =
+        "struct ia { w: int }\nstruct ca { w: char }\ntrait shows { fn show(self) -> string \
+         }\nimpl shows for ia { fn show(self) -> string { \"i\" } }\nimpl shows for ca { fn \
+         show(self) -> string { \"c\" } }\nstruct ta { v: ia }\nstruct tc { v: ca }\nstruct sa { \
+         v: ta }\nstruct sd { v: tc }\n\nfn inner[t](x: t) -> string {\n  var out = \"\"\n  for \
+         comptime f in fields(t) {\n    out += x.[f.name].show()\n  }\n  out\n}\n\nfn probe[t](p: \
+         t) -> string {\n  var out = \"\"\n  for comptime f in fields(t) {\n    out += \
+         inner(p.[f.name])\n  }\n  out\n}\n\nfn main() -> () {\n  println(probe(sa { v: ta { v: \
+         ia { w: 1 } } }))\n  println(probe(sd { v: tc { v: ca { w: 'z' } } }))\n}\n";
+    let body_wide = "struct ia { w: int }\nstruct ca { w: char }\ntrait shows { fn show(self) -> \
+                     string }\nimpl shows for ia { fn show(self) -> string { \"i\" } }\nimpl \
+                     shows for ca { fn show(self) -> string { \"c\" } }\nstruct ta { v: ia \
+                     }\nstruct tc { v: ca }\n\nfn inner[t](x: t) -> string {\n  var out = \"\"\n  \
+                     for comptime f in fields(t) {\n    out += x.[f.name].show()\n  }\n  \
+                     out\n}\n\nfn probe[t](p: t) -> string {\n  inner(p)\n}\n\nfn main() -> () \
+                     {\n  println(inner(ta { v: ia { w: 1 } }))\n  println(inner(tc { v: ca { w: \
+                     'z' } }))\n  println(probe(ta { v: ia { w: 2 } }))\n  println(probe(tc { v: \
+                     ca { w: 'y' } }))\n}\n";
+    let cases = [
+        (
+            copy_local,
+            "i\nc\n",
+            "the copy-local site stages its own callee",
+        ),
+        (
+            body_wide,
+            "i\nc\ni\nc\n",
+            "the variable-argument site stages its own callee",
+        ),
+    ];
+    for (index, (source, golden, note)) in cases.into_iter().enumerate() {
+        for mode in ["", "--no-cache"] {
+            let dir = workdir("callee-key");
+            let path = dir.join(format!("callee_key{index}.ds"));
+            fs::write(&path, source).expect("the fixture writes");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+            command
+                .arg("run")
+                .arg(&path)
+                .env("DS_CACHE", dir.join("cache"));
+            if !mode.is_empty() {
+                command.arg(mode);
+            }
+            let out = run(&mut command, &dir);
+            assert!(
+                out.status.success(),
+                "the callee-key run passes ({note}, {mode}): {out:?}"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                golden,
+                "each shape stages its own callee ({note}, {mode})"
+            );
+        }
+    }
+}

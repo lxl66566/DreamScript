@@ -1295,9 +1295,12 @@ fn a_whole_package_import_and_an_alias_bind() {
 }
 
 /// The import selection tiers refuse at the use they fail: a
-/// private name, an unexported name, a generic function, a duplicate
-/// binding, and a member segment naming no member file each exit
-/// nonzero with their own diagnostic wording.
+/// private name, an unexported name, a duplicate binding, and a member
+/// segment naming no member file each exit nonzero with their own
+/// diagnostic wording. A linked generic fn left the refusal tiers: the
+/// import binds when the linked module carries a template row serving
+/// its body (the replay tests pin the binding), leaving the no-row
+/// refusal to the served-ambient tiers.
 #[test]
 fn the_import_tiers_refuse() {
     let (work, _lib_id) = fixtures("tiers");
@@ -1338,11 +1341,6 @@ fn the_import_tiers_refuse() {
             "missing",
             "import @tiers/a (nope)\n\nfn main() -> int {\n7\n}\n",
             "names no definition the imported member exports",
-        ),
-        (
-            "generic",
-            "import @tiers/a (gen)\n\nfn main() -> int {\n7\n}\n",
-            "cannot bind across packages this round",
         ),
         (
             "duplicate",
@@ -6750,4 +6748,193 @@ fn a_linked_signature_naming_a_reference_refuses_at_the_import() {
         err.contains("DS2058") && err.contains("no package link carries it"),
         "the refusal names the uncarriable surface (stderr: {err})"
     );
+}
+
+/// The replay fixtures' producer members: the
+/// refusal shapes sit one per member file, since a member import seeds
+/// every generic body that member declares — the body calling a fn
+/// of the producer's other member, the body carrying a comptime
+/// per-instance expansion, and the body binding a struct of the
+/// producer's other member. The simple replay producer sits in its own
+/// member beside them.
+const LOUD_MEMBER: &str = concat!(
+    "pub fn loud[t] (x: t, y: t) -> t {\n",
+    "  const n = hidden(1)\n",
+    "  if n > 0 {\n",
+    "    x\n",
+    "  } else {\n",
+    "    y\n",
+    "  }\n",
+    "}\n",
+);
+
+/// The unbound-declaration member's declaration site: the fn living in
+/// the producer's other member, which no import of the loud member
+/// alone binds.
+const HIDDEN_MEMBER: &str = concat!("pub fn hidden(v: int) -> int {\n", "  v\n", "}\n",);
+
+/// The comptime-expansion member: the generic body's `fields(t)` loop is
+/// a per-instance expansion, its rows landing in the producer's own
+/// instance tables through the entering site `seed` walks.
+const SPREAD_MEMBER: &str = concat!(
+    "pub struct cell {\n",
+    "  a: int,\n",
+    "}\n",
+    "\n",
+    "pub fn spread[t] (p: t) -> int {\n",
+    "  var total = 0\n",
+    "  for comptime f in fields(t) {\n",
+    "    total += p.[f.name]\n",
+    "  }\n",
+    "  total\n",
+    "}\n",
+    "\n",
+    "fn seed() -> int {\n",
+    "  spread(cell { a: 5 })\n",
+    "}\n",
+);
+
+/// The unresolvable-atom member: the generic body binds the producer's
+/// own struct, an atom only the struct's import mints.
+const PEEK_MEMBER: &str = concat!(
+    "pub fn peek[t] (x: t, y: t) -> t {\n",
+    "  const kept = holder { a: 1 }\n",
+    "  if kept.a > 0 {\n",
+    "    x\n",
+    "  } else {\n",
+    "    y\n",
+    "  }\n",
+    "}\n",
+);
+
+/// The unresolvable-atom member's declaration site: the struct living
+/// in the producer's other member, whose atom no import of the peek
+/// member alone mints.
+const HOLDER_MEMBER: &str = concat!("pub struct holder {\n", "  a: int,\n", "}\n",);
+
+/// The simple replay producer: the generic fn a dependent re-instantiates.
+const GEN_MEMBER: &str = "pub fn pick[t] (x: t, y: t) -> t {\nx\n}\n";
+
+/// Installs one producer package under its bundle identity and answers
+/// the root manifest pinning it.
+fn saved_producer(
+    tag: &str,
+    name: &str,
+    members: &[(&'static str, &'static str)],
+) -> (PathBuf, String) {
+    let work = temp_dir(tag);
+    let dir = work.join("producer");
+    let manifest = format!("name = \"{name}\"\nversion = \"1.0.0\"\n");
+    write_pkg(&dir, &manifest, members);
+    let (ok, _, err) = ds(&["save", dir.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the producer installs (stderr: {err})");
+    let identity = bundle_identity(&manifest, &members);
+    let root_manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n{name} = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{identity}\" }}\n"
+    );
+    (work, root_manifest)
+}
+
+/// The consumer's re-instantiation: the producer's
+/// template row decodes onto this compile's universe and the consumer's
+/// own call shapes re-instantiate the body through the same plan path
+/// an own-package generic takes — the int instance answering `20`, the
+/// list instance keeping its elements, both running end to end.
+#[test]
+fn a_linked_generic_fn_reinstantiates_over_the_consumers_shapes() {
+    let (work, root_manifest) = saved_producer("replay-shapes", "@gen", &[("pick.ds", GEN_MEMBER)]);
+    let source = concat!(
+        "import @gen/pick (pick)\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const n = pick(20, 3)\n",
+        "  const xs = pick([4, 5], [1])\n",
+        "  if n == 20 && xs == [4, 5] {\n",
+        "    1\n",
+        "  } else {\n",
+        "    0\n",
+        "  }\n",
+        "}\n",
+    );
+    let root = write_root(&work, &root_manifest, source);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds(&["run", "--print-result", entry]);
+    assert!(ok, "the replaying run exits 0 (stderr: {err})");
+    assert_eq!(out, "1\n", "both shapes answer through the replay");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The replay's typed doors (the refusal classes): a
+/// body naming a producer declaration no link binds (DS4025), a body
+/// carrying a comptime per-instance expansion (DS4026), and a body
+/// binding the producer's own struct the consumer did not import
+/// (DS4027) each refuse naming the seam — the replay never lowers a
+/// call onto an arbitrary def, an expansion whose facts never exist
+/// here, or a type nothing answers.
+#[test]
+fn the_replay_refusal_classes_type_their_seams() {
+    let (work, root_manifest) = saved_producer("replay-refusals", "@seam", &[
+        ("loud.ds", LOUD_MEMBER),
+        ("hidden.ds", HIDDEN_MEMBER),
+        ("spread.ds", SPREAD_MEMBER),
+        ("peek.ds", PEEK_MEMBER),
+        ("holder.ds", HOLDER_MEMBER),
+    ]);
+    for (tag, source, code, named) in [
+        (
+            "unbound-declaration",
+            concat!(
+                "import @seam/loud (loud)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  loud(20, 3)\n",
+                "}\n",
+            ),
+            "DS4025",
+            "hidden",
+        ),
+        (
+            "comptime-expansion",
+            concat!(
+                "import @seam/spread (spread, cell)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  spread(cell { a: 7 })\n",
+                "}\n",
+            ),
+            "DS4026",
+            "per-instance expansion",
+        ),
+        (
+            "unresolvable-atom",
+            concat!(
+                "import @seam/peek (peek)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  peek(20, 3)\n",
+                "}\n",
+            ),
+            "DS4027",
+            "holder",
+        ),
+    ] {
+        let root = write_root(&work, &root_manifest, source);
+        let entry = root.join("app.ds");
+        let entry = entry.to_str().expect("temp path is UTF-8");
+        let (ok, out, err) = ds(&["run", "--print-result", entry]);
+        assert!(!ok, "the {tag} replay refuses");
+        assert_eq!(out, "");
+        assert!(
+            err.contains(code),
+            "the {tag} refusal carries its code (stderr: {err})"
+        );
+        assert!(
+            err.contains(named),
+            "the {tag} refusal names its seam (stderr: {err})"
+        );
+        fs::remove_dir_all(&root).expect("the temp tree removes");
+    }
+    fs::remove_dir_all(&work).expect("the temp tree removes");
 }

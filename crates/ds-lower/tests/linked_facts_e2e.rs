@@ -139,6 +139,7 @@ fn build_vm() -> (Vm, Lowered) {
         payload: ds_check::import::CasePayload::Unit,
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: Vec::new(),
         inherent: Vec::new(),
@@ -479,6 +480,7 @@ fn build_trait_vm() -> (Vm, Lowered) {
         }),
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: vec![ds_check::import::ImplFact {
             trait_name: "sizing".to_owned(),
@@ -712,6 +714,7 @@ fn build_default_vm() -> (Vm, Lowered) {
         }),
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: vec![
             ds_check::import::ImplFact {
@@ -987,6 +990,7 @@ fn build_union_vm() -> (Vm, Lowered) {
         }),
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: vec![ds_check::import::ImplFact {
             trait_name: "boxing".to_owned(),
@@ -1251,6 +1255,7 @@ fn build_union_default_vm() -> (Vm, Lowered) {
         }),
     };
     let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
         tags: Vec::new(),
         impls: vec![ds_check::import::ImplFact {
             trait_name: "wording".to_owned(),

@@ -1,22 +1,74 @@
 //! The decoder half: a bundle's names resolved onto the consumer's own
 //! universe and tables. Every fact the producer addressed by name lands
 //! on the declaration that answers it here, and a name nothing answers
-//! (or two declarations both answer) refuses loud.
+//! (or two declarations both answer) refuses loud. A cross-package
+//! decode carries the body's parameter-name to variable-atom map, so
+//! the producer's minted type variables land on the consumer's own —
+//! the substitution the instance discovery later runs keys the same
+//! atoms every decoded type carries.
 
 use super::*;
 
-fn name_of(names: &[String], index: u32) -> Result<&str, RecordsError> {
-    names
-        .get(index as usize)
-        .map(String::as_str)
-        .ok_or(RecordsError::Decode(
-            "a name index outside the bundle's table",
-        ))
+/// One decode's context: the bundle's name table, the optional variable
+/// map (absent over a same-universe round trip), and the consumer
+/// tables the names resolve through.
+pub(super) struct Ctx<'a> {
+    names: &'a [String],
+    /// The written parameter name to the consumer's variable atom.
+    /// `Some` makes every `$`-spelled name resolve through it and
+    /// nothing else, so a producer-internal variable the body's own
+    /// parameters do not declare refuses instead of landing on a
+    /// same-spelled atom this universe minted for something else.
+    vars: Option<&'a VarMap>,
+    universe: &'a mut Universe,
+    package: &'a Package,
+    env: &'a InstanceEnv,
 }
 
-fn resolve_atom(universe: &Universe, names: &[String], index: u32) -> Result<TypeId, RecordsError> {
-    let name = name_of(names, index)?;
-    universe
+impl<'a> Ctx<'a> {
+    fn name(&self, index: u32) -> Result<&'a str, RecordsError> {
+        self.names
+            .get(index as usize)
+            .map(String::as_str)
+            .ok_or(RecordsError::Decode(
+                "a name index outside the bundle's table",
+            ))
+    }
+}
+
+/// The written parameter name behind one minted-variable spelling
+/// (`$t#7` names `t`), or `None` when the name is not a minted
+/// variable.
+fn var_param(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix('$')?;
+    rest.split_once('#').map(|(param, _)| param)
+}
+
+fn resolve_atom(ctx: &Ctx, index: u32) -> Result<TypeId, RecordsError> {
+    let name = ctx.name(index)?;
+    if let Some(vars) = ctx.vars {
+        if let Some(param) = var_param(name) {
+            return vars
+                .get(param)
+                .copied()
+                .ok_or_else(|| RecordsError::Unresolved {
+                    kind: "type variable",
+                    name: name.to_owned(),
+                });
+        }
+        // A rendered compound atom (a fn signature, an application) may
+        // carry the producer's variables inside its name: renormalize
+        // every `$param#id` spelling onto this compile's own atoms and
+        // answer the renamed one, which the checker's own minting of
+        // the same compound interned under this compile's ids.
+        if name.contains('$')
+            && let Some(renamed) = rename_vars(name, vars, ctx.universe)
+            && let Some(atom) = ctx.universe.atom_by_name(&renamed)
+        {
+            return Ok(atom);
+        }
+    }
+    ctx.universe
         .atom_by_name(name)
         .ok_or_else(|| RecordsError::Unresolved {
             kind: "atom",
@@ -24,13 +76,43 @@ fn resolve_atom(universe: &Universe, names: &[String], index: u32) -> Result<Typ
         })
 }
 
-fn resolve_trait(
-    universe: &Universe,
-    names: &[String],
-    index: u32,
-) -> Result<TraitId, RecordsError> {
-    let name = name_of(names, index)?;
-    universe
+/// Rewrites every `$param#id` token of one rendered atom name onto the
+/// consumer's own atom for that parameter, answering `None` when any
+/// token maps to nothing (the caller's own refusal names the seam).
+fn rename_vars(name: &str, vars: &VarMap, universe: &Universe) -> Option<String> {
+    let bytes = name.as_bytes();
+    let mut out = String::with_capacity(name.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'$' {
+            let ch = name[at..].chars().next()?;
+            out.push(ch);
+            at += ch.len_utf8();
+            continue;
+        }
+        let rest = &name[at + 1..];
+        let hash = rest.find('#')?;
+        let param = &rest[..hash];
+        let after = &rest[hash + 1..];
+        let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits == 0 {
+            let ch = name[at..].chars().next()?;
+            out.push(ch);
+            at += ch.len_utf8();
+            continue;
+        }
+        let atom = *vars.get(param)?;
+        // the consumer's own atom name carries its `$` already
+        let renamed = universe.atom_decl(atom).ok()?.name.clone();
+        out.push_str(&renamed);
+        at += 1 + hash + 1 + digits;
+    }
+    Some(out)
+}
+
+fn resolve_trait(ctx: &Ctx, index: u32) -> Result<TraitId, RecordsError> {
+    let name = ctx.name(index)?;
+    ctx.universe
         .trait_by_name(name)
         .ok_or_else(|| RecordsError::Unresolved {
             kind: "trait",
@@ -38,33 +120,27 @@ fn resolve_trait(
         })
 }
 
-fn resolve_set(
-    universe: &mut Universe,
-    names: &[String],
-    rows: &[u32],
-) -> Result<Ty, RecordsError> {
+fn resolve_set(ctx: &mut Ctx, rows: &[u32]) -> Result<Ty, RecordsError> {
     let mut members = Vec::with_capacity(rows.len());
     for &index in rows {
-        members.push(resolve_atom(universe, names, index)?);
+        members.push(resolve_atom(ctx, index)?);
     }
-    Ok(universe.set_ty(&members))
+    Ok(ctx.universe.set_ty(&members))
 }
 
-fn resolve_sets(
-    universe: &mut Universe,
-    names: &[String],
-    rows: &[Vec<u32>],
-) -> Result<Vec<Ty>, RecordsError> {
-    rows.iter()
-        .map(|row| resolve_set(universe, names, row))
-        .collect()
+fn resolve_sets(ctx: &mut Ctx, rows: &[Vec<u32>]) -> Result<Vec<Ty>, RecordsError> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(resolve_set(ctx, row)?);
+    }
+    Ok(out)
 }
 
-fn resolve_def(package: &Package, names: &[String], index: u32) -> Result<DefId, RecordsError> {
-    let name = name_of(names, index)?;
+fn resolve_def(ctx: &Ctx, index: u32) -> Result<DefId, RecordsError> {
+    let name = ctx.name(index)?;
     let mut found = None;
-    for (at, def) in package.defs().enumerate() {
-        if def.name != name {
+    for (at, def) in ctx.package.defs().enumerate() {
+        if def.name != name || !crate::encode::value_namespaced(def.kind) {
             continue;
         }
         if found.is_some() {
@@ -83,20 +159,44 @@ fn resolve_def(package: &Package, names: &[String], index: u32) -> Result<DefId,
     })
 }
 
-fn resolve_method(
-    package: &Package,
-    names: &[String],
-    row: &MethodRefData,
-) -> Result<MethodId, RecordsError> {
-    let name = name_of(names, row.name)?;
+/// The type-namespace definition one name use resolved to: the
+/// consumer's own declaration (an enum case first, since a case label
+/// claims no entry of the shared type namespace) when it owns the
+/// name, the link table's foreign mint when the linked package does.
+/// A label two namespaces both answer resolves type-first, the shared
+/// namespace's own precedence; a label two declarations share in ONE
+/// namespace is the ambiguity the refusal names.
+fn resolve_type_def(ctx: &Ctx, index: u32) -> Result<DefId, RecordsError> {
+    let name = ctx.name(index)?;
+    let own = ctx.package.lookup_type(name);
+    let case = own
+        .is_none()
+        .then(|| ctx.package.lookup_case(name))
+        .flatten();
+    let foreign = ctx.package.foreign_type_def(name);
+    match (own.or(case), foreign) {
+        (Some(def), None) | (None, Some(def)) => Ok(def),
+        (None, None) => Err(RecordsError::Unresolved {
+            kind: "definition",
+            name: name.to_owned(),
+        }),
+        _ => Err(RecordsError::Ambiguous {
+            kind: "definition",
+            name: name.to_owned(),
+        }),
+    }
+}
+
+fn resolve_method(ctx: &Ctx, row: &MethodRefData) -> Result<MethodId, RecordsError> {
+    let name = ctx.name(row.name)?;
     let mut found = None;
-    for (at, method) in package.methods().enumerate() {
+    for (at, method) in ctx.package.methods().enumerate() {
         if method.name != name {
             continue;
         }
         let owner = match (&row.owner, &method.owner) {
             (MethodOwnerData::Trait(owner), MethodOwner::Trait(def)) => {
-                name_of(names, *owner)? == package.def(*def).name
+                ctx.name(*owner)? == ctx.package.def(*def).name
             },
             (MethodOwnerData::Inherent(owner), MethodOwner::Inherent(target)) => *owner == *target,
             _ => false,
@@ -121,17 +221,13 @@ fn resolve_method(
 }
 
 /// Whether one instance's stored head is the bundle's own atom-name set.
-fn head_is(
-    universe: &Universe,
-    names: &[String],
-    ty: Ty,
-    expected: &[u32],
-) -> Result<bool, RecordsError> {
-    let mut members: Vec<&str> = universe
+fn head_is(ctx: &Ctx, ty: Ty, expected: &[u32]) -> Result<bool, RecordsError> {
+    let mut members: Vec<&str> = ctx
+        .universe
         .members(ty)
         .iter()
         .map(|id| {
-            universe
+            ctx.universe
                 .atom_decl(*id)
                 .expect("every id has a decl")
                 .name
@@ -140,33 +236,32 @@ fn head_is(
         .collect();
     members.sort_unstable();
     members.dedup();
-    let expected: Vec<&str> = expected
-        .iter()
-        .map(|index| name_of(names, *index))
-        .collect::<Result<Vec<_>, RecordsError>>()?;
-    Ok(members == expected)
+    let mut expected_names = Vec::with_capacity(expected.len());
+    for &index in expected {
+        expected_names.push(ctx.name(index)?);
+    }
+    expected_names.sort_unstable();
+    expected_names.dedup();
+    Ok(members == expected_names)
 }
 
-fn resolve_instance(
-    universe: &Universe,
-    names: &[String],
-    env: &InstanceEnv,
-    row: &InstanceRefData,
-) -> Result<InstanceId, RecordsError> {
-    let trait_id = resolve_trait(universe, names, row.trait_id)?;
-    let trait_name = &universe
+fn resolve_instance(ctx: &Ctx, row: &InstanceRefData) -> Result<InstanceId, RecordsError> {
+    let trait_id = resolve_trait(ctx, row.trait_id)?;
+    let trait_name = &ctx
+        .universe
         .trait_decl(trait_id)
         .expect("registered traits exist")
         .name;
     let mut found = None;
-    for id in env.of_trait(trait_id) {
-        if env.name(id) != row.name.as_deref() {
+    for id in ctx.env.of_trait(trait_id) {
+        if ctx.env.name(id) != row.name.as_deref() {
             continue;
         }
-        let stored = env
+        let stored = ctx
+            .env
             .head(id)
             .map_err(|_| RecordsError::Decode("a missing instance head"))?;
-        if !head_is(universe, names, stored, &row.head)? {
+        if !head_is(ctx, stored, &row.head)? {
             continue;
         }
         if found.is_some() {
@@ -183,196 +278,210 @@ fn resolve_instance(
     })
 }
 
-fn resolve_val(
-    universe: &mut Universe,
-    names: &[String],
-    row: &ValData,
-) -> Result<Val, RecordsError> {
+fn resolve_val(ctx: &mut Ctx, row: &ValData) -> Result<Val, RecordsError> {
     Ok(Val {
-        ty: resolve_set(universe, names, &row.ty)?,
+        ty: resolve_set(ctx, &row.ty)?,
         diverges: row.diverges,
         poisoned: row.poisoned,
     })
 }
 
-fn resolve_binder(
-    universe: &mut Universe,
-    names: &[String],
-    row: &BinderData,
-) -> Result<BinderFact, RecordsError> {
+fn resolve_binder(ctx: &mut Ctx, row: &BinderData) -> Result<BinderFact, RecordsError> {
     Ok(BinderFact {
         copyable: row.copyable,
-        ty: resolve_set(universe, names, &row.ty)?,
+        ty: resolve_set(ctx, &row.ty)?,
         mutable: row.mutable,
     })
 }
 
-fn resolve_bounds(
-    universe: &mut Universe,
-    names: &[String],
-    env: &InstanceEnv,
-    rows: &[BoundData],
-) -> Result<InherentCallBounds, RecordsError> {
-    rows.iter()
-        .map(|row| {
-            Ok((
-                resolve_atom(universe, names, row.variable)?,
-                resolve_trait(universe, names, row.trait_id)?,
-                row.instance
-                    .as_ref()
-                    .map(|instance| resolve_instance(universe, names, env, instance))
-                    .transpose()?,
-            ))
-        })
-        .collect()
+fn resolve_bounds(ctx: &mut Ctx, rows: &[BoundData]) -> Result<InherentCallBounds, RecordsError> {
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let instance = row
+            .instance
+            .as_ref()
+            .map(|instance| resolve_instance(ctx, instance))
+            .transpose()?;
+        out.push((
+            resolve_atom(ctx, row.variable)?,
+            resolve_trait(ctx, row.trait_id)?,
+            instance,
+        ));
+    }
+    Ok(out)
 }
 
 fn resolve_generic_bounds(
-    universe: &mut Universe,
-    names: &[String],
-    env: &InstanceEnv,
+    ctx: &mut Ctx,
     rows: &[GenericBoundData],
 ) -> Result<GenericCallBounds, RecordsError> {
-    rows.iter()
-        .map(|row| {
-            Ok((
-                resolve_atom(universe, names, row.variable)?,
-                resolve_trait(universe, names, row.trait_id)?,
-                row.instance
-                    .as_ref()
-                    .map(|instance| resolve_instance(universe, names, env, instance))
-                    .transpose()?,
-                resolve_set(universe, names, &row.ty)?,
-            ))
-        })
-        .collect()
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let instance = row
+            .instance
+            .as_ref()
+            .map(|instance| resolve_instance(ctx, instance))
+            .transpose()?;
+        out.push((
+            resolve_atom(ctx, row.variable)?,
+            resolve_trait(ctx, row.trait_id)?,
+            instance,
+            resolve_set(ctx, &row.ty)?,
+        ));
+    }
+    Ok(out)
 }
 
-fn resolve_trait_call(
-    universe: &mut Universe,
-    names: &[String],
-    package: &Package,
-    env: &InstanceEnv,
-    row: &TraitCallData,
-) -> Result<TraitCall, RecordsError> {
+fn resolve_trait_call(ctx: &mut Ctx, row: &TraitCallData) -> Result<TraitCall, RecordsError> {
     Ok(TraitCall {
-        method: resolve_method(package, names, &row.method)?,
-        trait_id: resolve_trait(universe, names, row.trait_id)?,
-        instance: resolve_instance(universe, names, env, &row.instance)?,
+        method: resolve_method(ctx, &row.method)?,
+        trait_id: resolve_trait(ctx, row.trait_id)?,
+        instance: resolve_instance(ctx, &row.instance)?,
         impl_site: row.impl_site,
-        recv: resolve_set(universe, names, &row.recv)?,
-        bounds: resolve_bounds(universe, names, env, &row.bounds)?,
+        recv: resolve_set(ctx, &row.recv)?,
+        bounds: resolve_bounds(ctx, &row.bounds)?,
     })
 }
 
-fn resolve_store(
-    universe: &mut Universe,
-    names: &[String],
-    row: &PlaceStoreData,
-) -> Result<PlaceStore, RecordsError> {
+fn resolve_store(ctx: &mut Ctx, row: &PlaceStoreData) -> Result<PlaceStore, RecordsError> {
     let mut steps = Vec::with_capacity(row.steps.len());
     for step in &row.steps {
         steps.push(match step {
             PlaceStepData::Field { name, ty } => PlaceStep::Field {
                 name: name.clone(),
-                ty: resolve_set(universe, names, ty)?,
+                ty: resolve_set(ctx, ty)?,
             },
             PlaceStepData::Index { native, elem } => PlaceStep::Index {
                 native: match native {
                     StoreIndexData::List => StoreIndex::List,
                     StoreIndexData::Map => StoreIndex::Map,
                 },
-                elem: resolve_set(universe, names, elem)?,
+                elem: resolve_set(ctx, elem)?,
             },
         });
     }
     Ok(PlaceStore {
         binder: row.binder,
-        root_ty: resolve_set(universe, names, &row.root_ty)?,
+        root_ty: resolve_set(ctx, &row.root_ty)?,
         steps,
     })
 }
 
-fn resolve_loop(
-    universe: &mut Universe,
-    names: &[String],
-    row: &ComptimeLoopData,
-) -> Result<ComptimeLoop, RecordsError> {
+fn resolve_loop(ctx: &mut Ctx, row: &ComptimeLoopData) -> Result<ComptimeLoop, RecordsError> {
+    let tys = resolve_sets(ctx, &row.tys)?;
+    let per_instance = match &row.per_instance {
+        Some(ty) => Some(resolve_set(ctx, ty)?),
+        None => None,
+    };
     Ok(ComptimeLoop {
         fields: row.fields.clone(),
         tags: row.tags.clone(),
-        tys: resolve_sets(universe, names, &row.tys)?,
-        per_instance: match &row.per_instance {
-            Some(ty) => Some(resolve_set(universe, names, ty)?),
-            None => None,
-        },
+        tys,
+        per_instance,
         binder: row.binder,
     })
 }
 
-fn resolve_copy(
-    universe: &mut Universe,
-    names: &[String],
-    package: &Package,
-    env: &InstanceEnv,
-    row: &CopyRecordsData,
-) -> Result<CopyRecords, RecordsError> {
+fn resolve_copy(ctx: &mut Ctx, row: &CopyRecordsData) -> Result<CopyRecords, RecordsError> {
     let mut out = CopyRecords::default();
     if let Some(val) = &row.val {
-        out.val = Some(resolve_val(universe, names, val)?);
+        out.val = Some(resolve_val(ctx, val)?);
     }
     if let Some(binder) = &row.binder {
-        out.binder = Some(resolve_binder(universe, names, binder)?);
+        out.binder = Some(resolve_binder(ctx, binder)?);
     }
     if let Some(sets) = &row.generic_call {
-        out.generic_call = Some(resolve_sets(universe, names, sets)?);
+        out.generic_call = Some(resolve_sets(ctx, sets)?);
     }
     if let Some(call) = &row.trait_call {
-        out.trait_call = Some(resolve_trait_call(universe, names, package, env, call)?);
+        out.trait_call = Some(resolve_trait_call(ctx, call)?);
     }
     if let Some(ty) = &row.is_test {
-        out.is_test = Some(resolve_set(universe, names, ty)?);
+        out.is_test = Some(resolve_set(ctx, ty)?);
     }
     if let Some(store) = &row.place_store {
-        out.place_store = Some(resolve_store(universe, names, store)?);
+        out.place_store = Some(resolve_store(ctx, store)?);
     }
     if let Some(sets) = &row.member_params {
-        out.member_params = Some(resolve_sets(universe, names, sets)?);
+        out.member_params = Some(resolve_sets(ctx, sets)?);
     }
     if let Some(sets) = &row.member_clause {
-        out.member_clause = Some(resolve_sets(universe, names, sets)?);
+        out.member_clause = Some(resolve_sets(ctx, sets)?);
     }
     if let Some(ty) = &row.handler_handled {
-        out.handler_handled = Some(resolve_set(universe, names, ty)?);
+        out.handler_handled = Some(resolve_set(ctx, ty)?);
     }
     if let Some(method) = &row.inherent_call {
-        out.inherent_call = Some(resolve_method(package, names, method)?);
+        out.inherent_call = Some(resolve_method(ctx, method)?);
     }
     if let Some(method) = &row.hole_show {
-        out.hole_show = Some(resolve_method(package, names, method)?);
+        out.hole_show = Some(resolve_method(ctx, method)?);
     }
     if let Some(atom) = row.directed_tag {
-        out.directed_tag = Some(resolve_atom(universe, names, atom)?);
+        out.directed_tag = Some(resolve_atom(ctx, atom)?);
     }
     if let Some(bounds) = &row.generic_bounds {
-        out.generic_bounds = Some(resolve_generic_bounds(universe, names, env, bounds)?);
+        out.generic_bounds = Some(resolve_generic_bounds(ctx, bounds)?);
     }
     if let Some(bounds) = &row.inherent_bounds {
-        out.inherent_bounds = Some(resolve_bounds(universe, names, env, bounds)?);
+        out.inherent_bounds = Some(resolve_bounds(ctx, bounds)?);
     }
     Ok(out)
 }
 
 fn resolve_scope(
-    universe: &mut Universe,
-    names: &[String],
-    package: &Package,
+    ctx: &mut Ctx,
     row: &InstanceScopeData,
 ) -> Result<ds_check::type_of::InstanceScope, RecordsError> {
-    Ok((
-        resolve_def(package, names, row.def)?,
-        std::rc::Rc::new(resolve_sets(universe, names, &row.args)?),
-    ))
+    let args = resolve_sets(ctx, &row.args)?;
+    Ok((resolve_def(ctx, row.def)?, std::rc::Rc::new(args)))
+}
+
+fn resolve_res_row(ctx: &mut Ctx, row: &ResRowData) -> Result<Res, RecordsError> {
+    Ok(match row {
+        ResRowData::Def { name, type_ns } => Res::Def(if *type_ns {
+            resolve_type_def(ctx, *name)?
+        } else {
+            resolve_def(ctx, *name)?
+        }),
+        ResRowData::Local { bind } => Res::Local { bind: *bind },
+        ResRowData::TraitMethod(method) => Res::TraitMethod(resolve_method(ctx, method)?),
+        ResRowData::Dot(dot) => Res::Dot(match dot {
+            DotResRowData::Free { func, fed_param } => DotRes::Free {
+                func: resolve_def(ctx, *func)?,
+                fed_param: usize::try_from(*fed_param)
+                    .map_err(|_| RecordsError::Decode("a fed parameter outside usize"))?,
+            },
+            DotResRowData::Methods { candidates } => DotRes::Methods {
+                candidates: candidates
+                    .iter()
+                    .map(|method| resolve_method(ctx, method))
+                    .collect::<Result<Vec<_>, RecordsError>>()?,
+            },
+            DotResRowData::Static { candidates } => DotRes::Static {
+                candidates: candidates
+                    .iter()
+                    .map(|method| resolve_method(ctx, method))
+                    .collect::<Result<Vec<_>, RecordsError>>()?,
+            },
+            DotResRowData::Module { func } => DotRes::Module {
+                func: resolve_def(ctx, *func)?,
+            },
+            DotResRowData::Field => DotRes::Field,
+        }),
+        ResRowData::Handler => Res::Handler,
+        ResRowData::Module(alias) => {
+            let name = ctx.name(*alias)?;
+            let module =
+                ctx.package
+                    .module_by_alias(name)
+                    .ok_or_else(|| RecordsError::Unresolved {
+                        kind: "module alias",
+                        name: name.to_owned(),
+                    })?;
+            Res::Module(module)
+        },
+    })
 }
 
 /// Resolves one decoded payload onto the consumer's tables: every row
@@ -382,114 +491,117 @@ pub(super) fn resolve(
     universe: &mut Universe,
     package: &Package,
     env: &InstanceEnv,
+    vars: Option<&VarMap>,
 ) -> Result<BodyRecords, RecordsError> {
-    let names = &data.names;
+    let mut ctx = Ctx {
+        names: &data.names,
+        vars,
+        universe,
+        package,
+        env,
+    };
     let mut out = BodyRecords::default();
     for row in &data.expr_types {
         out.expr_types
-            .insert(row.at, resolve_val(universe, names, &row.val)?);
+            .insert(row.at, resolve_val(&mut ctx, &row.val)?);
     }
     for row in &data.binders {
         out.binders
-            .insert(row.at, resolve_binder(universe, names, &row.binder)?);
+            .insert(row.at, resolve_binder(&mut ctx, &row.binder)?);
     }
     out.self_fns = data.self_fns.iter().copied().collect();
     out.field_calls = data.field_calls.iter().copied().collect();
     for row in &data.generic_calls {
         out.generic_calls
-            .insert(row.at, resolve_sets(universe, names, &row.sets)?);
+            .insert(row.at, resolve_sets(&mut ctx, &row.sets)?);
     }
     for row in &data.member_call_params {
         out.member_call_params
-            .insert(row.at, resolve_sets(universe, names, &row.sets)?);
+            .insert(row.at, resolve_sets(&mut ctx, &row.sets)?);
     }
     for row in &data.member_call_clauses {
         out.member_call_clauses
-            .insert(row.at, resolve_sets(universe, names, &row.sets)?);
+            .insert(row.at, resolve_sets(&mut ctx, &row.sets)?);
     }
     for row in &data.call_params {
         out.call_params
-            .insert(row.at, resolve_sets(universe, names, &row.sets)?);
+            .insert(row.at, resolve_sets(&mut ctx, &row.sets)?);
     }
     for row in &data.trait_calls {
-        out.trait_calls.insert(
-            row.at,
-            resolve_trait_call(universe, names, package, env, &row.call)?,
-        );
+        out.trait_calls
+            .insert(row.at, resolve_trait_call(&mut ctx, &row.call)?);
     }
     for row in &data.inherent_calls {
         out.inherent_calls
-            .insert(row.at, resolve_method(package, names, &row.method)?);
+            .insert(row.at, resolve_method(&ctx, &row.method)?);
     }
     for row in &data.method_selections {
         out.method_selections
-            .insert(row.at, resolve_method(package, names, &row.method)?);
+            .insert(row.at, resolve_method(&ctx, &row.method)?);
+    }
+    for row in &data.hole_show {
+        out.hole_show
+            .insert(row.at, resolve_method(&ctx, &row.method)?);
     }
     for row in &data.inherent_call_bounds {
         out.inherent_call_bounds
-            .insert(row.at, resolve_bounds(universe, names, env, &row.bounds)?);
+            .insert(row.at, resolve_bounds(&mut ctx, &row.bounds)?);
     }
     for row in &data.generic_call_bounds {
-        out.generic_call_bounds.insert(
-            row.at,
-            resolve_generic_bounds(universe, names, env, &row.bounds)?,
-        );
+        out.generic_call_bounds
+            .insert(row.at, resolve_generic_bounds(&mut ctx, &row.bounds)?);
     }
     for row in &data.is_tests {
-        out.is_tests
-            .insert(row.at, resolve_set(universe, names, &row.ty)?);
+        out.is_tests.insert(row.at, resolve_set(&mut ctx, &row.ty)?);
     }
     for row in &data.directed_tags {
         out.directed_tags
-            .insert(row.at, resolve_atom(universe, names, row.atom)?);
+            .insert(row.at, resolve_atom(&ctx, row.atom)?);
     }
     for row in &data.handler_handled {
         out.handler_handled
-            .insert(row.at, resolve_set(universe, names, &row.set)?);
+            .insert(row.at, resolve_set(&mut ctx, &row.set)?);
     }
     for row in &data.place_stores {
         out.place_stores
-            .insert(row.at, resolve_store(universe, names, &row.store)?);
+            .insert(row.at, resolve_store(&mut ctx, &row.store)?);
+    }
+    for row in &data.resolutions {
+        out.resolutions
+            .push((row.at, resolve_res_row(&mut ctx, &row.res)?));
     }
     for row in &data.comptime_records {
         out.comptime_records.insert(
             (row.path.clone(), row.at),
-            resolve_copy(universe, names, package, env, &row.records)?,
+            resolve_copy(&mut ctx, &row.records)?,
         );
     }
     for row in &data.comptime_loops {
         out.comptime_loops
-            .insert(row.at, resolve_loop(universe, names, &row.looped)?);
+            .insert(row.at, resolve_loop(&mut ctx, &row.looped)?);
     }
     for row in &data.comptime_instance_records {
+        let scope = resolve_scope(&mut ctx, &row.scope)?;
         out.comptime_instance_records.insert(
-            (
-                resolve_def(package, names, row.scope.def)?,
-                std::rc::Rc::new(resolve_sets(universe, names, &row.scope.args)?),
-                row.path.clone(),
-                row.at,
-            ),
-            resolve_copy(universe, names, package, env, &row.records)?,
+            (scope.0, scope.1, row.path.clone(), row.at),
+            resolve_copy(&mut ctx, &row.records)?,
         );
     }
     for row in &data.comptime_instance_loops {
+        let scope = resolve_scope(&mut ctx, &row.scope)?;
         out.comptime_instance_loops.insert(
-            (
-                resolve_def(package, names, row.scope.def)?,
-                std::rc::Rc::new(resolve_sets(universe, names, &row.scope.args)?),
-                row.at,
-            ),
-            resolve_loop(universe, names, &row.looped)?,
+            (scope.0, scope.1, row.at),
+            resolve_loop(&mut ctx, &row.looped)?,
         );
     }
     for row in &data.comptime_nested_loops {
         let scope = match &row.scope {
-            Some(scope) => Some(resolve_scope(universe, names, package, scope)?),
+            Some(scope) => Some(resolve_scope(&mut ctx, scope)?),
             None => None,
         };
         out.comptime_nested_loops.insert(
             (scope, row.path.clone(), row.at),
-            resolve_loop(universe, names, &row.looped)?,
+            resolve_loop(&mut ctx, &row.looped)?,
         );
     }
     Ok(out)

@@ -85,6 +85,7 @@ fn one_bodys_records_decode_back_to_the_bundle_bytes() {
         &mut universe,
         &analyzed.package,
         &analyzed.decls.instances,
+        None,
     )
     .expect("the bundle decodes onto the universe that minted it");
     // The body's own records ride the bundle: the trait dispatch, the
@@ -117,6 +118,7 @@ fn the_decoded_facts_are_the_producers_own() {
         &mut universe,
         &analyzed.package,
         &analyzed.decls.instances,
+        None,
     )
     .expect("the bundle decodes onto the universe that minted it");
     // The handles resolve to the same interned sets as the producer's:
@@ -151,6 +153,7 @@ fn a_name_the_consumer_cannot_resolve_refuses_loud() {
         &mut foreign,
         &analyzed.package,
         &analyzed.decls.instances,
+        None,
     );
     let error = outcome.expect_err("a foreign universe cannot resolve the names");
     assert!(
@@ -172,6 +175,7 @@ fn a_body_with_no_records_still_carries_its_version_byte() {
         &mut universe,
         &analyzed.package,
         &analyzed.decls.instances,
+        None,
     )
     .expect("an empty bundle decodes");
     assert_eq!(decoded.expr_types.len(), 0);

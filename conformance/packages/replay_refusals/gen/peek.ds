@@ -1,0 +1,8 @@
+pub fn peek[t](x: t, y: t) -> t {
+  const kept = holder { a: 1 }
+  if kept.a > 0 {
+    x
+  } else {
+    y
+  }
+}

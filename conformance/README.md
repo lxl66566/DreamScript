@@ -13,6 +13,7 @@ The multi-package corpus beside the single-file files: one directory per fixture
 | default_body | item 58's linked-default-body slice: the member row carrying the declared body's linked table index, the producer's own omitting impl and the consumer's local omitting impl both dispatching into the linked default body, the spelled impl answering its own body |
 | visibility_pair | the G4 visibility pair's cross-file direction: `pub(pkg)` and `pub` answering the cross-file use site, the private name refusing with the two-span DS4017 (checked beside the defining file, never alone) |
 | toplevel_cross | the G3 cross-file direction: the entry file's top-level binding consuming a later member's binding, gated through the check leg alone |
+| replay_refusals | item 180 slice 2's typed replay refusal classes: a member import seeds every generic body the member declares, and each replay names its typed door — the body calling a fn of the producer's other member refuses naming the unbound declaration (DS4025), the body carrying a comptime per-instance expansion refuses (DS4026), and the body binding a struct of the producer's other member refuses naming the atom (DS4027); the affirmative surface (the shapes that re-instantiate and run) is pinned in the ds-cli package suite |
 
 ## File list
 

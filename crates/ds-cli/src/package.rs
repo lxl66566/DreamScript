@@ -1212,6 +1212,12 @@ impl Graph {
             return Ok(ImportSurface::NoSuchMember { member: name });
         };
         let mut rebase: HashMap<FileId, FileId> = HashMap::new();
+        // The selected members' bundle-relative paths to their dep-side
+        // file ids: the template rows' declaring file names the
+        // dep compile's own registry, matched back through the path
+        // the row spells (the entry member's display is the invoking
+        // path, so the match is by suffix).
+        let mut member_files: HashMap<&str, FileId> = HashMap::new();
         // The members the selector names: one file's stem, or the whole
         // package when the path links it whole. The package compiles one
         // module either way; the selector narrows the validation grain.
@@ -1235,6 +1241,7 @@ impl Graph {
                 let display = format!("@{}/{}", name.trim_start_matches('@'), member.path);
                 let new = files.add_source(display, &member.text);
                 rebase.insert(old, new);
+                member_files.insert(member.path.as_str(), old);
             }
         }
         if let (false, Some(member)) = (selected, selector) {
@@ -1360,12 +1367,60 @@ impl Graph {
                 pkg: pkg.clone(),
             })
             .collect();
+        // The linked members' generic bodies' template rows: only a
+        // member this walk registered rides (its row's declaring file
+        // names one of the selected member files, the registration the
+        // rebase map keys). A row naming another file — the ambient the
+        // package's own compile composed in front of its members —
+        // skips here: the consuming compile composes its own ambient
+        // with its own def ids, and replaying the foreign compile's
+        // rows would register those bodies twice. The surviving rows
+        // rebase onto the consumer's own file ids, so the decoded
+        // tree's and bundle's spans address this compile's registry.
+        let mut templates = Vec::new();
+        for row in package.module.templates() {
+            // The reserved `@std` package's first member is the ambient
+            // itself (its member compiled with no ambient ahead of it):
+            // the consuming std-declared compile registers its own
+            // ambient ahead of the linked members, so the ambient
+            // member's rows name bodies this compile already owns —
+            // replaying them would register the foreign compile's body
+            // beside the consumer's own ambient declaration, and the
+            // decode refuses one name two defs answer (`timeout` the
+            // fn beside the ambient's own) ambiguous.
+            if std_pkg && row.file.ends_with(ds_stdlib::AMBIENT_FILE) {
+                continue;
+            }
+            // the longest member path the row's file name ends with:
+            // one member's suffix never outruns a longer sibling's
+            let matched = member_files
+                .iter()
+                .filter(|(path, _)| row.file.ends_with(*path))
+                .max_by_key(|(path, _)| path.len())
+                .map(|(_, id)| *id);
+            let Some(old) = matched else {
+                continue;
+            };
+            let Some(&new) = rebase.get(&old) else {
+                continue;
+            };
+            templates.push(ds_check::import::TemplateRow {
+                template: ds_mod::Template {
+                    name: row.name.clone(),
+                    file: files.name(new).to_owned(),
+                    tree: row.tree.clone(),
+                    records: row.records.clone(),
+                },
+                files: Rc::new(rebase.clone()),
+            });
+        }
         let tags = package.module.tags().to_vec();
         Ok(ImportSurface::Linked(MemberSurface {
             entries,
             tags,
             impls,
             inherent,
+            templates,
         }))
     }
 }
@@ -1686,5 +1741,123 @@ mod tests {
         );
         std::fs::remove_dir_all(&work).expect("the work dir removes");
         std::fs::remove_dir_all(&free).expect("the free dir removes");
+    }
+
+    /// The replay's serving agreement: the same
+    /// generic body — replayed from a linked package's template row and
+    /// declared locally — writes byte-identical instance records over
+    /// the consumer's own shapes, and the ambient splice installs the
+    /// same prefix in front of both (the replay composes after the
+    /// splice, never shifting it).
+    #[test]
+    fn a_replayed_generic_matches_the_own_declaration_s_instance_bytes() {
+        let work =
+            std::env::temp_dir().join(format!("ds-cli-package-replay-{}", std::process::id()));
+        let cache = work.join("cache");
+        std::fs::create_dir_all(&cache).expect("the private cache root creates");
+        let prior_cache = std::env::var_os("DS_CACHE");
+        unsafe {
+            std::env::set_var("DS_CACHE", &cache);
+            std::env::remove_var("DS_REGISTRY");
+        }
+        let pick = "pub fn pick[t] (x: t, y: t) -> t {\nx\n}\n";
+        let body = concat!(
+            "fn main() -> int {\n",
+            "  const n = pick(20, 3)\n",
+            "  const xs = pick([4, 5], [1])\n",
+            "  if n == 20 && xs == [4, 5] {\n",
+            "    1\n",
+            "  } else {\n",
+            "    0\n",
+            "  }\n",
+            "}\n",
+        );
+        // the linked shape: the producer exports pick, the consumer
+        // imports it and re-instantiates over its own shapes
+        let producer_dir = work.join("gen");
+        std::fs::create_dir_all(&producer_dir).expect("the producer root creates");
+        std::fs::write(
+            producer_dir.join("ds.pkg"),
+            "name = \"@gen\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("the producer manifest writes");
+        std::fs::write(producer_dir.join("pick.ds"), pick).expect("the producer member writes");
+        let app = work.join("app");
+        std::fs::create_dir_all(&app).expect("the consumer root creates");
+        std::fs::write(
+            app.join("ds.pkg"),
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@gen]\npath = \"../gen\"\n",
+        )
+        .expect("the consumer manifest writes");
+        std::fs::write(
+            app.join("main.ds"),
+            format!("import @gen/pick (pick)\n\n{body}"),
+        )
+        .expect("the consumer entry writes");
+        // the own-package shape: the same body with pick declared
+        // locally, the fresh baseline the replay must byte-match
+        let own = work.join("own");
+        std::fs::create_dir_all(&own).expect("the own root creates");
+        std::fs::write(own.join("ds.pkg"), "name = \"app\"\nversion = \"0.1.0\"\n")
+            .expect("the own manifest writes");
+        std::fs::write(own.join("main.ds"), format!("{pick}\n{body}"))
+            .expect("the own entry writes");
+        let compile = |entry: &std::path::Path| {
+            let graph = super::open(entry, false)
+                .expect("the entry resolves")
+                .expect("the root carries a manifest");
+            super::compile_root(entry, &graph, false, None, None)
+                .expect("the package compiles and lowers")
+        };
+        let replayed = compile(&app.join("main.ds"));
+        let local = compile(&own.join("main.ds"));
+        // restore the environment ahead of the assertions, so a failure
+        // leaves it untouched
+        unsafe {
+            match prior_cache {
+                Some(value) => std::env::set_var("DS_CACHE", value),
+                None => std::env::remove_var("DS_CACHE"),
+            }
+        }
+        std::fs::remove_dir_all(&work).expect("the work dir removes");
+        let instances = |compiled: &super::CompiledSource| {
+            compiled
+                .lowered
+                .module()
+                .functions()
+                .iter()
+                .filter(|function| function.name().starts_with("pick@"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let replayed_instances = instances(&replayed);
+        let local_instances = instances(&local);
+        assert_eq!(
+            replayed_instances.len(),
+            2,
+            "both entering shapes re-instantiate through the replay"
+        );
+        assert_eq!(
+            local_instances.len(),
+            2,
+            "the own declaration lowers both shapes"
+        );
+        assert_eq!(
+            replayed_instances, local_instances,
+            "the replayed instances are the own declaration's records"
+        );
+        assert_eq!(
+            replayed.lowered.spliced(),
+            local.lowered.spliced(),
+            "the replay leaves the ambient splice unchanged"
+        );
+        assert_eq!(
+            replayed.lowered.spliced(),
+            crate::ambient_dsmod::serve()
+                .expect("the artifact serves")
+                .functions
+                .len(),
+            "the splice serves in front of the replay, never falling back"
+        );
     }
 }

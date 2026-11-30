@@ -1079,7 +1079,39 @@ where
             let Some(sig) = &entry.sig else {
                 continue;
             };
-            linked_types.push((def, bodies.fn_atom_of(sig).ty));
+            // A generic signature mints its own variables and solves
+            // under them — the same spelling an own-package generic fn's
+            // def type carries: the declaration's written parameter
+            // names name the variables, which a call site's structural
+            // matching and the template replay's substitution both key.
+            let ty = if sig.generics.is_empty() {
+                bodies.fn_atom_of(sig).ty
+            } else {
+                let mut subst = FxHashMap::default();
+                for param in &sig.generics {
+                    let var = bodies.mint_var(&param.name);
+                    if let Ok(var_ty) = bodies.decls.universe.atom_ty(var) {
+                        subst.insert(param.name.clone(), var_ty);
+                    }
+                }
+                let mut param_tys = Vec::with_capacity(sig.params.len());
+                for param in &sig.params {
+                    param_tys.push(
+                        param
+                            .ty
+                            .as_ref()
+                            .and_then(|t| bodies.solve_with(t, &subst, &sig.generics))
+                            .unwrap_or_else(|| bodies.empty()),
+                    );
+                }
+                let ret = sig
+                    .ret
+                    .as_ref()
+                    .and_then(|r| bodies.solve_with(r, &subst, &sig.generics))
+                    .unwrap_or_else(|| bodies.unit());
+                bodies.fn_atom_of_solved(&param_tys, ret)
+            };
+            linked_types.push((def, ty));
         }
         def_types.extend(linked_types);
     }
@@ -1324,7 +1356,16 @@ fn expand_comptime_instances(
         let mut scratch_call_params: FxHashMap<Span, Vec<Ty>> = FxHashMap::default();
         let mut scratch_comptime_records: FxHashMap<(Vec<u32>, Span), CopyRecords> =
             FxHashMap::default();
-        let sites_before: HashSet<Span> = sites.keys().copied().collect();
+        // The re-solve diff keys by the site's solved facts, not its
+        // span alone: two caller expansions walking the same call
+        // re-record it with different solved arguments, and each new
+        // (callee, args) pair owes its own expansion — a span-keyed
+        // snapshot would never re-queue the second shape's callee, the
+        // instance tables then missing the rows its lowering reads.
+        let sites_before: HashSet<(Span, DefId, Vec<Ty>)> = sites
+            .iter()
+            .map(|(&span, (def, args))| (span, *def, args.clone()))
+            .collect();
         let mut bodies = Bodies {
             files,
             package,
@@ -1389,11 +1430,12 @@ fn expand_comptime_instances(
         };
         bodies.instance_fn_body(lambda, &args);
         let mut walk_diags = std::mem::take(&mut bodies.diags);
-        // The nested sites the walk re- recorded, in walk order.
+        // The nested sites the walk re- solved (a span whose solved
+        // arguments changed counts), in walk order.
         let mut fresh: Vec<Span> = sites
-            .keys()
-            .filter(|span| !sites_before.contains(span))
-            .copied()
+            .iter()
+            .filter(|&(span, (def, args))| !sites_before.contains(&(*span, *def, args.clone())))
+            .map(|(&span, _)| span)
             .collect();
         fresh.sort_by_key(|span| (span.file.as_u32(), span.start));
         for span in fresh {

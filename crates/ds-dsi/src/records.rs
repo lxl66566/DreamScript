@@ -15,10 +15,12 @@
 //! The payload rides the template row's `records` field behind
 //! [`RECORDS_VERSION`], so the dsmod section never sees its shape.
 
+use std::collections::HashMap;
+
 use ds_check::{
-    Analyzed, BinderFact, DefId, GenericCallBounds, InherentCallBounds, InstanceEnv, InstanceId,
-    MethodId, MethodOwner, Package, PlaceStep, PlaceStore, StoreIndex, TraitCall, TraitId, Ty,
-    TypeId, Universe, Val,
+    Analyzed, BinderFact, DefId, DotRes, GenericCallBounds, InherentCallBounds, InstanceEnv,
+    InstanceId, MethodId, MethodOwner, Package, PlaceStep, PlaceStore, Res, StoreIndex, TraitCall,
+    TraitId, Ty, TypeId, Universe, Val,
     type_of::{ComptimeLoop, CopyRecords},
 };
 use ds_diag::Span;
@@ -30,11 +32,13 @@ mod decode;
 
 /// The checked-records bundle's payload version. A later reshape bumps
 /// it; the template section's version stays put, since it treats the
-/// bytes as opaque.
-pub const RECORDS_VERSION: u8 = 1;
+/// bytes as opaque. Version 2 adds the body's name uses (the
+/// resolutions a replayed body resolves through) and the interpolation
+/// holes' show dispatches.
+pub const RECORDS_VERSION: u8 = 2;
 
 /// Why a body's checked-records bundle could not be decoded.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordsError {
     /// The payload is not a bundle this reader understands.
     Decode(&'static str),
@@ -57,10 +61,26 @@ pub enum RecordsError {
     },
 }
 
+/// The written parameter name to the consumer's own minted variable
+/// atom: the map a cross-package decode resolves the body's minted type
+/// variables through. A same-universe round trip carries none and
+/// resolves every name exactly.
+pub type VarMap = HashMap<String, TypeId>;
+
 impl std::fmt::Display for RecordsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Decode(why) => write!(f, "the checked-records bundle is malformed: {why}"),
+            Self::Unresolved {
+                kind: "type variable",
+                name,
+            } => {
+                write!(
+                    f,
+                    "the checked-records bundle names the type variable `{name}`, which this \
+                     body's own parameters do not name"
+                )
+            },
             Self::Unresolved { kind, name } => {
                 write!(
                     f,
@@ -78,6 +98,27 @@ impl std::fmt::Display for RecordsError {
 }
 
 impl std::error::Error for RecordsError {}
+
+impl RecordsError {
+    /// Whether the refusal names a declaration — a definition, a
+    /// method, a trait, an instance, a module alias — instead of an
+    /// atom. A replay's typed doors split on exactly this line: an
+    /// unbound declaration is the link surface's own refusal to own,
+    /// while an atom name nothing answers is the universe's.
+    #[must_use]
+    pub fn names_declaration(&self) -> bool {
+        matches!(
+            self,
+            Self::Unresolved {
+                kind: "definition" | "method" | "trait" | "instance" | "module alias",
+                ..
+            } | Self::Ambiguous {
+                kind: "definition" | "method" | "trait" | "instance" | "module alias",
+                ..
+            }
+        )
+    }
+}
 
 /// The key of one per-instance copy row: the walked fn's definition,
 /// the entering site's solved arguments, the copy path, and the span.
@@ -106,49 +147,56 @@ type NestedLoopRow<'a> = (
 #[derive(Clone, Debug, Default)]
 pub struct BodyRecords {
     /// The checked value of every expression, by span.
-    pub expr_types: std::collections::HashMap<Span, Val>,
+    pub expr_types: HashMap<Span, Val>,
     /// The affine fact of every local binder, by binder span.
-    pub binders: std::collections::HashMap<Span, BinderFact>,
+    pub binders: HashMap<Span, BinderFact>,
     /// The block-local `fn` declarations' own name spans.
     pub self_fns: std::collections::HashSet<Span>,
     /// The solved generic arguments of every generic call, by call span.
-    pub generic_calls: std::collections::HashMap<Span, Vec<Ty>>,
+    pub generic_calls: HashMap<Span, Vec<Ty>>,
     /// The solved dispatch of every trait-method call, by call span.
-    pub trait_calls: std::collections::HashMap<Span, TraitCall>,
+    pub trait_calls: HashMap<Span, TraitCall>,
     /// The selected inherent method of every inherent dot-call.
-    pub inherent_calls: std::collections::HashMap<Span, MethodId>,
+    pub inherent_calls: HashMap<Span, MethodId>,
     /// Every dot-call the field tier answered.
     pub field_calls: std::collections::HashSet<Span>,
     /// The runtime evidence a generic inherent call needs.
-    pub inherent_call_bounds: std::collections::HashMap<Span, InherentCallBounds>,
+    pub inherent_call_bounds: HashMap<Span, InherentCallBounds>,
     /// The runtime evidence a free generic call needs.
-    pub generic_call_bounds: std::collections::HashMap<Span, GenericCallBounds>,
+    pub generic_call_bounds: HashMap<Span, GenericCallBounds>,
     /// The solved tested type of every `is` expression.
-    pub is_tests: std::collections::HashMap<Span, Ty>,
+    pub is_tests: HashMap<Span, Ty>,
     /// The atom every directed label use resolved to.
-    pub directed_tags: std::collections::HashMap<Span, TypeId>,
+    pub directed_tags: HashMap<Span, TypeId>,
     /// The handled member set of every extraction handler site.
-    pub handler_handled: std::collections::HashMap<Span, Ty>,
+    pub handler_handled: HashMap<Span, Ty>,
     /// The member every dot-call's selection settled on.
-    pub method_selections: std::collections::HashMap<Span, MethodId>,
+    pub method_selections: HashMap<Span, MethodId>,
     /// The solved parameter types of every member call site.
-    pub member_call_params: std::collections::HashMap<Span, Vec<Ty>>,
+    pub member_call_params: HashMap<Span, Vec<Ty>>,
     /// The solved clause types of every clause-carrying member call.
-    pub member_call_clauses: std::collections::HashMap<Span, Vec<Ty>>,
+    pub member_call_clauses: HashMap<Span, Vec<Ty>>,
     /// The solved parameter types of every non-generic free fn call.
-    pub call_params: std::collections::HashMap<Span, Vec<Ty>>,
+    pub call_params: HashMap<Span, Vec<Ty>>,
     /// Every checked assignment place chain.
-    pub place_stores: std::collections::HashMap<Span, PlaceStore>,
+    pub place_stores: HashMap<Span, PlaceStore>,
+    /// Every interpolation hole's solved show dispatch, by the hole's
+    /// own span.
+    pub hole_show: HashMap<Span, MethodId>,
+    /// Every name use's resolution inside the body, in span order: the
+    /// rows a replayed body's own paths resolve through, since the
+    /// producer's resolution table is not the consumer's.
+    pub resolutions: Vec<(Span, Res)>,
     /// The per-copy records of the written `for comptime` bodies.
-    pub comptime_records: std::collections::HashMap<(Vec<u32>, Span), CopyRecords>,
+    pub comptime_records: HashMap<(Vec<u32>, Span), CopyRecords>,
     /// The projected fields of every written `for comptime` loop.
-    pub comptime_loops: std::collections::HashMap<Span, ComptimeLoop>,
+    pub comptime_loops: HashMap<Span, ComptimeLoop>,
     /// The per-copy records of the per-instance `for comptime` expansions.
-    pub comptime_instance_records: std::collections::HashMap<InstanceCopyKey, CopyRecords>,
+    pub comptime_instance_records: HashMap<InstanceCopyKey, CopyRecords>,
     /// The projected fields of every per-instance expansion.
-    pub comptime_instance_loops: std::collections::HashMap<InstanceLoopKey, ComptimeLoop>,
+    pub comptime_instance_loops: HashMap<InstanceLoopKey, ComptimeLoop>,
     /// The projected fields of every nested `fields(...)` loop.
-    pub comptime_nested_loops: std::collections::HashMap<NestedLoopKey, ComptimeLoop>,
+    pub comptime_nested_loops: HashMap<NestedLoopKey, ComptimeLoop>,
 }
 
 // ---- the wire form -------------------------------------------------------
@@ -176,6 +224,8 @@ struct RecordsData {
     member_call_clauses: Vec<SpanSetsData>,
     call_params: Vec<SpanSetsData>,
     place_stores: Vec<SpanPlaceStoreData>,
+    hole_show: Vec<SpanMethodData>,
+    resolutions: Vec<SpanResData>,
     comptime_records: Vec<CopyRowData>,
     comptime_loops: Vec<LoopRowData>,
     comptime_instance_records: Vec<InstanceCopyRowData>,
@@ -329,6 +379,72 @@ struct TraitCallData {
 struct SpanPlaceStoreData {
     at: Span,
     store: PlaceStoreData,
+}
+
+/// One span-keyed name use: the resolution the producer's resolver
+/// recorded at the use, every definition and method by name.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct SpanResData {
+    at: Span,
+    res: ResRowData,
+}
+
+/// One name use's resolution, name-mapped.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+enum ResRowData {
+    /// A package-level definition, by name, in the namespace the
+    /// producer's resolver bound through: a package keeps one name
+    /// table per namespace, so a tag and a fn may share one label and
+    /// the row must say which table answers it.
+    Def {
+        /// The definition's name.
+        name: u32,
+        /// Whether the use resolved through the type namespace.
+        type_ns: bool,
+    },
+    /// A local binder; `bind` is the introducing binder's span.
+    Local {
+        /// The introducing binder's span.
+        bind: Span,
+    },
+    /// The `Trait::f` escape hatch: the member by owner and name.
+    TraitMethod(MethodRefData),
+    /// The dot-call method position's resolution.
+    Dot(DotResRowData),
+    /// The `.err(h)`/`.ok(h)` handler surface form.
+    Handler,
+    /// A module alias an import bound, by the alias's spelling.
+    Module(u32),
+}
+
+/// One dot-call resolution, name-mapped.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+enum DotResRowData {
+    /// The free tier won: the winning definition and the parameter the
+    /// receiver feeds.
+    Free {
+        /// The winning definition, by name.
+        func: u32,
+        /// The fed parameter's index.
+        fed_param: u32,
+    },
+    /// The registered method candidates, by owner and name.
+    Methods {
+        /// The candidates in declaration order.
+        candidates: Vec<MethodRefData>,
+    },
+    /// The type-keyed tier's candidates, by owner and name.
+    Static {
+        /// The candidates in declaration order.
+        candidates: Vec<MethodRefData>,
+    },
+    /// The receiver is a module alias: the member's definition by name.
+    Module {
+        /// The linked member's definition, by name.
+        func: u32,
+    },
+    /// The indirect field-call reading.
+    Field,
 }
 
 /// One assignment place chain.
@@ -519,6 +635,21 @@ pub fn body_records(analyzed: &Analyzed, body: Span) -> BodyRecords {
             .into_iter()
             .map(|(at, store)| (at, store.clone()))
             .collect(),
+        hole_show: span_rows(checked.hole_show_dispatches.iter(), body)
+            .into_iter()
+            .map(|(at, id)| (at, *id))
+            .collect(),
+        resolutions: analyzed
+            .resolutions
+            .get(body.file.as_u32() as usize)
+            .map(|res| {
+                res.uses()
+                    .iter()
+                    .filter(|(at, _)| inside(body, *at))
+                    .map(|(at, res)| (*at, res.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
         comptime_records: checked
             .comptime_records
             .iter()
@@ -693,6 +824,43 @@ fn method_data(package: &Package, names: &mut Names, id: MethodId) -> MethodRefD
     MethodRefData {
         owner,
         name: names.intern(&method.name),
+    }
+}
+
+/// One name use's name-mapped resolution: the definitions and methods
+/// by name, a module alias by its spelling.
+fn res_row(res: &Res, package: &Package, names: &mut Names) -> ResRowData {
+    match res {
+        Res::Def(def) => ResRowData::Def {
+            name: def_of(package, names, *def),
+            type_ns: crate::encode::type_namespaced(package.def(*def).kind),
+        },
+        Res::Local { bind } => ResRowData::Local { bind: *bind },
+        Res::TraitMethod(method) => ResRowData::TraitMethod(method_data(package, names, *method)),
+        Res::Dot(dot) => ResRowData::Dot(match dot {
+            DotRes::Free { func, fed_param } => DotResRowData::Free {
+                func: def_of(package, names, *func),
+                fed_param: u32::try_from(*fed_param).expect("fed parameter fits u32"),
+            },
+            DotRes::Methods { candidates } => DotResRowData::Methods {
+                candidates: candidates
+                    .iter()
+                    .map(|id| method_data(package, names, *id))
+                    .collect(),
+            },
+            DotRes::Static { candidates } => DotResRowData::Static {
+                candidates: candidates
+                    .iter()
+                    .map(|id| method_data(package, names, *id))
+                    .collect(),
+            },
+            DotRes::Module { func } => DotResRowData::Module {
+                func: def_of(package, names, *func),
+            },
+            DotRes::Field => DotResRowData::Field,
+        }),
+        Res::Handler => ResRowData::Handler,
+        Res::Module(module) => ResRowData::Module(names.intern(package.module_alias(*module))),
     }
 }
 
@@ -1019,6 +1187,21 @@ fn records_data(
         store: store_data(universe, names, &store),
     })
     .collect();
+    let hole_show = sorted_rows(records.hole_show.iter().map(|(at, id)| (*at, *id)))
+        .into_iter()
+        .map(|(at, id)| SpanMethodData {
+            at,
+            method: method_data(package, names, id),
+        })
+        .collect();
+    let resolutions = records
+        .resolutions
+        .iter()
+        .map(|(at, res)| SpanResData {
+            at: *at,
+            res: res_row(res, package, names),
+        })
+        .collect();
     let comptime_records = copy_rows(records, names, universe, package, env);
     let comptime_loops = loop_rows(records, names, universe);
     let comptime_instance_records = instance_copy_rows(records, names, universe, package, env);
@@ -1044,6 +1227,8 @@ fn records_data(
         member_call_clauses,
         call_params,
         place_stores,
+        hole_show,
+        resolutions,
         comptime_records,
         comptime_loops,
         comptime_instance_records,
@@ -1222,11 +1407,17 @@ fn nested_loop_rows(
 /// universe, package, and instance environment. Every name must resolve:
 /// a record naming a producer declaration the consumer's link surface
 /// does not bind refuses here rather than lowering over a wrong word.
+/// `vars` carries the body's own parameter names to the consumer's
+/// minted variable atoms over a cross-package decode — every `$`-spelled
+/// name resolves through it and nothing else, so a producer-internal
+/// variable refuses instead of landing on a same-spelled atom; `None`
+/// is the same-universe round trip, every name resolving exactly.
 pub fn decode_records(
     bytes: &[u8],
     universe: &mut Universe,
     package: &Package,
     instances: &InstanceEnv,
+    vars: Option<&VarMap>,
 ) -> Result<BodyRecords, RecordsError> {
     let Some((&version, payload)) = bytes.split_first() else {
         return Err(RecordsError::Decode("an empty bundle"));
@@ -1236,7 +1427,124 @@ pub fn decode_records(
     }
     let data: RecordsData = postcard::from_bytes(payload)
         .map_err(|_| RecordsError::Decode("the payload does not decode"))?;
-    decode::resolve(&data, universe, package, instances)
+    decode::resolve(&data, universe, package, instances, vars)
+}
+
+/// Rebases one decoded body's records onto another compile's file
+/// space: every span key and every span a value carries (a place
+/// chain's root binder, a loop's record binder, a trait call's impl
+/// site, a name use's local binder) maps through `map`. The producer's
+/// file ids name its own registry, so a consumer re-registers the
+/// declaring files and rewrites both halves — the tree beside these
+/// records takes the same map.
+pub fn rebase_records(records: &mut BodyRecords, map: &impl Fn(Span) -> Span) {
+    let span = |at: &Span| map(*at);
+    records.expr_types = take_mapped(&mut records.expr_types, span);
+    records.binders = take_mapped(&mut records.binders, span);
+    records.self_fns = take_set(&mut records.self_fns, span);
+    records.field_calls = take_set(&mut records.field_calls, span);
+    records.generic_calls = take_mapped(&mut records.generic_calls, span);
+    records.trait_calls = records
+        .trait_calls
+        .iter()
+        .map(|(at, call)| {
+            (map(*at), TraitCall {
+                impl_site: call.impl_site.map(map),
+                ..call.clone()
+            })
+        })
+        .collect();
+    records.inherent_calls = take_mapped(&mut records.inherent_calls, span);
+    records.inherent_call_bounds = take_mapped(&mut records.inherent_call_bounds, span);
+    records.generic_call_bounds = take_mapped(&mut records.generic_call_bounds, span);
+    records.is_tests = take_mapped(&mut records.is_tests, span);
+    records.directed_tags = take_mapped(&mut records.directed_tags, span);
+    records.handler_handled = take_mapped(&mut records.handler_handled, span);
+    records.method_selections = take_mapped(&mut records.method_selections, span);
+    records.member_call_params = take_mapped(&mut records.member_call_params, span);
+    records.member_call_clauses = take_mapped(&mut records.member_call_clauses, span);
+    records.call_params = take_mapped(&mut records.call_params, span);
+    records.hole_show = take_mapped(&mut records.hole_show, span);
+    records.place_stores = records
+        .place_stores
+        .iter()
+        .map(|(at, store)| {
+            (map(*at), PlaceStore {
+                binder: map(store.binder),
+                ..store.clone()
+            })
+        })
+        .collect();
+    for (_, res) in records.resolutions.iter_mut() {
+        if let Res::Local { bind } = res {
+            *bind = map(*bind);
+        }
+    }
+    for (at, _) in records.resolutions.iter_mut() {
+        *at = map(*at);
+    }
+    records.comptime_records = records
+        .comptime_records
+        .iter()
+        .map(|((path, at), rec)| ((path.clone(), map(*at)), rec.clone()))
+        .collect();
+    records.comptime_loops = records
+        .comptime_loops
+        .iter()
+        .map(|(at, looped)| {
+            (map(*at), ComptimeLoop {
+                binder: map(looped.binder),
+                ..looped.clone()
+            })
+        })
+        .collect();
+    records.comptime_instance_records = records
+        .comptime_instance_records
+        .iter()
+        .map(|((def, args, path, at), rec)| {
+            (
+                (*def, std::rc::Rc::clone(args), path.clone(), map(*at)),
+                rec.clone(),
+            )
+        })
+        .collect();
+    records.comptime_instance_loops = records
+        .comptime_instance_loops
+        .iter()
+        .map(|((def, args, at), looped)| {
+            ((*def, std::rc::Rc::clone(args), map(*at)), ComptimeLoop {
+                binder: map(looped.binder),
+                ..looped.clone()
+            })
+        })
+        .collect();
+    records.comptime_nested_loops = records
+        .comptime_nested_loops
+        .iter()
+        .map(|((scope, path, at), looped)| {
+            ((scope.clone(), path.clone(), map(*at)), ComptimeLoop {
+                binder: map(looped.binder),
+                ..looped.clone()
+            })
+        })
+        .collect();
+}
+
+/// One span-keyed table rebuilt over the map (a `HashMap` cannot map
+/// in place when keys collide, and the rebase keeps rows distinct the
+/// producer's span space already proved distinct).
+fn take_mapped<V>(table: &mut HashMap<Span, V>, map: impl Fn(&Span) -> Span) -> HashMap<Span, V> {
+    std::mem::take(table)
+        .into_iter()
+        .map(|(at, value)| (map(&at), value))
+        .collect()
+}
+
+fn take_set(
+    set: &mut std::collections::HashSet<Span>,
+    map: impl Fn(&Span) -> Span,
+) -> std::collections::HashSet<Span> {
+    std::mem::take(set).into_iter().map(|at| map(&at)).collect()
 }
 
 #[cfg(test)]

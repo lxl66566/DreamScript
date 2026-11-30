@@ -36,7 +36,7 @@ impl<'a> FnLower<'a, '_, '_> {
         if let [_head, tail] = path.segments.as_slice()
             && let Some(atom) = self.directed_tag(tail.span)
             && matches!(
-                self.res.get(tail.span),
+                self.res().get(tail.span),
                 Some(Res::Def(def))
                     if matches!(
                         self.analyzed.package.def(*def).kind,
@@ -72,21 +72,22 @@ impl<'a> FnLower<'a, '_, '_> {
                 "qualified paths are not in the M3 contract",
             ));
         };
-        match self.res.get(span) {
+        let hit = self.res().get(span).cloned();
+        match hit {
             Some(Res::Local { bind }) => {
                 // the checker's use site: the RC death test compares
                 // against the binder's last-use facts at exactly this span
-                self.rc.use_of(*bind, only.span);
-                match self.binders.get(bind).cloned() {
+                self.rc.use_of(bind, only.span);
+                match self.binders.get(&bind).cloned() {
                     Some(place) => Ok(place),
                     // a block-local `fn`'s own name inside its own frame:
                     // no slot binds it, the use reads the fn's own word
-                    None if self.analyzed.checked.self_fns.contains(bind) => self.self_fn_word(),
+                    None if self.self_fn_name(&bind) => self.self_fn_word(),
                     None => Err(self.missing_binder(span)),
                 }
             },
             Some(Res::Def(def)) => {
-                let kind = self.analyzed.package.def(*def).kind;
+                let kind = self.analyzed.package.def(def).kind;
                 match kind {
                     ds_check::DefKind::Tag | ds_check::DefKind::Case => {
                         // The directed probe may resolve a bare
@@ -99,7 +100,7 @@ impl<'a> FnLower<'a, '_, '_> {
                             .directed_tags
                             .get(&only.span)
                             .copied()
-                            .or_else(|| self.analyzed.decls.atoms.get(def).copied())
+                            .or_else(|| self.analyzed.decls.atoms.get(&def).copied())
                             .ok_or_else(|| mismatch("a tag construction"))?;
                         // A generic enum's bare case constructs the
                         // application's whole union span: the value's
@@ -129,7 +130,7 @@ impl<'a> FnLower<'a, '_, '_> {
                         // the literal a user would have written — the same
                         // word shapes and RC treatment the owning module's
                         // own literal lowering gives it.
-                        if let Some(fact) = self.analyzed.decls.foreign_consts.get(def).cloned() {
+                        if let Some(fact) = self.analyzed.decls.foreign_consts.get(&def).cloned() {
                             return self.embed_const_fact(fact, ty, span);
                         }
                         // A free generic fn holds no callable word: a call
@@ -138,7 +139,7 @@ impl<'a> FnLower<'a, '_, '_> {
                         // only direct calls, so the value use refuses ahead
                         // of the table lookup — whether the plan holds a
                         // ONE body for it or not.
-                        if self.plan.generic_fn(*def).is_some() {
+                        if self.plan.generic_fn(def).is_some() {
                             return Err(LowerError::unsupported(
                                 span,
                                 "a generic function value",
@@ -158,12 +159,12 @@ impl<'a> FnLower<'a, '_, '_> {
                         // (never through a frame push) and generics stage
                         // evidence words per call site, so neither has a
                         // callable word.
-                        if let Some(index) = self.plan.index_of(*def) {
+                        if let Some(index) = self.plan.index_of(def) {
                             // an evaluation site's planned body is the
                             // fenced run's, never a callable word: a
                             // value use keeps the top-level refusal the
                             // unplanned spelling always answered
-                            if self.plan.const_defs.contains(def) {
+                            if self.plan.const_defs.contains(&def) {
                                 return Err(LowerError::unsupported(
                                     span,
                                     "a top-level value",
@@ -196,7 +197,7 @@ impl<'a> FnLower<'a, '_, '_> {
                             })
                         } else if kind == ds_check::DefKind::Fn
                             || self
-                                .def_type(*def)?
+                                .def_type(def)?
                                 .is_some_and(|ty| fn_sig_of(self.universe(), ty).is_some())
                         {
                             // a bodied fn that did not plan (a `var`-bound
