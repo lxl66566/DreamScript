@@ -122,8 +122,9 @@ fn write_root(work: &Path, manifest: &str, source: &str) -> PathBuf {
     root.join("app.ds")
 }
 
-/// The reader's rows: the quoted key, the reopened `[owner]` header
-/// accumulating after its nested `[owner.tags]`, the datetime literal
+/// The reader's rows: the quoted key, the `[owner]` super-table header
+/// defined after its nested `[owner.tags]` (the legal implicit-parent
+/// reopen form), the datetime literal
 /// riding as a string, the underscore integer, the multiline array with
 /// its trailing comma, the inline tables nested, the literal string,
 /// and the face bridge (int/byte/u32 over the numbers, char/float/bytes
@@ -221,10 +222,10 @@ fn the_toml_reader_crosses_the_driver_package() {
             "}\n",
             "\n",
             "fn main() -> int {\n",
-            "  const text = \"title = \\\"slice one\\\"\\n\\\"the key\\\" = 9\\n[owner]\\nname = \
-             'ada'\\nborn = 1979-05-27T07:32:00Z\\n[owner.tags]\\ncount = 1_000\\nnums = [ \
-             1.5,\\n  2.0, ]\\non = true\\n[owner]\\nlate = 'second visit'\\n[owner.nest]\\ndeep \
-             = { a = 3, b = { c = \\\"inner\\\" } }\\n\"\n",
+            "  const text = \"title = \\\"slice one\\\"\\n\\\"the key\\\" = 9\\n[owner.tags]\\ncount \
+             = 1_000\\nnums = [ 1.5,\\n  2.0, ]\\non = true\\n[owner]\\nname = 'ada'\\nborn = \
+             1979-05-27T07:32:00Z\\nlate = 'second visit'\\n[owner.nest]\\ndeep = { a = 3, b = \
+             { c = \\\"inner\\\" } }\\n\"\n",
             "  match parse_toml(text) {\n",
             "    parse_err { pos } => println(\"parse_err:${pos}\")\n",
             "    d => {\n",
@@ -284,6 +285,268 @@ const DERIVE_GOLDEN: &str = concat!(
     "spin3s\n",
 );
 
+/// The grammar extensions' doc: two `[[fruit]]` elements with one
+/// sub-table each beside plain arrays that stay inline.
+const EXT_DOC: &str = concat!(
+    "empty = []\n",
+    "plain = [1, 2]\n",
+    "ml_basic = \"\"\"\n",
+    "first \"line\"\n",
+    "second line\"\"\"\n",
+    "ml_lit = '''\n",
+    "raw 'quoted' here\n",
+    "'''\n",
+    "ml_trim = \"\"\"\\\n",
+    "  trimmed \\\n",
+    "  lines\"\"\"\n",
+    "ml_quotes = \"\"\"a\"\"\"\"\n",
+    "hex = 0x1F\n",
+    "oct = 0o755\n",
+    "bin = 0b1010\n",
+    "neg_inf = -inf\n",
+    "pos_inf = +inf\n",
+    "word_inf = inf\n",
+    "word_nan = nan\n",
+    "pnan = +nan\n",
+    "[[fruit]]\n",
+    "name = \"apple\"\n",
+    "[fruit.physical]\n",
+    "color = \"red\"\n",
+    "[[fruit]]\n",
+    "name = \"banana\"\n",
+    "[fruit.physical]\n",
+    "color = \"yellow\"\n",
+);
+
+/// One document's spelling as the body of a ds string literal (the
+/// grammar's own escapes kept, newlines and quotes ds-escaped).
+fn ds_literal(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+}
+
+/// The grammar extension rows: table-array headers reading as arrays
+/// of tables (each repeated header appending one element, the rows and
+/// sub-headers below belonging to that element alone) with the writer
+/// rendering arrays of tables as repeated headers while an array of
+/// non-table values stays inline; the multiline string spellings with
+/// the delimiting newline trimmed, the line-ending backslash trimming
+/// the blanks after it, the delimiting quotes kept beside the closing
+/// delimiter, and an unterminated one refusing at the text's end; the
+/// implicit parent's header defined afterwards staying the legal
+/// reopen form; the strict key rules refusing — a repeated key, a
+/// repeated explicit header, a plain header over an established
+/// array, a header into an inline table, and a header naming a dotted
+/// key's table; the number grammar over the radix prefixes (the
+/// writer rendering the read values back as decimals, an overflow
+/// refusing at its digit, an out-of-base digit refusing where the
+/// digits were required) and the `inf`/`nan` words with their signs
+/// (the writer's non-finite spellings honest through the reader, so
+/// the round trip keeps the value); and the depth budget still
+/// refusing a hostile nested array at its cap.
+#[test]
+fn the_toml_grammar_extensions_read_and_write_back() {
+    let work = temp_dir("ext");
+    let toml_id = install_toml(&work);
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@toml = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{toml_id}\" }}\n"
+    );
+    let source = format!(
+        concat!(
+            "import @toml (toml, parse_toml, to_toml)\n",
+            "\n",
+            "fn member (d: toml, key: string) -> toml {{\n",
+            "  const m = d.dec_member(key)\n",
+            "  if m is none {{ toml.default() }} else {{ m }}\n",
+            "}}\n",
+            "\n",
+            "fn cell (d: toml, key: string) -> string {{\n",
+            "  const m = member(d, key)\n",
+            "  match m.dec_string() {{\n",
+            "    parse_err => match m.dec_int() {{\n",
+            "      parse_err => match m.dec_bool() {{\n",
+            "        parse_err => \"?\"\n",
+            "        b => str(b)\n",
+            "      }}\n",
+            "      n => str(n)\n",
+            "    }}\n",
+            "    s => s\n",
+            "  }}\n",
+            "}}\n",
+            "\n",
+            "fn val (v: int | parse_err) -> int {{\n",
+            "  match v {{ parse_err => 0, n => n }}\n",
+            "}}\n",
+            "fn sval (v: string | parse_err) -> string {{\n",
+            "  match v {{ parse_err => \"?\", s => s }}\n",
+            "}}\n",
+            "\n",
+            "fn mls (d: toml) -> () {{\n",
+            "  println(\"b:${{sval(member(d, \"ml_basic\").dec_string())}}\")\n",
+            "  println(\"l:${{sval(member(d, \"ml_lit\").dec_string())}}\")\n",
+            "  println(\"t:${{sval(member(d, \"ml_trim\").dec_string())}}\")\n",
+            "  println(\"q:${{sval(member(d, \"ml_quotes\").dec_string())}}\")\n",
+            "}}\n",
+            "\n",
+            "fn fval (v: float | parse_err) -> float {{\n",
+            "  match v {{ parse_err => 0.0, f => f }}\n",
+            "}}\n",
+            "\n",
+            "fn nums (d: toml) -> () {{\n",
+            "  println(\"n:${{str(val(member(d, \"hex\").dec_int()))}}:${{str(val(member(d, \"oct\").dec_int()))}}:${{str(val(member(d, \"bin\").dec_int()))}}\")\n",
+            "  println(\"f:${{str(fval(member(d, \"neg_inf\").dec_float()))}}:${{str(fval(member(d, \"pos_inf\").dec_float()))}}:${{str(fval(member(d, \"word_inf\").dec_float()))}}\")\n",
+            "  println(\"g:${{str(fval(member(d, \"word_nan\").dec_float()))}}:${{str(fval(member(d, \"pnan\").dec_float()))}}\")\n",
+            "}}\n",
+            "\n",
+            "fn deep (n: int) -> string {{\n",
+            "  var out = \"x = \"\n",
+            "  var i = 0\n",
+            "  while i < n {{\n",
+            "    out = out + \"[\"\n",
+            "    i += 1\n",
+            "  }}\n",
+            "  var j = 0\n",
+            "  while j < n {{\n",
+            "    out = out + \"]\"\n",
+            "    j += 1\n",
+            "  }}\n",
+            "  out\n",
+            "}}\n",
+            "\n",
+            "fn fruits (d: toml) -> () {{\n",
+            "  match member(d, \"fruit\").dec_array() {{\n",
+            "    parse_err => println(\"fs_err\")\n",
+            "    xs => {{\n",
+            "      println(\"fruit:${{str(xs.len())}}\")\n",
+            "      const a = xs.get(0).unwrap_or(toml.default())\n",
+            "      println(\"f0:${{cell(a, \"name\")}}:${{cell(member(a, \"physical\"), \
+             \"color\")}}\")\n",
+            "      const b = xs.get(1).unwrap_or(toml.default())\n",
+            "      println(\"f1:${{cell(b, \"name\")}}:${{cell(member(b, \"physical\"), \
+             \"color\")}}\")\n",
+            "    }}\n",
+            "  }}\n",
+            "}}\n",
+            "\n",
+            "fn rt (text: string, label: string) -> () {{\n",
+            "  match parse_toml(text) {{\n",
+            "    parse_err {{ pos }} => println(\"${{label}}err:${{pos}}\")\n",
+            "    d => match to_toml(d) {{\n",
+            "      parse_err {{ pos }} => println(\"${{label}}w:${{pos}}\")\n",
+            "      out => {{\n",
+            "        print(out)\n",
+            "        match parse_toml(out) {{\n",
+            "          parse_err {{ pos }} => println(\"${{label}}r:${{pos}}\")\n",
+            "          back => match to_toml(back) {{\n",
+            "            parse_err {{ pos }} => println(\"${{label}}w2:${{pos}}\")\n",
+            "            out2 => println(\"${{label}}rt:${{str(out2 == out)}}\")\n",
+            "          }}\n",
+            "        }}\n",
+            "      }}\n",
+            "    }}\n",
+            "  }}\n",
+            "}}\n",
+            "\n",
+            "fn refuse (text: string, label: string) -> () {{\n",
+            "  match parse_toml(text) {{\n",
+            "    parse_err {{ pos }} => println(\"${{label}}:${{pos}}\")\n",
+            "    d => println(\"${{label}}ok\")\n",
+            "  }}\n",
+            "}}\n",
+            "\n",
+            "fn main() -> int {{\n",
+            "  const doc = \"{doc}\"\n",
+            "  match parse_toml(doc) {{\n",
+            "    parse_err {{ pos }} => println(\"docerr:${{pos}}\")\n",
+            "    d => {{\n",
+            "      fruits(d)\n",
+            "      mls(d)\n",
+            "      nums(d)\n",
+            "    }}\n",
+            "  }}\n",
+            "  rt(doc, \"doc\")\n",
+            "  refuse(\"a = 1\\na = 2\\n\", \"dup\")\n",
+            "  refuse(\"[t]\\nx = 1\\n[t]\\ny = 2\\n\", \"duph\")\n",
+            "  rt(\"[a.b]\\nx = 1\\n[a]\\ny = 2\\n\", \"re\")\n",
+            "  refuse(\"[[a]]\\nx = 1\\n[a]\\ny = 2\\n\", \"clash\")\n",
+            "  refuse(\"x = {{ a = 1 }}\\n[x.b]\\nz = 3\\n\", \"inline\")\n",
+            "  refuse(\"[t]\\na.b = 1\\n[t.a]\\nz = 2\\n\", \"dotted\")\n",
+            "  refuse(deep(300), \"deep\")\n",
+            "  refuse(\"x = 0o8\\n\", \"oct8\")\n",
+            "  refuse(\"x = \\\"\\\"\\\"abc\", \"ml\")\n",
+            "  0\n",
+            "}}\n",
+        ),
+        doc = ds_literal(EXT_DOC),
+    );
+    let entry = write_root(&work, &manifest, &source);
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let cache = test_cache();
+    let (ok, out, err) = ds_env(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the grammar extension run exits 0 (stderr: {err})");
+    assert_eq!(out, EXT_GOLDEN);
+    let (warm_ok, warm_out, warm_err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(warm_ok, "the warm run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the second run serves the cold run's artifact (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, out, "the served run answers the cold bytes");
+}
+
+/// The extension rows' golden: the two elements' cells, the writer's
+/// sectioned rendering with the repeated `[[fruit]]` headers and the
+/// inline plain arrays, the rewrite of the reparsed text agreeing
+/// byte-for-byte, the implicit-parent reopen accumulating, and the
+/// strict-key refusals at their row offsets.
+const EXT_GOLDEN: &str = concat!(
+    "fruit:2\n",
+    "f0:apple:red\n",
+    "f1:banana:yellow\n",
+    "b:first \"line\"\nsecond line\n",
+    "l:raw 'quoted' here\n\n",
+    "t:trimmed lines\n",
+    "q:a\"\n",
+    "n:31:493:10\n",
+    "f:-inf:inf:inf\n",
+    "g:NaN:NaN\n",
+    "empty = []\n",
+    "plain = [1, 2]\n",
+    "ml_basic = \"first \\\"line\\\"\\nsecond line\"\n",
+    "ml_lit = \"raw 'quoted' here\\n\"\n",
+    "ml_trim = \"trimmed lines\"\n",
+    "ml_quotes = \"a\\\"\"\n",
+    "hex = 31\n",
+    "oct = 493\n",
+    "bin = 10\n",
+    "neg_inf = -inf\n",
+    "pos_inf = inf\n",
+    "word_inf = inf\n",
+    "word_nan = nan\n",
+    "pnan = nan\n",
+    "[[fruit]]\n",
+    "name = \"apple\"\n",
+    "[fruit.physical]\n",
+    "color = \"red\"\n",
+    "[[fruit]]\n",
+    "name = \"banana\"\n",
+    "[fruit.physical]\n",
+    "color = \"yellow\"\n",
+    "docrt:true\n",
+    "dup:6\n",
+    "duph:10\n",
+    "[a]\n",
+    "y = 2\n",
+    "[a.b]\n",
+    "x = 1\n",
+    "rert:true\n",
+    "clash:12\n",
+    "inline:14\n",
+    "dotted:12\n",
+    "deep:261\n",
+    "oct8:6\n",
+    "ml:10\n",
+);
 /// The `#[derive(to_toml, from_toml)]` pair crosses the package seam
 /// like the wiredrv shape's did: the producer package derives over the
 /// driver's document type, the consumer constructs, encodes through

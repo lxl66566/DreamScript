@@ -9,12 +9,22 @@
 // row). The number split keeps the json face's discipline (an
 // in-range integer literal answers an int, every other numeric
 // literal a float, the two never narrowing into each other). This
-// cut carries datetime text as a string and spells its first-cut
-// limits here: basic and literal strings stay single-line,
-// hex/octal/binary integer prefixes, `inf`/`nan` words, multiline
-// strings, `[[a]]` table-array headers, duplicate-key strictness,
-// and the space-separated legacy datetime form are refused; a
-// reopened header or a repeated key overwrites.
+// cut carries datetime text as a string and spells its limits
+// here: the space-separated legacy datetime form is refused. The
+// multiline `"""` and `'''` string spellings read (the delimiting
+// newline and the line-ending backslash trimming, up to two quotes
+// beside the closing delimiter) beside the single-line ones, and the
+// number token reads the `0x`/`0o`/`0b` prefixes with an overflow
+// refusing at its digit, and the `inf`/`nan` words with their signs
+// (the writer spelling the non-finite values back through the same
+// words, so their round trip keeps the value).
+// Table-array headers read with the writer rendering arrays of
+// tables as repeated headers (an array of non-table values staying
+// inline), and the key rules follow TOML's own spec: a repeated
+// key in one table refuses, an explicitly-defined table header
+// may not repeat, an implicitly-created one may be defined
+// afterwards, and a dotted key's table may gain sub-tables but
+// never a header of its own.
 
 // The TOML document value: one case per grammar shape, the shape's
 // payload beside it.
@@ -41,7 +51,15 @@ struct toml_step { value: toml, next: int }
 // The string and key readers' own steps.
 struct toml_text { value: string, next: int }
 
+// One escape step's answer: the grown parts and the position past it.
+struct toml_scan { parts: list[string], next: int }
+
 struct toml_path { path: list[string], next: int }
+
+// One header row's own scan: the path between its brackets, whether
+// the double bracket named a table array, and the position past the
+// row's newline.
+struct toml_head { path: list[string], array: bool, next: int }
 
 // The construction helpers: one per grammar shape, the qualified case
 // construction spelling each payload.
@@ -163,6 +181,68 @@ fn toml_simple_escape(e: char) -> string | none {
   if e == '"' { "\"" } else if e == '\\' { "\\" } else if e == 'b' { "\u{8}" } else if e == 'f' { "\u{c}" } else if e == 'n' { "\n" } else if e == 'r' { "\r" } else if e == 't' { "\t" } else { none }
 }
 
+// One escape inside a basic string, `i` at the backslash: the simple
+// escapes and \u's four or \U's eight hex digits decode, a
+// line-ending backslash (multiline strings alone) trimming the blanks
+// and newlines after it. Answers the grown parts and the position
+// past the escape.
+fn toml_unescape(text: string, i: int, parts: list[string], multiline: bool) -> toml_scan | parse_err {
+  var out = parts
+  const e = text.char_at(i + 1)
+  if e is none { return parse_err(pos: i + 1) }
+  if e == 'u' {
+    const code = toml_hex(text, i + 2, 4)?
+    const ch = char_of(code).ok_or(parse_err(pos: i + 2))?
+    out.push("$ch")
+    ()
+    toml_scan { parts: out, next: i + 6 }
+  } else if e == 'U' {
+    const code = toml_hex(text, i + 2, 8)?
+    const ch = char_of(code).ok_or(parse_err(pos: i + 2))?
+    out.push("$ch")
+    ()
+    toml_scan { parts: out, next: i + 10 }
+  } else if multiline && (e == ' ' || e == '\t' || e == '\r' || e == '\n') {
+    var j = i + 1
+    var ended = false
+    var closing = true
+    while closing {
+      if j < text.len() {
+        const w = text.char_at(j)
+        if w is char && (w == ' ' || w == '\t' || w == '\r') {
+          j += 1
+        } else if w is char && w == '\n' {
+          ended = true
+          j += 1
+          closing = false
+          ()
+        } else {
+          return parse_err(pos: j)
+        }
+      } else {
+        closing = false
+      }
+    }
+    if !ended { return parse_err(pos: i + 1) }
+    var skipping = true
+    while skipping {
+      if j < text.len() {
+        const w = text.char_at(j)
+        if w is char && (w == ' ' || w == '\t' || w == '\n' || w == '\r') { j += 1 } else { skipping = false }
+      } else {
+        skipping = false
+      }
+    }
+    toml_scan { parts: out, next: j }
+  } else {
+    const d = toml_simple_escape(e)
+    if d is none { return parse_err(pos: i + 1) }
+    out.push(d)
+    ()
+    toml_scan { parts: out, next: i + 2 }
+  }
+}
+
 // One basic string's content, `at` past the opening quote: raw runs
 // push verbatim, the simple escapes and \u's four or \U's eight hex
 // digits decode, and a raw newline refuses. Answers the decoded
@@ -181,31 +261,15 @@ fn toml_basic(text: string, at: int) -> toml_text | parse_err {
       }
       return toml_text { value: toml_join(parts), next: i + 1 }
     } else if c == '\\' {
-      const e = text.char_at(i + 1)
       if i > start {
         parts.push(text.substring(start, i).unwrap_or(""))
         ()
       }
-      if e is none { return parse_err(pos: i + 1) }
-      if e == 'u' {
-        const code = toml_hex(text, i + 2, 4)?
-        const ch = char_of(code).ok_or(parse_err(pos: i + 2))?
-        parts.push("$ch")
-        i = i + 6
-        start = i
-      } else if e == 'U' {
-        const code = toml_hex(text, i + 2, 8)?
-        const ch = char_of(code).ok_or(parse_err(pos: i + 2))?
-        parts.push("$ch")
-        i = i + 10
-        start = i
-      } else {
-        const d = toml_simple_escape(e)
-        if d is none { return parse_err(pos: i + 1) }
-        parts.push(d)
-        i = i + 2
-        start = i
-      }
+      const step = toml_unescape(text, i, parts, false)
+      if step is parse_err { return step }
+      parts = step.parts
+      i = step.next
+      start = i
     } else if c == '\n' || c == '\r' {
       return parse_err(pos: i)
     } else {
@@ -225,6 +289,81 @@ fn toml_literal(text: string, at: int) -> toml_text | parse_err {
     if c == '\'' { return toml_text { value: text.substring(at, i).unwrap_or(""), next: i + 1 } }
     if c == '\n' || c == '\r' { return parse_err(pos: i) }
     i += 1
+  }
+  parse_err(pos: text.len())
+}
+
+// One multiline basic string's content, `at` past the opening three
+// quotes: the newline right after the opening quotes is trimmed, the
+// escapes decode as the single-line spelling does, a backslash before
+// the line's end trims the blanks and newlines after it, and up to
+// two raw quotes may stand beside the closing delimiter. Answers the
+// decoded string and the position past the closing quotes.
+fn toml_ml_basic(text: string, at: int) -> toml_text | parse_err {
+  var parts = list[string]()
+  var i = at
+  if i < text.len() && text.char_at(i).unwrap_or('\0') == '\n' {
+    i += 1
+  } else if i + 1 < text.len() && text.char_at(i).unwrap_or('\0') == '\r' && text.char_at(i + 1).unwrap_or('\0') == '\n' {
+    i += 2
+  }
+  var start = i
+  while i < text.len() {
+    const c = text.char_at(i)
+    if c is none { return parse_err(pos: i) }
+    if c == '"' {
+      var run = 0
+      while i + run < text.len() && text.char_at(i + run).unwrap_or('\0') == '"' { run += 1 }
+      if run >= 6 { return parse_err(pos: i) }
+      if run >= 3 {
+        if i + run - 3 > start {
+          parts.push(text.substring(start, i + run - 3).unwrap_or(""))
+          ()
+        }
+        return toml_text { value: toml_join(parts), next: i + run }
+      }
+      i += run
+    } else if c == '\\' {
+      if i > start {
+        parts.push(text.substring(start, i).unwrap_or(""))
+        ()
+      }
+      const step = toml_unescape(text, i, parts, true)
+      if step is parse_err { return step }
+      parts = step.parts
+      i = step.next
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  parse_err(pos: text.len())
+}
+
+// One multiline literal string's content, `at` past the opening three
+// quotes: raw text until the closing delimiter — the newline right
+// after the opening quotes trimmed, no escapes, up to two raw quotes
+// beside the closing delimiter.
+fn toml_ml_literal(text: string, at: int) -> toml_text | parse_err {
+  var i = at
+  if i < text.len() && text.char_at(i).unwrap_or('\0') == '\n' {
+    i += 1
+  } else if i + 1 < text.len() && text.char_at(i).unwrap_or('\0') == '\r' && text.char_at(i + 1).unwrap_or('\0') == '\n' {
+    i += 2
+  }
+  var start = i
+  while i < text.len() {
+    const c = text.char_at(i)
+    if c is none { return parse_err(pos: i) }
+    if c == '\'' {
+      var run = 0
+      while i + run < text.len() && text.char_at(i + run).unwrap_or('\0') == '\'' { run += 1 }
+      if run >= 6 { return parse_err(pos: i) }
+      if run >= 3 { return toml_text { value: text.substring(start, i + run - 3).unwrap_or(""), next: i + run } }
+      i += run
+    } else {
+      i += 1
+    }
   }
   parse_err(pos: text.len())
 }
@@ -279,53 +418,163 @@ fn toml_keys(text: string, at: int) -> toml_path | parse_err {
   toml_path { path: segs, next: i }
 }
 
-// The child table behind one path segment: the existing table, a
-// fresh one over a missing row, parse_err over any other shape.
-fn toml_descend(at: map[string, toml], seg: string, pos: int) -> map[string, toml] | parse_err {
+// The path spellings the reader's rules key on: segments separated
+// by newlines, a separator no key segment can carry (quoted keys are
+// single-line strings alone), so no two distinct paths share a
+// spelling.
+fn toml_track_key(path: list[string]) -> string {
+  var out = ""
+  var i = 0
+  while i < path.len() {
+    out = out + path.get(i).unwrap_or("") + "\n"
+    i += 1
+  }
+  out
+}
+
+// Whether the tracked entries hold one rule over one path: the
+// entry's first char names the rule beside the path's own spelling.
+fn toml_rule_has(tracked: list[string], rule: char, key: string) -> bool {
+  const needle = "$rule" + key
+  var i = 0
+  var found = false
+  while i < tracked.len() {
+    if tracked.get(i).unwrap_or("") == needle { found = true }
+    i += 1
+  }
+  found
+}
+
+// Drops the tracked entries strictly below one path — a fresh
+// table-array element retires the rows the earlier element had grown
+// — keeping the path's own entries.
+fn toml_rule_forget(tracked: list[string], key: string) -> list[string] {
+  var out = list[string]()
+  var i = 0
+  while i < tracked.len() {
+    const e = tracked.get(i).unwrap_or("")
+    if e.len() <= 1 + key.len() || e.substring(1, 1 + key.len()).unwrap_or("") != key {
+      out.push(e)
+      ()
+    }
+    i += 1
+  }
+  out
+}
+
+// One segment's container map behind the tracked sets' ruling: the
+// existing table's members over the open set (a table a header path
+// created or a dotted key grew), the header array's last table
+// element, a fresh map over a missing row — an inline table or a
+// plain array refusing the descent.
+fn toml_descend(at: map[string, toml], seg: string, seg_path: string, tracked: list[string], pos: int) -> map[string, toml] | parse_err {
   const existing = at.get(seg)
-  match existing {
-    none => map[string, toml]()
-    other => {
-      if other is t_table {
-        other.fields
+  if existing is none {
+    map[string, toml]()
+  } else if existing is t_table {
+    if toml_rule_has(tracked, 'O', seg_path) { existing.fields } else { parse_err(pos: pos) }
+  } else if existing is t_array {
+    if toml_rule_has(tracked, 'A', seg_path) {
+      const items = existing.items
+      const last = items.get(items.len() - 1).unwrap_or(t_str(""))
+      if last is t_table { last.fields } else { parse_err(pos: pos) }
+    } else { parse_err(pos: pos) }
+  } else {
+    parse_err(pos: pos)
+  }
+}
+
+// Rebuilds one grown container at its segment: the plain table, or
+// the header array with its descended last element replaced.
+fn toml_place(mut at: map[string, toml], seg: string, grown: map[string, toml]) -> map[string, toml] {
+  const existing = at.get(seg)
+  if existing is t_array {
+    const items = existing.items
+    var rebuilt = list[toml]()
+    var j = 0
+    while j + 1 < items.len() {
+      rebuilt.push(items.get(j).unwrap_or(t_str("")))
+      j += 1
+      ()
+    }
+    rebuilt.push(t_tab(grown))
+    at.set(seg, t_arr(rebuilt))
+  } else {
+    at.set(seg, t_tab(grown))
+  }
+  at
+}
+
+// Sets one value behind one full key path — the collection value
+// semantics copy before writing at a shared count, so a nested row
+// reaches its place through a rebuild from the root — refusing a
+// repeated key at the leaf: TOML names each member of one table
+// once, a header's or a dotted key's row alike.
+fn toml_set(mut at: map[string, toml], path: list[string], i: int, pos: int, value: toml, done: string, tracked: list[string]) -> map[string, toml] | parse_err {
+  const seg = path.get(i).unwrap_or("")
+  const seg_path = done + seg + "\n"
+  if i + 1 >= path.len() {
+    if at.get(seg) is none {
+      at.set(seg, value)
+      at
+    } else {
+      parse_err(pos: pos)
+    }
+  } else {
+    var child = toml_descend(at, seg, seg_path, tracked, pos)
+    if child is parse_err { return child }
+    var grown = toml_set(child, path, i + 1, pos, value, seg_path, tracked)
+    if grown is parse_err { return grown }
+    toml_place(at, seg, grown)
+  }
+}
+
+// One header row's placement, descending the path's parent tables
+// with the tracked sets' ruling and applying the final segment: a
+// plain header grows a fresh table over a missing row or reopens an
+// implicitly-created one (an explicitly-defined table may not be
+// named twice, a dotted key's table may not be named at all, a value
+// or a plain array refusing), a table-array header appending one
+// fresh element over a missing row or its own established array.
+fn toml_header(mut at: map[string, toml], path: list[string], i: int, pos: int, done: string, array: bool, tracked: list[string]) -> map[string, toml] | parse_err {
+  const seg = path.get(i).unwrap_or("")
+  const seg_path = done + seg + "\n"
+  if i + 1 < path.len() {
+    var child = toml_descend(at, seg, seg_path, tracked, pos)
+    if child is parse_err { return child }
+    var grown = toml_header(child, path, i + 1, pos, seg_path, array, tracked)
+    if grown is parse_err { return grown }
+    toml_place(at, seg, grown)
+  } else {
+    const existing = at.get(seg)
+    if array {
+      if existing is none {
+        at.set(seg, t_arr([t_tab(map[string, toml]())]))
+        at
+      } else if existing is t_array {
+        if toml_rule_has(tracked, 'A', seg_path) {
+          at.set(seg, t_arr(existing.items.concat([t_tab(map[string, toml]())])))
+          at
+        } else {
+          parse_err(pos: pos)
+        }
+      } else {
+        parse_err(pos: pos)
+      }
+    } else {
+      if existing is none {
+        at.set(seg, t_tab(map[string, toml]()))
+        at
+      } else if existing is t_table {
+        if toml_rule_has(tracked, 'O', seg_path) && !toml_rule_has(tracked, 'E', seg_path) && !toml_rule_has(tracked, 'D', seg_path) {
+          at
+        } else {
+          parse_err(pos: pos)
+        }
       } else {
         parse_err(pos: pos)
       }
     }
-  }
-}
-
-// Sets the value behind one full path, rebuilding the tables along
-// the way — the collection value semantics copy before writing at a
-// shared count, so a nested row reaches its place through a rebuild
-// from the root.
-fn toml_set(mut at: map[string, toml], path: list[string], i: int, pos: int, value: toml) -> map[string, toml] | parse_err {
-  if i + 1 >= path.len() {
-    at.set(path.get(i).unwrap_or(""), value)
-    at
-  } else {
-    const seg = path.get(i).unwrap_or("")
-    var child = toml_descend(at, seg, pos)
-    if child is parse_err { return child }
-    const grown = toml_set(child, path, i + 1, pos, value)
-    if grown is parse_err { return grown }
-    at.set(seg, t_tab(grown))
-    at
-  }
-}
-
-// Ensures the tables along one header path exist, the header's
-// nesting accumulation: an existing table descends, a missing row
-// grows a fresh table, any other shape refusing.
-fn toml_ensure(mut at: map[string, toml], path: list[string], i: int, pos: int) -> map[string, toml] | parse_err {
-  if i >= path.len() { at } else {
-    const seg = path.get(i).unwrap_or("")
-    var child = toml_descend(at, seg, pos)
-    if child is parse_err { return child }
-    const grown = toml_ensure(child, path, i + 1, pos)
-    if grown is parse_err { return grown }
-    at.set(seg, t_tab(grown))
-    at
   }
 }
 
@@ -414,12 +663,94 @@ fn strip_underscores(s: string) -> string {
   out
 }
 
-// The number token's typed case: an in-range integer literal answers
-// an int (kept faithful), everything else — a decimal point, an
-// exponent, or an integer literal past the int range — answers a
-// float through the correctly-rounded reader. A leading `+` drops
-// ahead of the parse, the `-` staying for the reader.
+// One digit's value under a radix, none over any other char.
+fn toml_radix_digit(c: char | none, base: int) -> int | none {
+  if c is none {
+    none
+  } else {
+    const code = code_of(c)
+    var d = 0
+    if code >= 48 && code <= 57 {
+      d = code - 48
+    } else if code >= 97 && code <= 122 {
+      d = code - 87
+    } else if code >= 65 && code <= 90 {
+      d = code - 55
+    } else {
+      return none
+    }
+    if d < base { d } else { none }
+  }
+}
+
+// One radix-prefixed integer, `at` past its `0x`/`0o`/`0b` prefix:
+// the base's digit set with underscores between the digits, the
+// value accumulated with an overflow refusing at the digit that
+// pushed it past the int range.
+fn toml_radix(text: string, at: int, base: int) -> toml_step | parse_err {
+  const max = 9223372036854775807
+  var value = 0
+  var count = 0
+  var i = at
+  var scanning = true
+  while scanning {
+    if i < text.len() {
+      const c = text.char_at(i)
+      if c is char && c == '_' {
+        i += 1
+      } else {
+        const d = toml_radix_digit(c, base)
+        if d is none {
+          scanning = false
+        } else {
+          if value > (max - d) / base { return parse_err(pos: i) }
+          value = value * base + d
+          count += 1
+          i += 1
+        }
+      }
+    } else {
+      scanning = false
+    }
+  }
+  if count == 0 { return parse_err(pos: at) }
+  toml_step { value: t_int(value), next: i }
+}
+
+// The number token's typed case: the `inf`/`nan` words with their
+// signs answer their float through the reader's own word spelling,
+// the `0x`/`0o`/`0b` prefixes read over their base's digit set, and
+// the decimal split keeps the number discipline — an in-range
+// integer literal answers an int (kept faithful), everything else —
+// a decimal point, an exponent, or an integer literal past the int
+// range — answers a float through the correctly-rounded reader. A
+// leading `+` drops ahead of the parse, the `-` staying for the
+// reader.
 fn toml_number(text: string, at: int) -> toml_step | parse_err {
+  var s = at
+  if s < text.len() && (text.char_at(s).unwrap_or('\0') == '+' || text.char_at(s).unwrap_or('\0') == '-') { s += 1 }
+  const w = text.substring(s, s + 3).unwrap_or("")
+  if w == "inf" || w == "nan" {
+    const f = map_err(text.substring(at, s + 3).unwrap_or("").parse_float(), (e: parse_err) => parse_err(pos: at))?
+    toml_step { value: t_float(f), next: s + 3 }
+  } else if s == at && text.char_at(at).unwrap_or('\0') == '0' {
+    const c1 = text.char_at(at + 1).unwrap_or('\0')
+    if c1 == 'x' {
+      toml_radix(text, at + 2, 16)
+    } else if c1 == 'o' {
+      toml_radix(text, at + 2, 8)
+    } else if c1 == 'b' {
+      toml_radix(text, at + 2, 2)
+    } else {
+      toml_decimal(text, at)
+    }
+  } else {
+    toml_decimal(text, at)
+  }
+}
+
+// The decimal token's own case, `at` the first char of the number.
+fn toml_decimal(text: string, at: int) -> toml_step | parse_err {
   const end = toml_number_end(text, at)
   if end == at { return parse_err(pos: at) }
   var start = at
@@ -476,9 +807,12 @@ fn toml_array_body(text: string, at: int, depth: int) -> toml_step | parse_err {
 
 // One inline table's body, `at` past the opening brace: same-line
 // blanks alone between the members, a newline refusing and a trailing
-// comma with it.
+// comma with it. The body keeps its own tracked open set over the
+// dotted keys growing tables inside it, so a table one member spelled
+// inline cannot be extended by a later member.
 fn toml_inline_body(text: string, at: int, depth: int) -> toml_step | parse_err {
   var members = map[string, toml]()
+  var tracked = list[string]()
   var i = toml_gap(text, at)
   var done = false
   if i < text.len() && text.char_at(i).unwrap_or('\0') == '}' {
@@ -486,15 +820,27 @@ fn toml_inline_body(text: string, at: int, depth: int) -> toml_step | parse_err 
     i = i + 1
   }
   while !done {
+    const row = i
     const k = toml_keys(text, i)
     if k is parse_err { return k }
     i = toml_gap(text, k.next)
     if i >= text.len() || text.char_at(i).unwrap_or('\0') != '=' { return parse_err(pos: i) }
     const v = toml_value(text, toml_gap(text, i + 1), depth)
     if v is parse_err { return v }
-    const set = toml_set(members, k.path, 0, i, v.value)
+    const set = toml_set(members, k.path, 0, row, v.value, "", tracked)
     if set is parse_err { return set }
     members = set
+    const segs = k.path
+    var pre = ""
+    var j = 0
+    while j + 1 < segs.len() {
+      pre = pre + segs.get(j).unwrap_or("") + "\n"
+      if !toml_rule_has(tracked, 'O', pre) {
+        tracked.push("O" + pre)
+        ()
+      }
+      j += 1
+    }
     i = toml_gap(text, v.next)
     if i < text.len() && text.char_at(i).unwrap_or('\0') == '}' {
       done = true
@@ -506,6 +852,34 @@ fn toml_inline_body(text: string, at: int, depth: int) -> toml_step | parse_err 
   toml_step { value: t_tab(members), next: i }
 }
 
+// One string value's step: the triple-quoted multiline spellings
+// beside the single-line ones, the opening quote's char picking the
+// spelling.
+fn toml_string(text: string, at: int, c: char) -> toml_step | parse_err {
+  const triple = text.char_at(at + 1).unwrap_or('\0') == c && text.char_at(at + 2).unwrap_or('\0') == c
+  if triple {
+    if c == '"' {
+      const s = toml_ml_basic(text, at + 3)
+      if s is parse_err { return s }
+      toml_step { value: t_str(s.value), next: s.next }
+    } else {
+      const s = toml_ml_literal(text, at + 3)
+      if s is parse_err { return s }
+      toml_step { value: t_str(s.value), next: s.next }
+    }
+  } else {
+    if c == '"' {
+      const s = toml_basic(text, at + 1)
+      if s is parse_err { return s }
+      toml_step { value: t_str(s.value), next: s.next }
+    } else {
+      const s = toml_literal(text, at + 1)
+      if s is parse_err { return s }
+      toml_step { value: t_str(s.value), next: s.next }
+    }
+  }
+}
+
 // One value, with a depth budget keeping a hostile document off the
 // interpreter stack (every recursion carries its depth and a
 // past-budget document answers parse_err, never a stack trap).
@@ -514,14 +888,8 @@ fn toml_value(text: string, at: int, depth: int) -> toml_step | parse_err {
   if at >= text.len() { return parse_err(pos: at) }
   const c = text.char_at(at)
   if c is none { return parse_err(pos: at) }
-  if c == '"' {
-    const s = toml_basic(text, at + 1)
-    if s is parse_err { return s }
-    toml_step { value: t_str(s.value), next: s.next }
-  } else if c == '\'' {
-    const s = toml_literal(text, at + 1)
-    if s is parse_err { return s }
-    toml_step { value: t_str(s.value), next: s.next }
+  if c == '"' || c == '\'' {
+    toml_string(text, at, c)
   } else if c == '{' {
     toml_inline_body(text, at + 1, depth + 1)
   } else if c == '[' {
@@ -534,23 +902,44 @@ fn toml_value(text: string, at: int, depth: int) -> toml_step | parse_err {
     const d = toml_date_end(text, at)
     match d {
       none => {
-        if toml_is_digit(c) || c == '+' || c == '-' { toml_number(text, at) } else { parse_err(pos: at) }
+        if toml_is_digit(c) || c == '+' || c == '-' || c == 'i' || c == 'n' { toml_number(text, at) } else { parse_err(pos: at) }
       }
       end => toml_step { value: t_str(text.substring(at, end).unwrap_or("")), next: end }
     }
   }
 }
 
+// One header row's scan: the key path between its brackets — a
+// double bracket naming a table array — with the position past the
+// row's newline.
+fn toml_header_row(text: string, at: int) -> toml_head | parse_err {
+  const array = at + 1 < text.len() && text.char_at(at + 1).unwrap_or('\0') == '['
+  const k = toml_keys(text, if array { at + 2 } else { at + 1 })
+  if k is parse_err { return k }
+  if k.next >= text.len() || text.char_at(k.next).unwrap_or('\0') != ']' { return parse_err(pos: k.next) }
+  if array && (k.next + 1 >= text.len() || text.char_at(k.next + 1).unwrap_or('\0') != ']') { return parse_err(pos: k.next + 1) }
+  const eol = toml_eol(text, if array { k.next + 2 } else { k.next + 1 })
+  if eol is parse_err { return eol }
+  toml_head { path: k.path, array: array, next: eol }
+}
+
 // The TOML reader: header rows switch the current table path (a
-// nested header growing through its parents, the accumulated
-// assignment position), key-value rows setting one row behind the
-// current path, every wrong shape answering parse_err carrying the
-// offset the parse gave up at.
+// table header nesting through its parents, a table-array header
+// appending one fresh element and reopening it for the rows below),
+// key-value rows setting one row behind the current path, every
+// wrong shape answering parse_err carrying the offset the parse gave
+// up at. The tracked sets keep TOML's own header rules: an
+// explicitly-defined table header may not repeat, an
+// implicitly-created one may be defined afterwards (the super-table
+// reopen), a table a dotted key created may gain sub-tables but never
+// a header of its own, a plain header may not name an established
+// array, and a repeated key in one table refuses.
 /// One document's typed value, or parse_err carrying the offset
 /// the parse gave up at.
 pub fn parse_toml(text: string) -> toml | parse_err {
   var root = map[string, toml]()
   var path = list[string]()
+  var tracked = list[string]()
   var i = toml_blank(text, 0)
   var parsing = true
   while parsing {
@@ -558,27 +947,63 @@ pub fn parse_toml(text: string) -> toml | parse_err {
     if i >= text.len() {
       parsing = false
     } else if text.char_at(i).unwrap_or('\0') == '[' {
-      const k = toml_keys(text, i + 1)
-      if k is parse_err { return k }
-      if k.next >= text.len() || text.char_at(k.next).unwrap_or('\0') != ']' { return parse_err(pos: k.next) }
-      const eol = toml_eol(text, k.next + 1)
-      if eol is parse_err { return eol }
-      const ensured = toml_ensure(root, k.path, 0, i)
-      if ensured is parse_err { return ensured }
-      root = ensured
-      path = k.path
-      i = eol
+      const h = toml_header_row(text, i)
+      if h is parse_err { return h }
+      const placed = toml_header(root, h.path, 0, i, "", h.array, tracked)
+      if placed is parse_err { return placed }
+      root = placed
+      const segs = h.path
+      const is_array = h.array
+      var pre = ""
+      var j = 0
+      while j < segs.len() {
+        pre = pre + segs.get(j).unwrap_or("") + "\n"
+        if j + 1 < segs.len() {
+          if !toml_rule_has(tracked, 'O', pre) {
+            tracked.push("O" + pre)
+            ()
+          }
+        } else if is_array {
+          tracked = toml_rule_forget(tracked, pre)
+          if !toml_rule_has(tracked, 'A', pre) {
+            tracked.push("A" + pre)
+            ()
+          }
+        } else {
+          if !toml_rule_has(tracked, 'O', pre) {
+            tracked.push("O" + pre)
+            ()
+          }
+          tracked.push("E" + pre)
+          ()
+        }
+        j += 1
+      }
+      path = h.path
+      i = h.next
     } else {
       const k = toml_keys(text, i)
       if k is parse_err { return k }
       if k.next >= text.len() || text.char_at(k.next).unwrap_or('\0') != '=' { return parse_err(pos: k.next) }
       const v = toml_value(text, toml_gap(text, k.next + 1), 0)
       if v is parse_err { return v }
-      const set = toml_set(root, path.concat(k.path), 0, i, v.value)
-      if set is parse_err { return set }
-      root = set
       const eol = toml_eol(text, v.next)
       if eol is parse_err { return eol }
+      const set = toml_set(root, path.concat(k.path), 0, i, v.value, "", tracked)
+      if set is parse_err { return set }
+      root = set
+      const segs = k.path
+      var pre = ""
+      var j = 0
+      while j + 1 < segs.len() {
+        pre = pre + segs.get(j).unwrap_or("") + "\n"
+        if !toml_rule_has(tracked, 'O', pre) {
+          tracked.push("O" + pre)
+          tracked.push("D" + pre)
+          ()
+        }
+        j += 1
+      }
       i = eol
     }
   }
@@ -690,17 +1115,20 @@ fn toml_path_text(path: list[string]) -> string {
 
 // A float's readable spelling: a finite one keeps a float spelling
 // (appending ".0" to a form the grammar would read back as an
-// integer), the non-finite ones their TOML words — the reader refuses
-// those words in this cut, so a non-finite round trip fails loudly at
-// the read rather than silently drifting.
+// integer), the non-finite ones their TOML words — the display forms
+// of `inf` and `-inf` spell the words themselves, and both `nan`
+// signs answer the one word, so the non-finite round trip keeps its
+// value through the reader.
 fn toml_float_text(v: float) -> string {
-  if v != v {
+  const s = str(v)
+  if s == "NaN" {
     "nan"
-  } else if v - v != 0.0 {
-    if v < 0.0 { "-inf" } else { "inf" }
+  } else if s == "inf" || s == "-inf" {
+    s
+  } else if toml_has_dot_exp(s) {
+    s
   } else {
-    const s = str(v)
-    if toml_has_dot_exp(s) { s } else { s + ".0" }
+    s + ".0"
   }
 }
 
@@ -773,10 +1201,35 @@ fn toml_emit_members(members: map[string, toml], at: int, acc: list[string]) -> 
   }
 }
 
+// Whether an array's elements are all tables — the writer's
+// array-of-tables shape, rendered as repeated headers rather than
+// inline.
+fn toml_all_tables(items: list[toml], i: int) -> bool {
+  if i >= items.len() {
+    true
+  } else if items.get(i).unwrap_or(t_str("")) is t_table {
+    toml_all_tables(items, i + 1)
+  } else {
+    false
+  }
+}
+
+// Whether one member's value is an array of tables: a non-empty
+// array over table elements alone (an empty or mixed array renders
+// inline).
+fn toml_is_table_array(v: toml) -> bool {
+  match v {
+    t_array { items } => items.len() > 0 && toml_all_tables(items, 0)
+    _ => false
+  }
+}
+
 // One table's sectioned rendering under one header path: the
 // non-table members first (a plain row after a header belongs to
 // that header, so every sub-table's section follows this level's
-// own rows), then one section per table member.
+// own rows), then one section per table member, then one repeated
+// header per table-array element (the rows after a repeated
+// `[[path]]` header belong to that element alone).
 fn toml_sections(path: list[string], members: map[string, toml], acc: list[string]) -> list[string] {
   var a = acc
   const keys = members.keys()
@@ -785,6 +1238,8 @@ fn toml_sections(path: list[string], members: map[string, toml], acc: list[strin
     const k = keys.get(i).unwrap_or("")
     const v = members.get(k).unwrap_or(t_str(""))
     if v is t_table {
+      ()
+    } else if toml_is_table_array(v) {
       ()
     } else {
       a.push(toml_key_text(k))
@@ -803,6 +1258,30 @@ fn toml_sections(path: list[string], members: map[string, toml], acc: list[strin
       a.push("[" + toml_path_text(path.concat([k])) + "]\n")
       a = toml_sections(path.concat([k]), v.fields, a)
       ()
+    }
+    i += 1
+  }
+  i = 0
+  while i < keys.len() {
+    const k = keys.get(i).unwrap_or("")
+    const v = members.get(k).unwrap_or(t_str(""))
+    if toml_is_table_array(v) {
+      match v {
+        t_array { items } => {
+          var j = 0
+          while j < items.len() {
+            const e = items.get(j).unwrap_or(t_str(""))
+            if e is t_table {
+              a.push("[[" + toml_path_text(path.concat([k])) + "]]\n")
+              a = toml_sections(path.concat([k]), e.fields, a)
+              ()
+            }
+            j += 1
+          }
+          ()
+        }
+        _ => ()
+      }
     }
     i += 1
   }
