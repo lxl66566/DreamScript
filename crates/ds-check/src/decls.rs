@@ -663,7 +663,30 @@ where
     // refuses — its baked instance words would keep its behavior under
     // the winner.
     for fact in package.linked_impl_facts() {
-        let Some(&trait_def) = decls.foreign_type_names.get(&fact.trait_name) else {
+        // The row's trait resolves along its provenance route: a
+        // package-declared or linked trait through the foreign
+        // registrations (the consumer never resolves it over its own
+        // same-named declarations), and an ambient-flagged row through
+        // the ambient registry alone — the compile unit's own leading
+        // member (the reserved `@std` core) declares the same trait
+        // under the same name, the universe's trait registry admitting
+        // one declaration per label per compose-first ambient, so the
+        // name over the leading member IS the shared identity both
+        // sides ambient-declared. The route answers only a def the
+        // leading member itself owns: a same-named declaration in any
+        // later file (or a foreign registration) never captures the
+        // crossing — a label the leading member does not hold leaves
+        // the row out, and its dispatch sites then refuse loudly for
+        // want of the instance.
+        let resolved = if fact.ambient_trait {
+            let ambient_file = package.files().next();
+            package
+                .lookup_type(&fact.trait_name)
+                .filter(|&def| Some(package.def(def).span.file) == ambient_file)
+        } else {
+            decls.foreign_type_names.get(&fact.trait_name).copied()
+        };
+        let Some(trait_def) = resolved else {
             continue;
         };
         let Some(&trait_id) = decls.traits.get(&trait_def) else {

@@ -12,13 +12,20 @@ use ds_parse::{Item, ItemKind, Pattern, Vis};
 
 use super::*;
 
-/// The artifact's bytes: source-hash header plus the postcard payload.
+/// The artifact's bytes: the 16-byte source hash, the digest over the
+/// body that follows, the body's version byte, and the postcard
+/// payload — the version byte the decode refuses loud on a mismatch
+/// (the same discipline the records bundle carries), the digest
+/// covering version and payload together.
 #[must_use]
 pub fn artifact_bytes(source_hash: Hash128, artifact: &PrefixDsi) -> Vec<u8> {
     let payload = postcard::to_allocvec(artifact).expect("the artifact serializes");
+    let mut body = Vec::with_capacity(payload.len() + 1);
+    body.push(PAYLOAD_VERSION);
+    body.extend_from_slice(&payload);
     let mut bytes = source_hash.as_bytes().to_vec();
-    bytes.extend(Hash128::compute(&payload).as_bytes());
-    bytes.extend(payload);
+    bytes.extend(Hash128::compute(&body).as_bytes());
+    bytes.extend(body);
     bytes
 }
 
@@ -43,6 +50,26 @@ pub fn extract(
     let foreign: HashSet<DefId> = package.foreign().keys().copied().collect();
     let mut names = Names::default();
 
+    // The extern-fn definitions, keyed by the name occurrence each
+    // declares: the same (file, name start) map the doc runs read, so
+    // one walk answers both.
+    let mut def_of_name: HashMap<(u32, u32), u32> = HashMap::new();
+    for (index, def) in package.defs().enumerate() {
+        let Ok(index) = u32::try_from(index) else {
+            break;
+        };
+        def_of_name.insert((def.span.file.as_u32(), def.span.start), index);
+    }
+    let externs: HashSet<u32> = analyzed
+        .asts
+        .iter()
+        .flat_map(|tree| tree.blocks.iter().flat_map(|block| block.items.iter()))
+        .filter_map(|item| match &item.kind {
+            ItemKind::ExternFn(f) => Some(f.name.span),
+            _ => None,
+        })
+        .filter_map(|name| def_of_name.get(&(name.file.as_u32(), name.start)).copied())
+        .collect();
     let mut type_names = Vec::new();
     let mut value_names = Vec::new();
     let mut case_names = Vec::new();
@@ -75,6 +102,7 @@ pub fn extract(
                 kind: kind_bits(def.kind),
                 vis: vis_bits(def.vis),
                 span: def.span,
+                is_extern: externs.contains(&id.index()),
             })
         })
         .collect();
@@ -121,11 +149,17 @@ pub fn extract(
     let universe = universe_log(decls, &foreign, &mut names);
     let tables = decls_data(decls, &mut names);
     let instances = instance_rows_of(decls, &mut names);
-    let docs = doc_runs(analyzed);
+    let docs = doc_runs(analyzed, &def_of_name);
     PrefixDsi {
         names: names.finish(),
         package: PackageData {
-            files: package.files().collect(),
+            files: package
+                .files()
+                .map(|id| FileRecord {
+                    id,
+                    name: analyzed.span_files[id.as_u32() as usize].name().to_owned(),
+                })
+                .collect(),
             defs,
             type_names,
             value_names,
@@ -167,14 +201,10 @@ pub fn extract(
 /// (a plain `//` run and a run above an unslot comment position never
 /// ride), so the artifact carries exactly what a source rendering
 /// would spell.
-fn doc_runs(analyzed: &Analyzed) -> Vec<(u32, Vec<String>)> {
-    let mut def_of_name: HashMap<(u32, u32), u32> = HashMap::new();
-    for (index, def) in analyzed.package.defs().enumerate() {
-        let Ok(index) = u32::try_from(index) else {
-            break;
-        };
-        def_of_name.insert((def.span.file.as_u32(), def.span.start), index);
-    }
+fn doc_runs(
+    analyzed: &Analyzed,
+    def_of_name: &HashMap<(u32, u32), u32>,
+) -> Vec<(u32, Vec<String>)> {
     let mut out = Vec::new();
     for tree in analyzed.asts.iter() {
         for item in tree.blocks.iter().flat_map(|block| block.items.iter()) {

@@ -106,11 +106,15 @@
 //!   accepts — and refuses, as does renaming the member it would need. Extern names refuse (they
 //!   are platform link spellings), and so does any edit reaching the ambient stdlib (no open
 //!   document carries it — including a trait member an ambient impl implements); references of an
-//!   ambient name answer only the open documents' uses. A name a dependency package exports refuses
-//!   the rename, naming that package: the session resolves the open documents' package alone, so
-//!   the declaring files are no open document and the dependents referencing the name carry no
-//!   loaded analysis — the cross-package scope needs a seam serving both, which the linked surface
-//!   the hover rides (rendered names alone) does not.
+//!   ambient name answer only the open documents' uses. A name a dependency package exports renames
+//!   through the linked surface's served declaring facts: the declaring declaration and the
+//!   declaring package's own uses under their member file paths, the import rows' selections, and
+//!   the import-bound uses the checker's link pass records over the session's own trees (one served
+//!   entry per binding row), every served span verified against the very text it edits. The tiers
+//!   the analysis does not record (a re-export's dependents, a module alias's qualified uses, the
+//!   type and binding tiers), a second package binding the same spelling, and any drifted or
+//!   unaddressable member keep the refusal naming the declaring package — the rendered names alone
+//!   (the hover's tier) still refuse, as does any edit reaching the ambient stdlib.
 //! * On-type formatting reformats the tightest declaration region the trigger names — the
 //!   declaration enclosing a typed newline or the one a typed `}` just closed — through `ds-fmt`'s
 //!   zero-option canonical form: the client's tab-size and insert-spaces options are unaccepted, a
@@ -165,6 +169,58 @@ struct HoverAnswer {
     range: lsp::Range,
 }
 
+/// One served use of a linked export inside its declaring package: the
+/// member file's path and the occurrence's byte span in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedUse {
+    /// The member file's path, as the provider addresses it on disk.
+    pub path: PathBuf,
+    /// The occurrence's start byte offset in the member's own text.
+    pub start: u32,
+    /// The occurrence's end byte offset in the member's own text.
+    pub end: u32,
+}
+
+/// One exported name's declaring fact the provider serves: the member
+/// file the declaration lives at with the name's byte span in its own
+/// text, the export tier, and every use the declaring package's own
+/// members record. The provider owns the facts' freshness (its
+/// resolution memo re-resolves behind the consumed inputs' fingerprint),
+/// and the session verifies each span it can read before it edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedDeclaration {
+    /// The declaring member file's path, as the provider addresses it
+    /// on disk.
+    pub path: PathBuf,
+    /// The name occurrence's start byte offset in the member's text.
+    pub start: u32,
+    /// The name occurrence's end byte offset in the member's text.
+    pub end: u32,
+    /// The export tier the declaration carries.
+    pub kind: LinkedKind,
+    /// Every use the declaring package's own members record, the edit
+    /// set's declaring-side half. The provider serves the complete set
+    /// or none of it: the session can verify each span but never
+    /// discover a missed one.
+    pub uses: Vec<LinkedUse>,
+}
+
+/// The export tier of one served declaration: the value tiers ride a
+/// cross-package rename, the extern and type tiers keep their refusals
+/// (a platform link spelling; occurrence tiers the session's analysis
+/// does not record).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedKind {
+    /// A plain function.
+    Fn,
+    /// A bodiless `extern` declaration: a platform link spelling.
+    Extern,
+    /// A const or var binding.
+    Binding,
+    /// A type-namespace declaration.
+    Type,
+}
+
 /// One linked package's served `.dsi` surface: each exported name with
 /// its signature line, the rendering a run of the same package graph
 /// cached beside the dep's compiled module. The embedder builds this
@@ -177,6 +233,12 @@ pub struct LinkedSurface {
     /// cached `.dsi`'s doc rows passed through. A name with no run
     /// answers no doc, exactly as the artifact records.
     pub docs: std::collections::HashMap<String, Vec<String>>,
+    /// Each exported definition's declaring fact, keyed by name — the
+    /// member file paths and spans beside the declaring package's own
+    /// uses the cross-package rename's edit set needs. A surface that
+    /// serves no declarations keeps the rename's refusal: the rendered
+    /// names alone cannot prove an edit set.
+    pub declarations: std::collections::HashMap<String, LinkedDeclaration>,
 }
 
 /// The embedder's linked-surface provider: one document's path and one
@@ -1040,6 +1102,7 @@ mod tests {
             docs: std::collections::HashMap::from([("pick".to_owned(), vec![
                 "The identity: the number back, unchanged.".to_owned(),
             ])]),
+            declarations: std::collections::HashMap::new(),
         })
     }
 
@@ -1106,6 +1169,7 @@ mod tests {
                         "pub fn str(s: bogus) -> bogus".to_owned(),
                     )]),
                     docs: std::collections::HashMap::new(),
+                    declarations: std::collections::HashMap::new(),
                 })
             })
         }));
@@ -1157,6 +1221,7 @@ mod tests {
             Some(std::sync::Arc::new(LinkedSurface {
                 signatures: std::collections::HashMap::from([("pick".to_owned(), line.to_owned())]),
                 docs: std::collections::HashMap::new(),
+                declarations: std::collections::HashMap::new(),
             }))
         }));
         // The other member opens first, binding `pick` elsewhere: the
@@ -2443,6 +2508,296 @@ mod tests {
             },
             other => panic!("the cross-package edit refuses: {other:?}"),
         }
+    }
+
+    /// One session over a provider serving `pick`'s declaring fact: the
+    /// declaring member at `path` with the served uses beside it.
+    fn declared_session(path: PathBuf, uses: Vec<LinkedUse>) -> Session {
+        Session::with_linked(std::sync::Arc::new(move |_doc: &Path, link: &str| {
+            let path = path.clone();
+            let uses = uses.clone();
+            (link == "@lib").then(move || {
+                std::sync::Arc::new(LinkedSurface {
+                    signatures: std::collections::HashMap::from([(
+                        "pick".to_owned(),
+                        "pub fn pick(n: int) -> int".to_owned(),
+                    )]),
+                    docs: std::collections::HashMap::new(),
+                    declarations: std::collections::HashMap::from([(
+                        "pick".to_owned(),
+                        LinkedDeclaration {
+                            path,
+                            start: 7,
+                            end: 11,
+                            kind: LinkedKind::Fn,
+                            uses,
+                        },
+                    )]),
+                })
+            })
+        }))
+    }
+
+    /// The full cross-package edit set: the declaring declaration's
+    /// member (a path no open document carries), the declaring package's
+    /// own use in a second member, the import row's selection, and the
+    /// import-bound use in the open document — one substitution over all
+    /// of them, the declaring members read from disk and every served
+    /// span verified against its text. Prepare answers the word's own
+    /// range and spelling at the same position.
+    #[test]
+    fn rename_serves_a_dependency_exports_full_edit_set() {
+        let dir = std::env::temp_dir().join(format!("ds_lsp_rename_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the fixture directory creates");
+        let lib = dir.join("lib.ds");
+        let util = dir.join("util.ds");
+        std::fs::write(&lib, "pub fn pick(n: int) -> int { n }\n")
+            .expect("the declaring member writes");
+        std::fs::write(&util, "pub fn use_pick() -> int {\n  pick(1)\n}\n")
+            .expect("the using member writes");
+        let mut session = declared_session(lib.clone(), vec![LinkedUse {
+            path: util.clone(),
+            start: 29,
+            end: 33,
+        }]);
+        let (file, uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "import @lib (pick)\n\nconst base = 1\nfn uses() -> int {\n  base + pick(3)\n}\n",
+        );
+        match session.prepare_rename(file, 4, 10).expect("the pass runs") {
+            RenameAnswer::Prepare(range, name) => {
+                assert_eq!(range.start, lsp::Position::new(4, 9));
+                assert_eq!(range.end, lsp::Position::new(4, 13));
+                assert_eq!(name, "pick");
+            },
+            other => panic!("the served name prepares: {other:?}"),
+        }
+        match session.rename(file, 4, 10, "take").expect("the pass runs") {
+            RenameAnswer::Edit(edit) => {
+                let changes = edit.changes.expect("the edit carries changes");
+                assert_eq!(changes.len(), 3, "{changes:?}");
+                let lib_uri = lsp::Url::from_file_path(&lib).expect("the member URI parses");
+                let lib_edits = &changes[&lib_uri];
+                assert_eq!(lib_edits.len(), 1, "{lib_edits:?}");
+                assert_eq!(lib_edits[0].range.start, lsp::Position::new(0, 7));
+                assert_eq!(lib_edits[0].range.end, lsp::Position::new(0, 11));
+                let util_uri = lsp::Url::from_file_path(&util).expect("the member URI parses");
+                let util_edits = &changes[&util_uri];
+                assert_eq!(util_edits.len(), 1, "{util_edits:?}");
+                assert_eq!(util_edits[0].range.start, lsp::Position::new(1, 2));
+                assert_eq!(util_edits[0].range.end, lsp::Position::new(1, 6));
+                let main_edits = &changes[&uri];
+                assert_eq!(main_edits.len(), 2, "{main_edits:?}");
+                assert_eq!(main_edits[0].range.start, lsp::Position::new(0, 13));
+                assert_eq!(main_edits[1].range.start, lsp::Position::new(4, 9));
+            },
+            other => panic!("the full set renames: {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The declaring member open as its own document: the declaration
+    /// binds through the package namespace, so the use position renames
+    /// through the ordinary single-package set, while the selection
+    /// position — which no session resolution names — rides the
+    /// cross-package pass and edits the selection row beside the
+    /// declaration and the use.
+    #[test]
+    fn rename_serves_the_selection_when_the_declaring_member_is_open() {
+        let dir = std::env::temp_dir().join(format!("ds_lsp_rename_sel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the fixture directory creates");
+        let lib = dir.join("lib.ds");
+        std::fs::write(&lib, "pub fn pick(n: int) -> int { n }\n")
+            .expect("the declaring member writes");
+        let mut session = declared_session(lib.clone(), Vec::new());
+        let lib_uri = lsp::Url::from_file_path(&lib).expect("the member URI parses");
+        session
+            .open(&lib, lib_uri.clone(), "pub fn pick(n: int) -> int { n }\n")
+            .expect("the declaring member opens");
+        let (file, uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "import @lib (pick)\n\nconst base = 1\nfn uses() -> int {\n  base + pick(3)\n}\n",
+        );
+        // the use renames through the ordinary flow: the declaration and
+        // the use alone, the selection row untouched
+        match session.rename(file, 4, 10, "take").expect("the pass runs") {
+            RenameAnswer::Edit(edit) => {
+                let changes = edit.changes.expect("the edit carries changes");
+                assert_eq!(changes.len(), 2, "{changes:?}");
+                assert_eq!(changes[&lib_uri].len(), 1, "{changes:?}");
+                assert_eq!(changes[&uri].len(), 1, "{changes:?}");
+            },
+            other => panic!("the open declaration renames in place: {other:?}"),
+        }
+        // the selection rides the cross-package pass: the declaration,
+        // the selection, and the use the link pass proves
+        match session.rename(file, 0, 14, "take").expect("the pass runs") {
+            RenameAnswer::Edit(edit) => {
+                let changes = edit.changes.expect("the edit carries changes");
+                assert_eq!(changes.len(), 2, "{changes:?}");
+                assert_eq!(changes[&lib_uri].len(), 1, "{changes:?}");
+                let main_edits = &changes[&uri];
+                assert_eq!(main_edits.len(), 2, "{main_edits:?}");
+                assert_eq!(main_edits[0].range.start, lsp::Position::new(0, 13));
+                assert_eq!(main_edits[1].range.start, lsp::Position::new(4, 9));
+            },
+            other => panic!("the selection renames across: {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two packages binding the same spelling across the open documents:
+    /// the rows name different declarations, and the rename keeps its
+    /// refusal naming the position's own binding rather than guessing.
+    #[test]
+    fn rename_refuses_when_two_packages_bind_the_same_spelling() {
+        let mut session = Session::with_linked(std::sync::Arc::new(|_doc: &Path, link: &str| {
+            let line = match link {
+                "@lib" => "pub fn pick(n: int) -> int",
+                "@other" => "pub fn pick(s: string) -> string",
+                _ => return None,
+            };
+            Some(std::sync::Arc::new(LinkedSurface {
+                signatures: std::collections::HashMap::from([("pick".to_owned(), line.to_owned())]),
+                docs: std::collections::HashMap::new(),
+                declarations: std::collections::HashMap::from([(
+                    "pick".to_owned(),
+                    LinkedDeclaration {
+                        path: PathBuf::from("/tmp/ds_lsp_ambiguous.ds"),
+                        start: 7,
+                        end: 11,
+                        kind: LinkedKind::Fn,
+                        uses: Vec::new(),
+                    },
+                )]),
+            }))
+        }));
+        let _ = open(&mut session, "other.ds", "import @other (pick)\n");
+        let (file, _uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "import @lib (pick)\n\nfn uses() -> int {\n  pick(3)\n}\n",
+        );
+        match session.rename(file, 3, 4, "take").expect("the pass runs") {
+            RenameAnswer::Refused(message) => {
+                assert!(message.contains("@lib"), "{message}");
+                assert!(message.contains("cross-package"), "{message}");
+            },
+            other => panic!("two bindings refuse: {other:?}"),
+        }
+    }
+
+    /// A served declaration whose tier the session's analysis does not
+    /// record keeps the refusal — the type and binding tiers' occurrences
+    /// ride no value use table — and an extern declaration refuses with
+    /// the extern reason, both requests alike.
+    #[test]
+    fn rename_keeps_the_refusal_for_unserved_declaration_tiers() {
+        let make = |kind| {
+            Session::with_linked(std::sync::Arc::new(move |_doc: &Path, link: &str| {
+                (link == "@lib").then(move || {
+                    std::sync::Arc::new(LinkedSurface {
+                        signatures: std::collections::HashMap::from([(
+                            "pick".to_owned(),
+                            "pub fn pick(n: int) -> int".to_owned(),
+                        )]),
+                        docs: std::collections::HashMap::new(),
+                        declarations: std::collections::HashMap::from([(
+                            "pick".to_owned(),
+                            LinkedDeclaration {
+                                path: PathBuf::from("/tmp/ds_lsp_unserved.ds"),
+                                start: 7,
+                                end: 11,
+                                kind,
+                                uses: Vec::new(),
+                            },
+                        )]),
+                    })
+                })
+            }))
+        };
+        for kind in [LinkedKind::Type, LinkedKind::Binding] {
+            let mut session = make(kind);
+            let (file, _uri) = open_uri(
+                &mut session,
+                "main.ds",
+                "import @lib (pick)\n\nfn uses() -> int {\n  pick(3)\n}\n",
+            );
+            match session.rename(file, 3, 4, "take").expect("the pass runs") {
+                RenameAnswer::Refused(message) => {
+                    assert!(message.contains("cross-package"), "{message}");
+                },
+                other => panic!("tier {kind:?} keeps the refusal: {other:?}"),
+            }
+            match session.prepare_rename(file, 3, 4).expect("the pass runs") {
+                RenameAnswer::Refused(message) => {
+                    assert!(message.contains("cross-package"), "{message}");
+                },
+                other => panic!("tier {kind:?} keeps the prepare refusal: {other:?}"),
+            }
+        }
+        let mut session = make(LinkedKind::Extern);
+        let (file, _uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "import @lib (pick)\n\nfn uses() -> int {\n  pick(3)\n}\n",
+        );
+        match session.rename(file, 3, 4, "take").expect("the pass runs") {
+            RenameAnswer::Refused(message) => {
+                assert!(message.contains("extern"), "{message}");
+            },
+            other => panic!("an extern declaration refuses: {other:?}"),
+        }
+    }
+
+    /// A served span the member's own text refuses — a drifted declaring
+    /// member, or an unreadable one carrying a served use — keeps the
+    /// refusal: the session edits only what it proved.
+    #[test]
+    fn rename_keeps_the_refusal_when_a_served_span_refuses_its_text() {
+        let dir = std::env::temp_dir().join(format!("ds_lsp_drift_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the fixture directory creates");
+        let drifted = dir.join("lib.ds");
+        std::fs::write(&drifted, "pub fn grab(n: int) -> int { n }\n")
+            .expect("the drifted member writes");
+        // the served span 7..11 names `grab` in the drifted text
+        let mut session = declared_session(drifted, Vec::new());
+        let (file, _uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "import @lib (pick)\n\nfn uses() -> int {\n  pick(3)\n}\n",
+        );
+        match session.rename(file, 3, 4, "take").expect("the pass runs") {
+            RenameAnswer::Refused(message) => {
+                assert!(message.contains("cross-package"), "{message}");
+            },
+            other => panic!("a drifted member refuses: {other:?}"),
+        }
+        drop(session);
+        // the unreadable member: a served use whose path reads nothing
+        // refuses the whole set, its declaring member proved and served
+        let good = dir.join("good.ds");
+        std::fs::write(&good, "pub fn pick(n: int) -> int { n }\n")
+            .expect("the proving member writes");
+        let mut session = declared_session(good, vec![LinkedUse {
+            path: dir.join("absent.ds"),
+            start: 7,
+            end: 11,
+        }]);
+        let (file, _uri) = open_uri(
+            &mut session,
+            "main.ds",
+            "import @lib (pick)\n\nfn uses() -> int {\n  pick(3)\n}\n",
+        );
+        match session.rename(file, 3, 4, "take").expect("the pass runs") {
+            RenameAnswer::Refused(message) => {
+                assert!(message.contains("cross-package"), "{message}");
+            },
+            other => panic!("an unreadable member refuses: {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The panic harness answers an internal error instead of unwinding,

@@ -133,6 +133,12 @@ pub(crate) struct GraphKeys {
     pub(crate) identities: BTreeMap<String, Hash128>,
     /// Each declared native artifact's content pin, name-keyed.
     pub(crate) artifact_pins: BTreeMap<String, Hash128>,
+    /// Each resolved path dep's package directory, link-name keyed: the
+    /// root a served member's recorded member paths join against, the
+    /// declaring files a cross-package rename reads and edits. A
+    /// registry-served dep records none — its members live inside the
+    /// installed bundle, and no disk file answers them.
+    pub(crate) dirs: BTreeMap<String, PathBuf>,
 }
 
 /// The resolution front `open` and [`resolve_identities`] share: the
@@ -277,6 +283,19 @@ fn identities_of(resolved: &ds_pkg::Resolved) -> Identities {
         .collect()
 }
 
+/// The resolved graph's path-dep directories, link-name keyed: the
+/// same record the identity map folds, the declaring-file roots the
+/// LSP's linked surface joins the artifact's recorded member paths
+/// onto. A registry-served package carries none, its bundle members
+/// answering no disk path.
+fn dirs_of(resolved: &ds_pkg::Resolved) -> BTreeMap<String, PathBuf> {
+    resolved
+        .deps()
+        .iter()
+        .filter_map(|(name, package)| package.dir.clone().map(|dir| (name.clone(), dir)))
+        .collect()
+}
+
 /// The resolved graph's dep versions, keyed by link name: the identity
 /// strings (`name@version`) the link layering's diagnostics spell.
 fn versions_of(resolved: &ds_pkg::Resolved) -> BTreeMap<String, String> {
@@ -311,6 +330,7 @@ pub(crate) fn resolve_identities(entry: &Path) -> Result<Option<GraphKeys>> {
     Ok(Some(GraphKeys {
         identities: identities_of(&front.resolved),
         artifact_pins: artifact_pins_of(front.resolved.artifacts()),
+        dirs: dirs_of(&front.resolved),
     }))
 }
 
@@ -1313,6 +1333,7 @@ impl Graph {
                 link: position,
                 pkg: pkg.clone(),
                 exercised: fact.exercised,
+                ambient_trait: fact.ambient_trait,
             })
             .collect();
         // The inherent rows ride the surface beside the entries the

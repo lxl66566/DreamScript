@@ -102,7 +102,10 @@ use std::{
 
 use ds_diag::Span;
 
-use super::func::{GuardJump, Op};
+use super::{
+    func::{GuardJump, Op},
+    shape::CLAIM_BAND_SET,
+};
 
 /// One declared deinit hook: the pool index of the struct's
 /// synthesized deinit function, the word width of the value it stages
@@ -328,6 +331,13 @@ pub(crate) struct Placement {
     /// fork (an arm that exits never reaches the join, so its state
     /// must not constrain what the join keeps).
     diverged: bool,
+    /// The answer hand-offs staged since the last frame exit: each claim
+    /// the answer's words carried out of the frame, as (source slot, hook,
+    /// establishment band). The exit emits each one a band-guarded
+    /// directory site staging from the source slot — the completed exit's
+    /// spent band skips it, a cut frame's drain fires it once from where
+    /// the value still sits.
+    handoff_stage: Vec<(u8, Hook, u8)>,
     /// The slots whose productions so far are all KSTR loads and whose
     /// counts never moved: a slot qualifies for the borrow rewrite
     /// exactly when it is still here at finalization (see the module
@@ -367,6 +377,7 @@ impl Placement {
             windows: Vec::new(),
             tail_staged: Vec::new(),
             diverged: false,
+            handoff_stage: Vec::new(),
             kstr_slots: HashSet::new(),
             strcat_slots: HashSet::new(),
         }
@@ -1464,6 +1475,30 @@ impl Placement {
 
     // ---- exits ------------------------------------------------------------------------
 
+    /// Stages one answer hand-off after its claim's entry landed on the
+    /// return shape: the moved entry at `dst` carries the hook and the
+    /// source band, and the site stages from the source slot `src` —
+    /// where the value still sits when a cut finds the frame.
+    pub(crate) fn stage_handoff_entry(&mut self, src: u8, dst: u8) {
+        if let Some(owned) = self.owned.get(&dst)
+            && let (Some(hook), Some(band)) = (owned.hook.clone(), owned.band)
+        {
+            self.handoff_stage.push((src, hook, band));
+        }
+    }
+
+    /// Stages the hand-off of a claim that leaves in its own words (the
+    /// contiguous return): the band spends here — the completed exit must
+    /// skip the site — and the word itself is the source slot.
+    pub(crate) fn stage_in_place_handoff(&mut self, code: &mut Vec<Op>, word: u8) {
+        if let Some(owned) = self.owned.get(&word)
+            && let (Some(hook), Some(band)) = (owned.hook.clone(), owned.band)
+        {
+            Self::emit_band(code, band, false);
+            self.handoff_stage.push((word, hook, band));
+        }
+    }
+
     /// A frame exit (RET/RETSPAN/CALLT): the transferred words leave with
     /// their counts; every other owned word drops, ascending slot order,
     /// before the exit op. The frame ends on this path — the map clears,
@@ -1482,8 +1517,37 @@ impl Placement {
         for (word, owned) in dying {
             Self::emit_drop(code, word, owned);
         }
+        // the answer hand-offs keep their directory sites: a cut frame's
+        // drain reads the armed band and fires each claim once from the
+        // slot the value still occupies, while the completed exit arrives
+        // with every band spent and skips each shape
+        for (src, hook, band) in std::mem::take(&mut self.handoff_stage) {
+            Self::emit_handoff_site(code, src, hook, band);
+        }
         self.owned.clear();
         self.diverged = true;
+    }
+
+    /// Emits one answer hand-off's directory site: the drop shape (the
+    /// staging run, the hook call, the establishment band's clear)
+    /// guarded on the band reading SET. The completed exit reaches it
+    /// with the band the hand-off spent, so the shape skips; a cut frame
+    /// never runs the exit, and its drain reads the armed band, stages
+    /// from the source slot, and fires the hook exactly once.
+    fn emit_handoff_site(code: &mut Vec<Op>, src: u8, hook: Hook, band: u8) {
+        Self::emit_guard(code, band, CLAIM_BAND_SET, GuardJump::NotEqual);
+        for index in 0..hook.width {
+            code.push(Op::Mov {
+                dst: super::func::Slot::overlay(index),
+                src: super::func::Slot::body(src + hook.span + index),
+            });
+        }
+        code.push(Op::Call {
+            callee: hook.pool,
+            nargs: hook.width,
+        });
+        Self::emit_band(code, band, false);
+        code.push(Op::LocalLabel);
     }
 }
 

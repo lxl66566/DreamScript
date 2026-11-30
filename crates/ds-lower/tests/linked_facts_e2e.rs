@@ -492,6 +492,7 @@ fn build_trait_vm() -> (Vm, Lowered) {
             link: 0,
             pkg: String::new(),
             exercised: false,
+            ambient_trait: false,
         }],
         inherent: Vec::new(),
         entries: vec![
@@ -722,6 +723,7 @@ fn build_default_vm() -> (Vm, Lowered) {
                 link: 0,
                 pkg: String::new(),
                 exercised: false,
+                ambient_trait: false,
             },
             ds_check::import::ImplFact {
                 trait_name: "answering".to_owned(),
@@ -735,6 +737,7 @@ fn build_default_vm() -> (Vm, Lowered) {
                 link: 0,
                 pkg: String::new(),
                 exercised: false,
+                ambient_trait: false,
             },
         ],
         inherent: Vec::new(),
@@ -1007,6 +1010,7 @@ fn build_union_vm() -> (Vm, Lowered) {
             link: 0,
             pkg: String::new(),
             exercised: false,
+            ambient_trait: false,
         }],
         inherent: Vec::new(),
         entries: vec![
@@ -1257,6 +1261,7 @@ fn build_union_default_vm() -> (Vm, Lowered) {
             link: 0,
             pkg: String::new(),
             exercised: false,
+            ambient_trait: false,
         }],
         inherent: Vec::new(),
         entries: vec![ty_entry(

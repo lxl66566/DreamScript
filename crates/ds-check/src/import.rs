@@ -348,6 +348,17 @@ pub struct ImplFact {
     /// this impl (a baked instance word names it), so a link cannot
     /// shadow it without the loser's body keeping its own behavior.
     pub exercised: bool,
+    /// The implemented trait is the compile unit's own ambient
+    /// declaration (the reserved `@std` core's row, every compile's
+    /// leading member), not a package-declared or linked one. The
+    /// identity key: the universe's trait registry admits one
+    /// declaration per label per compile and the ambient composes
+    /// first, so the declared name over the ambient registry is the
+    /// same declaration both sides — the consumer resolves the row
+    /// onto its own ambient trait id through that registry alone,
+    /// never the foreign registrations, and no same-named local or
+    /// linked declaration can hold the label to capture the crossing.
+    pub ambient_trait: bool,
 }
 
 // PartialEq ignores the span: equality is the linked impl's identity
@@ -366,6 +377,7 @@ impl PartialEq for ImplFact {
             && self.link == other.link
             && self.pkg == other.pkg
             && self.exercised == other.exercised
+            && self.ambient_trait == other.ambient_trait
     }
 }
 
@@ -801,13 +813,25 @@ impl ImplFact {
                         continue;
                     };
                     let own_trait = package.foreign().get(&def).is_none();
-                    if own_trait {
+                    // The ambient declaration: the impl's trait names the
+                    // compile unit's own leading member's row. The
+                    // consumer shares it under the same name — the
+                    // identity seam's key — so the row rides with the
+                    // ambient provenance and the consumer's own trait
+                    // registration answers the member rows; the trait
+                    // itself never crosses a fact.
+                    let ambient_trait =
+                        own_trait && (package.def(def).span.file.as_u32() as usize) < ambient_files;
+                    if ambient_trait {
+                        if decls.traits.get(&def).is_none() {
+                            continue;
+                        }
+                    } else if own_trait {
                         // the producer's own trait must have crossed
                         // itself: its member rows are the rows a consumer
                         // checks against, so an impl of a refused trait
                         // rides no fact
-                        if (package.def(def).span.file.as_u32() as usize) < ambient_files
-                            || !traits.contains_key(&def)
+                        if !traits.contains_key(&def)
                             || !matches!(&*traits[&def], TypeFact::Trait(_))
                         {
                             continue;
@@ -895,6 +919,7 @@ impl ImplFact {
                             link: 0,
                             pkg: String::new(),
                             exercised: impl_exercised(decls, item.span, exercised),
+                            ambient_trait,
                         });
                     }
                 }

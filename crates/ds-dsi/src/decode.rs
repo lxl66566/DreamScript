@@ -24,7 +24,7 @@ use super::*;
 /// [`PrefixDsiError`]: a stale header or a corrupt payload — both cache
 /// misses, never source problems.
 pub fn decode_prefix(bytes: &[u8], source_hash: Hash128) -> Result<PrefixDsi, PrefixDsiError> {
-    let Some((header, payload)) = bytes.split_first_chunk::<HEADER>() else {
+    let Some((header, body)) = bytes.split_first_chunk::<HEADER>() else {
         return Err(PrefixDsiError::SourceDrift);
     };
     let Some((source, digest)) = header.split_first_chunk::<16>() else {
@@ -33,10 +33,19 @@ pub fn decode_prefix(bytes: &[u8], source_hash: Hash128) -> Result<PrefixDsi, Pr
     if source != source_hash.as_bytes() {
         return Err(PrefixDsiError::SourceDrift);
     }
-    if digest != Hash128::compute(payload).as_bytes() {
+    if digest != Hash128::compute(body).as_bytes() {
         return Err(PrefixDsiError::Decode(
             "the payload does not match its digest",
         ));
+    }
+    // the body's leading version byte: a payload a differently shaped
+    // format wrote refuses here by name, never as a mid-postcard
+    // misread (the same discipline the records bundle carries)
+    let Some((&version, payload)) = body.split_first() else {
+        return Err(PrefixDsiError::Decode("the payload carries no version"));
+    };
+    if version != PAYLOAD_VERSION {
+        return Err(PrefixDsiError::Decode("an unsupported payload version"));
     }
     postcard::from_bytes(payload).map_err(|_| PrefixDsiError::Decode("postcard refused"))
 }

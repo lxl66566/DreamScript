@@ -2430,6 +2430,126 @@ fn the_trait_impls_cross_and_run() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// A producer's derived impls of the ambient driver face cross onto the
+/// consumer's own ambient trait id: the derived `show` impl rides the
+/// member-link row flagged ambient (the trait is the compile unit's own
+/// leading member's declaration, so the consumer's install resolves the
+/// row through its own ambient registry — the identity key is the
+/// declared name over the compose-first ambient, and the foreign
+/// registrations are never consulted), the consumer's dot-call
+/// dispatches through CALLG into the linked body, and the ambient's own
+/// instances keep answering over the same trait. The json face's derived
+/// member (receiverless, the type-keyed seam) composes beside it, and a
+/// warm run serves the cold run's bytes.
+#[test]
+fn the_derived_ambient_trait_impls_cross_and_run() {
+    let (work, pkg_id) = bespoke_pkg(
+        "lib-derive-link",
+        concat!(
+            "#[derive(show)]\n",
+            "#[derive(to_json)]\n",
+            "pub struct marked {\n",
+            "  n: int,\n",
+            "  label: string,\n",
+            "}\n",
+        ),
+    );
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @lib (marked)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const m = marked { n: 3, label: \"hi\" }\n",
+            "  println(m.show())\n",
+            "  println(str(3.show()))\n",
+            "  println(marked.to_json(m).to_json())\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let cache = test_cache();
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(ok, "the derived-impl run exits 0 (stderr: {err})");
+    // the linked derived show body, the ambient's own int instance over
+    // the same trait, and the json face's derived member over the
+    // type-keyed seam
+    assert_eq!(
+        out,
+        "marked { n: 3, label: hi }\n3\n{\"n\":3,\"label\":\"hi\"}\n"
+    );
+    let (warm_ok, warm_out, warm_err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(warm_ok, "the warm run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the second run serves the cold run's artifact (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, out, "the served run answers the fresh bytes");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A consumer's local declaration of an ambient trait's label cannot
+/// capture the crossing: the declaration refuses at the consumer's own
+/// compile (DS2005) naming the ambient's first definition, so the
+/// identity seam leaves no route for a same-named local declaration to
+/// stand between the linked row and the consumer's own ambient trait.
+#[test]
+fn a_local_trait_of_an_ambient_label_refuses_and_never_captures() {
+    let (work, pkg_id) = bespoke_pkg(
+        "lib-derive-spoof",
+        concat!(
+            "#[derive(show)]\n",
+            "pub struct marked {\n",
+            "  n: int,\n",
+            "}\n",
+        ),
+    );
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @lib (marked)\n",
+            "\n",
+            "trait show {\n",
+            "  fn show(self) -> string\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const m = marked { n: 3 }\n",
+            "  println(m.show())\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds(&["run", "--print-result", entry]);
+    assert!(
+        !ok,
+        "the local declaration of the ambient label refuses (stderr: {err})"
+    );
+    assert!(
+        err.contains("`show` is already defined"),
+        "the refusal names the duplicated label (stderr: {err})"
+    );
+    assert!(
+        err.contains("std/ambient.ds") && err.contains("first defined here"),
+        "the refusal names the ambient's first definition (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// A producer's named impls cross the link seam with their vocabulary:
 /// the linked row declares into its slot, a
 /// consumer call site's `as` selection resolves and dispatches the named

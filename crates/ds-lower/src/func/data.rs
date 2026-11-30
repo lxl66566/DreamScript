@@ -169,19 +169,24 @@ impl FnLower<'_, '_, '_> {
             let addrs = self
                 .word_addrs(&v.place, v.ty)
                 .map_err(|err| err.respanned(value_span))?;
-            // The value's own claim is the only field claim the literal
-            // anchors: a union field at the base word holds it (the
-            // member value's claim transfers there and the literal's
-            // registration takes it over). Any other claim-carrying value
-            // flattens into the field's words and would fire nothing.
+            // A claim-carrying field value keeps every claim it carries:
+            // a whole-span store moves them onto the field's own words
+            // (the tuple literal's rule), a union field at the base word
+            // holds the one guarded claim (the member store transfers it
+            // and the literal's registration takes it over). A member
+            // re-span further in can place only that one claim.
             let union_base = field.word == 0 && addrs.len() != field.width();
-            if !union_base && !self.deinit_claims(v.ty, value_span)?.is_empty() {
+            let claims = self.deinit_claims(v.ty, value_span)?;
+            if claims.len() > 1 && !union_base && addrs.len() != field.width() {
                 return Err(LowerError::unsupported(
                     value_span,
                     "a deinit-carrying struct field",
-                    "the field's words flatten into the value's span with no claim of their own; \
-                     the guarded claim anchors at a value's base word alone",
+                    "the member store re-anchors one claim at the region's base; a value whose \
+                     claims span several words needs the field's own span store",
                 ));
+            }
+            if !claims.is_empty() && addrs.len() == field.width() {
+                self.transfer_claims(target.base + field.word, v.place.base, v.ty, true)?;
             }
             if addrs.len() != field.width() {
                 // A member value into a union-typed field re-spans

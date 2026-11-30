@@ -376,10 +376,18 @@ pub fn comptime_copy_counts(checked: &Checked) -> ComptimeCopyCounts {
 /// mutability disjunctively, and the type rides the smallest
 /// expansion's (declaration order, then the solved arguments'
 /// interning order) so the fold is process-deterministic.
+/// A fold row's key: the copy path and the binder span the records share
+/// across expansions.
+type CopyFoldKey = (Vec<u32>, Span);
+/// The fold's working row: the smallest expansion's `(definition, solved
+/// arguments)` order beside the conjunctive/disjunctive fact.
+type CopyFoldRow = ((u32, Vec<u32>), BinderFact);
+
+/// The per-instance expansions' folded binder rows: the public read over
+/// the folded map the affine audit consults.
 #[must_use]
-pub fn comptime_instance_facts(checked: &Checked) -> FxHashMap<(Vec<u32>, Span), BinderFact> {
-    let mut folds: FxHashMap<(Vec<u32>, Span), ((u32, Vec<u32>), BinderFact)> =
-        FxHashMap::default();
+pub fn comptime_instance_facts(checked: &Checked) -> FxHashMap<CopyFoldKey, BinderFact> {
+    let mut folds: FxHashMap<CopyFoldKey, CopyFoldRow> = FxHashMap::default();
     for ((def, args, path, span), rec) in &checked.comptime_instance_records {
         let Some(fact) = rec.binder else {
             continue;

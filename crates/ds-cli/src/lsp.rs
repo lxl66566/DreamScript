@@ -165,7 +165,12 @@ fn dep_surface(keys: &crate::package::GraphKeys, link: &str) -> Option<ds_lsp::L
     let artifact = cache.dep_dsi_path(link, identity)?;
     let bytes = std::fs::read(&artifact).ok()?;
     let decoded = ds_dsi::decode_prefix(&bytes, identity).ok()?;
-    let files = decoded.package.files.clone();
+    let files = decoded
+        .package
+        .files
+        .iter()
+        .map(|file| file.id)
+        .collect::<Vec<_>>();
     let prefix = ds_dsi::serve_prefix(&decoded, &files).ok()?;
     let band = ds_dsi::surface::SurfaceBand {
         leading: crate::source::package_ambient_files(false, link),
@@ -178,7 +183,117 @@ fn dep_surface(keys: &crate::package::GraphKeys, link: &str) -> Option<ds_lsp::L
         docs: ds_dsi::surface::surface_docs(&prefix, band)
             .into_iter()
             .collect(),
+        declarations: linked_declarations(
+            &decoded,
+            &prefix,
+            band.leading,
+            keys.dirs.get(link).map(PathBuf::as_path),
+        ),
     })
+}
+
+/// One linked dep's served declaring facts: each exported definition's
+/// member file path beside its name span, the export tier, and the
+/// declaring package's own recorded uses — the artifact's file records
+/// naming every span's member, the resolution's directory addressing
+/// it on disk. A dep whose declaring members answer no disk file (a
+/// registry-served bundle, the reserved ambient) serves none: the
+/// rename's refusal stays wherever the serve is incomplete, the
+/// session verifying each served span against the very text it edits.
+/// The use tiers counted are exactly the checker's use index's — a
+/// definition and a dot-call's free or module-qualified tiers — so the
+/// served set is the declaring package's complete recorded use set.
+fn linked_declarations(
+    decoded: &ds_dsi::PrefixDsi,
+    prefix: &ds_dsi::ServedPrefix,
+    leading: usize,
+    root: Option<&Path>,
+) -> HashMap<String, ds_lsp::LinkedDeclaration> {
+    let Some(root) = root else {
+        return HashMap::new();
+    };
+    let records = &decoded.package.files;
+    if records.len() < leading || records.len() != decoded.uses.len() {
+        return HashMap::new();
+    }
+    let paths: HashMap<_, _> = records
+        .iter()
+        .map(|record| (record.id, root.join(&record.name)))
+        .collect();
+    let own: std::collections::HashSet<_> =
+        records[leading..].iter().map(|record| record.id).collect();
+    let callables: std::collections::HashSet<u32> =
+        decoded.decls.fns.iter().map(|(def, _)| *def).collect();
+    let mut out = HashMap::new();
+    for (index, def) in prefix.package.defs().enumerate() {
+        if !own.contains(&def.span.file) || def.vis != ds_check::Vis::Pub {
+            continue;
+        }
+        let Some(path) = paths.get(&def.span.file) else {
+            continue;
+        };
+        let target = u32::try_from(index).expect("def count fits u32");
+        let is_extern = decoded
+            .package
+            .defs
+            .get(index)
+            .is_some_and(|data| data.is_extern);
+        // the callable tier is the stored signature's: a bodied fn
+        // collects as the const-arrow binding whose row the fns table
+        // carries (the surface tier's own rendering rule), a data
+        // binding carries none
+        let kind = if is_extern {
+            ds_lsp::LinkedKind::Extern
+        } else if callables.contains(&target) {
+            ds_lsp::LinkedKind::Fn
+        } else {
+            match def.kind {
+                ds_check::DefKind::Const | ds_check::DefKind::Var => ds_lsp::LinkedKind::Binding,
+                _ => ds_lsp::LinkedKind::Type,
+            }
+        };
+        let uses = records
+            .iter()
+            .zip(&decoded.uses)
+            .filter_map(|(record, table)| {
+                let path = paths.get(&record.id)?;
+                Some(
+                    table
+                        .iter()
+                        .filter(|use_| use_target(&use_.res) == Some(target))
+                        .map(|use_| ds_lsp::LinkedUse {
+                            path: path.clone(),
+                            start: use_.span.start,
+                            end: use_.span.end,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect();
+        out.insert(def.name.clone(), ds_lsp::LinkedDeclaration {
+            path: path.clone(),
+            start: def.span.start,
+            end: def.span.end,
+            kind,
+            uses,
+        });
+    }
+    out
+}
+
+/// The use-table target a resolution names, the checker's use index's
+/// exact tiers: a definition, and a dot-call's free-function or
+/// module-qualified tier. The method tiers stay type-directed, the
+/// handler and module-alias forms name no definition target.
+fn use_target(res: &ds_dsi::ResData) -> Option<u32> {
+    match res {
+        ds_dsi::ResData::Def(def) => Some(*def),
+        ds_dsi::ResData::Dot(
+            ds_dsi::DotResData::Free { func, .. } | ds_dsi::DotResData::Module { func },
+        ) => Some(*func),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +316,7 @@ mod tests {
         GraphKeys {
             identities: BTreeMap::new(),
             artifact_pins: BTreeMap::new(),
+            dirs: BTreeMap::new(),
         }
     }
 
@@ -210,6 +326,7 @@ mod tests {
         GraphKeys {
             identities: BTreeMap::from([("@lib".to_owned(), identity)]),
             artifact_pins: BTreeMap::new(),
+            dirs: BTreeMap::new(),
         }
     }
 

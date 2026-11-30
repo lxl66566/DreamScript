@@ -296,10 +296,11 @@ fn the_refusal_openings_keep_their_honest_names() {
         "a struct payload field",
         "per-span deinit claims own the seam",
     );
-    // a deinit-carrying element inside a tuple field: the tuple's own
-    // element walk names the field's missing inline claim
-    refuses(
-        "refuse_deinit_tuple_field",
+    // a deinit-carrying element inside a tuple field lowers now: the
+    // element's claim anchors its own word inside the field's span (the
+    // runtime pins live in the deinit suite)
+    let out = runs(
+        "deinit_tuple_field",
         concat!(
             "tag int\n",
             "tag string\n",
@@ -313,9 +314,8 @@ fn the_refusal_openings_keep_their_honest_names() {
             "  const h = holder { inner: (session { user: \"u\" }, 1) }\n",
             "}\n",
         ),
-        "a struct payload field",
-        "per-span deinit claims own the seam",
     );
+    assert_eq!(out, "freed u\n");
     // a deinit-carrying element inside a union's tuple member lowers
     // now: the union's guarded claim stages that element (the runtime
     // pins live in the deinit suite)

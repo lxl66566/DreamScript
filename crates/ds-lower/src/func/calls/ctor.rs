@@ -878,6 +878,12 @@ impl<'a> FnLower<'a, '_, '_> {
                 )?;
                 continue;
             }
+            // a claim-carrying payload keeps every claim it carries: the
+            // whole-span store moves them onto the slot's own words, the
+            // struct literal's rule
+            if !self.deinit_claims(v.ty, arg.value.span())?.is_empty() {
+                self.transfer_claims(target.base + field.word, v.place.base, v.ty, true)?;
+            }
             // a fn-typed payload field holds the closure Ref word: the
             // struct literal's own store rule (the proven scalar wrapping,
             // the unproven word refusing)

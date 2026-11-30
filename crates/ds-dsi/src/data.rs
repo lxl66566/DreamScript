@@ -96,11 +96,25 @@ pub struct PrefixDsi {
     pub docs: Vec<(u32, Vec<String>)>,
 }
 
+/// One collected file's record: the id every span addresses beside the
+/// name the generation registered it under — the member's display path
+/// (the ambient band's synthetic spelling included), the fact the
+/// served surface tier needs to address each recorded span's file on
+/// disk.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FileRecord {
+    /// The registered file id.
+    pub id: FileId,
+    /// The name the file was registered under.
+    pub name: String,
+}
+
 /// The namespace parts [`Package::add_file`] builds.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct PackageData {
-    /// The collected files, in addition order.
-    pub files: Vec<FileId>,
+    /// The collected files, in addition order, each with its
+    /// registered name.
+    pub files: Vec<FileRecord>,
     /// The definitions, in collection order.
     pub defs: Vec<DefData>,
     /// The type namespace: name to definition index.
@@ -128,6 +142,10 @@ pub struct DefData {
     pub vis: u8,
     /// The defining name span.
     pub span: Span,
+    /// Whether the declaration is a bodiless `extern` fn — a platform
+    /// link spelling — the fact the shared [`DefKind::Fn`] discriminant
+    /// cannot carry.
+    pub is_extern: bool,
 }
 
 /// One registered method.

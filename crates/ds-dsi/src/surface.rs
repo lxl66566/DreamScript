@@ -314,7 +314,7 @@ mod tests {
         SurfaceBand, def_docs, member_surface, signature_line, surface_docs, surface_lines,
     };
     use crate::{
-        DeclsData, DefData, EnumCaseData, EnumShapeData, FnSigData, GenericParamData,
+        DeclsData, DefData, EnumCaseData, EnumShapeData, FileRecord, FnSigData, GenericParamData,
         MethodDeclData, MethodOwnerData, PackageData, ParamSigData, PrefixDsi, StructShapeData,
         UniverseLog, artifact_bytes, decode_dsi, extract,
     };
@@ -647,11 +647,15 @@ mod tests {
             kind,
             vis,
             span,
+            is_extern: false,
         };
         PrefixDsi {
             names: Vec::new(),
             package: PackageData {
-                files: vec![FileId::new(0)],
+                files: vec![FileRecord {
+                    id: FileId::new(0),
+                    name: "surface.ds".to_owned(),
+                }],
                 // fn=0, const=1, struct=3, enum=4, tag=5, case=6,
                 // trait=7, alias=8; private=0, pkg=1, pub=2
                 defs: vec![

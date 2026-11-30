@@ -406,10 +406,13 @@ mod tests {
         // The fresh generation over the same sources answers the persisted
         // bytes exactly (a store from any tier writes the same artifact):
         // the entry session's own registration — the ambient, the gate,
-        // the host provision's die member — over the session's rows.
+        // the host provision's die member — over the session's rows. The
+        // gate registers under the compile's own display spelling, the
+        // full path a script registers under, now riding the payload's
+        // file records.
         let mut files = ds_diag::Files::new();
         let ambient = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
-        let user = files.add_source("gate.ds", GATE);
+        let user = files.add_source(path.display().to_string(), GATE);
         let host = files.add_source(crate::source::HOST_FILE, crate::source::HOST_SOURCE);
         let fresh_tree = ds_parse::parse(&files, ambient).expect("the ambient parses");
         let user_ast = ds_parse::parse_script(&files, user).expect("the gate parses");

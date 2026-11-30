@@ -319,6 +319,9 @@ impl FnLower<'_, '_, '_> {
             let addrs = self.word_addrs(place, src_ty)?;
             if addrs.len() == 1 {
                 let word = addrs[0].slot;
+                // a claim leaving in its own words keeps its cut-side site:
+                // the band spends here, the exit emits the guarded shape
+                self.rc.stage_in_place_handoff(&mut self.code, word);
                 self.rc.exit(&mut self.code, &[word]);
                 self.emit(Op::Ret {
                     src: Slot::body(word),
@@ -330,6 +333,9 @@ impl FnLower<'_, '_, '_> {
             });
             if contiguous {
                 let transferred: Vec<u8> = addrs.iter().map(|addr| addr.slot).collect();
+                for word in &transferred {
+                    self.rc.stage_in_place_handoff(&mut self.code, *word);
+                }
                 self.rc.exit(&mut self.code, &transferred);
                 self.emit(Op::RetSpan {
                     src: Slot::body(place.base),
@@ -356,6 +362,7 @@ impl FnLower<'_, '_, '_> {
                 let target = self.temp_span(self.ret_ty)?;
                 let addrs = self.word_addrs(place, src_ty)?;
                 self.transfer_claims(target.base, place.base, src_ty, true)?;
+                self.stage_answer_handoffs(target.base, place.base, src_ty, true)?;
                 let srcs = ordered_field_srcs(&addrs, &s.fields)?;
                 for (field, srcs) in s.fields.iter().zip(srcs) {
                     self.store_field_span(target.base, field, srcs);
@@ -379,6 +386,7 @@ impl FnLower<'_, '_, '_> {
                 let target = self.temp_span(self.ret_ty)?;
                 let addrs = self.word_addrs(place, src_ty)?;
                 self.transfer_claims(target.base, place.base, src_ty, true)?;
+                self.stage_answer_handoffs(target.base, place.base, src_ty, true)?;
                 let srcs = ordered_field_srcs(&addrs, &s.fields)?;
                 for (field, srcs) in s.fields.iter().zip(srcs) {
                     self.store_field_span(target.base, field, srcs);
@@ -453,6 +461,7 @@ impl FnLower<'_, '_, '_> {
                 // the value's claim moves to the return temp: the caller's
                 // registration owns it from the transfer on
                 self.transfer_claims(target.base, place.base, src_ty, false)?;
+                self.stage_answer_handoffs(target.base, place.base, src_ty, false)?;
                 let tag = self.shapes.tag_id(atom)?;
                 self.emit(Op::TagNew {
                     dst: Slot::body(target.base),
@@ -478,6 +487,27 @@ impl FnLower<'_, '_, '_> {
         }
     }
 
+    /// Stages the answer hand-off sites after the return shape's claim
+    /// transfer: each claim the answer carried out of the frame keeps a
+    /// band-guarded directory site staging from its source slot, so a
+    /// cut frame's drain fires it once while the completed exit's spent
+    /// band skips the shape. `same_layout` pairs each claim's offset on
+    /// both sides (a struct or tuple answer); the collapsed union anchor
+    /// lands every claim on the return temp's base word.
+    fn stage_answer_handoffs(
+        &mut self,
+        target: u8,
+        source: u8,
+        src_ty: Ty,
+        same_layout: bool,
+    ) -> Result<(), LowerError> {
+        for claim in self.deinit_claims(src_ty, no_span())? {
+            let dst = if same_layout { target + claim.offset } else { target };
+            self.rc.stage_handoff_entry(source + claim.offset, dst);
+        }
+        Ok(())
+    }
+
     /// One propagated member's early exit: re-span it into the enclosing
     /// return union, then return the span.
     pub(super) fn respan_exit(
@@ -500,6 +530,7 @@ impl FnLower<'_, '_, '_> {
         let source_claim = self.rc.claim_base_of(src_place.base);
         if claimed && let Some(claim) = source_claim {
             self.rc.copied(&mut self.code, target.base, claim);
+            self.rc.stage_handoff_entry(claim, target.base);
         }
         self.respan_into(&target, self.ret_ty, src_place, member)?;
         if claimed {

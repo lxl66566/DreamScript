@@ -1670,6 +1670,7 @@ async fn hover_answers_linked_names_over_the_wire() {
             docs: std::collections::HashMap::from([("pick".to_owned(), vec![
                 "The identity: the number back, unchanged.".to_owned(),
             ])]),
+            declarations: std::collections::HashMap::new(),
         });
         let provider = std::sync::Arc::new(move |_doc: &std::path::Path, link: &str| {
             (link == "@lib").then(|| surface.clone())

@@ -1019,21 +1019,23 @@ impl FnLower<'_, '_, '_> {
         Ok(class_members)
     }
 
-    /// A single-atom native result union carrying a deinit member refuses
-    /// here: the seam re-spans a plain deinit value with no boundary
-    /// hand-off, so the racer's own frame would fire the hook before the
-    /// caller reads the word (the multi-atom adoption keeps the winner's
-    /// own tagged span, whose claim the hand-off carries, and the static
-    /// classed seam registers its success member's claim at the join).
-    /// The result-type-keyed answer seam (the timer race) keeps its DS4009
-    /// bare-tail refusal beside this one.
+    /// A checked-read native's result union carrying a deinit element
+    /// refuses here: the ok/none span re-spans a plain deinit value with
+    /// no boundary hand-off, so the element's own frame would fire the
+    /// hook before the caller reads the word. The keyed answer seam (the
+    /// timer race, the channel deadline twins) no longer lands here: its
+    /// answer crosses a fiber or channel boundary whose hand-off carries
+    /// the claim, and the join's registration arms the receiver's own.
+    /// The result-type-keyed answer seam keeps its DS4009 bare-tail
+    /// refusal beside this one.
     pub(in crate::func) fn guard_deinit_union_answer(&mut self, ty: Ty) -> Result<(), LowerError> {
         if !self.deinit_claims(ty, no_span())?.is_empty() {
             return Err(LowerError::unsupported(
                 no_span(), // re-pointed at the call site
                 "a deinit-carrying union member",
-                "the result-type-keyed native answer lands its span with no claim registration, \
-                 so the guarded claim's answer-span adoption owns the seam",
+                "the checked-read answer re-spans a plain deinit element with no boundary \
+                 hand-off, so the element's own frame fires the hook before the caller reads the \
+                 word",
             ));
         }
         Ok(())
@@ -1043,12 +1045,14 @@ impl FnLower<'_, '_, '_> {
     /// the channel deadline twins): the success members are the union's
     /// own non-class members, the payload's word span resolving from
     /// them — exactly the `reduce` keying's derivation over the call's
-    /// result type, over a span instead of a bare word. A deinit hook on
-    /// any member refuses (the answer lands here with no claim
-    /// registration), so the members that reach here stage their whole
-    /// word span: one member's fields the flat payload words, a
-    /// multi-atom answer the winner's own union span crossing verbatim
-    /// behind the layout-equality check. The shared classed machinery
+    /// result type, over a span instead of a bare word. A deinit-carrying
+    /// member crosses like any other: the boundary hand-off carries its
+    /// claim (the racer's own exit spends it, the channel's delivery
+    /// adopts the receiver's registration), so one member's fields stage
+    /// the flat payload words, a multi-atom answer the winner's own union
+    /// span crossing verbatim behind the layout-equality check, and the
+    /// join's registration arms the receiver's own hook. The shared
+    /// classed machinery
     /// re-spans the winner span into the union: `?`, `.err`, and match
     /// handle the deadline through the ordinary error machinery, the
     /// `timed_out` class landing on the io taxonomy's own member so
@@ -1126,14 +1130,10 @@ impl FnLower<'_, '_, '_> {
                 }
                 (SuccessShape::Adopt, u.words.clone())
             };
-        // a single-atom answer re-spans a plain deinit value into the
-        // result union with no boundary hand-off: the racer's own frame
-        // fires the hook before the caller reads the word, so the payload
-        // plan keeps its refusal. The multi-atom adoption copies the
-        // winner's own tagged span, whose claim the hand-off carried.
-        if !matches!(success, SuccessShape::Adopt) {
-            self.guard_deinit_union_answer(ty)?;
-        }
+        // a single-atom answer hands its claim off like the multi-atom
+        // adoption: the boundary crossing carries it (the racer's own exit
+        // spends the claim with the words), and the shared classed seam's
+        // join registration arms the receiver's own hook
         self.classed_native_union(
             native,
             ty,
@@ -1412,19 +1412,13 @@ impl FnLower<'_, '_, '_> {
             None => set_diff(self.members(src_ty), self.members(ty)),
         };
         let result = self.temp_span(ty)?;
-        // the answer's claim re-anchors under this site's own band: every
-        // arm lands it from a different source band, and the join's
-        // intersection compares the owned entries whole. A claim-less
-        // answer allocates no band word.
+        // the answer's claims re-anchor under this site's own bands: every
+        // arm lands them from different source bands, and the join's
+        // intersection compares the owned entries whole. One claim shares
+        // the site band; a wider answer's per-element claims each take
+        // their own site band at the anchor (`register_claim_at`). A
+        // claim-less answer allocates no band word.
         let answer_claims = self.deinit_claims(ty, site)?;
-        if answer_claims.len() > 1 {
-            return Err(LowerError::unsupported(
-                site,
-                "a deinit-carrying tuple answer",
-                "the handler's arms land one claim under one site band; a wider answer needs \
-                 per-element bands",
-            ));
-        }
         let answer_band =
             if answer_claims.is_empty() { None } else { Some(self.claim_site_band(result.base)?) };
         let handler_lbl = self.label();
@@ -1617,18 +1611,11 @@ impl FnLower<'_, '_, '_> {
             None => self.ok_side(param, body, src_ty)?,
         };
         let result = self.temp_span(ty)?;
-        // err_value's site band: every arm lands the answer's claim under
-        // one band, so the join's intersection keeps it. A claim-less
-        // answer allocates no band word.
+        // err_value's site bands: every arm lands the answer's claims
+        // under the site's own bands, so the join's intersection keeps
+        // them; a wider answer's per-element claims each take their own
+        // band at the anchor. A claim-less answer allocates no band word.
         let answer_claims = self.deinit_claims(ty, site)?;
-        if answer_claims.len() > 1 {
-            return Err(LowerError::unsupported(
-                site,
-                "a deinit-carrying tuple answer",
-                "the handler's arms land one claim under one site band; a wider answer needs \
-                 per-element bands",
-            ));
-        }
         let answer_band =
             if answer_claims.is_empty() { None } else { Some(self.claim_site_band(result.base)?) };
         let handler_lbl = self.label();

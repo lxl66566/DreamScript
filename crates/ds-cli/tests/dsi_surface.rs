@@ -563,3 +563,394 @@ fn a_mid_session_repin_serves_the_new_surface_without_restart() {
     fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
     fs::remove_dir_all(&cache).expect("the cache removes");
 }
+
+/// The path-dep fixture's library: the exported `pick` a second member
+/// uses, and an exported extern the rename refuses.
+const PATH_LIB_DECLARE: &str = concat!(
+    "pub fn pick(n: int) -> int {\n",
+    "  n\n",
+    "}\n",
+    "\n",
+    "pub extern fn probe() -> int\n",
+);
+
+/// The path-dep fixture's second library member: the declaring
+/// package's own use the served facts carry.
+const PATH_LIB_USE: &str = concat!("pub fn hold() -> int {\n", "  pick(1)\n", "}\n",);
+
+/// The path-dep fixture's root source: both exports selected, one
+/// called.
+const PATH_ROOT_SOURCE: &str = concat!(
+    "import @lib (pick, probe)\n",
+    "\n",
+    "fn main() -> int {\n",
+    "  pick(21)\n",
+    "}\n",
+);
+
+/// The reply segment one changes-map key carries: the URI's own edits,
+/// the next URI or the reply's end bounding them.
+fn changes_segment<'a>(reply: &'a str, uri: &str) -> &'a str {
+    let at = reply
+        .find(uri)
+        .unwrap_or_else(|| panic!("the edit set names {uri}: {reply}"));
+    let rest = &reply[at + uri.len()..];
+    let end = rest.find("file://").unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// A path dep's declaring facts serve the cross-package rename off the
+/// cached artifact: the run caches the dep's checked prefix with its
+/// member file records, the resolution's directory addresses the
+/// recorded member paths on disk, and the rename edits the declaring
+/// declaration, the declaring package's own use, the import row's
+/// selection, and the open document's use — every served span verified
+/// against the very text it edits. The exported extern refuses (a
+/// platform link spelling), the tier the artifact's extern bit
+/// carries, and prepare answers the word's own range and spelling.
+#[test]
+fn ds_lsp_serves_the_cross_package_rename_from_a_path_deps_cached_dsi() {
+    let root = temp_dir("xpkg-tree");
+    let cache = temp_dir("xpkg-cache");
+    let lib = root.join("lib");
+    let app = root.join("pkg");
+    write_pkg(&lib, "name = \"@lib\"\nversion = \"1.0.0\"\n", &[
+        ("lib.ds", PATH_LIB_DECLARE),
+        ("use.ds", PATH_LIB_USE),
+    ]);
+    write_pkg(
+        &app,
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@lib]\npath = \"../lib\"\n",
+        &[("main.ds", PATH_ROOT_SOURCE)],
+    );
+    let entry = app.join("main.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("utf-8 path"),
+    ]);
+    assert!(ok, "the run caches the dep's .dsi (stderr: {err})");
+    assert_eq!(out, "21\n", "the fixture's answer");
+
+    let mut server = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", &cache)
+        .env_remove("DS_REGISTRY")
+        .args(["lsp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the ds binary runs");
+    let request = |id: u64, method: &str, params: &str| {
+        format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":{params}}}")
+    };
+    let notification = |method: &str, params: &str| {
+        format!("{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"params\":{params}}}")
+    };
+    send(
+        &mut server,
+        &request(
+            1,
+            "initialize",
+            "{\"processId\": null, \"rootUri\": null, \"capabilities\": {}}",
+        ),
+    );
+    loop {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":1") {
+            break;
+        }
+    }
+    send(&mut server, &notification("initialized", "{}"));
+    let uri = format!("file:///{}", entry.to_string_lossy().replace('\\', "/"));
+    send(
+        &mut server,
+        &notification(
+            "textDocument/didOpen",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\", \"languageId\": \"dreamscript\", \
+                 \"version\": 1, \"text\": {}}}}}",
+                json_string(PATH_ROOT_SOURCE)
+            ),
+        ),
+    );
+    // `pick` in `main`'s body sits at line 3 chars 2..6; `probe` in the
+    // import row at line 0 chars 19..24.
+    send(
+        &mut server,
+        &request(
+            2,
+            "textDocument/rename",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": 3, \
+                 \"character\": 4}}, \"newName\": \"take\"}}"
+            ),
+        ),
+    );
+    let mut renamed = String::new();
+    for _ in 0..8 {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":2") {
+            renamed = reply;
+            break;
+        }
+    }
+    assert!(
+        renamed.contains("\"newText\":\"take\""),
+        "the served rename edits: {renamed}"
+    );
+    // the declaring declaration, the declaring package's own use, the
+    // selection, and the open document's use: one substitution over
+    // three files
+    let declaring = changes_segment(&renamed, "/lib/lib.ds");
+    assert!(
+        declaring.contains("\"character\":7,\"line\":0")
+            && declaring.contains("\"character\":11,\"line\":0"),
+        "the declaring declaration edits: {declaring}"
+    );
+    assert!(
+        !declaring.contains("\"character\":2,\"line\":1"),
+        "the declaring member carries its declaration alone: {declaring}"
+    );
+    let own_use = changes_segment(&renamed, "/lib/use.ds");
+    assert!(
+        own_use.contains("\"character\":2,\"line\":1")
+            && own_use.contains("\"character\":6,\"line\":1"),
+        "the declaring package's own use edits: {own_use}"
+    );
+    // the reply's own URI spelling (the client's didOpen spelling
+    // carries the path's leading slash doubled)
+    let reply_uri = format!("file://{}", entry.to_string_lossy().replace('\\', "/"));
+    let doc = changes_segment(&renamed, &reply_uri);
+    assert!(
+        doc.contains("\"character\":13,\"line\":0")
+            && doc.contains("\"character\":17,\"line\":0")
+            && doc.contains("\"character\":2,\"line\":3")
+            && doc.contains("\"character\":6,\"line\":3"),
+        "the selection and the import-bound use edit: {doc}"
+    );
+    // the exported extern refuses: the artifact's extern bit serves the
+    // tier the session's proof carries a reason for
+    send(
+        &mut server,
+        &request(
+            3,
+            "textDocument/rename",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": 0, \
+                 \"character\": 21}}, \"newName\": \"sense\"}}"
+            ),
+        ),
+    );
+    let mut refused = String::new();
+    for _ in 0..8 {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":3") {
+            refused = reply;
+            break;
+        }
+    }
+    assert!(
+        refused.contains("platform link spellings"),
+        "the extern refuses its reason: {refused}"
+    );
+    // prepare answers the word's own range and spelling
+    send(
+        &mut server,
+        &request(
+            4,
+            "textDocument/prepareRename",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": 3, \
+                 \"character\": 4}}}}"
+            ),
+        ),
+    );
+    let mut prepared = String::new();
+    for _ in 0..8 {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":4") {
+            prepared = reply;
+            break;
+        }
+    }
+    assert!(
+        prepared.contains("\"placeholder\":\"pick\""),
+        "prepare answers the word: {prepared}"
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+    fs::remove_dir_all(root).expect("the tree removes");
+    fs::remove_dir_all(&cache).expect("the cache removes");
+}
+
+/// The registry-boundary fixture's library: the exported `pick` a second
+/// member uses — the same two-member shape the path-dep serve speaks, so
+/// the refusal below is the missing disk address, not a shape the
+/// artifact cannot carry.
+const REG_LIB_DECLARE: &str = concat!("pub fn pick(n: int) -> int {\n", "  n\n", "}\n",);
+
+const REG_LIB_USE: &str = concat!("pub fn hold() -> int {\n", "  pick(1)\n", "}\n",);
+
+/// The registry-boundary fixture: the library saved into the store under
+/// its content identity, the root pinning it by hash — the graph a
+/// registry dep builds, the members living inside the packed bundle.
+fn registry_fixture(tag: &str, members: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+    let root = temp_dir(&format!("{tag}-tree"));
+    let cache = temp_dir(&format!("{tag}-cache"));
+    let lib = root.join("lib");
+    let app = root.join("app");
+    write_pkg(&lib, &lib_manifest(), members);
+    let identity = bundle_identity(&lib_manifest(), members);
+    write_pkg(&app, &root_manifest(identity), &[("main.ds", ROOT_SOURCE)]);
+    let (ok, _, err) = ds(&cache, &["save", lib.to_str().expect("utf-8 path")]);
+    assert!(ok, "the library saves into the store (stderr: {err})");
+    (app, cache)
+}
+
+/// A registry-served dep's declaring members refuse the cross-package
+/// rename at the fully served surface. The boundary is the design's, not
+/// a gap: the declaring members ride the packed, content-addressed
+/// bundle the resolution pins by hash, so no disk file answers the
+/// recorded member paths — a temp materialization would key the client's
+/// edits on a copy the graph never reads (every compile loads the
+/// bundle, and a rewritten row refuses every later demand as disagreeing
+/// content), and the wire contract carries no virtual-document door for
+/// a body the client does not hold. The serve is genuinely incomplete,
+/// and the declaring-package refusal is the honest answer: renaming
+/// inside a pinned dep is a vendoring action, not an edit.
+#[test]
+fn a_registry_deps_rename_refuses_at_the_served_surface() {
+    let (app, cache) = registry_fixture("regbound", &[
+        ("lib.ds", REG_LIB_DECLARE),
+        ("use.ds", REG_LIB_USE),
+    ]);
+    let entry = app.join("main.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("utf-8 path"),
+    ]);
+    assert!(ok, "the run caches the dep's .dsi (stderr: {err})");
+    assert_eq!(out, "42\n", "the fixture's answer");
+
+    let mut server = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", &cache)
+        .env_remove("DS_REGISTRY")
+        .args(["lsp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the ds binary runs");
+    let request = |id: u64, method: &str, params: &str| {
+        format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":{params}}}")
+    };
+    let notification = |method: &str, params: &str| {
+        format!("{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"params\":{params}}}")
+    };
+    send(
+        &mut server,
+        &request(
+            1,
+            "initialize",
+            "{\"processId\": null, \"rootUri\": null, \"capabilities\": {}}",
+        ),
+    );
+    loop {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":1") {
+            break;
+        }
+    }
+    send(&mut server, &notification("initialized", "{}"));
+    let uri = format!("file:///{}", entry.to_string_lossy().replace('\\', "/"));
+    send(
+        &mut server,
+        &notification(
+            "textDocument/didOpen",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\", \"languageId\": \"dreamscript\", \
+                 \"version\": 1, \"text\": {}}}}}",
+                json_string(ROOT_SOURCE)
+            ),
+        ),
+    );
+    // the surface serves: the linked tier answers the cached artifact's
+    // line, the facts the rename's edit set would need are all present
+    // but the disk address
+    send(
+        &mut server,
+        &request(
+            2,
+            "textDocument/hover",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": 3, \
+                 \"character\": 4}}}}"
+            ),
+        ),
+    );
+    let mut hover = String::new();
+    for _ in 0..8 {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":2") {
+            hover = reply;
+            break;
+        }
+    }
+    assert!(
+        hover.contains("pub fn pick(n: int) -> int"),
+        "the linked tier answers the cached surface's line: {hover}"
+    );
+    // the rename refuses naming the declaring package, prepare with it
+    send(
+        &mut server,
+        &request(
+            3,
+            "textDocument/rename",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": 3, \
+                 \"character\": 4}}, \"newName\": \"take\"}}"
+            ),
+        ),
+    );
+    let mut refused = String::new();
+    for _ in 0..8 {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":3") {
+            refused = reply;
+            break;
+        }
+    }
+    assert!(
+        refused.contains("@lib") && refused.contains("cross-package"),
+        "the refusal names the declaring package and its reason: {refused}"
+    );
+    send(
+        &mut server,
+        &request(
+            4,
+            "textDocument/prepareRename",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": 3, \
+                 \"character\": 4}}}}"
+            ),
+        ),
+    );
+    let mut prepared = String::new();
+    for _ in 0..8 {
+        let reply = recv(&mut server);
+        if reply.contains("\"id\":4") {
+            prepared = reply;
+            break;
+        }
+    }
+    assert!(
+        prepared.contains("cross-package"),
+        "prepare refuses for the same reason: {prepared}"
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+    fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
+    fs::remove_dir_all(&cache).expect("the cache removes");
+}

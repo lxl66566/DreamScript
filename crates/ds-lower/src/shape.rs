@@ -431,7 +431,12 @@ impl<'a> Shapes<'a> {
     /// struct-typed field carries its whole flattened span, a union its
     /// own tag-plus-region span, and a tuple its elements' whole
     /// spans.
-    fn ty_field_span(&mut self, ty: Ty, depth: usize) -> Result<Option<Vec<SlotType>>, LowerError> {
+    fn ty_field_span(
+        &mut self,
+        ty: Ty,
+        depth: usize,
+        element: bool,
+    ) -> Result<Option<Vec<SlotType>>, LowerError> {
         const SPAN_DEPTH_LIMIT: usize = 32;
         if depth >= SPAN_DEPTH_LIMIT {
             return Err(unsupported(
@@ -443,7 +448,7 @@ impl<'a> Shapes<'a> {
         let members = self.universe.members(ty).to_vec();
         match members.as_slice() {
             [] => Ok(Some(vec![SlotType::I64])),
-            [only] => self.atom_field_span(*only, depth),
+            [only] => self.atom_field_span(*only, depth, element),
             _ => {
                 let shape = self.members_shape(&members, depth + 1)?;
                 Ok(Some(shape_words(&shape)))
@@ -469,7 +474,7 @@ impl<'a> Shapes<'a> {
         let mut laid = Vec::with_capacity(fields.len());
         let mut cursor = 0usize;
         for field in fields {
-            let Some(slots) = self.ty_field_span(field.ty, 0)? else {
+            let Some(slots) = self.ty_field_span(field.ty, 0, false)? else {
                 return Err(unsupported(
                     "an application value's field",
                     "the field's shape stays outside the inline-span vocabulary",
@@ -791,13 +796,15 @@ impl<'a> Shapes<'a> {
     }
 
     /// Whether one atom's value carries a deinit claim: the atom declares
-    /// one, or a tuple atom holds an element that does. Deliberately
-    /// narrower than the lowering's claim walk: an atom claiming only
-    /// through a base-word union field is not reserved, because the
-    /// enclosing union's claim walk refuses every value of such a member
-    /// before any word is laid — lifting that refusal must grow this
-    /// predicate in step, or another member's field would share a word
-    /// with the unreserved claim's span.
+    /// one, a tuple atom holds an element that does, or a struct field's
+    /// (or application's solved field's) tuple holds one — the per-span
+    /// positions the claim walk enumerates at their own words.
+    /// Deliberately narrower than the lowering's claim walk: an atom
+    /// claiming only through a union field is not reserved, because the
+    /// union's member walk refuses every value of such a member before
+    /// any word is laid — lifting that refusal must grow this predicate
+    /// in step, or another member's field would share a word with the
+    /// unreserved claim's span.
     pub(crate) fn atom_carries_claim(&self, atom: TypeId) -> bool {
         if self.atom_declares_deinit(atom) {
             return true;
@@ -806,8 +813,36 @@ impl<'a> Shapes<'a> {
             Ok(ds_check::AtomKind::Tuple(elements)) => elements
                 .iter()
                 .any(|element| self.atom_carries_claim(*element)),
+            Ok(ds_check::AtomKind::Struct(fields)) => fields
+                .iter()
+                .any(|field| self.expr_carries_claim(&field.ty)),
+            Ok(ds_check::AtomKind::Apply(..)) => self
+                .apply_fields_of(atom)
+                .is_some_and(|fields| fields.iter().any(|field| self.ty_carries_claim(field.ty))),
             _ => false,
         }
+    }
+
+    /// [`atom_carries_claim`](Self::atom_carries_claim) over a written
+    /// field type: an atom its own walk, a union or tuple element-wise.
+    fn expr_carries_claim(&self, expr: &TypeExpr) -> bool {
+        match expr {
+            TypeExpr::Atom(id) => self.atom_carries_claim(*id),
+            TypeExpr::Union(left, right) => {
+                self.expr_carries_claim(left) || self.expr_carries_claim(right)
+            },
+            TypeExpr::Tuple(elements) => elements.iter().any(|e| self.expr_carries_claim(e)),
+            _ => false,
+        }
+    }
+
+    /// [`atom_carries_claim`](Self::atom_carries_claim) over a solved
+    /// field type: any member's walk (a union field's sides included).
+    fn ty_carries_claim(&self, ty: Ty) -> bool {
+        self.universe
+            .members(ty)
+            .iter()
+            .any(|atom| self.atom_carries_claim(*atom))
     }
 
     /// The key one atom takes, recursively including every tuple element
@@ -1227,7 +1262,7 @@ impl<'a> Shapes<'a> {
             // their `None` name; the span places them by word offset.
             ds_check::AtomKind::Struct(fields) => fields
                 .iter()
-                .map(|f| match self.field_span(&f.ty, depth)? {
+                .map(|f| match self.field_span(&f.ty, depth, false)? {
                     Some(slots) => Ok(PayloadField {
                         name: f.name.clone(),
                         slots,
@@ -1295,7 +1330,7 @@ impl<'a> Shapes<'a> {
                 };
                 let mut out = Vec::with_capacity(fields.len());
                 for field in fields.iter() {
-                    match self.ty_field_span(field.ty, depth)? {
+                    match self.ty_field_span(field.ty, depth, false)? {
                         Some(slots) if !slots.is_empty() => out.push(PayloadField {
                             name: Some(field.name.clone()),
                             slots,
@@ -1467,11 +1502,16 @@ impl<'a> Shapes<'a> {
     /// Ref word. `None` is the shared refusal: any
     /// other shape stays outside the inline-span vocabulary. `depth`
     /// bounds the recursion — a cyclic field type has no finite span,
-    /// and the budget refuses it typed instead of recursing.
+    /// and the budget refuses it typed instead of recursing. `element`
+    /// names a tuple element inside the enclosing field's span: a
+    /// deinit-carrying atom there claims at its own word (the claim
+    /// walk enumerates the element), while a direct field type still
+    /// refuses — the claim would run at the enclosing value's death.
     fn field_span(
         &mut self,
         expr: &TypeExpr,
         depth: usize,
+        element: bool,
     ) -> Result<Option<Vec<SlotType>>, LowerError> {
         const SPAN_DEPTH_LIMIT: usize = 32;
         if depth >= SPAN_DEPTH_LIMIT {
@@ -1504,8 +1544,8 @@ impl<'a> Shapes<'a> {
                     return Ok(Some(shape_words(&shape)));
                 }
                 let mut slots = Vec::new();
-                for element in std::iter::once(first).chain(rest) {
-                    match self.field_span(element, depth + 1)? {
+                for item in std::iter::once(first).chain(rest) {
+                    match self.field_span(item, depth + 1, true)? {
                         Some(element_slots) => slots.extend(element_slots),
                         None => return Ok(None),
                     }
@@ -1522,17 +1562,20 @@ impl<'a> Shapes<'a> {
                 let shape = self.members_shape(&members, depth + 1)?;
                 Ok(Some(shape_words(&shape)))
             },
-            TypeExpr::Atom(id) => self.atom_field_span(*id, depth),
+            TypeExpr::Atom(id) => self.atom_field_span(*id, depth, element),
             _ => Ok(None),
         }
     }
 
     /// The word span of a nominal field type, the atom half of
-    /// [`field_span`](Self::field_span).
+    /// [`field_span`](Self::field_span). `element` names a tuple
+    /// element inside the enclosing field's span, whose deinit claims
+    /// the claim walk enumerates at their own words.
     fn atom_field_span(
         &mut self,
         id: TypeId,
         depth: usize,
+        element: bool,
     ) -> Result<Option<Vec<SlotType>>, LowerError> {
         let universe = &self.universe;
         let Ok(decl) = universe.atom_decl(id) else {
@@ -1551,7 +1594,8 @@ impl<'a> Shapes<'a> {
             // agree at the construction and every read
             ds_check::AtomKind::Unit => Ok(Some(vec![SlotType::Tag])),
             ds_check::AtomKind::Struct(_) => {
-                if let Some(def) = self.analyzed.decls.defs_of_atoms.get(&id)
+                if !element
+                    && let Some(def) = self.analyzed.decls.defs_of_atoms.get(&id)
                     && self.declared_deinits.contains(def)
                 {
                     return Err(unsupported(
@@ -1581,7 +1625,8 @@ impl<'a> Shapes<'a> {
             // walk a nominal struct's field takes; a deinit-carrying
             // constructor keeps the refusal its own binding takes
             ds_check::AtomKind::Apply(ctor, _) if !self.is_enum_application(id) => {
-                if let Some(def) = self.analyzed.decls.defs_of_atoms.get(ctor)
+                if !element
+                    && let Some(def) = self.analyzed.decls.defs_of_atoms.get(ctor)
                     && self.declared_deinits.contains(def)
                 {
                     return Err(unsupported(
@@ -1596,7 +1641,7 @@ impl<'a> Shapes<'a> {
                 };
                 let mut slots = Vec::new();
                 for field in fields.iter() {
-                    match self.ty_field_span(field.ty, depth + 1)? {
+                    match self.ty_field_span(field.ty, depth + 1, false)? {
                         Some(span) => slots.extend(span),
                         None => return Ok(None),
                     }
@@ -1628,8 +1673,8 @@ impl<'a> Shapes<'a> {
                     return Ok(None);
                 };
                 let mut slots = Vec::new();
-                for element in std::iter::once(first).chain(rest) {
-                    match self.atom_field_span(*element, depth + 1)? {
+                for item in std::iter::once(first).chain(rest) {
+                    match self.atom_field_span(*item, depth + 1, true)? {
                         Some(element_slots) => slots.extend(element_slots),
                         None => return Ok(None),
                     }

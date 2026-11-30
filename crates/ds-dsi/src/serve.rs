@@ -48,7 +48,8 @@ pub fn serve_prefix_tables(
     files: &[FileId],
     tables: &ServedTables,
 ) -> Result<ServedPrefix, PrefixDsiError> {
-    if artifact.package.files.as_slice() != files {
+    let ids: Vec<FileId> = artifact.package.files.iter().map(|file| file.id).collect();
+    if ids != files {
         return Err(PrefixDsiError::FileMismatch);
     }
     Ok(serve(artifact, tables))
@@ -606,7 +607,7 @@ pub(super) fn package_base(artifact: &PrefixDsi) -> Result<PackageBase, PrefixDs
         })
         .collect();
     Ok(PackageBase::from_parts(
-        artifact.package.files.clone(),
+        artifact.package.files.iter().map(|file| file.id).collect(),
         defs,
         artifact
             .package

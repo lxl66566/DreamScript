@@ -475,9 +475,12 @@ fn main() -> () {
     );
 }
 
+/// A single-atom deinit-carrying answer crosses the race: the racer's own
+/// exit spends the claim with the words, the join's registration arms the
+/// receiver's hook, and the un-taken arm's fallback never lives.
 #[test]
-fn a_deinit_carrying_answer_refuses_at_the_races_lowering() {
-    let (status, _stdout, stderr) = run_source(
+fn a_deinit_carrying_answer_crosses_the_race() {
+    let (status, stdout, _stderr) = run_source(
         r#"struct held: ~Copyable {
   id: int
   deinit { println("freed ${self.id}") }
@@ -493,10 +496,15 @@ fn main() -> () {
 }
 "#,
     );
-    assert!(!status.success(), "the deinit-carrying answer refuses");
     assert!(
-        stderr.contains("deinit-carrying union member"),
-        "the refusal names the union member's own walk: {stderr}"
+        status.success(),
+        "the deinit-carrying answer lowers: {_stderr}"
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        ["freed 1", "g 1"] as [&str; 2],
+        "the winner's hook fired once and the un-taken arm's fallback never lived: {stdout}"
     );
 }
 

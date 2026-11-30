@@ -1,9 +1,10 @@
 //! The checked-prefix artifact (`.dsi`): one package's pre-resolved,
 //! pre-declared, pre-solved front-end half, beside the pre-expanded
 //! trees an AST blob serves. The artifact is a postcard payload behind
-//! a 16-byte source-hash header — a stale header or a foreign file id
-//! is a cache miss, and every caller falls back to the fresh compute,
-//! so the artifact is a pure cache, never correctness-load-bearing.
+//! a 16-byte source-hash header — a stale header, a foreign file id, or
+//! a version byte the decode does not carry is a cache miss, and every
+//! caller falls back to the fresh compute, so the artifact is a pure
+//! cache, never correctness-load-bearing.
 //!
 //! Two consumers share one format: the checked-in stdlib ambient
 //! (ds-stdlib embeds its artifact and serves it on every cold compile)
@@ -62,8 +63,15 @@ pub use serve::*;
 /// The artifact header: the 16-byte source hash followed by the
 /// payload's 16-byte digest, so a stale artifact and a bit-rotten one
 /// are both misses — the same discipline the dsmod format's IR-checksum
-/// field carries.
+/// field carries. The digest covers the body behind the header: the
+/// body's leading version byte plus the postcard payload.
 const HEADER: usize = 32;
+
+/// The payload's version byte, the body's first byte. A later reshape
+/// bumps it; the decode refuses a mismatch by name, and a payload an
+/// unversioned format wrote reads a garbage byte there and refuses the
+/// same way.
+pub const PAYLOAD_VERSION: u8 = 1;
 
 /// The drift gates' comparable views: one run's facts rendered to
 /// plain data, so a served run and a fresh run deep-compare without
@@ -361,9 +369,9 @@ mod tests {
     use ds_diag::FileId;
 
     use super::{
-        AtomRef, DeclsData, InstanceRowData, MintData, MintEntry, PackageData, PrefixDsi,
-        PrefixDsiError, ServedRows, TraitRef, TypeExprData, UniverseLog, artifact_bytes,
-        decode_dsi, resolve_rows,
+        AtomRef, DeclsData, FileRecord, InstanceRowData, MintData, MintEntry, PAYLOAD_VERSION,
+        PackageData, PrefixDsi, PrefixDsiError, ServedRows, TraitRef, TypeExprData, UniverseLog,
+        artifact_bytes, decode_dsi, decode_prefix, resolve_rows,
     };
 
     /// A one-file, otherwise-empty artifact with `instances`/`mints` the
@@ -389,7 +397,10 @@ mod tests {
         PrefixDsi {
             names: vec!["probe".to_owned()],
             package: PackageData {
-                files: vec![FileId::new(0)],
+                files: vec![FileRecord {
+                    id: FileId::new(0),
+                    name: "probe.ds".to_owned(),
+                }],
                 defs: Vec::new(),
                 type_names: Vec::new(),
                 value_names: Vec::new(),
@@ -461,6 +472,44 @@ mod tests {
         let artifact = artifact();
         assert!(decode(&artifact).is_ok());
         resolve(&artifact).expect("the minimal rows resolve over a one-atom walk");
+    }
+
+    /// The payload's version byte is the decode's loud format gate: a
+    /// body carrying another version refuses by name, and a payload an
+    /// unversioned format wrote (the digest covering its own postcard
+    /// bytes, no version byte ahead of them) reads a garbage first byte
+    /// and refuses the same way — never a mid-postcard misread answered
+    /// as facts.
+    #[test]
+    fn a_foreign_or_unversioned_payload_refuses_by_name() {
+        let artifact = artifact();
+        let hash = ds_mod::Hash128::compute(b"probe source");
+        let payload = postcard::to_allocvec(&artifact).expect("the artifact serializes");
+
+        let mut foreign = hash.as_bytes().to_vec();
+        let mut body = vec![PAYLOAD_VERSION.wrapping_add(1)];
+        body.extend_from_slice(&payload);
+        foreign.extend(ds_mod::Hash128::compute(&body).as_bytes());
+        foreign.extend(body);
+        let PrefixDsiError::Decode(why) = decode_prefix(&foreign, hash).unwrap_err() else {
+            panic!("a foreign version byte refuses");
+        };
+        assert_eq!(why, "an unsupported payload version", "{why}");
+
+        // the unversioned predecessor's framing: the digest over the
+        // postcard payload alone, no version byte ahead of it — the
+        // version byte read lands on the payload's own first postcard
+        // byte
+        let mut legacy = hash.as_bytes().to_vec();
+        legacy.extend(ds_mod::Hash128::compute(&payload).as_bytes());
+        legacy.extend(&payload);
+        let PrefixDsiError::Decode(why) = decode_prefix(&legacy, hash).unwrap_err() else {
+            panic!("an unversioned payload refuses");
+        };
+        assert!(
+            why == "an unsupported payload version" || why == "postcard refused",
+            "{why}"
+        );
     }
 
     /// An instance row naming an intern index past the set table is a

@@ -99,6 +99,24 @@ pub(crate) fn range(files: &Files, span: Span) -> lsp::Range {
     )
 }
 
+/// The LSP range of a byte span inside a text the session holds no
+/// registry file for (a served member's own text): 0-based lines and
+/// UTF-16 columns, the same coordinates [`position`] answers. A span
+/// off a char boundary or past the text answers none.
+pub(crate) fn range_in(text: &str, start: u32, end: u32) -> Option<lsp::Range> {
+    let at = |byte: u32| -> Option<lsp::Position> {
+        let before = text.get(..byte as usize)?;
+        let line = u32::try_from(before.matches('\n').count()).ok()?;
+        let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+        let units: u32 = before[line_start..]
+            .chars()
+            .map(|ch| u32::try_from(ch.len_utf16()).expect("a UTF-16 length fits u32"))
+            .sum();
+        Some(lsp::Position::new(line, units))
+    };
+    Some(lsp::Range::new(at(start)?, at(end)?))
+}
+
 /// The LSP severity of one engine severity: only error and warning exist
 /// in the engine.
 fn severity(severity: Severity) -> lsp::DiagnosticSeverity {

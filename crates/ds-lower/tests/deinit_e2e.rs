@@ -67,6 +67,9 @@ fn run_source(name: &str, source: &str) -> (Vm, Result<FrameAnswer, ds_vm::Trap>
     registry.install_platform(Platform::std());
     loader::install(&mut registry, module).expect("the module installs");
     let mut vm = Vm::new(registry);
+    if let Some(reactor) = ds_vm::reactor::platform_default() {
+        vm.install_reactor(reactor);
+    }
     vm.capture_output();
     let result = vm.run(name, "main", &[]);
     (vm, result)
@@ -1073,23 +1076,35 @@ fn a_second_deinit_union_field_refuses() {
     );
 }
 
-/// A union field past the value's base word refuses: its guarded claim
-/// would need the value's drop to emit a second claim.
+/// A union field past the value's base word anchors its guarded claim at
+/// the field's own word: the hook fires once at the value's death on the
+/// handle arm, and the error arm fires nothing.
 #[test]
-fn a_deinit_union_field_past_the_base_word_refuses() {
-    refused(
-        &source(concat!(
-            "struct pair {\n",
-            "  n: int\n",
-            "  inner: res | oops\n",
-            "}\n",
-            "\n",
-            "fn main() -> int {\n",
-            "  const p = pair { n: 1, inner: res { id: 2 } }\n",
-            "  0\n",
-            "}\n",
-        )),
-        "the guarded claim anchors at the value's base word alone",
+fn a_deinit_union_field_claims_at_its_own_word() {
+    let held = concat!(
+        "struct pair {\n",
+        "  n: int\n",
+        "  inner: res | oops\n",
+        "}\n",
+        "\n",
+    );
+    let main = |arm: &str| {
+        source(&format!(
+            "{held}fn main() -> int {{\n  const p = pair {{ n: 1, inner: {arm} }}\n  \
+             println(\"built\")\n  0\n}}\n"
+        ))
+    };
+    acceptance(
+        "deinit_union_field_offset",
+        &main("res { id: 2 }"),
+        Value::I64(0),
+        b"built\ndying 2\n",
+    );
+    acceptance(
+        "deinit_union_field_offset",
+        &main("oops"),
+        Value::I64(0),
+        b"built\n",
     );
 }
 
@@ -1516,5 +1531,485 @@ fn a_second_tuple_element_inside_a_union_member_refuses() {
             "}\n",
         )),
         "a second deinit-carrying tuple element",
+    );
+}
+
+/// A struct field whose tuple type carries a deinit element: the claim
+/// anchors the element's own word inside the field's span, so the hook
+/// fires once at the struct's death while the sibling element stays
+/// readable.
+#[test]
+fn a_struct_field_tuple_element_claim_fires_at_the_struct_death() {
+    let held = concat!("struct wrap {\n", "  inner: (res, int)\n", "}\n", "\n",);
+    let main = |body: &str| source(&format!("{held}fn main() -> int {{\n{body}}}\n"));
+    acceptance(
+        "deinit_field_tuple_element",
+        &main(
+            "  if 1 < 2 {\n    const w = wrap { inner: (res { id: 3 }, 7) }\n    \
+             println(\"in\")\n  }\n  println(\"built\")\n  0\n",
+        ),
+        Value::I64(0),
+        b"in\ndying 3\nbuilt\n",
+    );
+}
+
+/// A tuple element past the field's first word anchors its own claim:
+/// the element reads back through a destructuring while the struct is
+/// live, and the hook fires at the struct's death.
+#[test]
+fn a_struct_field_tuple_element_claim_anchors_its_offset_word() {
+    acceptance(
+        "deinit_field_tuple_offset",
+        &source(concat!(
+            "struct wrap {\n",
+            "  inner: (int, res)\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  if 1 < 2 {\n",
+            "    const w = wrap { inner: (7, res { id: 11 }) }\n",
+            "    const (n, r) = w.inner\n",
+            "    println(\"in ${n}\")\n",
+            "  }\n",
+            "  println(\"built\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"in 7\ndying 11\nbuilt\n",
+    );
+}
+
+/// Two deinit-carrying elements in one field's tuple: each anchors its
+/// own word, so the struct's death emits both hooks in element order.
+#[test]
+fn two_struct_field_tuple_element_claims_fire_in_element_order() {
+    acceptance(
+        "deinit_field_tuple_two",
+        &source(concat!(
+            "struct wrap {\n",
+            "  inner: (res, res)\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  if 1 < 2 {\n",
+            "    const w = wrap { inner: (res { id: 1 }, res { id: 2 }) }\n",
+            "    println(\"in\")\n",
+            "  }\n",
+            "  println(\"built\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"in\ndying 1\ndying 2\nbuilt\n",
+    );
+}
+
+/// A tuple field whose element is a struct with a base-word union field:
+/// the nested guarded claim anchors inside the field's span and fires
+/// once at the struct's death on the handle arm; the error arm fires
+/// nothing.
+#[test]
+fn a_struct_field_tuple_element_keeps_its_union_field_claim() {
+    let held = concat!(
+        "struct held {\n",
+        "  inner: res | oops\n",
+        "}\n",
+        "struct wrap {\n",
+        "  inner: (held, int)\n",
+        "}\n",
+        "\n",
+    );
+    let main = |arm: &str| {
+        source(&format!(
+            "{held}fn main() -> int {{\n  if 1 < 2 {{\n    const w = wrap {{ inner: (held {{ \
+             inner: {arm} }}, 3) }}\n    println(\"in\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+        ))
+    };
+    acceptance(
+        "deinit_field_tuple_nested",
+        &main("res { id: 5 }"),
+        Value::I64(0),
+        b"in\ndying 5\nbuilt\n",
+    );
+    acceptance(
+        "deinit_field_tuple_nested",
+        &main("oops"),
+        Value::I64(0),
+        b"in\nbuilt\n",
+    );
+}
+
+/// A tuple-typed field over a deinit-carrying union past the value's
+/// first field: the field's guarded claim anchors the field's own word
+/// and fires on the handle arm alone.
+#[test]
+fn a_struct_field_union_element_claims_on_its_arm_alone() {
+    let held = concat!(
+        "struct wrap {\n",
+        "  n: int\n",
+        "  inner: (res | oops, int)\n",
+        "}\n",
+        "\n",
+    );
+    let main = |arm: &str| {
+        source(&format!(
+            "{held}fn main() -> int {{\n  if 1 < 2 {{\n    const w = wrap {{ n: 1, inner: ({arm}, \
+             7) }}\n    println(\"in\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+        ))
+    };
+    acceptance(
+        "deinit_field_union_offset",
+        &main("res { id: 3 }"),
+        Value::I64(0),
+        b"in\ndying 3\nbuilt\n",
+    );
+    acceptance(
+        "deinit_field_union_offset",
+        &main("oops"),
+        Value::I64(0),
+        b"in\nbuilt\n",
+    );
+}
+
+/// A `var` re-store of the struct fires the replaced element's claim at
+/// the store and re-arms the incoming one, which fires at the frame
+/// exit; a consuming parameter carries the claims through its staging.
+#[test]
+fn a_struct_field_tuple_element_claim_dies_at_the_store_that_replaces_it() {
+    acceptance(
+        "deinit_field_tuple_store",
+        &source(concat!(
+            "struct wrap {\n",
+            "  inner: (res, int)\n",
+            "}\n",
+            "\n",
+            "fn adopt(move w: wrap) -> int {\n",
+            "  const (r, n) = w.inner\n",
+            "  n\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var w = wrap { inner: (res { id: 4 }, 1) }\n",
+            "  w = wrap { inner: (res { id: 5 }, 2) }\n",
+            "  println(\"replaced\")\n",
+            "  const a = adopt(w)\n",
+            "  println(\"a ${a}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 4\nreplaced\ndying 5\na 2\n",
+    );
+}
+
+/// A returned struct carries the field element's claim to the caller's
+/// binding: the hook fires once, at the caller's death.
+#[test]
+fn a_returned_struct_field_tuple_element_claim_fires_at_the_receiver() {
+    acceptance(
+        "deinit_field_tuple_return",
+        &source(concat!(
+            "struct wrap {\n",
+            "  inner: (res, int)\n",
+            "}\n",
+            "\n",
+            "fn mk(n: int) -> wrap { wrap { inner: (res { id: n }, 1) } }\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const b = mk(9)\n",
+            "  println(\"made\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"made\ndying 9\n",
+    );
+}
+
+/// A tuple-typed case payload carrying a deinit element: the member walk
+/// finds the element's claim inside the payload's field, the union's
+/// guarded claim stages it, and the payloaded arm fires once at the enum
+/// value's death while the empty arm fires nothing.
+#[test]
+fn a_tuple_typed_case_payload_fires_on_its_arm() {
+    for (arm, stdout) in [
+        (
+            "full((res { id: 3 }, 7))",
+            b"in\ndying 3\nbuilt\n".as_slice(),
+        ),
+        ("empty", b"in\nbuilt\n".as_slice()),
+    ] {
+        let source = format!(
+            "{ATOMS}{RES}enum holder {{\n  empty\n  full((res, int))\n}}\n\nfn main() -> int \
+             {{\n  if 1 < 2 {{\n    const h = {arm}\n    println(\"in\")\n  }}\n  \
+             println(\"built\")\n  0\n}}\n"
+        );
+        acceptance(
+            &format!("deinit_case_tuple_{}", stdout.len()),
+            &source,
+            Value::I64(0),
+            stdout,
+        );
+    }
+}
+
+/// A generic enum application's case payload whose tuple carries a deinit
+/// element: the member walk finds the element through the application's
+/// own case payload, the claim stages under the application's guarded
+/// member, and each value's hook fires once at its own binder's scope
+/// end with its own element's identity.
+#[test]
+fn a_generic_application_case_payload_fires_on_its_element() {
+    for (source, stdout) in [
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  if 1 < 2 {\n",
+                "    const h: holder[int] = full((res { id: 8 }, 7))\n",
+                "    println(\"in\")\n",
+                "  }\n",
+                "  println(\"built\")\n",
+                "  0\n",
+                "}\n",
+            ),
+            b"in\ndying 8\nbuilt\n".as_slice(),
+        ),
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  if 1 < 2 {\n",
+                "    const h: holder[int] = full((res { id: 8 }, 7))\n",
+                "    const k: holder[int] = full((res { id: 66 }, 7))\n",
+                "    println(\"in\")\n",
+                "  }\n",
+                "  println(\"built\")\n",
+                "  0\n",
+                "}\n",
+            ),
+            b"in\ndying 8\ndying 66\nbuilt\n".as_slice(),
+        ),
+    ] {
+        let source =
+            format!("{ATOMS}{RES}enum holder[t] {{\n  empty\n  full((res, int))\n}}\n\n{source}");
+        acceptance(
+            &format!("deinit_case_application_{}", stdout.len()),
+            &source,
+            Value::I64(0),
+            stdout,
+        );
+    }
+}
+
+/// A `.err` handler answering a tuple that carries two deinit elements:
+/// each claim takes its own site band at the answer's anchor word, the
+/// join keeps both, and the hooks fire once at the receiver's death.
+#[test]
+fn a_handler_answer_tuple_claims_fire_at_the_receiver() {
+    acceptance(
+        "deinit_handler_tuple_answer",
+        &source(concat!(
+            "fn find(n: int) -> oops {\n",
+            "  if n > 0 {\n",
+            "    return oops\n",
+            "  }\n",
+            "  oops\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v = find(5).err((_: oops) => (res { id: 0 }, res { id: 0 }))\n",
+            "  println(\"done\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"done\ndying 0\ndying 0\n",
+    );
+}
+
+/// A `var` re-store of a handler's multi-claim answer fires the replaced
+/// claims at the store and re-arms the incoming ones, which fire at the
+/// frame exit.
+#[test]
+fn a_handler_answer_claims_die_at_the_store_that_replaces_it() {
+    acceptance(
+        "deinit_handler_tuple_store",
+        &source(concat!(
+            "fn find(n: int) -> oops {\n",
+            "  if n > 0 {\n",
+            "    return oops\n",
+            "  }\n",
+            "  oops\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var v = find(5).err((_: oops) => (res { id: 1 }, res { id: 2 }))\n",
+            "  println(\"made\")\n",
+            "  v = find(5).err((_: oops) => (res { id: 3 }, res { id: 4 }))\n",
+            "  println(\"replaced\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"made\ndying 1\ndying 2\nreplaced\ndying 3\ndying 4\n",
+    );
+}
+
+/// The `.ok` twin answers a multi-claim tuple the same way: the handler
+/// arm's answer lands both claims, firing once each at the receiver's
+/// death.
+#[test]
+fn an_ok_handler_answer_tuple_claims_fire_at_the_receiver() {
+    acceptance(
+        "deinit_ok_handler_tuple_answer",
+        &source(concat!(
+            "fn f(n: int) -> oops {\n",
+            "  if n > 0 {\n",
+            "    return oops\n",
+            "  }\n",
+            "  oops\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v = f(1).ok((_: oops) => (res { id: 1 }, res { id: 2 }))\n",
+            "  println(\"ok\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"ok\ndying 1\ndying 2\n",
+    );
+}
+
+/// A handler whose result union carries two claim-carrying tuple members
+/// keeps its refusal: each member's claims anchor one guarded claim word
+/// per member, and two members name two hooks the union's one claim
+/// cannot carry.
+#[test]
+fn a_handler_over_two_claim_carrying_tuple_members_refuses() {
+    refused(
+        &source(concat!(
+            "fn find(n: int) -> (res, int) | oops {\n",
+            "  if n > 0 {\n",
+            "    return oops\n",
+            "  }\n",
+            "  (res { id: n }, 1)\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const v = find(5).err((_: oops) => (res { id: 0 }, res { id: 0 }))\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a second deinit-carrying tuple element",
+    );
+}
+
+/// The timer race's atoms: the parking sleep, the keyed deadline native
+/// answering the deadline member by its ambient name, and the bare tag
+/// the class mapping names.
+const RACE: &str = concat!(
+    "tag timed_out\n",
+    "extern fn sleep (nanos: int) -> ()\n",
+    "extern fn timeout[t] (nanos: int, thunk: fn() -> t) -> t | timed_out\n",
+);
+
+/// A race answers a deinit handle the construction made: the single-atom
+/// answer hands its claim off the way the multi-atom adoption does — the
+/// winner's words cross the boundary with the claim spent on the racer's
+/// own exit, and the caller's join registration fires the hook exactly
+/// once at the receiving value's death. A one-word and a two-word
+/// payload cross alike (the `Ref` field's count rides the hand-off), the
+/// `.err` handler keeps the narrowed claim, and a deadline cut before
+/// the construction answers the class arm having made no handle.
+#[test]
+fn a_race_answers_a_deinit_handle_the_construction_made() {
+    let source = format!(
+        "{ATOMS}{RACE}{RES}struct named: ~Copyable {{\n  id: int\n  user: string\n  deinit {{ \
+         println(\"bye ${{self.user}}\") }}\n}}\n\nfn win() -> res {{ res {{ id: 5 }} }}\n\nfn \
+         wide() -> named {{ named {{ id: 6, user: \"wide\" }} }}\n\nfn late() -> res {{\n  \
+         sleep(2_000_000_000)\n  res {{ id: 99 }}\n}}\n\nfn main() -> int {{\n  match \
+         timeout(100_000_000, win) {{\n    timed_out => println(\"late\")\n    v => \
+         println(\"got ${{v.id}}\")\n  }}\n  match timeout(100_000_000, wide) {{\n    \
+         timed_out => println(\"late\")\n    v => println(\"kept ${{v.user}}\")\n  }}\n  \
+         const r = timeout(100_000_000, win).err((_: timed_out) => res {{ id: 0 }})\n  \
+         println(\"err ${{r.id}}\")\n  match timeout(100_000_000, late) {{\n    timed_out \
+         => println(\"cut\")\n    v => println(\"got ${{v.id}}\")\n  }}\n  0\n}}\n",
+    );
+    acceptance(
+        "deinit_race_single_atom",
+        &source,
+        Value::I64(0),
+        concat!(
+            "got 5\n",
+            "kept wide\n",
+            "err 5\n",
+            "cut\n",
+            "dying 5\n",
+            "bye wide\n",
+            "dying 5\n",
+        )
+        .as_bytes(),
+    );
+}
+
+/// A deadline cut fires a cut racer's handed-off claim at the drain,
+/// exactly once: the answer's claim left the frame through the return
+/// hand-off, so the exit keeps the claim a band-guarded directory site
+/// staging from the slot the value still occupies — the completed exit's
+/// spent band skips the shape, the cut's drain reads the armed band and
+/// fires the hook once, and the drain's release frees the heap. The bare
+/// answer and the widened union answer hold, and the completed hand-off's
+/// claim crosses to fire at the receiving frame alone.
+#[test]
+fn a_cut_racers_handed_off_claim_fires_at_the_drain() {
+    let body = concat!(
+        "fn cross() -> res {\n",
+        "  var held = res { id: 1 }\n",
+        "  held\n",
+        "}\n",
+        "\n",
+        "fn cut_move() -> res {\n",
+        "  var held = res { id: 2 }\n",
+        "  sleep(2_000_000_000)\n",
+        "  held\n",
+        "}\n",
+        "\n",
+        "fn cut_union() -> res | oops {\n",
+        "  var held = res { id: 3 }\n",
+        "  sleep(2_000_000_000)\n",
+        "  held\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  match timeout(100_000_000, cut_move) {\n",
+        "    timed_out => println(\"cut 2\")\n",
+        "    v => println(\"moved ${v.id}\")\n",
+        "  }\n",
+        "  const u = timeout(100_000_000, cut_union)\n",
+        "  if u is res {\n",
+        "    println(\"moved ${u.id}\")\n",
+        "  } else {\n",
+        "    println(\"cut 3\")\n",
+        "  }\n",
+        "  const _ = timeout(100_000_000, cross)\n",
+        "  println(\"done\")\n",
+        "  0\n",
+        "}\n",
+    );
+    let source = format!("{ATOMS}{RACE}{RES}{body}");
+    acceptance(
+        "deinit_race_cut_drain",
+        &source,
+        Value::I64(0),
+        concat!(
+            "dying 2\n",
+            "cut 2\n",
+            "dying 3\n",
+            "cut 3\n",
+            "dying 1\n",
+            "done\n",
+        )
+        .as_bytes(),
     );
 }

@@ -4,16 +4,21 @@
 
 use std::path::Path;
 
-use ds_check::{DefId as PackageDef, DotRes, MethodId, MethodOwner, Res};
+use ds_check::{
+    DefId as PackageDef, DotRes, ForeignEntry, ForeignKind, ImportGraph, ImportSurface,
+    MemberSurface, MethodId, MethodOwner, Res,
+};
 use ds_diag::{FileId, Span};
 use ds_query::{
-    Analyzed, BlockIndex, DefId, EffectsOf, PackageEffects, PackageId, ParseFile, QueryError,
-    Resolve, ScopeIndex,
+    Analyzed, BlockIndex, DefId, EffectsOf, Expanded, PackageEffects, PackageId, ParseFile,
+    QueryError, Resolve, ScopeIndex,
 };
 use rustc_hash::FxHashSet;
 use tower_lsp::lsp_types as lsp;
 
-use crate::{HoverAnswer, RenameAnswer, Session, Target, autoimport, completion, convert, tokens};
+use crate::{
+    HoverAnswer, LinkedKind, RenameAnswer, Session, Target, autoimport, completion, convert, tokens,
+};
 
 /// The member `fn` declaration of one registered method: the trait
 /// member or impl function whose span holds the method's registered name
@@ -96,6 +101,74 @@ fn link_name(import: &ds_parse::ImportDecl) -> String {
         }
     }
     name
+}
+
+/// One held import row binding a word: the link it names, the selected
+/// member's own spelling, the bound occurrence's span in the document,
+/// the row's own span the link pass keys on, and the guards the edit
+/// set refuses on.
+struct LinkRow {
+    /// The document carrying the row.
+    file: FileId,
+    /// The link name the row resolves under.
+    link: String,
+    /// The selected member's own export spelling.
+    own: String,
+    /// The bound spelling's occurrence (an alias's when aliased).
+    bound_span: Span,
+    /// The import declaration's span, the link pass's key.
+    import_span: Span,
+    /// A `pub import` row: a re-export whose dependents carry no
+    /// loaded analysis.
+    reexport: bool,
+    /// A module alias on the row: its qualified uses record no
+    /// definition the session's tables serve.
+    module_alias: bool,
+}
+
+/// The cross-package answer at one unnamed position.
+enum CrossOutcome {
+    /// The served edit set.
+    Served(CrossSet),
+    /// A refusal the seam's own guard names.
+    Refused(String),
+    /// Not a linked name the seam can serve: the landed refusal's path.
+    NotCross,
+}
+
+/// The served cross-package edit set: one substitution over the
+/// declaring declaration, the declaring package's own uses, the import
+/// rows' selections, and every import-bound use the session's link
+/// pass records — each edit carried with the URI it lands under.
+struct CrossSet {
+    /// The word's range and current spelling, prepare's answer.
+    word: (lsp::Range, String),
+    /// Each target URI with its edit ranges, in position order.
+    edits: Vec<(lsp::Url, lsp::Range)>,
+}
+
+impl CrossSet {
+    /// The prepare-rename answer at the served position.
+    fn into_prepare(self) -> RenameAnswer {
+        RenameAnswer::Prepare(self.word.0, self.word.1)
+    }
+
+    /// The rename answer: the substitution over every served span.
+    fn into_edit(self, new_name: &str) -> RenameAnswer {
+        let mut changes: std::collections::HashMap<lsp::Url, Vec<lsp::TextEdit>> =
+            std::collections::HashMap::new();
+        for (uri, range) in self.edits {
+            changes.entry(uri).or_default().push(lsp::TextEdit {
+                range,
+                new_text: new_name.to_owned(),
+            });
+        }
+        RenameAnswer::Edit(lsp::WorkspaceEdit {
+            changes: Some(changes),
+            document_changes: None,
+            change_annotations: None,
+        })
+    }
 }
 
 impl Session {
@@ -311,6 +384,293 @@ impl Session {
              that package's own files and every dependent referencing the name, and this session \
              loads the open documents' package alone, so the rename is refused"
         ))
+    }
+
+    /// The answer at a position no session resolution names: the
+    /// cross-package edit set when the seam serves every piece of it,
+    /// the landed refusal when it cannot, or the plain
+    /// names-nothing refusal when the position names no linked name.
+    fn unnamed_position_answer(
+        &mut self,
+        file: FileId,
+        offset: u32,
+        new_name: Option<&str>,
+    ) -> Result<RenameAnswer, QueryError> {
+        match self.cross_package_edit(file, offset)? {
+            CrossOutcome::Served(set) => {
+                if let Some(new_name) = new_name {
+                    if !fresh_name(new_name) {
+                        return Ok(RenameAnswer::Refused(format!(
+                            "`{new_name}` is not a fresh identifier"
+                        )));
+                    }
+                    return Ok(set.into_edit(new_name));
+                }
+                Ok(set.into_prepare())
+            },
+            CrossOutcome::Refused(message) => Ok(RenameAnswer::Refused(message)),
+            CrossOutcome::NotCross => Ok(RenameAnswer::Refused(
+                self.cross_package_rename(file, offset)
+                    .unwrap_or_else(|| "the position names no definition or use".to_owned()),
+            )),
+        }
+    }
+
+    /// The cross-package edit set at one unnamed position: the word one
+    /// held import row binds, the linked surface serving its declaring
+    /// fact, and a link pass over the session's own trees recording the
+    /// import-bound uses. Every piece the seam cannot prove — no served
+    /// declaration, a tier the session's analysis does not record, a
+    /// member whose text refuses a served span, a second package or
+    /// member binding the same spelling, a re-export or module-alias row
+    /// whose dependents and qualified uses ride no recorded table, a use
+    /// outside the open documents — answers [`CrossOutcome::NotCross`],
+    /// keeping the landed refusal.
+    fn cross_package_edit(
+        &mut self,
+        file: FileId,
+        offset: u32,
+    ) -> Result<CrossOutcome, QueryError> {
+        let Some((word, word_start, word_end)) = word_at(self.db.files().source(file), offset)
+        else {
+            return Ok(CrossOutcome::NotCross);
+        };
+        let Some(rows) = self.link_bound_rows(&word)? else {
+            return Ok(CrossOutcome::NotCross);
+        };
+        // the position's own document binds the name: a word only
+        // another member's rows select keeps the landed refusal, since
+        // its own file's occurrences would bind nothing
+        if !rows.iter().any(|row| row.file == file) {
+            return Ok(CrossOutcome::NotCross);
+        }
+        // a re-export's dependents and a module alias's qualified uses
+        // ride no table this session proves: the set would be a subset
+        if rows.iter().any(|row| row.reexport || row.module_alias) {
+            return Ok(CrossOutcome::NotCross);
+        }
+        // one binding across the open documents: two rows naming
+        // different packages, or two members under one spelling, select
+        // different declarations
+        let first = &rows[0];
+        if rows
+            .iter()
+            .any(|row| row.link != first.link || row.own != first.own)
+        {
+            return Ok(CrossOutcome::NotCross);
+        }
+        let doc = self
+            .path(file)
+            .expect("a bound row's document carries a path");
+        let Some(surface) = (self.linked)(doc, &first.link) else {
+            return Ok(CrossOutcome::NotCross);
+        };
+        let Some(declaration) = surface.declarations.get(&first.own) else {
+            return Ok(CrossOutcome::NotCross);
+        };
+        if declaration.kind == LinkedKind::Extern {
+            return Ok(CrossOutcome::Refused(
+                "extern names are platform link spellings; renaming them is refused".to_owned(),
+            ));
+        }
+        if declaration.kind != LinkedKind::Fn {
+            // the type tiers' occurrences are no recorded value uses,
+            // and the binding tier's value fact rides no served surface
+            return Ok(CrossOutcome::NotCross);
+        }
+        let mut edits: Vec<(lsp::Url, lsp::Range)> = Vec::new();
+        // the declaring declaration and the declaring package's own
+        // uses: each served span verified against the very text the
+        // client will apply the edit to
+        if self
+            .served_edit(
+                &declaration.path,
+                declaration.start,
+                declaration.end,
+                &first.own,
+                &mut edits,
+            )
+            .is_none()
+        {
+            return Ok(CrossOutcome::NotCross);
+        }
+        for served in &declaration.uses {
+            if self
+                .served_edit(
+                    &served.path,
+                    served.start,
+                    served.end,
+                    &first.own,
+                    &mut edits,
+                )
+                .is_none()
+            {
+                return Ok(CrossOutcome::NotCross);
+            }
+        }
+        // the link pass over the session's own trees: one served entry
+        // per binding row, the declaring span it carries minting the
+        // linked def the uses resolve to. The pass reads the current
+        // text alone, so a recorded use is exactly a use.
+        let expanded = self.db.get::<Expanded>(PackageId::new(0))?;
+        let declaring_file = self.docs.get(&declaration.path).map(|doc| doc.file);
+        let served_span = Span::new(
+            declaring_file.unwrap_or_else(|| FileId::new(u32::MAX)),
+            declaration.start,
+            declaration.end,
+        );
+        let mut imports = ImportGraph::new();
+        for row in &rows {
+            imports.add(
+                row.import_span,
+                ImportSurface::Linked(MemberSurface {
+                    entries: vec![ForeignEntry {
+                        name: first.own.clone(),
+                        vis: ds_check::Vis::Pub,
+                        kind: ForeignKind::Fn,
+                        generic: false,
+                        defaulted: false,
+                        decl_span: served_span,
+                        sig: None,
+                        row: ds_check::EffectRow::PURE,
+                        caps: 0,
+                        value: None,
+                        ty: None,
+                        link: 0,
+                        origin: None,
+                        func: None,
+                        std: false,
+                    }],
+                    impls: Vec::new(),
+                    inherent: Vec::new(),
+                    tags: Vec::new(),
+                }),
+            );
+        }
+        let (package, resolutions, _) = ds_check::resolve_package_linked(&expanded.asts, &imports);
+        let uses = ds_check::UseIndex::build(&resolutions);
+        // every def minted at the served span: the linked def, plus the
+        // session's own declaration of the same member when the
+        // declaring document is itself open — its uses bind through the
+        // package namespace, the import tier never firing there
+        let mut targets = Vec::new();
+        for raw in 0..package.len() {
+            let raw = u32::try_from(raw).expect("def count fits u32");
+            let id = PackageDef::from_raw(raw);
+            if package.def(id).span == served_span {
+                targets.push(id);
+            }
+        }
+        if targets.is_empty() {
+            return Ok(CrossOutcome::NotCross);
+        }
+        for id in targets {
+            for span in uses.def_uses(id) {
+                let Some(uri) = self.uri(span.file) else {
+                    // a use outside the open documents rides no proof:
+                    // the set would be a subset
+                    return Ok(CrossOutcome::NotCross);
+                };
+                edits.push((uri, convert::range(self.db.files(), *span)));
+            }
+        }
+        // the selections themselves: each binding row's occurrence
+        for row in &rows {
+            let Some(uri) = self.uri(row.file) else {
+                return Ok(CrossOutcome::NotCross);
+            };
+            edits.push((uri, convert::range(self.db.files(), row.bound_span)));
+        }
+        edits.sort_unstable_by(|a, b| {
+            a.0.as_str()
+                .cmp(b.0.as_str())
+                .then_with(|| a.1.start.cmp(&b.1.start))
+                .then_with(|| a.1.end.cmp(&b.1.end))
+        });
+        edits.dedup();
+        Ok(CrossOutcome::Served(CrossSet {
+            word: (
+                convert::range(self.db.files(), Span::new(file, word_start, word_end)),
+                word,
+            ),
+            edits,
+        }))
+    }
+
+    /// One served member occurrence turned into an edit: an open
+    /// document's own text verifies the span in place, a member no
+    /// document carries is read from its path — the very text the
+    /// client applies the edit to — and a drifted, unreadable, or
+    /// unaddressable member refuses the whole set.
+    fn served_edit(
+        &self,
+        path: &Path,
+        start: u32,
+        end: u32,
+        expected: &str,
+        edits: &mut Vec<(lsp::Url, lsp::Range)>,
+    ) -> Option<()> {
+        if let Some(file) = self.docs.get(path).map(|doc| doc.file) {
+            let source = self.db.files().source(file);
+            source
+                .get(start as usize..end as usize)
+                .filter(|got| *got == expected)?;
+            edits.push((
+                self.uri(file)?,
+                convert::range(self.db.files(), Span::new(file, start, end)),
+            ));
+            return Some(());
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        text.get(start as usize..end as usize)
+            .filter(|got| *got == expected)?;
+        edits.push((
+            lsp::Url::from_file_path(path).ok()?,
+            convert::range_in(&text, start, end)?,
+        ));
+        Some(())
+    }
+
+    /// Every held import row across the open documents binding `word`
+    /// under its bound spelling: the link it names, the selected
+    /// member's own spelling, the bound occurrence's span, and the row
+    /// guards the edit set reads. Documents walk in file-id order, so
+    /// the answer is deterministic; a document whose parse failed
+    /// contributes no rows.
+    fn link_bound_rows(&mut self, word: &str) -> Result<Option<Vec<LinkRow>>, QueryError> {
+        let mut files: Vec<FileId> = self.docs.values().map(|doc| doc.file).collect();
+        files.sort_unstable_by_key(|file| file.as_u32());
+        let mut rows = Vec::new();
+        for file in files {
+            let parse = self.db.get::<ParseFile>(file)?;
+            let Some(ast) = &parse.ast else {
+                continue;
+            };
+            for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+                let ds_parse::ItemKind::Import(import) = &item.kind else {
+                    continue;
+                };
+                if !ds_parse::import_cond(import).held() {
+                    continue;
+                }
+                for selection in &import.select {
+                    let bound = selection.alias.as_ref().unwrap_or(&selection.name);
+                    if bound.name.as_str() != word {
+                        continue;
+                    }
+                    rows.push(LinkRow {
+                        file,
+                        link: link_name(import),
+                        own: selection.name.name.clone(),
+                        bound_span: bound.span,
+                        import_span: import.span,
+                        reexport: matches!(item.vis, Some(ds_parse::Vis::Pub(_))),
+                        module_alias: import.alias.is_some(),
+                    });
+                }
+            }
+        }
+        Ok((!rows.is_empty()).then_some(rows))
     }
 
     /// The declaration tier of the name at the position: the resolution's
@@ -870,10 +1230,7 @@ impl Session {
     ) -> Result<RenameAnswer, QueryError> {
         let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
         let Some((name_span, target)) = self.target_at(file, offset)? else {
-            return Ok(RenameAnswer::Refused(
-                self.cross_package_rename(file, offset)
-                    .unwrap_or_else(|| "the position names no definition or use".to_owned()),
-            ));
+            return self.unnamed_position_answer(file, offset, None);
         };
         match target {
             Target::Def(id) => {
@@ -946,10 +1303,7 @@ impl Session {
     ) -> Result<RenameAnswer, QueryError> {
         let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
         let Some((_, target)) = self.target_at(file, offset)? else {
-            return Ok(RenameAnswer::Refused(
-                self.cross_package_rename(file, offset)
-                    .unwrap_or_else(|| "the position names no definition or use".to_owned()),
-            ));
+            return self.unnamed_position_answer(file, offset, Some(new_name));
         };
         if !fresh_name(new_name) {
             return Ok(RenameAnswer::Refused(format!(
