@@ -24,3 +24,10 @@ slow-timeout = { period = "120s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter       = "binary(bound_dispatch)"
 slow-timeout = { period = "120s", terminate-after = 2 }
+
+# the pin-bake and miri lanes run whole-process Callgrind / interpreter passes
+# that dwarf the native ceiling: a two-core CI runner needs minutes, not the
+# default slow bound, while the kill stays the fail-fast backstop
+[[profile.default.overrides]]
+filter       = "test(bakes_the_gungraun_pins_against_the_committed_table) or package(ds-rt)"
+slow-timeout = { period = "300s", terminate-after = 2 }

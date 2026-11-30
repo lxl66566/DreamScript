@@ -81,9 +81,9 @@ jobs:
       - run: cargo test --all-features --locked --doc
 
   miri:
-    name: cargo miri test -p ds-rt
+    name: cargo miri nextest run -p ds-rt
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 60
     env:
       # cargo-miri builds its own sysroot through rustc
       RUSTC_WRAPPER: ""
@@ -92,13 +92,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
-      - uses: kunobi-ninja/kache-action@v1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       # The unsafe core's aliasing gate: arena grants are raw pointers that
       # restores invalidate, so the suite must stay clean under both borrow
-      # models (miri is ~100x, the two arena stress tests dominate the wall
-      # clock; the ds-rt graph is dependency-free, so no kache is no loss).
-      - run: cargo miri test -p ds-rt
-      - run: cargo miri test -p ds-rt --test arena
+      # models. The suite runs through nextest so a wedging test dies at the
+      # slow bound naming itself instead of hanging the job for hours (miri
+      # is ~100x; the ds-rt graph is dependency-free, so no kache is no loss).
+      - run: cargo miri nextest run -p ds-rt
+      - run: cargo miri nextest run -p ds-rt --test arena
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows"
 

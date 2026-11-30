@@ -419,7 +419,10 @@ fn repeated_deep_recursion_stays_memory_bounded() {
     }
 
     let arena = Arena::new();
-    let depth = 2000; // ~2 MiB of live frame locals at the deepest point
+    // miri interprets every frame's fill and stack work, so the depth
+    // shrinks there; 1300 frames still span the ladder rungs the
+    // pooling assert reads
+    let depth: u32 = if cfg!(miri) { 1300 } else { 2000 }; // 1 KiB of frame locals per level
     let deepest1 = recurse(&arena, 0, depth);
     let after1 = arena.stats();
     assert_eq!(after1.used_bytes, 0);
@@ -454,7 +457,11 @@ fn repeated_deep_recursion_stays_memory_bounded() {
 
 #[test]
 fn create_grow_drop_repeats_cleanly() {
-    for _ in 0..64 {
+    // miri interprets every byte of the fill and dealloc work, so the
+    // repeat count shrinks there: the Drop-frees-both-lists discipline
+    // is per-iteration, and one iteration drives it the same as 64
+    let rounds: usize = if cfg!(miri) { 1 } else { 64 };
+    for _ in 0..rounds {
         let arena = Arena::new();
         let mark = arena.mark();
         arena.alloc_slice_fill::<u8>(3 * MAX_CHUNK, 0); // dedicated chunk
