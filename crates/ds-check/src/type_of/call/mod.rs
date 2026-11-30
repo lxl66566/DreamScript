@@ -744,7 +744,7 @@ impl Bodies<'_> {
                 ErrorCode::ComptimeValueOutside,
                 format!(
                     "`{callee_name}` answers reflection at compile time only; call it inside a \
-                     comptime function [G2]"
+                     comptime function"
                 ),
                 span,
                 "reflection outside comptime",
@@ -786,7 +786,7 @@ impl Bodies<'_> {
                     if !self.take_solve_reported() {
                         self.error(
                             ErrorCode::InferenceFailed,
-                            "a parameter type does not solve; annotate it [B2]".to_owned(),
+                            "a parameter type does not solve; annotate it".to_owned(),
                             span,
                             "unannotated parameter",
                         );
@@ -1018,7 +1018,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::InferenceFailed,
                     format!(
-                        "cannot infer `{}` from this call's arguments [B2]",
+                        "cannot infer `{}` from this call's arguments",
                         sig.generics[pos].name
                     ),
                     span,
@@ -1083,7 +1083,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::InferenceFailed,
                 format!(
-                    "cannot infer `{}` from this call's arguments [B2]",
+                    "cannot infer `{}` from this call's arguments",
                     unbound.join("`, `")
                 ),
                 span,
@@ -1360,7 +1360,7 @@ impl Bodies<'_> {
             ErrorCode::ReferenceAcrossFiber,
             format!(
                 "{seam} carries a checked reference across a fiber boundary; a reference's domain \
-                 is the arena's owning fiber [C4b]"
+                 is the arena's owning fiber"
             ),
             at,
             "reference across a fiber boundary",
@@ -1416,7 +1416,7 @@ impl Bodies<'_> {
                         format!(
                             "`{}` is this loop's iterated binding; its element count froze at \
                              loop entry, so a `mut` window over it inside the body never joins \
-                             this loop's walk [D3]",
+                             this loop's walk",
                             only.name
                         ),
                     )
@@ -1451,7 +1451,7 @@ impl Bodies<'_> {
                         ErrorCode::SpawnOutlivedMutWindow,
                         format!(
                             "`{}` outlives this nursery block; a spawned body may never hold a \
-                             `mut` window over it [E2]",
+                             `mut` window over it",
                             only.name
                         ),
                     )
@@ -1491,7 +1491,7 @@ impl Bodies<'_> {
                 Diagnostic::error(
                     ErrorCode::MutWindowConstReceiver,
                     format!(
-                        "`{}` is a `const` binding; a `mut` window needs a `var` receiver [D2, C3]",
+                        "`{}` is a `const` binding; a `mut` window needs a `var` receiver",
                         only.name
                     ),
                 )

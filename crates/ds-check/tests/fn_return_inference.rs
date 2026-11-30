@@ -79,7 +79,7 @@ fn a_shape_mismatch_is_the_containment_refusal_for_lambda_and_named_fn() {
     ));
     assert_eq!(lambda, named, "the lambda and the named fn agree");
     assert_eq!(lambda, ["DS2001 `argument` has type `fn(string) -> (int, \
-                         int)`, not contained in `fn(t) -> list[r]` [B2]"
+                         int)`, not contained in `fn(t) -> list[r]`"
         .to_owned()]);
 }
 
@@ -88,11 +88,11 @@ fn an_unfixed_variable_names_the_inference_failure() {
     // only the fn-typed parameter mentions `t`, so the call's answer
     // binds `r` alone
     assert_eq!(check("const apped = app((n) => [\"a\"])\n"), [
-        "DS2002 cannot infer `t` from this call's arguments [B2]".to_owned()
+        "DS2002 cannot infer `t` from this call's arguments".to_owned()
     ]);
     // `none` is contained in `r | none`, so the match leaves r unsolved
     assert_eq!(check("const heads = opt_head([\"a\"], (w) => none)\n"), [
-        "DS2002 cannot infer `r` from this call's arguments [B2]".to_owned()
+        "DS2002 cannot infer `r` from this call's arguments".to_owned()
     ]);
 }
 
@@ -108,7 +108,7 @@ fn a_generic_fn_value_keeps_the_own_variable_refusal() {
     assert_eq!(bare.len(), 1);
     assert!(
         bare[0].starts_with("DS2001 `argument` has type `fn($t#")
-            && bare[0].ends_with("`, not contained in `fn(t) -> list[r]` [B2]"),
+            && bare[0].ends_with("`, not contained in `fn(t) -> list[r]`"),
         "{bare:?}"
     );
     // the same value through a const keeps the refusal

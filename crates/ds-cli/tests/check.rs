@@ -323,7 +323,7 @@ error[DS2006]: instance head `int | bool` intersects the `int` instance; witness
    |              ^^^^^^^^^^ overlapping head
    |
    = note: the earlier instance's head covers `int`; two instances of one trait must be pairwise \
-         disjoint [B6]
+         disjoint
 error[DS3001]: value `c` is no longer usable
  --> tests/fixtures/moved_overlap.ds:26:8
    |
@@ -362,13 +362,13 @@ fn the_negative_fixture_renders_golden_json_diagnostics() {
     assert!(stderr.ends_with('\n'));
 }
 
-/// A missing source is a self-describing failure, not a crash.
+/// A missing source refuses in the verb's own words, the path named.
 #[test]
 fn a_missing_source_reports_the_path() {
     let out = ds_check(&["check", "tests/fixtures/absent.ds"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
-    assert!(stderr.contains("reading tests/fixtures/absent.ds"));
+    assert!(stderr.contains("`tests/fixtures/absent.ds` does not exist"));
 }
 
 /// A derived member's call checks clean: the resolve and check queries run

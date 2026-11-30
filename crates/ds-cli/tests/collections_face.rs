@@ -202,15 +202,14 @@ fn the_retired_prefix_spellings_refuse_naming_the_member() {
     assert_ne!(check.status.code(), Some(0), "the run failed: {check:?}");
     let stderr = String::from_utf8_lossy(&check.stderr);
     for retired in [
-        "`list_push` is private to its defining file [G4]; the member spelling is `xs.push(x)`",
-        "`list_get` is private to its defining file [G4]; the member spelling is `xs.get(i)`",
-        "`map_set` is private to its defining file [G4]; the member spelling is `m.set(k, v)`",
-        "`map_get` is private to its defining file [G4]; the member spelling is `m.get(k)`",
-        "`map_keys` is private to its defining file [G4]; the member spelling is `m.keys()`",
-        "`list_len` is private to its defining file [G4]; the member spelling is `xs.len()`",
-        "`list_concat` is private to its defining file [G4]; the member spelling is \
-         `xs.concat(ys)`",
-        "`map_len` is private to its defining file [G4]; the member spelling is `m.len()`",
+        "`list_push` is private to its defining file; the member spelling is `xs.push(x)`",
+        "`list_get` is private to its defining file; the member spelling is `xs.get(i)`",
+        "`map_set` is private to its defining file; the member spelling is `m.set(k, v)`",
+        "`map_get` is private to its defining file; the member spelling is `m.get(k)`",
+        "`map_keys` is private to its defining file; the member spelling is `m.keys()`",
+        "`list_len` is private to its defining file; the member spelling is `xs.len()`",
+        "`list_concat` is private to its defining file; the member spelling is `xs.concat(ys)`",
+        "`map_len` is private to its defining file; the member spelling is `m.len()`",
     ] {
         assert!(stderr.contains(retired), "the refusal: {stderr}");
     }

@@ -67,12 +67,12 @@ fn the_probe_reports_against_the_collection_parameter() {
     // a list's probe is the int index
     assert_eq!(
         check("pub fn f(xs: list[int]) -> int {\n  xs[\"a\"]\n}\n"),
-        ["DS2001 `subscript probe` has type `string`, not contained in `int` [B2]"]
+        ["DS2001 `subscript probe` has type `string`, not contained in `int`"]
     );
     // a map's probe is its key
     assert_eq!(
         check("pub fn f(m: map[string, int]) -> int {\n  m[1]\n}\n"),
-        ["DS2001 `subscript probe` has type `int`, not contained in `string` [B2]"]
+        ["DS2001 `subscript probe` has type `int`, not contained in `string`"]
     );
 }
 
@@ -104,7 +104,7 @@ fn the_checked_get_members_keep_their_spelling() {
     // element return, while `get`'s union does not
     assert_eq!(
         check("pub const xs = [1, 2]\npub fn f() -> int {\n  xs.get(0)\n}\n"),
-        ["DS2001 `function body` has type `none | int`, not contained in `int` [B2]"]
+        ["DS2001 `function body` has type `none | int`, not contained in `int`"]
     );
     assert_eq!(
         check("pub const xs = [1, 2]\npub fn f() -> int | none {\n  xs[0]\n}\n"),

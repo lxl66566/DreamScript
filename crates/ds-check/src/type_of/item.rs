@@ -436,7 +436,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::InferenceFailed,
                         format!(
-                            "parameter `{}` needs a type annotation at this boundary [B2]",
+                            "parameter `{}` needs a type annotation at this boundary",
                             param.name.name
                         ),
                         param.name.span,
@@ -677,7 +677,7 @@ impl Bodies<'_> {
         {
             self.error(
                 ErrorCode::InferenceFailed,
-                "the initializer's type is empty; inference found no inhabitant [B1]".to_owned(),
+                "the initializer's type is empty; inference found no inhabitant".to_owned(),
                 local.init.span(),
                 "empty initializer type",
             );

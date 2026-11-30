@@ -542,9 +542,7 @@ impl Package {
                             diags.push(
                                 Diagnostic::error(
                                     ErrorCode::ImportNameMissing,
-                                    format!(
-                                        "`{member}` names no member of the linked package [G4]"
-                                    ),
+                                    format!("`{member}` names no member of the linked package"),
                                 )
                                 .with_primary(imp.path.span, "no such member"),
                             );
@@ -716,7 +714,7 @@ impl Package {
                             diags.push(
                                 Diagnostic::error(
                                     ErrorCode::VisNoTarget,
-                                    "a `pub import` with no selection list re-exports nothing [G4]"
+                                    "a `pub import` with no selection list re-exports nothing"
                                         .to_owned(),
                                 )
                                 .with_primary(imp.span, "the import binds no name to re-export"),
@@ -931,7 +929,7 @@ impl Package {
                     Diagnostic::error(
                         ErrorCode::ImportNameMissing,
                         format!(
-                            "`{}` names no definition the imported member exports [G4]",
+                            "`{}` names no definition the imported member exports",
                             sel.name.name
                         ),
                     )
@@ -944,8 +942,7 @@ impl Package {
                     Diagnostic::error(
                         ErrorCode::ImportNotExported,
                         format!(
-                            "`{}` is `pub(pkg)` or private in its package; only `pub` names \
-                             export                              [G4]",
+                            "`{}` is `pub(pkg)` or private in its package; only `pub` names export",
                             sel.name.name
                         ),
                     )
@@ -965,10 +962,7 @@ impl Package {
                     diags.push(
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
-                            format!(
-                                "`{}` cannot bind across packages: {what} [G4]",
-                                sel.name.name
-                            ),
+                            format!("`{}` cannot bind across packages: {what}", sel.name.name),
                         )
                         .with_primary(sel.span, "not bindable across packages")
                         .with_secondary(entry.decl_span, "declared here"),
@@ -983,7 +977,7 @@ impl Package {
                             ErrorCode::ImportUnsupportedShape,
                             format!(
                                 "`{}` cannot bind across packages: a generic function whose \
-                                 linked module carries no template row for its body [G4]",
+                                 linked module carries no template row for its body",
                                 sel.name.name
                             ),
                         )
@@ -999,7 +993,7 @@ impl Package {
                                 ErrorCode::ImportUnsupportedShape,
                                 format!(
                                     "`{}`'s signature names `{}`, a linked type whose name this \
-                                     package or another linked package already owns [G4]",
+                                     package or another linked package already owns",
                                     sel.name.name, bad
                                 ),
                                 "the signature names a foreign type",
@@ -1008,7 +1002,7 @@ impl Package {
                                 ErrorCode::ImportUnsupportedShape,
                                 format!(
                                     "`{}`'s signature names `{}`, which this package cannot \
-                                     spell; cross-package types wait on the artifact round [G4]",
+                                     spell; cross-package types wait on the artifact round",
                                     sel.name.name, bad
                                 ),
                                 "the signature names a foreign type",
@@ -1018,7 +1012,7 @@ impl Package {
                                 format!(
                                     "`{}`'s signature names the checked reference `{}`; a \
                                      reference's word names one store's own arena object, so no \
-                                     package link carries it [C4b]",
+                                     package link carries it",
                                     sel.name.name, bad
                                 ),
                                 "a reference word cannot cross a package link",
@@ -1046,7 +1040,7 @@ impl Package {
                             format!(
                                 "`{}` cannot bind across packages: its value is no const fact — a \
                                  `var` binding evaluates in the linked module and no per-target \
-                                 value exists for it [G4]",
+                                 value exists for it",
                                 sel.name.name
                             ),
                         )
@@ -1065,7 +1059,7 @@ impl Package {
                         {
                             format!(
                                 "its enum `{}` did not bind this round — the case registers only \
-                                 beside its enum [G4]",
+                                 beside its enum",
                                 fact.enum_name
                             )
                         } else if self.lookup_type(&entry.name).is_some()
@@ -1077,13 +1071,12 @@ impl Package {
                         {
                             format!(
                                 "this package already declares `{}`; the local declaration would \
-                                 shadow the linked type and mis-shape every signature spelling it \
-                                 [G4]",
+                                 shadow the linked type and mis-shape every signature spelling it ",
                                 entry.name
                             )
                         } else {
                             format!(
-                                "another linked package already binds the type `{}` [G4]",
+                                "another linked package already binds the type `{}`",
                                 entry.name
                             )
                         };
@@ -1104,7 +1097,7 @@ impl Package {
                             ErrorCode::ImportUnsupportedShape,
                             format!(
                                 "`{}` cannot bind across packages: a cross-package type's layout \
-                                 and tag rows are the artifact round's link facts [G4]",
+                                 and tag rows are the artifact round's link facts",
                                 sel.name.name
                             ),
                         )
@@ -1123,10 +1116,7 @@ impl Package {
                 diags.push(
                     Diagnostic::error(
                         ErrorCode::ImportDuplicate,
-                        format!(
-                            "two imports bind the name `{}` into this file [G4]",
-                            name.name
-                        ),
+                        format!("two imports bind the name `{}` into this file", name.name),
                     )
                     .with_primary(name.span, "bound again here")
                     .with_secondary(*first, "first bound here"),
@@ -1137,10 +1127,7 @@ impl Package {
                 diags.push(
                     Diagnostic::error(
                         ErrorCode::ImportDuplicate,
-                        format!(
-                            "two imports bind the name `{}` into this file [G4]",
-                            name.name
-                        ),
+                        format!("two imports bind the name `{}` into this file", name.name),
                     )
                     .with_primary(name.span, "bound again here")
                     .with_secondary(first, "the module alias bound it here"),
@@ -1313,10 +1300,7 @@ impl Package {
             diags.push(
                 Diagnostic::error(
                     ErrorCode::ImportDuplicate,
-                    format!(
-                        "two imports bind the name `{}` into this file [G4]",
-                        alias.name
-                    ),
+                    format!("two imports bind the name `{}` into this file", alias.name),
                 )
                 .with_primary(alias.span, "bound again here")
                 .with_secondary(*first, "first bound here"),
@@ -1331,7 +1315,7 @@ impl Package {
                 Diagnostic::error(
                     ErrorCode::ImportDuplicate,
                     format!(
-                        "two imports bind the module alias `{}` into this file [G4]",
+                        "two imports bind the module alias `{}` into this file",
                         alias.name
                     ),
                 )

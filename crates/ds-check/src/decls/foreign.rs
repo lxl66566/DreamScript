@@ -255,7 +255,7 @@ pub(super) fn linked_instance_diag(
         .with_primary(fact.span, "overlapping linked head")
         .with_note(
             "the earlier instance's head covers this value type; two instances of one trait must \
-             be pairwise disjoint [B6]"
+             be pairwise disjoint"
                 .to_owned(),
         ),
         other => Diagnostic::error(

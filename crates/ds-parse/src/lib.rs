@@ -186,6 +186,38 @@ fn reserved_at(src: &str, pos: usize) -> Option<&str> {
         .map(|_| &rest[..end])
 }
 
+/// The whole word sitting immediately before `pos` on the same line
+/// (horizontal spacing between), when that word is `let`. A failure
+/// landing just after it is the Python/Rust binding spelling arriving
+/// where the grammar takes a `const`/`var` binding or an ordinary
+/// expression, so the diagnostic names the surface's own binding
+/// spellings instead of the generic token list. Across a newline the
+/// `let` is its own expression statement, never a misspelling.
+fn let_binding_before(src: &str, pos: usize) -> Option<(usize, usize)> {
+    let head = src.get(..pos)?;
+    let mut chars = head.char_indices().rev().peekable();
+    while matches!(chars.peek(), Some((_, ' ' | '\t'))) {
+        chars.next();
+    }
+    let mut start = None;
+    let mut word = Vec::new();
+    for (i, c) in chars {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            start = Some(i);
+            word.push(c);
+        } else {
+            break;
+        }
+    }
+    let spelled = word.iter().rev().collect::<String>();
+    if spelled == "let" {
+        let start = start?;
+        Some((start, start + "let".len()))
+    } else {
+        None
+    }
+}
+
 /// Maps a pest failure onto a single-span diagnostic at the furthest
 /// position that failed to match.
 fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnostic {
@@ -214,6 +246,20 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
                 .with_note(
                     "reserved words head their own declaration forms; spell this position with a \
                      non-reserved identifier",
+                );
+            }
+            if let Some((start, end)) = let_binding_before(src, pos) {
+                return Diagnostic::error(
+                    ErrorCode::UnexpectedToken,
+                    "`let` starts no binding; bindings spell `const` or `var`",
+                )
+                .with_primary(
+                    Span::new(
+                        file,
+                        u32::try_from(start).expect("source overflows u32 byte offsets"),
+                        u32::try_from(end).expect("source overflows u32 byte offsets"),
+                    ),
+                    "`let` is not the binding spelling",
                 );
             }
             // Positives repeat the same rule across the precedence chain's
@@ -293,17 +339,18 @@ fn brace_map_colon(src: &str, pos: usize) -> bool {
     src[brace + 1..pos].chars().any(|ch| !ch.is_whitespace())
 }
 
-/// Human phrasing of one grammar rule for parse-error messages: every
-/// rule a failure can report maps to a user-facing phrase, and anything
-/// unmapped falls back to "more syntax" instead of leaking the internal
-/// variant name.
+/// Human phrasing of one grammar rule for parse-error messages: the match
+/// is exhaustive over the grammar's rules, so every rule a failure can
+/// report maps to a user-facing phrase, and no internal variant name (or
+/// placeholder word) reaches the user.
 fn format_rule(rule: Rule) -> &'static str {
     match rule {
         // Trivia and sentinels.
-        Rule::line_comment | Rule::block_comment => "a comment",
+        Rule::line_comment | Rule::block_comment | Rule::comment => "a comment",
         Rule::EOI => "end of input",
         // Keywords and their control forms: their own spelling.
         Rule::kw_const => "`const`",
+        Rule::kw_comptime => "`comptime`",
         Rule::kw_var => "`var`",
         Rule::kw_fn => "`fn`",
         Rule::kw_if | Rule::if_expr => "`if`",
@@ -315,7 +362,7 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::kw_break | Rule::break_expr => "`break`",
         Rule::kw_continue | Rule::continue_expr => "`continue`",
         Rule::kw_return | Rule::return_expr => "`return`",
-        Rule::kw_is => "`is`",
+        Rule::kw_is | Rule::isin_tail | Rule::nos_isin_tail => "`is`",
         Rule::kw_struct => "`struct`",
         Rule::kw_enum => "`enum`",
         Rule::kw_tag => "`tag`",
@@ -337,6 +384,8 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::assign_op
         | Rule::range_op
         | Rule::cmp_op
+        | Rule::cmp_tail
+        | Rule::nos_cmp_tail
         | Rule::shift_op
         | Rule::add_op
         | Rule::mul_op => "an operator",
@@ -376,7 +425,9 @@ fn format_rule(rule: Rule) -> &'static str {
         | Rule::primary
         | Rule::primary_nos
         | Rule::in_rhs
-        | Rule::pt_item => "an expression",
+        | Rule::nos_in_rhs
+        | Rule::pt_item
+        | Rule::ctor_arg => "an expression",
         // Types, patterns, and the declaration vocabulary.
         Rule::type_expr
         | Rule::type_union
@@ -386,11 +437,12 @@ fn format_rule(rule: Rule) -> &'static str {
         | Rule::type_unary
         | Rule::type_atom
         | Rule::path_type
-        | Rule::case_type => "a type",
+        | Rule::case_type
+        | Rule::type_arg => "a type",
         Rule::fn_type => "a function type",
         Rule::ptr_type => "a pointer type",
         Rule::tuple_type => "a tuple type",
-        Rule::type_args_bracket | Rule::type_args_angle => "type arguments",
+        Rule::type_args_bracket | Rule::type_args_angle | Rule::type_args => "type arguments",
         Rule::ret_ann => "a return type",
         Rule::neg_prefix => "`~`",
         Rule::pattern
@@ -404,9 +456,11 @@ fn format_rule(rule: Rule) -> &'static str {
         | Rule::pat_struct
         | Rule::pat_field
         | Rule::tuple_pattern
-        | Rule::local_pat => "a pattern",
+        | Rule::local_pat
+        | Rule::pat_single => "a pattern",
         Rule::ident | Rule::ident_start | Rule::ident_cont => "an identifier",
         Rule::path | Rule::path_atom | Rule::type_path | Rule::field_name => "a name",
+        Rule::path_sep => "`::`",
         Rule::generics => "generic parameters",
         Rule::gparam => "a generic parameter",
         Rule::params => "a parameter list",
@@ -415,12 +469,13 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::args => "call arguments",
         Rule::arg => "an argument",
         Rule::arm => "a match arm",
+        Rule::arm_pat => "a match arm pattern",
         Rule::arm_list => "match arms",
         Rule::arm_body => "a match arm body",
         Rule::block_expr => "a block",
         Rule::stmt => "a statement",
         Rule::stmt_list => "statements",
-        Rule::item | Rule::file_item => "a declaration",
+        Rule::item | Rule::file_item | Rule::item_kind => "a declaration",
         Rule::attr => "an attribute",
         Rule::import_item => "an import",
         Rule::import_path => "an import path",
@@ -430,16 +485,18 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::import_cond => "an import condition",
         Rule::lambda | Rule::lambda_paren | Rule::lambda_bare => "a lambda",
         Rule::lambda_rhs => "a lambda body",
-        Rule::case_tuple | Rule::case_struct => "an enum case payload",
+        Rule::case_tuple | Rule::case_struct | Rule::case_payload => "an enum case payload",
         Rule::impl_body => "an impl body",
         Rule::literal => "a literal",
         Rule::int_lit => "an integer literal",
         Rule::float_lit => "a float literal",
-        Rule::string_lit => "a string literal",
+        Rule::string_lit | Rule::foreign_name => "a string literal",
         Rule::char_lit => "a character literal",
         Rule::byte_lit => "a byte literal",
         // Postfix and literal internals.
         Rule::postfix_op | Rule::nos_postfix_op => "a call, index, field access, or `?`",
+        Rule::call_select => "an instance selection",
+        Rule::keyed_field => "a keyed field read",
         Rule::postfix_index => "an index",
         Rule::struct_lit => "a struct literal",
         Rule::list_lit => "a list literal",
@@ -454,7 +511,7 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::for_body => "a loop body",
         Rule::guard => "a match guard",
         // Declarations and file structure.
-        Rule::fn_item => "a `fn` declaration",
+        Rule::fn_item | Rule::fn_stmt => "a `fn` declaration",
         Rule::extern_fn_item => "an extern declaration",
         Rule::struct_item => "a struct declaration",
         Rule::enum_item => "an enum declaration",
@@ -465,37 +522,48 @@ fn format_rule(rule: Rule) -> &'static str {
         Rule::platform_item => "a platform declaration",
         Rule::super_list => "a list of types",
         Rule::struct_body => "a struct body",
-        Rule::field_member => "a field",
+        Rule::field_member | Rule::struct_member => "a field",
         Rule::deinit_member => "a `deinit` member",
         Rule::enum_case => "an enum case",
         Rule::case_default => "a `#[default]` annotation",
         Rule::member_list => "a member list",
         Rule::member_const => "a const member",
-        Rule::member_sig => "a member signature",
+        Rule::member_sig | Rule::trait_member => "a member signature",
         Rule::assoc_type => "an associated type",
         Rule::impl_trait => "a trait path",
+        Rule::impl_name => "an impl name",
         Rule::attr_args => "attribute arguments",
         Rule::attr_arg => "an attribute argument",
         Rule::provides_list => "a provides list",
         Rule::provides_cap => "a capability",
         Rule::file | Rule::file_blocks | Rule::file_block => "a top-level declaration",
-        Rule::block_sep => "a `##` block separator",
+        Rule::block_sep | Rule::sep_unit => "a `##` block separator",
         // Identifier and literal internals.
         Rule::keyword => "a keyword",
-        Rule::digit => "a digit",
+        Rule::digit | Rule::hex_digit | Rule::oct_digit => "a digit",
         Rule::int_suffix => "an integer suffix",
         Rule::fsuffix => "a float suffix",
         Rule::exp_part => "an exponent",
-        Rule::radix_int | Rule::dec_int | Rule::float_rest => "a number",
+        Rule::radix_int
+        | Rule::dec_int
+        | Rule::float_rest
+        | Rule::digits
+        | Rule::bin_digits
+        | Rule::hex_digits
+        | Rule::oct_digits => "a number",
         Rule::esc => "an escape sequence",
-        Rule::str_text => "string text",
+        Rule::str_text | Rule::str_chunk => "string text",
         Rule::interp_simple | Rule::interp_brace => "an interpolation",
         Rule::raw_string | Rule::raw_hashed | Rule::raw_hash_body | Rule::raw_zero => {
             "a raw string literal"
         },
         Rule::char_single => "a character",
-        // Any rule this table never names: no internal name reaches the
-        // user.
-        _ => "more syntax",
+        // Silent rules the parser inlines: spacing and grouping wrappers
+        // never surface in an expectation list, so these phrases exist
+        // only to keep the match exhaustive over the grammar.
+        Rule::h | Rule::sp | Rule::nl | Rule::nlreq | Rule::top_gap => "whitespace",
+        Rule::arm_sep | Rule::decl_sep => "a separator",
+        Rule::control => "a control expression",
+        Rule::impl_member => "an impl member",
     }
 }

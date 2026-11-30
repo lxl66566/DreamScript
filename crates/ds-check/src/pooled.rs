@@ -102,7 +102,7 @@ impl Offense {
                 ErrorCode::PooledControlNative,
                 format!(
                     "`{name}` addresses a fiber or nursery the fork-join drive holds host-side; a \
-                     pooled `{combinator}` child owns no sibling targets [E3]"
+                     pooled `{combinator}` child owns no sibling targets"
                 ),
             )
             .with_primary(*span, format!("`{name}` runs inside the pooled body"))
@@ -111,7 +111,7 @@ impl Offense {
                 ErrorCode::PooledWorldCall,
                 format!(
                     "`{name}` touches the world surface; a pooled `{combinator}` child runs \
-                     without it [E3]"
+                     without it"
                 ),
             )
             .with_primary(*span, format!("`{name}` runs inside the pooled body"))

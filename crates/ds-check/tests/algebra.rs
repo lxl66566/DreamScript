@@ -369,7 +369,7 @@ fn distinct_atoms_are_pairwise_disjoint() {
             assert_eq!(
                 f.universe.is_disjoint(a, b),
                 i != j,
-                "distinct nominal atoms are disjoint [B1]"
+                "distinct nominal atoms are disjoint"
             );
         }
     }
@@ -383,7 +383,7 @@ fn optional_is_union_none_and_idempotent() {
     for &a in &all {
         let opt = f.universe.optional(a);
         let written = f.universe.union(a, none);
-        assert_eq!(opt, written, "T? is exactly T | none [B4]");
+        assert_eq!(opt, written, "T? is exactly T | none");
         let opt_opt = f.universe.optional(opt);
         assert_eq!(opt_opt, opt, "(T?)? collapses to T?");
         assert!(f.universe.contains(opt, a), "T? contains T");

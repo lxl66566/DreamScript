@@ -16,6 +16,13 @@
 //! self-contained packages whose declarations would collide with the
 //! ambient's single namespace.
 //!
+//! The file arguments are required: a verb that names no target has
+//! nothing to check, and it refuses with the usage diagnostic rather
+//! than answering success over an empty package — the convention every
+//! target-taking subcommand serves (a verb either requires its target
+//! or carries an explicit documented default; it never silently checks
+//! nothing).
+//!
 //! Fatality scoping mirrors the conformance gate
 //! ([`ds_check::corpus`]): in a file carrying the corpus `// items:`
 //! header, diagnostics confined to items staged away from `typecheck`
@@ -25,7 +32,7 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use ds_check::{DefKind, corpus};
 use ds_diag::{Diagnostic, LabelStyle, render};
@@ -38,7 +45,10 @@ use ds_query::{
 /// rendering.
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// One .ds source file of the package; the files share one namespace
+    /// One or more .ds source files of the package; the files share one
+    /// namespace (required: the verb checks what it is given, never an
+    /// empty package)
+    #[arg(required = true)]
     files: Vec<PathBuf>,
     /// Check the files alone, without the stdlib ambient package member
     #[arg(long)]
@@ -85,6 +95,19 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
         files.push(db.add_file(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE));
     }
     for path in &args.files {
+        // The two target shapes a user can pass by mistake answer in the
+        // verb's own words instead of the OS error's: a directory is a
+        // wrong-shaped target (`ds info` walks directories, `ds check`
+        // does not), a missing path is the usual typo.
+        if path.is_dir() {
+            bail!(
+                "`{}` is a directory; ds check reads .ds source files",
+                path.display()
+            );
+        }
+        if !path.exists() {
+            bail!("`{}` does not exist", path.display());
+        }
         let source =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         files.push(db.add_file(path.to_string_lossy().into_owned(), &source));

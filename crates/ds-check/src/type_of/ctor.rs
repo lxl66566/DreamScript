@@ -56,7 +56,7 @@ impl Bodies<'_> {
             _ => {
                 self.error(
                     ErrorCode::UnresolvedName,
-                    "qualified struct literals resolve through imports [G4]".to_owned(),
+                    "qualified struct literals resolve through imports".to_owned(),
                     path.span,
                     "qualified path",
                 );
@@ -240,8 +240,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::InferenceFailed,
                     format!(
-                        "constructing generic `{}` needs an expected type or in-scope parameters \
-                         [B2]",
+                        "constructing generic `{}` needs an expected type or in-scope parameters ",
                         only.name
                     ),
                     *span,
@@ -294,7 +293,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::InferenceFailed,
                     "the empty list literal needs an expected `list[t]`; write `list[t]()` for \
-                     the explicit empty list [B3]"
+                     the explicit empty list"
                         .to_owned(),
                     *span,
                     "empty list literal",
@@ -330,7 +329,7 @@ impl Bodies<'_> {
                         ErrorCode::TypeMismatch,
                         format!(
                             "list literal mixes element types: item {} has type `{}`, the first \
-                             item `{}` [B2]",
+                             item `{}`",
                             index + 1,
                             self.decls.universe.render(val.ty),
                             self.decls.universe.render(elem)
@@ -408,7 +407,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "`{}` constructs per its declaration, not by type application [B3]",
+                    "`{}` constructs per its declaration, not by type application",
                     head.name
                 ),
                 span,
@@ -460,8 +459,7 @@ impl Bodies<'_> {
         if !args.is_empty() && !chan_bound && !is_box(self) {
             self.error(
                 ErrorCode::TypeMismatch,
-                "the empty-list constructor takes no arguments; build with a list literal `[...]` \
-                 [B3]"
+                "the empty-list constructor takes no arguments; build with a list literal `[...]`"
                     .to_owned(),
                 span,
                 "constructor arguments",
@@ -474,7 +472,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "the bracketed argument of `{}[...]` is a type, not a value [F9]",
+                    "the bracketed argument of `{}[...]` is a type, not a value",
                     head.name
                 ),
                 index.span(),
@@ -598,7 +596,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "`{}` constructs per its declaration, not by type application [B3]",
+                    "`{}` constructs per its declaration, not by type application",
                     head.name
                 ),
                 span,
@@ -621,8 +619,7 @@ impl Bodies<'_> {
         if !args.is_empty() {
             self.error(
                 ErrorCode::TypeMismatch,
-                "the empty-map constructor takes no arguments; build by `map_set` calls [B3]"
-                    .to_owned(),
+                "the empty-map constructor takes no arguments; build by `map_set` calls".to_owned(),
                 span,
                 "constructor arguments",
             );
@@ -634,7 +631,7 @@ impl Bodies<'_> {
             let Some(ty) = Self::ctor_type_arg(arg) else {
                 this.error(
                     ErrorCode::TypeMismatch,
-                    "the bracketed arguments of `map[...]` are types, not values [F9]".to_owned(),
+                    "the bracketed arguments of `map[...]` are types, not values".to_owned(),
                     arg.span(),
                     "not a type",
                 );

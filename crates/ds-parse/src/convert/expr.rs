@@ -46,7 +46,7 @@ impl Ctx {
                     return Expr::Invalid(span);
                 }
                 let mut ops = Vec::new();
-                let mut operand = Expr::Invalid(span);
+                let mut operand = None;
                 for c in children {
                     match c.as_rule() {
                         Rule::neg_op => ops.push((
@@ -57,9 +57,12 @@ impl Ctx {
                             },
                             self.span(&c),
                         )),
-                        _ => operand = self.expr(c),
+                        _ => operand = Some(self.expr(c)),
                     }
                 }
+                let Some(operand) = operand else {
+                    return self.invalid(span);
+                };
                 // Fold innermost-first so every node spans exactly its own
                 // operator token through the operand's end (`!`x`` inside
                 // ``!!x``), not the whole level.
@@ -74,9 +77,14 @@ impl Ctx {
             },
             Rule::postfix_lvl | Rule::nos_postfix => self.postfix(p),
             Rule::struct_lit => self.struct_lit(p),
-            Rule::lambda => inner(&p)
-                .next()
-                .map_or(Expr::Invalid(self.span(&p)), |c| self.lambda_form(c)),
+            Rule::lambda => {
+                if let Some(c) = inner(&p).next() {
+                    self.lambda_form(c)
+                } else {
+                    let span = self.span(&p);
+                    self.invalid(span)
+                }
+            },
             Rule::lambda_paren | Rule::lambda_bare => self.lambda_form(p),
             Rule::list_lit => {
                 let span = self.span(&p);
@@ -167,7 +175,7 @@ impl Ctx {
                         key: Box::new(self.bracket_arg(key)),
                         value: Box::new(self.bracket_arg(value)),
                     },
-                    _ => Expr::Invalid(span),
+                    _ => self.invalid(span),
                 }
             },
             Rule::path_atom | Rule::path => {
@@ -207,7 +215,7 @@ impl Ctx {
             expect_operand = !expect_operand;
         }
         // Right fold: `a = b = c` is `a = (b = c)`.
-        let mut acc = operands.pop().unwrap_or(Expr::Invalid(span));
+        let mut acc = operands.pop().unwrap_or_else(|| self.invalid(span));
         while let (Some(op), Some(lhs)) = (ops.pop(), operands.pop()) {
             let s = join(lhs.span(), acc.span());
             acc = Expr::Assign {
@@ -247,7 +255,7 @@ impl Ctx {
                 end: Box::new(end),
             },
             (Some(start), None) => start,
-            _ => Expr::Invalid(span),
+            _ => self.invalid(span),
         }
     }
 
@@ -264,7 +272,7 @@ impl Ctx {
         let mut iter = children.into_iter();
         let first = match iter.next() {
             Some(c) if is_operand_rule(&c) => self.expr(c),
-            _ => return Expr::Invalid(span),
+            _ => return self.invalid(span),
         };
         let mut acc = first;
         while let Some(c) = iter.next() {
@@ -290,7 +298,10 @@ impl Ctx {
             return Expr::Invalid(span);
         }
         let mut iter = children.into_iter();
-        let mut acc = iter.next().map_or(Expr::Invalid(span), |c| self.expr(c));
+        let mut acc = match iter.next() {
+            Some(c) => self.expr(c),
+            None => self.invalid(span),
+        };
         for c in iter {
             let e = self.expr(c);
             let s = join(acc.span(), e.span());
@@ -334,7 +345,10 @@ impl Ctx {
             return Expr::Invalid(span);
         }
         let mut iter = children.into_iter();
-        let mut acc = iter.next().map_or(Expr::Invalid(span), |c| self.expr(c));
+        let mut acc = match iter.next() {
+            Some(c) => self.expr(c),
+            None => self.invalid(span),
+        };
         while let Some(c) = iter.next() {
             match c.as_rule() {
                 Rule::cmp_op => {
@@ -414,6 +428,12 @@ impl Ctx {
                 };
             }
         }
+        // The grammar opens every level with an operand, so `first` is
+        // always false here; the recorded diagnostic keeps the placeholder
+        // contract if that ever changes.
+        if first {
+            return self.invalid(span);
+        }
         acc
     }
 
@@ -428,7 +448,7 @@ impl Ctx {
         let mut iter = children.into_iter();
         let first = match iter.next() {
             Some(c) => self.expr(c),
-            None => return Expr::Invalid(span),
+            None => return self.invalid(span),
         };
         let mut acc = first;
         for c in iter {
@@ -576,20 +596,20 @@ impl Ctx {
             let (name, value) = match inner(&a).next() {
                 Some(head) if head.as_rule() == Rule::arg_named => {
                     let mut n = None;
-                    let mut v = Expr::Invalid(aspan);
+                    let mut v: Option<Expr> = None;
                     for c in head.clone().into_inner() {
                         if self.note(&c) {
                             continue;
                         }
                         match c.as_rule() {
                             Rule::ident => n = Some(self.ident(c)),
-                            _ => v = self.expr(c),
+                            _ => v = Some(self.expr(c)),
                         }
                     }
-                    (n, v)
+                    (n, v.unwrap_or_else(|| self.invalid(aspan)))
                 },
                 Some(e) => (None, self.expr(e)),
-                None => (None, Expr::Invalid(aspan)),
+                None => (None, self.invalid(aspan)),
             };
             out.push(CallArg {
                 span: aspan,
@@ -682,7 +702,7 @@ impl Ctx {
             }
         }
         if items.len() == 1 && !trailing {
-            let inner_e = items.pop().unwrap_or(Expr::Invalid(span));
+            let inner_e = items.pop().unwrap_or_else(|| self.invalid(span));
             return Expr::Paren {
                 span,
                 inner: Box::new(inner_e),
@@ -699,14 +719,14 @@ impl Ctx {
         let span = self.span(&p);
         if p.as_rule() == Rule::lambda_bare {
             let mut name = None;
-            let mut body = Expr::Invalid(span);
+            let mut body = None;
             for c in p.clone().into_inner() {
                 if self.note(&c) {
                     continue;
                 }
                 match c.as_rule() {
                     Rule::ident => name = Some(self.ident(c)),
-                    Rule::lambda_rhs => body = self.lambda_rhs(c),
+                    Rule::lambda_rhs => body = Some(self.lambda_rhs(c)),
                     _ => {},
                 }
             }
@@ -724,13 +744,13 @@ impl Ctx {
                 params: vec![param],
                 ret: None,
                 arrow: true,
-                body: Box::new(body),
+                body: Box::new(body.unwrap_or_else(|| self.invalid(span))),
             }
         } else {
             let mut generics = Vec::new();
             let mut params = Vec::new();
             let mut ret = None;
-            let mut body = Expr::Invalid(span);
+            let mut body = None;
             for c in p.clone().into_inner() {
                 if self.note(&c) {
                     continue;
@@ -739,8 +759,8 @@ impl Ctx {
                     Rule::generics => generics = self.generics(c),
                     Rule::params => params = self.params(c),
                     Rule::type_expr => ret = Some(self.type_expr(c)),
-                    Rule::lambda_rhs => body = self.lambda_rhs(c),
-                    Rule::block_expr => body = Expr::Block(self.block(c)),
+                    Rule::lambda_rhs => body = Some(self.lambda_rhs(c)),
+                    Rule::block_expr => body = Some(Expr::Block(self.block(c))),
                     _ => {},
                 }
             }
@@ -751,15 +771,17 @@ impl Ctx {
                 params,
                 ret,
                 arrow,
-                body: Box::new(body),
+                body: Box::new(body.unwrap_or_else(|| self.invalid(span))),
             }
         }
     }
 
     fn lambda_rhs(&mut self, p: Pair<'_, Rule>) -> Expr {
-        match self.first_child(&p) {
-            Some(c) => self.expr(c),
-            None => Expr::Invalid(self.span(&p)),
+        if let Some(c) = self.first_child(&p) {
+            self.expr(c)
+        } else {
+            let span = self.span(&p);
+            self.invalid(span)
         }
     }
 
@@ -803,7 +825,7 @@ impl Ctx {
         }
         Expr::If {
             span,
-            cond: Box::new(cond.unwrap_or(Expr::Invalid(span))),
+            cond: Box::new(cond.unwrap_or_else(|| self.invalid(span))),
             then: then.unwrap_or_else(|| empty_block(span)),
             else_,
         }
@@ -834,7 +856,7 @@ impl Ctx {
         }
         Expr::Match {
             span,
-            scrutinee: Box::new(scrutinee.unwrap_or(Expr::Invalid(span))),
+            scrutinee: Box::new(scrutinee.unwrap_or_else(|| self.invalid(span))),
             arms,
         }
     }
@@ -844,7 +866,7 @@ impl Ctx {
         let mut pat = Pattern::Wildcard(span);
         let mut ann = None;
         let mut guard = None;
-        let mut body = Expr::Invalid(span);
+        let mut body = None;
         for c in p.clone().into_inner() {
             if self.note(&c) {
                 continue;
@@ -869,9 +891,12 @@ impl Ctx {
                     }
                 },
                 Rule::arm_body => {
-                    if let Some(b) = self.first_child(&c) {
-                        body = self.expr(b);
-                    }
+                    body = Some(if let Some(b) = self.first_child(&c) {
+                        self.expr(b)
+                    } else {
+                        let bspan = self.span(&c);
+                        self.invalid(bspan)
+                    });
                 },
                 _ => {},
             }
@@ -881,7 +906,7 @@ impl Ctx {
             pat,
             ann,
             guard,
-            body,
+            body: body.unwrap_or_else(|| self.invalid(span)),
         }
     }
 
@@ -901,7 +926,7 @@ impl Ctx {
         }
         Expr::While {
             span,
-            cond: Box::new(cond.unwrap_or(Expr::Invalid(span))),
+            cond: Box::new(cond.unwrap_or_else(|| self.invalid(span))),
             body,
         }
     }
@@ -924,8 +949,8 @@ impl Ctx {
             return Expr::For {
                 span,
                 pat: Pattern::Wildcard(span),
-                iter: Box::new(Expr::Invalid(span)),
-                body: Box::new(Expr::Invalid(span)),
+                iter: Box::new(self.invalid(span)),
+                body: Box::new(self.invalid(span)),
                 comptime,
             };
         };
@@ -947,8 +972,8 @@ impl Ctx {
         Expr::For {
             span,
             pat,
-            iter: Box::new(iter.unwrap_or(Expr::Invalid(span))),
-            body: Box::new(body.unwrap_or(Expr::Invalid(span))),
+            iter: Box::new(iter.unwrap_or_else(|| self.invalid(span))),
+            body: Box::new(body.unwrap_or_else(|| self.invalid(span))),
             comptime,
         }
     }

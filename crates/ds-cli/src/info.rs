@@ -7,6 +7,12 @@
 //! renders every .ds member below it (the package's members, the same
 //! walk `ds save` collects), one surface in member order.
 //!
+//! A target whose members declare no `pub` items renders zero lines,
+//! and the empty answer is stated once on stderr — stdout stays the
+//! surface document itself, so a pipe or a redirect always receives
+//! re-parsable DreamScript (possibly empty) and nothing else, exit 0:
+//! an empty surface is an honest answer, not a failure.
+//!
 //! A file target whose compile a cache holds serves the surface from the
 //! persisted `.dsi` artifact — the checked-prefix tier under `$DS_CACHE`,
 //! keyed exactly as the run path keys it — and a miss (no cache root, no
@@ -43,6 +49,9 @@ pub fn info(args: &InfoArgs) -> Result<()> {
     if args.target.is_file()
         && let Some(served) = cached_surface(&args.target)
     {
+        if served.is_empty() {
+            note_empty_surface(&args.target);
+        }
         print!("{served}");
         return Ok(());
     }
@@ -60,8 +69,20 @@ pub fn info(args: &InfoArgs) -> Result<()> {
     for (ast, file) in &asts {
         ds_fmt::signature::member(&mut out, files.source(*file), ast);
     }
+    if out.is_empty() {
+        note_empty_surface(&args.target);
+    }
     print!("{out}");
     Ok(())
+}
+
+/// The empty-surface answer, on stderr: stdout stays the surface
+/// document itself, so the pipe never carries the note.
+fn note_empty_surface(target: &Path) {
+    eprintln!(
+        "`{}` declares no pub items; its public surface is empty",
+        target.display()
+    );
 }
 
 /// The served surface of one file target, when a cache holds its

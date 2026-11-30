@@ -61,14 +61,14 @@ fn literals_infer_elements_and_type_against_returns() {
 fn mixed_elements_report_at_the_offending_item() {
     // with an expected list[t]: the element misses the expected type
     assert_eq!(check("fn f() -> list[int] {\n  [1, \"a\"]\n}\n"), [
-        "DS2001 `list element` has type `string`, not contained in `int` [B2]"
+        "DS2001 `list element` has type `string`, not contained in `int`"
     ],);
     // without one: the first item fixes the type, the later item reports
     assert_eq!(check("const bad = [1, \"a\"]\n"), ["DS2001 list literal \
                                                     mixes element types: \
                                                     item 2 has type \
                                                     `string`, the first \
-                                                    item `int` [B2]"],);
+                                                    item `int`"],);
 }
 
 #[test]
@@ -77,8 +77,7 @@ fn the_empty_literal_needs_its_element_evidence() {
     assert_eq!(check("const bad = []\n"), ["DS2002 the empty list \
                                             literal needs an expected \
                                             `list[t]`; write `list[t]()` \
-                                            for the explicit empty list \
-                                            [B3]"],);
+                                            for the explicit empty list"],);
 }
 
 #[test]
@@ -89,7 +88,7 @@ fn the_constructor_takes_no_arguments() {
                                                          takes no arguments; \
                                                          build with a \
                                                          list literal \
-                                                         `[...]` [B3]"],);
+                                                         `[...]`"],);
 }
 
 #[test]
@@ -98,8 +97,7 @@ fn cross_spellings_reject_per_the_declaration() {
     assert_eq!(check("const bad = page[int]()\n"), ["DS2001 `page` \
                                                      constructs per its \
                                                      declaration, not by \
-                                                     type application \
-                                                     [B3]"],);
+                                                     type application"],);
     // a value in the type-argument position
     assert_eq!(
         check("const x = 1\nconst bad = list[x]()\n")
@@ -114,7 +112,7 @@ fn cross_spellings_reject_per_the_declaration() {
                                                    `list[...]` \
                                                    constructs only in \
                                                    call position — \
-                                                   `list[t]()` [F9, B3]"],);
+                                                   `list[t]()`"],);
 }
 
 #[test]
@@ -122,7 +120,7 @@ fn list_push_rejects_const_receivers() {
     // the mut window is exclusive by spelling: a const binding may
     // alias its shared heap word, so both call spellings reject it
     const REJECTED: &str =
-        "DS3006 `xs` is a `const` binding; a `mut` window needs a `var` receiver [D2, C3]";
+        "DS3006 `xs` is a `const` binding; a `mut` window needs a `var` receiver";
     assert_eq!(
         check("fn f() -> int {\n  const xs = [1]\n  xs.list_push(2)\n  list_len(xs)\n}\n"),
         [REJECTED],
@@ -159,7 +157,7 @@ fn for_in_rejects_mut_windows_over_the_iterated_binding() {
     // enclosing loop's iterable included
     const REJECTED: &str = "DS3007 `xs` is this loop's iterated binding; its element count froze \
                             at loop entry, so a `mut` window over it inside the body never joins \
-                            this loop's walk [D3]";
+                            this loop's walk";
     // the dot spelling over the iterated var
     assert_eq!(
         check(
@@ -198,7 +196,7 @@ fn for_in_rejects_mut_windows_over_the_iterated_binding() {
              1)\n  }\n}\n"
         ),
         ["DS3007 `m` is this loop's iterated binding; its element count froze at loop entry, \
-          so a `mut` window over it inside the body never joins this loop's walk [D3]"],
+          so a `mut` window over it inside the body never joins this loop's walk"],
     );
     // a const iterable keeps its own receiver refusal: the window never
     // records, so DS3006 stands alone
@@ -207,7 +205,7 @@ fn for_in_rejects_mut_windows_over_the_iterated_binding() {
             "fn f() -> int {\n  const xs = [1]\n  for x in xs {\n    xs.list_push(2)\n  }\n  \
              list_len(xs)\n}\n"
         ),
-        ["DS3006 `xs` is a `const` binding; a `mut` window needs a `var` receiver [D2, C3]"],
+        ["DS3006 `xs` is a `const` binding; a `mut` window needs a `var` receiver"],
     );
 }
 

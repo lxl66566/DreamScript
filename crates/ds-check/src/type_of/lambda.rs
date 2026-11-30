@@ -177,7 +177,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::InferenceFailed,
                         format!(
-                            "parameter `{}` has no expected type to infer from; annotate it [B2]",
+                            "parameter `{}` has no expected type to infer from; annotate it",
                             param.name.name
                         ),
                         param.name.span,

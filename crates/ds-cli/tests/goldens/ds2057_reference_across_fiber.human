@@ -1,4 +1,4 @@
-error[DS2057]: value `h` carries a checked reference; a spawned child's capture would name a foreign store's arena object [C4b]
+error[DS2057]: value `h` carries a checked reference; a spawned child's capture would name a foreign store's arena object
  --> tests/fixtures/negative/ds2057_reference_across_fiber.ds:24:24
    |
 24 |     spawn { use_holder(h) }
@@ -6,12 +6,12 @@ error[DS2057]: value `h` carries a checked reference; a spawned child's capture 
    |
 22 | fn capture(h: holder) -> int {
    |            - bound here
-error[DS2057]: the channel payload carries a checked reference across a fiber boundary; a reference's domain is the arena's owning fiber [C4b]
+error[DS2057]: the channel payload carries a checked reference across a fiber boundary; a reference's domain is the arena's owning fiber
  --> tests/fixtures/negative/ds2057_reference_across_fiber.ds:34:3
    |
 34 |   answers.send(r)
    |   ^^^^^^^^^^^^^^^ reference across a fiber boundary
-error[DS2057]: a spawned child's answer carries a checked reference; the nursery's join would deliver it to another fiber's store [C4b]
+error[DS2057]: a spawned child's answer carries a checked reference; the nursery's join would deliver it to another fiber's store
  --> tests/fixtures/negative/ds2057_reference_across_fiber.ds:40:11
    |
 40 |     spawn {
@@ -24,7 +24,7 @@ error[DS2057]: a spawned child's answer carries a checked reference; the nursery
    | ^^^^^^^^^^^^^^
 44 |     }
    | ^^^^^
-error[DS2057]: the nursery failure payload carries a checked reference across a fiber boundary; a reference's domain is the arena's owning fiber [C4b]
+error[DS2057]: the nursery failure payload carries a checked reference across a fiber boundary; a reference's domain is the arena's owning fiber
  --> tests/fixtures/negative/ds2057_reference_across_fiber.ds:54:14
    |
 54 |       cancel(a.ref(h))

@@ -63,7 +63,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::TypeMismatch,
                         format!(
-                            "`-` needs a numeric operand, `{}` given [B7]",
+                            "`-` needs a numeric operand, `{}` given",
                             self.decls.universe.render(val.ty)
                         ),
                         span,
@@ -85,7 +85,7 @@ impl Bodies<'_> {
                 Some((NumericClass::Float, _)) => {
                     self.error(
                         ErrorCode::TypeMismatch,
-                        "`-%` wraps integers; floats negate with `-` [B7]".to_owned(),
+                        "`-%` wraps integers; floats negate with `-`".to_owned(),
                         span,
                         "wrapping negate on a float",
                     );
@@ -99,7 +99,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::TypeMismatch,
                         format!(
-                            "`-%` needs an integer operand, `{}` given [B7]",
+                            "`-%` needs an integer operand, `{}` given",
                             self.decls.universe.render(val.ty)
                         ),
                         span,
@@ -239,7 +239,7 @@ impl Bodies<'_> {
                                 ErrorCode::TypeMismatch,
                                 format!(
                                     "mixed integer widths `{ln}` and `{rn}`; conversions are \
-                                     explicit [B7]: `{ln}(x)`"
+                                     explicit: `{ln}(x)`"
                                 ),
                                 span,
                                 "width mismatch",
@@ -263,7 +263,7 @@ impl Bodies<'_> {
                     (Some((NumericClass::Float, _)), Some((NumericClass::Float, _))) => {
                         self.error(
                             ErrorCode::TypeMismatch,
-                            "wrapping operators are integer-only; floats are IEEE [B7]".to_owned(),
+                            "wrapping operators are integer-only; floats are IEEE".to_owned(),
                             span,
                             "wrapping operator on floats",
                         );
@@ -289,7 +289,7 @@ impl Bodies<'_> {
                                 ErrorCode::TypeMismatch,
                                 format!(
                                     "mixed numeric operands `{}` and `{}`; conversions are \
-                                     explicit [B7]",
+                                     explicit",
                                     self.decls.universe.render(left),
                                     self.decls.universe.render(right)
                                 ),
@@ -313,7 +313,7 @@ impl Bodies<'_> {
                         self.error(
                             ErrorCode::TypeMismatch,
                             format!(
-                                "arithmetic needs numeric operands, `{}` and `{}` given [B7]",
+                                "arithmetic needs numeric operands, `{}` and `{}` given",
                                 self.decls.universe.render(left),
                                 self.decls.universe.render(right)
                             ),
@@ -346,7 +346,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::TypeMismatch,
                         format!(
-                            "`{}` needs {}, `{}` and `{}` given [B7]",
+                            "`{}` needs {}, `{}` and `{}` given",
                             op_text(op),
                             what,
                             self.decls.universe.render(left),
@@ -363,7 +363,7 @@ impl Bodies<'_> {
                 } else {
                     self.error(
                         ErrorCode::TypeMismatch,
-                        "one numeric type on both sides; conversions are explicit [B7]".to_owned(),
+                        "one numeric type on both sides; conversions are explicit".to_owned(),
                         span,
                         "mixed operands",
                     );
@@ -387,8 +387,8 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::TypeMismatch,
                         format!(
-                            "ordering needs one numeric type on both sides (`{}` vs `{}`); `ord` \
-                             derives arrive at M6 [B9, F5]",
+                            "ordering needs one numeric type on both sides (`{}` vs `{}`); a \
+                             non-numeric operand orders through a declared or derived `ord` impl",
                             self.decls.universe.render(left),
                             self.decls.universe.render(right)
                         ),
@@ -460,7 +460,7 @@ impl Bodies<'_> {
         let mut diagnostic = Diagnostic::error(
             ErrorCode::TypeMismatch,
             format!(
-                "string `+` concatenates two `string` operands; `{}` given [B8]",
+                "string `+` concatenates two `string` operands; `{}` given",
                 self.decls.universe.render(other)
             ),
         )
@@ -492,7 +492,7 @@ impl Bodies<'_> {
         if self.fn_typed(left) || self.fn_typed(right) {
             self.error(
                 ErrorCode::TypeMismatch,
-                "function comparison is rejected [B9 carve-out 1]".to_owned(),
+                "function comparison is rejected".to_owned(),
                 span,
                 "function operand",
             );
@@ -506,7 +506,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "`{}` and `{}` share no member; `==` would be constant [B9]",
+                    "`{}` and `{}` share no member; `==` would be constant",
                     self.decls.universe.render(left),
                     self.decls.universe.render(right)
                 ),
@@ -540,9 +540,7 @@ impl Bodies<'_> {
             }
             self.error(
                 ErrorCode::TypeMismatch,
-                format!(
-                    "mixed integer widths `{a}` and `{b}`; conversions are explicit [B7]: `{a}(x)`"
-                ),
+                format!("mixed integer widths `{a}` and `{b}`; conversions are explicit: `{a}(x)`"),
                 span,
                 "width mismatch",
             );
@@ -552,8 +550,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "range endpoints are integers, `{s}` and `{e}` given; conversions are \
-                     explicit [B7]"
+                    "range endpoints are integers, `{s}` and `{e}` given; conversions are explicit"
                 ),
                 span,
                 "not integer endpoints",
@@ -590,7 +587,7 @@ impl Bodies<'_> {
                 ErrorCode::TypeMismatch,
                 format!(
                     "range membership needs the range's integer type, `{rendered}` given; \
-                     conversions are explicit [B7]{suggestion}"
+                     conversions are explicit{suggestion}"
                 ),
                 span,
                 "operand mismatch",

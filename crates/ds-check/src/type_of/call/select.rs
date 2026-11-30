@@ -590,7 +590,7 @@ impl Bodies<'_> {
             format!("no name `{}` behind the dot", name.name),
         )
         .with_primary(name.span, "not a free function, not a method")
-        .with_note("tried free functions first, then trait and inherent methods [F3]");
+        .with_note("tried free functions first, then trait and inherent methods");
         if let Some(near) = nearest(&name.name, self.package.callable_candidates()) {
             diag = diag.with_suggestion(Suggestion::Replace {
                 span: name.span,
@@ -1080,7 +1080,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::AmbiguousCall,
                 format!(
-                    "dot-call `{}` is truly ambiguous between {}; qualify with `Trait::{}` [F3]",
+                    "dot-call `{}` is truly ambiguous between {}; qualify with `Trait::{}`",
                     name.name,
                     names.join(" and "),
                     name.name
@@ -1662,7 +1662,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::InferenceFailed,
                     format!(
-                        "cannot infer `{}` from this call's arguments [B2]",
+                        "cannot infer `{}` from this call's arguments",
                         sig.generics[pos].name
                     ),
                     span,
@@ -1869,13 +1869,52 @@ impl Bodies<'_> {
         (!sig.generics.is_empty() && sig.params.len() == 2).then_some(kind)
     }
 
+    /// The receiver's failure-taxonomy face: the members the ambient
+    /// failure taxonomy (`io_err`, `net_err`, `parse_err`, `utf8_err`)
+    /// declares, their case members included, and the empty set when the
+    /// receiver carries none. The unannotated `map_err` handler maps this
+    /// face: it is the one error side the checker can name without a
+    /// written annotation. The taxonomy's own spelling decides, a user
+    /// type shadowing a taxonomy name reading exactly as a written
+    /// annotation would.
+    pub(in crate::type_of) fn failure_face(&mut self, total: Ty) -> Ty {
+        let taxonomy: Vec<DefId> = ["io_err", "net_err", "parse_err", "utf8_err"]
+            .into_iter()
+            .filter_map(|name| self.package.lookup_type(name))
+            .collect();
+        if taxonomy.is_empty() {
+            return self.empty();
+        }
+        let members = self.decls.universe.members(total).to_vec();
+        let mut face = self.empty();
+        for member in members {
+            let owned = self
+                .decls
+                .defs_of_atoms
+                .get(&member)
+                .copied()
+                .is_some_and(|def| {
+                    taxonomy.contains(&def)
+                        || self
+                            .decls
+                            .cases
+                            .get(&def)
+                            .is_some_and(|case| taxonomy.contains(&case.enum_def))
+                });
+            if owned && let Some(member_ty) = self.decls.universe.atom_ty(member).ok() {
+                face = self.decls.universe.union(face, member_ty);
+            }
+        }
+        face
+    }
+
     /// One extraction-family call: the receiver and one argument,
     /// typed locally against the checked receiver's members. The eager
     /// `unwrap_or` binds its fallback to the extracted type, the lazy
     /// `unwrap_or_else` checks a zero-parameter lambda against it, `ok_or`
-    /// unions the new member in, and `map_err` mirrors the `.err`/`.ok`
-    /// handler rules — the annotated parameter handles, or everything
-    /// but what the lambda's own result keeps.
+    /// unions the new member in, and `map_err` handles the written
+    /// parameter or, without one, the receiver's failure-taxonomy face,
+    /// the ok side surviving beside the handler's own result.
     pub(in crate::type_of) fn extraction_call(
         &mut self,
         kind: Extraction,
@@ -1929,7 +1968,7 @@ impl Bodies<'_> {
                         ErrorCode::TypeMismatch,
                         format!(
                             "`{name}` extracts a `t | none` receiver; `{}` carries no `none` \
-                             member [E4]",
+                             member",
                             self.decls.universe.render(total)
                         ),
                         span,
@@ -1942,7 +1981,7 @@ impl Bodies<'_> {
                 if self.decls.universe.is_empty(extracted) {
                     self.error(
                         ErrorCode::InferenceFailed,
-                        format!("`{name}` over `none` leaves nothing to extract [E4]"),
+                        format!("`{name}` over `none` leaves nothing to extract"),
                         span,
                         "empty extraction",
                     );
@@ -1956,7 +1995,7 @@ impl Bodies<'_> {
                             self.error(
                                 ErrorCode::TypeMismatch,
                                 format!(
-                                    "the fallback `{}` does not meet the extracted type `{}` [E4]",
+                                    "the fallback `{}` does not meet the extracted type `{}`",
                                     self.decls.universe.render(arg_val.ty),
                                     self.decls.universe.render(extracted)
                                 ),
@@ -2002,7 +2041,7 @@ impl Bodies<'_> {
                                 ErrorCode::TypeMismatch,
                                 format!(
                                     "the fallback lambda's `{}` does not meet the extracted type \
-                                     `{}` [E4]",
+                                     `{}`",
                                     self.decls.universe.render(body_val.ty),
                                     self.decls.universe.render(extracted)
                                 ),
@@ -2056,19 +2095,40 @@ impl Bodies<'_> {
                 let recv_val = self.expr(recv, None);
                 let total = recv_val.ty;
                 let annotated = param.ty.as_ref().and_then(|t| self.solve_here(t));
-                let saved = self.snapshot();
-                let param_ty = annotated.unwrap_or(total);
-                self.bind_local(param.name.span, Binding {
-                    ty: param_ty,
-                    mutable: false,
-                });
-                let body_val = self.expr(body, None);
-                self.restore(saved);
+                let diags_mark = self.diags.len();
+                let value_pos = self.value_pos;
+                let mut body_val =
+                    self.handler_body(handler_params, body, annotated.unwrap_or(total));
                 let handled_set = if let Some(written) = annotated {
                     written
                 } else {
-                    let kept = self.decls.universe.inter(total, body_val.ty);
-                    self.decls.universe.diff(total, kept)
+                    // The unannotated handler maps the receiver's
+                    // failure-family face: the ambient taxonomy is the one
+                    // error side the checker can name without a written
+                    // annotation, and the contract (`fn(e) -> e2`) replaces
+                    // exactly that face, the value members surviving into
+                    // the answer beside the handler's own result. Reading
+                    // the handler's answer against the receiver (the kept
+                    // rule the `.err`/`.ok` handlers use) declares the
+                    // whole receiver handled whenever the mapped face is
+                    // fresh, and the value members drop out of the answer.
+                    let mapped = self.failure_face(total);
+                    let remainder = self.decls.universe.diff(total, mapped);
+                    if !self.decls.universe.is_empty(mapped)
+                        && !self.decls.universe.is_empty(remainder)
+                        && self.diags[diags_mark..]
+                            .iter()
+                            .all(|diag| reported_in(diag, body.span()))
+                    {
+                        // The body re-walks with its parameter at the
+                        // mapped face, a lambda reading `e` seeing the
+                        // error side alone; the first walk's body-local
+                        // diagnostics replace.
+                        self.diags.truncate(diags_mark);
+                        self.value_pos = value_pos;
+                        body_val = self.handler_body(handler_params, body, mapped);
+                    }
+                    mapped
                 };
                 let overlap = self.decls.universe.inter(total, handled_set);
                 if self.decls.universe.is_empty(overlap) && !self.decls.universe.is_empty(total) {

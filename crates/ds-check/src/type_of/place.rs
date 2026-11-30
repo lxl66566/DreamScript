@@ -98,7 +98,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::TypeMismatch,
                     format!(
-                        "field access needs one struct, `{}` given; narrow with `is` first [B2]",
+                        "field access needs one struct, `{}` given; narrow with `is` first",
                         self.decls.universe.render(recv_val.ty)
                     ),
                     name.span,
@@ -266,7 +266,7 @@ impl Bodies<'_> {
                         ErrorCode::PropagationNotContained,
                         format!(
                             "`?` on `{}` leaves its failure in the value: the return union `{}` \
-                             does not contain it [E4]",
+                             does not contain it",
                             self.decls.universe.render(total),
                             self.decls.universe.render(ret)
                         ),
@@ -290,7 +290,7 @@ impl Bodies<'_> {
                 // destination, never a silent whole-union bind.
                 self.error(
                     ErrorCode::PropagationNotContained,
-                    "`?` needs an enclosing return union to propagate into [E4]".to_owned(),
+                    "`?` needs an enclosing return union to propagate into".to_owned(),
                     span,
                     "stray propagation",
                 );
@@ -307,7 +307,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::PropagationNotContained,
                     format!(
-                        "`?` propagates `{}`, which the return union `{}` does not contain [E4]",
+                        "`?` propagates `{}`, which the return union `{}` does not contain",
                         self.decls.universe.render(escape),
                         self.decls.universe.render(ret)
                     ),
@@ -321,7 +321,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::InferenceFailed,
                 format!(
-                    "`?` leaves nothing: every member of `{}` propagates [E4]",
+                    "`?` leaves nothing: every member of `{}` propagates",
                     self.decls.universe.render(total)
                 ),
                 span,
@@ -341,7 +341,7 @@ impl Bodies<'_> {
         self.error(
             ErrorCode::ReferencePlaceWritten,
             "a write through a `ref[t]` place refuses: `ref[t]` is the read-side grant, and \
-             mutation runs through the owning arena's `mut` window [C4b]"
+             mutation runs through the owning arena's `mut` window"
                 .to_owned(),
             at,
             label,
@@ -425,7 +425,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::InferenceFailed,
                         "assignment places are bindings or field/subscript paths rooted at a \
-                         `var` binding [D2]"
+                         `var` binding"
                             .to_owned(),
                         left.span(),
                         "unsupported place",
@@ -486,7 +486,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::InferenceFailed,
                 "a place path's root stays a local binding; module-level storage arrives with \
-                 cross-module state [G4, M7]"
+                 cross-module state"
                     .to_owned(),
                 root.span,
                 "module-level root",
@@ -519,7 +519,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::InferenceFailed,
                 "a place path needs a copyable root; a `~Copyable` value's field mutation \
-                 composes with its deinit claim's own seam [C5]"
+                 composes with its deinit claim's own seam"
                     .to_owned(),
                 root.span,
                 "linear root",
@@ -678,8 +678,7 @@ impl Bodies<'_> {
         let Some(res) = place else {
             self.error(
                 ErrorCode::InferenceFailed,
-                "assignment places are bindings or field/subscript paths rooted at a `var` \
-                 binding [D2]"
+                "assignment places are bindings or field/subscript paths rooted at a `var` binding"
                     .to_owned(),
                 left.span(),
                 "unsupported place",
@@ -706,7 +705,7 @@ impl Bodies<'_> {
         if !mutable {
             self.error(
                 ErrorCode::TypeMismatch,
-                "assignment needs a `var` binding; `const` bindings are immutable [C3]".to_owned(),
+                "assignment needs a `var` binding; `const` bindings are immutable".to_owned(),
                 left.span(),
                 "immutable place",
             );
@@ -751,7 +750,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "field access needs one struct, `{}` given; narrow with `is` first [B2]",
+                    "field access needs one struct, `{}` given; narrow with `is` first",
                     self.decls.universe.render(recv_ty)
                 ),
                 name.span,
@@ -930,7 +929,7 @@ impl Bodies<'_> {
                     format!(
                         "`{}` is this loop's iterated binding; its element count froze at loop \
                          entry, so a `mut` window over it inside the body never joins this loop's \
-                         walk [D3]",
+                         walk",
                         root.name
                     ),
                 )
@@ -955,7 +954,7 @@ impl Bodies<'_> {
                     ErrorCode::SpawnOutlivedMutWindow,
                     format!(
                         "`{}` outlives this nursery block; a spawned body may never hold a `mut` \
-                         window over it [E2]",
+                         window over it",
                         root.name
                     ),
                 )
@@ -993,7 +992,7 @@ impl Bodies<'_> {
             Diagnostic::error(
                 ErrorCode::MutWindowConstReceiver,
                 format!(
-                    "`{}` is a `const` binding; a `mut` window needs a `var` receiver [D2, C3]",
+                    "`{}` is a `const` binding; a `mut` window needs a `var` receiver",
                     root.name
                 ),
             )

@@ -81,7 +81,7 @@ fn a_byte_literal_without_a_byte_atom_names_it() {
         .map(|d| format!("{} {}", d.code.as_str(), d.message))
         .collect::<Vec<_>>();
     assert_eq!(diags, [
-        "DS2002 `byte literal` needs a declared `byte` type; inference never falls back [B1, B7]"
+        "DS2002 `byte literal` needs a declared `byte` type; inference never falls back"
     ]);
 }
 
@@ -118,21 +118,21 @@ fn byte_sits_outside_the_int_conversion_family() {
         check("fn f(b: byte) -> () { const x = b + 1 }\n")
             .first()
             .map(String::as_str),
-        Some("DS2001 arithmetic needs numeric operands, `byte` and `int` given [B7]")
+        Some("DS2001 arithmetic needs numeric operands, `byte` and `int` given")
     );
     assert_eq!(
         check("fn f(b: byte) -> () { const x = b + b'x' }\n")
             .first()
             .map(String::as_str),
-        Some("DS2001 arithmetic needs numeric operands, `byte` and `byte` given [B7]")
+        Some("DS2001 arithmetic needs numeric operands, `byte` and `byte` given")
     );
     assert_eq!(
         check("fn f(b: byte) -> bool { b < 1 }\n")
             .first()
             .map(String::as_str),
         Some(
-            "DS2001 ordering needs one numeric type on both sides (`byte` vs `int`); `ord` \
-             derives arrive at M6 [B9, F5]"
+            "DS2001 ordering needs one numeric type on both sides (`byte` vs `int`); a \
+             non-numeric operand orders through a declared or derived `ord` impl"
         )
     );
     assert_eq!(
@@ -141,7 +141,7 @@ fn byte_sits_outside_the_int_conversion_family() {
             .map(String::as_str),
         Some(
             "DS2001 range membership needs the range's integer type, `byte` given; conversions \
-             are explicit [B7]: `int(x)`"
+             are explicit: `int(x)`"
         )
     );
 }

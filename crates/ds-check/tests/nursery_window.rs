@@ -125,7 +125,7 @@ fn a_spawned_body_rejects_mut_windows_over_outlived_bindings() {
     // siblings, so a mutation of a binding that survives the join has no
     // sequenced observer — the refusal permanent and drive-independent
     const REJECTED: &str = "DS3008 `xs` outlives this nursery block; a spawned body may never \
-                            hold a `mut` window over it [E2]";
+                            hold a `mut` window over it";
     // a function-scope var behind the block
     assert_eq!(
         check(
@@ -158,7 +158,7 @@ fn a_spawned_body_rejects_mut_windows_over_outlived_bindings() {
         ),
         [
             "DS3008 `l` outlives this nursery block; a spawned body may never hold a `mut` window \
-             over it [E2]"
+             over it"
         ],
     );
     // an enclosing block's binding behind an inner spawn
@@ -206,6 +206,6 @@ fn block_introduced_bindings_keep_their_mut_windows() {
              nursery {\n        spawn {\n          xs.list_push(2)\n        }\n      }\n    \
              }\n  }\n  0\n}\n"
         ),
-        ["DS3008 `xs` outlives this nursery block; a spawned body may never hold a `mut` window over it [E2]"],
+        ["DS3008 `xs` outlives this nursery block; a spawned body may never hold a `mut` window over it"],
     );
 }

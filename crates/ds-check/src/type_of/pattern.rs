@@ -330,7 +330,7 @@ impl Bodies<'_> {
                         ErrorCode::TypeMismatch,
                         format!(
                             "a destructuring declaration over `{}` needs one tuple of {} \
-                             element(s); narrow the union with a match first [B3, F4]",
+                             element(s); narrow the union with a match first",
                             self.decls.universe.render(scrut),
                             pats.len()
                         ),
@@ -368,7 +368,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::TypeMismatch,
                         format!(
-                            "tuple pattern of {} element(s) matches no member of `{}` [B3]",
+                            "tuple pattern of {} element(s) matches no member of `{}`",
                             pats.len(),
                             self.decls.universe.render(scrut)
                         ),
@@ -399,7 +399,7 @@ impl Bodies<'_> {
                         Some(expected) if expected != &names => {
                             self.error(
                                 ErrorCode::TypeMismatch,
-                                "or-pattern alternatives bind different names [F4]".to_owned(),
+                                "or-pattern alternatives bind different names".to_owned(),
                                 *span,
                                 "inconsistent alternatives",
                             );
@@ -455,7 +455,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::UnknownTagMember,
                     format!(
-                        "a bare `{}` names no member of `{}` [F9.5]",
+                        "a bare `{}` names no member of `{}`",
                         name.name,
                         self.decls.universe.render(scrut)
                     ),
@@ -482,7 +482,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::UnknownTagMember,
                     format!(
-                        "a bare `{}` names no member of `{}` [F9.5]",
+                        "a bare `{}` names no member of `{}`",
                         name.name,
                         self.decls.universe.render(scrut)
                     ),
@@ -790,7 +790,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::UnknownTagMember,
                     format!(
-                        "the qualified `{}::{}` names no member of `{}` [F9.5]",
+                        "the qualified `{}::{}` names no member of `{}`",
                         head.name,
                         tail.name,
                         self.decls.universe.render(head_ty)
@@ -805,8 +805,8 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "the qualified `{}::{}` matches several members of `{}` [F9.5]; name a \
-                         head that carries one",
+                        "the qualified `{}::{}` matches several members of `{}`; name a head that \
+                         carries one",
                         head.name,
                         tail.name,
                         self.decls.universe.render(head_ty)
@@ -908,7 +908,7 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "the arm label `{}` matches several members of `{}` [F9.5]; qualify which \
+                        "the arm label `{}` matches several members of `{}`; qualify which \
                          declaration you mean",
                         name,
                         self.decls.universe.render(scrut)
@@ -1003,8 +1003,8 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "the pattern label `{}` matches several members of `{}` [F9.5]; qualify \
-                         which declaration you mean",
+                        "the pattern label `{}` matches several members of `{}`; qualify which \
+                         declaration you mean",
                         name,
                         self.decls.universe.render(scrut)
                     ),

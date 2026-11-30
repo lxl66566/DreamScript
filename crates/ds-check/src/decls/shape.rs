@@ -268,7 +268,7 @@ pub(super) fn field_expr(
                 format!(
                     "{subject} spells `ref[t]` over a `~Copyable` or deinit-carrying element: the \
                      deref's borrowed answer would hand that value out of the arena's own edge, \
-                     which owns counts and never claims [C4b]"
+                     which owns counts and never claims"
                 ),
             )
             .with_primary(span, "uncarriable reference element"),

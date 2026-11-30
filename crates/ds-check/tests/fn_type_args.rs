@@ -95,6 +95,6 @@ fn bracketed_fn_types_refuse_at_their_own_spans() {
     // is the same refusal as every other type application
     assert_eq!(check("const bad = list[fn(int) -> int]\n"), [
         "DS2001 `list` is a type; the application `list[...]` constructs only in call position — \
-         `list[t]()` [F9, B3]"
+         `list[t]()`"
     ],);
 }

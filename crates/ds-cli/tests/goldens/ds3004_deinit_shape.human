@@ -1,9 +1,9 @@
-error[DS3004]: deinit is restricted to `~Copyable` types [C5]
+error[DS3004]: deinit is restricted to `~Copyable` types
  --> tests/fixtures/negative/ds3004_deinit_shape.ds:8:3
   |
 8 |   deinit { }
   |   ^^^^^^^^^^ deinit outside a `~Copyable` declaration
-error[DS3004]: a struct declares at most one `deinit` [C5]
+error[DS3004]: a struct declares at most one `deinit`
  --> tests/fixtures/negative/ds3004_deinit_shape.ds:13:3
    |
 13 |   deinit { }

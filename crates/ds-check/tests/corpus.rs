@@ -164,7 +164,7 @@ fn json_union_membership() {
     );
     assert!(
         !c.universe.contains(json_num, json),
-        "membership is by tag identity [B1]"
+        "membership is by tag identity"
     );
 }
 

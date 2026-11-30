@@ -537,10 +537,7 @@ impl FileResolver<'_> {
             self.diags.push(
                 Diagnostic::error(
                     ErrorCode::PrivateUse,
-                    format!(
-                        "`{}` is private to its defining file [G4]{hint}",
-                        def_decl.name
-                    ),
+                    format!("`{}` is private to its defining file{hint}", def_decl.name),
                 )
                 .with_primary(span, "used outside the defining file")
                 .with_secondary(def_decl.span, "defined private here"),
@@ -594,7 +591,7 @@ impl FileResolver<'_> {
                 Diagnostic::error(
                     ErrorCode::VisNoTarget,
                     "`pub import` of `@std` re-exports nothing: the merged-ambient reading binds \
-                     this compile's own names [G4]"
+                     this compile's own names"
                         .to_owned(),
                 )
                 .with_primary(span, "the visibility modifier"),
@@ -612,7 +609,7 @@ impl FileResolver<'_> {
                     Diagnostic::error(
                         ErrorCode::ImportNameMissing,
                         format!(
-                            "`{}` names no definition the imported surface exports [G4]",
+                            "`{}` names no definition the imported surface exports",
                             sel.name.name
                         ),
                     )
@@ -626,8 +623,7 @@ impl FileResolver<'_> {
                     Diagnostic::error(
                         ErrorCode::ImportNotExported,
                         format!(
-                            "`{}` is `pub(pkg)` or private in its package; only `pub` names \
-                             export                              [G4]",
+                            "`{}` is `pub(pkg)` or private in its package; only `pub` names export",
                             sel.name.name
                         ),
                     )
@@ -772,7 +768,7 @@ impl FileResolver<'_> {
             Diagnostic::error(
                 ErrorCode::AmbiguousCall,
                 format!(
-                    "call-form `{}` is ambiguous between the value `{}` and the {} `{}` [F9]",
+                    "call-form `{}` is ambiguous between the value `{}` and the {} `{}`",
                     name.name,
                     value_def.name,
                     ty_def.kind.word(),
@@ -854,8 +850,7 @@ impl FileResolver<'_> {
                             Diagnostic::error(
                                 ErrorCode::UnresolvedName,
                                 format!(
-                                    "`{}` is not a trait; `A::f` is the trait-method escape hatch \
-                                     [F3]",
+                                    "`{}` is not a trait; `A::f` is the trait-method escape hatch ",
                                     head.name
                                 ),
                             )
@@ -900,7 +895,7 @@ impl FileResolver<'_> {
                         Diagnostic::error(
                             ErrorCode::UnresolvedName,
                             format!(
-                                "`{}` is not a trait; `A::f` is the trait-method escape hatch [F3]",
+                                "`{}` is not a trait; `A::f` is the trait-method escape hatch",
                                 head.name
                             ),
                         )
@@ -912,7 +907,7 @@ impl FileResolver<'_> {
                 self.diags.push(
                     Diagnostic::error(
                         ErrorCode::UnresolvedName,
-                        "multi-segment paths resolve through imports, which land with modules [G4]",
+                        "multi-segment paths resolve through imports, which land with modules",
                     )
                     .with_primary(path.span, "module path"),
                 );
@@ -968,7 +963,7 @@ impl FileResolver<'_> {
         self.diags.push(
             Diagnostic::error(
                 ErrorCode::UnresolvedName,
-                "qualified struct literals resolve through imports, which land with modules [G4]",
+                "qualified struct literals resolve through imports, which land with modules",
             )
             .with_primary(path.span, "qualified constructor path"),
         );
@@ -1046,7 +1041,7 @@ impl FileResolver<'_> {
                             Diagnostic::error(
                                 ErrorCode::ImportNameMissing,
                                 format!(
-                                    "`{}` names no `pub` definition the module `{}` exports [G4]",
+                                    "`{}` names no `pub` definition the module `{}` exports",
                                     name.name, module_ref.alias
                                 ),
                             )
@@ -1061,7 +1056,7 @@ impl FileResolver<'_> {
                         Diagnostic::error(
                             ErrorCode::ImportNameMissing,
                             format!(
-                                "`{}` names no definition the module `{}` exports [G4]",
+                                "`{}` names no definition the module `{}` exports",
                                 name.name, module_ref.alias
                             ),
                         )
@@ -1075,7 +1070,7 @@ impl FileResolver<'_> {
                             ErrorCode::ImportNotExported,
                             format!(
                                 "`{}` is `pub(pkg)` or private in its package; only `pub` names \
-                                 export                              [G4]",
+                                 export",
                                 name.name
                             ),
                         )
@@ -1103,7 +1098,7 @@ impl FileResolver<'_> {
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
                             format!(
-                                "`{}` names no callable the module serves: {what} [G4]",
+                                "`{}` names no callable the module serves: {what}",
                                 name.name
                             ),
                         )
@@ -1140,7 +1135,7 @@ impl FileResolver<'_> {
                 Diagnostic::error(
                     ErrorCode::ImportNameMissing,
                     format!(
-                        "`{}` names no definition the module `{module_alias}` exports [G4]",
+                        "`{}` names no definition the module `{module_alias}` exports",
                         name.name
                     ),
                 )
@@ -1153,8 +1148,7 @@ impl FileResolver<'_> {
                 Diagnostic::error(
                     ErrorCode::ImportNotExported,
                     format!(
-                        "`{}` is `pub(pkg)` or private in its package; only `pub` names \
-                         export                              [G4]",
+                        "`{}` is `pub(pkg)` or private in its package; only `pub` names export",
                         name.name
                     ),
                 )
@@ -1184,7 +1178,7 @@ impl FileResolver<'_> {
                 Diagnostic::error(
                     ErrorCode::ImportUnsupportedShape,
                     format!(
-                        "`{}` names no value member the module serves: {what} [G4]",
+                        "`{}` names no value member the module serves: {what}",
                         name.name
                     ),
                 )
@@ -1418,7 +1412,7 @@ impl FileResolver<'_> {
                                 Diagnostic::error(
                                     ErrorCode::UnresolvedName,
                                     "qualified type paths resolve through imports, which land \
-                                     with modules [G4]",
+                                     with modules",
                                 )
                                 .with_primary(path.span, "qualified type path"),
                             );
@@ -1429,7 +1423,7 @@ impl FileResolver<'_> {
                             Diagnostic::error(
                                 ErrorCode::UnresolvedName,
                                 "qualified type paths resolve through imports, which land with \
-                                 modules [G4]",
+                                 modules",
                             )
                             .with_primary(path.span, "qualified type path"),
                         );
@@ -1639,7 +1633,7 @@ impl FileResolver<'_> {
                 self.diags.push(
                     Diagnostic::error(
                         ErrorCode::UnresolvedName,
-                        "multi-segment pattern paths are not part of the surface [F4]",
+                        "multi-segment pattern paths are not part of the surface",
                     )
                     .with_primary(path.span, "too many segments"),
                 );

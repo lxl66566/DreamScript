@@ -663,23 +663,15 @@ fn resolve_and_drive(
         .resolve(&prepared.name, entry)
         .is_none()
     {
-        let available = prepared
-            .vm
-            .registry()
-            .current_version(&prepared.name)
-            .map(|version| {
-                let names: Vec<&str> = version
-                    .functions()
-                    .iter()
-                    .map(|function| function.name.as_str())
-                    .collect();
-                names.join(", ")
-            })
-            .unwrap_or_default();
-        return Err(anyhow!(
-            "module `{}` has no function `{entry}` (available: {available})",
-            prepared.name
-        ));
+        let candidates = entry_candidates(prepared);
+        let mut message = format!("module `{}` has no function `{entry}`", prepared.name);
+        if !candidates.is_empty() {
+            message.push_str(&format!(" (available: {})", candidates.join(", ")));
+        }
+        if let Some(near) = nearest_spelling(entry, &candidates) {
+            message.push_str(&format!("; did you mean `{near}`?"));
+        }
+        return Err(anyhow!("{message}"));
     }
     let verdict = prepared
         .verdicts
@@ -828,6 +820,68 @@ fn resolve_and_drive(
             Err(report)
         },
     }
+}
+
+/// The candidate entry spellings an entry-miss report names: the
+/// compile's own recorded callable names when it holds any (the
+/// non-ambient top-level callables, spelled as the source declares
+/// them), else the installed table's plain names. The table also
+/// carries the synthesized spellings no user can write — the impl
+/// members' `type#member`, the generic instances' `name@digest`, the
+/// staged `$` internals — and a DreamScript identifier is
+/// `[A-Za-z_][A-Za-z0-9_]*`, so any name holding `#`, `$`, or `@` is
+/// one of those and never a candidate.
+fn entry_candidates(prepared: &PreparedRun) -> Vec<String> {
+    if !prepared.verdicts.is_empty() {
+        return prepared.verdicts.keys().cloned().collect();
+    }
+    prepared
+        .vm
+        .registry()
+        .current_version(&prepared.name)
+        .map(|version| {
+            version
+                .functions()
+                .iter()
+                .map(|function| function.name.as_str())
+                .filter(|name| !name.contains('#') && !name.contains('$') && !name.contains('@'))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The nearest candidate spelling by edit distance, ties breaking to
+/// the lexicographically smallest name; the tolerance matches the
+/// resolver's name suggestions (a third of the miss's length, at least
+/// one edit).
+fn nearest_spelling(name: &str, candidates: &[String]) -> Option<String> {
+    let threshold = (name.len() / 3).max(1);
+    candidates
+        .iter()
+        .map(|candidate| (edit_distance(name, candidate), candidate))
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .filter(|(distance, _)| *distance <= threshold)
+        .map(|(_, candidate)| candidate.clone())
+}
+
+/// Levenshtein edit distance over bytes; small strings only
+/// (identifiers).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b_bytes = b.as_bytes();
+    let mut previous: Vec<usize> = (0..=b_bytes.len()).collect();
+    let mut current = vec![0; b_bytes.len() + 1];
+    for (i, a_byte) in a.as_bytes().iter().enumerate() {
+        current[0] = i + 1;
+        for (j, b_byte) in b_bytes.iter().enumerate() {
+            let cost = usize::from(a_byte != b_byte);
+            current[j + 1] = (previous[j + 1] + 1)
+                .min(current[j] + 1)
+                .min(previous[j] + cost);
+        }
+        core::mem::swap(&mut previous, &mut current);
+    }
+    previous[b_bytes.len()]
 }
 
 /// Renders a [`ReadError`] as a human diagnostic against the file's bytes.

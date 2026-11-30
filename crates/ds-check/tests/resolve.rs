@@ -312,10 +312,7 @@ fn ufcs_free_functions_win() {
     match uses.get(span) {
         Some(Res::Dot(DotRes::Free { func, fed_param })) => {
             assert_eq!(*func, f.package.lookup_value("len").unwrap());
-            assert_eq!(
-                *fed_param, 0,
-                "the receiver feeds the first data parameter [F3]"
-            );
+            assert_eq!(*fed_param, 0, "the receiver feeds the first data parameter");
         },
         other => panic!("free tier must win: {other:?}"),
     }
@@ -431,7 +428,7 @@ fn trait_path_qualification_resolves_directly() {
                 MethodOwner::Trait(f.package.lookup_type("ord").unwrap())
             );
         },
-        other => panic!("Trait::f qualifies directly [F3]: {other:?}"),
+        other => panic!("Trait::f qualifies directly: {other:?}"),
     }
     assert_eq!(diags.len(), 3, "{diags:?}");
     assert!(
@@ -778,7 +775,7 @@ fn call_form_collision_with_a_constructor_is_an_ambiguity_error() {
     assert_eq!(diag.code, ErrorCode::AmbiguousCall);
     assert_eq!(
         diag.message,
-        "call-form `page` is ambiguous between the value `page` and the struct `page` [F9]"
+        "call-form `page` is ambiguous between the value `page` and the struct `page`"
     );
     assert_eq!(diag.labels.len(), 3, "the use plus both declarations");
     // The call records the value declaration (the checker types through;

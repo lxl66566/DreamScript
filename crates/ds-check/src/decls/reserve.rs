@@ -59,7 +59,7 @@ pub(super) fn package_coherence(decls: &mut Decls, diags: &mut Vec<Diagnostic>) 
             )
             .with_note(format!(
                 "the earlier instance's head covers `{}`; two instances of one trait must be \
-                 pairwise disjoint [B6]",
+                 pairwise disjoint",
                 decls.universe.render(*head_a)
             ))
             .with_note(
@@ -75,7 +75,7 @@ pub(super) fn package_coherence(decls: &mut Decls, diags: &mut Vec<Diagnostic>) 
         crate::Error::ConditionCycle { cycle } => {
             let diag = Diagnostic::error(
                 ErrorCode::ConditionCycle,
-                "a conditional instance's conditions reach back to itself [B6]",
+                "a conditional instance's conditions reach back to itself",
             );
             match cycle.first().and_then(|id| decls.instance_impls.get(id)) {
                 Some(span) => diag.with_primary(*span, "cyclic instance"),

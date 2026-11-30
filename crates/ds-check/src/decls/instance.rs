@@ -404,17 +404,17 @@ pub(super) fn instance_diag(
         .with_primary(target.span(), "overlapping head")
         .with_note(format!(
             "the earlier instance's head covers `{}`; two instances of one trait must be pairwise \
-             disjoint [B6]",
+             disjoint",
             universe.render(*head_a)
         )),
         crate::Error::ConditionCycle { .. } => Diagnostic::error(
             ErrorCode::ConditionCycle,
-            "a conditional instance's conditions reach back to itself [B6]",
+            "a conditional instance's conditions reach back to itself",
         )
         .with_primary(item.span, "cyclic instance"),
         crate::Error::EmptyInstanceHead(_) => Diagnostic::error(
             ErrorCode::EmptyInstanceHead,
-            "an instance head denotes the empty type [B6]",
+            "an instance head denotes the empty type",
         )
         .with_primary(target.span(), "empty head"),
         other => Diagnostic::error(

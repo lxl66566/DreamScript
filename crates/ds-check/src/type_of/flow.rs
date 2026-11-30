@@ -1170,7 +1170,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::UnknownTagMember,
                 format!(
-                    "the tested label `{}` names no member of `{}` [F9.5]",
+                    "the tested label `{}` names no member of `{}`",
                     decls::render_type(ty),
                     self.decls.universe.render(operand.ty)
                 ),
@@ -1200,7 +1200,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "the `is` test against `{}` is always false over `{}` [B2]",
+                    "the `is` test against `{}` is always false over `{}`",
                     self.decls.universe.render(solved),
                     self.decls.universe.render(operand.ty)
                 ),
@@ -1259,8 +1259,8 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "the tested label `{}` matches several members of `{}` [F9.5]; qualify \
-                         which declaration you mean",
+                        "the tested label `{}` matches several members of `{}`; qualify which \
+                         declaration you mean",
                         only.name,
                         self.decls.universe.render(operand)
                     ),
@@ -1317,8 +1317,8 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "the tested label `{}` matches several members of `{}` [F9.5]; qualify \
-                         which declaration you mean",
+                        "the tested label `{}` matches several members of `{}`; qualify which \
+                         declaration you mean",
                         only.name,
                         self.decls.universe.render(operand)
                     ),

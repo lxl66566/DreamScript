@@ -1020,6 +1020,9 @@ fn parse_error_messages_name_rules_in_user_terms() {
         ("fn g() { match y { 1 => } }\n", "a match arm body"),
         ("const a = b.c.\n", "a name"),
         ("enum e { a: }\n", "an enum case payload"),
+        ("const a = f()q\n", "an instance selection"),
+        ("const a = b c\n", "a keyed field read"),
+        ("impl int q {}\n", "an impl name"),
     ] {
         let mut files = Files::new();
         let f = files.add_source("t.ds", src);
@@ -1033,6 +1036,22 @@ fn parse_error_messages_name_rules_in_user_terms() {
             );
         }
     }
+}
+
+#[test]
+fn let_binding_spelling_names_the_fix() {
+    // `let x = 1` is the Python/Rust binding spelling arriving where the
+    // grammar takes a `const`/`var` binding or an expression; the failure
+    // names those spellings, and no placeholder word rides the expectation
+    // list.
+    let (code, message, ..) = first_diag("let x = 1\n");
+    assert_eq!(code, ErrorCode::UnexpectedToken);
+    assert!(message.contains("`const` or `var`"), "{message}");
+    assert!(!message.contains("more syntax"), "{message}");
+    // Across a newline the `let` is its own expression statement, so the
+    // hint never fires for a failure on the line below it.
+    let (_, next_line, _) = first_diag("let\nx y\n");
+    assert!(!next_line.contains("binding"), "{next_line}");
 }
 
 #[test]

@@ -118,7 +118,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::ReferenceAcrossFiber,
                 "a spawned child's answer carries a checked reference; the nursery's join would \
-                 deliver it to another fiber's store [C4b]"
+                 deliver it to another fiber's store"
                     .to_owned(),
                 body.span,
                 "the fork-join answer carries a reference",
@@ -412,7 +412,7 @@ impl Bodies<'_> {
         if ty.is_none() {
             self.error(
                 ErrorCode::InferenceFailed,
-                format!("`{what}` needs a declared `{name}` type [B1]"),
+                format!("`{what}` needs a declared `{name}` type"),
                 span,
                 "no such type",
             );

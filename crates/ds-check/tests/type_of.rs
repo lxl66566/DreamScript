@@ -69,7 +69,7 @@ fn boundary_annotation_checks_by_containment() {
     // expression must be contained in it.
     clean("fn f(x: int) -> int { x }\n");
     assert_eq!(check("fn f(x: int) -> string { x }\n"), [
-        "DS2001 `function body` has type `int`, not contained in `string` [B2]"
+        "DS2001 `function body` has type `int`, not contained in `string`"
     ]);
 }
 
@@ -82,9 +82,9 @@ fn boundary_parameters_require_annotations() {
     assert_eq!(check("fn f(x) -> int { 1 }\n"), ["DS2002 parameter `x` \
                                                   has no expected type \
                                                   to infer from; \
-                                                  annotate it [B2]"]);
+                                                  annotate it"]);
     assert_eq!(check("trait t {\n  fn g(self, x) -> int\n}\n"), [
-        "DS2002 parameter `x` needs a type annotation at this boundary [B2]"
+        "DS2002 parameter `x` needs a type annotation at this boundary"
     ]);
 }
 
@@ -93,7 +93,7 @@ fn is_narrows_the_then_branch() {
     clean("fn f(x: int | string) -> int {\n  if x is int { x + 1 } else { 0 }\n}\n");
     // Without the test, the union does not support arithmetic.
     assert_eq!(check("fn f(x: int | string) -> int { x + 1 }\n"), [
-        "DS2001 arithmetic needs numeric operands, `int | string` and `int` given [B7]"
+        "DS2001 arithmetic needs numeric operands, `int | string` and `int` given"
     ]);
 }
 
@@ -121,7 +121,7 @@ fn and_chain_else_branch_refines_nothing() {
             "  if x is int && y is string { \"both\" } else { x }\n",
             "}\n",
         )),
-        ["DS2001 `function body` has type `int | string`, not contained in `string` [B2]"]
+        ["DS2001 `function body` has type `int | string`, not contained in `string`"]
     );
     // A single conjunct still inverts soundly: ¬a is exactly the else.
     clean("fn f(x: int | none) -> int {\n  if x is none { 0 } else { x + 1 }\n}\n");
@@ -140,7 +140,7 @@ fn and_chain_of_three_conjuncts_leaves_else_alone() {
             "  if x is int && y is int && z is int { \"all\" } else { x }\n",
             "}\n",
         )),
-        ["DS2001 `function body` has type `int | string`, not contained in `string` [B2]"]
+        ["DS2001 `function body` has type `int | string`, not contained in `string`"]
     );
 }
 
@@ -193,7 +193,7 @@ fn refinement_resets_at_assignment() {
         ))
         .last()
         .map(String::as_str),
-        Some("DS2001 arithmetic needs numeric operands, `none | int` and `int` given [B7]")
+        Some("DS2001 arithmetic needs numeric operands, `none | int` and `int` given")
     );
 }
 
@@ -496,7 +496,7 @@ fn nested_case_payload_arms_resolve_the_payloads_own_type() {
         ))
         .last()
         .map(String::as_str),
-        Some("DS2045 a bare `alien` names no member of `duo | mono` [F9.5]")
+        Some("DS2045 a bare `alien` names no member of `duo | mono`")
     );
     // a tested payload arm alone closes no outer atom, the same
     // discipline a literal test follows: it needs a later no-test payload arm or
@@ -651,7 +651,7 @@ fn bare_tag_arms_are_member_tests() {
         ))
         .last()
         .map(String::as_str),
-        Some("DS2045 a bare `on` names no member of `int | io_err` [F9.5]")
+        Some("DS2045 a bare `on` names no member of `int | io_err`")
     );
 }
 
@@ -708,7 +708,7 @@ fn or_patterns_of_unit_tags_form_one_member_set() {
         ))
         .first()
         .map(String::as_str),
-        Some("DS2001 or-pattern alternatives bind different names [F4]")
+        Some("DS2001 or-pattern alternatives bind different names")
     );
 }
 
@@ -726,9 +726,7 @@ fn try_propagation_checks_containment() {
         ))
         .first()
         .map(String::as_str),
-        Some(
-            "DS2008 `?` propagates `io_err`, which the return union `config` does not contain [E4]"
-        )
+        Some("DS2008 `?` propagates `io_err`, which the return union `config` does not contain")
     );
 }
 
@@ -757,7 +755,7 @@ fn tail_try_over_a_contained_union_is_the_return() {
         ))
         .last()
         .map(String::as_str),
-        Some("DS2002 `?` leaves nothing: every member of `string | io_err` propagates [E4]")
+        Some("DS2002 `?` leaves nothing: every member of `string | io_err` propagates")
     );
     // A member outside the return union cannot propagate through the tail.
     assert_eq!(
@@ -771,7 +769,7 @@ fn tail_try_over_a_contained_union_is_the_return() {
         .map(String::as_str),
         Some(
             "DS2008 `?` propagates `string`, which the return union `io_err | config` does not \
-             contain [E4]"
+             contain"
         )
     );
 }
@@ -806,7 +804,7 @@ fn mid_block_return_try_over_a_contained_union_is_the_return() {
         .map(String::as_str),
         Some(
             "DS2008 `?` propagates `string`, which the return union `io_err | config` does not \
-             contain [E4]"
+             contain"
         )
     );
 }
@@ -853,7 +851,7 @@ fn branch_final_try_splits_against_the_expected_return() {
         .map(String::as_str),
         Some(
             "DS2008 `?` propagates `string`, which the return union `io_err | config` does not \
-             contain [E4]"
+             contain"
         )
     );
 }
@@ -884,7 +882,7 @@ fn for_over_a_range_binds_the_element_and_gates_endpoints() {
             .map(String::as_str),
         Some(
             "DS2001 range endpoints are integers, `float` and `float` given; conversions are \
-             explicit [B7]"
+             explicit"
         )
     );
     // Mixed integer widths name the conversion, like arithmetic.
@@ -897,9 +895,7 @@ fn for_over_a_range_binds_the_element_and_gates_endpoints() {
         ))
         .first()
         .map(String::as_str),
-        Some(
-            "DS2001 mixed integer widths `u32` and `int`; conversions are explicit [B7]: `u32(x)`"
-        )
+        Some("DS2001 mixed integer widths `u32` and `int`; conversions are explicit: `u32(x)`")
     );
     // Non-numeric endpoints never iterate.
     assert_eq!(
@@ -908,7 +904,7 @@ fn for_over_a_range_binds_the_element_and_gates_endpoints() {
             .map(String::as_str),
         Some(
             "DS2001 range endpoints are integers, `string` and `int` given; conversions are \
-             explicit [B7]"
+             explicit"
         )
     );
 }
@@ -923,7 +919,7 @@ fn range_membership_checks_against_the_element_type() {
             .map(String::as_str),
         Some(
             "DS2001 range membership needs the range's integer type, `float` given; conversions \
-             are explicit [B7]: `int(x)`"
+             are explicit: `int(x)`"
         )
     );
     // A range itself is not a storable value: only `for`-in and `in`
@@ -932,7 +928,7 @@ fn range_membership_checks_against_the_element_type() {
         check("fn f() -> () { const r = 1..5 }\n")
             .first()
             .map(String::as_str),
-        Some("DS2002 a range is not a storable value; ranges are `for`-in and `in` sugar [F7]")
+        Some("DS2002 a range is not a storable value; ranges are `for`-in and `in` sugar")
     );
 }
 
@@ -986,7 +982,7 @@ fn handler_parameters_take_the_handled_members() {
         "const late_value = announce(1)\n",
     ));
     assert_eq!(diags, ["DS2001 `argument` has type `int`, not contained \
-                        in `io_err` [B2]"
+                        in `io_err`"
         .to_owned()]);
 }
 
@@ -1020,13 +1016,13 @@ fn numeric_table_int_float_split() {
     clean("fn f(a: float, b: float) -> float { a + b }\n");
     // Wrapping operators are integer-only.
     assert_eq!(check("fn f(a: float, b: float) -> float { a +% b }\n"), [
-        "DS2001 wrapping operators are integer-only; floats are IEEE [B7]"
+        "DS2001 wrapping operators are integer-only; floats are IEEE"
     ]);
     // Mixed int/float arithmetic suggests the explicit conversion.
     let diags = check("fn f(a: int, b: float) -> float { a + b }\n");
-    assert_eq!(diags.as_slice(), ["DS2001 mixed numeric operands `int` \
-                                   and `float`; conversions are explicit \
-                                   [B7]"]);
+    assert_eq!(diags.as_slice(), [
+        "DS2001 mixed numeric operands `int` and `float`; conversions are explicit"
+    ]);
     // Suffixes name their atoms: unsuffixed is int, `f32` needs the atom.
     clean("fn f() -> int { 1 + 2 }\n");
     assert_eq!(check("fn f() -> float { 1.5f32 }\n"), ["DS2002 `float \
@@ -1034,8 +1030,7 @@ fn numeric_table_int_float_split() {
                                                         needs a declared \
                                                         `f32` type; \
                                                         inference never \
-                                                        falls back [B1, \
-                                                        B7]"]);
+                                                        falls back"]);
 }
 
 #[test]
@@ -1045,11 +1040,11 @@ fn byte_literals_type_through_a_declared_byte_atom() {
     // like any width suffix: inference never falls back, and a
     // declared `byte` is a distinct atom disjoint from `int`.
     assert_eq!(check("fn f() -> () { const b: int = b'x' }\n"), [
-        "DS2002 `byte literal` needs a declared `byte` type; inference never falls back [B1, B7]"
+        "DS2002 `byte literal` needs a declared `byte` type; inference never falls back"
     ]);
     clean("tag byte\nfn f() -> () { const b: byte = b'x' }\n");
     assert_eq!(check("tag byte\nfn f() -> () { const n: int = b'x' }\n"), [
-        "DS2001 `annotated binding` has type `byte`, not contained in `int` [B2]"
+        "DS2001 `annotated binding` has type `byte`, not contained in `int`"
     ]);
 }
 
@@ -1059,11 +1054,11 @@ fn structural_equality_carve_outs() {
     clean("const same = config { host: \"h\", port: 1 } == config { host: \"h\", port: 1 }\n");
     // Disjoint operands make `==` constant: rejected.
     assert_eq!(check("fn f(a: int, b: string) -> bool { a == b }\n"), [
-        "DS2001 `int` and `string` share no member; `==` would be constant [B9]"
+        "DS2001 `int` and `string` share no member; `==` would be constant"
     ]);
     // Function comparison is rejected statically.
     assert_eq!(check("fn f(g: fn(int) -> int) -> bool { g == g }\n"), [
-        "DS2001 function comparison is rejected [B9 carve-out 1]"
+        "DS2001 function comparison is rejected"
     ]);
 }
 
@@ -1087,13 +1082,13 @@ fn interpolation_rejects_unprintable_and_union_holes() {
         )),
         [
             "DS2001 interpolation hole has type `config`; the printable primitives (bool, char, \
-             float, int, string) convert implicitly, every other type carries `show` [F6]"
+             float, int, string) convert implicitly, every other type carries `show`"
         ]
     );
     // a union operand extracts first (or carries a whole-union impl)
     assert_eq!(check("fn f(x: int | io_err) -> string { \"${x}\" }\n"), [
         "DS2001 interpolation hole has type `int | io_err`; the printable primitives (bool, char, \
-         float, int, string) convert implicitly, every other type carries `show` [F6]"
+         float, int, string) convert implicitly, every other type carries `show`"
     ]);
 }
 
@@ -1120,7 +1115,7 @@ fn interpolation_refusal_notes_name_the_remedy() {
         ["derive `show` (`#[derive(show)]`) or implement `show` for this type"]
     );
     assert_eq!(note_of("fn f(x: int | io_err) -> string { \"${x}\" }\n"), [
-        "extract a member first [B4, E4], or implement `show` over the whole union"
+        "extract a member first, or implement `show` over the whole union"
     ]);
 }
 
@@ -1185,7 +1180,7 @@ fn interpolation_accepts_show_carrying_operands() {
         boundless[0].starts_with("DS2001 interpolation hole has type `$t#")
             && boundless[0].ends_with(
                 "the printable primitives (bool, char, float, int, string) convert implicitly, \
-                 every other type carries `show` [F6]"
+                 every other type carries `show`"
             ),
         "the boundless variable hole keeps the standard refusal: {boundless:?}"
     );
@@ -1248,7 +1243,7 @@ fn method_selection_through_instances_and_assumptions() {
         .map(String::as_str),
         Some(
             "DS2014 dot-call `text` is truly ambiguous between `show` and `render`; qualify with \
-             `Trait::text` [F3]"
+             `Trait::text`"
         )
     );
 }
@@ -1262,7 +1257,7 @@ fn tuples_and_struct_literals_check_shapes() {
         "DS2001 `config` literal misses field `port`"
     ]);
     assert_eq!(check("const c = config { host: \"h\", port: \"x\" }\n"), [
-        "DS2001 `field value` has type `string`, not contained in `int` [B2]"
+        "DS2001 `field value` has type `string`, not contained in `int`"
     ]);
     // Punning reads the field name as a value use.
     clean("fn f(host: string) -> config {\n  config { host, port: 1 }\n}\n");
@@ -1307,7 +1302,7 @@ fn receivers_bind_self_and_annotate_self_type() {
     // resolve rejection plus the parameter's inference fallback).
     assert_eq!(check("fn f(x: Self) -> int { 1 }\n").as_slice(), [
         "DS2004 unknown type `Self`",
-        "DS2002 parameter `x` has no expected type to infer from; annotate it [B2]",
+        "DS2002 parameter `x` has no expected type to infer from; annotate it",
     ]);
 }
 
@@ -1355,7 +1350,7 @@ fn the_annotated_receiver_is_the_old_spelling() {
 fn field_access_needs_one_struct() {
     clean("fn f(c: config) -> int { c.port }\n");
     assert_eq!(check("fn f(c: config | int) -> int { c.port }\n"), [
-        "DS2001 field access needs one struct, `int | config` given; narrow with `is` first [B2]"
+        "DS2001 field access needs one struct, `int | config` given; narrow with `is` first"
     ]);
 }
 
@@ -1368,7 +1363,7 @@ fn difference_types_erase_to_the_solved_shape() {
     // rendering the empty shape the difference solved to
     assert_eq!(check("const x: io_err - io_err = io_err\n"), [
         "DS2053 binding annotated `never`: no value inhabits the type, so the binder holds nothing",
-        "DS2045 a bare `io_err` names no member of `never` [F9.5]",
+        "DS2045 a bare `io_err` names no member of `never`",
     ]);
 }
 
@@ -1412,7 +1407,7 @@ fn destructuring_declarations_bind_one_tuple_or_reject() {
     // wrong arity: no member of the initializer's type matches
     assert_eq!(
         check("fn f(t: (int, string)) -> int { const (a, b, c) = t\n 0 }\n"),
-        ["DS2001 tuple pattern of 3 element(s) matches no member of `(int, string)` [B3]"]
+        ["DS2001 tuple pattern of 3 element(s) matches no member of `(int, string)`"]
     );
     // a union initializer would bind one member's types unproven
     assert_eq!(
@@ -1422,7 +1417,7 @@ fn destructuring_declarations_bind_one_tuple_or_reject() {
         )),
         [
             "DS2001 a destructuring declaration over `none | (int, int)` needs one tuple of 2 \
-             element(s); narrow the union with a match first [B3, F4]"
+             element(s); narrow the union with a match first"
         ]
     );
 }
@@ -1435,7 +1430,7 @@ fn match_arm_tuple_patterns_type_each_element() {
     // the element binder carries its own element type
     assert_eq!(
         check("fn f(t: (int, string)) -> string { match t { (a, b) => a, } }\n"),
-        ["DS2001 `function body` has type `int`, not contained in `string` [B2]"]
+        ["DS2001 `function body` has type `int`, not contained in `string`"]
     );
 }
 
@@ -1454,8 +1449,7 @@ fn tuple_construction_propagates_expected_element_types() {
                                                               `list[t]`; \
                                                               write `list[t]()` \
                                                               for the explicit \
-                                                              empty list \
-                                                              [B3]"]);
+                                                              empty list"]);
 }
 
 /// Generic ambient externs check their arguments: the structural
@@ -1472,7 +1466,7 @@ fn generic_calls_check_arguments() {
             "fn f() -> int { list_len(\"words\") }
 ",
         )),
-        ["DS2001 `argument` has type `string`, not contained in `list[t]` [B2]"]
+        ["DS2001 `argument` has type `string`, not contained in `list[t]`"]
     );
     assert_eq!(
         check(concat!(
@@ -1483,7 +1477,7 @@ fn generic_calls_check_arguments() {
             "fn f(mut m: map[string, int]) -> () { map_set(m, 8080, 1) }
 ",
         )),
-        ["DS2001 `argument` has type `int`, not contained in `string` [B2]"]
+        ["DS2001 `argument` has type `int`, not contained in `string`"]
     );
     // A bound variable carries into the next argument's check: `t` is
     // `string` by the time the second argument arrives.
@@ -1494,7 +1488,7 @@ fn generic_calls_check_arguments() {
             "fn f() -> list[string] { cons(\"x\", 1) }
 ",
         )),
-        ["DS2001 `argument` has type `int`, not contained in `list[string]` [B2]"]
+        ["DS2001 `argument` has type `int`, not contained in `list[string]`"]
     );
     // The honest spelling checks clean.
     clean(concat!(
@@ -1543,7 +1537,7 @@ fn nested_generic_applications_construct() {
             "fn f() -> list[int] { list[1]() }
 "
         ),
-        ["DS2001 the bracketed argument of `list[...]` is a type, not a value [F9]"]
+        ["DS2001 the bracketed argument of `list[...]` is a type, not a value"]
     );
 }
 
@@ -1815,7 +1809,7 @@ fn same_name_inherent_methods_select_by_owner() {
             "impl timer { fn peek(self) -> string { \"t\" } }\n",
             "fn use(c: counter, t: timer) -> int { c.peek() + t.peek() }\n",
         )),
-        ["DS2001 string `+` concatenates two `string` operands; `int` given [B8]"]
+        ["DS2001 string `+` concatenates two `string` operands; `int` given"]
     );
     // A generic impl owns the bare constructor; applications of it accept.
     clean(concat!(
@@ -1875,7 +1869,7 @@ fn mut_self_member_calls_share_the_const_receiver_gate() {
             "  p.bump()\n",
             "}\n",
         )),
-        ["DS3006 `p` is a `const` binding; a `mut` window needs a `var` receiver [D2, C3]"]
+        ["DS3006 `p` is a `const` binding; a `mut` window needs a `var` receiver"]
     );
     assert_eq!(
         check(concat!(
@@ -1886,7 +1880,7 @@ fn mut_self_member_calls_share_the_const_receiver_gate() {
             "  p.bump()\n",
             "}\n",
         )),
-        ["DS3006 `p` is a `const` binding; a `mut` window needs a `var` receiver [D2, C3]"]
+        ["DS3006 `p` is a `const` binding; a `mut` window needs a `var` receiver"]
     );
     clean(concat!(
         "struct point { x: int, y: int }\n",
@@ -1915,7 +1909,7 @@ fn only_mut_parameters_are_reassignable() {
     // parameter windows. `move` transfers once and `comptime` is a
     // compile-time value, so assignments to them reject like a borrow
     // parameter's — in fn and lambda position alike.
-    let expected = ["DS2001 assignment needs a `var` binding; `const` bindings are immutable [C3]"];
+    let expected = ["DS2001 assignment needs a `var` binding; `const` bindings are immutable"];
     assert_eq!(
         check(concat!(
             "struct point { x: int, y: int }\n",
@@ -1982,7 +1976,7 @@ fn top_level_destructuring_patterns_type_their_binders() {
             "const pair { a, b } = make_pair()\n",
             "fn use() -> int { b }\n",
         )),
-        ["DS2001 `function body` has type `string`, not contained in `int` [B2]"]
+        ["DS2001 `function body` has type `string`, not contained in `int`"]
     );
 }
 
@@ -1993,6 +1987,25 @@ fn top_level_destructuring_patterns_type_their_binders() {
 /// spelling keeps the split. Deferring through a placeholder variable
 /// would mistype mid-body uses (the binding would carry the error
 /// members), so the checker rejects.
+#[test]
+fn return_without_a_written_annotation_names_the_annotation() {
+    // A declaration with no written return has no return union for an
+    // early exit to check against; the diagnostic names the annotation the
+    // exit needs instead of claiming the body is not a function's.
+    let bare = "DS2008 a bare `return` exits a function whose return type is spelled `-> ()`; \
+                this declaration spells no return type, so annotate it `-> ()`";
+    assert_eq!(check("fn f() {\n  return\n}\n"), [bare]);
+    let valued = "DS2008 a `return` checks its value against the enclosing declaration's return \
+                  type; this declaration spells none, so annotate the declaration's return";
+    assert_eq!(check("fn f() {\n  return 1\n}\n"), [valued]);
+    // The written `-> ()` hosts the bare exit.
+    let none: [String; 0] = [];
+    assert_eq!(
+        check("fn f() -> () {\n  return\n}\n\nfn g() {\n  f()\n}\n"),
+        none
+    );
+}
+
 #[test]
 fn question_marks_need_a_known_return_union() {
     // Declared returns split cleanly, in value and argument position.
@@ -2012,7 +2025,7 @@ fn question_marks_need_a_known_return_union() {
     ));
     // An inferred return cannot split: the report names the missing
     // return union (never "outside a function" — a function encloses).
-    let stray = "DS2008 `?` needs an enclosing return union to propagate into [E4]";
+    let stray = "DS2008 `?` needs an enclosing return union to propagate into";
     assert_eq!(
         check(concat!(
             "extern fn read (p: string) -> string | io_err\n",
@@ -2055,7 +2068,7 @@ fn root_expression_errors_do_not_cascade_upward() {
             "  map(xs, (w: string) => read(w)?)\n",
             "}\n",
         )),
-        ["DS2008 `?` needs an enclosing return union to propagate into [E4]"]
+        ["DS2008 `?` needs an enclosing return union to propagate into"]
     );
     // An errored initializer reports once; the empty-type fallback at the
     // binding is not a second error.
@@ -2066,15 +2079,15 @@ fn root_expression_errors_do_not_cascade_upward() {
             "  y\n",
             "}\n",
         )),
-        ["DS2001 string `+` concatenates two `string` operands; `int` given [B8]"]
+        ["DS2001 string `+` concatenates two `string` operands; `int` given"]
     );
     // The wrapper shapes: a poisoned operand silences the operator's own
     // complaint, and the field/method/call reports over it.
     assert_eq!(check("fn f(x: int) -> bool { 1 + \"s\" == x }\n"), [
-        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
+        "DS2001 string `+` concatenates two `string` operands; `int` given"
     ]);
     assert_eq!(check("fn f(c: config) -> int { (1 + \"s\").port }\n"), [
-        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
+        "DS2001 string `+` concatenates two `string` operands; `int` given"
     ]);
 }
 
@@ -2090,8 +2103,8 @@ fn sibling_positions_keep_their_own_errors() {
             "}\n",
         )),
         [
-            "DS2001 string `+` concatenates two `string` operands; `int` given [B8]",
-            "DS2001 `argument` has type `string`, not contained in `int` [B2]"
+            "DS2001 string `+` concatenates two `string` operands; `int` given",
+            "DS2001 `argument` has type `string`, not contained in `int`"
         ]
     );
     // Two bad siblings each report their own root.
@@ -2103,8 +2116,8 @@ fn sibling_positions_keep_their_own_errors() {
             "}\n",
         )),
         [
-            "DS2001 string `+` concatenates two `string` operands; `int` given [B8]",
-            "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
+            "DS2001 string `+` concatenates two `string` operands; `int` given",
+            "DS2001 string `+` concatenates two `string` operands; `int` given"
         ]
     );
 }
@@ -2124,7 +2137,7 @@ fn always_false_is_tests_report_only_in_value_position() {
             "  b\n",
             "}\n",
         )),
-        ["DS2045 the tested label `io_err` names no member of `string` [F9.5]"]
+        ["DS2045 the tested label `io_err` names no member of `string`"]
     );
     // The operand's flow-refined current type is what the test meets: in
     // the else branch `x` is narrowed away from int, so `is int` there is
@@ -2136,7 +2149,7 @@ fn always_false_is_tests_report_only_in_value_position() {
             "  if x is int { true } else { x is io_err }\n",
             "}\n",
         )),
-        ["DS2045 the tested label `io_err` names no member of `string` [F9.5]"]
+        ["DS2045 the tested label `io_err` names no member of `string`"]
     );
     // Condition positions stay quiet: if, while, and match guards.
     clean("fn f(x: string) -> int {\n  if x is io_err { 1 } else { 0 }\n}\n");
@@ -2281,7 +2294,7 @@ fn string_plus_non_string_names_the_concat_native() {
     assert_eq!(diags.len(), 1, "the mixed concat reports once: {diags:?}");
     assert_eq!(
         format!("{} {}", diags[0].code.as_str(), diags[0].message),
-        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
+        "DS2001 string `+` concatenates two `string` operands; `int` given"
     );
     let [suggestion] = &diags[0].suggestions[..] else {
         panic!("the mixed concat carries a replacement: {diags:?}");
@@ -2292,11 +2305,11 @@ fn string_plus_non_string_names_the_concat_native() {
     assert_eq!(with, "str(1)");
     // A non-numeric other side keeps the refusal without a replacement.
     assert_eq!(check("fn f(xs: list[int]) -> string { \"a\" + xs }\n"), [
-        "DS2001 string `+` concatenates two `string` operands; `list[int]` given [B8]"
+        "DS2001 string `+` concatenates two `string` operands; `list[int]` given"
     ]);
     // Either side can carry the string.
     assert_eq!(check("fn f() -> string { 1 + \"a\" }\n"), [
-        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
+        "DS2001 string `+` concatenates two `string` operands; `int` given"
     ]);
 }
 
@@ -2315,13 +2328,13 @@ fn propagation_failure_left_in_the_value_reports_at_the_operator() {
         ),
         [
             "DS2008 `?` on `int | parse_err` leaves its failure in the value: the return union \
-             `int` does not contain it [E4]"
+             `int` does not contain it"
         ]
     );
     // The tail spelling keeps its own containment refusal.
     assert_eq!(
         check(format!("{parse_int}fn f() -> int {{ parse_int(\"zz\")? }}\n").as_str()),
-        ["DS2008 `?` propagates `parse_err`, which the return union `int` does not contain [E4]"]
+        ["DS2008 `?` propagates `parse_err`, which the return union `int` does not contain"]
     );
     // The read split stays clean: the failure member is the one that
     // propagates, the success member stays outside the return union.
@@ -2353,7 +2366,7 @@ fn script_entry_value_tail_names_the_script_main_body() {
     assert_eq!(diags.len(), 1, "the value tail refuses once: {diags:?}");
     assert!(
         diags[0].starts_with("DS2001 `script main body` has type `string`, not contained in ")
-            && diags[0].ends_with(" [B2]"),
+            && diags[0].ends_with(""),
         "the boundary label names the script entry: {diags:?}"
     );
 }
@@ -2654,6 +2667,6 @@ fn a_zero_case_enum_s_name_solves_to_its_type() {
     // own refusal.
     assert_eq!(
         check(concat!("enum never { }\n", "fn f() -> never { 0 }\n",)),
-        ["DS2001 `function body` has type `int`, not contained in `never` [B2]"]
+        ["DS2001 `function body` has type `int`, not contained in `never`"]
     );
 }

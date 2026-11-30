@@ -426,24 +426,38 @@ pub fn comptime_instance_facts(checked: &Checked) -> FxHashMap<CopyFoldKey, Bind
 }
 // ---- helpers ------------------------------------------------------------------
 
-fn moved_diag(name: &str, at: Span, moved_at: Span) -> Diagnostic {
+fn moved_diag(name: &str, at: Span, moved_at: Span, copyable: bool) -> Diagnostic {
     if moved_at == at {
+        let why = if copyable {
+            // a Copyable value never dies at a use: this dead state is a
+            // body's capture of the `var`, re-walked on its path
+            format!(
+                "`{name}` is a `var` a body captured; re-initialize it before the path re-executes"
+            )
+        } else {
+            format!("`{name}` is `~Copyable`; re-initialize it before the path re-executes")
+        };
         Diagnostic::error(
             ErrorCode::MovedThenUsed,
             format!("value `{name}` is moved again on a re-executing path"),
         )
         .with_primary(at, "moved here")
-        .with_note(format!(
-            "`{name}` is `~Copyable`; re-initialize it before the path re-executes"
-        ))
+        .with_note(why)
     } else {
+        let why = if copyable {
+            // the only way a Copyable value's binding dies: a body
+            // captured the `var` and the capture claimed it
+            format!("`{name}` is a `var` a body captured; its value moved into that body")
+        } else {
+            format!("`{name}` is `~Copyable` and was consumed")
+        };
         Diagnostic::error(
             ErrorCode::MovedThenUsed,
             format!("value `{name}` is no longer usable"),
         )
         .with_secondary(moved_at, "moved here")
         .with_primary(at, "used again here after move")
-        .with_note(format!("`{name}` is `~Copyable` and was consumed"))
+        .with_note(why)
     }
 }
 
@@ -452,7 +466,7 @@ fn reference_fiber_diag(name: &str, at: Span, place: Place, package: &Package) -
         ErrorCode::ReferenceAcrossFiber,
         format!(
             "value `{name}` carries a checked reference; a spawned child's capture would name a \
-             foreign store's arena object [C4b]"
+             foreign store's arena object"
         ),
     )
     .with_primary(at, "captured across a fiber boundary")

@@ -243,7 +243,7 @@ impl<'a> Lin<'a> {
                     self.out.diags.push(
                         Diagnostic::error(
                             ErrorCode::DeinitIllFormed,
-                            "a struct declares at most one `deinit` [C5]".to_owned(),
+                            "a struct declares at most one `deinit`".to_owned(),
                         )
                         .with_primary(*span, "second `deinit`")
                         .with_secondary(first_span, "first `deinit`"),
@@ -255,7 +255,7 @@ impl<'a> Lin<'a> {
                     self.out.diags.push(
                         Diagnostic::error(
                             ErrorCode::DeinitIllFormed,
-                            "deinit is restricted to `~Copyable` types [C5]".to_owned(),
+                            "deinit is restricted to `~Copyable` types".to_owned(),
                         )
                         .with_primary(*span, "deinit outside a `~Copyable` declaration"),
                     );
@@ -498,7 +498,7 @@ impl<'a> Lin<'a> {
                         ErrorCode::BorrowEscapes,
                         format!(
                             "value `{}` is borrowed for this call; a `~Copyable` value cannot \
-                             escape its window [C2]",
+                             escape its window",
                             info.name
                         ),
                     )
@@ -516,7 +516,11 @@ impl<'a> Lin<'a> {
                 }
             },
             Some(State::Dead { at: moved_at }) => {
-                self.report_once(place, at, moved_diag(info.name, at, moved_at));
+                self.report_once(
+                    place,
+                    at,
+                    moved_diag(info.name, at, moved_at, info.copyable),
+                );
             },
             Some(State::Uninit) => {
                 let diag = Self::uninit_diag(info.name, place, at, self.package);

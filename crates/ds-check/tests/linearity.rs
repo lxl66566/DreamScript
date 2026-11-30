@@ -85,6 +85,33 @@ fn moved_then_used_renders_the_two_span_golden() {
 }
 
 #[test]
+fn a_captured_copyable_var_notes_the_capture() {
+    // The only way a Copyable value's binding dies is a body's capture of
+    // the `var`: the note names the capture, never a false `~Copyable`
+    // claim over a type that copies.
+    let body = concat!(
+        "pub fn go(p: string) -> int {\n",
+        "  var x = 5\n",
+        "  const f = () => x\n",
+        "  if x == 5 {\n",
+        "    f()\n",
+        "  } else {\n",
+        "    0\n",
+        "  }\n",
+        "}\n",
+    );
+    let source = format!("{PRELUDE}{body}");
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `x` is no longer usable");
+    assert_eq!(diag.notes, [
+        "`x` is a `var` a body captured; its value moved into that body"
+    ]);
+}
+
+#[test]
 fn copyable_bindings_reuse_freely() {
     // `int` and `string` are tags, and tags copy: two consuming calls on
     // one binding are two copies, and no drop is owed.
@@ -288,10 +315,14 @@ fn deinit_on_a_copyable_struct_is_ill_formed_and_twice_is_rejected() {
     // `a` carries one deinit outside `~Copyable`; `b`'s second deinit
     // breaks the at-most-one rule.
     assert_eq!(lin.diags.len(), 2, "{:#?}", lin.diags);
-    assert!(lin.diags.iter().any(|d| d.code.as_str() == "DS3004"
-        && d.message == "deinit is restricted to `~Copyable` types [C5]"));
-    assert!(lin.diags.iter().any(|d| d.code.as_str() == "DS3004"
-        && d.message == "a struct declares at most one `deinit` [C5]"));
+    assert!(
+        lin.diags.iter().any(|d| d.code.as_str() == "DS3004"
+            && d.message == "deinit is restricted to `~Copyable` types")
+    );
+    assert!(
+        lin.diags.iter().any(|d| d.code.as_str() == "DS3004"
+            && d.message == "a struct declares at most one `deinit`")
+    );
 }
 
 #[test]
@@ -501,7 +532,7 @@ fn borrow_mode_parameter_escaping_a_consuming_call_rejects() {
         lin.diags.iter().all(|d| d.code.as_str() == "DS3005"
             && d.message
                 == "value `h` is borrowed for this call; a `~Copyable` value cannot escape its \
-                    window [C2]"),
+                    window"),
         "{:#?}",
         lin.diags
     );
@@ -524,7 +555,7 @@ fn a_borrowed_linear_parameter_cannot_escape_by_return() {
     assert_eq!(diag.code.as_str(), "DS3005");
     assert_eq!(
         diag.message,
-        "value `h` is borrowed for this call; a `~Copyable` value cannot escape its window [C2]"
+        "value `h` is borrowed for this call; a `~Copyable` value cannot escape its window"
     );
     assert_eq!(diag.labels.len(), 2, "the escape is a two-span shape");
     assert_eq!(diag.labels[0].label, "escape of a borrowed value");

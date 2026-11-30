@@ -1,10 +1,11 @@
 //! The @std extraction family's local typing: `unwrap_or`'s eager
 //! fallback meets the extracted type, `unwrap_or_else`'s zero-parameter
 //! lambda checks against it, `ok_or` unions the new member in for `?` to
-//! propagate, and `map_err` mirrors the `.err`/`.ok` handler rules —
-//! plus the negatives: a receiver without the `none` member, a fallback
-//! width meeting, wrong-arity and non-lambda spellings, and the disjoint
-//! map_err handler.
+//! propagate, and `map_err` handles the written parameter or, without
+//! one, the receiver's failure-taxonomy face — plus the negatives: a
+//! receiver without the `none` member, a fallback width meeting,
+//! wrong-arity and non-lambda spellings, and the disjoint map_err
+//! handler.
 
 use ds_check::type_check;
 use ds_diag::Files;
@@ -16,6 +17,9 @@ const AMBIENT: &str = concat!(
     "pub tag bool\n",
     "pub tag missing\n",
     "pub tag bad_port\n",
+    "pub tag parse_err { pos: int }\n",
+    "pub enum io_err { not_found }\n",
+    "pub extern fn take_int(v: int) -> ()\n",
     "pub extern fn list_get[t] (xs: list[t], i: int) -> t | none\n",
     "pub extern fn unwrap_or[t] (x: t?, y: t) -> t\n",
     "pub extern fn unwrap_or_else[t] (x: t?, f: fn() -> t) -> t\n",
@@ -63,20 +67,17 @@ fn unwrap_or_types_t_none_to_t_and_checks_eagerly() {
 fn a_receiver_without_the_none_member_is_an_error_naming_it() {
     // the task's sharp negative: `unwrap_or` over a plain `t`
     assert_eq!(check("fn f(x: int) -> int {\n  x.unwrap_or(0)\n}\n"), [
-        "DS2001 `unwrap_or` extracts a `t | none` receiver; `int` carries no `none` member [E4]",
+        "DS2001 `unwrap_or` extracts a `t | none` receiver; `int` carries no `none` member",
     ]);
     // the same rule over a string receiver
     assert_eq!(
         check("fn f(s: string) -> string {\n  s.unwrap_or(\"x\")\n}\n"),
-        [
-            "DS2001 `unwrap_or` extracts a `t | none` receiver; `string` carries no `none` member \
-             [E4]",
-        ]
+        ["DS2001 `unwrap_or` extracts a `t | none` receiver; `string` carries no `none` member",]
     );
     // ok_or names the receiver too
     assert_eq!(
         check("fn f(x: bool) -> bool | missing {\n  x.ok_or(missing)\n}\n"),
-        ["DS2001 `ok_or` extracts a `t | none` receiver; `bool` carries no `none` member [E4]",]
+        ["DS2001 `ok_or` extracts a `t | none` receiver; `bool` carries no `none` member",]
     );
 }
 
@@ -85,12 +86,12 @@ fn the_fallback_must_meet_the_extracted_type() {
     // the width meeting is diagnosed, not assumed through inference
     assert_eq!(
         check("fn f(x: int?) -> int {\n  x.unwrap_or(\"s\")\n}\n"),
-        ["DS2001 the fallback `string` does not meet the extracted type `int` [E4]",]
+        ["DS2001 the fallback `string` does not meet the extracted type `int`",]
     );
     // the lazy spelling checks the lambda's result against the same type
     assert_eq!(
         check("fn f(x: int?) -> int {\n  x.unwrap_or_else(() => \"s\")\n}\n"),
-        ["DS2001 the fallback lambda's `string` does not meet the extracted type `int` [E4]",]
+        ["DS2001 the fallback lambda's `string` does not meet the extracted type `int`",]
     );
 }
 
@@ -122,7 +123,7 @@ fn ok_or_unions_the_new_member_for_the_propagation() {
     // a return that does not carry the new member is the containment
     // error of the `?`, not of ok_or itself
     assert_eq!(check("fn f(x: int?) -> int {\n  x.ok_or(missing)?\n}\n"), [
-        "DS2008 `?` propagates `missing`, which the return union `int` does not contain [E4]"
+        "DS2008 `?` propagates `missing`, which the return union `int` does not contain"
     ]);
 }
 
@@ -150,5 +151,49 @@ fn map_err_follows_the_handler_rules() {
     assert_eq!(
         check("fn f(x: int | missing) -> int {\n  x.map_err(0)\n}\n"),
         ["DS2001 `map_err` takes a one-parameter lambda `(e) => ...`"]
+    );
+}
+
+#[test]
+fn map_err_keeps_the_ok_side_on_the_unannotated_handler() {
+    // The unannotated handler maps the receiver's failure-taxonomy face:
+    // the ok members survive into the answer, and `?` at a binding
+    // position splits the mapped face against the declared return (the
+    // parse-int composition `?` refused end to end before the rule).
+    for source in [
+        "pub fn f(x: int | parse_err, s: string) -> string | bad_port {\n  const v = \
+         x.map_err((e) => bad_port)?\n  take_int(v)\n  s\n}\n",
+        // the identity lambda keeps the whole receiver: the mapped face
+        // replaces itself
+        "pub fn f(x: int | parse_err) -> int | parse_err {\n  x.map_err((e) => e)\n}\n",
+        // the body reads the parameter at the mapped face alone: the
+        // re-walk binds `e` at parse_err, so the payload field reads
+        "pub fn f(x: int | parse_err) -> int | parse_err {\n  const p = x.map_err((e) => \
+         parse_err(pos: e.pos))\n  p\n}\n",
+        // the taxonomy face includes an enum's case members: io_err's
+        // not_found maps beside parse_err and int survives
+        "pub fn f(x: int | io_err | parse_err, s: string) -> string | bad_port {\n  const v = \
+         x.map_err((e) => bad_port)?\n  take_int(v)\n  s\n}\n",
+    ] {
+        assert_eq!(check(source), Vec::<String>::new(), "{source} checks clean");
+    }
+    // a receiver with no taxonomy member names no mappable face: the
+    // disjoint refusal fires instead of a silent whole-receiver handling
+    assert_eq!(
+        check("fn f(x: int | missing) -> string | bad_port {\n  x.map_err((e) => bad_port)?\n}\n"),
+        ["DS2001 `map_err` handles `never`, which `int | missing` does not carry"]
+    );
+    // the unit-return swallow refusal stays shut through a map_err
+    // chain: the mapped answer still has nowhere to propagate
+    assert_eq!(
+        check(
+            "pub extern fn fetch() -> string | parse_err\nfn load() -> () {\n  const text = \
+             fetch().map_err((e) => parse_err(pos: 0))?\n  ()\n}\n"
+        ),
+        [
+            "DS2008 `?` on `string | parse_err` has nowhere to propagate: the return type `()` \
+             carries no member a failure can ride, so the failure swallows; narrow with `is`, \
+             extract with the unwrap family, or declare a failing return type"
+        ]
     );
 }

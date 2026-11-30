@@ -1,4 +1,4 @@
-error[DS2014]: call-form `page` is ambiguous between the value `page` and the struct `page` [F9]
+error[DS2014]: call-form `page` is ambiguous between the value `page` and the struct `page`
  --> tests/fixtures/negative/ds2014_namespace_call_collision.ds:11:28
    |
 11 | fn caller(n: int) -> int { page(n) }

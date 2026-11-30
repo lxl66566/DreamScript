@@ -4,4 +4,4 @@ error[DS2006]: instance head `list[t]` intersects the `list[int]` instance; witn
 19 | impl [t: shows] shows for list[t] {
    |                           ^^^^^^^ overlapping head
    |
-   = note: the earlier instance's head covers `list[int]`; two instances of one trait must be pairwise disjoint [B6]
+   = note: the earlier instance's head covers `list[int]`; two instances of one trait must be pairwise disjoint

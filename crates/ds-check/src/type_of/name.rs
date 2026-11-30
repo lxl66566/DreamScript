@@ -59,7 +59,7 @@ impl Bodies<'_> {
                                 ErrorCode::ComptimeValueOutside,
                                 format!(
                                     "`{}` names a type; type values exist only inside comptime \
-                                     evaluation [G2]",
+                                     evaluation",
                                     only.name
                                 ),
                                 only.span,
@@ -86,7 +86,7 @@ impl Bodies<'_> {
                             ErrorCode::InferenceFailed,
                             format!(
                                 "`{alias}` is a module alias; call its members through it, as \
-                                 `{alias}.name(args)` [G4]",
+                                 `{alias}.name(args)`",
                             ),
                             only.span,
                             "a module reference is callable only",
@@ -143,7 +143,7 @@ impl Bodies<'_> {
             }
             self.error(
                 ErrorCode::InferenceFailed,
-                "qualified paths are callable method references, not values [F3]".to_owned(),
+                "qualified paths are callable method references, not values".to_owned(),
                 path.span,
                 "method reference",
             );
@@ -155,7 +155,7 @@ impl Bodies<'_> {
         } else {
             self.error(
                 ErrorCode::InferenceFailed,
-                "qualified paths are callable method references, not values [F3]".to_owned(),
+                "qualified paths are callable method references, not values".to_owned(),
                 path.span,
                 "method reference",
             );
@@ -203,7 +203,7 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::UnknownTagMember,
                         format!(
-                            "a bare `{label}` names no member of `{}` [F9.5]",
+                            "a bare `{label}` names no member of `{}`",
                             self.decls.universe.render(expected)
                         ),
                         span,
@@ -218,7 +218,7 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "a bare `{label}` matches several members of `{}` [F9.5]; qualify which \
+                        "a bare `{label}` matches several members of `{}`; qualify which \
                          declaration you mean",
                         self.decls.universe.render(expected)
                     ),
@@ -346,7 +346,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::UnknownTagMember,
                     format!(
-                        "the qualified `{}::{}` names no member of `{}` [F9.5]",
+                        "the qualified `{}::{}` names no member of `{}`",
                         head.name,
                         tail.name,
                         self.decls.universe.render(head_ty)
@@ -364,8 +364,8 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "the qualified `{}::{}` matches several members of `{}` [F9.5]; name a \
-                         head that carries one",
+                        "the qualified `{}::{}` matches several members of `{}`; name a head that \
+                         carries one",
                         head.name,
                         tail.name,
                         self.decls.universe.render(head_ty)
@@ -578,7 +578,7 @@ impl Bodies<'_> {
             self.error(
                 ErrorCode::InferenceFailed,
                 format!(
-                    "binding `{}` participates in a value cycle [G3]",
+                    "binding `{}` participates in a value cycle",
                     self.package.def(def).name
                 ),
                 span,

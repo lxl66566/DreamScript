@@ -473,7 +473,7 @@ fn exhaustive_pairwise_laws_hold_over_tuple_universe() {
         assert!(f.universe.is_empty(clash));
         assert_eq!(f.universe.union(a, not_a), full, "excluded middle");
         let opt = f.universe.optional(a);
-        assert_eq!(opt, f.universe.union(a, none), "T? is T | none [B4]");
+        assert_eq!(opt, f.universe.union(a, none), "T? is T | none");
         for &b in &all {
             let ab = f.universe.union(a, b);
             assert_eq!(ab, f.universe.union(b, a), "commutative");

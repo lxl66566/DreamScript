@@ -54,8 +54,7 @@ fn map_set_builds_through_var_receivers() {
 fn map_set_rejects_const_receivers() {
     // a const binding may alias its shared heap word, so the mut window
     // rejects it in both spellings
-    const REJECTED: &str =
-        "DS3006 `m` is a `const` binding; a `mut` window needs a `var` receiver [D2, C3]";
+    const REJECTED: &str = "DS3006 `m` is a `const` binding; a `mut` window needs a `var` receiver";
     assert_eq!(
         check(
             "fn f() -> int {\n  const m = map[string, string]()\n  map_set(m, \"host\", \

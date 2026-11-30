@@ -733,10 +733,7 @@ fn linearity_negative_rejects_render_recorded_shapes() {
     let (id, what, diag) = by_id("plain");
     assert!(what.contains("DS3004"), "{id}: {what}");
     assert_eq!(diag.code.as_str(), "DS3004");
-    assert_eq!(
-        diag.message,
-        "deinit is restricted to `~Copyable` types [C5]"
-    );
+    assert_eq!(diag.message, "deinit is restricted to `~Copyable` types");
 
     let (id, what, diag) = by_id("param-moved-then-used");
     assert!(what.contains("DS3001"), "{id}: {what}");
@@ -1380,11 +1377,11 @@ fn fn_return_inference_first_order_matches_and_refuses() {
     );
     assert_eq!(
         by_id("unbound-t").message,
-        "cannot infer `t` from this call's arguments [B2]"
+        "cannot infer `t` from this call's arguments"
     );
     assert_eq!(
         by_id("union-ret").message,
-        "cannot infer `r` from this call's arguments [B2]"
+        "cannot infer `r` from this call's arguments"
     );
 }
 

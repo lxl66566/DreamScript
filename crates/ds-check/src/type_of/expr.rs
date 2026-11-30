@@ -70,7 +70,7 @@ impl Bodies<'_> {
                         ErrorCode::TypeMismatch,
                         format!(
                             "`{}` is a type; the application `{}[...]` constructs only in call \
-                             position — `{name}[t]()` [F9, B3]",
+                             position — `{name}[t]()`",
                             head.name,
                             head.name,
                             name = head.name
@@ -90,7 +90,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::TypeMismatch,
                     "`map` is a type; the application `map[...]` constructs only in call position \
-                     — `map[k, v]()` [F9, B3]"
+                     — `map[k, v]()`"
                         .to_owned(),
                     *span,
                     "type application outside a call",
@@ -108,7 +108,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::TypeMismatch,
                     "a fn type is a type spelling, not a value; it belongs in a constructor's \
-                     brackets — `list[fn(int) -> int]()` [F2, F9]"
+                     brackets — `list[fn(int) -> int]()`"
                         .to_owned(),
                     *span,
                     "fn type outside a type application",
@@ -131,7 +131,7 @@ impl Bodies<'_> {
             Expr::Range { span, .. } => {
                 self.error(
                     ErrorCode::InferenceFailed,
-                    "a range is not a storable value; ranges are `for`-in and `in` sugar [F7]"
+                    "a range is not a storable value; ranges are `for`-in and `in` sugar"
                         .to_owned(),
                     *span,
                     "range value",
@@ -196,16 +196,30 @@ impl Bodies<'_> {
                         poisoned: false,
                     },
                 };
-                match self.ret {
-                    Some(ret) => {
-                        self.expect_contains(value, ret, *span, "return");
-                    },
-                    None => self.error(
-                        ErrorCode::PropagationNotContained,
-                        "`return` outside a function body".to_owned(),
-                        *span,
-                        "stray return",
-                    ),
+                // No written return annotation means the declaration has
+                // no return union; the message names the annotation the
+                // exit needs instead of claiming the body is not a
+                // function's.
+                if let Some(ret) = self.ret {
+                    self.expect_contains(value, ret, *span, "return");
+                } else {
+                    let (message, label) = if expr.is_none() {
+                        (
+                            "a bare `return` exits a function whose return type is spelled `-> \
+                             ()`; this declaration spells no return type, so annotate it `-> ()`"
+                                .to_owned(),
+                            "bare return, no declared return type",
+                        )
+                    } else {
+                        (
+                            "a `return` checks its value against the enclosing declaration's \
+                             return type; this declaration spells none, so annotate the \
+                             declaration's return"
+                                .to_owned(),
+                            "return, no declared return type",
+                        )
+                    };
+                    self.error(ErrorCode::PropagationNotContained, message, *span, label);
                 }
                 Val {
                     ty: self.empty(),
@@ -409,9 +423,7 @@ impl Bodies<'_> {
         } else {
             self.error(
                 ErrorCode::InferenceFailed,
-                format!(
-                    "`{what}` needs a declared `{name}` type; inference never falls back [B1, B7]"
-                ),
+                format!("`{what}` needs a declared `{name}` type; inference never falls back"),
                 span,
                 "no such type",
             );
@@ -472,15 +484,14 @@ impl Bodies<'_> {
             let note = if self.decls.universe.members(hole_ty).len() == 1 {
                 "derive `show` (`#[derive(show)]`) or implement `show` for this type"
             } else {
-                "extract a member first [B4, E4], or implement `show` over the whole union"
+                "extract a member first, or implement `show` over the whole union"
             };
             self.diags.push(
                 Diagnostic::error(
                     ErrorCode::TypeMismatch,
                     format!(
                         "interpolation hole has type `{}`; the printable primitives (bool, char, \
-                         float, int, string) convert implicitly, every other type carries `show` \
-                         [F6]",
+                         float, int, string) convert implicitly, every other type carries `show`",
                         self.decls.universe.render(hole_ty)
                     ),
                 )
@@ -581,7 +592,7 @@ impl Bodies<'_> {
                     ErrorCode::AmbiguousCall,
                     format!(
                         "the interpolation hole's `show` is ambiguous between {} owners; write \
-                         the dispatch inside the hole and qualify it [F3, F6]",
+                         the dispatch inside the hole and qualify it",
                         survivors.len() + runtime.len()
                     ),
                     span,

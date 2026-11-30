@@ -40,7 +40,7 @@ impl Bodies<'_> {
             let mut diagnostic = Diagnostic::error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "`{}` has type `{}`, not contained in `{}` [B2]",
+                    "`{}` has type `{}`, not contained in `{}`",
                     what,
                     self.decls.universe.render(val.ty),
                     self.decls.universe.render(expected)
@@ -100,7 +100,7 @@ impl Bodies<'_> {
             Diagnostic::error(
                 ErrorCode::TypeMismatch,
                 format!(
-                    "`argument` has type `{}`, not contained in `{}` [B2]",
+                    "`argument` has type `{}`, not contained in `{}`",
                     self.decls.universe.render(val.ty),
                     expected_text
                 ),

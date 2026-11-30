@@ -42,7 +42,7 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::UnknownTagMember,
                     format!(
-                        "the qualified `{}::{}` names no member of `{}` [F9.5]",
+                        "the qualified `{}::{}` names no member of `{}`",
                         head.name,
                         tail.name,
                         self.decls.universe.render(solved)
@@ -57,8 +57,8 @@ impl Bodies<'_> {
                 let mut diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
-                        "the qualified `{}::{}` matches several members of `{}` [F9.5]; name a \
-                         head that carries one",
+                        "the qualified `{}::{}` matches several members of `{}`; name a head that \
+                         carries one",
                         head.name,
                         tail.name,
                         self.decls.universe.render(solved)
@@ -191,7 +191,7 @@ impl Bodies<'_> {
                             format!(
                                 "`ref[t]` cannot name `{}`: the deref answers a `~Copyable` or \
                                  deinit-carrying element borrowed, and the arena's edge owns \
-                                 counts, never the element's claim [C4b]",
+                                 counts, never the element's claim",
                                 self.decls.universe.render(element)
                             ),
                             *span,
@@ -633,7 +633,7 @@ impl Bodies<'_> {
         let mut diag = Diagnostic::error(
             ErrorCode::AmbiguousInstance,
             format!(
-                "{} impls of `{}` accept receiver `{}`; dispatch must pick one [B6]",
+                "{} impls of `{}` accept receiver `{}`; dispatch must pick one",
                 candidates.len(),
                 self.trait_name(trait_id),
                 self.decls.universe.render(recv)

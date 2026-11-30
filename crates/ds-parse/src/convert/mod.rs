@@ -363,6 +363,18 @@ impl Ctx {
             .push(Diagnostic::error(code, msg).with_primary(span, "here"));
     }
 
+    /// The [`Expr::Invalid`] placeholder for a shape the pair tree cannot
+    /// contain. Every insertion records a diagnostic, so a tree holding
+    /// one never leaves a successful parse — a placeholder that slipped
+    /// through would corrupt a formatter's output or a later pass's read.
+    /// The branches reaching for it sit behind mandatory grammar children
+    /// today; the recorded diagnostic keeps that contract true if the
+    /// grammar ever relaxes.
+    fn invalid(&mut self, span: Span) -> Expr {
+        self.err(span, ErrorCode::UnexpectedToken, "malformed expression");
+        Expr::Invalid(span)
+    }
+
     /// Records a [`ErrorCode::NestingTooDeep`] diagnostic and returns true
     /// when a flat fold of `terms` operands would exceed
     /// [`MAX_CHAIN_TERMS`]; the caller returns a placeholder without
@@ -901,7 +913,7 @@ impl Ctx {
         let mut mutable = false;
         let mut pat = Pattern::Wildcard(span);
         let mut ty = None;
-        let mut init = Expr::Invalid(span);
+        let mut init = None;
         for c in p.clone().into_inner() {
             if self.note(&c) {
                 continue;
@@ -920,7 +932,7 @@ impl Ctx {
                         }
                     }
                 },
-                _ => init = self.expr(c),
+                _ => init = Some(self.expr(c)),
             }
         }
         LocalDecl {
@@ -928,7 +940,7 @@ impl Ctx {
             mutable,
             pat,
             ty,
-            init,
+            init: init.unwrap_or_else(|| self.invalid(span)),
         }
     }
 
@@ -1706,9 +1718,11 @@ impl Ctx {
 }
 
 fn inner_or_invalid(ctx: &mut Ctx, p: &Pair<'_, Rule>) -> Expr {
-    match inner(p).next() {
-        Some(c) => ctx.expr(c),
-        None => Expr::Invalid(ctx.span(p)),
+    if let Some(c) = inner(p).next() {
+        ctx.expr(c)
+    } else {
+        let span = ctx.span(p);
+        ctx.invalid(span)
     }
 }
 
