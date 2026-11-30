@@ -6841,7 +6841,7 @@ fn saved_producer(
     write_pkg(&dir, &manifest, members);
     let (ok, _, err) = ds(&["save", dir.to_str().expect("temp path is UTF-8")]);
     assert!(ok, "the producer installs (stderr: {err})");
-    let identity = bundle_identity(&manifest, &members);
+    let identity = bundle_identity(&manifest, members);
     let root_manifest = format!(
         "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n{name} = {{ ver = \"1.0.0\", hash = \
          \"blake3:{identity}\" }}\n"

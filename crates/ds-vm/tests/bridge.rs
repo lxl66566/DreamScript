@@ -783,9 +783,14 @@ fn the_owned_exchange_answers_the_local_server() {
 /// flip turns every table row non-blocking, and a dup shares the socket's open-file
 /// description, so the twin's blocking read answers a would-block the moment the flip
 /// lands — the twin retries to its configured deadline instead of reporting an early
-/// timeout, and the pump stages the late post at the parked call site.
+/// timeout, and the pump stages the late post at the parked call site. Needs a
+/// reactor driver and early-returns without one (the bridge tests beside it pin the
+/// driverless floor).
 #[test]
 fn a_reactor_installed_midflight_still_drains_the_standing_twin() {
+    if ds_vm::reactor::platform_default().is_none() {
+        return; // the midflight install is the reactor's own
+    }
     let (peer_listener, peer_addr) = listener();
     let mut vm = bridged_vm(
         vec![
@@ -847,7 +852,7 @@ fn a_reactor_installed_midflight_still_drains_the_standing_twin() {
         other @ ds_vm::JoinOutcome::Failed(_) => panic!("the join failed: {other:?}"),
     }
     vm.repl_teardown();
-    let _ = writer.join().expect("the writer lands");
+    writer.join().expect("the writer lands");
 }
 
 /// A VM over `defs` through the scheduler door itself: `driver` names
@@ -867,13 +872,15 @@ fn door_vm(defs: Vec<FunctionDef>, driver: bool, ask: bool, bound: Duration) -> 
     vm
 }
 
-/// The door's precedence, pinned through the injectable driver seam (the
-/// dev host carries a driver, so the driverless rows run behind `None`):
-/// the driver takes the door with the ask or without it, the ask claims
-/// the door only on a driverless host, and the blocking natives are the
-/// floor.
+/// The door's precedence, pinned through the injectable driver seam: the
+/// driver takes the door with the ask or without it, the ask claims
+/// the door only on a driverless host, and the blocking natives are
+/// the floor. The driver rows run only where the host resolves a
+/// driver; the driverless rows (`None` through the install seam) pin
+/// everywhere.
 #[test]
 fn the_scheduler_door_pins_the_precedence() {
+    let has_driver = ds_vm::reactor::platform_default().is_some();
     let door = |driver: bool, ask: bool| {
         let mut vm = Vm::new(registry(vec![bind_lid_def()]));
         let resolved = if driver {
@@ -885,12 +892,14 @@ fn the_scheduler_door_pins_the_precedence() {
         };
         vm.install_io_scheduler(resolved, ask)
     };
-    assert_eq!(
-        door(true, true),
-        IoScheduler::Reactor,
-        "the driver takes the door, the ask unanswered beside it"
-    );
-    assert_eq!(door(true, false), IoScheduler::Reactor);
+    if has_driver {
+        assert_eq!(
+            door(true, true),
+            IoScheduler::Reactor,
+            "the driver takes the door, the ask unanswered beside it"
+        );
+        assert_eq!(door(true, false), IoScheduler::Reactor);
+    }
     assert_eq!(
         door(false, true),
         IoScheduler::ThreadpoolBridge,
@@ -958,9 +967,13 @@ fn the_ask_serves_the_driverless_host_through_the_bridge() {
 /// configured bound (the reactor's park carries no wheel entry, where
 /// the blocking native and the bridge's own twin both end at the bound)
 /// and answers a late dial — the readiness discipline owns every shape,
-/// the ask inert beside it.
+/// the ask inert beside it. Needs a reactor driver and
+/// early-returns without one.
 #[test]
 fn the_driver_takes_the_door_over_the_ask() {
+    if ds_vm::reactor::platform_default().is_none() {
+        return; // the past-bound park is the reactor's own
+    }
     let bound = Duration::from_millis(600);
     let mut vm = door_vm(
         vec![bind_lid_def(), local_addr_def(), serve_def()],

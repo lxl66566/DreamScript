@@ -65,7 +65,7 @@ pub fn walk_expr(e: &mut Expr, map: &impl Fn(Span) -> Span) {
                 }
             }
         },
-        Expr::Tuple { span, items, .. } => {
+        Expr::Tuple { span, items, .. } | Expr::List { span, items } => {
             *span = map(*span);
             for item in items {
                 walk_expr(item, map);
@@ -74,12 +74,6 @@ pub fn walk_expr(e: &mut Expr, map: &impl Fn(Span) -> Span) {
         Expr::Paren { span, inner } => {
             *span = map(*span);
             walk_expr(inner, map);
-        },
-        Expr::List { span, items } => {
-            *span = map(*span);
-            for item in items {
-                walk_expr(item, map);
-            }
         },
         Expr::Call {
             span,
@@ -303,7 +297,7 @@ fn walk_path(path: &mut Path, map: &impl Fn(Span) -> Span) {
 
 fn walk_pattern(pat: &mut Pattern, map: &impl Fn(Span) -> Span) {
     match pat {
-        Pattern::Wildcard(span) | Pattern::Literal { span, .. } => {
+        Pattern::Wildcard(span) | Pattern::Literal { span, .. } | Pattern::RawStr { span, .. } => {
             *span = map(*span);
         },
         Pattern::Binding { span, name } => {
@@ -315,9 +309,6 @@ fn walk_pattern(pat: &mut Pattern, map: &impl Fn(Span) -> Span) {
             for part in parts {
                 walk_str_part(part, map);
             }
-        },
-        Pattern::RawStr { span, .. } => {
-            *span = map(*span);
         },
         Pattern::Path { span, path } => {
             *span = map(*span);
@@ -396,7 +387,7 @@ fn walk_type(ty: &mut Type, map: &impl Fn(Span) -> Span) {
                 walk_type(item, map);
             }
         },
-        Type::Unit(span) | Type::TypeKw(span) => {
+        Type::Unit(span) | Type::TypeKw(span) | Type::Foreign { span, .. } => {
             *span = map(*span);
         },
         Type::Fn { span, params, ret } => {
@@ -407,9 +398,6 @@ fn walk_type(ty: &mut Type, map: &impl Fn(Span) -> Span) {
             if let Some(ret) = ret {
                 walk_type(ret, map);
             }
-        },
-        Type::Foreign { span, .. } => {
-            *span = map(*span);
         },
     }
 }

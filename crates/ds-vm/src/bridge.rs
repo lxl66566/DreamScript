@@ -343,7 +343,7 @@ mod tests {
                 assert!(
                     detail.contains("the twin broke"),
                     "the refusal names the panic: {detail}"
-                )
+                );
             },
             other => panic!("the dead twin answers a refusal, got {other:?}"),
         }

@@ -325,6 +325,9 @@ mod tests {
     /// clean gate, the effects pass, and the method rows. The sources
     /// spell no ambient name (no `int`, no `string`): the conversion's
     /// real rows need no ambient vocabulary.
+    // the Arc is ds_check's handle shape (`analyze_resolved` takes
+    // Arc<Package>) and the pipeline stays on one thread
+    #[allow(clippy::arc_with_non_send_sync)]
     fn served(sources: &[(&str, &str)]) -> super::ServedPrefix {
         let mut files = ds_diag::Files::new();
         let mut asts = Vec::new();

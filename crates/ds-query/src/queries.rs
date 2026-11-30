@@ -133,6 +133,9 @@ pub(crate) fn expanded(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
 /// [`PackageId`] key is the package grain: one package holds every
 /// registered file, so the id is ignored until package loading mints real
 /// identity.
+// Package is a single-threaded collection; the Arc is the query value
+// cache's shared-handle shape
+#[allow(clippy::arc_with_non_send_sync)]
 pub(crate) fn resolve(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::Resolve(package) = key else {
         return Err(QueryError::KindMismatch(key));

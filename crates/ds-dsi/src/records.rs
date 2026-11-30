@@ -1475,12 +1475,12 @@ pub fn rebase_records(records: &mut BodyRecords, map: &impl Fn(Span) -> Span) {
             })
         })
         .collect();
-    for (_, res) in records.resolutions.iter_mut() {
+    for (_, res) in &mut records.resolutions {
         if let Res::Local { bind } = res {
             *bind = map(*bind);
         }
     }
-    for (at, _) in records.resolutions.iter_mut() {
+    for (at, _) in &mut records.resolutions {
         *at = map(*at);
     }
     records.comptime_records = records

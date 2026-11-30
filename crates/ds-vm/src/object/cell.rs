@@ -138,13 +138,13 @@ mod tests {
     };
 
     /// One deinit hook fact over a one-word scalar span.
-    fn hook(func: u32) -> Option<ChanHook> {
-        Some(ChanHook {
+    fn hook(func: u32) -> ChanHook {
+        ChanHook {
             version: VersionIdx(0),
             module: 0,
             func,
             width: 1,
-        })
+        }
     }
 
     /// The claimed container's death cascade: a fact-free container decs
@@ -172,7 +172,7 @@ mod tests {
             current.is_empty(),
             "the held edge released with the container"
         );
-        let claimed = current.alloc_cell(vec![Value::I64(9)], hook(7));
+        let claimed = current.alloc_cell(vec![Value::I64(9)], Some(hook(7)));
         {
             let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
             heaps
@@ -202,7 +202,7 @@ mod tests {
     fn the_take_discards_the_fact_with_the_emptied_container() {
         let other = FiberId(1);
         let mut current = Objects::new(FIBER_ROOT);
-        let cell = current.alloc_cell(vec![Value::I64(9)], hook(7));
+        let cell = current.alloc_cell(vec![Value::I64(9)], Some(hook(7)));
         let (words, fact) = current
             .cell_take_words(cell)
             .expect("the take moves the span out");
@@ -237,9 +237,9 @@ mod tests {
     fn the_store_fires_the_replaced_values_fact_and_arms_the_incoming_one() {
         let other = FiberId(1);
         let mut current = Objects::new(FIBER_ROOT);
-        let cell = current.alloc_cell(vec![Value::I64(2)], hook(7));
+        let cell = current.alloc_cell(vec![Value::I64(2)], Some(hook(7)));
         current
-            .set_cell(cell, &[Value::I64(3)], hook(8))
+            .set_cell(cell, &[Value::I64(3)], Some(hook(8)))
             .expect("the store replaces the span");
         let fires = current.take_fires();
         assert_eq!(
@@ -287,7 +287,7 @@ mod tests {
     fn the_claimed_held_value_refuses_the_copy_doors_and_borrows_instead() {
         let other = FiberId(1);
         let mut current = Objects::new(FIBER_ROOT);
-        let cell = current.alloc_cell(vec![Value::I64(5)], hook(7));
+        let cell = current.alloc_cell(vec![Value::I64(5)], Some(hook(7)));
         let mut pool = vec![Fiber::empty(FIBER_ROOT), Fiber::empty(other)];
         let mut claims = vec![ClaimTable::new(FIBER_ROOT), ClaimTable::new(other)];
         let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);

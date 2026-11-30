@@ -204,7 +204,11 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
                     format!("`{word}` is a reserved word"),
                 )
                 .with_primary(
-                    Span::new(file, pos as u32, (pos + word.len()) as u32),
+                    Span::new(
+                        file,
+                        u32::try_from(pos).expect("source overflows u32 byte offsets"),
+                        u32::try_from(pos + word.len()).expect("source overflows u32 byte offsets"),
+                    ),
                     "reserved word",
                 )
                 .with_note(

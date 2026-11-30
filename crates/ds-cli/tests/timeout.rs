@@ -24,6 +24,10 @@
 //! - the multi-atom answer carrying a deinit member adopts across the race, the hook firing once at
 //!   the caller's arm; a plain deinit answer type and a bare tail call to the race refuse at the
 //!   call's lowering with DS4009.
+//! - `.err` over the adopted multi-atom union keeps the kept deinit member's words and claim under
+//!   both kept spellings (the two-kept-member re-span arms and the collapsed single-member read),
+//!   `.ok` keeps the mirror, and the two doors answer over the adopted union: the win door's kept
+//!   member and the deadline door's handler answer each read their own field with the hook once.
 
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -480,7 +484,7 @@ fn main() -> () {
 /// receiver's hook, and the un-taken arm's fallback never lives.
 #[test]
 fn a_deinit_carrying_answer_crosses_the_race() {
-    let (status, stdout, _stderr) = run_source(
+    let (status, stdout, stderr) = run_source(
         r#"struct held: ~Copyable {
   id: int
   deinit { println("freed ${self.id}") }
@@ -498,7 +502,7 @@ fn main() -> () {
     );
     assert!(
         status.success(),
-        "the deinit-carrying answer lowers: {_stderr}"
+        "the deinit-carrying answer lowers: {stderr}"
     );
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(
@@ -564,5 +568,120 @@ fn main() -> () {
     assert!(
         stderr.contains("a tail call to a fallible native"),
         "the refusal names its reason: {stderr}"
+    );
+}
+
+/// `.err` over the race's adopted multi-atom union keeps the kept
+/// members' words and claims under both kept spellings: a two-kept-
+/// member answer (the deinit struct beside a bare enum member, the
+/// handler answering the bare member) re-spans each kept arm behind
+/// its matched tag, and the collapsed single-member answer (the
+/// handler answering the deinit struct itself) extracts the member's
+/// payload — the kept value reads its own field and its hook fires
+/// once at its death.
+#[test]
+fn an_err_handler_over_the_adopted_union_keeps_the_deinit_member() {
+    let (status, stdout, stderr) = run_source(
+        r#"struct res: ~Copyable {
+  id: int
+  deinit { println("freed ${self.id}") }
+}
+
+enum oops {
+  boom
+}
+
+fn maybe(n: int) -> res | oops {
+  if n > 0 {
+    res { id: n }
+  } else {
+    boom
+  }
+}
+
+fn main() -> () {
+  const r = timeout(500000000, () => maybe(7)).err((_: timed_out) => boom)
+  if r is res {
+    println("kept ${r.id}")
+  } else {
+    println("mapped")
+  }
+  const b = timeout(500000000, () => maybe(-2)).err((_: timed_out) => boom)
+  if b is oops {
+    println("bare kept")
+  }
+  const g = timeout(500000000, () => maybe(3)).err((e) => res { id: 0 })
+  println("bare read ${g.id}")
+}
+"#,
+    );
+    assert!(status.success(), "the adopted answers exit clean: {stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        ["kept 7", "bare kept", "freed 7", "freed 3", "bare read 3"] as [&str; 5],
+        "each kept member read its own value and each hook fired once: {stdout}"
+    );
+}
+
+/// The two doors answer over the adopted union with a claim-carrying
+/// handler: the win door adopts the racer's own union span (the kept
+/// deinit member's words crossing whole), the deadline door answers
+/// the handler's own deinit value over the cut racer, and the `.ok`
+/// mirror keeps the deinit member in its remainder — each answer
+/// reads its own field with its hook firing once.
+#[test]
+fn the_err_and_ok_answers_over_the_adopted_union_cover_both_doors() {
+    let (status, stdout, stderr) = run_source(
+        r#"struct res: ~Copyable {
+  id: int
+  deinit { println("freed ${self.id}") }
+}
+
+tag oops
+
+fn maybe(n: int) -> res | oops {
+  if n > 0 {
+    res { id: n }
+  } else {
+    oops
+  }
+}
+
+fn main() -> () {
+  const late = timeout(20000000, () => {
+    sleep(2000000000)
+    println("racer ran on")
+    maybe(7)
+  }).err((e) => res { id: 9 })
+  println("late ${late.id}")
+  const quick = timeout(500000000, () => maybe(5)).err((e) => res { id: 9 })
+  println("quick ${quick.id}")
+  const kept = timeout(500000000, () => maybe(11)).ok((_: oops) => -1)
+  if kept is res {
+    println("ok kept ${kept.id}")
+  } else {
+    println("ok mapped")
+  }
+}
+"#,
+    );
+    assert!(status.success(), "the door answers exit clean: {stderr}");
+    assert!(
+        !stdout.contains("racer ran on"),
+        "the late racer was cut: {stdout}"
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "late 9",
+            "quick 5",
+            "freed 9",
+            "freed 5",
+            "freed 11",
+            "ok kept 11"
+        ] as [&str; 6],
+        "both doors and the mirror answered their own values, each hook once: {stdout}"
     );
 }

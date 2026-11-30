@@ -44,7 +44,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # macos answers no readiness driver (`platform_default()` is
+        # Linux's epoll alone), so that leg runs the suites over the
+        # blocking-natives floor and the bridge door, the driverless
+        # pins the suites carry.
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
