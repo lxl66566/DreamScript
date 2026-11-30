@@ -2594,3 +2594,168 @@ fn the_pub_import_rows_that_bind_nothing_refuse() {
         "the @std row names the merged reading: {refusals:?}"
     );
 }
+
+/// A second import of one package dedups to one inherent-fact row: the
+/// second import's surface build rebases the producer's spans onto
+/// fresh file ids, so the dedup keys on the fact's identity (the owner,
+/// the member rows, the link position, the package) and never on a
+/// span — one registration per linked impl lands, with one method
+/// candidate per member.
+#[test]
+fn a_second_import_dedups_to_one_inherent_fact_row() {
+    let mut files = Files::new();
+    let source = concat!(
+        "pub tag int\n",
+        "\n",
+        "import @lib (cell)\n",
+        "import @lib as u\n",
+        "\n",
+        "pub fn probe() -> int {\n",
+        "  0\n",
+        "}\n",
+    );
+    let file = files.add_source("t.ds", source);
+    let ast = parse(&files, file).expect("the source parses");
+    let at = Span::new(file, 1, 1);
+    let name_type = |name: &str| ds_parse::Type::Path {
+        span: at,
+        path: ds_parse::Path {
+            span: at,
+            segments: vec![ds_parse::Ident {
+                span: at,
+                name: name.to_owned(),
+            }],
+        },
+        args: Vec::new(),
+        delim: ds_parse::Delim::Bracket,
+    };
+    let sig = |param: &str, param_ty: &str, ret: &str| {
+        Some(std::sync::Arc::new(ds_check::FnSig {
+            generics: Vec::new(),
+            params: vec![ds_check::decls::ParamSig {
+                name: param.to_owned(),
+                span: at,
+                mode: ds_parse::ParamMode::Borrow,
+                ty: Some(name_type(param_ty)),
+                default: None,
+            }],
+            ret: Some(name_type(ret)),
+            bind: None,
+        }))
+    };
+    let cell_fact = ds_check::TypeFact::Struct {
+        fields: vec![ds_check::import::TypeField {
+            name: "n".to_owned(),
+            word: ds_check::import::TypeWord::Scalar(ds_check::import::ScalarWord::Int),
+        }],
+        linear: false,
+    };
+    let ty_entry = ds_check::ForeignEntry {
+        name: "cell".to_owned(),
+        vis: ds_check::Vis::Pub,
+        kind: ds_check::ForeignKind::Type,
+        generic: false,
+        defaulted: false,
+        decl_span: at,
+        sig: None,
+        row: ds_check::EffectRow::default(),
+        caps: 0,
+        value: None,
+        ty: Some(std::sync::Arc::new(cell_fact)),
+        link: 0,
+        origin: None,
+        func: None,
+        std: false,
+    };
+    let fn_entry = |name: &str, param: &str, param_ty: &str, ret: &str| ds_check::ForeignEntry {
+        name: name.to_owned(),
+        vis: ds_check::Vis::Pub,
+        kind: ds_check::ForeignKind::Fn,
+        generic: false,
+        defaulted: false,
+        decl_span: at,
+        sig: sig(param, param_ty, ret),
+        row: ds_check::EffectRow::default(),
+        caps: 0,
+        value: None,
+        ty: None,
+        link: 0,
+        origin: None,
+        func: Some(0),
+        std: false,
+    };
+    let surface = ds_check::MemberSurface {
+        templates: Vec::new(),
+        tags: Vec::new(),
+        impls: Vec::new(),
+        inherent: vec![ds_check::import::InherentFact {
+            target: "cell".to_owned(),
+            members: vec![
+                ds_check::import::InherentMemberFact {
+                    name: "make".to_owned(),
+                    span: at,
+                    sig: sig("a", "int", "cell").expect("the sig builds"),
+                    func: 0,
+                },
+                ds_check::import::InherentMemberFact {
+                    name: "area".to_owned(),
+                    span: at,
+                    sig: sig("c", "cell", "int").expect("the sig builds"),
+                    func: 1,
+                },
+            ],
+            span: at,
+            link: 0,
+            pkg: "@lib@1.0.0".to_owned(),
+        }],
+        entries: vec![
+            fn_entry("make", "a", "int", "cell"),
+            fn_entry("area", "c", "cell", "int"),
+            ty_entry,
+        ],
+    };
+    let mut imports = ds_check::ImportGraph::new();
+    let spans: Vec<Span> = ast
+        .blocks
+        .iter()
+        .flat_map(|block| block.items.iter())
+        .filter_map(|item| match &item.kind {
+            ds_parse::ItemKind::Import(import) => Some(import.span),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(spans.len(), 2, "the source carries two imports");
+    for span in spans {
+        imports.add(span, ds_check::ImportSurface::Linked(surface.clone()));
+    }
+    let (package, _, diags) = ds_check::resolve_package_linked(&[&ast], &imports);
+    assert!(
+        diags.is_empty(),
+        "the second import registers nothing and warns nothing: {diags:?}"
+    );
+    let facts = package.linked_inherent_facts();
+    assert_eq!(
+        facts.len(),
+        1,
+        "the second surface's identical fact dedups to one row: {facts:?}"
+    );
+    assert!(
+        facts[0].1.iter().all(|method| method.is_some()),
+        "every member row carries its method id: {:?}",
+        facts[0].1
+    );
+    assert_eq!(
+        package.method_candidates("area").count(),
+        1,
+        "one candidate per member name: the second import re-registered nothing"
+    );
+    assert_eq!(
+        package.method_candidates("make").count(),
+        1,
+        "one candidate per member name: the second import re-registered nothing"
+    );
+    assert!(
+        package.methods().all(|method| method.linked),
+        "the link pass's registrations carry the replay marker"
+    );
+}

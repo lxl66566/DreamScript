@@ -584,7 +584,13 @@ impl Package {
                             // here (the add-file walk registers root
                             // methods before the link pass), and the
                             // method ids name the rows the declaration
-                            // pass installs
+                            // pass installs. A claim on a method the
+                            // link pass itself registered (a served
+                            // prefix's replay, whose fact tables the
+                            // prefix carries no copy of) is no shadow:
+                            // the replayed id is adopted, so the warm
+                            // link lands exactly the rows the cold one
+                            // did
                             for fact in &member_surface.inherent {
                                 if self.linked_inherent.iter().any(|(row, _)| row == fact) {
                                     continue;
@@ -608,6 +614,7 @@ impl Package {
                                         .method_candidates(&member.name)
                                         .find(|&id| self.method(id).owner == owner);
                                     methods.push(match claimed {
+                                        Some(first) if self.method(first).linked => Some(first),
                                         Some(first) => {
                                             // the root's own impl
                                             // member owns the name:
@@ -644,6 +651,7 @@ impl Package {
                                                 name: member.name.clone(),
                                             },
                                             owner.clone(),
+                                            true,
                                             &mut diags,
                                         )),
                                     });
@@ -842,6 +850,7 @@ impl Package {
                                         name: member.name.clone(),
                                     },
                                     MethodOwner::Trait(def),
+                                    false,
                                     diags,
                                 );
                             }
@@ -1373,7 +1382,7 @@ impl Package {
                 let id = self.declare(&t.name, DefKind::Trait, vis, diags);
                 for member in &t.members {
                     if let TraitMember::Fn(f) = member {
-                        self.register_method(&f.name, MethodOwner::Trait(id), diags);
+                        self.register_method(&f.name, MethodOwner::Trait(id), false, diags);
                     }
                 }
             },
@@ -1383,7 +1392,12 @@ impl Package {
                 if imp.trait_ref.is_none() {
                     let owner = inherent_owner(&imp.target);
                     for f in &imp.fns {
-                        self.register_method(&f.name, MethodOwner::Inherent(owner.clone()), diags);
+                        self.register_method(
+                            &f.name,
+                            MethodOwner::Inherent(owner.clone()),
+                            false,
+                            diags,
+                        );
                     }
                 }
             },
@@ -1518,6 +1532,7 @@ impl Package {
         &mut self,
         name: &Ident,
         owner: MethodOwner,
+        linked: bool,
         diags: &mut Vec<Diagnostic>,
     ) -> MethodId {
         if let Some(id) = self
@@ -1560,6 +1575,7 @@ impl Package {
             name: name.name.clone(),
             owner,
             span: name.span,
+            linked,
         });
         id
     }

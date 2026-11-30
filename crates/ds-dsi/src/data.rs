@@ -157,6 +157,10 @@ pub struct MethodDeclData {
     pub owner: MethodOwnerData,
     /// The method's name span.
     pub span: Span,
+    /// The link pass registered it over a linked member's own row: the
+    /// replay a served prefix hands the next link pass, whose fact
+    /// tables the prefix carries no copy of.
+    pub linked: bool,
 }
 
 /// The owner of a registered method.

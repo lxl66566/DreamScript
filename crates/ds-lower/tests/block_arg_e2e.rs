@@ -303,8 +303,9 @@ fn main() -> int {{
 /// The hosted combinators refuse the zero-parameter block at the check:
 /// the block is a lambda literal and `map`'s parameter is `fn(t) -> r`,
 /// so the literal's own arity (zero) mismatches the expected fn type's
-/// (one) at the literal's check — both spellings refuse identically, the
-/// written lambda exactly like the block, and the module never builds
+/// (one) at the literal's check — both spellings refuse identically, each
+/// naming what its body spells (the function for the block, the lambda for
+/// the written arrow), and the module never builds
 /// (the old probe pinned the runtime `ArityMismatch` trap the few-params
 /// acceptance let through; the checker-level refusal replaced it).
 #[test]
@@ -317,9 +318,10 @@ struct list[t]
 
 extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
 ";
-    for (name, source) in [
+    for (name, arity_label, source) in [
         (
             "block",
+            "the function takes 0 parameters, the expected fn type takes 1",
             format!(
                 "{host_ambient}
 fn main() -> int {{
@@ -331,6 +333,7 @@ fn main() -> int {{
         ),
         (
             "written",
+            "the lambda takes 0 parameters, the expected fn type takes 1",
             format!(
                 "{host_ambient}
 fn main() -> int {{
@@ -361,7 +364,7 @@ fn main() -> int {{
             "the refusal is the arity code, got {rendered}"
         );
         assert!(
-            rendered.contains("the lambda takes 0 parameters, the expected fn type takes 1"),
+            rendered.contains(arity_label),
             "the refusal names both arities, got {rendered}"
         );
         assert!(

@@ -604,6 +604,7 @@ pub(super) fn package_base(artifact: &PrefixDsi) -> Result<PackageBase, PrefixDs
                 MethodOwnerData::Inherent(target) => MethodOwner::Inherent(target.clone()),
             },
             span: method.span,
+            linked: method.linked,
         })
         .collect();
     Ok(PackageBase::from_parts(

@@ -127,6 +127,7 @@ pub fn extract(
                     MethodOwner::Inherent(target) => MethodOwnerData::Inherent(target.clone()),
                 },
                 span: method.span,
+                linked: method.linked,
             }
         })
         .collect();

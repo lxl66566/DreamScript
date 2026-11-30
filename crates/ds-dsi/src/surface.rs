@@ -679,6 +679,7 @@ mod tests {
                     name: "speak".to_owned(),
                     owner: MethodOwnerData::Trait(6),
                     span,
+                    linked: false,
                 }],
                 method_index: vec![("speak".to_owned(), vec![0])],
             },

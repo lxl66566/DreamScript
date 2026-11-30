@@ -8279,3 +8279,210 @@ fn the_replay_refusal_classes_type_their_seams() {
     }
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
+
+/// The card's root-built-producer recipe stays clean end to end: the
+/// warm consumer build over a cache a root build of the producer shares
+/// serves its own prefix, whose method table replays the link pass's
+/// registrations beside no fact tables — the next link pass adopts the
+/// replayed ids, so no false DS2052 lands and the payloaded-tag owner's
+/// static member dispatches instead of tripping DS4009.
+#[test]
+fn the_warm_build_after_a_root_built_producer_stays_clean() {
+    let member = concat!(
+        "pub tag perr { pos: int }\n",
+        "pub tag uerr\n",
+        "pub type lib_err = perr | uerr\n",
+        "impl perr {\n",
+        "  fn say(e: perr) -> string {\n",
+        "    match e {\n",
+        "      perr { pos } => \"p${pos}\"\n",
+        "    }\n",
+        "  }\n",
+        "}\n",
+        "pub struct point { x: int, y: int }\n",
+        "impl point {\n",
+        "  fn zero() -> point {\n",
+        "    point { x: 0, y: 0 }\n",
+        "  }\n",
+        "}\n",
+    );
+    let (work, pkg_id) = bespoke_pkg("cache-root-producer", member);
+    // the producer's own directory package with a main: the root build
+    // below compiles it as a root into the same cache the consumer uses
+    let producer = work.join("producer");
+    let producer_manifest = "name = \"@lib\"\nversion = \"1.0.0\"\n".to_owned();
+    write_pkg(&producer, &producer_manifest, &[
+        ("lib.ds", member),
+        (
+            "main.ds",
+            "import @std/io\n\nfn main() -> int {\n  println(\"producer\")\n  0\n}\n",
+        ),
+    ]);
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (perr, uerr, lib_err, point)\n",
+            "\n",
+            "fn said(e: lib_err) -> string {\n",
+            "  match e {\n",
+            "    perr { pos } => perr.say(perr(pos)),\n",
+            "    uerr => \"u\",\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const p = point.zero()\n",
+            "  println(\"${said(perr(3))} ${p.x}\")\n",
+            "  p.x\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let artifact = work.join("app.dsmod");
+    let artifact = artifact.to_str().expect("temp path is UTF-8");
+    // the cold consumer build, then the producer's root build into the
+    // same cache, then the warm consumer build — the served prefix in
+    // play
+    let (ok, _, err) = ds(&["build", entry, "--out", artifact]);
+    assert!(ok, "the cold build exits 0 (stderr: {err})");
+    let producer_main = producer.join("main.ds");
+    let producer_main = producer_main.to_str().expect("temp path is UTF-8");
+    let producer_out = work.join("producer.dsmod");
+    let producer_out = producer_out.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds(&["build", producer_main, "--out", producer_out]);
+    assert!(ok, "the producer's root build exits 0 (stderr: {err})");
+    let (ok, _, err) = ds(&["build", entry, "--out", artifact]);
+    assert!(ok, "the warm build exits 0 (stderr: {err})");
+    assert!(
+        !err.contains("DS2052") && !err.contains("warning"),
+        "the warm build lands no shadowing warning (stderr: {err})"
+    );
+    assert!(
+        !err.contains("DS4009"),
+        "the warm build lowers the replayed members (stderr: {err})"
+    );
+    let (ok, out, err) = ds(&["run", "--print-result", entry]);
+    assert!(ok, "the warm run exits 0 (stderr: {err})");
+    assert_eq!(out, "p3 0\n", "the linked members answer");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// Build-after-run stays warning-free for a linked inherent member the
+/// source never calls: the run's prefix replays the link pass's method
+/// registrations, and a build that claimed them would warn DS2052 for
+/// every owner though no root impl exists.
+#[test]
+fn the_build_after_a_run_lands_no_false_shadowing_warning() {
+    let (work, pkg_id) = bespoke_pkg(
+        "cache-build-after-run",
+        concat!(
+            "pub struct point { x: int, y: int }\n",
+            "impl point {\n",
+            "  fn zero() -> point {\n",
+            "    point { x: 0, y: 0 }\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (point)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(\"hi\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds(&["run", entry]);
+    assert!(ok, "the cold run exits 0 (stderr: {err})");
+    assert_eq!(out, "hi\n");
+    let artifact = work.join("app.dsmod");
+    let artifact = artifact.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds(&["build", entry, "--out", artifact]);
+    assert!(ok, "the build after the run exits 0 (stderr: {err})");
+    assert_eq!(
+        err, "",
+        "the build after the run lands no diagnostics (stderr: {err})"
+    );
+    let (ok, out, err) = ds(&["run", entry]);
+    assert!(ok, "the warm run exits 0 (stderr: {err})");
+    assert_eq!(out, "hi\n");
+    assert!(
+        !err.contains("DS2052"),
+        "the warm run lands no shadowing warning (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// One package imported twice in one consumer — a selection list and a
+/// module alias — registers its inherent facts once: the second
+/// surface build rebases the producer's spans onto fresh file ids, and
+/// the fact-identity dedup folds the two surface builds into one row,
+/// cold and warm.
+#[test]
+fn the_double_imported_package_registers_its_inherent_facts_once() {
+    let (work, pkg_id) = bespoke_pkg(
+        "cache-double-import",
+        concat!(
+            "pub struct point { x: int, y: int }\n",
+            "impl point {\n",
+            "  fn zero() -> point {\n",
+            "    point { x: 0, y: 0 }\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (point)\n",
+            "import @lib as u\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const p = point.zero()\n",
+            "  println(\"${p.x}\")\n",
+            "  p.x\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds(&["run", "--print-result", entry]);
+    assert!(ok, "the cold double-import run exits 0 (stderr: {err})");
+    assert_eq!(out, "0\n");
+    assert_eq!(
+        err, "",
+        "the second import registers nothing and warns nothing: {err}"
+    );
+    let (ok, out, err) = ds(&["run", "--print-result", entry]);
+    assert!(ok, "the warm double-import run exits 0 (stderr: {err})");
+    assert_eq!(out, "0\n");
+    assert_eq!(
+        err, "",
+        "the warm replay adopts the served rows and warns nothing: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}

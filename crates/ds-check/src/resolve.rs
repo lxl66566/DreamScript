@@ -258,6 +258,11 @@ pub struct MethodDecl {
     pub owner: MethodOwner,
     /// Span of the method's name; carries the file.
     pub span: Span,
+    /// The link pass registered it over a linked member's own row, not a
+    /// root declaration: a served prefix replays the row beside the fact
+    /// tables it carries no copy of, so the next link pass adopts the
+    /// replayed id instead of claiming a shadow.
+    pub linked: bool,
 }
 
 /// What one name use resolved to.
