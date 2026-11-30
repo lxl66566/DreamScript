@@ -26,7 +26,8 @@ use std::{
 
 use ds_mod::{Constant, FuncRefKey, Function, Module, TargetClass};
 use ds_vm::{
-    Const, ConstFuncRef, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
+    Const, ConstFuncRef, FrameAnswer, FunctionDef, IoScheduler, ModuleRegistry, ModuleVersion,
+    Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
         SlotType::{I64, Raw, Ref},
@@ -847,4 +848,151 @@ fn a_reactor_installed_midflight_still_drains_the_standing_twin() {
     }
     vm.repl_teardown();
     let _ = writer.join().expect("the writer lands");
+}
+
+/// A VM over `defs` through the scheduler door itself: `driver` names
+/// whether the host resolved its readiness driver (`true` on this
+/// Linux dev host, `false` the driverless rows the platform cannot
+/// reach end-to-end here), `ask` the bridge ask beside it.
+fn door_vm(defs: Vec<FunctionDef>, driver: bool, ask: bool, bound: Duration) -> Vm {
+    let mut vm = Vm::new(registry(defs));
+    vm.capture_output();
+    vm.set_net_timeout(bound);
+    let resolved = if driver {
+        Some(ds_vm::reactor::platform_default().expect("the host resolves its readiness driver"))
+    } else {
+        None
+    };
+    vm.install_io_scheduler(resolved, ask);
+    vm
+}
+
+/// The door's precedence, pinned through the injectable driver seam (the
+/// dev host carries a driver, so the driverless rows run behind `None`):
+/// the driver takes the door with the ask or without it, the ask claims
+/// the door only on a driverless host, and the blocking natives are the
+/// floor.
+#[test]
+fn the_scheduler_door_pins_the_precedence() {
+    let door = |driver: bool, ask: bool| {
+        let mut vm = Vm::new(registry(vec![bind_lid_def()]));
+        let resolved = if driver {
+            Some(
+                ds_vm::reactor::platform_default().expect("the host resolves its readiness driver"),
+            )
+        } else {
+            None
+        };
+        vm.install_io_scheduler(resolved, ask)
+    };
+    assert_eq!(
+        door(true, true),
+        IoScheduler::Reactor,
+        "the driver takes the door, the ask unanswered beside it"
+    );
+    assert_eq!(door(true, false), IoScheduler::Reactor);
+    assert_eq!(
+        door(false, true),
+        IoScheduler::ThreadpoolBridge,
+        "the ask claims the driverless door"
+    );
+    assert_eq!(
+        door(false, false),
+        IoScheduler::Blocking,
+        "no ask on a driverless host: the blocking floor"
+    );
+}
+
+/// The ask's witness on the driverless seam: two children park on their
+/// recvs and answer inside one wait's wall while the sibling's marker
+/// lands early — the bridge serving the shapes, not merely the door's
+/// answer.
+#[test]
+fn the_ask_serves_the_driverless_host_through_the_bridge() {
+    let (listener, addr) = listener();
+    let mut vm = door_vm(
+        vec![connect_def(), recv_child_def(), send_child_def()],
+        false,
+        true,
+        Duration::from_secs(20),
+    );
+    let wait = Duration::from_millis(400);
+    let (conn_a, mut peer_a) = connect(&mut vm, &listener, &addr);
+    let (conn_b, mut peer_b) = connect(&mut vm, &listener, &addr);
+    let nursery = vm.open_root_nursery();
+    // A parks first (spawn order): a pinned executor must serve its wait to the end
+    vm.spawn_fiber_in(nursery, "bridge", "recv_child", &[Value::I64(conn_a)])
+        .expect("the parked child spawns");
+    vm.spawn_fiber_in(nursery, "bridge", "send_child", &[Value::I64(conn_b)])
+        .expect("the sending child spawns");
+    let started = Instant::now();
+    let writer = thread::spawn(move || {
+        thread::sleep(wait);
+        peer_a.write_all(b"late").expect("the peer writes late");
+        peer_a
+    });
+    let reader = thread::spawn(move || {
+        let mut buf = [0; 16];
+        let got = peer_b.read(&mut buf).expect("the marker reads");
+        (buf[..got].to_vec(), Instant::now())
+    });
+    let joined = vm.join_nursery(nursery).expect("the join lands");
+    match joined {
+        ds_vm::JoinOutcome::Joined(answers) => {
+            assert_eq!(answers.len(), 2, "both children landed");
+            assert_eq!(answer_string(&vm, &answers[0]), "late");
+        },
+        other @ ds_vm::JoinOutcome::Failed(_) => panic!("the join failed: {other:?}"),
+    }
+    let (line, marked_at) = reader.join().expect("the marker lands");
+    assert_eq!(line, b"bridge");
+    assert!(
+        marked_at.duration_since(started) < wait / 2,
+        "the sibling ran while the park stood ({:?} vs the late write at {wait:?})",
+        marked_at.duration_since(started)
+    );
+    let _ = writer.join().expect("the writer lands");
+}
+
+/// The driver takes the door over the ask: the accept parks past the
+/// configured bound (the reactor's park carries no wheel entry, where
+/// the blocking native and the bridge's own twin both end at the bound)
+/// and answers a late dial — the readiness discipline owns every shape,
+/// the ask inert beside it.
+#[test]
+fn the_driver_takes_the_door_over_the_ask() {
+    let bound = Duration::from_millis(600);
+    let mut vm = door_vm(
+        vec![bind_lid_def(), local_addr_def(), serve_def()],
+        true,
+        true,
+        bound,
+    );
+    // the VM's own bound listener: the parked accept's subject, the late
+    // dial aimed at its address
+    let (lid, addr) = bind(&mut vm);
+    let dialed_at = Duration::from_millis(1200);
+    let dialer = thread::spawn(move || {
+        thread::sleep(dialed_at);
+        let mut peer = TcpStream::connect(addr).expect("the peer dials late");
+        peer.write_all(b"late").expect("the peer writes");
+        let mut buf = [0; 16];
+        let got = peer.read(&mut buf).expect("the peer reads");
+        buf[..got].to_vec()
+    });
+    let started = Instant::now();
+    let answer = vm
+        .run("bridge", "serve", &[Value::I64(lid)])
+        .expect("the round trip lands");
+    assert_eq!(
+        answer_string(&vm, &answer),
+        "late",
+        "the parked accept answered the late dial, not the bound's timeout"
+    );
+    assert!(
+        started.elapsed() >= dialed_at,
+        "the park rode past the configured bound ({:?})",
+        started.elapsed()
+    );
+    assert_eq!(dialer.join().expect("the dialer lands"), b"late".to_vec());
 }

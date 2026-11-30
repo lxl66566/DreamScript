@@ -1,0 +1,67 @@
+// The chunked fold, the par_reduce associativity residual's library
+// answer: the caller splits k chunks over the landed list members (the
+// range-for split, the take/drop slices, the fold member), folds each
+// chunk, and merges the partials in input order — the merge ordered by
+// construction, so the answer is deterministic without an associativity
+// proof and without the refused marker trait. The pooled half of the
+// composition (the fork_map seam folding the chunks on workers) rides
+// the fork pool's admission round; today the same spelling answers
+// under the sequential drive the CLI hosts keep, and the pins hold it
+// to the flat fold's own answer on every shape, the chunk-list spelling
+// staging Ref-kind chunk elements through the fold instance, and the
+// over-chunked and empty-input edges answering the init.
+
+fn chunked_ints (xs: list[int], k: int) -> int {
+  const n = xs.len()
+  const step = (n + k - 1) / k
+  var parts = list[int]()
+  for i in 0..k {
+    parts = parts.concat([(xs.drop(i * step).take(step).fold(0, (a, x) => a + x))])
+  }
+  parts.fold(0, (acc, p) => acc + p)
+}
+
+fn chunked_lists (xs: list[int], k: int) -> int {
+  const n = xs.len()
+  const step = (n + k - 1) / k
+  var chunks = list[list[int]]()
+  for i in 0..k {
+    chunks = chunks.concat([(xs.drop(i * step).take(step))])
+  }
+  chunks.fold(0, (acc, c) => acc + c.fold(0, (a, x) => a + x))
+}
+
+fn chunked_floats (xs: list[float], k: int) -> float {
+  const n = xs.len()
+  const step = (n + k - 1) / k
+  var parts = list[float]()
+  for i in 0..k {
+    parts = parts.concat([(xs.drop(i * step).take(step).fold(0.0, (a, x) => a + x))])
+  }
+  parts.fold(0.0, (acc, p) => acc + p)
+}
+
+fn chunked_strings (xs: list[int], k: int) -> string {
+  const n = xs.len()
+  const step = (n + k - 1) / k
+  var parts = list[string]()
+  for i in 0..k {
+    parts = parts.concat([(xs.drop(i * step).take(step).fold("", (a, x) => a.concat(str(x))))])
+  }
+  parts.fold("", (acc, p) => acc.concat(p))
+}
+
+fn main() -> () {
+  const xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  const flat = xs.fold(0, (acc, x) => acc + x)
+  assert_eq_int(chunked_ints(xs, 4), flat, "k 4")
+  assert_eq_int(chunked_ints(xs, 1), flat, "k 1")
+  assert_eq_int(chunked_ints(xs, 12), flat, "k n")
+  assert_eq_int(chunked_ints(xs, 20), flat, "k over n")
+  assert_eq_int(chunked_lists(xs, 3), flat, "chunk lists")
+  assert_eq_int(chunked_ints([], 3), 0, "empty input")
+  const fs = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5]
+  assert_eq_float(chunked_floats(fs, 3), 40.0, "float chunks")
+  assert_eq_string(chunked_strings(xs, 5), "123456789101112", "string chunks")
+  println("ok")
+}

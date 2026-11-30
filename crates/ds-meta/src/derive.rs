@@ -32,25 +32,28 @@ use ds_parse::{
 };
 
 mod clone;
+mod decode;
 mod default;
-mod from_json;
+mod encode;
 mod hash;
 mod mint;
 mod ord;
 mod show;
-mod to_json;
 
 use clone::clone_impl;
+use decode::driver_decode;
 use default::{UnionDefaults, default_impl};
-use from_json::from_json_impl;
+use encode::driver_encode;
 use hash::hash_impl;
 use mint::Mint;
 use ord::ord_impl;
 use show::show_impl;
-use to_json::to_json_impl;
 
-/// The derive vocabulary: the family names a `#[derive(...)]` list accepts.
-pub const RULED_SET: &str = "hash, show, ord, clone, to_json, from_json, default";
+/// The derive vocabulary: the fixed family names a `#[derive(...)]` list
+/// accepts, plus the serialization driver pair whose argument names the
+/// driver (`to_json` the first spelling, `to_<driver>` any other — the
+/// driver's own face binding answers at the check).
+pub const RULED_SET: &str = "hash, show, ord, clone, default, to_<driver>, from_<driver>";
 
 /// The hash family's fold constants: FNV-1a's offset basis and prime,
 /// the same pair the builtin str/float/char hash natives hash under —
@@ -238,43 +241,55 @@ fn expand_item(
                 attr_consumed = false;
                 continue;
             };
-            match name {
-                "==" => {
-                    diags.push(eq_refused(attr.span));
-                    attr_consumed = false;
-                },
-                "show" => match show_impl(item, attr, &mut mint, linear, diags) {
+            // The serialization driver pair routes by the driver name:
+            // `to_<driver>`/`from_<driver>` run the one encode/decode
+            // synthesis with the named driver (the face's own `default()`
+            // seed and `enc_*`/`dec_*` members stay the shared codec face),
+            // the driver's obligation — a declared document type binding
+            // the face — discharging at the check through the driver's own
+            // declaration, never an engine-side registry (the closed
+            // synthesis set keeps G1's no-registration rule intact).
+            if let Some(driver) = name.strip_prefix("to_").filter(|d| !d.is_empty()) {
+                match driver_encode(item, attr, &mut mint, linear, driver, diags) {
                     Some(impl_item) => extra.push(impl_item),
                     None => attr_consumed = false,
-                },
-                "ord" => match ord_impl(item, attr, &mut mint, linear, diags) {
+                }
+            } else if let Some(driver) = name.strip_prefix("from_").filter(|d| !d.is_empty()) {
+                match driver_decode(item, attr, &mut mint, linear, driver, diags) {
                     Some(impl_item) => extra.push(impl_item),
                     None => attr_consumed = false,
-                },
-                "hash" => match hash_impl(item, attr, &mut mint, linear, diags) {
-                    Some(impl_item) => extra.push(impl_item),
-                    None => attr_consumed = false,
-                },
-                "clone" => match clone_impl(item, attr, &mut mint, linear, diags) {
-                    Some(impl_item) => extra.push(impl_item),
-                    None => attr_consumed = false,
-                },
-                "default" => match default_impl(item, attr, &mut mint, unions, linear, diags) {
-                    Some(impl_item) => extra.push(impl_item),
-                    None => attr_consumed = false,
-                },
-                "from_json" => match from_json_impl(item, attr, &mut mint, linear, diags) {
-                    Some(impl_item) => extra.push(impl_item),
-                    None => attr_consumed = false,
-                },
-                "to_json" => match to_json_impl(item, attr, &mut mint, linear, diags) {
-                    Some(impl_item) => extra.push(impl_item),
-                    None => attr_consumed = false,
-                },
-                _ => {
-                    diags.push(unknown(arg.span, name));
-                    attr_consumed = false;
-                },
+                }
+            } else {
+                match name {
+                    "==" => {
+                        diags.push(eq_refused(attr.span));
+                        attr_consumed = false;
+                    },
+                    "show" => match show_impl(item, attr, &mut mint, linear, diags) {
+                        Some(impl_item) => extra.push(impl_item),
+                        None => attr_consumed = false,
+                    },
+                    "ord" => match ord_impl(item, attr, &mut mint, linear, diags) {
+                        Some(impl_item) => extra.push(impl_item),
+                        None => attr_consumed = false,
+                    },
+                    "hash" => match hash_impl(item, attr, &mut mint, linear, diags) {
+                        Some(impl_item) => extra.push(impl_item),
+                        None => attr_consumed = false,
+                    },
+                    "clone" => match clone_impl(item, attr, &mut mint, linear, diags) {
+                        Some(impl_item) => extra.push(impl_item),
+                        None => attr_consumed = false,
+                    },
+                    "default" => match default_impl(item, attr, &mut mint, unions, linear, diags) {
+                        Some(impl_item) => extra.push(impl_item),
+                        None => attr_consumed = false,
+                    },
+                    _ => {
+                        diags.push(unknown(arg.span, name));
+                        attr_consumed = false;
+                    },
+                }
             }
         }
         if attr_consumed {

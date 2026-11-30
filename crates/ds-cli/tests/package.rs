@@ -2495,6 +2495,131 @@ fn the_derived_ambient_trait_impls_cross_and_run() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The second serialization driver: the derive pair routes by the driver
+/// name — `to_<driver>`/`from_<driver>` run the one encode/decode
+/// synthesis with the named driver (the shared codec face's seed and
+/// members unchanged, the driver's own face binding answering at the
+/// check) — and the derived members cross the member-link seam like the
+/// json pair's: the producer's encode member dispatching the driver
+/// package's own `encoder` impl over its document type, the consumer
+/// calling the crossed encode and decode members and the driver's face
+/// members over the crossed doc, a warm run serving the cold bytes.
+#[test]
+fn the_second_driver_derive_synthesizes_and_crosses() {
+    let work = temp_dir("drv-second");
+    let drv = work.join("drv");
+    let drv_manifest = "name = \"@wiredrv\"\nversion = \"1.0.0\"\n".to_owned();
+    let drv_member = concat!(
+        "pub struct wire {\n",
+        "  parts: list[string],\n",
+        "}\n",
+        "\n",
+        "impl wire {\n",
+        "  fn default() -> wire { wire { parts: [] } }\n",
+        "  fn note(self, part: string) -> wire {\n",
+        "    var xs = self.parts\n",
+        "    xs.push(part)\n",
+        "    wire { parts: xs }\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "impl encoder for wire {\n",
+        "  fn enc_bool (self, value: bool) -> Self { self.note(\"b\") }\n",
+        "  fn enc_int (self, value: int) -> Self { self.note(\"i\") }\n",
+        "  fn enc_float (self, value: float) -> Self { self.note(\"f\") }\n",
+        "  fn enc_string (self, value: string) -> Self { self.note(\"s\") }\n",
+        "  fn enc_byte (self, value: byte) -> Self { self.note(\"B\") }\n",
+        "  fn enc_u32 (self, value: u32) -> Self { self.note(\"U\") }\n",
+        "  fn enc_char (self, value: char) -> Self { self.note(\"c\") }\n",
+        "  fn enc_bytes (self, value: bytes) -> Self { self.note(\"Y\") }\n",
+        "  fn enc_array (self, items: list[Self]) -> Self { self.note(\"a\") }\n",
+        "  fn enc_object (self, fields: map[string, Self]) -> Self { self.note(\"o\") }\n",
+        "}\n",
+        "\n",
+        "impl decoder for wire {\n",
+        "  fn dec_object (self) -> map[string, Self] | parse_err { map[string, Self]() }\n",
+        "  fn dec_array (self) -> list[Self] | parse_err { list[Self]() }\n",
+        "  fn dec_member (self, key: string) -> Self | none { none }\n",
+        "  fn dec_string (self) -> string | parse_err { \"\" }\n",
+        "  fn dec_int (self) -> int | parse_err { 0 }\n",
+        "  fn dec_float (self) -> float | parse_err { 0.0 }\n",
+        "  fn dec_bool (self) -> bool | parse_err { false }\n",
+        "  fn dec_byte (self) -> byte | parse_err { parse_err(pos: 0) }\n",
+        "  fn dec_u32 (self) -> u32 | parse_err { parse_err(pos: 0) }\n",
+        "  fn dec_char (self) -> char | parse_err { parse_err(pos: 0) }\n",
+        "  fn dec_bytes (self) -> bytes | parse_err { parse_err(pos: 0) }\n",
+        "}\n",
+        "\n",
+        "pub fn render (w: wire) -> string { w.parts.join(\",\") }\n",
+    );
+    write_pkg(&drv, &drv_manifest, &[("drv.ds", drv_member)]);
+    let (ok, _, err) = ds(&["save", drv.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the driver fixture installs (stderr: {err})");
+    let drv_id = bundle_identity(&drv_manifest, &[("drv.ds", drv_member)]).to_string();
+    let use_pkg = work.join("use");
+    let use_manifest = format!(
+        "name = \"@wireuse\"\nversion = \"1.0.0\"\n\n[deps]\n@wiredrv = {{ ver = \"1.0.0\", hash \
+         = \"blake3:{drv_id}\" }}\n"
+    );
+    let use_member = concat!(
+        "import @wiredrv (wire)\n",
+        "\n",
+        "#[derive(to_wire, from_wire)]\n",
+        "pub struct thing {\n",
+        "  n: int,\n",
+        "  label: string,\n",
+        "}\n",
+    );
+    write_pkg(&use_pkg, &use_manifest, &[("lib.ds", use_member)]);
+    let (ok, _, err) = ds(&["save", use_pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the producer fixture installs (stderr: {err})");
+    let use_id = bundle_identity(&use_manifest, &[("lib.ds", use_member)]).to_string();
+    let root_manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@wiredrv = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{drv_id}\" }}\n@wireuse = {{ ver = \"1.0.0\", hash = \"blake3:{use_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &root_manifest,
+        concat!(
+            "import @wiredrv (wire, render)\n",
+            "import @wireuse (thing)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const t = thing { n: 3, label: \"hi\" }\n",
+            "  const d = thing.to_wire(t)\n",
+            "  println(render(d))\n",
+            "  const back = thing.from_wire(d)\n",
+            "  match back {\n",
+            "    parse_err { pos } => println(\"err${pos}\")\n",
+            "    t2 => println(\"got${str(t2.n)}\")\n",
+            "  }\n",
+            "  const d2 = d.enc_int(7)\n",
+            "  println(render(d2))\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let cache = test_cache();
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(ok, "the second-driver run exits 0 (stderr: {err})");
+    // the derived encode member composing the driver's own encoder impl
+    // (one object note), the decode member answering the face's failure
+    // class over the unreadable doc, and the consumer's own face dispatch
+    // over the crossed doc composing beside it
+    assert_eq!(out, "o\nerr0\no,i\n");
+    let (warm_ok, warm_out, warm_err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(warm_ok, "the warm run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the second run serves the cold run's artifact (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, out, "the served run answers the fresh bytes");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// A consumer's local declaration of an ambient trait's label cannot
 /// capture the crossing: the declaration refuses at the consumer's own
 /// compile (DS2005) naming the ambient's first definition, so the

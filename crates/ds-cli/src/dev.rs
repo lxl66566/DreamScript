@@ -117,6 +117,11 @@ pub struct DevArgs {
     /// (the CLI process surface), staged verbatim on the session VM
     #[arg(long, num_args = 0.., value_name = "STRING")]
     args: Vec<String>,
+    /// On a host with no readiness driver, serve the completion-shaped
+    /// net ops through the threadpool bridge; where a driver answers,
+    /// the reactor takes the door and this flag is ignored
+    #[arg(long)]
+    threadpool_bridge: bool,
 }
 
 /// What the loop watches and how a changed round recompiles: a bare
@@ -203,7 +208,7 @@ impl DevSession {
                 file,
             }
         };
-        let mut vm = repl::fresh_vm();
+        let mut vm = repl::fresh_vm(args.threadpool_bridge);
         // the process arguments stage once: every round's installed
         // version reads the same `args()` answer
         vm.set_argv(args.args.clone());

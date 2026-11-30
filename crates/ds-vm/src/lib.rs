@@ -157,5 +157,5 @@ pub use value::{
 };
 pub use vm::{
     BacktraceFrame, Breakpoint, BreakpointHit, DebugStop, ErrorTraceFrame, FrameAnswer, FramePc,
-    IoDrive, ProfileRow, SourceLocation, StaleReferenceCause, Trap, Vm,
+    IoDrive, IoScheduler, ProfileRow, SourceLocation, StaleReferenceCause, Trap, Vm,
 };

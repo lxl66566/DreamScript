@@ -160,7 +160,7 @@ pub(super) fn impl_item(
         span: fn_span,
         name: Ident {
             span: fn_span,
-            name: member.fn_name.to_owned(),
+            name: member.fn_name.clone(),
         },
         generics: Vec::new(),
         params: member.params,
@@ -202,7 +202,7 @@ pub(super) struct Member {
     /// receiverless inherent member (`default`), whose impl carries no
     /// trait reference.
     pub(super) trait_name: Option<&'static str>,
-    pub(super) fn_name: &'static str,
+    pub(super) fn_name: String,
     pub(super) params: Vec<Param>,
     pub(super) ret: Type,
 }
@@ -1034,13 +1034,15 @@ pub(super) fn fresh_binder(fresh: &mut usize, prefix: &str) -> String {
     name
 }
 
-/// The driver's empty document, the seed every encode construction
-/// consumes as its receiver: the doc type's own `default()` through the
-/// type-keyed static tier (the driver face's convention — a driver's
-/// document type answers `default()` with its empty document).
-pub(super) fn doc_seed(mint: &mut Mint) -> Expr {
+/// The named driver's empty document, the seed every encode construction
+/// consumes as its receiver: the driver's document type answering
+/// `default()` through the type-keyed static tier (the driver face's
+/// convention — a driver's document type answers `default()` with its
+/// empty document; the obligation discharges at the check through the
+/// driver's own declaration).
+pub(super) fn doc_seed(mint: &mut Mint, driver: &str) -> Expr {
     let field_span = mint.span();
-    let recv = path_expr("json", mint.span());
+    let recv = path_expr(driver, mint.span());
     let name_span = mint.span();
     let callee = Expr::Field {
         span: field_span,
@@ -1063,8 +1065,8 @@ pub(super) fn doc_seed(mint: &mut Mint) -> Expr {
 /// `const d0 = json.default()` every construction site borrows.
 pub(super) const SEED: &str = "d0";
 
-pub(super) fn doc_seed_local(mint: &mut Mint) -> Stmt {
-    let init = doc_seed(mint);
+pub(super) fn doc_seed_local(mint: &mut Mint, driver: &str) -> Stmt {
+    let init = doc_seed(mint, driver);
     local(mint, SEED, init, false)
 }
 

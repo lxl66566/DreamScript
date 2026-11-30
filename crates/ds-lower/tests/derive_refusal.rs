@@ -119,9 +119,9 @@ fn an_unknown_name_refuses_naming_the_ruled_set() {
     assert_eq!(rendered.len(), 2, "each unknown name once: {rendered:?}");
     for one in &rendered {
         assert!(one.contains("DS2025"), "{one}");
-        assert!(
-            one.contains("the ruled set is: hash, show, ord, clone, to_json, from_json, default")
-        );
+        assert!(one.contains(
+            "the ruled set is: hash, show, ord, clone, default, to_<driver>, from_<driver>"
+        ));
     }
 }
 

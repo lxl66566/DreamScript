@@ -1,60 +1,60 @@
-//! `to_json` answers the encode walk, from_json's mirror — the
-//! receiverless inherent member `fn to_json(v: Self) -> json` building
-//! the document through the `encoder` trait members alone over one
-//! seed (`json.default()`, the driver face's empty-document
-//! convention), the plain `to_json: (json) -> string` writer staying
-//! the composition point: the struct body fills one object map with
-//! one member per field — a scalar field through its `enc_*`
-//! construction inline (the four widths), a list field
-//! through one document element per position, a field whose type
-//! spells no construction through that type's own `to_json` member (a
-//! type carrying none failing at the synthesized call with the
-//! standard missing-member diagnostic) — an optional field's presence
-//! setting its member and its absence leaving the member out (the
-//! decode mirror: the absent member reads back as `none`); the enum
-//! body matches the receiver, the unit cases answering their names
-//! through `enc_string`, the sole payloaded case its bare payload
-//! shape, and several payloaded cases one-member objects keyed by
-//! their own names; a zero-case
-//! enum hosts the member over its name-solved head, the body vacuous
-//! over the impossible receiver and answering the driver's empty
-//! document. The walk refuses: a field whose
-//! type spells no write (a tuple, a union, a shape the case vocabulary
-//! does not name). An optional nested inside
-//! a part (a `t?` list element, an optional payload field) narrows at
-//! its consumer — the presence narrow over the element binder or the
-//! payload binder, absence contributing nothing.
+//! The encode half of the serialization driver derive: the receiverless
+//! inherent member `fn to_<driver>(v: Self) -> <driver>` building the
+//! named driver's document through the shared `encoder` trait face alone
+//! over one seed (`<driver>.default()`, the driver face's
+//! empty-document convention), the driver's own writer staying the
+//! composition point — json the first spelling (`to_json(v: Self) ->
+//! json`). The struct body fills one object map with one member per
+//! field — a scalar field through its `enc_*` construction inline (the
+//! four widths), a list field through one document element per
+//! position, a field whose type spells no construction through that
+//! type's own `to_<driver>` member (a type carrying none failing at the
+//! synthesized call with the standard missing-member diagnostic) — an
+//! optional field's presence setting its member and its absence leaving
+//! the member out; the enum body matches the receiver, the unit cases
+//! answering their names through `enc_string`, the sole payloaded case
+//! its bare payload shape, and several payloaded cases one-member
+//! objects keyed by their own names; a zero-case enum hosts the member
+//! over its name-solved head, the body vacuous over the impossible
+//! receiver and answering the driver's empty document. The walk refuses:
+//! a field whose type spells no write (a tuple, a union, a shape the
+//! case vocabulary does not name). An optional nested inside a part (a
+//! `t?` list element, an optional payload field) narrows at its
+//! consumer — the presence narrow over the element binder or the
+//! payload binder, absence contributing nothing. The driver argument is
+//! data, never an engine: the document type's obligation (a declared
+//! type carrying `default()` and the face impls) discharges at the check
+//! through the driver's own declaration.
 
 use super::{mint::*, *};
 
-/// Synthesizes `impl <decl> { fn to_json(v: Self) -> json { ... } }`:
-/// the receiverless encode member over the json enum's own case
-/// constructions (the constructed-value seam this engine alone owns),
-/// the plain `to_json: (json) -> string` writer staying the composition
-/// point. The struct body fills one object map with one member per
+/// Synthesizes `impl <decl> { fn to_<driver>(v: Self) -> <driver> }`:
+/// the receiverless encode member over the driver face's constructions
+/// alone. The struct body fills one object map with one member per
 /// field; the enum body matches the receiver, the unit cases answering
-/// their json_string names and the one struct-payload case its object.
-/// A field whose type spells no case construction dispatches that
-/// type's own `to_json` member (a type carrying none failing at the
+/// their name spellings and each payloaded case its shape. A field
+/// whose type spells no construction dispatches that type's own
+/// `to_<driver>` member (a type carrying none failing at the
 /// synthesized call with the standard missing-member diagnostic, the
 /// bare-name precedent); a shape the walk cannot spell refuses at the
 /// attribute. An optional nested inside a part (a `t?` list element,
 /// an optional payload field) narrows at its consumer: the presence
 /// narrow over the element or payload binder, absence contributing
-/// nothing (the decode mirror). Refuses
-/// otherwise like the matching families: a payloaded case over a
-/// generic head, a non-data declaration, a function-typed or
-/// `~Copyable` part; a tag carries no members to walk, so it refuses
-/// naming itself.
-pub(super) fn to_json_impl(
+/// nothing (the decode mirror). Refuses otherwise like the matching
+/// families: a payloaded case over a generic head, a non-data
+/// declaration, a function-typed or `~Copyable` part; a tag carries no
+/// members to walk, so it refuses naming itself.
+pub(super) fn driver_encode(
     item: &Item,
     attr: &Attribute,
     mint: &mut Mint,
     linear: &[String],
+    driver: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Item> {
+    let family = format!("to_{driver}");
     if let Some(case) = payloaded_case_of_generic(item) {
-        diags.push(payloaded_refused(case, "to_json"));
+        diags.push(payloaded_refused(case, &family));
         return None;
     }
     match &item.kind {
@@ -72,7 +72,7 @@ pub(super) fn to_json_impl(
                 check_part(
                     &field.ty,
                     field.span,
-                    "to_json",
+                    &family,
                     &field.name.name,
                     "field",
                     linear,
@@ -81,19 +81,21 @@ pub(super) fn to_json_impl(
                 if mentions_param(&field.ty, &params) {
                     diags.push(part_refused(
                         field.span,
-                        "to_json",
+                        &family,
                         "field",
                         &field.name.name,
-                        "a type variable carries no json member (the members are type-keyed, \
-                         never bound)",
+                        &format!(
+                            "a type variable carries no {driver} member (the members are \
+                             type-keyed, never bound)"
+                        ),
                     ));
                     return None;
                 }
             }
             let mut fresh = 0;
-            let seed = doc_seed_local(mint);
+            let seed = doc_seed_local(mint, driver);
             let map = fresh_binder(&mut fresh, "m");
-            let empty = map_empty(mint);
+            let empty = map_empty(mint, driver);
             let mut stmts = vec![seed, local(mint, &map, empty, true)];
             let rows = member_rows(
                 &fields
@@ -103,6 +105,7 @@ pub(super) fn to_json_impl(
                 &map,
                 mint,
                 &mut fresh,
+                driver,
                 diags,
             )?;
             stmts.extend(rows);
@@ -118,7 +121,7 @@ pub(super) fn to_json_impl(
                 attr,
                 &decl.name,
                 &decl.generics,
-                to_json_member(mint),
+                encode_member(mint, driver),
                 stmts,
                 mint,
             ))
@@ -128,12 +131,12 @@ pub(super) fn to_json_impl(
             // name-solved head: the receiver cannot exist, so the body
             // is vacuous and answers the driver's empty document.
             if decl.cases.is_empty() {
-                let body = vec![expr_stmt(doc_seed(mint))];
+                let body = vec![expr_stmt(doc_seed(mint, driver))];
                 return Some(impl_item(
                     attr,
                     &decl.name,
                     &decl.generics,
-                    to_json_member(mint),
+                    encode_member(mint, driver),
                     body,
                     mint,
                 ));
@@ -141,14 +144,14 @@ pub(super) fn to_json_impl(
             // Every payload mix encodes by the discriminator; the body's own
             // unlowerable single-arm member test.
             let body = vec![
-                doc_seed_local(mint),
-                expr_stmt(enum_encode_body(decl, mint, diags)?),
+                doc_seed_local(mint, driver),
+                expr_stmt(enum_encode_body(decl, mint, driver, diags)?),
             ];
             Some(impl_item(
                 attr,
                 &decl.name,
                 &decl.generics,
-                to_json_member(mint),
+                encode_member(mint, driver),
                 body,
                 mint,
             ))
@@ -156,10 +159,10 @@ pub(super) fn to_json_impl(
         ItemKind::Tag(decl) => {
             diags.push(part_refused(
                 attr.span,
-                "to_json",
+                &family,
                 "declaration",
                 &decl.name.name,
-                "a tag declares no members, so no json shape answers it",
+                &format!("a tag declares no members, so no {driver} shape answers it"),
             ));
             None
         },
@@ -170,10 +173,10 @@ pub(super) fn to_json_impl(
     }
 }
 
-/// `to_json`'s member: receiverless in the type's own impl (the
-/// `default` shape), one borrowed `Self` parameter, the json value
-/// back.
-fn to_json_member(mint: &mut Mint) -> Member {
+/// The encode member: receiverless in the type's own impl (the
+/// `default` shape), one borrowed `Self` parameter, the driver's
+/// document back.
+fn encode_member(mint: &mut Mint, driver: &str) -> Member {
     let param = Param {
         span: mint.span(),
         mode: ParamMode::Borrow,
@@ -186,22 +189,22 @@ fn to_json_member(mint: &mut Mint) -> Member {
     };
     Member {
         trait_name: None,
-        fn_name: "to_json",
+        fn_name: format!("to_{driver}"),
         params: vec![param],
-        ret: name_type(mint, "json"),
+        ret: name_type(mint, driver),
     }
 }
 
-/// The empty object map the member rows fill: `map[string, json]()`,
+/// The empty object map the member rows fill: `map[string, <driver>]()`,
 /// the collection face's empty construction.
-fn map_empty(mint: &mut Mint) -> Expr {
+fn map_empty(mint: &mut Mint, driver: &str) -> Expr {
     let apply_span = mint.span();
     let head = Ident {
         span: mint.span(),
         name: "map".to_owned(),
     };
     let key = path_expr("string", mint.span());
-    let value = path_expr("json", mint.span());
+    let value = path_expr(driver, mint.span());
     let callee = Expr::MapApply {
         span: apply_span,
         head,
@@ -223,11 +226,13 @@ fn map_empty(mint: &mut Mint) -> Expr {
 /// (the decode mirror: the absent member reads back as `none`). The
 /// source expression is the field read (a struct target) or the arm's
 /// bound binder (an enum payload field).
+#[allow(clippy::too_many_arguments)]
 fn member_rows(
     fields: &[(&FieldDecl, Expr)],
     map: &str,
     mint: &mut Mint,
     fresh: &mut usize,
+    driver: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Vec<Stmt>> {
     let mut stmts = Vec::with_capacity(fields.len() * 2);
@@ -238,7 +243,7 @@ fn member_rows(
             let binder = fresh_binder(fresh, "o");
             let inner_name = fresh_binder(fresh, "n");
             let narrowed = path_expr(&inner_name, mint.span());
-            let (rows, value) = json_value(
+            let (rows, value) = value_write(
                 inner,
                 narrowed,
                 mint,
@@ -246,6 +251,7 @@ fn member_rows(
                 field.span,
                 &field.name.name,
                 "field",
+                driver,
                 diags,
             )?;
             let mut set = rows;
@@ -253,7 +259,7 @@ fn member_rows(
             stmts.push(local(mint, &binder, source.clone(), false));
             stmts.push(presence_narrow(mint, &binder, &inner_name, set));
         } else {
-            let (rows, value) = json_value(
+            let (rows, value) = value_write(
                 ty,
                 source.clone(),
                 mint,
@@ -261,6 +267,7 @@ fn member_rows(
                 field.span,
                 &field.name.name,
                 "field",
+                driver,
                 diags,
             )?;
             stmts.extend(rows);
@@ -278,19 +285,21 @@ fn member_set(mint: &mut Mint, map: &str, key: Expr, value: Expr) -> Stmt {
 
 /// The value write keyed by one written type over the value expression
 /// already assembled (a field read, an arm's bound binder, a for-bound
-/// element): a scalar writes its case construction inline, the four
-/// widths the case vocabulary cannot spell from (byte, u32, char,
-/// bytes) through the json face's own encode helpers;
-/// or application type dispatches its own `to_json` member (a type
-/// carrying none failing at the synthesized call with the standard
-/// missing-member diagnostic); a list walks one json element per
-/// position into a fresh array — a `t?` element narrowing at its
-/// consumer, absence skipping the element (the decode mirror). Every
-/// other shape refuses at the attribute; an optional reaching here
-/// directly (a nested optional its consumer sites do not narrow)
-/// keeps the refusal, since the narrow wraps the consumer's own
-/// statement and this walk cannot spell it twice.
-fn json_value(
+/// element): a scalar writes its construction inline, the four widths
+/// the case vocabulary cannot spell from (byte, u32, char, bytes)
+/// through the driver face's own encode helpers; or application type
+/// dispatches its own `to_<driver>` member (a type carrying none
+/// failing at the synthesized call with the standard missing-member
+/// diagnostic); a list walks one document element per position into a
+/// fresh array — a `t?` element narrowing at its consumer, absence
+/// skipping the element (the decode mirror). Every other shape refuses
+/// at the attribute; an optional reaching here directly (a nested
+/// optional its consumer sites do not narrow) keeps the refusal, since
+/// the narrow wraps the consumer's own statement and this walk cannot
+/// spell it twice. The driver argument names the document type and the
+/// derived member the recursion composes through.
+#[allow(clippy::too_many_arguments)]
+fn value_write(
     ty: &Type,
     source: Expr,
     mint: &mut Mint,
@@ -298,6 +307,7 @@ fn json_value(
     span: Span,
     part: &str,
     what: &str,
+    driver: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Vec<Stmt>, Expr)> {
     let ty = paren_free(ty);
@@ -305,7 +315,7 @@ fn json_value(
         Type::Optional { .. } => {
             diags.push(part_refused(
                 span,
-                "to_json",
+                &format!("to_{driver}"),
                 what,
                 part,
                 "a nested optional the consumer sites do not narrow spells no second presence \
@@ -317,7 +327,7 @@ fn json_value(
             let [only] = path.segments.as_slice() else {
                 diags.push(part_refused(
                     span,
-                    "to_json",
+                    &format!("to_{driver}"),
                     what,
                     part,
                     "a multi-segment path spells no write",
@@ -345,14 +355,16 @@ fn json_value(
                     return Some((Vec::new(), member_call(seed, enc, vec![source], mint)));
                 }
                 // The recursive composition: the part's own type encodes
-                // through its `to_json` member.
+                // through its own `to_<driver>` member.
                 let recv = path_expr(&only.name, mint.span());
-                return Some((Vec::new(), type_keyed_encode(mint, &recv, source)));
+                return Some((Vec::new(), type_keyed_encode(mint, &recv, source, driver)));
             }
             if only.name == "list"
                 && let [element] = args.as_slice()
             {
-                return list_write(element, source, mint, fresh, span, part, what, diags);
+                return list_write(
+                    element, source, mint, fresh, span, part, what, driver, diags,
+                );
             }
             // Every other application encodes through the applied
             // type's own member over the fn-type carrier (the `default`
@@ -361,29 +373,29 @@ fn json_value(
                 span: mint.span(),
                 ty: Box::new(minted_type(ty, mint)),
             };
-            Some((Vec::new(), type_keyed_encode(mint, &recv, source)))
+            Some((Vec::new(), type_keyed_encode(mint, &recv, source, driver)))
         },
         _ => {
             diags.push(part_refused(
                 span,
-                "to_json",
+                &format!("to_{driver}"),
                 what,
                 part,
-                "this shape spells no json write",
+                &format!("this shape spells no {driver} write"),
             ));
             None
         },
     }
 }
 
-/// One type-keyed `to_json` call: `<recv>.to_json(source)`.
-fn type_keyed_encode(mint: &mut Mint, recv: &Expr, source: Expr) -> Expr {
+/// One type-keyed encode call: `<recv>.to_<driver>(source)`.
+fn type_keyed_encode(mint: &mut Mint, recv: &Expr, source: Expr, driver: &str) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(recv.clone()),
         name: Ident {
             span: mint.span(),
-            name: "to_json".to_owned(),
+            name: format!("to_{driver}"),
         },
     };
     Expr::Call {
@@ -399,12 +411,13 @@ fn type_keyed_encode(mint: &mut Mint, recv: &Expr, source: Expr) -> Expr {
     }
 }
 
-/// The array walk over a `list[t]` part: one json element per position
-/// into a fresh accumulator, the element write keyed by the element's
-/// own type (an element shape spelling no write refusing at the
-/// attribute). A `t?` element narrows at the push — the presence
+/// The array walk over a `list[t]` part: one document element per
+/// position into a fresh accumulator, the element write keyed by the
+/// element's own type (an element shape spelling no write refusing at
+/// the attribute). A `t?` element narrows at the push — the presence
 /// narrow over the for-bound element, absence skipping the element
 /// (the decode mirror: the element never reads back).
+#[allow(clippy::too_many_arguments)]
 fn list_write(
     element: &Type,
     source: Expr,
@@ -413,6 +426,7 @@ fn list_write(
     span: Span,
     part: &str,
     what: &str,
+    driver: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Vec<Stmt>, Expr)> {
     let out = fresh_binder(fresh, "w");
@@ -422,7 +436,7 @@ fn list_write(
         callee: Box::new(Expr::Index {
             span: mint.span(),
             recv: Box::new(path_expr("list", mint.span())),
-            index: Box::new(path_expr("json", mint.span())),
+            index: Box::new(path_expr(driver, mint.span())),
         }),
         args: Vec::new(),
         trailing: None,
@@ -431,13 +445,15 @@ fn list_write(
     let body = if let Type::Optional { inner, .. } = paren_free(element) {
         let inner_name = fresh_binder(fresh, "n");
         let narrowed = path_expr(&inner_name, mint.span());
-        let (rows, value) = json_value(inner, narrowed, mint, fresh, span, part, what, diags)?;
+        let (rows, value) = value_write(
+            inner, narrowed, mint, fresh, span, part, what, driver, diags,
+        )?;
         let mut arm = rows;
         let out_read = path_expr(&out, mint.span());
         arm.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
         vec![presence_narrow(mint, &at, &inner_name, arm)]
     } else {
-        let (rows, value) = json_value(
+        let (rows, value) = value_write(
             element,
             path_expr(&at, mint.span()),
             mint,
@@ -445,6 +461,7 @@ fn list_write(
             span,
             part,
             what,
+            driver,
             diags,
         )?;
         let mut body = rows;
@@ -481,7 +498,12 @@ fn list_write(
 /// payload shape (a struct payload's members as a json object, a tuple
 /// payload's positions as a json array), and several payloaded cases
 /// one-member objects keyed by their own names.
-fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic>) -> Option<Expr> {
+fn enum_encode_body(
+    decl: &EnumDecl,
+    mint: &mut Mint,
+    driver: &str,
+    diags: &mut Vec<Diagnostic>,
+) -> Option<Expr> {
     debug_assert!(!decl.cases.is_empty(), "the empty enum hosts its own body");
     // Several payloaded cases wrap; the sole
     // payloaded case answers its bare shape.
@@ -514,16 +536,17 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
                         &map,
                         mint,
                         &mut fresh,
+                        driver,
                         diags,
                     )?;
-                    let empty = map_empty(mint);
+                    let empty = map_empty(mint, driver);
                     let mut stmts = vec![local(mint, &map, empty, true)];
                     stmts.extend(rows);
                     let map_read = path_expr(&map, mint.span());
                     let seed = path_expr(SEED, mint.span());
                     let value = member_call(seed, "enc_object", vec![map_read], mint);
                     let (mut stmts, value) = if wrap {
-                        wrapped_case(mint, &mut fresh, &case.name.name, stmts, value)
+                        wrapped_case(mint, &mut fresh, &case.name.name, stmts, value, driver)
                     } else {
                         (stmts, value)
                     };
@@ -541,7 +564,7 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
                         callee: Box::new(Expr::Index {
                             span: mint.span(),
                             recv: Box::new(path_expr("list", mint.span())),
-                            index: Box::new(path_expr("json", mint.span())),
+                            index: Box::new(path_expr(driver, mint.span())),
                         }),
                         args: Vec::new(),
                         trailing: None,
@@ -556,7 +579,7 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
                         let position = if let Type::Optional { inner, .. } = paren_free(item) {
                             let inner_name = fresh_binder(&mut fresh, "n");
                             let narrowed = path_expr(&inner_name, mint.span());
-                            let (rows, value) = json_value(
+                            let (rows, value) = value_write(
                                 inner,
                                 narrowed,
                                 mint,
@@ -564,6 +587,7 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
                                 case.span,
                                 &case.name.name,
                                 "enum case",
+                                driver,
                                 diags,
                             )?;
                             let mut arm = rows;
@@ -576,7 +600,7 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
                                 arm,
                             )]
                         } else {
-                            let (rows, value) = json_value(
+                            let (rows, value) = value_write(
                                 item,
                                 binder_use(&binders[index], mint),
                                 mint,
@@ -584,6 +608,7 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
                                 case.span,
                                 &case.name.name,
                                 "enum case",
+                                driver,
                                 diags,
                             )?;
                             let mut set = rows;
@@ -597,7 +622,7 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
                     let seed = path_expr(SEED, mint.span());
                     let value = member_call(seed, "enc_array", vec![out_read], mint);
                     let (mut stmts, value) = if wrap {
-                        wrapped_case(mint, &mut fresh, &case.name.name, stmts, value)
+                        wrapped_case(mint, &mut fresh, &case.name.name, stmts, value, driver)
                     } else {
                         (stmts, value)
                     };
@@ -628,17 +653,19 @@ fn enum_encode_body(decl: &EnumDecl, mint: &mut Mint, diags: &mut Vec<Diagnostic
 /// The discriminator's encode half: the case's bare payload value set
 /// as the one member its own name keys, the wrap answered as the
 /// object carrying that member.
+#[allow(clippy::too_many_arguments)]
 fn wrapped_case(
     mint: &mut Mint,
     fresh: &mut usize,
     case_name: &str,
     rows: Vec<Stmt>,
     value: Expr,
+    driver: &str,
 ) -> (Vec<Stmt>, Expr) {
     let map = fresh_binder(fresh, "m");
     let key = key_literal(mint, case_name);
     let mut stmts = Vec::with_capacity(rows.len() + 2);
-    let empty = map_empty(mint);
+    let empty = map_empty(mint, driver);
     stmts.push(local(mint, &map, empty, true));
     stmts.extend(rows);
     stmts.push(member_set(mint, &map, key, value));

@@ -239,6 +239,24 @@ pub enum FrameAnswer {
 /// allocation-free (every lowered lambda's answer today).
 const FRAME_ANSWER_INLINE: usize = 4;
 
+/// Which scheduler a host's one-door install landed on: the platform's
+/// readiness driver takes the door whenever one answers, the threadpool
+/// bridge is the driverless fallback, and the blocking natives the
+/// floor. The precedence lives in [`Vm::install_io_scheduler`], so no
+/// host re-derives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IoScheduler {
+    /// A readiness driver took the door: the parked net face, any
+    /// bridge ask beside it unanswered.
+    Reactor,
+    /// The threadpool bridge took the door: no driver answered and the
+    /// host asked for the bridge.
+    ThreadpoolBridge,
+    /// The blocking natives: no driver answered and the host did not
+    /// ask.
+    Blocking,
+}
+
 impl FrameAnswer {
     /// One word (a scalar body's RET).
     #[must_use]
@@ -696,6 +714,37 @@ impl Vm {
         // installs
         self.out.enable_proc_parking();
         self.reactor = Some(InstalledReactor(reactor));
+    }
+
+    /// The host's scheduler door: the platform readiness driver when one
+    /// answers, else the threadpool bridge when the host asks, else the
+    /// blocking natives — the one install the CLI hosts share, and the
+    /// shape every embedder copies. `driver` is the injectable seam: a
+    /// test on a driver-bearing host passes `None` to reach the
+    /// driverless rows.
+    ///
+    /// The ask beside a driver is ignored, never refused: the bridge is
+    /// the driverless fallback and never a competitor (the readiness
+    /// discipline owns every shape, the same rule the bridge's own
+    /// inertness guard applies at the op seam), and keying the flag's
+    /// meaning to the host's platform would break a portable command
+    /// line the day the platform grows its driver.
+    pub fn install_io_scheduler(
+        &mut self,
+        driver: Option<Box<dyn Reactor>>,
+        threadpool_bridge: bool,
+    ) -> IoScheduler {
+        match driver {
+            Some(reactor) => {
+                self.install_reactor(reactor);
+                IoScheduler::Reactor
+            },
+            None if threadpool_bridge => {
+                self.enable_threadpool_bridge();
+                IoScheduler::ThreadpoolBridge
+            },
+            None => IoScheduler::Blocking,
+        }
     }
 
     /// Registers the host's shutdown door as the reactor's own interest:

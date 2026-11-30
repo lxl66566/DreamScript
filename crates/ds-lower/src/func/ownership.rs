@@ -118,11 +118,14 @@ impl FnLower<'_, '_, '_> {
     /// claim), so an element carrying a claim at its word never
     /// transfers unregistered.
     ///
-    /// A union whose member set holds one deinit-carrying atom claims at
-    /// the union's base: the hook stages that member's payload span and
-    /// the guard test names its tag, so a value carrying another member
-    /// fires nothing. Every `Ref` word of the value's span decs with the
-    /// claim (the dead members' words hold the interned empty string).
+    /// A union whose member set holds deinit-carrying atoms claims one
+    /// claim per such member at the member's own reserved payload word:
+    /// the hook stages that member's payload span, the guard test names
+    /// its tag reading the union's tag word backward from the anchor,
+    /// and the decs fold the member's own `Ref` words — the shape walk
+    /// reserves each deinit member's payload exclusively, so the claims
+    /// compose disjointly and a value carrying one member fires its one
+    /// hook (the dead members' words hold the interned empty string).
     ///
     /// A value whose base word is a deinit-carrying union field's tag word
     /// claims the same way: the field's claim is the value's own, so the
@@ -328,36 +331,54 @@ impl FnLower<'_, '_, '_> {
                 },
                 staged,
             )
-        } else {
-            // a base-anchored claim: the value's base word (or the
-            // field's own tag word) carries the hook, the guard reads
-            // the anchor itself, and the staged span sits past it.
-            let refs = ref_offsets(&shape_words(&layout));
-            let (staged, staged_span, guard): (Rc<[SlotType]>, u8, Option<u8>) =
-                if let Shape::Union(u) = &*layout {
-                    let member = u.member(site.member).ok_or_else(|| {
-                        LowerError::unsupported(span, "a union member", "its shape carries no row")
-                    })?;
-                    let base_word = member.fields.first().map_or(0, |field| field.word);
-                    (
-                        site.staged.1.clone().into(),
-                        span_offset(base_word, site.staged.0)?,
-                        Some(member.tag),
-                    )
-                } else {
-                    (shape_words(&layout).into(), 0, None)
-                };
+        } else if let Shape::Union(u) = &*layout {
+            // a declared deinit inside a union anchors its member's own
+            // reserved payload word, exactly the element sites' shape:
+            // the guard reads the member's tag word backward from the
+            // anchor, the staged span the member's whole payload (the
+            // hook's own parameter span), the decs its own `Ref` words —
+            // the shape walk reserves each deinit member's span
+            // exclusively, so a second deinit member's claim anchors its
+            // own words and the claims compose disjointly.
+            let member = u.member(site.member).ok_or_else(|| {
+                LowerError::unsupported(span, "a union member", "its shape carries no row")
+            })?;
+            let base_word = member.fields.first().map_or(0, |field| field.word);
+            let staged: Rc<[SlotType]> = site.staged.1.clone().into();
             let width = u8::try_from(staged.len()).expect("span width fits u8");
-            let offset = if matches!(&*shape, Shape::Union(_)) { 0 } else { site.field_word };
+            let refs = ref_offsets(&staged);
+            let in_member = span_offset(base_word, site.staged.0)?;
+            let anchor = span_offset(site.field_word, in_member)?;
             (
-                offset,
+                anchor,
                 Hook {
                     pool,
                     func,
                     width,
-                    span: staged_span,
+                    span: 0,
                     refs,
-                    guard,
+                    guard: Some(member.tag),
+                    guard_back: in_member,
+                },
+                staged,
+            )
+        } else {
+            // a base-anchored claim outside a union: the value's base
+            // word (or the field's own tag word) carries the hook, the
+            // guard reads the anchor itself, and the staged span sits
+            // past it.
+            let refs = ref_offsets(&shape_words(&layout));
+            let staged: Rc<[SlotType]> = shape_words(&layout).into();
+            let width = u8::try_from(staged.len()).expect("span width fits u8");
+            (
+                site.field_word,
+                Hook {
+                    pool,
+                    func,
+                    width,
+                    span: 0,
+                    refs,
+                    guard: None,
                     guard_back: 0,
                 },
                 staged,
@@ -386,11 +407,10 @@ impl FnLower<'_, '_, '_> {
     }
 
     /// Every claim site the value of `ty` anchors: its own member set's
-    /// rows plus its nested union fields'. A member declaring its own
-    /// deinit anchors the value's base word and folds the span's every
-    /// `Ref` word into that claim, so it refuses any second site beside
-    /// it; the element and field sites anchor their own words and
-    /// compose.
+    /// rows plus its nested union fields'. Every union-member site — a
+    /// declared deinit or an element — anchors its own member payload
+    /// word, so the rows compose; a value declaring its own deinit still
+    /// refuses a nested union field beside its whole-span hook.
     fn deinit_member(&mut self, ty: Ty, span: Span) -> Result<Vec<ClaimSite>, LowerError> {
         let own = self.claim_member_in(self.members(ty), span)?;
         let nested = self.nested_claim_fields(ty, span)?;
@@ -432,48 +452,39 @@ impl FnLower<'_, '_, '_> {
     }
 
     /// The claim sites a value anchors given its own member set's rows
-    /// and its nested union fields': a member declaring its own deinit
-    /// folds the span's every `Ref` word into its one base-anchored
-    /// claim, so it refuses any second site beside it; the element and
-    /// field sites anchor their own words and compose freely.
+    /// and its nested union fields': every union-member site anchors its
+    /// own member payload word (a declared deinit's whole reserved span,
+    /// an element's own words), so the sites compose disjointly; a value
+    /// declaring its own deinit beside a nested union field still
+    /// refuses — the own hook stages the whole value's span, whose
+    /// death is the field's claim's to name alone.
     fn resolve_claim_sites(
         own: Vec<ClaimSite>,
         nested: Vec<ClaimSite>,
         span: Span,
     ) -> Result<Vec<ClaimSite>, LowerError> {
-        if own.iter().any(|site| !site.element) {
-            if !nested.is_empty() {
-                return Err(LowerError::unsupported(
-                    span,
-                    "a deinit-carrying union field",
-                    "the value already declares its own deinit, so its single claim word names \
-                     one hook; per-span deinit claims own the seam",
-                ));
-            }
-            if own.len() > 1 {
-                return Err(LowerError::unsupported(
-                    span,
-                    "a second deinit-carrying union member",
-                    "the direct member's claim folds the union span's every Ref word into its \
-                     own; a second member's element claim would dec twice; per-span deinit claims \
-                     own the seam",
-                ));
-            }
+        if own.iter().any(|site| !site.element) && !nested.is_empty() {
+            return Err(LowerError::unsupported(
+                span,
+                "a deinit-carrying union field",
+                "the value already declares its own deinit, whose hook stages the whole value's \
+                 span; the field's claim would dec beside it at the same death",
+            ));
         }
         Ok(if own.is_empty() { nested } else { own })
     }
 
     /// Every claim the member set carries: a member declaring its own
-    /// deinit anchors the value's base word (one claim word names one
-    /// hook, so a second such member refuses), and every other member's
-    /// deinit elements anchor their own payload words.
+    /// deinit anchors its own reserved payload word (the shape walk
+    /// reserves each deinit member's span exclusively, so two such
+    /// members anchor disjoint words), and every other member's deinit
+    /// elements anchor their own payload words beside it.
     fn claim_member_in(
         &mut self,
         members: &[TypeId],
         span: Span,
     ) -> Result<Vec<ClaimSite>, LowerError> {
         let mut found = Vec::new();
-        let mut direct = 0usize;
         for atom in members {
             if self.shapes.atom_declares_deinit(*atom) {
                 let Some(def) = self.member_def(*atom) else {
@@ -489,7 +500,6 @@ impl FnLower<'_, '_, '_> {
                     field: 0,
                     element: false,
                 });
-                direct += 1;
                 continue;
             }
             for (def, offset, slots) in self.atom_claim_multi(*atom, span)? {
@@ -503,14 +513,6 @@ impl FnLower<'_, '_, '_> {
                     element: true,
                 });
             }
-        }
-        if direct > 1 {
-            return Err(LowerError::unsupported(
-                span,
-                "a second deinit-carrying union member",
-                "the union carries one claim word at its base, so two members declaring their own \
-                 deinit name one anchor; per-member payload words own the seam",
-            ));
         }
         Ok(found)
     }

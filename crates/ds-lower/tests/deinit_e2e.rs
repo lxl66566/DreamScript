@@ -410,23 +410,123 @@ fn a_match_over_the_union_fires_the_hook_once() {
     );
 }
 
-/// A union carrying two deinit members refuses: one claim word and one
-/// tag guard name one hook, so the second member has no door.
+/// Two members declaring their own deinit compose: the shape walk
+/// reserves each member's payload exclusively, so each member's claim
+/// anchors its own reserved word with the tag word its guard reads
+/// backward, and a value carrying one member fires its one hook at the
+/// death — construction per member, the `var` re-store firing the
+/// replaced member's claim and re-arming the incoming one, the
+/// consuming parameter carrying whichever member's claim into the
+/// callee's own death, and the heap draining.
 #[test]
-fn a_second_deinit_member_in_a_union_refuses() {
-    refused(
-        &source(concat!(
-            "struct more: ~Copyable {\n",
-            "  id: int\n",
-            "  deinit { println(\"more ${self.id}\") }\n",
-            "}\n",
-            "\n",
-            "fn main() -> int {\n",
-            "  const v: res | more = res { id: 1 }\n",
-            "  0\n",
-            "}\n",
-        )),
-        "a second deinit-carrying union member",
+fn two_members_declaring_deinit_compose() {
+    let source = source(concat!(
+        "struct more: ~Copyable {\n",
+        "  id: int\n",
+        "  deinit { println(\"dying more ${self.id}\") }\n",
+        "}\n",
+        "\n",
+        "fn take(move v: res | more) -> int {\n",
+        "  if v is res {\n",
+        "    v.id\n",
+        "  } else {\n",
+        "    -1\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const a: res | more = res { id: 1 }\n",
+        "  if a is res {\n",
+        "    println(\"a ${a.id}\")\n",
+        "  }\n",
+        "  const b: res | more = more { id: 2 }\n",
+        "  if b is more {\n",
+        "    println(\"b ${b.id}\")\n",
+        "  }\n",
+        "  var v: res | more = res { id: 3 }\n",
+        "  v = more { id: 4 }\n",
+        "  if v is more {\n",
+        "    println(\"v ${v.id}\")\n",
+        "  }\n",
+        "  println(\"took ${take(res { id: 5 })}\")\n",
+        "  println(\"took ${take(more { id: 6 })}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    acceptance(
+        "deinit_union_two_self_deinits",
+        &source,
+        Value::I64(0),
+        concat!(
+            "a 1\n",
+            "b 2\n",
+            "dying 3\n",
+            "v 4\n",
+            "dying 5\n",
+            "took 5\n",
+            "dying more 6\n",
+            "took -1\n",
+            "dying 1\n",
+            "dying more 2\n",
+            "dying more 4\n",
+        )
+        .as_bytes(),
+    );
+}
+
+/// The handler partition over a race whose adopted union carries two
+/// self-deiniting members beside the deadline: the handled member's
+/// arm keeps no claim (no handle the construction made), the kept
+/// members' claims re-anchor at the join, and the winner's hook fires
+/// once at the answer's death.
+#[test]
+fn a_race_over_two_self_deiniting_members_keeps_their_claims() {
+    let body = concat!(
+        "struct more: ~Copyable {\n",
+        "  id: int\n",
+        "  deinit { println(\"dying more ${self.id}\") }\n",
+        "}\n",
+        "\n",
+        "fn pick(n: int) -> res | more | oops {\n",
+        "  if n > 0 {\n",
+        "    res { id: n }\n",
+        "  } else if n < -10 {\n",
+        "    more { id: 99 }\n",
+        "  } else {\n",
+        "    oops\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const r = timeout(100_000_000, () => pick(7)).err((_: timed_out) => oops)\n",
+        "  if r is res {\n",
+        "    println(\"kept res ${r.id}\")\n",
+        "  } else if r is more {\n",
+        "    println(\"kept more ${r.id}\")\n",
+        "  } else {\n",
+        "    println(\"mapped\")\n",
+        "  }\n",
+        "  const m = timeout(100_000_000, () => pick(-20)).err((_: timed_out) => oops)\n",
+        "  if m is more {\n",
+        "    println(\"kept more ${m.id}\")\n",
+        "  } else {\n",
+        "    println(\"mapped\")\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    );
+    let source = format!("{ATOMS}{RACE}{RES}{body}");
+    acceptance(
+        "deinit_union_two_self_deinits_race",
+        &source,
+        Value::I64(0),
+        concat!(
+            "kept res 7\n",
+            "kept more 99\n",
+            "dying 7\n",
+            "dying more 99\n",
+        )
+        .as_bytes(),
     );
 }
 

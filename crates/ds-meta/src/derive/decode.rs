@@ -1,28 +1,30 @@
-//! `from_json` answers the decode walk over the @std driver face —
-//! a receiverless inherent member `fn from_json(v: json) -> Self |
-//! parse_err` whose body reads through the `decoder` trait members
-//! alone, never a comptime extension and never a json face name: the
-//! struct body guards the object shape (`v.dec_object()?`, so a
-//! non-object answers `parse_err` whatever its fields), reads one
-//! member per field (`dec_member`, a required member none-testing into
-//! `parse_err`, an optional member reading absence as `none`), and
-//! answers the construction — a scalar field through its reader inline
-//! (byte, u32, char, and bytes included: a
-//! json number as byte or u32, a one-character json string as char, a
-//! number array as bytes), a list
-//! field through the array read plus
-//! one element walk per position, a field whose type spells no reader
-//! through that type's own `from_json` member (a type carrying none
-//! fails at the synthesized call with the standard missing-member
-//! diagnostic); the enum body probes the driver reads — the unit cases
-//! matching the string read against their own names, the sole payloaded
-//! case from its payload's bare shape (the object read for a struct
-//! payload, the array read for a tuple payload), and several payloaded
-//! cases each from the member its own name keys, any other shape answering `parse_err` at the
-//! probe chain's tail; a zero-case enum hosts the member over its
-//! name-solved head, the body answering `parse_err` unconditionally
-//! (no member case can match). The walk refuses: a field whose type spells no read (a
-//! tuple, a union, a shape the reader vocabulary does not name).
+//! The decode half of the serialization driver derive: the receiverless
+//! inherent member `fn from_<driver>(v: <driver>) -> Self | parse_err`
+//! reading the named driver's document through the shared `decoder`
+//! trait face alone — never a comptime extension and never a driver
+//! face name — json the first spelling (`from_json(v: json) -> Self |
+//! parse_err`). The struct body guards the object shape
+//! (`v.dec_object()?`, so a non-object answers `parse_err` whatever its
+//! fields), reads one member per field (`dec_member`, a required member
+//! none-testing into `parse_err`, an optional member reading absence as
+//! `none`), and answers the construction — a scalar field through its
+//! reader inline (byte, u32, char, and bytes included, each through the
+//! driver face's own width reader), a list field through the array read
+//! plus one element walk per position, a field whose type spells no
+//! reader through that type's own `from_<driver>` member (a type
+//! carrying none fails at the synthesized call with the standard
+//! missing-member diagnostic); the enum body probes the driver reads —
+//! the unit cases matching the string read against their own names, the
+//! sole payloaded case from its payload's bare shape, and several
+//! payloaded cases each from the member its own name keys, any other
+//! shape answering `parse_err` at the probe chain's tail; a zero-case
+//! enum hosts the member over its name-solved head, the body answering
+//! `parse_err` unconditionally (no member case can match). The walk
+//! refuses: a field whose type spells no read (a tuple, a union, a
+//! shape the reader vocabulary does not name). The driver argument is
+//! data, never an engine: the document type's obligation discharges at
+//! the check through the driver's own declaration, and the failure side
+//! stays the shared taxonomy's `parse_err` for every driver.
 
 use super::{mint::*, *};
 
@@ -43,15 +45,17 @@ use super::{mint::*, *};
 /// case), a non-data declaration, a function-typed or `~Copyable`
 /// part; a tag carries no members to walk, so it refuses naming
 /// itself.
-pub(super) fn from_json_impl(
+pub(super) fn driver_decode(
     item: &Item,
     attr: &Attribute,
     mint: &mut Mint,
     linear: &[String],
+    driver: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Item> {
+    let family = format!("from_{driver}");
     if matches!(&item.kind, ItemKind::Enum(decl) if !decl.generics.is_empty()) {
-        diags.push(generic_refused(attr.span, "from_json"));
+        diags.push(generic_refused(attr.span, &family));
         return None;
     }
     match &item.kind {
@@ -69,7 +73,7 @@ pub(super) fn from_json_impl(
                 check_part(
                     &field.ty,
                     field.span,
-                    "from_json",
+                    &family,
                     &field.name.name,
                     "field",
                     linear,
@@ -78,11 +82,13 @@ pub(super) fn from_json_impl(
                 if mentions_param(&field.ty, &params) {
                     diags.push(part_refused(
                         field.span,
-                        "from_json",
+                        &family,
                         "field",
                         &field.name.name,
-                        "a type variable carries no json member (the members are type-keyed, \
-                         never bound)",
+                        &format!(
+                            "a type variable carries no {driver} member (the members are \
+                             type-keyed, never bound)"
+                        ),
                     ));
                     return None;
                 }
@@ -95,10 +101,10 @@ pub(super) fn from_json_impl(
             let fail = fresh_binder(&mut 0, "f");
             let mut stmts = vec![
                 fail_local(mint, &fail),
-                doc_seed_local(mint),
+                doc_seed_local(mint, driver),
                 guard_stmt(mint),
             ];
-            let (rows, literal) = field_rows(&fields, "v", mint, &mut 0, &fail, diags)?;
+            let (rows, literal) = field_rows(&fields, "v", mint, &mut 0, driver, &fail, diags)?;
             stmts.extend(rows);
             stmts.push(expr_stmt(Expr::Struct {
                 span: mint.span(),
@@ -109,7 +115,7 @@ pub(super) fn from_json_impl(
                 attr,
                 &decl.name,
                 &decl.generics,
-                from_json_member(mint),
+                decode_member(mint, driver),
                 stmts,
                 mint,
             ))
@@ -125,7 +131,7 @@ pub(super) fn from_json_impl(
                     attr,
                     &decl.name,
                     &decl.generics,
-                    from_json_member(mint),
+                    decode_member(mint, driver),
                     body,
                     mint,
                 ));
@@ -136,14 +142,14 @@ pub(super) fn from_json_impl(
             let fail = fresh_binder(&mut 0, "f");
             let body = vec![
                 fail_local(mint, &fail),
-                doc_seed_local(mint),
-                expr_stmt(enum_decode_body(decl, mint, &fail, diags)?),
+                doc_seed_local(mint, driver),
+                expr_stmt(enum_decode_body(decl, mint, driver, &fail, diags)?),
             ];
             Some(impl_item(
                 attr,
                 &decl.name,
                 &decl.generics,
-                from_json_member(mint),
+                decode_member(mint, driver),
                 body,
                 mint,
             ))
@@ -151,10 +157,10 @@ pub(super) fn from_json_impl(
         ItemKind::Tag(decl) => {
             diags.push(part_refused(
                 attr.span,
-                "from_json",
+                &family,
                 "declaration",
                 &decl.name.name,
-                "a tag declares no members, so no json shape names it",
+                &format!("a tag declares no members, so no {driver} shape names it"),
             ));
             None
         },
@@ -165,10 +171,10 @@ pub(super) fn from_json_impl(
     }
 }
 
-/// `from_json`'s member: receiverless in the type's own impl (the
-/// `default` shape), one `json` parameter, the target-or-`parse_err`
+/// The decode member: receiverless in the type's own impl (the
+/// `default` shape), one document parameter, the target-or-`parse_err`
 /// union back.
-fn from_json_member(mint: &mut Mint) -> Member {
+fn decode_member(mint: &mut Mint, driver: &str) -> Member {
     let param = Param {
         span: mint.span(),
         mode: ParamMode::Borrow,
@@ -176,7 +182,7 @@ fn from_json_member(mint: &mut Mint) -> Member {
             span: mint.span(),
             name: "v".to_owned(),
         },
-        ty: Some(name_type(mint, "json")),
+        ty: Some(name_type(mint, driver)),
         default: None,
     };
     let ret = {
@@ -189,7 +195,7 @@ fn from_json_member(mint: &mut Mint) -> Member {
     };
     Member {
         trait_name: None,
-        fn_name: "from_json",
+        fn_name: format!("from_{driver}"),
         params: vec![param],
         ret,
     }
@@ -217,11 +223,13 @@ type FieldRow = (Ident, Option<Expr>);
 /// absence to its value read, then the value read keyed by the field's
 /// type. A field whose type spells no read refuses at the attribute,
 /// naming the field.
+#[allow(clippy::too_many_arguments)]
 fn field_rows(
     fields: &[&FieldDecl],
     source: &str,
     mint: &mut Mint,
     fresh: &mut usize,
+    driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Vec<Stmt>, Vec<FieldRow>)> {
@@ -244,6 +252,7 @@ fn field_rows(
             field.span,
             &field.name.name,
             "field",
+            driver,
             fail,
             diags,
         )?;
@@ -284,13 +293,14 @@ fn value_read(
     span: Span,
     part: &str,
     what: &str,
+    driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Vec<Stmt>, Expr)> {
     match ty {
-        Type::Paren { inner, .. } => {
-            value_read(inner, source, mint, fresh, span, part, what, fail, diags)
-        },
+        Type::Paren { inner, .. } => value_read(
+            inner, source, mint, fresh, span, part, what, driver, fail, diags,
+        ),
         Type::Optional { inner, .. } => {
             if let Type::Path { path, args, .. } = paren_free(inner)
                 && path.segments.len() == 1
@@ -298,11 +308,12 @@ fn value_read(
                 && let [element] = args.as_slice()
             {
                 return optional_list_row(
-                    element, ty, source, mint, fresh, span, part, what, fail, diags,
+                    element, ty, source, mint, fresh, span, part, what, driver, fail, diags,
                 );
             }
             let binder = fresh_binder(fresh, "o");
-            let (els, staged_narrow) = optional_else(inner, source, mint, span, part, what, diags)?;
+            let (els, staged_narrow) =
+                optional_else(inner, source, mint, span, part, what, driver, diags)?;
             let source_read = path_expr(source, mint.span());
             let cond = Expr::Is {
                 span: mint.span(),
@@ -330,7 +341,7 @@ fn value_read(
             let [only] = path.segments.as_slice() else {
                 diags.push(part_refused(
                     span,
-                    "from_json",
+                    &format!("from_{driver}"),
                     what,
                     part,
                     "a multi-segment path spells no read",
@@ -358,17 +369,19 @@ fn value_read(
                     }));
                 }
                 // The recursive composition: the field's own type
-                // decodes through its `from_json` member, a type
+                // decodes through its own `from_<driver>` member, a type
                 // carrying none failing at the synthesized call with
                 // the standard missing-member diagnostic.
                 let recv = path_expr(&only.name, mint.span());
-                let call = type_keyed_decode(mint, &recv, source);
+                let call = type_keyed_decode(mint, &recv, source, driver);
                 return Some(member_decode(mint, fresh, call, fail));
             }
             if only.name == "list"
                 && let [element] = args.as_slice()
             {
-                return list_read(element, source, mint, fresh, span, part, what, fail, diags);
+                return list_read(
+                    element, source, mint, fresh, span, part, what, driver, fail, diags,
+                );
             }
             // Every other application decodes through the applied
             // type's own member over the fn-type carrier (the
@@ -377,16 +390,16 @@ fn value_read(
                 span: mint.span(),
                 ty: Box::new(minted_type(ty, mint)),
             };
-            let call = type_keyed_decode(mint, &recv, source);
+            let call = type_keyed_decode(mint, &recv, source, driver);
             Some(member_decode(mint, fresh, call, fail))
         },
         _ => {
             diags.push(part_refused(
                 span,
-                "from_json",
+                &format!("from_{driver}"),
                 what,
                 part,
-                "this shape spells no json read",
+                &format!("this shape spells no {driver} read"),
             ));
             None
         },
@@ -399,6 +412,7 @@ fn value_read(
 /// `return` inside a value-position block is outside the lowering
 /// seam); every other inner shape spells no read the else can carry
 /// (a list inner never reaches here — the member row owns it).
+#[allow(clippy::too_many_arguments)]
 fn optional_else(
     inner: &Type,
     source: &str,
@@ -406,10 +420,17 @@ fn optional_else(
     span: Span,
     part: &str,
     what: &str,
+    driver: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Expr, bool)> {
     let mut refused = |because: &str| {
-        diags.push(part_refused(span, "from_json", what, part, because));
+        diags.push(part_refused(
+            span,
+            &format!("from_{driver}"),
+            what,
+            part,
+            because,
+        ));
     };
     let inner = match inner {
         Type::Paren { inner, .. } => inner.as_ref(),
@@ -447,14 +468,14 @@ fn optional_else(
             ));
         }
         let recv = path_expr(&only.name, mint.span());
-        let call = type_keyed_decode(mint, &recv, source);
+        let call = type_keyed_decode(mint, &recv, source, driver);
         return Some((call, true));
     }
     let recv = Expr::FnType {
         span: mint.span(),
         ty: Box::new(minted_type(inner, mint)),
     };
-    let call = type_keyed_decode(mint, &recv, source);
+    let call = type_keyed_decode(mint, &recv, source, driver);
     Some((call, true))
 }
 
@@ -478,12 +499,15 @@ fn optional_list_row(
     span: Span,
     part: &str,
     what: &str,
+    driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Vec<Stmt>, Expr)> {
     let binder = fresh_binder(fresh, "o");
     let inner = fresh_binder(fresh, "j");
-    let (rows, value) = list_read(element, &inner, mint, fresh, span, part, what, fail, diags)?;
+    let (rows, value) = list_read(
+        element, &inner, mint, fresh, span, part, what, driver, fail, diags,
+    )?;
     let mut arm = rows;
     arm.push(assign(mint, &binder, value));
     let narrow = presence_narrow(mint, source, &inner, arm);
@@ -495,14 +519,14 @@ fn optional_list_row(
     ))
 }
 
-/// One type-keyed `from_json` call: `<recv>.from_json(source)`.
-fn type_keyed_decode(mint: &mut Mint, recv: &Expr, source: &str) -> Expr {
+/// One type-keyed decode call: `<recv>.from_<driver>(source)`.
+fn type_keyed_decode(mint: &mut Mint, recv: &Expr, source: &str, driver: &str) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(recv.clone()),
         name: Ident {
             span: mint.span(),
-            name: "from_json".to_owned(),
+            name: format!("from_{driver}"),
         },
     };
     Expr::Call {
@@ -538,6 +562,7 @@ fn list_read(
     span: Span,
     part: &str,
     what: &str,
+    driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<(Vec<Stmt>, Expr)> {
@@ -621,6 +646,7 @@ fn list_read(
             span,
             part,
             what,
+            driver,
             fail,
             diags,
         )?;
@@ -629,7 +655,9 @@ fn list_read(
         arm.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
         loop_body.push(presence_narrow(mint, &at, &inner_name, arm));
     } else {
-        let (rows, value) = value_read(element, &at, mint, fresh, span, part, what, fail, diags)?;
+        let (rows, value) = value_read(
+            element, &at, mint, fresh, span, part, what, driver, fail, diags,
+        )?;
         loop_body.extend(rows);
         let out_read = path_expr(&out, mint.span());
         loop_body.push(expr_stmt(member_call(out_read, "push", vec![value], mint)));
@@ -668,9 +696,11 @@ fn list_read(
 /// object, a tuple payload's positions as a json array), and several
 /// payloaded cases each from the member its own name keys, any other
 /// shape answering `parse_err`.
+#[allow(clippy::too_many_arguments)]
 fn enum_decode_body(
     decl: &EnumDecl,
     mint: &mut Mint,
+    driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Expr> {
@@ -690,7 +720,9 @@ fn enum_decode_body(
             Some(shape_probe(mint, "dec_string", &binder, chain, tail))
         },
         [only] => {
-            let arm = Expr::Block(case_decode_arm(only, "v", mint, &mut fresh, fail, diags)?);
+            let arm = Expr::Block(case_decode_arm(
+                only, "v", mint, &mut fresh, driver, fail, diags,
+            )?);
             // The sole payloaded case's bare shape names it: the object
             // read for a struct payload, the array read for a tuple
             // payload — a driver probe whose wrong shape falls to the
@@ -711,7 +743,7 @@ fn enum_decode_body(
             }
         },
         many => {
-            let probe = payload_probe(many, mint, &mut fresh, fail, diags)?;
+            let probe = payload_probe(many, mint, &mut fresh, driver, fail, diags)?;
             let binder = fresh_binder(&mut fresh, "s");
             match name_chain(decl, &binder, mint, fail) {
                 Some(chain) => Some(shape_probe(mint, "dec_string", &binder, chain, probe)),
@@ -767,11 +799,13 @@ fn shape_probe(mint: &mut Mint, read: &str, binder: &str, arm: Expr, rest: Expr)
 /// reads the array and one position per element, constructing through
 /// positional arguments. The bare shape stays the same whatever names
 /// the case — the wrap is the probe chain's, never the payload's.
+#[allow(clippy::too_many_arguments)]
 fn case_decode_arm(
     case: &EnumCase,
     source: &str,
     mint: &mut Mint,
     fresh: &mut usize,
+    driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<BlockExpr> {
@@ -807,6 +841,7 @@ fn case_decode_arm(
                 source,
                 mint,
                 fresh,
+                driver,
                 fail,
                 diags,
             )?;
@@ -873,6 +908,7 @@ fn case_decode_arm(
                     item.span(),
                     &case.name.name,
                     "enum case",
+                    driver,
                     fail,
                     diags,
                 )?;
@@ -907,6 +943,7 @@ fn payload_probe(
     cases: &[&EnumCase],
     mint: &mut Mint,
     fresh: &mut usize,
+    driver: &str,
     fail: &str,
     diags: &mut Vec<Diagnostic>,
 ) -> Option<Expr> {
@@ -928,7 +965,7 @@ fn payload_probe(
             expr: Box::new(path_expr(&member, mint.span())),
             ty: Box::new(name_type(mint, "none")),
         };
-        let decode = case_decode_arm(case, &member, mint, fresh, fail, diags)?;
+        let decode = case_decode_arm(case, &member, mint, fresh, driver, fail, diags)?;
         let probe = Expr::If {
             span: mint.span(),
             cond: Box::new(cond),

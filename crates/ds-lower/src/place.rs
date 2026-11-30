@@ -104,7 +104,7 @@ use ds_diag::Span;
 
 use super::{
     func::{GuardJump, Op},
-    shape::CLAIM_BAND_SET,
+    shape::{CLAIM_BAND_CLEAR, CLAIM_BAND_SET},
 };
 
 /// One declared deinit hook: the pool index of the struct's
@@ -1315,7 +1315,7 @@ impl Placement {
     fn emit_band(code: &mut Vec<Op>, band: u8, set: bool) {
         code.push(Op::TagNew {
             dst: super::func::Slot::body(band),
-            tag: if set { CLAIM_BAND_SET } else { super::shape::CLAIM_BAND_CLEAR },
+            tag: if set { CLAIM_BAND_SET } else { CLAIM_BAND_CLEAR },
         });
     }
 
@@ -1576,7 +1576,7 @@ impl Placement {
         // slot the value still occupies, while the completed exit arrives
         // with every band spent and skips each shape
         for (src, hook, band) in std::mem::take(&mut self.handoff_stage) {
-            Self::emit_handoff_site(code, src, hook, band);
+            Self::emit_handoff_site(code, src, &hook, band);
         }
         self.owned.clear();
         self.diverged = true;
@@ -1588,7 +1588,7 @@ impl Placement {
     /// with the band the hand-off spent, so the shape skips; a cut frame
     /// never runs the exit, and its drain reads the armed band, stages
     /// from the source slot, and fires the hook exactly once.
-    fn emit_handoff_site(code: &mut Vec<Op>, src: u8, hook: Hook, band: u8) {
+    fn emit_handoff_site(code: &mut Vec<Op>, src: u8, hook: &Hook, band: u8) {
         Self::emit_guard(code, band, CLAIM_BAND_SET, GuardJump::NotEqual);
         for index in 0..hook.width {
             code.push(Op::Mov {
@@ -1682,7 +1682,7 @@ mod tests {
                 },
                 Op::TagNew {
                     dst: Slot::body(9),
-                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                    tag: CLAIM_BAND_CLEAR,
                 },
                 Op::RcDec { src: Slot::body(3) },
                 Op::RcDec { src: Slot::body(4) },
@@ -1712,7 +1712,7 @@ mod tests {
                 },
                 Op::TagNew {
                     dst: Slot::body(8),
-                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                    tag: CLAIM_BAND_CLEAR,
                 },
             ],
             "a scalar claim never decs; its band still clears"
@@ -1749,7 +1749,7 @@ mod tests {
                 },
                 Op::TagNew {
                     dst: Slot::body(9),
-                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                    tag: CLAIM_BAND_CLEAR,
                 },
                 Op::LocalLabel,
             ],
@@ -1770,7 +1770,7 @@ mod tests {
                 },
                 Op::TagNew {
                     dst: Slot::body(9),
-                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                    tag: CLAIM_BAND_CLEAR,
                 },
                 Op::LocalLabel,
             ],
@@ -1798,7 +1798,7 @@ mod tests {
                 },
                 Op::TagNew {
                     dst: Slot::body(9),
-                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                    tag: CLAIM_BAND_CLEAR,
                 },
                 Op::LocalLabel,
                 Op::RcDec { src: Slot::body(3) },
@@ -1843,7 +1843,7 @@ mod tests {
                 },
                 Op::TagNew {
                     dst: Slot::body(6),
-                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                    tag: CLAIM_BAND_CLEAR,
                 },
                 Op::RcDec { src: Slot::body(3) },
                 Op::RcDec { src: Slot::body(5) },
@@ -1872,7 +1872,7 @@ mod tests {
             code,
             vec![Op::TagNew {
                 dst: Slot::body(7),
-                tag: super::super::shape::CLAIM_BAND_CLEAR,
+                tag: CLAIM_BAND_CLEAR,
             }],
             "the consuming move clears the band this frame's doors read"
         );
@@ -1899,7 +1899,7 @@ mod tests {
             code,
             vec![Op::TagNew {
                 dst: Slot::body(7),
-                tag: super::super::shape::CLAIM_BAND_CLEAR,
+                tag: CLAIM_BAND_CLEAR,
             }],
             "the pinned transfer spends the site's establishment"
         );
@@ -1938,7 +1938,7 @@ mod tests {
             code,
             vec![Op::TagNew {
                 dst: Slot::body(7),
-                tag: super::super::shape::CLAIM_BAND_CLEAR,
+                tag: CLAIM_BAND_CLEAR,
             }],
             "the moved claim's own band spends; the anchor's stays"
         );
@@ -2019,7 +2019,7 @@ mod tests {
             code,
             vec![Op::TagNew {
                 dst: Slot::body(10),
-                tag: super::super::shape::CLAIM_BAND_CLEAR,
+                tag: CLAIM_BAND_CLEAR,
             }],
             "a pinned copy transfers the claim and spends its band"
         );
@@ -2039,7 +2039,7 @@ mod tests {
                 },
                 Op::TagNew {
                     dst: Slot::body(10),
-                    tag: super::super::shape::CLAIM_BAND_CLEAR,
+                    tag: CLAIM_BAND_CLEAR,
                 },
             ],
             "the exit fires the transferred claim exactly once"

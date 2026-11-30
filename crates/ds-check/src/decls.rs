@@ -526,6 +526,224 @@ where
     build_over(package, asts, resolutions, None).expect("a fresh build carries no serve to drift")
 }
 
+/// One linked impl row's trait def over this compile's tables: the
+/// provenance route. A package-declared or linked trait resolves through
+/// the foreign registrations (the consumer never resolves it over its own
+/// same-named declarations); an ambient-flagged row resolves through the
+/// ambient registry alone — the compile unit's own leading member (the
+/// reserved `@std` core) declares the same trait under the same name, the
+/// universe's trait registry admitting one declaration per label per
+/// compose-first ambient, so the name over the leading member IS the
+/// shared identity both sides ambient-declared. The route answers only a
+/// def the leading member itself owns: a same-named declaration in any
+/// later file (or a foreign registration) never captures the crossing — a
+/// label the leading member does not hold leaves the row out, and its
+/// dispatch sites then refuse loudly for want of the instance.
+fn linked_impl_trait_def(
+    package: &Package,
+    decls: &Decls,
+    fact: &crate::import::ImplFact,
+) -> Option<DefId> {
+    if fact.ambient_trait {
+        let ambient_file = package.files().next();
+        package
+            .lookup_type(&fact.trait_name)
+            .filter(|&def| Some(package.def(def).span.file) == ambient_file)
+    } else {
+        decls.foreign_type_names.get(&fact.trait_name).copied()
+    }
+}
+
+/// One linked trait impl row's declaration over this compile's tables:
+/// the head resolves through the minted atoms, the trait through the
+/// resolved def, the row's overlap resolving by package identity in
+/// fixed layers — the root package's own impl over every dependency's,
+/// an origin impl over a third party's, two impls no layer separates
+/// refusing with both packages named. The losing rows leave the solved
+/// tables and every shadowing warns, but a loser whose own artifact
+/// statically exercises the head refuses — its baked instance words
+/// would keep its behavior under the winner.
+#[allow(clippy::too_many_lines)]
+fn declare_linked_impl(
+    package: &Package,
+    decls: &mut Decls,
+    diags: &mut Vec<Diagnostic>,
+    fact: &crate::import::ImplFact,
+    trait_def: DefId,
+    trait_id: TraitId,
+) {
+    if let Some(diag) = sealed_row_refusal(package, decls, trait_def, fact) {
+        diags.push(diag);
+        return;
+    }
+    let Some((head, _)) = foreign_field_type(
+        &mut MintCtx {
+            package,
+            forcing: Vec::new(),
+        },
+        fact.head.clone(),
+        fact.span,
+        decls,
+    ) else {
+        return;
+    };
+    let Some(solved) = decls.universe.solve(&head).ok() else {
+        return;
+    };
+    let origin_positions = origin_positions_of(package, decls, trait_def, solved);
+    // The election runs per vocabulary slot: a row in another slot
+    // (a named impl beside an unnamed one, or two distinct names)
+    // never conflicts with this row — each stays selectable in its
+    // own vocabulary.
+    let slot = fact.name.as_deref();
+    let layer = |position: u32| {
+        if origin_positions.contains(&position) { ImplLayer::Origin } else { ImplLayer::ThirdParty }
+    };
+    let fact_layer = layer(fact.link);
+    let mut sides: Vec<LinkSide> = Vec::new();
+    for id in decls
+        .instances
+        .overlapping(&mut decls.universe, trait_id, solved)
+    {
+        if decls.instances.name(id) != slot {
+            continue;
+        }
+        if let Some(&span) = decls.instance_impls.get(&id) {
+            match sides.iter_mut().find(|side| side.span == Some(span)) {
+                Some(side) => side.rows.push(id),
+                None => sides.push(LinkSide {
+                    layer: ImplLayer::Root,
+                    pkg: None,
+                    exercised: false,
+                    span: Some(span),
+                    ptr: None,
+                    rows: vec![id],
+                }),
+            }
+        } else if let Some(link) = decls.linked_impls.get(&id) {
+            let ptr = Arc::as_ptr(link) as usize;
+            match sides.iter_mut().find(|side| side.ptr == Some(ptr)) {
+                Some(side) => side.rows.push(id),
+                None => sides.push(LinkSide {
+                    layer: layer(link.position),
+                    pkg: Some(link.pkg.clone()),
+                    exercised: link.exercised,
+                    span: None,
+                    ptr: Some(ptr),
+                    rows: vec![id],
+                }),
+            }
+        }
+    }
+    let outcome = if sides.is_empty() {
+        LinkOutcome::Declare
+    } else if sides.iter().any(|side| side.layer == ImplLayer::Root) {
+        LinkOutcome::Loses(impl_side_spell(None))
+    } else if let Some(rival) = sides.iter().find(|side| side.layer == ImplLayer::Origin) {
+        if fact_layer == ImplLayer::Origin {
+            LinkOutcome::Refuses(vec![rival.clone()])
+        } else {
+            LinkOutcome::Loses(impl_side_spell(rival.pkg.as_deref()))
+        }
+    } else if fact_layer == ImplLayer::ThirdParty {
+        LinkOutcome::Refuses(sides.clone())
+    } else {
+        LinkOutcome::Wins(sides.clone())
+    };
+    match outcome {
+        LinkOutcome::Declare => {
+            let name = fact.name.as_ref().map(|n| Arc::from(n.as_str()));
+            let decl = InstanceDecl::new(trait_id, head).with_name(name);
+            match decls.instances.declare(&mut decls.universe, &decl) {
+                Ok(ids) => {
+                    for id in ids {
+                        decls.linked_impls.insert(
+                            id,
+                            Arc::new(ForeignImplLink {
+                                position: fact.link,
+                                members: fact.members.clone(),
+                                pkg: fact.pkg.clone(),
+                                exercised: fact.exercised,
+                            }),
+                        );
+                    }
+                },
+                Err(err) => diags.push(linked_instance_diag(&decls.universe, &err, fact)),
+            }
+        },
+        LinkOutcome::Wins(losers) => {
+            for loser in &losers {
+                for id in &loser.rows {
+                    decls.instances.shadow(*id);
+                }
+                let Some(loser_pkg) = &loser.pkg else {
+                    continue;
+                };
+                if loser.exercised {
+                    diags.push(shadowed_exercised_diag(loser_pkg, fact));
+                } else {
+                    diags.push(
+                        Diagnostic::warning(
+                            ErrorCode::LinkShadowedImpl,
+                            format!(
+                                "{} shadows {}'s impl of `{}` for `{}`; drop {}'s impl to adopt \
+                                 it, or keep the current selection",
+                                impl_side_spell(Some(&fact.pkg)),
+                                loser_pkg,
+                                fact.trait_name,
+                                crate::import::render_word(&fact.head),
+                                loser_pkg,
+                            ),
+                        )
+                        .with_primary(fact.span, "the shadowing impl"),
+                    );
+                }
+            }
+        },
+        LinkOutcome::Loses(winner) => {
+            if fact.exercised {
+                diags.push(shadowed_exercised_diag(&fact.pkg, fact));
+            } else {
+                diags.push(
+                    Diagnostic::warning(
+                        ErrorCode::LinkShadowedImpl,
+                        format!(
+                            "{} is shadowed: {} takes the head; drop {}'s impl to adopt it, or \
+                             keep the current selection",
+                            impl_side_spell(Some(&fact.pkg)),
+                            winner,
+                            fact.pkg,
+                        ),
+                    )
+                    .with_primary(fact.span, "the shadowed impl"),
+                );
+            }
+        },
+        LinkOutcome::Refuses(rivals) => {
+            let rivals = rivals
+                .iter()
+                .filter_map(|side| side.pkg.as_deref())
+                .collect::<Vec<&str>>()
+                .join("`, `");
+            diags.push(
+                Diagnostic::error(
+                    ErrorCode::LinkLayerConflict,
+                    format!(
+                        "{} and {} both declare impls of `{}` for `{}` in the same layer: no \
+                         package-identity layer separates them, so the link takes neither and \
+                         refuses naming both packages",
+                        fact.pkg,
+                        rivals,
+                        fact.trait_name,
+                        crate::import::render_word(&fact.head),
+                    ),
+                )
+                .with_primary(fact.span, "the refused impl"),
+            );
+        },
+    }
+}
+
 /// [`build`] over a checked-ambient prefix: the pass starts from the
 /// served [`Decls`] (its shared bases installed, its universe empty),
 /// the reserve pass mints every tree's def atoms in the merged walk's
@@ -663,209 +881,13 @@ where
     // refuses — its baked instance words would keep its behavior under
     // the winner.
     for fact in package.linked_impl_facts() {
-        // The row's trait resolves along its provenance route: a
-        // package-declared or linked trait through the foreign
-        // registrations (the consumer never resolves it over its own
-        // same-named declarations), and an ambient-flagged row through
-        // the ambient registry alone — the compile unit's own leading
-        // member (the reserved `@std` core) declares the same trait
-        // under the same name, the universe's trait registry admitting
-        // one declaration per label per compose-first ambient, so the
-        // name over the leading member IS the shared identity both
-        // sides ambient-declared. The route answers only a def the
-        // leading member itself owns: a same-named declaration in any
-        // later file (or a foreign registration) never captures the
-        // crossing — a label the leading member does not hold leaves
-        // the row out, and its dispatch sites then refuse loudly for
-        // want of the instance.
-        let resolved = if fact.ambient_trait {
-            let ambient_file = package.files().next();
-            package
-                .lookup_type(&fact.trait_name)
-                .filter(|&def| Some(package.def(def).span.file) == ambient_file)
-        } else {
-            decls.foreign_type_names.get(&fact.trait_name).copied()
-        };
-        let Some(trait_def) = resolved else {
+        let Some(trait_def) = linked_impl_trait_def(package, &decls, fact) else {
             continue;
         };
         let Some(&trait_id) = decls.traits.get(&trait_def) else {
             continue;
         };
-        if let Some(diag) = sealed_row_refusal(package, &decls, trait_def, fact) {
-            diags.push(diag);
-            continue;
-        }
-        let Some((head, _)) = foreign_field_type(
-            &mut MintCtx {
-                package,
-                forcing: Vec::new(),
-            },
-            fact.head.clone(),
-            fact.span,
-            &mut decls,
-        ) else {
-            continue;
-        };
-        let Some(solved) = decls.universe.solve(&head).ok() else {
-            continue;
-        };
-        let origin_positions = origin_positions_of(package, &decls, trait_def, solved);
-        // The election runs per vocabulary slot: a row in another slot
-        // (a named impl beside an unnamed one, or two distinct names)
-        // never conflicts with this row — each stays selectable in its
-        // own vocabulary.
-        let slot = fact.name.as_deref();
-        let layer = |position: u32| {
-            if origin_positions.contains(&position) {
-                ImplLayer::Origin
-            } else {
-                ImplLayer::ThirdParty
-            }
-        };
-        let fact_layer = layer(fact.link);
-        let mut sides: Vec<LinkSide> = Vec::new();
-        for id in decls
-            .instances
-            .overlapping(&mut decls.universe, trait_id, solved)
-        {
-            if decls.instances.name(id) != slot {
-                continue;
-            }
-            if let Some(&span) = decls.instance_impls.get(&id) {
-                match sides.iter_mut().find(|side| side.span == Some(span)) {
-                    Some(side) => side.rows.push(id),
-                    None => sides.push(LinkSide {
-                        layer: ImplLayer::Root,
-                        pkg: None,
-                        exercised: false,
-                        span: Some(span),
-                        ptr: None,
-                        rows: vec![id],
-                    }),
-                }
-            } else if let Some(link) = decls.linked_impls.get(&id) {
-                let ptr = Arc::as_ptr(link) as usize;
-                match sides.iter_mut().find(|side| side.ptr == Some(ptr)) {
-                    Some(side) => side.rows.push(id),
-                    None => sides.push(LinkSide {
-                        layer: layer(link.position),
-                        pkg: Some(link.pkg.clone()),
-                        exercised: link.exercised,
-                        span: None,
-                        ptr: Some(ptr),
-                        rows: vec![id],
-                    }),
-                }
-            }
-        }
-        let outcome = if sides.is_empty() {
-            LinkOutcome::Declare
-        } else if sides.iter().any(|side| side.layer == ImplLayer::Root) {
-            LinkOutcome::Loses(impl_side_spell(None))
-        } else if let Some(rival) = sides.iter().find(|side| side.layer == ImplLayer::Origin) {
-            if fact_layer == ImplLayer::Origin {
-                LinkOutcome::Refuses(vec![rival.clone()])
-            } else {
-                LinkOutcome::Loses(impl_side_spell(rival.pkg.as_deref()))
-            }
-        } else if fact_layer == ImplLayer::ThirdParty {
-            LinkOutcome::Refuses(sides.clone())
-        } else {
-            LinkOutcome::Wins(sides.clone())
-        };
-        match outcome {
-            LinkOutcome::Declare => {
-                let name = fact.name.as_ref().map(|n| Arc::from(n.as_str()));
-                let decl = InstanceDecl::new(trait_id, head).with_name(name);
-                match decls.instances.declare(&mut decls.universe, &decl) {
-                    Ok(ids) => {
-                        for id in ids {
-                            decls.linked_impls.insert(
-                                id,
-                                Arc::new(ForeignImplLink {
-                                    position: fact.link,
-                                    members: fact.members.clone(),
-                                    pkg: fact.pkg.clone(),
-                                    exercised: fact.exercised,
-                                }),
-                            );
-                        }
-                    },
-                    Err(err) => diags.push(linked_instance_diag(&decls.universe, &err, fact)),
-                }
-            },
-            LinkOutcome::Wins(losers) => {
-                for loser in &losers {
-                    for id in &loser.rows {
-                        decls.instances.shadow(*id);
-                    }
-                    let Some(loser_pkg) = &loser.pkg else {
-                        continue;
-                    };
-                    if loser.exercised {
-                        diags.push(shadowed_exercised_diag(loser_pkg, fact));
-                    } else {
-                        diags.push(
-                            Diagnostic::warning(
-                                ErrorCode::LinkShadowedImpl,
-                                format!(
-                                    "{} shadows {}'s impl of `{}` for `{}`; drop {}'s impl to \
-                                     adopt it, or keep the current selection",
-                                    impl_side_spell(Some(&fact.pkg)),
-                                    loser_pkg,
-                                    fact.trait_name,
-                                    crate::import::render_word(&fact.head),
-                                    loser_pkg,
-                                ),
-                            )
-                            .with_primary(fact.span, "the shadowing impl"),
-                        );
-                    }
-                }
-            },
-            LinkOutcome::Loses(winner) => {
-                if fact.exercised {
-                    diags.push(shadowed_exercised_diag(&fact.pkg, fact));
-                } else {
-                    diags.push(
-                        Diagnostic::warning(
-                            ErrorCode::LinkShadowedImpl,
-                            format!(
-                                "{} is shadowed: {} takes the head; drop {}'s impl to adopt it, \
-                                 or keep the current selection",
-                                impl_side_spell(Some(&fact.pkg)),
-                                winner,
-                                fact.pkg,
-                            ),
-                        )
-                        .with_primary(fact.span, "the shadowed impl"),
-                    );
-                }
-            },
-            LinkOutcome::Refuses(rivals) => {
-                let rivals = rivals
-                    .iter()
-                    .filter_map(|side| side.pkg.as_deref())
-                    .collect::<Vec<&str>>()
-                    .join("`, `");
-                diags.push(
-                    Diagnostic::error(
-                        ErrorCode::LinkLayerConflict,
-                        format!(
-                            "{} and {} both declare impls of `{}` for `{}` in the same layer: no \
-                             package-identity layer separates them, so the link takes neither and \
-                             refuses naming both packages",
-                            fact.pkg,
-                            rivals,
-                            fact.trait_name,
-                            crate::import::render_word(&fact.head),
-                        ),
-                    )
-                    .with_primary(fact.span, "the refused impl"),
-                );
-            },
-        }
+        declare_linked_impl(package, &mut decls, &mut diags, fact, trait_def, trait_id);
     }
     // The linked inherent impls install after every foreign type minted
     // and the trait rows above: each member row keys onto the method id

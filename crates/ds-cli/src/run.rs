@@ -54,6 +54,8 @@ fn provide_platform(registry: &mut ModuleRegistry) {
 
 /// The `ds run` surface: one module or source file, one entry name, and
 /// the string arguments the program reads through `args()`.
+// the boolean command flags are clap's own surface shape
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// Path to the .dsmod module file or the .ds source file
@@ -77,6 +79,11 @@ pub struct RunArgs {
     /// prints nothing either way)
     #[arg(long)]
     print_result: bool,
+    /// On a host with no readiness driver, serve the completion-shaped
+    /// net ops through the threadpool bridge; where a driver answers,
+    /// the reactor takes the door and this flag is ignored
+    #[arg(long)]
+    threadpool_bridge: bool,
 }
 
 /// Runs one module: the dsmod path mmaps and installs; the source path
@@ -100,18 +107,20 @@ pub fn run(args: &RunArgs) -> Result<ExitCode> {
     // the process arguments stage on the VM once, the `args()` op
     // reading them verbatim whatever the entry
     prepared.vm.set_argv(args.args.clone());
-    // The scheduler's CLI half: `ds run` installs the
-    // platform's reactor, so the std platform's net face parks on a
-    // would-block instead of blocking the drive — the single-thread
+    // The scheduler's CLI half: the one-door install — the platform's
+    // readiness driver where one answers (the epoll driver on Linux,
+    // the tier-1 host), so the std platform's net face parks on a
+    // would-block instead of blocking the drive: the single-thread
     // executor runs the next ready fiber and the reactor bridges the
-    // gap (the epoll driver on Linux, the tier-1 host; a host with no
-    // driver keeps the blocking natives, blocking semantics staying the
-    // embedder's choice). The REPL and dev hosts install the reactor
-    // over the same seam and pump the executor between their own
+    // gap. Where no driver answers, the `--threadpool-bridge` ask
+    // serves the completion-shaped net ops through the bridge, and
+    // without it the blocking natives stand (the precedence the door
+    // itself owns, the embedder's choice). The REPL and dev hosts
+    // share the same door and pump the executor between their own
     // waits (the prompt's reads, the watch windows).
-    if let Some(reactor) = ds_vm::reactor::platform_default() {
-        prepared.vm.install_reactor(reactor);
-    }
+    prepared
+        .vm
+        .install_io_scheduler(ds_vm::reactor::platform_default(), args.threadpool_bridge);
     // the platform's own shutdown door: Linux's signalfd registers as
     // the reactor's own interest, every other host's helper flips the
     // blocking drive's stop flag
@@ -124,8 +133,9 @@ pub fn run(args: &RunArgs) -> Result<ExitCode> {
 /// or freshly compiled — installs through the same deps-first walk
 /// as a package run over the caller's cache handle (the walk's
 /// dep-member artifacts serve warm and store what compiles), then the
-/// run tail as ever: empty argv, the platform reactor, the shutdown
-/// door, the `main` entry.
+/// run tail as ever: empty argv, the scheduler door (no bridge ask: the
+/// driver where one answers, the blocking natives where none does), the
+/// shutdown door, the `main` entry.
 ///
 /// # Errors
 ///
@@ -152,9 +162,11 @@ pub(crate) fn run_test_entry(
         functions,
     };
     prepared.vm.set_argv(Vec::new());
-    if let Some(reactor) = ds_vm::reactor::platform_default() {
-        prepared.vm.install_reactor(reactor);
-    }
+    // the test host asks for no bridge: the driver where one answers,
+    // the blocking natives where none does
+    prepared
+        .vm
+        .install_io_scheduler(ds_vm::reactor::platform_default(), false);
     signals.arm(&mut prepared.vm)?;
     resolve_and_run(&mut prepared, "main", &signals, false)
 }
