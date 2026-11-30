@@ -839,7 +839,7 @@ fn mixed_spellings_agree_when_the_models_match() {
     let error = resolve(
         &root_flat,
         Path::new("."),
-        registry_only(|name, ver| Registry::new(&[lib.clone()]).fetch(name, ver)),
+        registry_only(|name, ver| Registry::new(std::slice::from_ref(&lib)).fetch(name, ver)),
     )
     .expect_err("a flat row beside a wider table disagrees");
     let ResolveError::ArtifactConflict { pinned, found, .. } = &error else {

@@ -2746,7 +2746,7 @@ fn a_second_import_dedups_to_one_inherent_fact_row() {
         "the second surface's identical fact dedups to one row: {facts:?}"
     );
     assert!(
-        facts[0].1.iter().all(|method| method.is_some()),
+        facts[0].1.iter().all(Option::is_some),
         "every member row carries its method id: {:?}",
         facts[0].1
     );

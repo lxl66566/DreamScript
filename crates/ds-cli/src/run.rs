@@ -34,7 +34,13 @@ use ds_vm::{
     platform::Platform,
 };
 
-use crate::{ambient_dsmod, package, run_cache::RunCache, shutdown::ShutdownWatch, source};
+use crate::{
+    ambient_dsmod, package,
+    run_cache::RunCache,
+    shutdown::ShutdownWatch,
+    source,
+    verdict::{EntryVerdict, EntryVerdicts},
+};
 
 /// The CLI is the platform provider: every run installs the
 /// default `std` platform handler (console, fsys, net, time) into its
@@ -147,6 +153,7 @@ pub fn run(args: &RunArgs) -> Result<ExitCode> {
 /// Every refusal the install walk and the drive report.
 pub(crate) fn run_test_entry(
     module: Module,
+    verdicts: EntryVerdicts,
     graph: &package::Graph,
     cache: &RunCache,
 ) -> Result<ExitCode> {
@@ -157,7 +164,7 @@ pub(crate) fn run_test_entry(
     // session shape, so the prefix tier's readers (whose probes fold
     // the package shape) would never serve those files
     let vm = install_package_root(module, graph, cache, None, &name, function_count)?;
-    let mut prepared = PreparedRun { vm, name };
+    let mut prepared = PreparedRun { vm, name, verdicts };
     prepared.vm.set_argv(Vec::new());
     // the test host asks for no bridge: the driver where one answers,
     // the blocking natives where none does
@@ -200,6 +207,18 @@ fn source_or_module(path: &Path) -> Result<FileKind> {
 struct PreparedRun {
     vm: Vm,
     name: String,
+    /// The per-entry verdicts the compile recorded, keyed by the
+    /// callable's name; empty on every path that installs a module
+    /// without its own compile (a hand-built or built artifact), where
+    /// the raw answer words never classify a declared verdict.
+    verdicts: EntryVerdicts,
+}
+
+/// The empty verdict map: the dsmod and built-artifact paths install a
+/// module with no compile of their own, so no declared return type
+/// reaches the drive.
+fn no_verdicts() -> EntryVerdicts {
+    BTreeMap::new()
 }
 
 /// The existing dsmod path: validated read and install. The file is the
@@ -292,7 +311,11 @@ fn run_linked_artifact(args: &RunArgs, module: Module) -> Result<PreparedRun> {
         return Err(error);
     }
     walk.map_err(|error| install_error(&name, function_count, &error))?;
-    Ok(PreparedRun { vm, name })
+    Ok(PreparedRun {
+        vm,
+        name,
+        verdicts: no_verdicts(),
+    })
 }
 
 /// One bare artifact walk demand beyond the shared tier: the checked-in
@@ -349,7 +372,11 @@ fn install_module(module: Module) -> Result<PreparedRun> {
     let mut vm = Vm::new(registry);
     vm.install_dsmod(module)
         .map_err(|error| install_error(&name, function_count, &error))?;
-    Ok(PreparedRun { vm, name })
+    Ok(PreparedRun {
+        vm,
+        name,
+        verdicts: no_verdicts(),
+    })
 }
 
 /// The source path: a package-shaped root (a `ds.pkg` beside the source)
@@ -372,8 +399,9 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
     }
     let cache = RunCache::discover(!args.no_cache, args.no_ambient);
     let prefix = crate::dsi_cache::PrefixCache::discover(!args.no_cache, args.no_ambient);
-    if let Some(module) = cache.lookup(&args.file) {
-        return run_cached(module);
+    if let Some((module, sidecar)) = cache.lookup(&args.file) {
+        let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_else(no_verdicts);
+        return run_cached(module, verdicts);
     }
     let compiled = source::compile(
         &args.file,
@@ -381,7 +409,8 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
         Some(&prefix),
         source::BundleAfter::Keep,
     )?;
-    cache.store(compiled.lowered.module());
+    let sidecar = crate::verdict::encode(&compiled.verdicts);
+    cache.store(compiled.lowered.module(), &sidecar);
     compile_source(compiled)
 }
 
@@ -414,8 +443,9 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     // identities do: a manifest root composes every member of its
     // namespace, and the composed fold re-keys on a sibling edit
     let members = package::root_members(&args.file)?;
-    if let Some(module) = cache.lookup_root(&args.file, &members) {
-        return run_cached_package(module, graph, &cache);
+    if let Some((module, sidecar)) = cache.lookup_root(&args.file, &members) {
+        let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_else(no_verdicts);
+        return run_cached_package(module, verdicts, graph, &cache);
     }
     // the same dep identities, artifact pins, and session shape key the
     // prefix tier: a prefix linked against a dep's old content never
@@ -430,7 +460,8 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     let compiled = package::compile_root(&args.file, graph, script, Some(&prefix), Some(&cache))?;
     let name = compiled.name.clone();
     let function_count = compiled.lowered.functions().len();
-    cache.store(compiled.lowered.module());
+    let sidecar = crate::verdict::encode(&compiled.verdicts);
+    cache.store(compiled.lowered.module(), &sidecar);
     let vm = install_package_root(
         compiled.lowered.into_module(),
         graph,
@@ -439,7 +470,11 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
         &name,
         function_count,
     )?;
-    Ok(PreparedRun { vm, name })
+    Ok(PreparedRun {
+        vm,
+        name,
+        verdicts: compiled.verdicts,
+    })
 }
 
 /// Installs one package root — compiled or served from the script cache
@@ -538,30 +573,40 @@ fn install_error_bound(
 /// identities the key folded.
 fn run_cached_package(
     module: Module,
+    verdicts: EntryVerdicts,
     graph: &package::Graph,
     cache: &RunCache,
 ) -> Result<PreparedRun> {
     let name = module.name().to_owned();
     let function_count = module.functions().len();
     let vm = install_package_root(module, graph, cache, Some(cache), &name, function_count)?;
-    Ok(PreparedRun { vm, name })
+    Ok(PreparedRun { vm, name, verdicts })
 }
 
-/// The hit path: install the cached module.
-fn run_cached(module: Module) -> Result<PreparedRun> {
-    install_module(module)
+/// The hit path: install the cached module beside its sidecar's
+/// verdicts.
+fn run_cached(module: Module, verdicts: EntryVerdicts) -> Result<PreparedRun> {
+    let name = module.name().to_owned();
+    let function_count = module.functions().len();
+    let mut registry = ModuleRegistry::new();
+    provide_platform(&mut registry);
+    let mut vm = Vm::new(registry);
+    vm.install_dsmod(module)
+        .map_err(|error| install_error(&name, function_count, &error))?;
+    Ok(PreparedRun { vm, name, verdicts })
 }
 
 /// Installs one compiled source.
 fn compile_source(compiled: source::CompiledSource) -> Result<PreparedRun> {
     let name = compiled.name.clone();
     let function_count = compiled.lowered.functions().len();
+    let verdicts = compiled.verdicts;
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
     vm.install_dsmod(compiled.lowered.into_module())
         .map_err(|error| install_error(&name, function_count, &error))?;
-    Ok(PreparedRun { vm, name })
+    Ok(PreparedRun { vm, name, verdicts })
 }
 
 /// Resolves the entry, runs it, and answers the run's outcome — with
@@ -636,6 +681,11 @@ fn resolve_and_drive(
             prepared.name
         ));
     }
+    let verdict = prepared
+        .verdicts
+        .get(entry)
+        .cloned()
+        .unwrap_or(EntryVerdict::Data);
     match prepared.vm.run(&prepared.name, entry, &[]) {
         Ok(answer) => match answer.as_slice() {
             // the failure tags and the checked read's `none` member ride
@@ -664,25 +714,82 @@ fn resolve_and_drive(
                     "the run halted on an unhandled utf8 failure (the message is on stdout)"
                 ))
             },
-            // The `none` member of a checked read is a plain result: print
-            // its name under the switch, never the platform reservation's
-            // raw id.
-            [Value::Tag(tag), ..] if *tag == PLATFORM_NONE => {
-                if print_result {
-                    println!("none");
-                }
-                Ok(ExitCode::SUCCESS)
-            },
-            // the unit answer rides the inert `I64(0)` word and stays
-            // silent whatever the switch says
-            [Value::I64(0)] => Ok(ExitCode::SUCCESS),
             _ => {
-                if print_result {
-                    for value in answer.as_slice() {
-                        print_value(value);
+                // The declared verdict's arms: a landed failure member
+                // renders exactly the folded script entry's own report —
+                // the failure line on stdout plus the armed error trace,
+                // exit 1 — and a declared int answer is the exit code.
+                // Everything else falls through to the answer switch's
+                // shared tail below.
+                if let EntryVerdict::Failure { tagged, members } = &verdict {
+                    let landed = match (tagged, answer.as_slice().first()) {
+                        // a wider return's answer carries its head tag
+                        // word: the landed member is the one it names
+                        (true, Some(Value::Tag(id))) => members
+                            .iter()
+                            .find(|member| member.id == Some(*id))
+                            .cloned(),
+                        // a single-member return's answer is the member's
+                        // own words (the elided discriminant): the one
+                        // declared member is the landed one
+                        (false, _) => members.first().cloned(),
+                        (true, _) => None,
+                    };
+                    if let Some(member) = landed
+                        && let Some(line) = crate::verdict::failure_line(
+                            &prepared.vm,
+                            answer.as_slice(),
+                            &member,
+                            *tagged,
+                        )
+                    {
+                        println!("{line}");
+                        print_error_trace(&prepared.vm);
+                        return Err(anyhow!(
+                            "the run halted on an unhandled {} failure (the message is on stdout)",
+                            member.note()
+                        ));
                     }
                 }
-                Ok(ExitCode::SUCCESS)
+                match verdict {
+                    EntryVerdict::Int => {
+                        if print_result {
+                            for value in answer.as_slice() {
+                                print_value(value);
+                            }
+                        }
+                        // the declared int answer is the exit code, a
+                        // value outside 0..=255 clamping to 255
+                        let code = match answer.as_slice() {
+                            [Value::I64(code), ..] => u8::try_from(*code).unwrap_or(u8::MAX),
+                            _ => u8::MAX,
+                        };
+                        Ok(ExitCode::from(code))
+                    },
+                    EntryVerdict::Unit => Ok(ExitCode::SUCCESS),
+                    _ => match answer.as_slice() {
+                        // The `none` member of a checked read is a plain
+                        // result: print its name under the switch, never
+                        // the platform reservation's raw id.
+                        [Value::Tag(tag), ..] if *tag == PLATFORM_NONE => {
+                            if print_result {
+                                println!("none");
+                            }
+                            Ok(ExitCode::SUCCESS)
+                        },
+                        // the unit answer rides the inert `I64(0)` word
+                        // and stays silent whatever the switch says
+                        [Value::I64(0)] => Ok(ExitCode::SUCCESS),
+                        _ => {
+                            if print_result {
+                                for value in answer.as_slice() {
+                                    print_value(value);
+                                }
+                            }
+                            Ok(ExitCode::SUCCESS)
+                        },
+                    },
+                }
             },
         },
         Err(Trap::Exit { code }) => {

@@ -552,7 +552,7 @@ impl Objects {
                 },
                 Object::Str(_) | Object::Bytes(_) => Vec::new(),
             };
-            let words: &[Value] = if owned.is_empty() { &spill } else { &owned };
+            let words: &[Value] = if owned.is_empty() { spill } else { &owned };
             // the block's death hook (the payload's own drop glue) runs,
             // then the memory pools for the next compatible allocation
             self.heap.rc_dispose::<Object>(header);

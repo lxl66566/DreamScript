@@ -355,8 +355,19 @@ fn pub_import_selects_the_reexported_surface_through_the_middle_package() {
         .expect("the example copies in as the entry");
 
     let entry = root.join("app.ds");
+    let out = ds()
+        .arg("run")
+        .arg("--print-result")
+        .arg(&entry)
+        .output()
+        .expect("the binary runs");
     assert_eq!(
-        run_ok(ds().arg("run").arg("--print-result").arg(&entry)),
+        out.status.code(),
+        Some(87),
+        "the entry's declared int answer is its verdict: {out:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).into_owned(),
         "hi\n87\n",
         "the re-exported callable, const, and struct answer beside the middle package's own member"
     );

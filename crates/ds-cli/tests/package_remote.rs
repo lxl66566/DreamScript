@@ -147,6 +147,22 @@ fn ds(cache: &Path, registry: &str, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+/// `ds` answering the exit code: a written main's int verdict is the
+/// code its answer names.
+fn ds_code(cache: &Path, registry: &str, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", cache)
+        .env("DS_REGISTRY", registry)
+        .args(args)
+        .output()
+        .expect("the ds binary runs");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
 /// The root fixture tree, beside whose entry file the manifest sits.
 fn write_root(work: &Path, lib_id: Hash128) -> PathBuf {
     let root = work.join("root");
@@ -179,8 +195,12 @@ fn a_git_remote_registry_fills_a_cold_store_run() {
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
 
-    let (ok, out, err) = ds(cache.path(), &url, &["run", "--print-result", entry]);
-    assert!(ok, "the remote-filled run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(cache.path(), &url, &["run", "--print-result", entry]);
+    assert_eq!(
+        code,
+        Some(42),
+        "the remote-filled run answers its verdict (stderr: {err})"
+    );
     assert_eq!(out, "42\n", "the run calls through the fetched graph");
     assert!(
         cache

@@ -683,7 +683,7 @@ impl Parse {
                 state.drift(
                     start,
                     state.line.len(),
-                    format!("expected a segment after `{name}.`",),
+                    format!("expected a segment after `{name}.`"),
                 );
                 return;
             }
@@ -1170,7 +1170,7 @@ impl Parse {
             .artifacts
             .insert(key.to_owned(), ArtifactModel {
                 ver,
-                targets: BTreeMap::from([(target_text.to_owned(), hash)]),
+                targets: BTreeMap::from([(target_text.clone(), hash)]),
             })
             .is_some()
         {
@@ -1212,7 +1212,7 @@ impl Parse {
         let Ok((value, value_span)) = state.string() else {
             return;
         };
-        let ver = match Version::parse(&value) {
+        let ver = match Version::parse(value) {
             Ok(ver) => ver,
             Err(error) => {
                 Self::version_drift(state, value_span, &error);
@@ -1266,7 +1266,7 @@ impl Parse {
         let Ok((hash_text, hash_span)) = state.string() else {
             return;
         };
-        let Ok(hash) = parse_hash(&hash_text) else {
+        let Ok(hash) = parse_hash(hash_text) else {
             state.drift(
                 hash_span.0,
                 hash_span.1,
@@ -1918,7 +1918,7 @@ mod tests {
                 "sort by name",
             ),
             (
-                concat!("name = \"app\"\nversion = \"1.0.0\"\n\n[artifacts.m]\npath = \"../m\"\n",),
+                "name = \"app\"\nversion = \"1.0.0\"\n\n[artifacts.m]\npath = \"../m\"\n",
                 "grammar is `ver` alone",
             ),
             (

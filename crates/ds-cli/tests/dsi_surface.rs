@@ -102,6 +102,22 @@ fn ds(cache: &Path, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+/// `ds` answering the exit code: a written main's int verdict is the
+/// code its answer names.
+fn ds_code(cache: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", cache)
+        .env_remove("DS_REGISTRY")
+        .args(args)
+        .output()
+        .expect("the ds binary runs");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
 /// Every artifact below one cache segment (say `ir/bytecode`), grouped by
 /// extension stem: the `.dsmod` and `.dsi` families' landing shape.
 fn artifacts_under(dir: &Path) -> Vec<PathBuf> {
@@ -145,12 +161,12 @@ fn fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
 fn a_package_run_caches_the_dep_dsi_beside_its_dsmod() {
     let (app, _lib, cache) = fixture("beside");
     let entry = app.join("main.ds");
-    let (ok, out, err) = ds(&cache, &[
+    let (code, out, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("utf-8 path"),
     ]);
-    assert!(ok, "the run succeeds (stderr: {err})");
+    assert_eq!(code, Some(42), "the run answers its verdict: {err}");
     assert_eq!(out, "42\n", "the fixture's answer");
 
     let bytecode = cache.join("ir").join("bytecode");
@@ -178,12 +194,12 @@ fn a_package_run_caches_the_dep_dsi_beside_its_dsmod() {
         "the .dsi sits beside the dep's dsmod under one key: {dsi:?} vs {dsmods:?}"
     );
     // the warm run serves the whole graph from disk, answer unchanged
-    let (ok, warm, err) = ds(&cache, &[
+    let (code, warm, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("utf-8 path"),
     ]);
-    assert!(ok, "the warm run succeeds (stderr: {err})");
+    assert_eq!(code, Some(42), "the warm run answers its verdict: {err}");
     assert_eq!(warm, out, "the warm answer matches the cold one");
     fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
     fs::remove_dir_all(&cache).expect("the cache removes");
@@ -196,8 +212,8 @@ fn a_package_run_caches_the_dep_dsi_beside_its_dsmod() {
 fn ds_info_serves_the_cached_prefix_and_the_source_alike() {
     let (app, _lib, cache) = fixture("info");
     let entry = app.join("main.ds");
-    let (ok, _, err) = ds(&cache, &["run", entry.to_str().expect("utf-8 path")]);
-    assert!(ok, "the run succeeds (stderr: {err})");
+    let (code, _, err) = ds_code(&cache, &["run", entry.to_str().expect("utf-8 path")]);
+    assert_eq!(code, Some(42), "the run answers its verdict: {err}");
 
     let golden = "pub fn twice(n: int) -> int\n";
     let (ok, warm, err) = ds(&cache, &["info", entry.to_str().expect("utf-8 path")]);
@@ -278,8 +294,8 @@ fn recv(server: &mut Child) -> String {
 fn ds_lsp_hovers_the_linked_name_from_the_cached_dsi() {
     let (app, _lib, cache) = fixture("lsp");
     let entry = app.join("main.ds");
-    let (ok, _, err) = ds(&cache, &["run", entry.to_str().expect("utf-8 path")]);
-    assert!(ok, "the run succeeds (stderr: {err})");
+    let (code, _, err) = ds_code(&cache, &["run", entry.to_str().expect("utf-8 path")]);
+    assert_eq!(code, Some(42), "the run answers its verdict: {err}");
 
     let mut server = Command::new(env!("CARGO_BIN_EXE_ds"))
         .env("DS_CACHE", &cache)
@@ -445,12 +461,12 @@ fn a_mid_session_repin_serves_the_new_surface_without_restart() {
     let entry = app.join("main.ds");
     let (ok, _, err) = ds(&cache, &["save", lib.to_str().expect("utf-8 path")]);
     assert!(ok, "the v1 library saves into the store (stderr: {err})");
-    let (ok, out, err) = ds(&cache, &[
+    let (code, out, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("utf-8 path"),
     ]);
-    assert!(ok, "the v1 run caches the dep's .dsi (stderr: {err})");
+    assert_eq!(code, Some(42), "the v1 run answers its verdict: {err}");
     assert_eq!(out, "42\n");
 
     let mut server = Command::new(env!("CARGO_BIN_EXE_ds"))
@@ -532,12 +548,12 @@ fn a_mid_session_repin_serves_the_new_surface_without_restart() {
     write_pkg(&app, &root_manifest(v2), &[("main.ds", REPIN_ROOT_SOURCE)]);
     let (ok, _, err) = ds(&cache, &["save", lib.to_str().expect("utf-8 path")]);
     assert!(ok, "the v2 library saves into the store (stderr: {err})");
-    let (ok, out, err) = ds(&cache, &[
+    let (code, out, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("utf-8 path"),
     ]);
-    assert!(ok, "the v2 run succeeds (stderr: {err})");
+    assert_eq!(code, Some(42), "the v2 run answers its verdict: {err}");
     assert_eq!(out, "42\n");
 
     // the same session: the changed manifest re-resolves the root, so
@@ -624,12 +640,12 @@ fn ds_lsp_serves_the_cross_package_rename_from_a_path_deps_cached_dsi() {
         &[("main.ds", PATH_ROOT_SOURCE)],
     );
     let entry = app.join("main.ds");
-    let (ok, out, err) = ds(&cache, &[
+    let (code, out, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("utf-8 path"),
     ]);
-    assert!(ok, "the run caches the dep's .dsi (stderr: {err})");
+    assert_eq!(code, Some(21), "the run answers its verdict: {err}");
     assert_eq!(out, "21\n", "the fixture's answer");
 
     let mut server = Command::new(env!("CARGO_BIN_EXE_ds"))
@@ -826,12 +842,12 @@ fn a_registry_deps_rename_refuses_at_the_served_surface() {
         ("use.ds", REG_LIB_USE),
     ]);
     let entry = app.join("main.ds");
-    let (ok, out, err) = ds(&cache, &[
+    let (code, out, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("utf-8 path"),
     ]);
-    assert!(ok, "the run caches the dep's .dsi (stderr: {err})");
+    assert_eq!(code, Some(42), "the run answers its verdict: {err}");
     assert_eq!(out, "42\n", "the fixture's answer");
 
     let mut server = Command::new(env!("CARGO_BIN_EXE_ds"))

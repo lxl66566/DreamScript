@@ -39,15 +39,15 @@ const LIB_MEMBER: &str = concat!(
 );
 
 /// The fixture root's source: imports the ambient and the middle
-/// package's helper member, calls the selected function, prints, and
-/// returns.
+/// package's helper member, calls the selected function, and prints its
+/// answer.
 const ROOT_SOURCE: &str = concat!(
     "import @std/io\n",
     "import @lib/helper (twice)\n",
     "\n",
-    "fn main() -> int {\n",
+    "fn main() -> () {\n",
     "println(\"hi\")\n",
-    "twice(21)\n",
+    "println(\"${twice(21)}\")\n",
     "}\n",
 );
 
@@ -142,6 +142,22 @@ fn test_cache() -> PathBuf {
 /// outcome.
 fn ds(args: &[&str]) -> (bool, String, String) {
     ds_env(&test_cache(), None, args)
+}
+
+/// `ds` answering the exit code instead of the success flag: a written
+/// main's int verdict is the code its answer names, so a run that
+/// drives one pins the answer's own value.
+fn ds_code(args: &[&str]) -> (Option<i32>, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+    command
+        .env("DS_CACHE", test_cache())
+        .env_remove("DS_REGISTRY");
+    let output = command.args(args).output().expect("the ds binary runs");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
 }
 
 /// Runs the built binary against one cache directory and an optional
@@ -1076,8 +1092,8 @@ fn a_multi_member_package_composes_one_module() {
     };
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "a multi-member package run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(13), "the run answers its verdict: {err}");
     assert_eq!(out, "13\n");
 
     let out_path = work.join("app.dsmod");
@@ -1142,7 +1158,7 @@ fn a_multi_member_root_composes_and_rekeys_on_sibling_edits() {
     let work = temp_dir("multi-root");
     let root = work.join("root");
     let manifest = "name = \"app\"\nversion = \"0.1.0\"\n".to_owned();
-    let entry_source = "fn main() -> int {\ntwice(3)\n}\n";
+    let entry_source = "fn main() -> () {\nprintln(\"${twice(3)}\")\n}\n";
     let helper = "pub fn twice(n: int) -> int {\n2 * n\n}\n";
     let members = [("app.ds", entry_source), ("helper.ds", helper)];
     write_pkg(&root, &manifest, &members);
@@ -1292,8 +1308,8 @@ fn a_three_member_root_binds_a_cross_member_impl() {
     ]);
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the three-member root run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(6), "the run answers its verdict: {err}");
     assert_eq!(out, "cell 3\n6\n", "the cross-member impl dispatches");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -1330,8 +1346,8 @@ fn a_whole_package_import_and_an_alias_bind() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the aliased run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(16), "the run answers its verdict: {err}");
     assert_eq!(out, "16\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -1506,8 +1522,8 @@ version = \"0.1.0\"
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the const-facts run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(142), "the run answers its verdict: {err}");
     assert_eq!(
         out,
         "hi
@@ -1566,8 +1582,8 @@ version = \"0.1.0\"
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the alias-qualified const run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(142), "the run answers its verdict: {err}");
     assert_eq!(
         out,
         "hi
@@ -2121,8 +2137,8 @@ fn linked_struct_facts_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the struct-facts run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(34), "the run answers its verdict: {err}");
     // 3 + 6 + 10 + 2 + 8 = 29 through the linked and local spellings, the
     // narrowed arm adding widen(2).n = 2, the match arm adding 0, and the
     // linked `==` chain adding 3 (the equal twin, the differing tags
@@ -2164,8 +2180,8 @@ fn linked_container_word_fields_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the spread run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(13), "the run answers its verdict: {err}");
     // weigh(s) = len([3]) + len(grid) + miss = 1 + 2 + 0 = 3; the sparse
     // twin adds 1 + 2 + 7 = 10 over its filled table; the empty own adds
     // 0 — 13 in all, the run echoing the entry's return after the println
@@ -2217,8 +2233,8 @@ fn linked_named_type_fields_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the fleet run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(37), "the run answers its verdict: {err}");
     // fleet_weight(made) = area(make(3)) 6 + len([make(1)]) 1 + opt(3).n 3
     // + index["k"].n 3 + score(pick(4)) 4 = 17; fleet_weight(own) = 10 + 2
     // + 0 + 0 + score(green) 1 = 13; the reads add 5 + 2 + 0 — 37 in
@@ -2371,8 +2387,8 @@ fn linked_bytes_field_facts_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the bytes-field run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(145), "the run answers its verdict: {err}");
     // total(b) = 3+2 and total(made) = 10+2 open at 17, the == chain adds 2
     // (the equal twin, the differing content answered unequal), the
     // is-narrow adds 10, the match arm adds 3, the enum round adds 2
@@ -2417,8 +2433,8 @@ fn the_tuple_fields_cross_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the tuple-field run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(56), "the run answers its verdict: {err}");
     // the destructure 7, the made pair 30, the own pair 7, the tagged
     // legs 3+1+4, and the consumer-built tagged pair 2+2 — 56 in all,
     // the run echoing the entry's return after the println
@@ -2458,8 +2474,8 @@ fn the_trait_impls_cross_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the trait-impl run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(88), "the run answers its verdict: {err}");
     // the plain site 42, the tail site 42, and the second head's
     // producer-made value 4 — 88 in all, the run echoing the return
     assert_eq!(out, "88\n88\n");
@@ -2500,12 +2516,11 @@ fn the_derived_ambient_trait_impls_cross_and_run() {
         concat!(
             "import @lib (marked)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const m = marked { n: 3, label: \"hi\" }\n",
             "  println(m.show())\n",
             "  println(str(3.show()))\n",
             "  println(marked.to_json(m).to_json())\n",
-            "  0\n",
             "}\n",
         ),
     );
@@ -2621,7 +2636,7 @@ fn the_second_driver_derive_synthesizes_and_crosses() {
             "import @wiredrv (wire, render)\n",
             "import @wireuse (thing)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const t = thing { n: 3, label: \"hi\" }\n",
             "  const d = thing.to_wire(t)\n",
             "  println(render(d))\n",
@@ -2632,7 +2647,6 @@ fn the_second_driver_derive_synthesizes_and_crosses() {
             "  }\n",
             "  const d2 = d.enc_int(7)\n",
             "  println(render(d2))\n",
-            "  0\n",
             "}\n",
         ),
     );
@@ -2736,7 +2750,7 @@ fn the_named_impls_cross_and_select_at_call_sites() {
             "}\n",
         ),
     );
-    let (ok, out, err) = bespoke_run(
+    let (code, out, err) = bespoke_run_code(
         &work,
         &pkg_id,
         concat!(
@@ -2752,7 +2766,11 @@ fn the_named_impls_cross_and_select_at_call_sites() {
             "}\n",
         ),
     );
-    assert!(ok, "the named-impl run exits 0 (stderr: {err})");
+    assert_eq!(
+        code,
+        Some(63),
+        "the named-impl run answers its verdict: {err}",
+    );
     // The plain site 3 over the unnamed row, both selections 30 over
     // the named one — the run echoing the return 63.
     assert_eq!(out, "3 30 30\n63\n");
@@ -2826,17 +2844,33 @@ fn bespoke_pkg_row(tag: &str, member: &str) -> (PathBuf, String) {
 /// One bespoke root over the installed fixture: the run's flattened
 /// outcome.
 fn bespoke_run(work: &Path, pkg_id: &str, source: &str) -> (bool, String, String) {
-    let manifest = format!(
-        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
-         \"blake3:{pkg_id}\" }}\n"
-    );
-    let root = write_root(work, &manifest, source);
-    let entry = root.join("app.ds");
+    let entry = bespoke_root(work, pkg_id, source);
     ds(&[
         "run",
         "--print-result",
         entry.to_str().expect("temp path is UTF-8"),
     ])
+}
+
+/// `bespoke_run` answering the exit code: a written main's int verdict
+/// is the code its answer names.
+fn bespoke_run_code(work: &Path, pkg_id: &str, source: &str) -> (Option<i32>, String, String) {
+    let entry = bespoke_root(work, pkg_id, source);
+    ds_code(&[
+        "run",
+        "--print-result",
+        entry.to_str().expect("temp path is UTF-8"),
+    ])
+}
+
+/// Writes the bespoke root's app tree and answers its entry path.
+fn bespoke_root(work: &Path, pkg_id: &str, source: &str) -> PathBuf {
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(work, &manifest, source);
+    root.join("app.ds")
 }
 
 /// The qualified `Trait::f` spelling crosses the link seam over a
@@ -2867,12 +2901,12 @@ fn the_qualified_trait_spelling_dispatches_over_the_link() {
         ),
     );
     let entry = root.join("app.ds");
-    let (ok, out, err) = ds(&[
+    let (code, out, err) = ds_code(&[
         "run",
         "--print-result",
         entry.to_str().expect("temp path is UTF-8"),
     ]);
-    assert!(ok, "the qualified run exits 0 (stderr: {err})");
+    assert_eq!(code, Some(84), "the run answers its verdict: {err}");
     // the plain site 42, the tail site 42 — the run echoing the return
     assert_eq!(out, "42 42\n84\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
@@ -2911,10 +2945,10 @@ fn the_trait_default_bodies_cross_and_run() {
             "  s.answer()\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const once = 3.answer()\n",
             "  const own = 2.5.answer()\n",
-            "  once + own + weigh(\"x\")\n",
+            "  println(\"${once + own + weigh(\"x\")}\")\n",
             "}\n",
         ),
     );
@@ -3135,10 +3169,10 @@ fn the_consumer_impl_obligations_check_over_a_linked_trait() {
             "  }\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const f: float = 1.5\n",
             "  println(\"${f.need() + f.give()}\")\n",
-            "  f.need() + f.give()\n",
+            "  println(\"${f.need() + f.give()}\")\n",
             "}\n",
         ),
     );
@@ -3297,10 +3331,10 @@ fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
                     "  }}\n",
                     "}}\n",
                     "\n",
-                    "fn main() -> int {{\n",
+                    "fn main() -> () {{\n",
                     "  const f: float = 1.5\n",
                     "  println(\"${{f.need() + f.give()}}\")\n",
-                    "  f.need() + f.give()\n",
+                    "  println(\"${{f.need() + f.give()}}\")\n",
                     "}}\n",
                 ),
                 alias_rows = alias_rows,
@@ -3445,11 +3479,11 @@ fn the_linked_supertraits_cross_and_run() {
             "  x.one()\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const a = grab_derived(5)\n",
             "  const b = grab_base(7)\n",
             "  println(\"${a} ${b}\")\n",
-            "  a + b\n",
+            "  println(\"${a + b}\")\n",
             "}\n",
         ),
     );
@@ -3506,7 +3540,7 @@ fn the_sealed_super_serves_only_where_a_linked_base_impl_stands() {
         let source = format!(
             "import @lib (base, derived)\n\nimpl derived for {head} {{\n  fn two(self) -> int \
              {{\n    99\n  }}\n}}\n\nfn grab(x: derived) -> int {{\n  x.two()\n}}\n\nfn main() -> \
-             int {{\n  const v = grab(5)\n  println(\"${{v}}\")\n  v\n}}\n"
+             () {{\n  const v = grab(5)\n  println(\"${{v}}\")\n  println(\"${{v}}\")\n}}\n"
         );
         let (ok, out, err) = bespoke_run(&work, &pkg_id, &source);
         if served {
@@ -3683,12 +3717,12 @@ fn a_base_bound_call_dispatches_over_a_derived_implemented_receiver() {
         ),
     )
     .expect("the dispatch fixture writes");
-    let (ok, out, err) = ds(&[
+    let (code, out, err) = ds_code(&[
         "run",
         "--print-result",
         path.to_str().expect("temp path is UTF-8"),
     ]);
-    assert!(ok, "the dispatch run exits 0 (stderr: {err})");
+    assert_eq!(code, Some(1), "the dispatch run answers its verdict: {err}");
     assert_eq!(
         out, "1\n1\n",
         "the run dispatches through the generic base body"
@@ -3756,7 +3790,7 @@ fn the_inherent_impls_cross_and_run() {
             "}\n",
         ),
     );
-    let (ok, out, err) = bespoke_run(
+    let (code, out, err) = bespoke_run_code(
         &work,
         &pkg_id,
         concat!(
@@ -3774,7 +3808,11 @@ fn the_inherent_impls_cross_and_run() {
             "}\n",
         ),
     );
-    assert!(ok, "the inherent-impl run exits 0 (stderr: {err})");
+    assert_eq!(
+        code,
+        Some(126),
+        "the inherent-impl run answers its verdict: {err}",
+    );
     // the static spelling's made pair, the value receiver's plain and
     // tail sites, and the producer's own function — 42 each, the run
     // echoing the total
@@ -3807,7 +3845,7 @@ fn the_root_impl_shadows_the_linked_members() {
             "}\n",
         ),
     );
-    let (ok, out, err) = bespoke_run(
+    let (code, out, err) = bespoke_run_code(
         &work,
         &pkg_id,
         concat!(
@@ -3827,7 +3865,11 @@ fn the_root_impl_shadows_the_linked_members() {
             "}\n",
         ),
     );
-    assert!(ok, "the shadowing run exits 0 (stderr: {err})");
+    assert_eq!(
+        code,
+        Some(255),
+        "the shadowing run answers its clamped verdict: {err}",
+    );
     // the root's body answers both sites: 30 * 100
     assert_eq!(out, "3000\n3000\n");
     assert!(
@@ -3921,8 +3963,8 @@ fn linked_signatures_bind_over_an_unselected_type() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the opaque-type run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(10), "the run answers its verdict: {err}");
     assert_eq!(out, "10\n10\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -3989,8 +4031,8 @@ fn linked_enum_facts_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the enum-facts run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(55), "the run answers its verdict: {err}");
     // 15 (own construct + match) + 0 + 1 + 11 (producer scores the
     // producer-made values) + 12 (consumer match over a producer value)
     // + 4 (is-narrowed payload) + 9 (the optional-over-struct answer the
@@ -4029,8 +4071,8 @@ fn linked_tuple_payloads_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the tuple-payload run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(17), "the run answers its verdict: {err}");
     assert_eq!(out, "17\n17\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -4059,8 +4101,8 @@ fn linked_linear_structs_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the linear-struct run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(5), "the run answers its verdict: {err}");
     assert_eq!(out, "5\n5\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -4106,8 +4148,8 @@ fn linked_tag_facts_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the tag-facts run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(9), "the run answers its verdict: {err}");
     // 1 (own construct + match) + 1 + 2 (the producer scores its
     // own values both ways) + 1 (the consumer match over a
     // producer value) + 4 (the is-narrowed member) = 9
@@ -4213,8 +4255,8 @@ fn linked_payloaded_tag_facts_bind_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the payloaded-tag run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(16), "the run answers its verdict: {err}");
     // 6 (the ?-propagated position), p9 (the bare arm's answer), 2 (the
     // qualified case arm), 2 (the is-narrowed position), 4 (the
     // consumer's own match over a producer value) — the two boxed
@@ -4275,7 +4317,7 @@ fn the_payloaded_tag_crossing_serves_warm() {
             "import @std/io\n",
             "import @lib (mk, perr)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const hit = match mk(-4) {\n",
             "    perr { pos } => pos,\n",
             "    n => n,\n",
@@ -4286,7 +4328,7 @@ fn the_payloaded_tag_crossing_serves_warm() {
             "    n => n,\n",
             "  }\n",
             "  println(\"${hit} ${said}\")\n",
-            "  hit + said\n",
+            "  println(\"${hit + said}\")\n",
             "}\n",
         ),
     );
@@ -4372,7 +4414,8 @@ fn the_deinit_bodies_cross_and_run() {
     // the re-store's displaced value fires in-body; the survivors (the
     // re-stored binding, the transferred one, the tuple's element) fire
     // at the frame's exit, once each
-    assert_eq!(out, "dying 1\nlived 13\ndying 2\ndying 4\ndying 5\n");
+    // the declared int answer prints under the switch beside the fires
+    assert_eq!(out, "dying 1\nlived 13\ndying 2\ndying 4\ndying 5\n0\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
@@ -4428,7 +4471,8 @@ fn the_deinit_crossing_serves_warm() {
 
     let (ok, cold, err) = ds_debug(&cache, &["run", "--print-result", entry]);
     assert!(ok, "the cold run succeeds (stderr: {err})");
-    assert_eq!(cold, "held 7\ndying 7\n");
+    // the declared int answer prints under the switch beside the fires
+    assert_eq!(cold, "held 7\ndying 7\n0\n");
     assert!(err.contains("ds run cache: miss"), "the root misses: {err}");
     assert_eq!(
         err.matches("ds dep cache: miss").count(),
@@ -4505,7 +4549,7 @@ fn the_generic_deinit_struct_keeps_its_selection_refusal() {
             "import @lib (gcell)\n",
             "\n",
             "fn main() -> int {\n",
-            "7\n",
+            "0\n",
             "}\n",
         ),
     );
@@ -4639,14 +4683,13 @@ fn the_json_face_binds_at_the_std_declaring_root() {
             "  }\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  println(dig(parse_json(\"42\")))\n",
             "  println(dig(parse_json(\"[ oops\")))\n",
             "  println(dig(json_int(value: 3)))\n",
             "  println(json_null.to_json())\n",
             "  println(str(qual(parse_json(\"7\"))))\n",
             "  println(str(parse_json(\"{}\") is json))\n",
-            "  0\n",
             "}\n",
         ),
     )
@@ -4708,7 +4751,7 @@ fn the_json_derive_synthesizes_at_the_std_declaring_root() {
             "  }\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const p = point { x: 3, label: \"hi\" }\n",
             "  println(point.to_json(p).to_json())\n",
             "  match roundtrip(\"{\\\"x\\\":7,\\\"label\\\":\\\"yo\\\"}\") {\n",
@@ -4716,7 +4759,6 @@ fn the_json_derive_synthesizes_at_the_std_declaring_root() {
             "    s => println(s),\n",
             "  }\n",
             "  println(json.default().to_json())\n",
-            "  0\n",
             "}\n",
         ),
     )
@@ -4756,7 +4798,7 @@ const BOX_FACE_APP: &str = concat!(
     "  to_json(doc)\n",
     "}\n",
     "\n",
-    "fn main() -> int {\n",
+    "fn main() -> () {\n",
     "  match boundary(\"{ \\\"a\\\": 1 }\") {\n",
     "    box_err { payload, msg } => println(\"boxed ${msg}\"),\n",
     "    s => println(s),\n",
@@ -4772,7 +4814,6 @@ const BOX_FACE_APP: &str = concat!(
     "  }\n",
     "  const aliased: any_err = parse_err(pos: 0)\n",
     "  println(render(aliased))\n",
-    "  0\n",
     "}\n",
 );
 
@@ -4868,13 +4909,12 @@ fn the_datetime_face_binds_at_the_std_declaring_root() {
         concat!(
             "import @std (datetime, utc_datetime, datetime_str)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const t = utc_datetime(0)\n",
             "  println(datetime_str(t))\n",
             "  println(\"${t.year}-${t.month}-${t.day} wd ${t.weekday}\")\n",
             "  const zero: datetime = utc_datetime(0)\n",
             "  println(str(zero.weekday))\n",
-            "  0\n",
             "}\n",
         ),
     )
@@ -4929,14 +4969,13 @@ fn the_root_impl_member_shadows_the_linked_one_with_the_warning() {
             "  fn of(n: int) -> perr { perr(pos: 0 - n) }\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const p = perr.of(5)\n",
             "  println(str(p.pos))\n",
             "  match mk(-2) {\n",
             "    perr { pos } => println(\"e${pos}\"),\n",
             "    n => println(\"${n}\"),\n",
             "  }\n",
-            "  0\n",
             "}\n",
         ),
     );
@@ -4982,8 +5021,8 @@ fn an_empty_linked_enum_binds_its_name() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the empty-enum name solves (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(7), "the empty-enum name solves: {err}");
     assert_eq!(out, "7\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -5130,8 +5169,8 @@ fn an_impl_over_a_linked_type_dispatches() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the impl-over-linked-type run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(5), "the run answers its verdict: {err}");
     assert_eq!(out, "5\n5\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -5180,8 +5219,8 @@ fn the_alias_bodies_and_the_subset_union_cross() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the richer-words run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(33), "the run answers its verdict: {err}");
     // tally(made) = 6 (green), the subset match adds 20, head_of adds
     // 3, the chain list's len 2, and the string-narrowed either adds
     // 2 — 33 in all, the run echoing the entry's return after the
@@ -5229,8 +5268,8 @@ fn comptime_reflection_reads_a_linked_type() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the reflection run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(10), "the run answers its verdict: {err}");
     // cell carries seven fields; shade's entry carries one record per
     // case (red, green, blue)
     assert_eq!(out, "cell 7 3\n10\n");
@@ -5305,12 +5344,16 @@ fn a_plain_script_beside_no_manifest_runs_as_today() {
     fs::create_dir_all(&dir).expect("the dir creates");
     let source = dir.join("main.ds");
     fs::write(&source, "fn main() -> int {\n7\n}\n").expect("the source writes");
-    let (ok, out, err) = ds(&[
+    let (code, out, err) = ds_code(&[
         "run",
         "--print-result",
         source.to_str().expect("temp path is UTF-8"),
     ]);
-    assert!(ok, "the plain script runs (stderr: {err})");
+    assert_eq!(
+        code,
+        Some(7),
+        "the plain script runs and answers its verdict: {err}",
+    );
     assert_eq!(out, "7\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -5617,8 +5660,8 @@ fn a_bumped_dep_rekeys_the_served_root() {
         concat!(
             "import @wscale (scale)\n",
             "\n",
-            "fn main() -> int {\n",
-            "scale(21)\n",
+            "fn main() -> () {\n",
+            "println(\"${scale(21)}\")\n",
             "}\n",
         ),
     )]);
@@ -5807,8 +5850,8 @@ fn a_bumped_dep_rekeys_the_served_prefix() {
         concat!(
             "import @wscale (scale)\n",
             "\n",
-            "fn main() -> int {\n",
-            "scale(21)\n",
+            "fn main() -> () {\n",
+            "println(\"${scale(21)}\")\n",
             "}\n",
         ),
     )]);
@@ -5934,7 +5977,7 @@ fn a_linked_facts_root_serves_the_prefix_across_runs() {
             "import @facts (limit, bump)\n",
             "import @shapes (cell, make, area, tone, quiet, loud, pick, score)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const c = make(limit)\n",
             "  const d = bump(c.n)\n",
             "  const t: tone = loud(d)\n",
@@ -5943,7 +5986,7 @@ fn a_linked_facts_root_serves_the_prefix_across_runs() {
             "    loud(v) => v,\n",
             "  }\n",
             "  println(\"${area(c)} ${d} ${score(pick(3)) + local}\")\n",
-            "  area(c) + d + local\n",
+            "  println(\"${area(c) + d + local}\")\n",
             "}\n",
         ),
     );
@@ -5992,9 +6035,8 @@ const ARTIFACT_SOURCE: &str = concat!(
     "\n",
     "extern fn str_int (n: int) -> string\n",
     "\n",
-    "fn main() -> int {\n",
+    "fn main() -> () {\n",
     "println(str_int(42))\n",
-    "0\n",
     "}\n",
 );
 
@@ -6154,9 +6196,8 @@ fn a_declared_std_dep_serves_the_default_install() {
         concat!(
             "import @std (println)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  println(\"hi!\".to_upper())\n",
-            "  0\n",
             "}\n",
         ),
     );
@@ -6223,9 +6264,8 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         concat!(
             "import @std (println)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  println(\"core\".to_upper())\n",
-            "  0\n",
             "}\n",
         ),
     );
@@ -6248,7 +6288,7 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
     let residue = concat!(
         "import @std (row, config, response, urls)\n",
         "\n",
-        "fn main() -> int {\n",
+        "fn main() -> () {\n",
         "  var rows: row = map[string, string]()\n",
         "  rows.set(\"a\", \"1\")\n",
         "  const c = config { host: \"localhost\", port: 8080, retries: 3 }\n",
@@ -6262,7 +6302,6 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         "    println(u)\n",
         "  }\n",
         "  println(\"${c.host} ${c.retries} ${rows.len()} ${urls.len()}\")\n",
-        "  0\n",
         "}\n",
     );
     let root = write_root(
@@ -6426,7 +6465,7 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
         concat!(
             "import @std (row, config, response, urls)\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  var rows: row = map[string, string]()\n",
             "  rows.set(\"a\", \"1\")\n",
             "  const c = config { host: \"localhost\", port: 8080, retries: 3 }\n",
@@ -6440,7 +6479,6 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
             "    println(u)\n",
             "  }\n",
             "  println(\"${c.host} ${c.retries} ${rows.len()} ${urls.len()}\")\n",
-            "  0\n",
             "}\n",
         ),
     )
@@ -6561,12 +6599,11 @@ fn an_undeclaring_graph_keeps_the_merged_ambient_reading() {
     let source = concat!(
         "import @std (response)\n",
         "\n",
-        "fn main() -> int {\n",
+        "fn main() -> () {\n",
         "  const cfg = config { host: \"localhost\", port: 8080, retries: 3 }\n",
         "  var rows: row = map[string, string]()\n",
         "  rows.set(\"a\", \"1\")\n",
         "  println(\"${cfg.host} ${cfg.retries} ${rows.len()}\")\n",
-        "  0\n",
         "}\n",
     );
     let root = write_root(&work, "name = \"app\"\nversion = \"0.1.0\"\n", source);
@@ -6735,7 +6772,7 @@ fn the_std_linked_surface_tiers_refuse() {
             "import @std (parse_json)\n",
             "\n",
             "fn main() -> int {\n",
-            "7\n",
+            "0\n",
             "}\n",
         ),
     );
@@ -6760,7 +6797,7 @@ fn the_std_linked_surface_tiers_refuse() {
             "import @std (open_file)\n",
             "\n",
             "fn main() -> int {\n",
-            "7\n",
+            "0\n",
             "}\n",
         ),
     );
@@ -6869,8 +6906,8 @@ fn a_pub_import_reexport_crosses_the_middle_package() {
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
 
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the re-exported call serves the run (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(66), "the run answers its verdict: {err}");
     assert_eq!(
         out, "hi\n66\n",
         "the re-exported callable, const, and struct answer beside the middle package's own"
@@ -7068,12 +7105,12 @@ fn a_reexported_named_type_field_crosses_the_middle_package() {
     );
     let root = write_root(&work, &root_manifest, source);
     let entry = root.join("app.ds");
-    let (ok, out, err) = ds(&[
+    let (code, out, err) = ds_code(&[
         "run",
         "--print-result",
         entry.to_str().expect("temp path is UTF-8"),
     ]);
-    assert!(ok, "the re-exported Named-word run exits 0 (stderr: {err})");
+    assert_eq!(code, Some(31), "the run answers its verdict: {err}");
     // fleet_weight(made) = area(make(3)) 6 + len([make(1)]) 1 + 0
     // + score(green) 2 = 9; fleet_weight(own) = area(5) 10 + len 1 + 0
     // + 2 = 13; the reads add 5 + 1 + 0 + the local wrap's 3 — 31 in
@@ -7206,12 +7243,16 @@ fn a_cross_module_tail_transfer_runs_a_ten_million_hop_loop_over_a_linked_packag
     );
     let root = tail_loop_tree(&work, source);
     let entry = root.join("app.ds");
-    let (ok, out, err) = ds(&[
+    let (code, out, err) = ds_code(&[
         "run",
         "--print-result",
         entry.to_str().expect("temp path is UTF-8"),
     ]);
-    assert!(ok, "the ten-million-hop run exits 0 (stderr: {err})");
+    assert_eq!(
+        code,
+        Some(255),
+        "the ten-million-hop run answers its clamped verdict: {err}",
+    );
     assert_eq!(
         out, "4242\n",
         "the even-depth base answers across the boundary"
@@ -7259,7 +7300,7 @@ fn a_cross_module_tail_transfer_runs_a_ten_million_hop_loop_over_a_linked_packag
 #[test]
 fn the_cross_module_frame_reuse_answers_like_the_stacked_reference() {
     let (work, _lib_id) = fixtures("taildiff");
-    for (depth, base) in [(1001_usize, "2424"), (1000, "4242")] {
+    for (depth, base, verdict) in [(1001_usize, "2424", 255), (1000, "4242", 255)] {
         // one spelling at a time over the shared root tree: write, run,
         // and build the transfer source, then the stacked one
         let mut answers = Vec::new();
@@ -7278,12 +7319,16 @@ fn the_cross_module_frame_reuse_answers_like_the_stacked_reference() {
         ] {
             let root = tail_loop_tree(&work, &source);
             let entry = root.join("app.ds");
-            let (ok, out, err) = ds(&[
+            let (code, out, err) = ds_code(&[
                 "run",
                 "--print-result",
                 entry.to_str().expect("temp path is UTF-8"),
             ]);
-            assert!(ok, "the variant at depth {depth} exits 0 (stderr: {err})");
+            assert_eq!(
+                code,
+                Some(verdict),
+                "the variant at depth {depth} answers its verdict: {err}",
+            );
             answers.push(out);
             let (ok, _, err) = ds(&[
                 "build",
@@ -7353,12 +7398,12 @@ fn a_closure_word_into_a_linked_fn_parameter_keeps_the_in_place_tail() {
         let source = format!("import @fnlib/fnlib (apply)\n\nfn main() -> int {{\n{body}}}\n");
         let root = write_root(&work, &root_manifest, &source);
         let entry = root.join("app.ds");
-        let (ok, out, err) = ds(&[
+        let (code, out, err) = ds_code(&[
             "run",
             "--print-result",
             entry.to_str().expect("temp path is UTF-8"),
         ]);
-        assert!(ok, "the {tag} run exits 0 (stderr: {err})");
+        assert_eq!(code, Some(42), "the {tag} run answers its verdict: {err}");
         assert_eq!(out, "42\n");
         let out_path = work.join(format!("{tag}.dsmod"));
         let (ok, _, err) = ds(&[
@@ -7442,7 +7487,7 @@ fn lend_tree(work: &Path, source: &str) -> PathBuf {
 #[test]
 fn a_cross_module_tail_transfer_hands_a_counted_ref_word() {
     let (work, _lib_id) = fixtures("tailref");
-    for (depth, base) in [(1001_usize, "12"), (1000, "42")] {
+    for (depth, base, verdict) in [(1001_usize, "12", 12), (1000, "42", 42)] {
         // one spelling at a time over the shared root tree, the loop
         // package differential's own discipline
         let mut answers = Vec::new();
@@ -7461,14 +7506,15 @@ fn a_cross_module_tail_transfer_hands_a_counted_ref_word() {
         {
             let root = lend_tree(&work, &source);
             let entry = root.join("app.ds");
-            let (ok, out, err) = ds(&[
+            let (code, out, err) = ds_code(&[
                 "run",
                 "--print-result",
                 entry.to_str().expect("temp path is UTF-8"),
             ]);
-            assert!(
-                ok,
-                "the spelling {index} at depth {depth} exits 0 (stderr: {err})"
+            assert_eq!(
+                code,
+                Some(verdict),
+                "the spelling {index} at depth {depth} answers its verdict: {err}",
             );
             answers.push(out);
             let out_path = work.join(format!("lend-{index}-{depth}.dsmod"));
@@ -8256,8 +8302,8 @@ fn a_conditional_import_holds_by_the_host_target_and_excludes_under_a_false_cond
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the host's own os and arch words hold (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(3), "the run answers its verdict: {err}");
     assert_eq!(out, "3\n", "both held imports bind their selections");
 
     let root = write_root(
@@ -8485,8 +8531,8 @@ fn a_linked_generic_fn_reinstantiates_over_the_consumers_shapes() {
     let root = write_root(&work, &root_manifest, source);
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the replaying run exits 0 (stderr: {err})");
+    let (code, out, err) = ds_code(&["run", "--print-result", entry]);
+    assert_eq!(code, Some(1), "the run answers its verdict: {err}");
     assert_eq!(out, "1\n", "both shapes answer through the replay");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
@@ -8620,10 +8666,9 @@ fn the_warm_build_after_a_root_built_producer_stays_clean() {
             "  }\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const p = point.zero()\n",
             "  println(\"${said(perr(3))} ${p.x}\")\n",
-            "  p.x\n",
             "}\n",
         ),
     );
@@ -8745,10 +8790,9 @@ fn the_double_imported_package_registers_its_inherent_facts_once() {
             "import @lib (point)\n",
             "import @lib as u\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const p = point.zero()\n",
             "  println(\"${p.x}\")\n",
-            "  p.x\n",
             "}\n",
         ),
     );
@@ -9006,4 +9050,149 @@ fn the_folded_origin_impl_serves_warm_bytes_identical() {
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
     fs::remove_dir_all(&cache).expect("the cache tree removes");
+}
+
+/// A package member's `pub import` of `@std` refuses the facade at
+/// both package boundaries: `ds save` refuses to install the facade
+/// (the save gate compiles the member, and the re-export row refuses
+/// naming the merged-ambient reading), and a consumer's link compile
+/// over the path dep refuses the same way on the cold run, the warm
+/// rerun, and `--no-cache` — the refusal owns the word even with
+/// `@std` a declared linked dep of the facade, so no `@std` name joins
+/// the export surface for a dependent to select. The private-import
+/// control keeps the facade face honest: the same member importing
+/// `@std` without the modifier serves the consumer's call of the
+/// facade's own function cold, warm, and `--no-cache` — the `@std`
+/// member answering through the facade's export, never on it.
+#[test]
+fn a_std_pub_import_facade_refuses_at_both_package_boundaries() {
+    let work = temp_dir("std-facade");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    let (_package, std_id, ver) = std_package_facts();
+    let face_manifest = format!(
+        "name = \"@face\"\nversion = \"1.0.0\"\n\n[deps]\n@std = {{ ver = \"{ver}\", hash = \
+         \"blake3:{std_id}\" }}\n"
+    );
+    let reexporting_member = concat!(
+        "pub import @std (println)\n",
+        "\n",
+        "pub fn shout(s: string) -> () {\n",
+        "  println(s.to_upper())\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  0\n",
+        "}\n",
+    );
+    let face = work.join("face");
+    write_pkg(&face, &face_manifest, &[("face.ds", reexporting_member)]);
+
+    // the save gate refuses: a facade whose re-export row does not
+    // check clean never installs, so no consumer's link sees it stored
+    let (ok, out, err) = ds(&["save", face.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the save gate refuses the std facade");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS4020")
+            && err.contains("`pub import` of `@std` re-exports nothing")
+            && err.contains("the merged-ambient reading binds this compile's own names"),
+        "the save refusal names the empty re-export target (stderr: {err})"
+    );
+    assert!(
+        err.contains("the source does not check clean"),
+        "the save refusal names the gate it refused at (stderr: {err})"
+    );
+
+    // the consumer's link compile refuses identically cold, warm, and
+    // --no-cache: the re-export row never serves at any cache tier
+    let root_manifest = "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@face]\npath = \"../face\"\n";
+    let reexporting_root = concat!(
+        "import @face (println)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  println(\"hi\")\n",
+        "}\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, root_manifest, &[("app.ds", reexporting_root)]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let mut refusals = Vec::new();
+    for args in [
+        vec!["run", "--print-result", entry],
+        vec!["run", "--print-result", entry],
+        vec!["run", "--no-cache", "--print-result", entry],
+    ] {
+        let (ok, out, err) = ds_env(&cache, None, &args);
+        assert!(!ok, "the facade consumer refuses ({args:?})");
+        assert_eq!(out, "", "no partial output escapes the refusal");
+        assert!(
+            err.contains("DS4020") && err.contains("`pub import` of `@std` re-exports nothing"),
+            "the refusal names the empty re-export target (stderr: {err})"
+        );
+        refusals.push(err);
+    }
+    assert!(
+        refusals[0] == refusals[1] && refusals[1] == refusals[2],
+        "the cold, warm, and --no-cache refusals agree byte for byte: {refusals:?}"
+    );
+
+    // the private-import control: the same member wrapping the @std
+    // member behind its own export serves the consumer cold, warm, and
+    // --no-cache — the facade reaches @std through its own face alone
+    let private_member = concat!(
+        "import @std (println)\n",
+        "\n",
+        "pub fn shout(s: string) -> () {\n",
+        "  println(s.to_upper())\n",
+        "}\n",
+        "\n",
+        "fn main() -> () {\n",
+        "}\n",
+    );
+    write_pkg(&face, &face_manifest, &[("face.ds", private_member)]);
+    let wrapping_root = concat!(
+        "import @face (shout)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  shout(\"hi\")\n",
+        "}\n",
+    );
+    write_pkg(&root, root_manifest, &[("app.ds", wrapping_root)]);
+    let (ok, cold_out, cold_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(
+        ok,
+        "the wrapping facade serves the cold run (stderr: {cold_err})"
+    );
+    assert_eq!(
+        cold_out, "HI\n",
+        "the @std member answers through the facade's own export"
+    );
+    let (ok, warm_out, warm_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(
+        ok,
+        "the wrapping facade serves the warm run (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, cold_out, "the warm run answers the cold bytes");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the warm run serves the cold module (stderr: {warm_err})"
+    );
+    let (ok, no_cache_out, no_cache_err) = ds_env(&cache, None, &[
+        "run",
+        "--no-cache",
+        "--print-result",
+        entry,
+    ]);
+    assert!(
+        ok,
+        "the wrapping facade serves the --no-cache run (stderr: {no_cache_err})"
+    );
+    assert_eq!(
+        no_cache_out, cold_out,
+        "the cache-off run answers the same bytes"
+    );
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
 }

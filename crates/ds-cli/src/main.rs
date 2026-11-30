@@ -37,6 +37,7 @@ mod save;
 mod shutdown;
 mod source;
 mod test;
+mod verdict;
 mod watch;
 
 #[derive(Debug, Parser)]

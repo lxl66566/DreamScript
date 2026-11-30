@@ -141,8 +141,8 @@ fn a_diverging_call_sits_in_a_block_tail() {
     ]);
     assert_eq!(
         out.status.code(),
-        Some(0),
-        "the live arm answers: {}",
+        Some(7),
+        "the live arm answers its verdict: {}",
         text(&out.stderr)
     );
     assert_eq!(text(&out.stdout), "7\n", "the live arm's answer prints");
@@ -190,7 +190,7 @@ fn the_generic_equality_compare_runs_through_its_instance() {
     let out = run(&["run", &fixture("assert_generic_equality.ds")]);
     assert_eq!(
         out.status.code(),
-        Some(0),
+        Some(1),
         "the generic compare lowers through its instance: {}",
         text(&out.stderr)
     );

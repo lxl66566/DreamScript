@@ -848,7 +848,7 @@ where
     // The linked mints: every foreign struct whose crossed fact carries
     // its producer's deinit body joins the set, so the instance keys and
     // the claim walk read the foreign def exactly like a declared one.
-    for (def, _) in &analyzed.decls.linked_deinits {
+    for def in analyzed.decls.linked_deinits.keys() {
         out.insert(*def);
     }
     out

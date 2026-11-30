@@ -1268,15 +1268,14 @@ fn copy_bound_keys(
             let bounds = rec.generic_bounds.as_ref().expect("the row filter ran");
             for &(var, bound, served, solved) in bounds {
                 if Some(bound) == ord {
-                    match served {
-                        Some(instance) => baked.push(instance.index()),
-                        None => {
-                            let Some(ord) = ord else { continue };
-                            // the expansion's solved type is concrete; the
-                            // substitution is the identity over it, the
-                            // same resolve the site's own seam runs
-                            ord_seam_instance(found, subst, universe, ord, solved, at, &mut baked)?;
-                        },
+                    if let Some(instance) = served {
+                        baked.push(instance.index());
+                    } else {
+                        let Some(ord) = ord else { continue };
+                        // the expansion's solved type is concrete; the
+                        // substitution is the identity over it, the
+                        // same resolve the site's own seam runs
+                        ord_seam_instance(found, subst, universe, ord, solved, at, &mut baked)?;
                     }
                 } else if let Some(instance) = served
                     && let Some(callee) = call_callee_at(tree, at)

@@ -541,6 +541,7 @@ pub(super) fn foreign_fields(
 /// linked-deinit set (the cross-module address riding beside it), so
 /// the lowering's claim walk admits the foreign def once the rows are
 /// in.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn install_foreign_struct(
     ctx: &mut MintCtx,
     def: DefId,
@@ -1089,9 +1090,7 @@ pub(super) fn foreign_field_type(
                 .iter()
                 .find(|(_, entry)| entry.name == name && entry.ty.is_some())
                 .map(|(def, _)| *def);
-            let Some(def) = def.or_else(|| ctx.package.shared_foreign_type_def(&name)) else {
-                return None;
-            };
+            let def = def.or_else(|| ctx.package.shared_foreign_type_def(&name))?;
             let shared = ctx.package.foreign().get(&def).is_none();
             if shared {
                 if let Some(atom) = decls.atoms.get(&def).copied() {

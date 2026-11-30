@@ -461,7 +461,8 @@ mod tests {
             ds_abi::native::rows(ds_abi::native::NativeModule::Platform).enumerate()
         {
             assert_eq!(
-                row.index, position as u32,
+                row.index,
+                u32::try_from(position).expect("row position fits u32"),
                 "row {} yields at its own index",
                 row.name
             );

@@ -61,6 +61,22 @@ fn ds_run(cache: &Path, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+/// `ds_run` answering the exit code: a written entry's int verdict is
+/// the code its answer names.
+fn ds_run_code(cache: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", cache)
+        .env("DS_RUN_CACHE_DEBUG", "1")
+        .args(args)
+        .output()
+        .expect("the ds binary runs");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
 /// Every `.dsmod` under the root, recursively: the artifact count is
 /// the write observable.
 fn artifacts(root: &Path) -> Vec<PathBuf> {
@@ -378,14 +394,18 @@ fn an_entry_flag_onto_a_lambda_serves_warm() {
         "fn worker() -> int {\n  41 +% 1\n}\nfn main() -> () {\n  println(\"string \
          ${worker()}\")\n}\n",
     );
-    let (ok, out, err) = ds_run(&cache, &[
+    let (code, out, err) = ds_run_code(&cache, &[
         "run",
         "--print-result",
         &run_path(&source),
         "--entry",
         "worker",
     ]);
-    assert!(ok, "the flagged entry runs cold (stderr: {err})");
+    assert_eq!(
+        code,
+        Some(42),
+        "the flagged entry answers its verdict: {err}"
+    );
     assert_eq!(out, "42\n");
     assert!(
         err.contains("cache: miss"),
@@ -393,14 +413,18 @@ fn an_entry_flag_onto_a_lambda_serves_warm() {
     );
     assert_eq!(artifacts(&cache).len(), 1);
 
-    let (ok, warm_out, warm_err) = ds_run(&cache, &[
+    let (code, warm_out, warm_err) = ds_run_code(&cache, &[
         "run",
         "--print-result",
         &run_path(&source),
         "--entry",
         "worker",
     ]);
-    assert!(ok, "the flagged entry runs warm (stderr: {warm_err})");
+    assert_eq!(
+        code,
+        Some(42),
+        "the flagged entry answers its verdict warm: {warm_err}"
+    );
     assert_eq!(warm_out, out, "the warm flagged run prints the cold output");
     assert!(
         warm_err.contains("cache: hit"),
@@ -477,7 +501,7 @@ fn an_absent_entry_names_the_module_from_the_hit_path() {
 #[test]
 fn both_writers_record_the_dep_list_a_walk_resolves() {
     const IMPORT_MAIN: &str =
-        "import @std (println)\nimport @std (urls)\n\nfn main() -> int {\n  7\n}\n";
+        "import @std (println)\nimport @std (urls)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
     let cache = cache_dir("deps");
     let source = source_file("deps", IMPORT_MAIN);
 
@@ -575,7 +599,7 @@ fn both_writers_record_the_dep_list_a_walk_resolves() {
 #[test]
 fn a_bit_rotten_dep_prefix_is_not_reclaimed() {
     const IMPORT_MAIN: &str =
-        "import @std (println)\nimport @std (urls)\n\nfn main() -> int {\n  7\n}\n";
+        "import @std (println)\nimport @std (urls)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
     let cache = cache_dir("dsi-rot");
     let source = source_file("rot", IMPORT_MAIN);
 
@@ -629,7 +653,7 @@ fn a_bit_rotten_dep_prefix_is_not_reclaimed() {
 #[test]
 fn a_warm_walk_backfills_a_lost_dep_prefix() {
     const IMPORT_MAIN: &str =
-        "import @std (println)\nimport @std (urls)\n\nfn main() -> int {\n  7\n}\n";
+        "import @std (println)\nimport @std (urls)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
     let cache = cache_dir("dsi-refill");
     let source = source_file("refill", IMPORT_MAIN);
 

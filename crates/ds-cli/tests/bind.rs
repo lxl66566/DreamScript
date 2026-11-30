@@ -12,7 +12,9 @@
 //! fixtures, so a build failure is a test failure, never a silent pass.
 
 use std::{
-    env, fs,
+    env,
+    fmt::Write as _,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -224,6 +226,22 @@ fn ds(cache: &Path, args: &[&str]) -> (bool, String, String) {
     )
 }
 
+/// `ds` answering the exit code: a written main's int verdict is the
+/// code its answer names.
+fn ds_code(cache: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", cache)
+        .env_remove("DS_REGISTRY")
+        .args(args)
+        .output()
+        .expect("the ds binary runs");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
 /// Runs the built binary against one cache directory, with extra
 /// environment staged (the `DS_TARGET` spellings the override tests use).
 fn ds_env(cache: &Path, extra: &[(&str, &str)], args: &[&str]) -> (bool, String, String) {
@@ -284,7 +302,7 @@ fn two_target_manifest(host: Hash128, fake: Hash128) -> String {
          \"1.0.0\"\n\n[artifacts.math.targets]\n",
     );
     for (triple, hash) in rows {
-        text.push_str(&format!("{triple} = \"blake3:{hash}\"\n"));
+        let _ = writeln!(text, "{triple} = \"blake3:{hash}\"");
     }
     text
 }
@@ -487,24 +505,28 @@ fn a_missing_artifact_refuses_the_bind() {
 fn a_bound_extern_call_answers_over_the_installed_artifact() {
     let (root, cache, _) = fixture("consume", true);
     let entry = root.join("app.ds");
-    let (ok, out, err) = ds(&cache, &[
+    let (code, out, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("the path is UTF-8"),
     ]);
-    assert!(ok, "the bound extern call runs (stderr: {err})");
+    assert_eq!(
+        code,
+        Some(42),
+        "the bound extern call answers its verdict: {err}"
+    );
     assert_eq!(
         out, "42\n",
         "the answer prints one word per line (stdout: {out})"
     );
     // the warm run: the script-mode cache serves the root's dsmod and
     // the same bound install answers identically
-    let (ok, warm, err) = ds(&cache, &[
+    let (code, warm, err) = ds_code(&cache, &[
         "run",
         "--print-result",
         entry.to_str().expect("the path is UTF-8"),
     ]);
-    assert!(ok, "the warm run answers (stderr: {err})");
+    assert_eq!(code, Some(42), "the warm run answers its verdict: {err}");
     assert_eq!(warm, out, "the warm run answers identically");
 }
 
@@ -890,9 +912,10 @@ fn a_consuming_handle_parameter_hands_the_resource_over() {
     );
 }
 
-/// Runs the binary with the run-cache debug observable on, so the
-/// repin round can pin which path each run took.
-fn ds_traced(cache: &Path, args: &[&str]) -> (bool, String, String) {
+/// Runs the binary with the run-cache debug observable on, answering
+/// the exit code: a written main's int verdict is the code its answer
+/// names, so the repin round pins both the taken path and the verdict.
+fn ds_traced(cache: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_ds"))
         .env("DS_CACHE", cache)
         .env_remove("DS_REGISTRY")
@@ -901,7 +924,7 @@ fn ds_traced(cache: &Path, args: &[&str]) -> (bool, String, String) {
         .output()
         .expect("the ds binary runs");
     (
-        output.status.success(),
+        output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
@@ -961,14 +984,15 @@ fn a_repinned_artifact_never_serves_the_warm_module() {
         .install_artifact(pin_b, &b)
         .expect("fixture B installs");
     let run = || {
-        let (ok, out, err) = ds_traced(&cache, &[
+        let (code, out, err) = ds_traced(&cache, &[
             "run",
             "--print-result",
             entry.to_str().expect("the path is UTF-8"),
         ]);
-        assert!(
-            ok,
-            "the run over the pinned artifact exits 0 (stderr: {err})"
+        assert_eq!(
+            code,
+            Some(42),
+            "the run over the pinned artifact answers its verdict (stderr: {err})"
         );
         assert_eq!(out, "42\n", "the answer prints (stderr: {err})");
         err

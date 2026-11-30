@@ -240,6 +240,6 @@ fn the_ds_bodied_member_lands_through_its_instance() {
     let run = run(ds()
         .arg("run")
         .arg(fixture("collections_member_instance.ds")));
-    assert_eq!(run.status.code(), Some(0), "the shape runs: {run:?}");
+    assert_eq!(run.status.code(), Some(2), "the shape runs: {run:?}");
     assert_eq!(run.stdout, [] as [u8; 0]);
 }

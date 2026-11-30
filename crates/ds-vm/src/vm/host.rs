@@ -336,6 +336,22 @@ impl Vm {
         )
     }
 
+    /// The text of one delivered string word, for the host's own
+    /// rendering of a completed entry's answer (the process face's
+    /// verdict lines). The word's owner names the store holding it —
+    /// the running context's under a live drive, its pool slot's once
+    /// the drive parked — and `None` for any other word shape, an
+    /// object that is not a string, or an owner the pool no longer
+    /// holds.
+    pub fn delivered_str(&self, word: RefId) -> Option<&str> {
+        let objects = if self.ctx_live && word.fiber() == self.current {
+            &self.objects
+        } else {
+            &self.pool.get(word.fiber().index())?.objects
+        };
+        objects.str_at(word.id()).ok()
+    }
+
     /// The root fiber's store, for the host faces: the running context's
     /// when the root runs, its pool slot's otherwise.
     pub(super) fn root_store(&mut self) -> &mut Objects {

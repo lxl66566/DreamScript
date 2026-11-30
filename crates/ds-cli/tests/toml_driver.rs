@@ -221,7 +221,7 @@ fn the_toml_reader_crosses_the_driver_package() {
              b'0'])).dec_bytes())).len())}\")\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  const text = \"title = \\\"slice one\\\"\\n\\\"the key\\\" = \
              9\\n[owner.tags]\\ncount = 1_000\\nnums = [ 1.5,\\n  2.0, ]\\non = \
              true\\n[owner]\\nname = 'ada'\\nborn = 1979-05-27T07:32:00Z\\nlate = 'second \
@@ -242,7 +242,6 @@ fn the_toml_reader_crosses_the_driver_package() {
             "    parse_err { pos } => println(\"shape:${pos}\")\n",
             "    n => println(\"n:${str(n)}\")\n",
             "  }\n",
-            "  0\n",
             "}\n",
         ),
     );
@@ -460,7 +459,7 @@ fn the_toml_grammar_extensions_read_and_write_back() {
             "  }}\n",
             "}}\n",
             "\n",
-            "fn main() -> int {{\n",
+            "fn main() -> () {{\n",
             "  const doc = \"{doc}\"\n",
             "  match parse_toml(doc) {{\n",
             "    parse_err {{ pos }} => println(\"docerr:${{pos}}\")\n",
@@ -480,7 +479,6 @@ fn the_toml_grammar_extensions_read_and_write_back() {
             "  refuse(deep(300), \"deep\")\n",
             "  refuse(\"x = 0o8\\n\", \"oct8\")\n",
             "  refuse(\"x = \\\"\\\"\\\"abc\", \"ml\")\n",
-            "  0\n",
             "}}\n",
         ),
         doc = ds_literal(EXT_DOC),
@@ -637,13 +635,12 @@ fn the_toml_derive_roundtrips_through_the_writer_and_reader() {
             "  }\n",
             "}\n",
             "\n",
-            "fn main() -> int {\n",
+            "fn main() -> () {\n",
             "  thing_pin()\n",
             "  shell_pin()\n",
             "  edge_pin()\n",
             "  println(enum_unit_round())\n",
             "  println(enum_spin_round())\n",
-            "  0\n",
             "}\n",
         ),
     );

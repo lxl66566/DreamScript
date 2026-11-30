@@ -151,12 +151,15 @@ fn run_one(root: &Path, file: &Path, no_cache: bool) -> Result<ExitCode> {
     let pins = graph.artifact_pins();
     let cache = RunCache::discover_linked(!no_cache, false, graph.identities(), &pins, true);
     let members = package::test_members(root, file)?;
-    if let Some(module) = cache.lookup_root(file, &members) {
-        return run::run_test_entry(module, &graph, &cache);
+    if let Some((module, sidecar)) = cache.lookup_root(file, &members) {
+        let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_default();
+        return run::run_test_entry(module, verdicts, &graph, &cache);
     }
     let compiled = package::compile_test(file, &members, &graph)?;
-    cache.store(compiled.lowered.module());
-    run::run_test_entry(compiled.lowered.into_module(), &graph, &cache)
+    let sidecar = crate::verdict::encode(&compiled.verdicts);
+    cache.store(compiled.lowered.module(), &sidecar);
+    let verdicts = compiled.verdicts;
+    run::run_test_entry(compiled.lowered.into_module(), verdicts, &graph, &cache)
 }
 
 /// The root's `tests/*.ds` entries, ascending path order — the run's

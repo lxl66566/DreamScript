@@ -204,10 +204,12 @@ impl RunCache {
         cache
     }
 
-    /// The cached artifact for this source; `None` is the miss every
-    /// caller falls back from. An unreadable source and an unreadable,
-    /// stale, or corrupt artifact are all misses — never errors.
-    pub(crate) fn lookup(&self, file: &Path) -> Option<Module> {
+    /// The cached artifact for this source plus its verdict sidecar;
+    /// `None` is the miss every caller falls back from. An unreadable
+    /// source and an unreadable, stale, or corrupt artifact are all
+    /// misses — never errors — and so is an artifact whose sidecar went
+    /// missing: the two land together or not at all.
+    pub(crate) fn lookup(&self, file: &Path) -> Option<(Module, Vec<u8>)> {
         let root = self.root.as_ref()?;
         // a source that cannot be read is a miss; the compile path reports it
         let source = std::fs::read_to_string(file).ok()?;
@@ -227,17 +229,19 @@ impl RunCache {
         &self,
         file: &Path,
         members: &[crate::package::Member],
-    ) -> Option<Module> {
+    ) -> Option<(Module, Vec<u8>)> {
         let root = self.root.as_ref()?;
         let name = module_stem(file)?;
         let identity = crate::package::member_identity(members);
         self.lookup_at(root, &name, identity)
     }
 
-    /// One cached artifact's keyed read for `(name, identity)`: the fold
-    /// already keys on both, so the header check pins the artifact
-    /// honestly against the demand.
-    fn lookup_at(&self, root: &Path, name: &str, identity: Hash128) -> Option<Module> {
+    /// One cached artifact's keyed read for `(name, identity)` beside its
+    /// verdict sidecar: the fold already keys on both, so the header
+    /// check pins the artifact honestly against the demand, and the
+    /// sidecar's bytes are as pinned as the artifact's (the fold's
+    /// inputs determine them both).
+    fn lookup_at(&self, root: &Path, name: &str, identity: Hash128) -> Option<(Module, Vec<u8>)> {
         let artifact = cache_path(root, TARGET_SEGMENT, self.key(name, identity));
         let Ok(mapped) = read_artifact(&artifact) else {
             return self.miss(Family::Run, &artifact);
@@ -246,23 +250,30 @@ impl RunCache {
         if module.source_hash() != identity || module.name() != name {
             return self.miss(Family::Run, &artifact);
         }
+        let Some(verdicts) = read_verdict_sidecar(&artifact) else {
+            return self.miss(Family::Run, &artifact);
+        };
         self.report(Family::Run, "hit", &artifact);
-        Some(mapped.into_module())
+        Some((mapped.into_module(), verdicts))
     }
 
-    /// Writes one successfully compiled module under its key. Every
-    /// failure is silent — the run already succeeded.
-    pub(crate) fn store(&self, module: &Module) {
+    /// Writes one successfully compiled module under its key, its verdict
+    /// sidecar beside it. Every failure is silent — the run already
+    /// succeeded.
+    pub(crate) fn store(&self, module: &Module, verdicts: &[u8]) {
         let Some(root) = &self.root else {
             return;
         };
         let name = module.name();
         let hash = module.source_hash();
         let artifact = cache_path(root, TARGET_SEGMENT, self.key(name, hash));
-        if artifact_validates(&artifact, name, hash) {
+        if artifact_validates(&artifact, name, hash)
+            && read_verdict_sidecar(&artifact).is_some_and(|bytes| bytes == verdicts)
+        {
             return;
         }
         write_atomic(&artifact, &ds_mod::write(module));
+        write_atomic(&verdict_path(&artifact), verdicts);
     }
 
     /// The cached compiled module for one linked dep member, when the
@@ -631,6 +642,19 @@ fn artifact_validates(path: &Path, name: &str, hash: Hash128) -> bool {
         let module = mapped.module();
         module.name() == name && module.source_hash() == hash
     })
+}
+
+/// The verdict sidecar's path: the artifact's own name with the verdict
+/// extension, so the two share the keyed directory entry.
+fn verdict_path(artifact: &Path) -> PathBuf {
+    let mut path = artifact.to_path_buf();
+    path.set_extension("verdict");
+    path
+}
+
+/// The verdict sidecar beside one artifact, `None` when absent.
+fn read_verdict_sidecar(artifact: &Path) -> Option<Vec<u8>> {
+    std::fs::read(verdict_path(artifact)).ok()
 }
 
 /// Lands one artifact's bytes under its content-addressed path with

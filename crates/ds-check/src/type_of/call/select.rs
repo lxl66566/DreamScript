@@ -142,7 +142,7 @@ impl Bodies<'_> {
             }
         }
         for atom in self.decls.universe.members(recv) {
-            let Some(&def) = self.decls.defs_of_atoms.get(&atom) else {
+            let Some(&def) = self.decls.defs_of_atoms.get(atom) else {
                 continue;
             };
             let Some(entry) = self.package.foreign().get(&def) else {
@@ -928,7 +928,7 @@ impl Bodies<'_> {
         let mut selected_miss = None;
         for &candidate in candidates {
             let Some(sig) = self.member_sig(candidate) else {
-                continue
+                continue;
             };
             match &self.package.method(candidate).owner {
                 MethodOwner::Trait(def) => {

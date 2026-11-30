@@ -82,6 +82,8 @@ impl Bodies<'_> {
     /// its field type only partially. `depth` guards against
     /// pathological or-pattern nesting. `arm` marks a test position
     /// (match arms); declarations keep every identifier a binding.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn pattern_walk(
         &mut self,
         pat: &Pattern,

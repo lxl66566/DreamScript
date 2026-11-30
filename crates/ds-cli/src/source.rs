@@ -476,6 +476,10 @@ pub struct CompiledSource {
     /// addressing this module's own table. Empty for a script compile's
     /// own view of itself.
     pub inherent: Vec<ds_check::import::InherentFact>,
+    /// The per-entry verdicts the run drive classifies the entry's
+    /// answer by, keyed on each callable's declared return type — empty
+    /// on a member compile, which never runs as an entry.
+    pub verdicts: crate::verdict::EntryVerdicts,
 }
 
 /// One member file's exported definition: the import surface's facts,
@@ -1078,6 +1082,11 @@ fn compile_text(
         lowered.functions(),
         lowered.carried_default_bodies(),
     );
+    let verdicts = if inputs.main_required {
+        crate::verdict::classify(&analyzed, ambient_files, lowered.tags())
+    } else {
+        crate::verdict::EntryVerdicts::new()
+    };
     match after {
         BundleAfter::Keep => {
             // The bundle's teardown is pure overhead on the one-shot
@@ -1098,6 +1107,7 @@ fn compile_text(
         exports,
         impls,
         inherent,
+        verdicts,
     })
 }
 

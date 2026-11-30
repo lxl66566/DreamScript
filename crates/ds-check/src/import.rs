@@ -585,6 +585,7 @@ impl TypeFact {
 
     /// One declaration's fact over the eligible set: the kind dispatch
     /// the export walk owns, the struct deinit hook index included.
+    #[allow(clippy::too_many_arguments)]
     fn of_def(
         package: &crate::resolve::Package,
         decls: &crate::Decls,
@@ -731,8 +732,8 @@ impl TypeFact {
         }
         Some(Self::Trait(TraitFact {
             members,
-            sealed,
             supers,
+            sealed,
         }))
     }
 
@@ -941,13 +942,13 @@ impl ImplFact {
                     if !imp.generics.is_empty() {
                         continue;
                     }
-                    // the trait reference resolves through the local
-                    // namespace first, then the link table — the same
-                    // pull the impl item's own declaration took (the
-                    // link pass's registrations ride no type_names row)
-                    let Some(def) = package
-                        .lookup_type(&only.name)
-                        .or_else(|| package.foreign_type_def(&only.name))
+                    // the trait reference resolves through the
+                    // alias chain to the trait the impl implements —
+                    // the same route the impl item's own declaration
+                    // took, so an alias-spelled impl rides the row
+                    // under the trait it names, and the consumer's
+                    // own trait registration answers the member rows
+                    let Some(def) = crate::decls::resolve_trait_def(package, decls, &only.name)
                     else {
                         continue;
                     };
@@ -1050,7 +1051,11 @@ impl ImplFact {
                     }
                     for head in heads {
                         out.push(Self {
-                            trait_name: only.name.clone(),
+                            // the row rides under the trait's own
+                            // name: the consumer resolves the trait
+                            // through its own registration, and an
+                            // alias's registration answers no trait
+                            trait_name: package.def(def).name.clone(),
                             name: imp.name.as_ref().map(|n| n.name.clone()),
                             head,
                             members: members.clone(),
@@ -1984,7 +1989,7 @@ mod tests {
             &functions,
         );
         assert!(
-            refused.get(&counter).is_none(),
+            !refused.contains_key(&counter),
             "an uncarried deinit body keeps the whole fact home"
         );
     }
@@ -2020,7 +2025,7 @@ mod tests {
         let file = files.add_source("deinit_refusal.ds", source);
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let effects = crate::effects::effects_of(
-            &[ast.clone()],
+            std::slice::from_ref(&ast),
             &crate::DeclaredRows::new(),
             &crate::WorldCaps::new(),
         );
@@ -3199,9 +3204,7 @@ mod tests {
             1,
             "the written signature rides the row"
         );
-        for refused in ["wide"] {
-            assert_eq!(fact(refused), None, "{refused} carries no fact");
-        }
+        assert_eq!(fact("wide"), None, "wide carries no fact");
         // a supertrait's rows ride beside its supers, name-keyed
         let Some(super::TypeFact::Trait(sub)) = fact("sub") else {
             panic!("sub carries its rows and supers");

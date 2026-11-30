@@ -224,37 +224,7 @@ impl Bodies<'_> {
                 // complaint. A numeric other side carries the `str(...)`
                 // replacement; other types keep the bare refusal.
                 if op == Add && self.is_string_ty(left) != self.is_string_ty(right) {
-                    let (other, other_span) = if self.is_string_ty(left) {
-                        (right, right_span)
-                    } else {
-                        (left, left_span)
-                    };
-                    let mut diagnostic = Diagnostic::error(
-                        ErrorCode::TypeMismatch,
-                        format!(
-                            "string `+` concatenates two `string` operands; `{}` given [B8]",
-                            self.decls.universe.render(other)
-                        ),
-                    )
-                    .with_primary(other_span, "not a string");
-                    if numeric_class(&self.decls.universe, other).is_some() {
-                        let source = self.span_text(other_span);
-                        diagnostic = diagnostic
-                            .with_suggestion(ds_diag::Suggestion::Replace {
-                                span: other_span,
-                                with: format!("str({source})"),
-                            })
-                            .with_note(format!(
-                                "the `{}` operand converts with `str(...)`",
-                                self.decls.universe.render(other)
-                            ));
-                    }
-                    self.diags.push(diagnostic);
-                    return Val {
-                        ty: self.empty(),
-                        diverges: false,
-                        poisoned: false,
-                    };
+                    return self.string_concat_mixed(left, right, left_span, right_span);
                 }
                 match (&l, &r) {
                     (Some((NumericClass::Int, ln)), Some((NumericClass::Int, rn))) => {
@@ -471,6 +441,47 @@ impl Bodies<'_> {
                     poisoned: false,
                 }
             },
+        }
+    }
+
+    /// One string side of a `+` with a non-string other: the mixed
+    /// form refuses naming the conversion instead of the generic
+    /// arithmetic complaint; a numeric other side carries the `str(...)`
+    /// replacement, other types the bare refusal.
+    fn string_concat_mixed(
+        &mut self,
+        left: Ty,
+        right: Ty,
+        left_span: Span,
+        right_span: Span,
+    ) -> Val {
+        let (other, other_span) =
+            if self.is_string_ty(left) { (right, right_span) } else { (left, left_span) };
+        let mut diagnostic = Diagnostic::error(
+            ErrorCode::TypeMismatch,
+            format!(
+                "string `+` concatenates two `string` operands; `{}` given [B8]",
+                self.decls.universe.render(other)
+            ),
+        )
+        .with_primary(other_span, "not a string");
+        if numeric_class(&self.decls.universe, other).is_some() {
+            let source = self.span_text(other_span);
+            diagnostic = diagnostic
+                .with_suggestion(ds_diag::Suggestion::Replace {
+                    span: other_span,
+                    with: format!("str({source})"),
+                })
+                .with_note(format!(
+                    "the `{}` operand converts with `str(...)`",
+                    self.decls.universe.render(other)
+                ));
+        }
+        self.diags.push(diagnostic);
+        Val {
+            ty: self.empty(),
+            diverges: false,
+            poisoned: false,
         }
     }
 

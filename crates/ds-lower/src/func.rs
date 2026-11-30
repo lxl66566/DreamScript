@@ -555,6 +555,9 @@ enum Callee {
 }
 
 /// One function's lowering state.
+// the provenance flags (synth, root, script_entry, spawn_child) name
+// distinct frame kinds, none a state of another
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct FnLower<'a, 'p, 's> {
     analyzed: &'a Analyzed,
     /// This body's name resolutions, cloned by refcount from the

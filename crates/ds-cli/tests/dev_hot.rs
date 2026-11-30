@@ -673,7 +673,12 @@ fn an_argv_entry_survives_a_reload_reading_the_process_arguments() {
         .arg("21")
         .output()
         .expect("the fresh run completes");
-    assert!(fresh.status.success(), "{:?}", fresh.stderr);
+    assert_eq!(
+        fresh.status.code(),
+        Some(210),
+        "the fresh run answers its verdict: {:?}",
+        fresh.stderr
+    );
     let tail = dev.without_answer_echo(2);
     assert_eq!(
         tail,
@@ -1024,13 +1029,13 @@ fn a_repinned_dep_swaps_alongside_the_root() {
     assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
     dev.kill();
 
-    // the differential: the post-swap tail is byte-identical to a fresh
-    // `ds run` of the repinned tree
+    // the differential: the post-swap tail is byte-identical to a
+    // fresh `ds run` of the repinned tree — the plain face, the answer
+    // silent beside the program's own prints
     let fresh = ds()
         .env("DS_CACHE", &fix.cache)
         .env_remove("DS_REGISTRY")
         .arg("run")
-        .arg("--print-result")
         .arg(&fix.entry)
         .output()
         .expect("the fresh run completes");

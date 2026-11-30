@@ -211,6 +211,7 @@ impl WorldWait {
     }
 
     /// The binary read's wait: the same row, the answer the bytes.
+    #[must_use]
     pub fn recv_raw(conn: i64, max: usize, deadline: Instant) -> Self {
         Self::Recv {
             conn,

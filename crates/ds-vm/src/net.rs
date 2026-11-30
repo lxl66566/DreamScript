@@ -839,8 +839,11 @@ pub(crate) fn net_send_raw_fn(
 
 /// The send's shared body: the bridge's offloaded drain, the parking
 /// attempt, or the blocking twin, over the staged bytes.
+// the send twins tail-call through one seam sharing the native
+// signature
+#[allow(clippy::unnecessary_wraps)]
 fn send_impl(
-    _heaps: &mut Heaps,
+    heaps: &mut Heaps,
     out: &mut OutputSink,
     conn: i64,
     op: &'static str,
@@ -863,7 +866,7 @@ fn send_impl(
         return match out.net().try_send(conn, &mut pending) {
             NetAttempt::Done(Ok(())) => Ok(ok(Value::I64(0))),
             NetAttempt::Done(Err(err)) => Ok(net_err(
-                _heaps,
+                heaps,
                 NetClass::of(&err),
                 op,
                 &conn.to_string(),
@@ -881,7 +884,7 @@ fn send_impl(
         // the payload word is the inert unit word, like write_file's
         Ok(()) => Ok(ok(Value::I64(0))),
         Err(err) => Ok(net_err(
-            _heaps,
+            heaps,
             NetClass::of(&err),
             op,
             &conn.to_string(),
@@ -979,7 +982,7 @@ fn recv_impl(
                 op,
                 &conn.to_string(),
                 &err.to_string(),
-            ))
+            ));
         },
     };
     Ok(recv_answer(heaps, raw, bytes))
@@ -1180,7 +1183,7 @@ pub(crate) fn http_get_fn(
         Scheme::Other => Err(io::Error::other("unsupported URL scheme (http:// only)")),
     };
     match fetched {
-        Ok(resp) => Ok(resp_answer(heaps, resp)),
+        Ok(response) => Ok(resp_answer(heaps, response)),
         Err(err) => Ok(net_err(
             heaps,
             NetClass::of(&err),
