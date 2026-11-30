@@ -537,7 +537,7 @@ impl Vm {
         }
         let mut hook_trap = None;
         if let Some(site) = site
-            && let Some((callee, values)) =
+            && let Some((_hook_row, callee, values)) =
                 self.gate_teardown_site(FIBER_ROOT, 0, version, site, module_id, &[], &[], None)
         {
             // the fired claim's band clears in the frame word itself, the

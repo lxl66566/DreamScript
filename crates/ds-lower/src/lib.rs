@@ -392,6 +392,14 @@ where
     // after all items plan), and a deinit-carrying struct keys an
     // instance by its own atom, unshared
     let deinits = deinit_structs(asts, analyzed);
+    // The linked deinit hooks seed the plan ahead of every item: the
+    // foreign defs declare without a synthesized body of their own, the
+    // claim walk addressing the producer's table through the dep
+    // position the mint recorded.
+    for (def, link) in &analyzed.decls.linked_deinits {
+        plan.declare_deinit(*def);
+        plan.foreign_deinits.insert(*def, *link);
+    }
     let mut found = func::Discovery {
         analyzed,
         types: &mut types,
@@ -835,6 +843,12 @@ where
                 }
             }
         }
+    }
+    // The linked mints: every foreign struct whose crossed fact carries
+    // its producer's deinit body joins the set, so the instance keys and
+    // the claim walk read the foreign def exactly like a declared one.
+    for (def, _) in &analyzed.decls.linked_deinits {
+        out.insert(*def);
     }
     out
 }

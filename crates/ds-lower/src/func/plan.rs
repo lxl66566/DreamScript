@@ -278,8 +278,17 @@ pub(crate) struct Plan {
     /// mangled name: exactly the rows staging no runtime evidence, so
     /// a consumer enters them staging the true arguments and the
     /// solved instance word alone — the demanded bodies stay out (the
-    /// evidence-chain machinery names module-local bodies).
+    /// evidence-chain machinery names module-local bodies). A struct's
+    /// synthesized `$deinit` body rides the same table (its death-door
+    /// transfer stages no evidence either).
     pub(super) carried_defaults: HashMap<String, u32>,
+    /// The linked deinit hooks this compile imports: each foreign
+    /// struct whose crossed fact carries its producer's `$deinit`
+    /// body, keyed by the foreign def with the cross-module address.
+    /// A binding death claims through this table's FuncRef (the dep
+    /// position and the linked module's own table), the same transfer
+    /// a linked free fn's call takes.
+    pub(crate) foreign_deinits: HashMap<DefId, ds_check::ForeignLink>,
     /// The function-table index of every planned struct deinit, keyed
     /// by the struct's definition.
     pub(super) deinits: HashMap<DefId, u32>,
@@ -389,6 +398,7 @@ impl Plan {
             carried_defaults: HashMap::new(),
             deinits: HashMap::new(),
             declared_deinits: HashSet::new(),
+            foreign_deinits: HashMap::new(),
             demands: Demands::default(),
             chains: Vec::new(),
             chain_memo: HashMap::new(),
@@ -812,8 +822,10 @@ impl Plan {
         let index = u32::try_from(self.functions.len()).expect("function index fits u32");
         self.declared_deinits.insert(struct_def);
         self.deinits.insert(struct_def, index);
+        let name = format!("{name}$deinit");
+        self.carried_defaults.insert(name.clone(), index);
         self.functions.push(PlannedFn {
-            name: format!("{name}$deinit"),
+            name,
             lambda,
             def: None,
             deinit: Some(body),
@@ -842,6 +854,12 @@ impl Plan {
     /// The function-table index of a struct's planned deinit.
     pub(crate) fn deinit_index(&self, def: DefId) -> Option<u32> {
         self.deinits.get(&def).copied()
+    }
+
+    /// A foreign struct's linked deinit hook: the dep position and the
+    /// linked module's own table index.
+    pub(crate) fn foreign_deinit(&self, def: DefId) -> Option<ds_check::ForeignLink> {
+        self.foreign_deinits.get(&def).copied()
     }
 
     /// Whether a struct's declaration carries a `deinit` member.

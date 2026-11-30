@@ -384,6 +384,307 @@ fn a_trapped_child_fires_its_kept_deinit_at_the_death_walk() {
     );
 }
 
+/// A two-module registry: the frame's module beside the linked module
+/// whose table the frames' hooks name — the shape a linked deinit
+/// crossing takes at the doors.
+fn registry_pair(first: ModuleVersion, second: ModuleVersion) -> Vm {
+    let mut reg = ModuleRegistry::new();
+    reg.install_native(native::BUILTIN_MODULE, native::builtin_module());
+    reg.install_platform(Platform::std());
+    reg.install(first);
+    reg.install(second);
+    let mut vm = Vm::new(reg);
+    vm.capture_output();
+    vm
+}
+
+/// The cut door over a linked module's hook: the cut child's kept
+/// deinit value claims a hook whose body lives in another module's
+/// table, so the directory site names the linked module — and the cut
+/// still fires it exactly once, through the linked module's own row.
+#[test]
+fn a_cancel_cut_child_fires_its_kept_foreign_deinit_at_the_cut() {
+    use native::{
+        BUILTIN_NURSERY_BOUNDARY, BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_OPEN,
+        BUILTIN_NURSERY_SPAWN,
+    };
+
+    let parent = def(
+        "cut_parent",
+        &[
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+        ],
+        0,
+        2,
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }
+            .into(),
+            Uop::Mov { dst: 1, src: 3 }.into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kconst { dst: 4, kidx: k(4) }.into(),
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kconst { dst: 4, kidx: k(5) }.into(),
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kimm { dst: 4, kidx: k(7) }.into(),
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Kimm { dst: 4, kidx: k(6) }.into(),
+            Uop::Ret { src: 4 }.into(),
+        ],
+    );
+    let mut parent = parent;
+    // [0] open, [1] spawn, [2] boundary, [4] the flag raiser, [5] the cut
+    // child, [6] the landing answer, [7] the mask
+    parent.pool = vec![
+        builtin(BUILTIN_NURSERY_OPEN),
+        builtin(BUILTIN_NURSERY_SPAWN),
+        builtin(BUILTIN_NURSERY_BOUNDARY),
+        Const::I64(0),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwh".into(),
+            func: 1,
+        }),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwh".into(),
+            func: 2,
+        }),
+        Const::I64(0),
+        Const::I64(1),
+    ];
+
+    let flag_child = def(
+        "flag_child",
+        &[SlotType::Tag, SlotType::Raw, SlotType::Raw],
+        0,
+        1,
+        &[
+            Uop::Funcf { frame_slots: 3 }.into(),
+            Uop::TagNew { dst: 0, tag: 0 }.into(),
+            Uop::Mov { dst: 2, src: 0 }.into(),
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }
+            .into(),
+            Uop::Ret { src: 2 }.into(),
+        ],
+    );
+    let mut flag_child = flag_child;
+    flag_child.pool = vec![builtin(BUILTIN_NURSERY_CANCEL), Const::I64(0)];
+
+    // cut_child: establish the deinit value, then loop on a taken
+    // backward branch; the drop shape names the linked module's own
+    // hook — the claim shape a linked deinit value's death takes
+    let cut_child = def(
+        "cut_child",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::I64,
+            SlotType::Raw,
+        ],
+        0,
+        1,
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Kstr { dst: 1, kidx: k(0) }.into(),
+            Uop::Kconst { dst: 2, kidx: k(1) }.into(),
+            Uop::Jmpif { cond: 2, target: 3 }.into(),
+            Uop::Ret { src: 3 }.into(),
+            Uop::Mov { dst: 4, src: 1 }.into(),
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            }
+            .into(),
+            RcOp::Dec { src: 1 }.into(),
+        ],
+    );
+    let mut cut_child = cut_child;
+    // [0] the value's word, [1] the loop condition, [2] the linked
+    // module's hook, [3] the unreachable answer
+    cut_child.pool = vec![
+        Const::Str("cut value".into()),
+        Const::Bool(true),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwhlib".into(),
+            func: 0,
+        }),
+        Const::I64(0),
+    ];
+
+    let version =
+        ModuleVersion::new("dwh", vec![parent, flag_child, cut_child]).expect("valid module");
+    let linked = ModuleVersion::new("dwhlib", vec![observer_deinit()]).expect("valid module");
+    let mut vm = registry_pair(version, linked);
+    assert_eq!(
+        vm.run("dwh", "cut_parent", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the boundary unions the cancel out and the parent lands"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"cut value\n",
+        "the cut fired the kept foreign deinit exactly once"
+    );
+    assert!(
+        vm.objects_at(FIBER_ROOT).is_empty(),
+        "the parent's heap drains"
+    );
+    assert!(
+        vm.objects_at(FiberId(2)).is_empty(),
+        "the linked hook's hand-off count balanced and the cut drained the value — the child heap \
+         drains"
+    );
+}
+
+/// The death-walk door over a linked module's hook: the trapped child's
+/// kept frames carry a claim whose hook body lives in another module's
+/// table, and the marking walk fires it once through the linked
+/// module's own row — the interrupt door's foreign seam.
+#[test]
+fn a_trapped_child_fires_its_kept_foreign_deinit_at_the_death_walk() {
+    use native::{
+        BUILTIN_NURSERY_BOUNDARY, BUILTIN_NURSERY_CANCEL, BUILTIN_NURSERY_OPEN,
+        BUILTIN_NURSERY_SPAWN,
+    };
+
+    let parent = def(
+        "trap_parent",
+        &[
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+            SlotType::Raw,
+        ],
+        0,
+        2,
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }
+            .into(),
+            Uop::Mov { dst: 1, src: 3 }.into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kconst { dst: 4, kidx: k(3) }.into(),
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Mov { dst: 3, src: 1 }.into(),
+            Uop::Kimm { dst: 4, kidx: k(5) }.into(),
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }
+            .into(),
+            Uop::Kimm { dst: 4, kidx: k(4) }.into(),
+            Uop::Ret { src: 4 }.into(),
+        ],
+    );
+    let mut parent = parent;
+    parent.pool = vec![
+        builtin(BUILTIN_NURSERY_OPEN),
+        builtin(BUILTIN_NURSERY_SPAWN),
+        builtin(BUILTIN_NURSERY_BOUNDARY),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwh".into(),
+            func: 1,
+        }),
+        Const::I64(0),
+        Const::I64(1),
+    ];
+
+    // trap_child: establish the deinit value, then cancel — the call
+    // never answers, the drive ends trapped mid-frame with the value
+    // live; the drop shape names the linked module's own hook
+    let child = def(
+        "trap_child",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Tag,
+            SlotType::Raw,
+            SlotType::Raw,
+        ],
+        0,
+        1,
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            Uop::Kstr { dst: 0, kidx: k(0) }.into(),
+            Uop::TagNew { dst: 2, tag: 0 }.into(),
+            Uop::Mov { dst: 4, src: 2 }.into(),
+            Uop::Call {
+                callee: k(1),
+                nargs: 1,
+            }
+            .into(),
+            Uop::Ret { src: 4 }.into(),
+            Uop::Mov { dst: 4, src: 0 }.into(),
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            }
+            .into(),
+            RcOp::Dec { src: 0 }.into(),
+        ],
+    );
+    let mut child = child;
+    // [0] the kept value, [1] cancel, [2] the linked module's hook
+    child.pool = vec![
+        Const::Str("trapped value".into()),
+        builtin(BUILTIN_NURSERY_CANCEL),
+        Const::FuncRef(ConstFuncRef::Named {
+            module: "dwhlib".into(),
+            func: 0,
+        }),
+    ];
+
+    let version = ModuleVersion::new("dwh", vec![parent, child]).expect("valid module");
+    let linked = ModuleVersion::new("dwhlib", vec![observer_deinit()]).expect("valid module");
+    let mut vm = registry_pair(version, linked);
+    assert_eq!(
+        vm.run("dwh", "trap_parent", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the boundary unions the cancel out and the parent lands"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"trapped value\n",
+        "the death walk fired the trapped child's kept foreign deinit exactly once"
+    );
+    assert!(
+        vm.objects_at(FiberId(1)).is_empty(),
+        "the walk drained the trapped child's heap after the foreign hook"
+    );
+}
+
 /// The drive rule: a teardown hook that dies (`HALT`) refuses — its
 /// effects stand (here: none), the pass ends at it, the remaining hooks'
 /// claims drain unfired, and no heap leaks.

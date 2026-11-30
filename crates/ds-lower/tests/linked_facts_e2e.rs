@@ -167,6 +167,7 @@ fn build_vm() -> (Vm, Lowered) {
                     ),
                 )],
                 linear: false,
+                deinit: None,
             }),
             ty_entry("opt", ds_check::TypeFact::Struct {
                 fields: vec![field(
@@ -174,6 +175,7 @@ fn build_vm() -> (Vm, Lowered) {
                     TypeWord::Optional(Box::new(TypeWord::Scalar(ScalarWord::Int))),
                 )],
                 linear: false,
+                deinit: None,
             }),
             // the Named words: fleet names cell, its declaration sitting
             // AHEAD of cell's row in the surface (def order), so the
@@ -193,6 +195,7 @@ fn build_vm() -> (Vm, Lowered) {
                     ),
                 ],
                 linear: false,
+                deinit: None,
             }),
             ty_entry("cell", ds_check::TypeFact::Struct {
                 fields: vec![
@@ -203,6 +206,7 @@ fn build_vm() -> (Vm, Lowered) {
                     ),
                 ],
                 linear: false,
+                deinit: None,
             }),
             ty_entry(
                 "rrow",
@@ -249,6 +253,7 @@ fn build_vm() -> (Vm, Lowered) {
                     ]),
                 }],
                 linear: false,
+                deinit: None,
             }),
             ty_entry(
                 "cells",
@@ -274,6 +279,7 @@ fn build_vm() -> (Vm, Lowered) {
                     ]),
                 )],
                 linear: false,
+                deinit: None,
             }),
             // the widened primitive word: the shared word table's u32
             // row crossing the walk, the consumer minting the scalar
@@ -281,6 +287,7 @@ fn build_vm() -> (Vm, Lowered) {
             ty_entry("wide", ds_check::TypeFact::Struct {
                 fields: vec![field("n", TypeWord::Scalar(ScalarWord::U32))],
                 linear: false,
+                deinit: None,
             }),
         ],
     };
@@ -510,6 +517,7 @@ fn build_trait_vm() -> (Vm, Lowered) {
                     },
                 ],
                 linear: false,
+                deinit: None,
             }),
             ty_entry(
                 "sizing",
@@ -1026,6 +1034,7 @@ fn build_union_vm() -> (Vm, Lowered) {
                     word: TypeWord::Scalar(ScalarWord::Int),
                 }],
                 linear: false,
+                deinit: None,
             }),
             ty_entry(
                 "boxing",

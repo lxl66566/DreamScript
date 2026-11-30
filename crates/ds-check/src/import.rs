@@ -206,13 +206,18 @@ pub enum TypeFact {
     /// A flat, non-generic struct: named fields over the word
     /// vocabulary, with the declaration's linearity (`~Copyable`)
     /// riding beside them — the consuming compile's mint carries the
-    /// same move discipline a local declaration would. The producer
-    /// gates deinit-carrying declarations out of the fact.
+    /// same move discipline a local declaration would. A deinit
+    /// declaration rides its hook body's index beside the fields; a
+    /// body the producer's own gate refused keeps the fact home.
     Struct {
         /// Named fields over the word vocabulary.
         fields: Vec<TypeField>,
         /// Whether the declaration subtracts copyability.
         linear: bool,
+        /// The declared `deinit` member's hook body, by its index in the
+        /// producer's function table (`$deinit` naming). A body the
+        /// producer's own gate refused keeps the whole fact home.
+        deinit: Option<u32>,
     },
     /// A non-generic enum: its tag rows, one per case, in declaration
     /// order — an empty enum rides its empty rows, so the name binds
@@ -475,20 +480,22 @@ impl TypeFact {
     /// candidates are the compile's own type defs (the
     /// `ambient_files` leading trees are the ambient members, whose
     /// definitions never export; an import-bound def is another
-    /// package's identity and rides its own re-export row), and the
-    /// deinit-carrying structs stay out. The map's keys are exactly the
-    /// candidates whose fact survived.
+    /// package's identity and rides its own re-export row). The map's
+    /// keys are exactly the candidates whose fact survived.
     #[must_use]
     pub fn member_facts(
         analyzed: &crate::type_of::Analyzed,
         ambient_files: usize,
         carried: &std::collections::HashMap<String, u32, std::hash::RandomState>,
+        functions: &[String],
     ) -> FxHashMap<crate::DefId, Arc<Self>> {
         let carried: FxHashMap<String, u32> =
             carried.iter().map(|(k, v)| (k.clone(), *v)).collect();
         let carried = &carried;
         let package = &analyzed.package;
         let decls = &analyzed.decls;
+        // The defs whose declarations carry a `deinit` member: their
+        // facts ride the hook body's table index (see `of_def`).
         let mut deinit = std::collections::HashSet::new();
         for ast in analyzed.asts.iter().skip(ambient_files) {
             for block in &ast.blocks {
@@ -562,6 +569,7 @@ impl TypeFact {
                     &traits,
                     traits.get(&def).copied(),
                     carried,
+                    functions,
                     def,
                 ) {
                     next.insert(def);
@@ -576,7 +584,7 @@ impl TypeFact {
     }
 
     /// One declaration's fact over the eligible set: the kind dispatch
-    /// the export walk owns, the struct deinit gate included.
+    /// the export walk owns, the struct deinit hook index included.
     fn of_def(
         package: &crate::resolve::Package,
         decls: &crate::Decls,
@@ -585,11 +593,35 @@ impl TypeFact {
         traits: &FxHashMap<crate::DefId, (&ds_parse::TraitDecl, bool)>,
         trait_decl: Option<(&ds_parse::TraitDecl, bool)>,
         carried: &FxHashMap<String, u32>,
+        functions: &[String],
         def: crate::DefId,
     ) -> Option<Self> {
         match package.def(def).kind {
-            crate::DefKind::Struct if !deinit.contains(&def.index()) => {
-                Self::struct_fact(package, decls, eligible, def)
+            crate::DefKind::Struct => {
+                let fact = Self::struct_fact(package, decls, eligible, def)?;
+                if !deinit.contains(&def.index()) {
+                    return Some(fact);
+                }
+                // The declared deinit rides its hook body's index: the
+                // plan's `$deinit` naming over this module's own table,
+                // carried only when the body stages no runtime
+                // evidence — a body the plan refused keeps the whole
+                // fact home, the consumer never binding a hook it
+                // cannot fire.
+                let mangle = format!("{}$deinit", package.def(def).name);
+                let hook = functions
+                    .iter()
+                    .position(|row| *row == mangle)
+                    .filter(|_| carried.contains_key(&mangle))
+                    .map(|index| u32::try_from(index).expect("function index fits u32"));
+                let Self::Struct { fields, linear, .. } = fact else {
+                    return None;
+                };
+                hook.map(|deinit| Self::Struct {
+                    fields,
+                    linear,
+                    deinit: Some(deinit),
+                })
             },
             crate::DefKind::Enum => Self::enum_fact(package, decls, eligible, def),
             crate::DefKind::Case => {
@@ -745,6 +777,7 @@ impl TypeFact {
         Some(Self::Struct {
             fields: out,
             linear: shape.linear,
+            deinit: None,
         })
     }
 
@@ -1292,6 +1325,89 @@ pub fn refused_default_bodies(
     out
 }
 
+/// One exported struct's declared `deinit` body the producer's walk
+/// refuses to carry: the member's own span and the seam that named it.
+#[derive(Clone, Debug)]
+pub struct RefusedDeinit {
+    /// The `deinit` member's name occurrence, the primary site the
+    /// producer's own diagnostic renders.
+    pub span: Span,
+    /// The declaring struct's name.
+    pub struct_name: String,
+    /// The seam the body reached: why the crossing refused.
+    pub seam: &'static str,
+}
+
+/// Every `pub` struct of the member files whose declared `deinit` body
+/// cannot cross the link seam: a body the module never planned, a body
+/// staging runtime evidence, or a body carrying a trap or nursery row
+/// — the one effect class the death doors cannot drive, a hook
+/// refusing at its own driver the teardown rule names. The producer's
+/// own compile refuses on these — a shape the surface cannot honestly
+/// serve fails before any consumer sees it, never as a silent hook
+/// skip at a foreign death. The world and error rows ride: the hook's
+/// plain-CALL transfer unions no caller row, so a body whose effects
+/// the producer's own compile answered takes them along.
+#[must_use]
+pub fn refused_deinit_bodies(
+    analyzed: &crate::type_of::Analyzed,
+    ambient_files: usize,
+    effects: &crate::effects::Effects,
+    functions: &[String],
+    carried: &std::collections::HashMap<String, u32, std::hash::RandomState>,
+) -> Vec<RefusedDeinit> {
+    let package = &analyzed.package;
+    let mut out = Vec::new();
+    for ast in analyzed.asts.iter().skip(ambient_files) {
+        for block in &ast.blocks {
+            for item in &block.items {
+                let ds_parse::ItemKind::Struct(s) = &item.kind else {
+                    continue;
+                };
+                if !s.generics.is_empty() {
+                    continue; // a generic carrier's fact refuses whole; the CALL_GENERIC seam owns it
+                }
+                let Some(def) = package
+                    .lookup_type(&s.name.name)
+                    .filter(|&def| package.def(def).span == s.name.span)
+                else {
+                    continue;
+                };
+                if package.def(def).vis != Vis::Pub {
+                    continue; // a private struct never serves a consumer
+                }
+                for member in &s.members {
+                    let ds_parse::StructMember::Deinit { span, body } = member else {
+                        continue;
+                    };
+                    let mangle = format!("{}$deinit", s.name.name);
+                    let seam = if !carried.contains_key(&mangle) {
+                        if functions.contains(&mangle) {
+                            "the body stages runtime evidence a consumer cannot build over the \
+                             producer's bodies"
+                        } else {
+                            "the body did not plan in this module"
+                        }
+                    } else if effects.rows_under(body.span).any(|row| {
+                        row.contains(crate::effects::Effect::Trap)
+                            || row.contains(crate::effects::Effect::Cancel)
+                    }) {
+                        "the body carries a trap or nursery row a death door refuses at its driver"
+                    } else {
+                        continue;
+                    };
+                    out.push(RefusedDeinit {
+                        span: *span,
+                        struct_name: s.name.name.clone(),
+                        seam,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::ConstFact;
@@ -1450,7 +1566,7 @@ mod tests {
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let analyzed = crate::type_of::analyze(&files, &[ast]);
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let fact = |name: &str| {
             let def = analyzed
                 .package
@@ -1462,6 +1578,7 @@ mod tests {
             Some(super::TypeFact::Struct {
                 fields,
                 linear: false,
+                deinit: None,
             })
         };
         assert_eq!(
@@ -1555,6 +1672,7 @@ mod tests {
                     word: super::TypeWord::Scalar(super::ScalarWord::Int),
                 }],
                 linear: true,
+                deinit: None,
             }),
             "a linear declaration carries its move-discipline bit"
         );
@@ -1623,12 +1741,14 @@ mod tests {
 
     /// The Named word's own gates: a reference naming a def outside the
     /// member (here every def is one member, so the gate rides on the
-    /// eligible set instead) and a type whose own fact refuses (a
-    /// generic struct, a deinit carrier) spell no word — the
-    /// referencing fact refuses with them, while a reference to a
-    /// tuple-carrying struct rides like any Named word. A lone case
-    /// field keeps its refusal (a unit word spells only inside a
-    /// union), while a multi-atom case subset carries the union word.
+    /// eligible set instead) and a type whose own fact refuses — a
+    /// generic struct, or a deinit carrier whose hook body the passed
+    /// function table does not carry (empty here, so the carrier keeps
+    /// its refusal) — spell no word: the referencing fact refuses with
+    /// them, while a reference to a tuple-carrying struct rides like
+    /// any Named word. A lone case field keeps its refusal (a unit word
+    /// spells only inside a union), while a multi-atom case subset
+    /// carries the union word.
     #[test]
     fn the_named_word_gates_on_the_referenced_fact() {
         let source = concat!(
@@ -1702,7 +1822,7 @@ mod tests {
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let analyzed = crate::type_of::analyze(&files, &[ast]);
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let fact = |name: &str| {
             let def = analyzed
                 .package
@@ -1715,6 +1835,7 @@ mod tests {
             Some(super::TypeFact::Struct {
                 fields,
                 linear: false,
+                deinit: None,
             })
         };
         // the referenced facts that refuse take the referencing fact
@@ -1808,6 +1929,128 @@ mod tests {
         );
     }
 
+    /// The struct fact carries its declared deinit's hook body index:
+    /// the `$deinit` naming over the module's own function table,
+    /// carried only while the plan carried the body — so the consumer
+    /// binds a hook it can fire, and an uncarried body keeps the whole
+    /// fact home.
+    #[test]
+    fn the_struct_fact_carries_its_deinit_hook_index() {
+        let source = concat!(
+            "pub trait Copyable {\n",
+            "}\n",
+            "\n",
+            "pub tag int\n",
+            "\n",
+            "pub struct counter: ~Copyable {\n",
+            "  id: int,\n",
+            "  deinit { }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "7\n",
+            "}\n",
+        );
+        let mut files = ds_diag::Files::new();
+        let file = files.add_source("deinit_fact.ds", source);
+        let ast = ds_parse::parse(&files, file).expect("the source parses");
+        let analyzed = crate::type_of::analyze(&files, &[ast]);
+        let functions = vec!["main".to_owned(), "counter$deinit".to_owned()];
+        let carried: std::collections::HashMap<String, u32> =
+            [("counter$deinit".to_owned(), 1_u32)].into_iter().collect();
+        let facts = super::TypeFact::member_facts(&analyzed, 0, &carried, &functions);
+        let counter = analyzed
+            .package
+            .lookup_type("counter")
+            .expect("counter declares");
+        assert_eq!(
+            facts.get(&counter).map(|fact| (**fact).clone()),
+            Some(super::TypeFact::Struct {
+                fields: vec![super::TypeField {
+                    name: "id".to_owned(),
+                    word: super::TypeWord::Scalar(super::ScalarWord::Int),
+                }],
+                linear: true,
+                deinit: Some(1),
+            }),
+            "the fact carries the hook body's table index beside its fields"
+        );
+        // the plan never carried the body: the whole fact stays home —
+        // exactly the fact a stage-evidence body refuses behind
+        let refused = super::TypeFact::member_facts(
+            &analyzed,
+            0,
+            &std::collections::HashMap::default(),
+            &functions,
+        );
+        assert!(
+            refused.get(&counter).is_none(),
+            "an uncarried deinit body keeps the whole fact home"
+        );
+    }
+
+    /// The producer's deinit-body gate: a body the plan never carried
+    /// names its seam — a body planned into the module's function
+    /// table but left uncarried stages runtime evidence, a body never
+    /// planned names its own seam — so the member compile refuses at
+    /// the `deinit` occurrence before any consumer binds the hook.
+    #[test]
+    fn the_uncarried_deinit_body_keeps_the_producer_refusal() {
+        let source = concat!(
+            "pub trait Copyable {\n",
+            "}\n",
+            "\n",
+            "pub tag int\n",
+            "\n",
+            "pub struct staged: ~Copyable {\n",
+            "  id: int,\n",
+            "  deinit { }\n",
+            "}\n",
+            "\n",
+            "pub struct unplanned: ~Copyable {\n",
+            "  id: int,\n",
+            "  deinit { }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "7\n",
+            "}\n",
+        );
+        let mut files = ds_diag::Files::new();
+        let file = files.add_source("deinit_refusal.ds", source);
+        let ast = ds_parse::parse(&files, file).expect("the source parses");
+        let effects = crate::effects::effects_of(
+            &[ast.clone()],
+            &crate::DeclaredRows::new(),
+            &crate::WorldCaps::new(),
+        );
+        let analyzed = crate::type_of::analyze(&files, &[ast]);
+        // the plan carried neither body: `staged` names a body the
+        // function table holds (the stage-evidence shape), `unplanned`
+        // a body no pass planned
+        let functions = vec!["main".to_owned(), "staged$deinit".to_owned()];
+        let refused = super::refused_deinit_bodies(
+            &analyzed,
+            0,
+            &effects,
+            &functions,
+            &std::collections::HashMap::default(),
+        );
+        assert_eq!(refused.len(), 2, "both uncarried bodies refuse");
+        let seam = |name: &str| {
+            refused
+                .iter()
+                .find(|row| row.struct_name == name)
+                .unwrap_or_else(|| panic!("{name} refuses"))
+                .seam
+        };
+        assert_eq!(
+            seam("staged"),
+            "the body stages runtime evidence a consumer cannot build over the producer's bodies"
+        );
+        assert_eq!(seam("unplanned"), "the body did not plan in this module");
+    }
+
     /// The Named word's re-export gate: a field naming an import-bound
     /// type carries the word only when a `pub import` row of the same
     /// member re-exports the name — the surface row the consuming
@@ -1858,6 +2101,7 @@ mod tests {
                     word: super::TypeWord::Scalar(super::ScalarWord::Int),
                 }],
                 linear: false,
+                deinit: None,
             })),
             link: 0,
             origin: None,
@@ -1893,7 +2137,7 @@ mod tests {
             analyzed.checked.diags
         );
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let fact = |name: &str| {
             let def = analyzed
                 .package
@@ -1911,6 +2155,7 @@ mod tests {
                     word: super::TypeWord::Named("cell".to_owned()),
                 }],
                 linear: false,
+                deinit: None,
             })
         );
         assert_eq!(fact("sealed"), None, "a private import names no row");
@@ -2017,7 +2262,7 @@ mod tests {
             },
         ];
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let enum_fact = |name: &str| {
             let def = analyzed
                 .package
@@ -2163,7 +2408,7 @@ mod tests {
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let analyzed = crate::type_of::analyze(&files, &[ast]);
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let tag_fact = |name: &str| {
             let def = analyzed
                 .package
@@ -2205,7 +2450,7 @@ mod tests {
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let analyzed = crate::type_of::analyze(&files, &[ast]);
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let tag_fact = |name: &str| {
             let def = analyzed
                 .package
@@ -2307,7 +2552,7 @@ mod tests {
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let analyzed = crate::type_of::analyze(&files, &[ast]);
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let alias = |name: &str| {
             let def = analyzed
                 .package
@@ -2434,6 +2679,7 @@ mod tests {
             Some(super::TypeFact::Struct {
                 fields: Vec::new(),
                 linear: false,
+                deinit: None,
             })
         );
     }
@@ -2516,6 +2762,7 @@ mod tests {
                         word: super::TypeWord::Scalar(super::ScalarWord::Int),
                     }],
                     linear: false,
+                    deinit: None,
                 }),
                 ty_entry("shade", super::TypeFact::Enum {
                     cases: vec![unit("red"), unit("green"), unit("blue")],
@@ -2548,6 +2795,7 @@ mod tests {
                         word: super::TypeWord::Union(vec![named("red"), named("green")]),
                     }],
                     linear: false,
+                    deinit: None,
                 }),
                 ty_entry(
                     "cells",
@@ -2729,6 +2977,7 @@ mod tests {
                         word: pair(),
                     }],
                     linear: false,
+                    deinit: None,
                 }),
                 ty_entry("ledger", super::TypeFact::Struct {
                     fields: vec![super::TypeField {
@@ -2736,6 +2985,7 @@ mod tests {
                         word: super::TypeWord::List(Box::new(pair())),
                     }],
                     linear: false,
+                    deinit: None,
                 }),
             ],
         };
@@ -2925,7 +3175,7 @@ mod tests {
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let analyzed = crate::type_of::analyze(&files, &[ast]);
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let fact = |name: &str| {
             analyzed
                 .package
@@ -2972,7 +3222,7 @@ mod tests {
         let carried = [("defaulted#answer".to_owned(), 4u32)]
             .into_iter()
             .collect::<std::collections::HashMap<_, _>>();
-        let with_defaults = super::TypeFact::member_facts(&analyzed, 0, &carried);
+        let with_defaults = super::TypeFact::member_facts(&analyzed, 0, &carried, &[]);
         let Some(super::TypeFact::Trait(linked)) = analyzed
             .package
             .lookup_type("defaulted")
@@ -3094,7 +3344,7 @@ mod tests {
         let ast = ds_parse::parse(&files, file).expect("the source parses");
         let analyzed = crate::type_of::analyze(&files, &[ast]);
         let facts =
-            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default(), &[]);
         let functions = vec!["pair#size".to_owned(), "pair#make".to_owned()];
         let rows = super::InherentFact::member_facts(&analyzed, 0, &functions, &facts);
         assert_eq!(rows.len(), 1, "one row crosses: the pub pair impl alone");

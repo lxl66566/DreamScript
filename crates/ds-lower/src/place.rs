@@ -115,6 +115,12 @@ use super::{
 pub(crate) struct Hook {
     /// The pool index of the `Constant::FuncRef` naming the deinit.
     pub(crate) pool: u16,
+    /// The hook's own module in the FuncRef dep encoding: 0 the
+    /// enclosing module, a linked dep's list position plus one
+    /// otherwise. The channel-hook mint stamps the minting module's
+    /// table row, so a foreign hook index cannot ride it — the mint
+    /// sites refuse.
+    pub(crate) module: u32,
     /// The function-table index of the synthesized `$deinit` body: the
     /// channel hook fact's identity — the send's staging hands it to the
     /// channel native, whose loss doors fire it where no frame drop
@@ -1632,6 +1638,7 @@ mod tests {
     fn hook(pool: u16, width: u8, refs: &[u8]) -> Hook {
         Hook {
             pool,
+            module: 0,
             func: 9,
             width,
             span: 0,

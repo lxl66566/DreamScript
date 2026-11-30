@@ -29,8 +29,12 @@ pub(super) fn install_foreign_type(
     decls: &mut Decls,
 ) {
     match fact {
-        crate::import::TypeFact::Struct { fields, linear } => {
-            install_foreign_struct(ctx, def, name, span, fields, *linear, decls);
+        crate::import::TypeFact::Struct {
+            fields,
+            linear,
+            deinit,
+        } => {
+            install_foreign_struct(ctx, def, name, span, fields, *linear, *deinit, link, decls);
         },
         crate::import::TypeFact::Enum { cases, linear } => {
             install_foreign_enum(ctx, def, name, span, cases, *linear, decls);
@@ -532,7 +536,11 @@ pub(super) fn foreign_fields(
 
 /// The struct fact's mint: the reserved atom, its solved field
 /// signature, the def tables the construction and field-access paths
-/// read, and the name index the signature solving falls back to.
+/// read, and the name index the signature solving falls back to. A
+/// fact carrying the producer's `deinit` hook records the def into the
+/// linked-deinit set (the cross-module address riding beside it), so
+/// the lowering's claim walk admits the foreign def once the rows are
+/// in.
 pub(super) fn install_foreign_struct(
     ctx: &mut MintCtx,
     def: DefId,
@@ -540,6 +548,8 @@ pub(super) fn install_foreign_struct(
     span: Span,
     fields: &[crate::import::TypeField],
     linear: bool,
+    deinit: Option<u32>,
+    link: u32,
     decls: &mut Decls,
 ) {
     // The atom: a fresh run declares it, a served prefix's replay
@@ -578,6 +588,12 @@ pub(super) fn install_foreign_struct(
         linear,
     });
     decls.foreign_type_names.insert(name.to_owned(), def);
+    if let Some(func) = deinit {
+        decls.linked_deinits.insert(def, ForeignLink {
+            position: link,
+            func,
+        });
+    }
 }
 
 /// The payloaded-tag fact's mint: the struct-shaped atom a local

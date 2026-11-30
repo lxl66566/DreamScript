@@ -727,6 +727,14 @@ impl ModuleRegistry {
         self.id_names.get(module as usize).map(String::as_str)
     }
 
+    /// The current version a module id addresses: the claim directory's
+    /// id-facing read of a foreign hook's own table.
+    pub(crate) fn id_version(&self, module: u32) -> Option<&'static ModuleVersion> {
+        let name = self.module_name(module)?;
+        let slots = self.modules.get(name)?;
+        Some(self.pinned(slots.current))
+    }
+
     /// The version a table row names, if the sweep has not retired it:
     /// the host's only read of installed code — no owning handle exists,
     /// the row is the version's single home, so the borrow ends with the

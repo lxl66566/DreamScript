@@ -278,21 +278,42 @@ impl FnLower<'_, '_, '_> {
         shape: Rc<Shape>,
         span: Span,
     ) -> Result<Option<DeinitClaim>, LowerError> {
-        let Some(index) = self.plan.deinit_index(site.def) else {
-            return Err(LowerError::unsupported(
-                span,
-                "a deinit-carrying value",
-                "the struct's deinit is generic; monomorphic instantiation is the CALL_GENERIC \
-                 seam",
-            ));
+        // The hook's address: a linked producer's own synthesized body
+        // takes the foreign FuncRef (the dep position and the linked
+        // module's own table, the same transfer a linked free fn's call
+        // takes); a local one addresses the enclosing module; a generic
+        // carrier keeps the CALL_GENERIC seam refusal.
+        let (pool, func, module) = if let Some(link) = self.plan.foreign_deinit(site.def) {
+            (
+                self.pool(Constant::FuncRef {
+                    // position 0 is the enclosing module, so the dep
+                    // entry's list position shifts by one
+                    key: FuncRefKey::Dep(link.position + 1),
+                    func: link.func,
+                }),
+                link.func,
+                link.position + 1,
+            )
+        } else {
+            let Some(index) = self.plan.deinit_index(site.def) else {
+                return Err(LowerError::unsupported(
+                    span,
+                    "a deinit-carrying value",
+                    "the struct's deinit is generic; monomorphic instantiation is the \
+                     CALL_GENERIC seam",
+                ));
+            };
+            (
+                self.pool(Constant::FuncRef {
+                    key: FuncRefKey::Dep(0), // the enclosing module
+                    func: index,
+                }),
+                index,
+                0,
+            )
         };
-        let pool = self.pool(Constant::FuncRef {
-            key: FuncRefKey::Dep(0), // the enclosing module
-            func: index,
-        });
         // the channel hook fact stamps this index: the send's staging
         // hands it to the channel native beside the payload span
-        let func = index;
         // The claim's own layout: the value's shape, or the union the
         // claim's own field lays out when the claim anchors a field.
         let layout = match &*shape {
@@ -337,6 +358,7 @@ impl FnLower<'_, '_, '_> {
                 anchor,
                 Hook {
                     pool,
+                    module,
                     func,
                     width,
                     span: 0,
@@ -368,6 +390,7 @@ impl FnLower<'_, '_, '_> {
                 anchor,
                 Hook {
                     pool,
+                    module,
                     func,
                     width,
                     span: 0,
@@ -389,6 +412,7 @@ impl FnLower<'_, '_, '_> {
                 site.field_word,
                 Hook {
                     pool,
+                    module,
                     func,
                     width,
                     span: 0,

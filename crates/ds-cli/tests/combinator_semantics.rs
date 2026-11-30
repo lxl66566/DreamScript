@@ -6,15 +6,29 @@
 //! real behavior: the empty list,
 //! multi-word strides, moved-var captures, the trap door with frames
 //! kept, the frozen count under body appends, and the iterated-binding
-//! mut-window refusal standing unchanged.
+//! mut-window refusal standing unchanged. The deinit legs pin the
+//! answer-claim boundary: a deinit-carrying combinator answer refuses
+//! at the hosted call site under both spellings, the fold accumulator
+//! refuses at its callable seam, and a direct call through a lambda
+//! value keeps the exactly-once fire.
 
 use std::{
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
 mod support;
+
+/// The shared `~Copyable` witness behind the deinit legs: every probe
+/// names its own copy, so each refusal and each golden stays
+/// self-contained.
+const MARKED_DECL: &str = r#"struct marked: ~Copyable {
+  n: int
+  deinit { println("deinit ${self.n}") }
+}
+
+"#;
 
 fn ds() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
@@ -37,6 +51,14 @@ fn fixture(name: &str) -> PathBuf {
 
 fn run(command: &mut Command) -> Output {
     command.output().expect("the binary runs")
+}
+
+/// A probe source with the shared `marked` witness prefixed, written
+/// into the given directory.
+fn write_probe(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let probe = dir.join(name);
+    fs::write(&probe, format!("{MARKED_DECL}{body}")).expect("the probe writes");
+    probe
 }
 
 /// The differential acceptance: the literal-lambda spelling and the
@@ -162,5 +184,147 @@ fn the_iterated_binding_mut_window_refusal_stands() {
     assert!(
         !out.status.success() && err.contains("froze at loop entry"),
         "the iterated binding refuses its mut window: {err}"
+    );
+}
+
+/// The deinit-carrying combinator answer refuses at the call site: a
+/// hosted generic call crosses the callable's answer per element with
+/// no claim over the result collection's edge retention, so both
+/// spellings — the literal lambda and the named fn value — refuse
+/// (DS4009) instead of leaking the hook, over one element and many.
+#[test]
+fn deinit_carrying_combinator_answers_refuse_both_spellings() {
+    let dir = env::temp_dir().join(format!("claim-combinator-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the temp dir creates");
+    let bodies = [
+        (
+            "map_lambda.ds",
+            concat!(
+                "fn main() -> int {\n",
+                "  const xs = [1, 2]\n",
+                "  const ys = xs.map((x: int) => marked { n: x })\n",
+                "  println(\"mapped ${ys.len()}\")\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+        (
+            "map_lambda_wide.ds",
+            concat!(
+                "fn main() -> int {\n",
+                "  const xs = [1, 2, 3]\n",
+                "  const ys = xs.map((x: int) => marked { n: x })\n",
+                "  println(\"mapped ${ys.len()}\")\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+        (
+            "map_named.ds",
+            concat!(
+                "fn mk(x: int) -> marked {\n",
+                "  marked { n: x }\n",
+                "}\n\n",
+                "fn main() -> int {\n",
+                "  const xs = [1, 2]\n",
+                "  const ys = xs.map(mk)\n",
+                "  println(\"mapped ${ys.len()}\")\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+        (
+            "map_named_wide.ds",
+            concat!(
+                "fn mk(x: int) -> marked {\n",
+                "  marked { n: x }\n",
+                "}\n\n",
+                "fn main() -> int {\n",
+                "  const xs = [1, 2, 3]\n",
+                "  const ys = xs.map(mk)\n",
+                "  println(\"mapped ${ys.len()}\")\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+    ];
+    for (name, body) in bodies {
+        let probe = write_probe(&dir, name, body);
+        let out = run(ds().arg("run").arg(&probe));
+        let _ = fs::remove_file(&probe);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success()
+                && err.contains("DS4009")
+                && err.contains("deinit-carrying combinator answer"),
+            "{name} refuses its deinit-carrying answer: {err}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{name} answers nothing before the refusal"
+        );
+    }
+    let _ = fs::remove_dir(&dir);
+}
+
+/// A direct call through a lambda value keeps the ordinary claim
+/// contract: the answer's binding registers the claim and the scope
+/// end fires the deinit exactly once — the refusal above owns the
+/// hosted combinator seam alone.
+#[test]
+fn a_direct_call_through_a_lambda_value_fires_its_deinit_once() {
+    let dir = env::temp_dir().join(format!("claim-direct-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the temp dir creates");
+    let probe = write_probe(
+        &dir,
+        "direct_call.ds",
+        concat!(
+            "fn main() -> int {\n",
+            "  const g = (x: int) => marked { n: x }\n",
+            "  const v = g(5)\n",
+            "  println(\"direct ${v.n}\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let out = run(ds().arg("run").arg(&probe));
+    let _ = fs::remove_file(&probe);
+    let _ = fs::remove_dir(&dir);
+    assert!(out.status.success(), "the direct call runs clean: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "direct 5\ndeinit 5\n",
+        "the answer's deinit fires once at the scope end"
+    );
+}
+
+/// A deinit-carrying accumulator cannot thread a callable seam either:
+/// the fn type erases the parameter mode, so the fold's step callable
+/// refuses the accumulator's claim before any loop could leak it —
+/// the combinator answers and the accumulators refuse together.
+#[test]
+fn a_deinit_carrying_fold_accumulator_refuses() {
+    let dir = env::temp_dir().join(format!("claim-fold-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("the temp dir creates");
+    let probe = write_probe(
+        &dir,
+        "fold_acc.ds",
+        concat!(
+            "fn main() -> int {\n",
+            "  const xs = [1, 2, 3]\n",
+            "  const total = xs.fold(marked { n: 0 }, (a: marked, x: int) => marked { n: a.n + x \
+             })\n",
+            "  println(\"folded ${total.n}\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let out = run(ds().arg("run").arg(&probe));
+    let _ = fs::remove_file(&probe);
+    let _ = fs::remove_dir(&dir);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("DS4009") && err.contains("deinit-carrying"),
+        "the deinit-carrying accumulator refuses at the callable seam: {err}"
     );
 }

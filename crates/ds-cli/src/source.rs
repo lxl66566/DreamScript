@@ -131,7 +131,7 @@ fn exports_of(
     // a field may name another declared type of the same member, so the
     // whole member's facts derive together before any export row
     // carries one.
-    let facts = ds_check::TypeFact::member_facts(analyzed, ambient_files, carried);
+    let facts = ds_check::TypeFact::member_facts(analyzed, ambient_files, carried, functions);
     for (index, def) in analyzed.package.defs().enumerate() {
         if (def.span.file.as_u32() as usize) < ambient_files {
             continue; // the ambient's own definitions never export
@@ -247,7 +247,7 @@ fn impl_facts_of(
     carried: &HashMap<String, u32>,
     exercised: &HashSet<u32>,
 ) -> Vec<ds_check::import::ImplFact> {
-    let facts = ds_check::TypeFact::member_facts(analyzed, ambient_files, carried);
+    let facts = ds_check::TypeFact::member_facts(analyzed, ambient_files, carried, functions);
     let eligible: HashSet<ds_check::DefId> = facts.keys().copied().collect();
     ds_check::import::ImplFact::member_facts(
         analyzed,
@@ -274,7 +274,7 @@ fn inherent_facts_of(
     functions: &[String],
     carried: &HashMap<String, u32>,
 ) -> Vec<ds_check::import::InherentFact> {
-    let facts = ds_check::TypeFact::member_facts(analyzed, ambient_files, carried);
+    let facts = ds_check::TypeFact::member_facts(analyzed, ambient_files, carried, functions);
     ds_check::import::InherentFact::member_facts(analyzed, ambient_files, functions, &facts)
 }
 
@@ -292,7 +292,7 @@ fn default_body_gate(
     functions: &[String],
     carried: &HashMap<String, u32>,
 ) -> Result<(), Vec<Diagnostic>> {
-    let diags = ds_check::import::refused_default_bodies(
+    let mut diags = ds_check::import::refused_default_bodies(
         analyzed,
         ambient_files,
         effects,
@@ -311,6 +311,29 @@ fn default_body_gate(
         .with_primary(refusal.span, "the default body refuses the link walk")
     })
     .collect::<Vec<_>>();
+    // The exported deinit bodies take the same gate — a refused body
+    // would leave a consumer's binding deaths silently skipping the
+    // hook.
+    diags.extend(
+        ds_check::import::refused_deinit_bodies(
+            analyzed,
+            ambient_files,
+            effects,
+            functions,
+            carried,
+        )
+        .into_iter()
+        .map(|refusal| {
+            Diagnostic::error(
+                ErrorCode::LinkedDefaultBodyRefusal,
+                format!(
+                    "struct `{}`'s deinit body cannot cross packages this round: {}",
+                    refusal.struct_name, refusal.seam
+                ),
+            )
+            .with_primary(refusal.span, "the deinit body refuses the link walk")
+        }),
+    );
     if diags.is_empty() { Ok(()) } else { Err(diags) }
 }
 

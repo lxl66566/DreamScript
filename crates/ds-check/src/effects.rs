@@ -39,9 +39,10 @@
 //! the checker's per-expression types are not exposed to this pass); a
 //! method call unions every registered candidate and a trait member's row
 //! unions every impl body; a match scrutinee keeps its operand's `error`
-//! since arms may hand it on; `deinit` blocks are walked by no
-//! definition — their effects ride with the value's owning function once
-//! the affine pass places deaths. Supersets fail closed: the platform
+//! since arms may hand it on; a struct's `deinit` block records its
+//! rows under its own anonymous node — the hook lowers as its own
+//! function, and the link gate reads the rows at the hook's own span.
+//! Supersets fail closed: the platform
 //! subset check may over-reject, never silently accept.
 //!
 //! # Example
@@ -77,7 +78,8 @@ use std::{collections::HashMap, sync::Arc};
 use ds_diag::{FileId, Span};
 use ds_parse::{
     AssignOp, Ast, BinaryOp, BlockExpr, CallArg, Expr, FnDecl, Ident, ImplDecl, Item, ItemKind,
-    LocalDecl, MatchArm, Path, Pattern, StmtKind, StrPart, TraitDecl, TraitMember, UnaryOp,
+    LocalDecl, MatchArm, Path, Pattern, StmtKind, StrPart, StructMember, TraitDecl, TraitMember,
+    UnaryOp,
 };
 use rustc_hash::FxHashMap;
 
@@ -961,10 +963,20 @@ impl Walker<'_, '_> {
             ItemKind::Local(local) => self.top_local(local),
             ItemKind::Trait(t) => self.trait_decl(t),
             ItemKind::Impl(imp) => self.impl_decl(imp),
-            // type declarations carry no row; `deinit` blocks are walked
-            // by no definition — see the module docs
-            ItemKind::Struct(_)
-            | ItemKind::Enum(_)
+            ItemKind::Struct(s) => {
+                // The declared deinit hook lowers as its own synthesized
+                // function — and a link fact's crossing body the
+                // producer's own gate reads — so its block records its
+                // rows under its own anonymous node, walked by no
+                // definition otherwise.
+                for member in &s.members {
+                    if let StructMember::Deinit { span, body } = member {
+                        self.enter(Node::Anon(*span));
+                        self.block(body, EffectRow::PURE);
+                    }
+                }
+            },
+            ItemKind::Enum(_)
             | ItemKind::Tag(_)
             | ItemKind::TypeAlias(_)
             | ItemKind::Import(_)

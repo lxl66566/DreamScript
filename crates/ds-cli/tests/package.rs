@@ -4325,6 +4325,285 @@ fn the_payloaded_tag_crossing_serves_warm() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// A deinit-carrying struct crosses the link seam: the crossed fact
+/// carries the producer's `$deinit` body's table index, the consumer's
+/// claim set admits the foreign def, and every claim site — a
+/// re-store's displaced value, a return-transferred binding, a
+/// tuple-element claim, and a value alive to the frame's exit — fires
+/// the linked hook exactly once through the plain-CALL foreign FuncRef.
+#[test]
+fn the_deinit_bodies_cross_and_run() {
+    let (work, pkg_id) = bespoke_pkg(
+        "deinit-cross",
+        concat!(
+            "pub struct counter: ~Copyable {\n",
+            "  id: int\n",
+            "  deinit { println(\"dying ${self.id}\") }\n",
+            "}\n",
+            "impl counter {\n",
+            "  fn make(id: int) -> counter {\n",
+            "    counter { id: id }\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @std/io\n",
+            "import @lib (counter)\n",
+            "\n",
+            "fn pass() -> counter {\n",
+            "  counter.make(4)\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var a = counter.make(1)\n",
+            "  a = counter.make(2)\n",
+            "  const b = pass()\n",
+            "  var (c, n) = (counter.make(5), 7)\n",
+            "  println(\"lived ${a.id + b.id + n}\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    assert!(ok, "the deinit crossing run exits 0 (stderr: {err})");
+    // the re-store's displaced value fires in-body; the survivors (the
+    // re-stored binding, the transferred one, the tuple's element) fire
+    // at the frame's exit, once each
+    assert_eq!(out, "dying 1\nlived 13\ndying 2\ndying 4\ndying 5\n");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The deinit crossing serves warm: the cold run compiles the root and
+/// the linked member, the warm run serves both from disk, and the
+/// output answers the cold run byte for byte — the crossed hook index
+/// riding the fact row the surface already carries, so the served
+/// prefix replays the same mint.
+#[test]
+fn the_deinit_crossing_serves_warm() {
+    let member = concat!(
+        "pub struct counter: ~Copyable {\n",
+        "  id: int\n",
+        "  deinit { println(\"dying ${self.id}\") }\n",
+        "}\n",
+        "impl counter {\n",
+        "  fn make(id: int) -> counter {\n",
+        "    counter { id: id }\n",
+        "  }\n",
+        "}\n",
+    );
+    let manifest = "name = \"@lib\"\nversion = \"1.0.0\"\n";
+    let work = temp_dir("deinit-warm");
+    let lib = work.join("lib");
+    write_pkg(&lib, manifest, &[("cnt.ds", member)]);
+    let cache = work.join("cache");
+    let (ok, _, err) = ds_env(&cache, None, &[
+        "save",
+        lib.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the fixture installs (stderr: {err})");
+    let pkg_id = bundle_identity(manifest, &[("cnt.ds", member)]).to_string();
+    let root_manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &root_manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (counter)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var a = counter.make(7)\n",
+            "  println(\"held ${a.id}\")\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+
+    let (ok, cold, err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the cold run succeeds (stderr: {err})");
+    assert_eq!(cold, "held 7\ndying 7\n");
+    assert!(err.contains("ds run cache: miss"), "the root misses: {err}");
+    assert_eq!(
+        err.matches("ds dep cache: miss").count(),
+        1,
+        "the linked member misses cold: {err}"
+    );
+
+    let (ok, warm, err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the warm run succeeds (stderr: {err})");
+    assert_eq!(warm, cold, "the warm run prints the cold output");
+    assert!(err.contains("ds run cache: hit"), "the root serves: {err}");
+    assert_eq!(
+        err.matches("ds dep cache: hit").count(),
+        1,
+        "the linked member serves from disk: {err}"
+    );
+    assert_eq!(
+        err.matches("ds dep cache: miss").count(),
+        0,
+        "no member recompiles on the warm run: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The producer's own gate refuses a deinit body the death doors could
+/// not drive: a trap row inside the hook would refuse at its driver on
+/// every teardown door, so the member compile refuses naming the
+/// struct at the member's own occurrence, before any consumer sees a
+/// hook it cannot fire.
+#[test]
+fn a_trap_deinit_body_keeps_the_producer_refusal() {
+    let manifest = "name = \"@lib\"\nversion = \"1.0.0\"\n";
+    let work = temp_dir("deinit-trap");
+    let pkg = work.join("lib");
+    let member = concat!(
+        "pub struct bad: ~Copyable {\n",
+        "  id: int\n",
+        "  deinit { panic(\"no\") }\n",
+        "}\n",
+    );
+    write_pkg(&pkg, manifest, &[("bad.ds", member)]);
+    let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the trap-body save refuses");
+    assert!(
+        err.contains("struct `bad`'s deinit body cannot cross packages this round"),
+        "the refusal names the struct's gate (stderr: {err})"
+    );
+    assert!(
+        err.contains("a death door refuses at its driver"),
+        "the refusal names the seam (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A generic deinit-carrying struct keeps its selection refusal: the
+/// declaration's fact refuses whole (the vocabulary spells no generic
+/// shape), so the consumer's import refuses naming the artifact round
+/// and the CALL_GENERIC seam stays the local generic carrier's own.
+#[test]
+fn the_generic_deinit_struct_keeps_its_selection_refusal() {
+    let (work, pkg_id) = bespoke_pkg(
+        "deinit-generic",
+        concat!(
+            "pub struct gcell[t]: ~Copyable {\n",
+            "  v: t\n",
+            "  deinit { () }\n",
+            "}\n",
+        ),
+    );
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @lib (gcell)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "7\n",
+            "}\n",
+        ),
+    );
+    assert!(!ok, "the generic carrier's selection refuses");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS4021") && err.contains("layout and tag rows are the artifact round"),
+        "the refusal names the tier (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The hook-fact mint sites refuse a linked deinit-carrying payload:
+/// the stamp carries the minting module's own function-table row
+/// alone, so a linked producer's hook index cannot ride it — every
+/// entry (the plain send, the deadline send, the box construction,
+/// the box store) refuses at the lowering while the check stays
+/// clean, the per-span deinit claim seam's own round.
+#[test]
+fn the_mint_sites_refuse_a_linked_deinit_payload() {
+    let (work, pkg_id) = bespoke_pkg(
+        "deinit-mint-refusal",
+        concat!(
+            "pub struct counter: ~Copyable {\n",
+            "  id: int\n",
+            "  deinit { println(\"dying ${self.id}\") }\n",
+            "}\n",
+            "impl counter {\n",
+            "  fn make(id: int) -> counter {\n",
+            "    counter { id: id }\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    let entries: &[(&str, &str)] = &[
+        (
+            "the plain send",
+            concat!(
+                "import @lib (counter)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  const ch = chan[counter](1)\n",
+                "  ch.send(counter.make(7))\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+        (
+            "the deadline send",
+            concat!(
+                "import @lib (counter)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  const ch = chan[counter](1)\n",
+                "  ch.send_deadline(500000000, counter.make(7)).err((e) => 0)\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+        (
+            "the box construction",
+            concat!(
+                "import @lib (counter)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  const b = box[counter](counter.make(7))\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+        (
+            "the box store",
+            concat!(
+                "import @lib (counter)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  const b = box[counter](counter.make(1))\n",
+                "  b.set(counter.make(2))\n",
+                "  0\n",
+                "}\n",
+            ),
+        ),
+    ];
+    for (site, source) in entries {
+        let (ok, _, err) = bespoke_run(&work, &pkg_id, source);
+        assert!(!ok, "{site} refuses the linked payload (stderr: {err})");
+        assert!(
+            err.contains("a linked deinit-carrying"),
+            "{site} names the linked payload's refusal class: {err}"
+        );
+        assert!(
+            err.contains("per-span deinit claims own the seam"),
+            "{site} names the seam: {err}"
+        );
+    }
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// The json face binds at a std-declaring root: the reserved package's
 /// entry and the root's own ambient declaration are one declaration by
 /// construction, so the selection records the shared identity instead
@@ -4711,30 +4990,21 @@ fn an_empty_linked_enum_binds_its_name() {
 
 /// The type shapes the vocabulary cannot spell and the names a local
 /// declaration or the consumer itself owns keep their refusals at the
-/// same walk: a deinit-carrying struct, a generic enum, a generic
+/// same walk: a generic enum, a generic
 /// struct, and a struct with a field outside the word
 /// vocabulary each carry no fact; a generic alias — a declaration
 /// resolving through use-site arguments — carries none the same way;
 /// a locally declared spelling of a linked type name refuses both at
 /// the type's selection and at any linked signature naming it — the
 /// local would mis-shape every spelling — and a case selection whose
-/// enum refused the same way names its enum.
+/// enum refused the same way names its enum. A deinit-carrying struct
+/// crosses beside its hook index (its own card), so its selection
+/// binds.
 #[test]
 fn the_uncarried_type_shapes_refuse() {
     let (work, pkg_id) = shapes_fixtures("shapes-tiers");
     let root_manifest = shapes_root_manifest(&pkg_id);
     for (tag, source, refused) in [
-        (
-            "deinit-struct",
-            concat!(
-                "import @shapes (owned)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "7\n",
-                "}\n",
-            ),
-            "layout and tag rows are the artifact round",
-        ),
         (
             "generic-enum",
             concat!(
@@ -6403,13 +6673,13 @@ fn a_std_demand_above_the_tree_s_offering_refuses() {
 }
 
 /// The @std linked surface keeps its tier refusals at the same walk as
-/// every linked package: a generic member, a signature naming the
-/// ambient's own `file_handle` bare (the handle carries no crossing
-/// fact, its layout staying the artifact round's), and a member segment
+/// every linked package: a generic member and a member segment
 /// the bundle's member set does not carry. The ambient-shared faces
 /// keep no refusal: a signature unioning over the shared
 /// `json | parse_err` binds through the shared identity (the same
-/// declaration by construction), and the migrated demo residue binds
+/// declaration by construction), a signature naming the ambient's own
+/// `file_handle` bare binds the shared def (the handle's fact crossing
+/// beside its close hook), and the migrated demo residue binds
 /// through the widened vocabulary (the shrunk-core test's residue leg).
 #[test]
 fn the_std_linked_surface_tiers_refuse() {
@@ -6427,17 +6697,6 @@ fn the_std_linked_surface_tiers_refuse() {
                 "}\n",
             ),
             "cannot bind across packages this round",
-        ),
-        (
-            "handle-head",
-            concat!(
-                "import @std (open_file)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "7\n",
-                "}\n",
-            ),
-            "a linked type whose name this package or another linked package already owns",
         ),
         (
             "member-segment",
@@ -6489,6 +6748,31 @@ fn the_std_linked_surface_tiers_refuse() {
     assert!(
         ok,
         "the tag-union selection binds the shared face (stderr: {err})"
+    );
+    fs::remove_dir_all(&root).expect("the temp tree removes");
+    // the handle head binds: open_file's signature names the ambient's
+    // own file_handle, whose crossed fact carries the close hook — the
+    // selection's sig walk passes the shared identity
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std (open_file)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "7\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let (ok, _, err) = ds(&[
+        "run",
+        "--print-result",
+        entry.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the handle-head selection binds the shared handle (stderr: {err})"
     );
     fs::remove_dir_all(&root).expect("the temp tree removes");
     fs::remove_dir_all(&work).expect("the temp tree removes");

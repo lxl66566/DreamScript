@@ -390,6 +390,12 @@ pub struct Decls {
     /// solved dispatch site addresses through its CALLG — the linked
     /// mirror of `instance_impls`, whose span tie no linked impl owns.
     pub linked_impls: IdTable<InstanceId, Arc<ForeignImplLink>>,
+    /// The linked deinit hooks: every foreign struct whose crossed fact
+    /// carries its producer's `$deinit` body, keyed by the foreign def
+    /// with the cross-module address — the lowering's claim set reads
+    /// this table, so the foreign def's binding deaths claim and fire
+    /// the linked hook exactly like a local declaration's.
+    pub linked_deinits: FxHashMap<DefId, ForeignLink>,
     /// The member links of every linked inherent impl, keyed by
     /// the method id the link pass registered: the dep-list position
     /// and the member body's module-table index a type-keyed dispatch

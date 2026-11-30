@@ -69,6 +69,10 @@ pub(super) fn serve(artifact: &PrefixDsi, tables: &ServedTables) -> ServedPrefix
     let package = Package::with_base(Arc::clone(&tables.package));
     let resolutions = tables.resolutions.clone();
 
+    // The serve installs no `linked_deinits` rows: the served prefix is
+    // the reserved ambient, whose own compile carries no linked defs; a
+    // served prefix that ever links must add the rows here or its
+    // consumers' deinit claim sets silently drop every foreign def.
     let mut decls = ds_check::Decls::default();
     decls.structs.install_base(Arc::clone(&tables.structs));
     decls.enums.install_base(Arc::clone(&tables.enums));

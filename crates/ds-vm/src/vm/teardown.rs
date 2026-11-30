@@ -266,7 +266,7 @@ impl Vm {
                 if driven_bases.contains(&site.base) {
                     continue; // one value lives in one slot per frame
                 }
-                let Some(drive) = self.gate_teardown_site(
+                let Some((hook_row, callee, words)) = self.gate_teardown_site(
                     fiber,
                     fp,
                     version,
@@ -279,7 +279,7 @@ impl Vm {
                     continue;
                 };
                 driven_bases.push(site.base);
-                driven_words.extend(drive.1.iter().filter_map(|w| match w {
+                driven_words.extend(words.iter().filter_map(|w| match w {
                     Value::Ref(word) => Some(*word),
                     _ => None,
                 }));
@@ -296,9 +296,11 @@ impl Vm {
                         self.pool[fiber.index()].segment[at] = cleared;
                     }
                 }
-                // the hook addresses this frame's own module, so its row
-                // (not the chain's innermost entry) drives the resolution
-                drives.push((version, drive.0, drive.1));
+                // the hook addresses its own module — this frame's for a
+                // local hook, the linked dep's row for a foreign one — so
+                // that row (not the chain's innermost entry) drives the
+                // resolution
+                drives.push((hook_row, callee, words));
             }
         }
         drives
@@ -317,7 +319,9 @@ impl Vm {
     /// ledger reading of a partial run's rollback — skips the site when
     /// any `Ref` word already carried a count before the run started:
     /// that value survives the rollback through its parked claim.
-    /// `None` = skip.
+    /// `None` = skip. The answered drive names the hook's own module —
+    /// this frame's version row for a local hook, the linked dep's
+    /// current row for a foreign one.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gate_teardown_site(
         &self,
@@ -329,9 +333,24 @@ impl Vm {
         held: &[RefId],
         driven_words: &[RefId],
         pre: Option<&ClaimReading>,
-    ) -> Option<(FuncRef, Vec<Value>)> {
-        let hook = &self.registry.pinned(version).functions()[site.hook as usize];
-        let params = hook.layout.params();
+    ) -> Option<(VersionIdx, FuncRef, Vec<Value>)> {
+        let (hook_row, hook_module, hook_fn) = match site.module {
+            None => {
+                let pinned = self.registry.pinned(version);
+                (
+                    version,
+                    module_id,
+                    pinned.functions().get(site.hook as usize)?,
+                )
+            },
+            Some(dep) => {
+                let name = self.registry.module_name(dep)?;
+                let row = self.registry.slots(name)?.current_idx();
+                let pinned = self.registry.pinned(row);
+                (row, dep, pinned.functions().get(site.hook as usize)?)
+            },
+        };
+        let params = hook_fn.layout.params();
         let width = usize::from(site.width);
         if params.len() != width {
             return None; // not this body's drop shape (a stale directory)
@@ -393,7 +412,8 @@ impl Vm {
             }
         }
         // a band carries its own witness; the ledger path needs a Ref word
-        (witness || site.band.is_some()).then(|| (FuncRef::new(module_id, site.hook), words))
+        (witness || site.band.is_some())
+            .then(|| (hook_row, FuncRef::new(hook_module, site.hook), words))
     }
 
     /// The derived deinit-claim directory of one function (crates/ds-vm/
@@ -418,7 +438,14 @@ impl Vm {
         if let Some(sites) = self.hook_dirs.get(&key) {
             return Arc::clone(sites);
         }
-        let sites = hook_sites(pinned, func, own_id);
+        let sites = {
+            let registry = &self.registry;
+            let resolve = DepResolve {
+                id_version: &|id| registry.id_version(id),
+                name_id: &|name| registry.module_id(name),
+            };
+            hook_sites(pinned, func, own_id, &resolve)
+        };
         self.hook_dirs.insert(key, Arc::clone(&sites));
         sites
     }

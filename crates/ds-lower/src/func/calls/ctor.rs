@@ -535,6 +535,21 @@ impl<'a> FnLower<'a, '_, '_> {
                     ));
                 },
             };
+            // the construction stamps the minting module's own
+            // function-table row: a linked producer's hook index names
+            // a body the minting module cannot resolve, so the mint
+            // refuses the held value whole
+            if let Some((_, hook)) = claim.as_ref()
+                && hook.module != 0
+            {
+                return Err(LowerError::unsupported(
+                    value.value.span(),
+                    "a linked deinit-carrying box value",
+                    "the hook fact stamps the sending module's own function-table row, so a \
+                     linked producer's hook index cannot ride it; per-span deinit claims own the \
+                     seam",
+                ));
+            }
             let mut incoming = incoming;
             if incoming.ty != elem {
                 // a claim payload never re-spans: the claim anchors the

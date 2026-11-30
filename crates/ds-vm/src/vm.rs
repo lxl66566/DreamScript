@@ -74,7 +74,10 @@ use ds_abi::{
 
 use crate::{
     EVIDENCE_MODULE,
-    claims::{CLAIM_BAND_CLEAR, CLAIM_BAND_SET, ClaimReading, ClaimTable, HookSite, hook_sites},
+    claims::{
+        CLAIM_BAND_CLEAR, CLAIM_BAND_SET, ClaimReading, ClaimTable, DepResolve, HookSite,
+        hook_sites,
+    },
     fiber::{ERR_RING_CAP, ErrHop, FIBER_ROOT, Fiber, FiberId, FiberState, ResumePoint, Segment},
     loader::{LoadError, StagedSite},
     module::{ModuleRegistry, ModuleVersion, VersionIdx},

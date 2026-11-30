@@ -1322,6 +1322,7 @@ fn a_linked_type_registers_before_selections_validate() {
             },
         ],
         linear: false,
+        deinit: None,
     };
     let surface = ds_check::MemberSurface {
         templates: Vec::new(),
@@ -1426,6 +1427,7 @@ fn a_linked_zero_field_struct_binds_through_its_empty_layout() {
             ty: Some(std::sync::Arc::new(ds_check::TypeFact::Struct {
                 fields: Vec::new(),
                 linear: false,
+                deinit: None,
             })),
             link: 0,
             func: None,
@@ -1580,6 +1582,7 @@ fn the_widened_link_shapes_bind_at_the_walk() {
                         },
                     ],
                     linear: false,
+                    deinit: None,
                 }),
                 None,
             ),
@@ -1824,6 +1827,7 @@ fn a_linked_enum_case_named_none_registers_through_the_reserved_atom() {
         Some(ds_check::TypeFact::Struct {
             fields: Vec::new(),
             linear: false,
+            deinit: None,
         }),
     );
     let mut files = Files::new();
@@ -1887,6 +1891,7 @@ fn resolve_over_linked_cell(source: &str) -> Vec<Diagnostic> {
                     word: ds_check::import::TypeWord::Scalar(ds_check::import::ScalarWord::Int),
                 }],
                 linear: false,
+                deinit: None,
             })),
             link: 0,
             origin: None,
@@ -2649,6 +2654,7 @@ fn a_second_import_dedups_to_one_inherent_fact_row() {
             word: ds_check::import::TypeWord::Scalar(ds_check::import::ScalarWord::Int),
         }],
         linear: false,
+        deinit: None,
     };
     let ty_entry = ds_check::ForeignEntry {
         name: "cell".to_owned(),

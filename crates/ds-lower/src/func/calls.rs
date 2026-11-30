@@ -881,6 +881,26 @@ impl FnLower<'_, '_, '_> {
             } else {
                 None
             };
+            // the mint stamps the minting module's own function-table
+            // row: a linked producer's hook index names a body the
+            // minting module cannot resolve, so the mint sites refuse
+            // the payload whole — the fact carrying its own module is
+            // the per-span deinit claim seam's own round
+            if let Some((hook, _)) = hook_claim.as_ref()
+                && hook.module != 0
+            {
+                return Err(LowerError::unsupported(
+                    arg.span(),
+                    if channel_payload {
+                        "a linked deinit-carrying channel payload"
+                    } else {
+                        "a linked deinit-carrying box payload"
+                    },
+                    "the hook fact stamps the sending module's own function-table row, so a \
+                     linked producer's hook index cannot ride it; per-span deinit claims own the \
+                     seam",
+                ));
+            }
             if !deinit.is_empty() {
                 // An arena element names its own refusal seam: the slot's
                 // edge retention owns counts exactly a channel buffer's,
@@ -986,6 +1006,25 @@ impl FnLower<'_, '_, '_> {
             // keeps its own discipline: the staged closure word is the
             // payload the collection's count traffic covers
             let element_position = matches!(element_slot, Some((slot, _)) if slot == index);
+            // A hosted combinator's callable answer crosses the hosted
+            // call per element with no frame word to anchor its claim:
+            // the answer's words land in the result collection's edge
+            // retention, which owns counts, never claims (the element
+            // refusals' own rule). The site refuses both spellings —
+            // the written lambda and the named fn value alike — so the
+            // deinit never loses its exactly-once fire.
+            if matches!(target, Callee::Generic(_))
+                && let Some((_, answer)) = fn_sig_of(self.universe(), arg_val.ty)
+                && !self.is_var_ty(answer)
+                && !self.deinit_claims(answer, arg.span())?.is_empty()
+            {
+                return Err(LowerError::unsupported(
+                    arg.span(),
+                    "a deinit-carrying combinator answer",
+                    "the hosted call crosses each answer with no claim contract over the result \
+                     collection's edge retention; per-span deinit claims own the seam",
+                ));
+            }
             if self.is_closure_word(&arg_val.place, arg_val.ty)? && !element_position {
                 if interior_span {
                     Self::guard_interior_closure_slot(

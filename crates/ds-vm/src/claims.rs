@@ -53,6 +53,10 @@ pub(crate) const CLAIM_BAND_CLEAR: u8 = u8::MAX - 9;
 /// witness the doors read off the frame without the claim ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HookSite {
+    /// The hook's module: `None` names this version's own table (the
+    /// enclosing module's synthesized `$deinit`), `Some(id)` a linked
+    /// module's table the pool FuncRef's dep address names.
+    pub(crate) module: Option<u32>,
     /// The claim's base body slot (the span's first word).
     pub(crate) base: u8,
     /// The span's word count (the hook's parameter count).
@@ -61,8 +65,19 @@ pub(crate) struct HookSite {
     pub(crate) hook: u32,
     /// The establishment band's body slot, recovered from the drop's own
     /// clear op; `None` for a shape without one (a hand-assembled
-    /// fixture, a foreign module) — those sites keep the ledger witness.
+    /// fixture) — those sites keep the ledger witness.
     pub(crate) band: Option<u8>,
+}
+
+/// The registry-facing reads a foreign hook's decode takes: a linked
+/// module's FuncRef names its dep by id (an install-resolved pool
+/// constant) or by name (a direct install's), and the decode reads the
+/// target's own function table through these.
+pub(crate) struct DepResolve<'a> {
+    /// The current version a module id addresses.
+    pub id_version: &'a dyn Fn(u32) -> Option<&'static ModuleVersion>,
+    /// The module id a name addresses.
+    pub name_id: &'a dyn Fn(&str) -> Option<u32>,
 }
 
 /// Derives one function's deinit-claim sites from its body: every `CALL`
@@ -72,7 +87,12 @@ pub(crate) struct HookSite {
 /// in first-occurrence stream order — the deterministic fire order of the
 /// teardown pass — deduped per (base, hook): one claim has many drop sites
 /// (one per exit path), all naming the same span and hook.
-pub(crate) fn hook_sites(version: &ModuleVersion, func: u32, own_id: u32) -> Arc<Vec<HookSite>> {
+pub(crate) fn hook_sites(
+    version: &ModuleVersion,
+    func: u32,
+    own_id: u32,
+    resolve: &DepResolve<'_>,
+) -> Arc<Vec<HookSite>> {
     let f = &version.functions()[func as usize];
     let body_len = f.layout.slots().len() - f.layout.arg_area_len();
     let mut sites = Vec::new();
@@ -81,25 +101,40 @@ pub(crate) fn hook_sites(version: &ModuleVersion, func: u32, own_id: u32) -> Arc
             continue;
         };
         let width = usize::from(nargs);
-        // the callee must be this module's own synthesized deinit: the
-        // pool FuncRef names this version — the install-resolved id for
-        // a dsmod-loaded module, the version's own name for a direct
-        // install — and the named function carries the mangled suffix no
-        // user name can spell
-        let (names_this_version, hook) = match f.pool.get(usize::from(callee.0)) {
-            Some(Const::FuncRef(ConstFuncRef::Uop { module, func })) => (*module == own_id, *func),
-            Some(Const::FuncRef(ConstFuncRef::Named { module, func })) => {
-                (module == version.name(), *func)
+        // the callee must be a synthesized deinit: the pool FuncRef
+        // names its module — this version's own id (or name, for a
+        // direct install) for a local hook, the linked dep's address
+        // for a foreign one — and the named function carries the
+        // mangled suffix no user name can spell, read in the target
+        // module's own table
+        let target = match f.pool.get(usize::from(callee.0)) {
+            Some(Const::FuncRef(ConstFuncRef::Uop { module, func })) => {
+                if *module == own_id {
+                    Some((None, version, *func))
+                } else {
+                    (resolve.id_version)(*module).map(|v| (Some(*module), v, *func))
+                }
             },
-            _ => continue,
+            Some(Const::FuncRef(ConstFuncRef::Named { module, func })) => {
+                if module == version.name() {
+                    Some((None, version, *func))
+                } else {
+                    (resolve.name_id)(module)
+                        .and_then(|id| (resolve.id_version)(id).map(|v| (Some(id), v, *func)))
+                }
+            },
+            _ => None,
+        };
+        let Some((module, hook_version, hook)) = target else {
+            continue;
         };
         let Some(hook_fn) = usize::try_from(hook)
             .ok()
-            .and_then(|i| version.functions().get(i))
+            .and_then(|i| hook_version.functions().get(i))
         else {
             continue;
         };
-        if !names_this_version || !hook_fn.name.ends_with(DEINIT_SUFFIX) {
+        if !hook_fn.name.ends_with(DEINIT_SUFFIX) {
             continue;
         }
         // the contiguous staging run sits immediately before the call
@@ -110,6 +145,7 @@ pub(crate) fn hook_sites(version: &ModuleVersion, func: u32, own_id: u32) -> Arc
             continue;
         };
         let site = HookSite {
+            module,
             base,
             width: nargs,
             hook,
@@ -370,7 +406,7 @@ impl ClaimReading {
 mod tests {
     use ds_abi::{ConstIdx, FrameLayout, Inst, RcOp, SlotType, uop::Uop};
 
-    use super::{ClaimTable, HookSite, hook_sites};
+    use super::{ClaimTable, DepResolve, HookSite, hook_sites};
     use crate::{
         fiber::FiberId,
         module::ModuleVersion,
@@ -588,12 +624,22 @@ mod tests {
         ModuleVersion::new("m", vec![owner, deinit, plain]).expect("valid module")
     }
 
+    /// The unit tests' resolver: every fixture hook names its own
+    /// version, so no foreign read ever fires.
+    fn no_deps() -> DepResolve<'static> {
+        DepResolve {
+            id_version: &|_| None,
+            name_id: &|_| None,
+        }
+    }
+
     #[test]
     fn the_scan_finds_exactly_the_deinit_drop_shapes() {
         let version = scan_module();
         assert_eq!(
-            hook_sites(&version, 0, 0).as_slice(),
+            hook_sites(&version, 0, 0, &no_deps()).as_slice(),
             &[HookSite {
+                module: None,
                 base: 1,
                 width: 1,
                 hook: 1,
@@ -602,14 +648,15 @@ mod tests {
             "the staging run plus the $deinit call names the claim; the plain call does not"
         );
         assert!(
-            hook_sites(&version, 1, 0).is_empty(),
+            hook_sites(&version, 1, 0, &no_deps()).is_empty(),
             "the hook body itself carries no claim"
         );
         // the id spelling matches by id: the same scan over a module whose
         // deinit ref an install resolved to its own id
         assert_eq!(
-            hook_sites(&id_scan_module(), 0, 9).as_slice(),
+            hook_sites(&id_scan_module(), 0, 9, &no_deps()).as_slice(),
             &[HookSite {
+                module: None,
                 base: 1,
                 width: 1,
                 hook: 1,
@@ -681,8 +728,9 @@ mod tests {
         };
         let version = ModuleVersion::new("m", vec![owner, deinit.clone()]).expect("valid module");
         assert_eq!(
-            hook_sites(&version, 0, 0).as_slice(),
+            hook_sites(&version, 0, 0, &no_deps()).as_slice(),
             &[HookSite {
+                module: None,
                 base: 1,
                 width: 1,
                 hook: 1,
@@ -718,8 +766,9 @@ mod tests {
         };
         let version = ModuleVersion::new("m", vec![owner, deinit]).expect("valid module");
         assert_eq!(
-            hook_sites(&version, 0, 0).as_slice(),
+            hook_sites(&version, 0, 0, &no_deps()).as_slice(),
             &[HookSite {
+                module: None,
                 base: 1,
                 width: 1,
                 hook: 1,
@@ -758,8 +807,85 @@ mod tests {
         };
         let version = ModuleVersion::new("m", vec![owner, deinit]).expect("valid module");
         assert!(
-            hook_sites(&version, 0, 0).is_empty(),
+            hook_sites(&version, 0, 0, &no_deps()).is_empty(),
             "a run whose source is not a body word is not a drop shape"
+        );
+    }
+
+    /// A linked producer's hook site: the pool FuncRef names another
+    /// module's `$deinit` body, so the scan reads the target's own
+    /// function table through the dep resolve — the site names the
+    /// linked module's id beside the producer's own table index, the
+    /// address the teardown doors resolve through the hook's own row.
+    /// Both spellings ride: the name a direct install carries and the
+    /// registry id a dsmod install resolved ahead.
+    #[test]
+    fn a_foreign_hook_site_resolves_through_the_dep_table() {
+        let body_len = 2_u8;
+        let owner = FunctionDef {
+            name: "owner".into(),
+            layout: FrameLayout::new(vec![SlotType::I64, SlotType::Ref, SlotType::Raw], 1, 1)
+                .expect("valid layout"),
+            pool: vec![
+                Const::FuncRef(ConstFuncRef::Named {
+                    module: "dep".into(),
+                    func: 0,
+                }),
+                Const::FuncRef(ConstFuncRef::Uop { module: 7, func: 0 }),
+            ],
+            code: assemble(&[
+                // the drop shape twice over one span: the first call
+                // names the linked module by name, the second by the
+                // registry id an install resolved ahead
+                Inst::Uop(Uop::Mov {
+                    dst: body_len,
+                    src: 1,
+                }),
+                Inst::Uop(Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 1,
+                }),
+                Inst::Uop(Uop::Mov {
+                    dst: body_len,
+                    src: 1,
+                }),
+                Inst::Uop(Uop::Call {
+                    callee: ConstIdx(1),
+                    nargs: 1,
+                }),
+            ])
+            .expect("encodes"),
+        };
+        let deinit = FunctionDef {
+            name: "res$deinit".into(),
+            layout: FrameLayout::new(vec![SlotType::Ref], 1, 0).expect("valid layout"),
+            pool: Vec::new(),
+            code: assemble(&[Inst::Uop(Uop::Funcf { frame_slots: 1 })]).expect("encodes"),
+        };
+        let version = ModuleVersion::new("m", vec![owner]).expect("valid module");
+        let dep: &'static ModuleVersion = Box::leak(Box::new(
+            ModuleVersion::new("dep", vec![deinit]).expect("valid module"),
+        ));
+        let resolve = DepResolve {
+            id_version: &|id| (id == 7).then_some(dep),
+            name_id: &|name| (name == "dep").then_some(7),
+        };
+        assert_eq!(
+            hook_sites(&version, 0, 1, &resolve).as_slice(),
+            &[HookSite {
+                module: Some(7),
+                base: 1,
+                width: 1,
+                hook: 0,
+                band: None,
+            }],
+            "both spellings name the same linked-module site (the dedup folds them)"
+        );
+        // a dep the resolve cannot name yields no site: the hook stays
+        // unfound, never misaddressed through the consumer's own table
+        assert!(
+            hook_sites(&version, 0, 1, &no_deps()).is_empty(),
+            "an unresolved dep names no site"
         );
     }
 }
