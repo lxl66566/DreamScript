@@ -330,10 +330,11 @@ impl string {
 // Each routes through the private seam below (a plain ds body, the
 // receiver feeding its first argument), so no free spelling of these
 // names survives outside this file.
-/// The int's format member.
+/// The int's format member: the lowercase hex digits, the sign kept on
+/// negatives, the whole int range total (no magnitude overflow).
 impl int {
   /// The lowercase hex digits of the word; a negative value keeps its
-  /// sign.
+  /// sign, the whole int range total.
   fn hex (self) -> string
 }
 /// The string face's alignment members.
@@ -346,42 +347,46 @@ impl string {
   fn pad_right (self, width: int, pad: char) -> string
 }
 
-// The string's lowercased hex digits: the word's nibbles read out
-// over the codepoint reader, the digits' code points the scalars.
+// The string's lowercased hex digits: the magnitude's nibbles read
+// out over the codepoint reader, the digits' code points the scalars.
+// The magnitude walks the negative half (the remainder and the exact
+// quotient never leave the int range), so the whole int range is
+// total.
 fn hex (n: int) -> string {
-  if n < 0 {
-    return "-${hex(-n)}"
-  }
   if n == 0 {
     return "0"
   }
   var out = ""
   var v = n
-  while v > 0 {
-    const nibble = v & 15
+  while v != 0 {
+    const r = v % 16
+    const nibble = if r < 0 { -r } else { r }
     // the codepoint reader answers the char word; the digit codes are
     // scalars, so the fallback never fires
     const digit = char_of(if nibble < 10 { 48 + nibble } else { 87 + nibble }).unwrap_or('\0')
     out = "${digit}${out}"
-    v = v >> 4
+    v = (v - r) / 16
+  }
+  if n < 0 {
+    return "-${out}"
   }
   out
 }
 
 // The two alignments: the pad char repeated to the missing width, the
-// left one ahead of the text and the right one behind it.
+// left one ahead of the text and the right one behind it. The fill
+// doubles until it covers the width, then trims to the exact char
+// count, so the build is logarithmic in the missing width.
 fn pad_left (s: string, width: int, pad: char) -> string {
   const missing = width - len(s)
   if missing <= 0 {
     return s
   }
-  var fill = ""
-  var i = 0
-  while i < missing {
-    fill = "${fill}${pad}"
-    i += 1
+  var fill = "${pad}"
+  while len(fill) < missing {
+    fill = "${fill}${fill}"
   }
-  "${fill}${s}"
+  "${fill.substring(0, missing).unwrap_or(fill)}${s}"
 }
 
 fn pad_right (s: string, width: int, pad: char) -> string {
@@ -389,13 +394,11 @@ fn pad_right (s: string, width: int, pad: char) -> string {
   if missing <= 0 {
     return s
   }
-  var fill = ""
-  var i = 0
-  while i < missing {
-    fill = "${fill}${pad}"
-    i += 1
+  var fill = "${pad}"
+  while len(fill) < missing {
+    fill = "${fill}${fill}"
   }
-  "${s}${fill}"
+  "${s}${fill.substring(0, missing).unwrap_or(fill)}"
 }
 
 /// A zero-copy view: a counted share of a base string and the
@@ -588,15 +591,20 @@ impl[t] list[t] {
   fn sort_by (self, cmp: fn(t, t) -> int) -> list[t]
   // The sequence slice pair and the enumeration: plain ds bodies over
   // the impl's own variable (the generic member body's one Raw-word
-  // shape, its calls the member spellings themselves).
+  // shape, its calls the member spellings themselves). The builders
+  // append through the push member, the amortized one, so each walk is
+  // linear. The slice pair guards its append by the bool match; the
+  // guarded append settles its guard by break, an empty fallthrough
+  // arm after it making the branch reconcile re-copy the builder per
+  // element.
   /// The first n elements, clamped at the list's bounds.
   fn take (self, n: int) -> list[t] {
     var out = list[t]()
     var i: int = 0
     for x in self {
       match i < n {
-        true => { out = out.concat([(x)]) }
-        _ => {}
+        true => { out.push(x) }
+        _ => { break }
       }
       i += 1
     }
@@ -609,7 +617,7 @@ impl[t] list[t] {
     for x in self {
       match i < n {
         true => {}
-        _ => { out = out.concat([(x)]) }
+        _ => { out.push(x) }
       }
       i += 1
     }
@@ -620,7 +628,7 @@ impl[t] list[t] {
     var out = list[(int, t)]()
     var i: int = 0
     for x in self {
-      out = out.concat([(i, x)])
+      out.push((i, x))
       i += 1
     }
     out
@@ -643,18 +651,17 @@ impl[t] list[t] {
     acc
   }
   /// The positional pairs of the two lists, up to the shorter one's
-  /// length.
+  /// length. The walk indexes the paired list at the running position
+  /// (the none arm is the shorter side's end, settling by break), so
+  /// the whole pairing is one linear scan instead of a per-element
+  /// diagonal walk.
   fn zip[r] (self, ys: list[r]) -> list[(t, r)] {
     var out = list[(t, r)]()
     var i: int = 0
     for x in self {
-      var j: int = 0
-      for y in ys {
-        match i - j {
-          0 => { out = out.concat([(x, y)]) }
-          _ => {}
-        }
-        j += 1
+      match ys.get(i) {
+        none => { break }
+        y => { out.push((x, y)) }
       }
       i += 1
     }

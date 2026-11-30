@@ -1,0 +1,10 @@
+// A `for` over a non-collection union: the collection-shape refusal
+// names the current refinement walk (no stdlib traits pending).
+tag int
+tag bool
+struct a { x: int }
+struct b { y: int }
+fn main() -> () {
+    for v in (if true { a { x: 1 } } else { b { y: 2 } }) {
+    }
+}

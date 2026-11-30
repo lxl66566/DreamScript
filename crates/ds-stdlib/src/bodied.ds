@@ -11,29 +11,28 @@
 // `max`/`min` pair stays in the ambient core beside them.
 //
 // The FP combinator family: the list transforms as plain generic
-// library fns. A generic body stages values only through the shapes it
-// can lower — tuples over the variable (a static word span) and the
-// native-backed seams — never through a bare type-variable word: a var
-// binding, a cons call, or a member push over the variable has no
-// static runtime kind, and an indexed or first read answers a union
-// member over the variable, all refusing at lowering. The builders
-// append through the concat member over a one-element literal, never
-// the push member: a dot-call's free tier prefers the flat name first,
-// so a user's private `push` declaration shadows the member call inside
-// these bodies and trips the file privacy refusal. The slice pair
-// guards its append by the bool match, the one spelling an order
-// comparison lowers (an `if` guarding a type-variable-carrying write
-// refuses at the branch reconcile; the match spelling lowers). The
-// slice pair clamps at the list's own bounds (a negative, zero, or
-// past-the-end n answering the empty or whole list the bounds imply).
+// library fns. A generic body stages a value only through a shape
+// carrying a static runtime kind — the body's own var bindings, list
+// literals over the variable (a static word span), the push member's
+// append instantiating per shape, and the native-backed seams — never
+// through a bare type-variable word: a cons call or an indexed or
+// first read (which answers the union member over the variable) has no
+// bare word to stage, and that union binds only through the match's
+// remainder narrowing (the none arm removing the miss side, the
+// catchall binding the element). The slice pair guards its append by
+// the bool match, the one spelling an order comparison lowers (an `if`
+// guarding a type-variable-carrying write refuses at the branch
+// reconcile), and its guard settles by break — an empty fallthrough
+// arm after the append makes the reconcile re-copy the builder per
+// element. The slice pair clamps at the list's own bounds (a negative,
+// zero, or past-the-end n answering the empty or whole list the bounds
+// imply).
 // flat_map does not exist: a fn-typed parameter whose return nests the
 // callee's variable in a type application (`fn(t) -> list[r]`) never
 // solves from a concrete fn or lambda argument (containment binds a
 // bare return variable alone, and no lambda-return annotation exists),
 // so `flatten` lands as the composable half — the flat spelling
-// composing at call sites over map's hosted lambda. scan landed once
-// the generic body's own `var` binding and one-element concat
-// instantiating per shape retired the word-kind refusals; compose
+// composing at call sites over map's hosted lambda. compose
 // still waits — its fn-typed parameters' variables never solve from a
 // monomorphic fn value or lambda argument (the same containment seam
 // flat_map hit, not a word kind).
@@ -87,7 +86,7 @@ pub fn scan[t, r] (xs: list[t], init: r, f: fn(r, t) -> r) -> list[r] {
   var out = list[r]()
   for x in xs {
     acc = f(acc, x)
-    out = out.concat([acc])
+    out.push(acc)
   }
   out
 }

@@ -262,8 +262,9 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::InferenceFailed,
                     format!(
-                        "iteration needs one collection type, `{}` given; the stdlib traits \
-                         arrive at M3",
+                        "iteration needs one collection type, `{}` given; lists and ranges \
+                         iterate, a string walks its `char_at` positions, and a union refines \
+                         through `is` or a match before the loop",
                         self.decls.universe.render(iter_val.ty)
                     ),
                     span,

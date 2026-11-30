@@ -82,6 +82,11 @@ const CASES: &[Case] = &[
         json: include_str!("goldens/ds2002_loop_exit_in_lambda.json"),
     },
     Case {
+        stem: "ds2002_not_iterable",
+        human: include_str!("goldens/ds2002_not_iterable.human"),
+        json: include_str!("goldens/ds2002_not_iterable.json"),
+    },
+    Case {
         stem: "ds2003_non_exhaustive_match",
         human: include_str!("goldens/ds2003_non_exhaustive_match.human"),
         json: include_str!("goldens/ds2003_non_exhaustive_match.json"),

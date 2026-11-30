@@ -1258,7 +1258,8 @@ The int type's `default` member: zero.
 impl int { fn default() -> int }
 ```
 
-The int's format member.
+The int's format member: the lowercase hex digits, the sign kept on
+negatives, the whole int range total (no magnitude overflow).
 
 ```ds
 impl int { fn hex(self) -> string }

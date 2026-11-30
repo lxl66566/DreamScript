@@ -356,10 +356,11 @@ fn a_std_declared_root_refuses_bare_strings_and_runs_the_members() {
     fs::remove_dir_all(&linked).expect("the temp tree removes");
 }
 
-/// The FP combinator round's program text: the fold/zip pair and
-/// `enumerate` at the list's member tier (the pair's own generic clause
-/// solving from the initial value and the paired list), the empty and
-/// shorter-side edges included.
+/// The FP combinator round's program text: the fold/zip pair,
+/// `enumerate`, the slice pair, and `scan` at the list's member tier
+/// (the pair's own generic clause solving from the initial value and
+/// the paired list), the element values and the empty, shorter-side,
+/// and clamp edges included.
 const COMBINATORS_MAIN: &str = concat!(
     "fn main() -> int {\n",
     "  const xs = [1, 2, 3, 4, 5]\n",
@@ -370,10 +371,30 @@ const COMBINATORS_MAIN: &str = concat!(
     "  println(\"zip ${pairs.len()} ${shorter.len()} enum ${enumd.len()} \
      ${xs.enumerate().len()}\")\n",
     "  println(\"edge ${xs.zip(list[int]()).len()} ${list[int]().enumerate().len()}\")\n",
+    "  const (pi, pv) = pairs.get(1).unwrap_or((9, \"z\"))\n",
+    "  const (si, sv) = shorter.get(1).unwrap_or((9, \"z\"))\n",
+    "  const (ei, ev) = enumd.get(2).unwrap_or((9, \"z\"))\n",
+    "  println(\"pair ${pi} ${pv} ${si} ${sv} ${ei} ${ev}\")\n",
+    "  const tk = xs.take(2)\n",
+    "  const dp = xs.drop(2)\n",
+    "  const sc = xs.scan(0, (acc: int, x: int) => acc + x)\n",
+    "  println(\"slice ${tk.len()} ${tk.get(0).unwrap_or(0)} ${tk.get(1).unwrap_or(0)} \
+     ${dp.len()} ${dp.get(0).unwrap_or(0)}\")\n",
+    "  println(\"scan ${sc.len()} ${sc.get(0).unwrap_or(0)} ${sc.get(4).unwrap_or(0)}\")\n",
+    "  println(\"clamp ${xs.take(0).len()} ${xs.take(9).len()} ${xs.take(-1).len()} \
+     ${xs.drop(0).len()} ${xs.drop(9).len()} ${xs.drop(-1).len()}\")\n",
     "  0\n",
     "}\n",
 );
-const COMBINATORS_OUT: &str = concat!("zip 2 2 enum 3 5\n", "edge 0 0\n", "",);
+const COMBINATORS_OUT: &str = concat!(
+    "zip 2 2 enum 3 5\n",
+    "edge 0 0\n",
+    "pair 2 b 8 y 2 gamma\n",
+    "slice 2 1 2 3 3\n",
+    "scan 5 1 15\n",
+    "clamp 0 5 0 5 0 5\n",
+    "",
+);
 
 /// The landed pair runs cold and serves warm under the same answer:
 /// the script session composes the bodied file back beside the shrunk
@@ -707,6 +728,13 @@ fn a_std_declared_root_serves_the_format_family_members() {
             "  println(n.hex())\n",
             "  println(\"7\".pad_left(3, '0'))\n",
             "  println(\"7\".pad_right(3, '.'))\n",
+            "  println((-9223372036854775807 - 1).hex())\n",
+            "  println(9223372036854775807.hex())\n",
+            "  println((-1).hex())\n",
+            "  println(\"abcdef\".pad_left(3, '-'))\n",
+            "  println(\"abcdef\".pad_right(3, '-'))\n",
+            "  println(\"77\".pad_left(2, '0'))\n",
+            "  println(\"7\".pad_left(2, '\u{e9}'))\n",
             "  0\n",
             "}\n",
         ),
@@ -720,7 +748,7 @@ fn a_std_declared_root_serves_the_format_family_members() {
     );
     assert_eq!(
         text(&out.stdout),
-        "ff\n007\n7..\n",
+        "ff\n007\n7..\n-8000000000000000\n7fffffffffffffff\n-1\nabcdef\nabcdef\n77\n\u{e9}7\n",
         "the format family answers over its receivers"
     );
     fs::remove_dir_all(&member).expect("the temp tree removes");
