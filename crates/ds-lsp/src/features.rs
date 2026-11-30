@@ -859,7 +859,8 @@ impl Session {
         // answer below (never a guess at members).
         if let Some(dot) = dot {
             let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
-            if let Some(recv) = completion::receiver_val(&analyzed, file, dot) {
+            let ast = self.db.get::<ParseFile>(file)?.ast;
+            if let Some(recv) = completion::receiver_val(&analyzed, ast.as_deref(), file, dot) {
                 return Ok(completion::rank(
                     completion::members(&analyzed, recv),
                     &prefix,

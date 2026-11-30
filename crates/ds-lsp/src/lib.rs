@@ -1316,10 +1316,36 @@ mod tests {
         );
     }
 
+    /// The document table holds [`session::DOCS_CAP`] registrations at
+    /// most: the oldest evicts first, its file id's answers (the path,
+    /// the URI) leaving with it, and a re-registration of the evicted
+    /// path starts a new file id.
+    #[test]
+    fn the_document_table_stays_bounded() {
+        let mut session = Session::new();
+        let first = open(&mut session, "d0000.ds", "const zero = 0\n");
+        for i in 1..=DOCS_CAP {
+            open(&mut session, &format!("d{i:04}.ds"), "const one = 1\n");
+        }
+        assert!(
+            session.file(Path::new("d0000.ds")).is_none(),
+            "the oldest registration left the table"
+        );
+        assert!(session.uri(first).is_none(), "its answers left with it");
+        // The last registration stands, and the evicted path re-opens
+        // onto a new file id.
+        let last = format!("d{:04}.ds", session::DOCS_CAP);
+        assert!(session.file(Path::new(&last)).is_some());
+        let again = open(&mut session, "d0000.ds", "const zero = 0\n");
+        assert_ne!(again, first, "a fresh registration mints a new id");
+        assert_eq!(session.file(Path::new("d0000.ds")), Some(again));
+    }
+
     /// A member position answers the receiver's members: the struct's
     /// fields, the inherent impl's member fns, and the UFCS free fns
     /// whose first parameter takes the receiver's type.
     #[test]
+
     fn completion_answers_members_of_a_struct_receiver() {
         let mut session = Session::new();
         let file = open(
@@ -1346,6 +1372,72 @@ mod tests {
         assert_eq!(items[0].kind, Some(lsp::CompletionItemKind::FIELD));
         assert_eq!(items[2].kind, Some(lsp::CompletionItemKind::METHOD));
         assert_eq!(items[3].kind, Some(lsp::CompletionItemKind::FUNCTION));
+    }
+
+    /// The member answer rides the parse tree's own candidate spans:
+    /// at every dot-bearing offset of a receiver chain mixing calls,
+    /// fields, and parens, the tree's reading and the table's own scan
+    /// answer the same receiver — and a compound chain names the
+    /// chain's head, so the members are the head type's.
+    #[test]
+    fn member_positions_answer_the_same_through_tree_and_scan() {
+        let source = concat!(
+            "struct pt { v: int, w: int }\n",
+            "struct wrap { inner: pt }\n",
+            "fn lift(p: pt) -> pt { p }\n",
+            "fn pick(w: wrap) -> int {\n",
+            "  const inner = lift(w.inner)\n",
+            "  (inner).v + w.inner.v\n",
+            "}\n",
+        );
+        let mut session = Session::new();
+        let file = open(&mut session, "a.ds", source);
+        let analyzed = session
+            .db
+            .get::<ds_query::Analyzed>(ds_query::PackageId::new(0))
+            .expect("the package analyzes")
+            .analyzed;
+        let ast = session
+            .db
+            .get::<ds_query::ParseFile>(file)
+            .expect("the parse answers")
+            .ast;
+        let render =
+            |val: Option<ds_check::Val>| val.map(|val| analyzed.decls.universe.render(val.ty));
+        let mut checked = 0;
+        let mut line_start = 0usize;
+        for line in source.lines() {
+            for (byte, ch) in line.char_indices() {
+                let end = byte + ch.len_utf8();
+                if !line[..end].ends_with('.') {
+                    continue;
+                }
+                let dot = u32::try_from(line_start + end).expect("an offset fits u32");
+                let through_tree = render(completion::receiver_val(
+                    &analyzed,
+                    ast.as_deref(),
+                    file,
+                    dot,
+                ));
+                let through_scan = render(completion::receiver_val(&analyzed, None, file, dot));
+                assert_eq!(
+                    through_tree, through_scan,
+                    "the tree and the scan disagree at offset {dot}"
+                );
+                checked += 1;
+            }
+            line_start += line.len() + 1;
+        }
+        assert!(checked >= 3, "the chain carries its dots: {checked}");
+        // The parenthesized receiver `(inner).` names the wrapped value's
+        // type, so its members are `pt`'s own; the chain receiver
+        // `w.inner.` answers the same.
+        let items = session.completion(file, 5, 10).expect("the pass runs");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["v", "w", "lift"], "{items:?}");
+        let items = session.completion(file, 5, 23).expect("the pass runs");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, ["v", "w", "lift"], "{items:?}");
     }
 
     /// A `self` receiver inside an inherent impl answers the impl's own

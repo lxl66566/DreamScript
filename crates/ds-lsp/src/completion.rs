@@ -32,7 +32,7 @@
 
 use ds_check::{Analyzed, DefKind, MethodOwner, Package, ScopeEntry, ScopeKind, Val};
 use ds_diag::{FileId, Span};
-use ds_parse::{Ast, Expr, Type};
+use ds_parse::{Ast, Expr, ItemKind, StructMember, TraitMember, Type};
 use rustc_hash::FxHashSet;
 use tower_lsp::lsp_types as lsp;
 
@@ -77,7 +77,35 @@ pub(crate) fn member_dot(source: &str, at: u32) -> Option<u32> {
 /// expression-type entry whose span ends exactly at the dot. `None` when
 /// no entry answers or the solved type is empty (the checker narrowed it
 /// away, or the state is an error) — the honest fallback's trigger.
-pub(crate) fn receiver_val(analyzed: &Analyzed, file: FileId, dot: u32) -> Option<Val> {
+///
+/// The parse tree names the candidates first — the written expressions
+/// of the one branch that covers the dot ([`receiver_spans`]) — and the
+/// tightest unpoisoned table hit among them serves, one hash lookup per
+/// candidate instead of a pass over the whole table. No candidate
+/// answering (or no tree riding along) falls back to the table's own
+/// pass, so an entry no written expression spells serves exactly as it
+/// did.
+pub(crate) fn receiver_val(
+    analyzed: &Analyzed,
+    ast: Option<&Ast>,
+    file: FileId,
+    dot: u32,
+) -> Option<Val> {
+    if let Some(ast) = ast {
+        let mut best: Option<(u32, Val)> = None;
+        for span in receiver_spans(ast, file, dot) {
+            if let Some(val) = analyzed.checked.expr_types.get(&span)
+                && !val.poisoned
+                && best.is_none_or(|(start, _)| span.start > start)
+            {
+                best = Some((span.start, *val));
+            }
+        }
+        if let Some((_, val)) = best {
+            let empty = analyzed.decls.universe.members(val.ty).is_empty();
+            return (!empty).then_some(val);
+        }
+    }
     let mut best: Option<(u32, Val)> = None;
     for (span, val) in &analyzed.checked.expr_types {
         if span.file != file || span.end != dot || val.poisoned {
@@ -90,6 +118,292 @@ pub(crate) fn receiver_val(analyzed: &Analyzed, file: FileId, dot: u32) -> Optio
     let (_, val) = best?;
     let empty = analyzed.decls.universe.members(val.ty).is_empty();
     (!empty).then_some(val)
+}
+
+/// The written expression spans of `file` ending exactly at `dot`: the
+/// receiver candidates one member position reads. The walk descends the
+/// parse tree's one branch to the offset — each level entering only the
+/// children whose span covers it — so the cost is the path's width,
+/// never the tree's. An empty answer names no written expression
+/// ending at the offset, and the caller serves the table's own pass.
+fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
+    let mut out = Vec::new();
+    let covers = |span: Span| span.file == file && span.start <= dot && dot <= span.end;
+    for block in &ast.blocks {
+        for item in &block.items {
+            if !covers(item.span) {
+                continue;
+            }
+            match &item.kind {
+                ItemKind::Local(local) => {
+                    if covers(local.init.span()) {
+                        descend(&local.init, file, dot, &covers, &mut out);
+                    }
+                },
+                // A bodied declaration's lambda rides its own block; a
+                // signature (trait members, externs) spells no body.
+                ItemKind::Fn(f) | ItemKind::ExternFn(f) => {
+                    if let Some(body) = &f.body
+                        && covers(body.span)
+                    {
+                        descend_block(body, file, dot, &covers, &mut out);
+                    }
+                },
+                ItemKind::Struct(decl) => {
+                    for member in &decl.members {
+                        if let StructMember::Deinit { span, body } = member
+                            && covers(*span)
+                        {
+                            descend_block(body, file, dot, &covers, &mut out);
+                        }
+                    }
+                },
+                ItemKind::Trait(decl) => {
+                    for member in &decl.members {
+                        if let TraitMember::Fn(f) = member
+                            && let Some(body) = &f.body
+                            && covers(body.span)
+                        {
+                            descend_block(body, file, dot, &covers, &mut out);
+                        }
+                    }
+                },
+                ItemKind::Impl(decl) => {
+                    for f in &decl.fns {
+                        if let Some(body) = &f.body
+                            && covers(body.span)
+                        {
+                            descend_block(body, file, dot, &covers, &mut out);
+                        }
+                    }
+                },
+                // Imports, enums, tags, aliases, and platforms carry no
+                // expression body.
+                ItemKind::Import(_)
+                | ItemKind::Enum(_)
+                | ItemKind::Tag(_)
+                | ItemKind::TypeAlias(_)
+                | ItemKind::Platform(_) => {},
+            }
+        }
+    }
+    out
+}
+
+/// One block's statements' expressions, the descent's statement level.
+fn descend_block(
+    block: &ds_parse::BlockExpr,
+    file: FileId,
+    dot: u32,
+    covers: &dyn Fn(Span) -> bool,
+    out: &mut Vec<Span>,
+) {
+    for stmt in &block.stmts {
+        if !covers(stmt.span) {
+            continue;
+        }
+        match &stmt.kind {
+            ds_parse::StmtKind::Local(local) => {
+                if covers(local.init.span()) {
+                    descend(&local.init, file, dot, covers, out);
+                }
+            },
+            ds_parse::StmtKind::Fn(f) => {
+                if let Some(body) = &f.body
+                    && covers(body.span)
+                {
+                    descend_block(body, file, dot, covers, out);
+                }
+            },
+            ds_parse::StmtKind::Expr(expr) => {
+                if covers(expr.span()) {
+                    descend(expr, file, dot, covers, out);
+                }
+            },
+        }
+    }
+}
+
+/// The expression-level descent: the node's own span joins the
+/// candidates when it ends at the offset, then the children whose spans
+/// cover it continue the walk — the receiver chain's inner spellings
+/// first at the answer, every branch the offset misses pruned.
+fn descend(
+    expr: &Expr,
+    file: FileId,
+    dot: u32,
+    covers: &dyn Fn(Span) -> bool,
+    out: &mut Vec<Span>,
+) {
+    let span = expr.span();
+    if span.file == file && span.end == dot {
+        out.push(span);
+    }
+    if !covers(span) {
+        return;
+    }
+    match expr {
+        Expr::Str { parts, .. } => {
+            for part in parts {
+                if let ds_parse::StrPart::Expr { span, expr } = part
+                    && covers(*span)
+                {
+                    descend(expr, file, dot, covers, out);
+                }
+            }
+        },
+        Expr::Lambda { body, .. } => {
+            if covers(body.span()) {
+                descend(body, file, dot, covers, out);
+            }
+        },
+        Expr::Struct { fields, .. } => {
+            for (_, field) in fields {
+                if let Some(field) = field
+                    && covers(field.span())
+                {
+                    descend(field, file, dot, covers, out);
+                }
+            }
+        },
+        Expr::Tuple { items, .. } | Expr::List { items, .. } => {
+            for item in items {
+                if covers(item.span()) {
+                    descend(item, file, dot, covers, out);
+                }
+            }
+        },
+        Expr::Paren { inner, .. } => {
+            if covers(inner.span()) {
+                descend(inner, file, dot, covers, out);
+            }
+        },
+        Expr::Call {
+            callee,
+            args,
+            trailing,
+            ..
+        } => {
+            if covers(callee.span()) {
+                descend(callee, file, dot, covers, out);
+            }
+            for arg in args {
+                if covers(arg.span) {
+                    descend(&arg.value, file, dot, covers, out);
+                }
+            }
+            if let Some(trailing) = trailing
+                && covers(trailing.span())
+            {
+                descend(trailing, file, dot, covers, out);
+            }
+        },
+        Expr::Field { recv, .. }
+        | Expr::Index { recv, .. }
+        | Expr::FieldKey { recv, .. }
+        | Expr::Try { expr: recv, .. }
+        | Expr::Unary { expr: recv, .. }
+        | Expr::Is { expr: recv, .. } => {
+            if covers(recv.span()) {
+                descend(recv, file, dot, covers, out);
+            }
+        },
+        Expr::MapApply { key, value, .. } => {
+            for inner in [key, value] {
+                if covers(inner.span()) {
+                    descend(inner, file, dot, covers, out);
+                }
+            }
+        },
+        Expr::Binary { left, right, .. } | Expr::Assign { left, right, .. } => {
+            for side in [left, right] {
+                if covers(side.span()) {
+                    descend(side, file, dot, covers, out);
+                }
+            }
+        },
+        Expr::Range { start, end, .. } => {
+            for side in [start, end] {
+                if covers(side.span()) {
+                    descend(side, file, dot, covers, out);
+                }
+            }
+        },
+        Expr::If {
+            cond, then, else_, ..
+        } => {
+            if covers(cond.span()) {
+                descend(cond, file, dot, covers, out);
+            }
+            if covers(then.span) {
+                descend_block(then, file, dot, covers, out);
+            }
+            if let Some(else_) = else_
+                && covers(else_.span())
+            {
+                descend(else_, file, dot, covers, out);
+            }
+        },
+        Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            if covers(scrutinee.span()) {
+                descend(scrutinee, file, dot, covers, out);
+            }
+            for arm in arms {
+                if let Some(guard) = &arm.guard
+                    && covers(guard.span())
+                {
+                    descend(guard, file, dot, covers, out);
+                }
+                if covers(arm.body.span()) {
+                    descend(&arm.body, file, dot, covers, out);
+                }
+            }
+        },
+        Expr::While { cond, body, .. } => {
+            if covers(cond.span()) {
+                descend(cond, file, dot, covers, out);
+            }
+            if covers(body.span) {
+                descend_block(body, file, dot, covers, out);
+            }
+        },
+        Expr::For { iter, body, .. } => {
+            if covers(iter.span()) {
+                descend(iter, file, dot, covers, out);
+            }
+            if covers(body.span()) {
+                descend(body, file, dot, covers, out);
+            }
+        },
+        Expr::Return { expr: inner, .. } => {
+            if let Some(inner) = inner
+                && covers(inner.span())
+            {
+                descend(inner, file, dot, covers, out);
+            }
+        },
+        Expr::Nursery { body, .. } | Expr::Spawn { body, .. } | Expr::Defer { body, .. } => {
+            if covers(body.span) {
+                descend_block(body, file, dot, covers, out);
+            }
+        },
+        Expr::Block(block) => {
+            if covers(block.span) {
+                descend_block(block, file, dot, covers, out);
+            }
+        },
+        // Literals, paths, raw strings, fn types, and the leaf forms
+        // name no child expression.
+        Expr::Literal { .. }
+        | Expr::RawStr { .. }
+        | Expr::Path { .. }
+        | Expr::FnType { .. }
+        | Expr::Break(_)
+        | Expr::Continue(_)
+        | Expr::Invalid(_) => {},
+    }
 }
 
 /// The completion items of one checked receiver type: struct fields and

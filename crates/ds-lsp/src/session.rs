@@ -2,7 +2,10 @@
 //! editing an open document, resolving its file id and client URI, and
 //! publishing its diagnostics. The feature answers live in the `features` sibling.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+};
 
 use ds_diag::FileId;
 use ds_query::{
@@ -13,6 +16,12 @@ use rustc_hash::FxHashMap;
 use tower_lsp::lsp_types as lsp;
 
 use crate::{SurfaceProvider, convert};
+
+/// The documents the session holds at most, sized here alone: the
+/// oldest registration evicts first, and a document evicted and
+/// re-registered later starts a new file id (the table's own stability
+/// promise runs only while the session holds it).
+pub(super) const DOCS_CAP: usize = 512;
 
 /// One open (or once-opened) document: its file id and the client's own
 /// URI spelling, which answers echo verbatim instead of re-synthesizing
@@ -37,6 +46,13 @@ pub(super) struct Session {
     /// The ambient's file id: its declarations answer first in
     /// completion, wherever the session registered it.
     pub(super) ambient: FileId,
+    /// The registration order of the held documents, oldest first: the
+    /// eviction order when the table meets [`DOCS_CAP`].
+    open_order: VecDeque<PathBuf>,
+    /// The registered path of each held file id, the document table's
+    /// reverse: the path and URI answers read one entry instead of
+    /// scanning the table (every diagnostic label's lookup included).
+    by_file: FxHashMap<FileId, PathBuf>,
     /// The last computed semantic-token stream per file, stamped with
     /// the engine revision it was computed at. The revision is the
     /// queries' own invalidation clock — bumped by every real input
@@ -99,6 +115,8 @@ impl Session {
             db,
             docs: FxHashMap::default(),
             ambient,
+            open_order: VecDeque::default(),
+            by_file: FxHashMap::default(),
             token_cache: FxHashMap::default(),
             token_walks: 0,
             linked,
@@ -113,18 +131,15 @@ impl Session {
     /// The on-disk path of one file id, when the document was ever
     /// opened (the ambient answers none).
     pub(super) fn path(&self, file: FileId) -> Option<&Path> {
-        self.docs
-            .iter()
-            .find(|(_, doc)| doc.file == file)
-            .map(|(path, _)| path.as_path())
+        self.by_file.get(&file).map(PathBuf::as_path)
     }
 
     /// The client URI of one file id, when the document was ever opened
     /// (the ambient answers none, so definitions into it stay honest).
     pub(super) fn uri(&self, file: FileId) -> Option<lsp::Url> {
-        self.docs
-            .values()
-            .find(|doc| doc.file == file)
+        self.by_file
+            .get(&file)
+            .and_then(|path| self.docs.get(path))
             .map(|doc| doc.uri.clone())
     }
 
@@ -141,13 +156,27 @@ impl Session {
         if let Some(doc) = self.docs.get_mut(path) {
             let file = doc.file;
             // A reopen may ship a different URI spelling; answers echo
-            // the newest one.
+            // the newest one. The registration rides the eviction
+            // order's back (the most recent registration evicts last).
             doc.uri = uri;
+            self.open_order.retain(|held| held != path);
+            self.open_order.push_back(path.to_owned());
             self.db.set_file_content(file, text)?;
             return Ok(file);
         }
+        if self.docs.len() >= DOCS_CAP
+            && let Some(evicted) = self.open_order.pop_front()
+            && let Some(doc) = self.docs.remove(&evicted)
+        {
+            // The oldest registration leaves, its file id's answers
+            // (the path and URI lookups, the token stream) with it.
+            self.by_file.remove(&doc.file);
+            self.token_cache.remove(&doc.file);
+        }
         let file = self.db.add_file(path.to_string_lossy(), text);
         self.docs.insert(path.to_owned(), Doc { file, uri });
+        self.by_file.insert(file, path.to_owned());
+        self.open_order.push_back(path.to_owned());
         Ok(file)
     }
 
@@ -176,8 +205,13 @@ impl Session {
         };
         for change in changes {
             let new_text = match change.range {
+                // The registry already indexes the text the range
+                // addresses (the previous edit's own result), so the
+                // offsets fold against it and no second line index is
+                // built per change.
                 Some(range) => {
-                    convert::apply_change(self.db.files().source(file), range, &change.text)?
+                    let (start, end) = convert::change_bounds(self.db.files(), file, range)?;
+                    convert::splice(self.db.files().source(file), start, end, &change.text)
                 },
                 None => change.text.clone(),
             };
@@ -193,10 +227,13 @@ impl Session {
     /// each class's set filtered to this file's labels (the ambient's
     /// diagnostics carry no label here and drop out), sorted by range.
     pub(super) fn diagnostics(&mut self, file: FileId) -> Result<Vec<lsp::Diagnostic>, QueryError> {
-        let Self { db, docs, .. } = self;
+        let Self {
+            db, docs, by_file, ..
+        } = self;
         let uri_of = |file: FileId| -> Option<lsp::Url> {
-            docs.values()
-                .find(|doc| doc.file == file)
+            by_file
+                .get(&file)
+                .and_then(|path| docs.get(path))
                 .map(|doc| doc.uri.clone())
         };
         let parse = db.get::<ParseFile>(file)?;

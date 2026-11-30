@@ -64,28 +64,34 @@ pub(crate) fn offset(files: &Files, file: FileId, pos: lsp::Position) -> u32 {
 /// through the same clamping as every other position, so an in-bounds
 /// range splices exactly the covered characters, while an inverted
 /// range is refused.
-pub(crate) fn apply_change(
-    source: &str,
+/// The byte offsets of one change's range over a registry that already
+/// indexes the exact text the range addresses: the same folding
+/// [`offset`] does, with the inverted-range refusal. The ranged
+/// didChange reads these off the session's own registry — the index is
+/// already there — so no second line index is built per change.
+pub(crate) fn change_bounds(
+    files: &Files,
+    file: FileId,
     range: lsp::Range,
-    new_text: &str,
-) -> Result<String, String> {
-    // The range addresses the text as the client sees it, so the line
-    // index is scratch-local: the registry's own copy is untouched
-    // until the spliced result replaces it.
-    let mut files = Files::new();
-    let file = files.add_source("change", source);
-    let start = offset(&files, file, range.start);
-    let end = offset(&files, file, range.end);
+) -> Result<(u32, u32), String> {
+    let start = offset(files, file, range.start);
+    let end = offset(files, file, range.end);
     if start > end {
         return Err(format!(
             "a change range ends before it starts: {start} > {end}"
         ));
     }
+    Ok((start, end))
+}
+
+/// The new text of one byte range replaced by `new_text`: the splice
+/// both change paths land on.
+pub(crate) fn splice(source: &str, start: u32, end: u32, new_text: &str) -> String {
     let mut out = String::with_capacity(source.len() + new_text.len());
     out.push_str(&source[..start as usize]);
     out.push_str(new_text);
     out.push_str(&source[end as usize..]);
-    Ok(out)
+    out
 }
 
 /// The LSP range of one span, folded into the file's current bounds (a
@@ -346,6 +352,14 @@ mod tests {
         let mut files = Files::new();
         let file = files.add_source("t.ds", source);
         (files, file)
+    }
+
+    /// The ranged didChange's own path: the offsets fold against a
+    /// registry that already indexes the text, then the splice runs.
+    fn apply_change(source: &str, range: lsp::Range, new_text: &str) -> Result<String, String> {
+        let (files, file) = files(source);
+        let (start, end) = change_bounds(&files, file, range)?;
+        Ok(splice(source, start, end, new_text))
     }
 
     #[test]
