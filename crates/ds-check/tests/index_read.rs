@@ -104,7 +104,7 @@ fn the_checked_get_members_keep_their_spelling() {
     // element return, while `get`'s union does not
     assert_eq!(
         check("pub const xs = [1, 2]\npub fn f() -> int {\n  xs.get(0)\n}\n"),
-        ["DS2001 `lambda body` has type `none | int`, not contained in `int` [B2]"]
+        ["DS2001 `function body` has type `none | int`, not contained in `int` [B2]"]
     );
     assert_eq!(
         check("pub const xs = [1, 2]\npub fn f() -> int | none {\n  xs[0]\n}\n"),

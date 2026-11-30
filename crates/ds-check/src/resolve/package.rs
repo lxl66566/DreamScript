@@ -758,7 +758,8 @@ impl Package {
                             .contains_key(&fact.enum_name)
                             .then_some(DefKind::Case),
                         Some(crate::import::TypeFact::Alias(..)) => Some(DefKind::TypeAlias),
-                        Some(crate::import::TypeFact::Tag) => Some(DefKind::Tag),
+                        Some(crate::import::TypeFact::Tag)
+                        | Some(crate::import::TypeFact::PayloadedTag { .. }) => Some(DefKind::Tag),
                         Some(crate::import::TypeFact::Trait(..)) => Some(DefKind::Trait),
                         None => None,
                     };

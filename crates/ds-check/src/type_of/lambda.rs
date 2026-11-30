@@ -49,6 +49,7 @@ impl Bodies<'_> {
             generics,
             params,
             ret,
+            arrow,
             body,
             ..
         } = e
@@ -59,11 +60,17 @@ impl Bodies<'_> {
                 poisoned: false,
             };
         };
-        // The script-entry fold's synthesized `main` reaches here as a
-        // lambda the user never wrote; its own span is empty (no real node
-        // owns an empty span — the synthesis's alias guard), so the
-        // boundary label names the script entry, not a lambda.
-        let body_label = if span.start == span.end { "script main body" } else { "lambda body" };
+        // The body's containment label names what the source spells: the
+        // script-entry fold's synthesized `main` (its span is empty — no
+        // real node owns an empty span, the synthesis's alias guard), a
+        // written lambda literal, or a `fn` declaration's converted body.
+        let body_label = if span.start == span.end {
+            "script main body"
+        } else if *arrow {
+            "lambda body"
+        } else {
+            "function body"
+        };
         let expected_sig = expected.and_then(|ty| self.decompose_fn(ty));
         // A lambda literal's own arity matches the expected fn type's
         // exactly: the call ABI stages the declared parameter count, so a
@@ -83,15 +90,16 @@ impl Bodies<'_> {
             let expected_len = expected_sig
                 .as_ref()
                 .map_or(0, |(expected_params, _)| expected_params.len());
+            let decl_label = if *arrow { "the lambda" } else { "the function" };
             let mut diagnostic = Diagnostic::error(
                 ErrorCode::ArityMismatch,
                 format!(
-                    "the lambda takes {} parameters, the expected fn type takes {}",
+                    "{decl_label} takes {} parameters, the expected fn type takes {}",
                     params.len(),
                     expected_len
                 ),
             )
-            .with_primary(list_span, "lambda parameter list");
+            .with_primary(list_span, "parameter list");
             // The feeding call site knows where its expectation was
             // written (the callee's declared fn type); an expectation
             // arriving by propagation (an arm, a tuple element) has no

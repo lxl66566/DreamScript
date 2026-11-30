@@ -1,0 +1,10 @@
+// `?` whose failure the return union cannot carry reports at the operator: the inverted split used to leave the failure to surface at the body containment check, naming no `?`.
+
+tag string
+tag int
+tag parse_err
+extern fn parse_int (s: string) -> int | parse_err
+fn load() -> int {
+  const n = parse_int("zz")?
+  n
+}

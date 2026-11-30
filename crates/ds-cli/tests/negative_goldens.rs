@@ -8,7 +8,10 @@
 //! form carries an initializer, so the uninitialized state never
 //! reaches a use; a unit test inside the affine pass pins the lattice
 //! base instead). DS2012 is pinned on both of its surface routes: the
-//! tuple expression and the tuple type annotation. DS2045 is pinned on
+//! tuple expression and the tuple type annotation. DS2008 is pinned on
+//! both of its routes (the tail `?`'s escape refusal, and the inverted
+//! split whose failure the return union cannot carry, reported at the
+//! operator). DS2045 is pinned on
 //! both of its routes (the bare and qualified spellings of an unknown
 //! member); DS2014's fn-versus-tag route is the constructor collision
 //! the fixture narrows to, and its second route is the call-form
@@ -115,6 +118,11 @@ const CASES: &[Case] = &[
         stem: "ds2008_propagation_containment",
         human: include_str!("goldens/ds2008_propagation_containment.human"),
         json: include_str!("goldens/ds2008_propagation_containment.json"),
+    },
+    Case {
+        stem: "ds2008_failure_left_in_value",
+        human: include_str!("goldens/ds2008_failure_left_in_value.human"),
+        json: include_str!("goldens/ds2008_failure_left_in_value.json"),
     },
     Case {
         stem: "ds2012_tuple_distribution_cap",

@@ -47,6 +47,9 @@ pub(super) fn install_foreign_type(
         crate::import::TypeFact::Tag => {
             install_foreign_tag(def, name, span, decls);
         },
+        crate::import::TypeFact::PayloadedTag { fields, linear } => {
+            install_foreign_payloaded_tag(ctx, def, name, span, fields, *linear, decls);
+        },
         crate::import::TypeFact::Trait(fact) => {
             install_foreign_trait(ctx, def, name, span, link, fact, decls);
         },
@@ -66,7 +69,9 @@ pub(super) fn mint_completed(package: &Package, decls: &Decls, def: DefId) -> bo
         return true;
     };
     match fact {
-        crate::import::TypeFact::Struct { .. } | crate::import::TypeFact::Opaque => {
+        crate::import::TypeFact::Struct { .. }
+        | crate::import::TypeFact::PayloadedTag { .. }
+        | crate::import::TypeFact::Opaque => {
             decls.atoms.contains_key(&def) && decls.structs.contains_key(&def)
         },
         // the row is the case-def walk the enum's own union and every
@@ -560,6 +565,52 @@ pub(super) fn install_foreign_struct(
     // The replayed atom already carries its shape — the serve set it —
     // so both a fresh set and the replay's refusal answer the same
     // fields; any other shape refusal keeps the silent skip.
+    if !matches!(
+        decls.universe.set_struct_fields(atom, universe_fields),
+        Ok(()) | Err(crate::Error::ShapeAlreadySet(_))
+    ) {
+        return;
+    }
+    decls.structs.insert(def, StructShape {
+        params: Vec::new(),
+        fields: ast_fields,
+        linear,
+    });
+    decls.foreign_type_names.insert(name.to_owned(), def);
+}
+
+/// The payloaded-tag fact's mint: the struct-shaped atom a local
+/// payloaded `tag` declaration carries — the struct mint's own products
+/// (the reserved atom, its solved field signature, the def tables
+/// construction and struct-pattern matching read, and the name index),
+/// the declaration spelling `tag` instead of `struct`. The producer's
+/// tag-table row (when its own lowering minted one) seeds the consuming
+/// compile's table at lowering, so union-typed values cross under ids
+/// both modules agree on.
+pub(super) fn install_foreign_payloaded_tag(
+    ctx: &mut MintCtx,
+    def: DefId,
+    name: &str,
+    span: Span,
+    fields: &[crate::import::TypeField],
+    linear: bool,
+    decls: &mut Decls,
+) {
+    // The atom declares ahead of the fields' resolution, and a served
+    // prefix's replay takes its already-declared atom — the struct
+    // install's own ordering, the payloaded spelling riding it.
+    let atom = match decls.universe.declare_struct(name) {
+        Ok(atom) => atom,
+        Err(_) => match decls.atoms.get(&def) {
+            Some(&atom) => atom,
+            None => return,
+        },
+    };
+    decls.atoms.insert(def, atom);
+    decls.defs_of_atoms.insert(atom, def);
+    let Some((universe_fields, ast_fields)) = foreign_fields(ctx, fields, span, decls) else {
+        return;
+    };
     if !matches!(
         decls.universe.set_struct_fields(atom, universe_fields),
         Ok(()) | Err(crate::Error::ShapeAlreadySet(_))

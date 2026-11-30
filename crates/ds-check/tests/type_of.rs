@@ -68,11 +68,9 @@ fn boundary_annotation_checks_by_containment() {
     // The written signature anchors the algebra: the body's final
     // expression must be contained in it.
     clean("fn f(x: int) -> int { x }\n");
-    assert_eq!(check("fn f(x: int) -> string { x }\n"), ["DS2001 `lambda \
-                                                          body` has type \
-                                                          `int`, not \
-                                                          contained in \
-                                                          `string` [B2]"]);
+    assert_eq!(check("fn f(x: int) -> string { x }\n"), [
+        "DS2001 `function body` has type `int`, not contained in `string` [B2]"
+    ]);
 }
 
 #[test]
@@ -123,7 +121,7 @@ fn and_chain_else_branch_refines_nothing() {
             "  if x is int && y is string { \"both\" } else { x }\n",
             "}\n",
         )),
-        ["DS2001 `lambda body` has type `int | string`, not contained in `string` [B2]"]
+        ["DS2001 `function body` has type `int | string`, not contained in `string` [B2]"]
     );
     // A single conjunct still inverts soundly: ¬a is exactly the else.
     clean("fn f(x: int | none) -> int {\n  if x is none { 0 } else { x + 1 }\n}\n");
@@ -142,7 +140,7 @@ fn and_chain_of_three_conjuncts_leaves_else_alone() {
             "  if x is int && y is int && z is int { \"all\" } else { x }\n",
             "}\n",
         )),
-        ["DS2001 `lambda body` has type `int | string`, not contained in `string` [B2]"]
+        ["DS2001 `function body` has type `int | string`, not contained in `string` [B2]"]
     );
 }
 
@@ -1277,14 +1275,14 @@ fn a_binding_tail_checks_and_the_block_value_is_unit() {
     assert!(
         diags
             .iter()
-            .any(|d| d.starts_with("DS2001") && d.contains("`lambda body`")),
+            .any(|d| d.starts_with("DS2001") && d.contains("`function body`")),
         "the unit block fails the int boundary: {diags:?}"
     );
     let diags = check("fn f() -> () { const x = 1 + \"s\"\n}\n");
     assert!(
         diags
             .iter()
-            .any(|d| d.starts_with("DS2001") && d.contains("numeric")),
+            .any(|d| d.starts_with("DS2001") && d.contains("`string` operands")),
         "the binding tail itself is checked: {diags:?}"
     );
 }
@@ -1323,7 +1321,7 @@ fn match_arm_tuple_patterns_type_each_element() {
     // the element binder carries its own element type
     assert_eq!(
         check("fn f(t: (int, string)) -> string { match t { (a, b) => a, } }\n"),
-        ["DS2001 `lambda body` has type `int`, not contained in `string` [B2]"]
+        ["DS2001 `function body` has type `int`, not contained in `string` [B2]"]
     );
 }
 
@@ -1494,6 +1492,9 @@ fn lambda_literals_match_the_expected_fn_type_arity() {
         )),
         ["DS2007 the lambda takes 0 parameters, the expected fn type takes 1"]
     );
+    // The trailing-block argument is an anonymous fn body: its refusal
+    // names the function, where the written `=>` literals name the
+    // lambda.
     assert_eq!(
         check(concat!(
             "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
@@ -1502,7 +1503,7 @@ fn lambda_literals_match_the_expected_fn_type_arity() {
             "  0\n",
             "}\n",
         )),
-        ["DS2007 the lambda takes 0 parameters, the expected fn type takes 1"]
+        ["DS2007 the function takes 0 parameters, the expected fn type takes 1"]
     );
     // An annotated binding directs its initializer: the lambda
     // checks its shape against the expected fn type and the arity
@@ -1700,7 +1701,7 @@ fn same_name_inherent_methods_select_by_owner() {
             "impl timer { fn peek(self) -> string { \"t\" } }\n",
             "fn use(c: counter, t: timer) -> int { c.peek() + t.peek() }\n",
         )),
-        ["DS2001 arithmetic needs numeric operands, `int` and `string` given [B7]"]
+        ["DS2001 string `+` concatenates two `string` operands; `int` given [B8]"]
     );
     // A generic impl owns the bare constructor; applications of it accept.
     clean(concat!(
@@ -1867,7 +1868,7 @@ fn top_level_destructuring_patterns_type_their_binders() {
             "const pair { a, b } = make_pair()\n",
             "fn use() -> int { b }\n",
         )),
-        ["DS2001 `lambda body` has type `string`, not contained in `int` [B2]"]
+        ["DS2001 `function body` has type `string`, not contained in `int` [B2]"]
     );
 }
 
@@ -1951,15 +1952,15 @@ fn root_expression_errors_do_not_cascade_upward() {
             "  y\n",
             "}\n",
         )),
-        ["DS2001 arithmetic needs numeric operands, `int` and `string` given [B7]"]
+        ["DS2001 string `+` concatenates two `string` operands; `int` given [B8]"]
     );
     // The wrapper shapes: a poisoned operand silences the operator's own
     // complaint, and the field/method/call reports over it.
     assert_eq!(check("fn f(x: int) -> bool { 1 + \"s\" == x }\n"), [
-        "DS2001 arithmetic needs numeric operands, `int` and `string` given [B7]"
+        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
     ]);
     assert_eq!(check("fn f(c: config) -> int { (1 + \"s\").port }\n"), [
-        "DS2001 arithmetic needs numeric operands, `int` and `string` given [B7]"
+        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
     ]);
 }
 
@@ -1975,7 +1976,7 @@ fn sibling_positions_keep_their_own_errors() {
             "}\n",
         )),
         [
-            "DS2001 arithmetic needs numeric operands, `int` and `string` given [B7]",
+            "DS2001 string `+` concatenates two `string` operands; `int` given [B8]",
             "DS2001 `argument` has type `string`, not contained in `int` [B2]"
         ]
     );
@@ -1988,8 +1989,8 @@ fn sibling_positions_keep_their_own_errors() {
             "}\n",
         )),
         [
-            "DS2001 arithmetic needs numeric operands, `int` and `string` given [B7]",
-            "DS2001 arithmetic needs numeric operands, `int` and `string` given [B7]"
+            "DS2001 string `+` concatenates two `string` operands; `int` given [B8]",
+            "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
         ]
     );
 }
@@ -2151,10 +2152,76 @@ fn a_none_headed_application_refuses_like_a_tags() {
     assert_eq!(check("struct s { x: none[int] }\n"), [refusal]);
 }
 
+/// One string side with a non-string other names the concat native and
+/// carries the `str(...)` replacement, where the generic arithmetic
+/// refusal would point at numerics.
+#[test]
+fn string_plus_non_string_names_the_concat_native() {
+    clean("fn f(s: string, t: string) -> string { s + t }\n");
+    // The mixed form refuses at the non-string side with the conversion.
+    let mut files = Files::new();
+    let source = format!("{PRELUDE}fn f() -> string {{ \"a\" + 1 }}\n");
+    let file = files.add_source("t.ds", &source);
+    let ast = parse(&files, file).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    let diags = type_check(&files, &[ast]).diags;
+    assert_eq!(diags.len(), 1, "the mixed concat reports once: {diags:?}");
+    assert_eq!(
+        format!("{} {}", diags[0].code.as_str(), diags[0].message),
+        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
+    );
+    let [suggestion] = &diags[0].suggestions[..] else {
+        panic!("the mixed concat carries a replacement: {diags:?}");
+    };
+    let ds_diag::Suggestion::Replace { with, .. } = suggestion else {
+        panic!("the suggestion replaces the operand: {suggestion:?}");
+    };
+    assert_eq!(with, "str(1)");
+    // A non-numeric other side keeps the refusal without a replacement.
+    assert_eq!(check("fn f(xs: list[int]) -> string { \"a\" + xs }\n"), [
+        "DS2001 string `+` concatenates two `string` operands; `list[int]` given [B8]"
+    ]);
+    // Either side can carry the string.
+    assert_eq!(check("fn f() -> string { 1 + \"a\" }\n"), [
+        "DS2001 string `+` concatenates two `string` operands; `int` given [B8]"
+    ]);
+}
+
+/// A `?` whose failure the return union cannot carry reports at the `?`:
+/// the inverted split would otherwise leave the failure to surface at the
+/// body's containment check, naming no `?` at all.
+#[test]
+fn propagation_failure_left_in_the_value_reports_at_the_operator() {
+    let parse_int = concat!(
+        "tag parse_err\n",
+        "extern fn parse_int (s: string) -> int | parse_err\n",
+    );
+    assert_eq!(
+        check(
+            format!("{parse_int}fn f() -> int {{ const n = parse_int(\"zz\")?\n n }}\n").as_str()
+        ),
+        [
+            "DS2008 `?` on `int | parse_err` leaves its failure in the value: the return union \
+             `int` does not contain it [E4]"
+        ]
+    );
+    // The tail spelling keeps its own containment refusal.
+    assert_eq!(
+        check(format!("{parse_int}fn f() -> int {{ parse_int(\"zz\")? }}\n").as_str()),
+        ["DS2008 `?` propagates `parse_err`, which the return union `int` does not contain [E4]"]
+    );
+    // The read split stays clean: the failure member is the one that
+    // propagates, the success member stays outside the return union.
+    clean(concat!(
+        "extern fn read (p: string) -> string | io_err\n",
+        "extern fn size (s: string) -> int\n",
+        "fn f() -> int | io_err { const s = read(\"p\")?\n size(s)? }\n",
+    ));
+}
+
 /// The script-entry fold's synthesized `main` checks through a lambda node
 /// the user never wrote; its boundary label names the script entry, not a
-/// lambda (a written fn keeps the lambda-body label since every fn
-/// converts onto the const-of-lambda node).
+/// lambda (a written fn names the function body; only a written lambda
+/// literal keeps the lambda-body label).
 #[test]
 fn script_entry_value_tail_names_the_script_main_body() {
     let mut files = Files::new();
@@ -2473,6 +2540,6 @@ fn a_zero_case_enum_s_name_solves_to_its_type() {
     // own refusal.
     assert_eq!(
         check(concat!("enum never { }\n", "fn f() -> never { 0 }\n",)),
-        ["DS2001 `lambda body` has type `int`, not contained in `never` [B2]"]
+        ["DS2001 `function body` has type `int`, not contained in `never` [B2]"]
     );
 }

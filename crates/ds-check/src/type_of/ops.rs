@@ -177,10 +177,11 @@ impl Bodies<'_> {
     /// The operator table, checked over solved operands: trapping
     /// defaults need no checker action (the VM traps); wrapping forms
     /// are integer-only; mixed int/float arithmetic is an error suggesting
-    /// the explicit conversion; `==` is structural equality with its
-    /// carve-outs. A poisoned operand (its subtree already reported)
-    /// suppresses the operator's own complaint — the root cause stands
-    /// alone.
+    /// the explicit conversion, and one string side with a non-string
+    /// other names the concat native's conversion; `==` is structural
+    /// equality with its carve-outs. A poisoned operand (its subtree
+    /// already reported) suppresses the operator's own complaint — the
+    /// root cause stands alone.
     pub(crate) fn binary_val(
         &mut self,
         op: BinaryOp,
@@ -216,6 +217,44 @@ impl Bodies<'_> {
                         diverges: false,
                         poisoned: false,
                     }; // string concat
+                }
+                // One string side with a non-string other: `+` spells the
+                // string concat native, so the mixed form refuses naming
+                // the conversion instead of the generic arithmetic
+                // complaint. A numeric other side carries the `str(...)`
+                // replacement; other types keep the bare refusal.
+                if op == Add && self.is_string_ty(left) != self.is_string_ty(right) {
+                    let (other, other_span) = if self.is_string_ty(left) {
+                        (right, right_span)
+                    } else {
+                        (left, left_span)
+                    };
+                    let mut diagnostic = Diagnostic::error(
+                        ErrorCode::TypeMismatch,
+                        format!(
+                            "string `+` concatenates two `string` operands; `{}` given [B8]",
+                            self.decls.universe.render(other)
+                        ),
+                    )
+                    .with_primary(other_span, "not a string");
+                    if numeric_class(&self.decls.universe, other).is_some() {
+                        let source = self.span_text(other_span);
+                        diagnostic = diagnostic
+                            .with_suggestion(ds_diag::Suggestion::Replace {
+                                span: other_span,
+                                with: format!("str({source})"),
+                            })
+                            .with_note(format!(
+                                "the `{}` operand converts with `str(...)`",
+                                self.decls.universe.render(other)
+                            ));
+                    }
+                    self.diags.push(diagnostic);
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: false,
+                    };
                 }
                 match (&l, &r) {
                     (Some((NumericClass::Int, ln)), Some((NumericClass::Int, rn))) => {

@@ -1009,16 +1009,16 @@ impl ReadsLines for EditorInput {
 /// Reads one submission: lines until the bracket depth closes, `>>> ` for
 /// the first line and `... ` while open. End of input mid-submission
 /// answers the partial text; an interrupt discards it. A completed
-/// non-blank submission is recorded for recall.
+/// non-blank submission is recorded for recall. A `:`-led line wins over
+/// continuation: the pending text is abandoned and the command answers
+/// from a fresh prompt (an open bracket must not swallow `:quit` as
+/// submission text).
 fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
     let mut text = String::new();
     loop {
         let prompt = if text.is_empty() { ">>> " } else { "... " };
-        match reader.read_line(prompt) {
-            Ok(LineEvent::Line(line)) => {
-                text.push_str(&line);
-                text.push('\n');
-            },
+        let line = match reader.read_line(prompt) {
+            Ok(LineEvent::Line(line)) => line,
             Ok(LineEvent::Eof) => {
                 return if text.is_empty() {
                     ReadOutcome::Eof
@@ -1031,9 +1031,20 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
                 println!("{error:#}");
                 return ReadOutcome::Eof;
             },
+        };
+        let continuation = !text.is_empty();
+        if continuation
+            && line.trim().starts_with(':')
+            && !bracket_scan(text.trim_end_matches(['\r', '\n'])).inside_literal
+        {
+            // The pending submission dies here (the interrupt's discard
+            // semantics); the command line is the whole submission.
+            text.clear();
         }
+        text.push_str(&line);
+        text.push('\n');
         let trimmed = text.trim_end_matches(['\r', '\n']);
-        if bracket_depth(trimmed) <= 0 {
+        if bracket_scan(trimmed).depth <= 0 {
             let submission = trimmed.to_owned();
             if !submission.trim().is_empty() {
                 reader.record(&submission);
@@ -1043,11 +1054,22 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
     }
 }
 
+/// One submission scan's continuation facts: the open-bracket depth and
+/// whether the text ends inside a string, char, or raw literal (a
+/// `:`-led line there is literal content, never a command).
+struct BracketScan {
+    depth: i32,
+    inside_literal: bool,
+}
+
 /// Open-bracket depth of one submission: `(`/`[`/`{` open, the matching
 /// closers close, strings, chars, and `//` comments never count (a
 /// paren-depth scan is the slice's continuation contract).
-fn bracket_depth(text: &str) -> i32 {
-    let mut depth = 0;
+fn bracket_scan(text: &str) -> BracketScan {
+    let mut scan = BracketScan {
+        depth: 0,
+        inside_literal: false,
+    };
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -1060,20 +1082,26 @@ fn bracket_depth(text: &str) -> i32 {
             },
             '"' | '\'' => {
                 let quote = c;
+                scan.inside_literal = true;
                 while let Some(c) = chars.next() {
                     if c == '\\' {
                         chars.next();
                     } else if c == quote {
+                        scan.inside_literal = false;
                         break;
                     }
                 }
+                if scan.inside_literal {
+                    // The quote never closed: the rest is literal content.
+                    return scan;
+                }
             },
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
+            '(' | '[' | '{' => scan.depth += 1,
+            ')' | ']' | '}' => scan.depth -= 1,
             _ => {},
         }
     }
-    depth
+    scan
 }
 
 /// Which zone a submission belongs to: the first word decides (a
@@ -1488,6 +1516,66 @@ mod read_tests {
             reader.recorded.is_empty(),
             "the interrupted partial never recalls"
         );
+    }
+
+    /// A `:`-led line wins over bracket continuation: an open bracket
+    /// must not swallow `:quit` as submission text — the pending text is
+    /// abandoned (the interrupt's discard semantics), the command
+    /// answers, and the next submission commits from a fresh prompt.
+    #[test]
+    fn colon_commands_win_over_continuation() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("boom(".into()),
+            LineEvent::Line(":quit".into()),
+        ]);
+        let read = read_submission(&mut reader);
+        assert!(matches!(read, ReadOutcome::Text(text) if text == ":quit"));
+        assert_eq!(
+            reader.recorded,
+            [":quit"],
+            "the command recalls; the abandoned partial never does"
+        );
+
+        // The drive loop ends on the swallowed-context `:quit`...
+        let mut reader = scripted(vec![
+            LineEvent::Line("boom(".into()),
+            LineEvent::Line(":quit".into()),
+            LineEvent::Eof,
+        ]);
+        let mut session = Session::new(false);
+        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(
+            session.stmts.is_empty(),
+            "the abandoned partial never submits"
+        );
+
+        // ...and a session command mid-bracket restores the prompt: the
+        // next submission commits whole.
+        let mut reader = scripted(vec![
+            LineEvent::Line("fn f() {".into()),
+            LineEvent::Line(":reset".into()),
+            LineEvent::Line("1 + 1".into()),
+            LineEvent::Eof,
+        ]);
+        let mut session = Session::new(false);
+        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert_eq!(session.stmts, ["1 + 1"], "the next submission committed");
+    }
+
+    /// The command wins only over continuation, never over literal
+    /// content: a raw string body holding a `:`-led line keeps
+    /// accumulating until the depth closes.
+    #[test]
+    fn colon_lines_inside_a_raw_string_stay_content() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("println(r\"abc".into()),
+            LineEvent::Line(":quit".into()),
+            LineEvent::Line("\")".into()),
+        ]);
+        let read = read_submission(&mut reader);
+        assert!(matches!(read, ReadOutcome::Text(text) if text == "println(r\"abc\n:quit\n\")"));
     }
 
     /// Ctrl-C at the prompt keeps the session: the injected interrupt

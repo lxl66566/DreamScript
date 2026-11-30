@@ -233,6 +233,23 @@ pub enum TypeFact {
     /// the producer's tag-table row seeds the consuming compile's table
     /// at lowering.
     Tag,
+    /// A payloaded tag: the struct-shaped atom a local
+    /// `tag name { field: type }` declaration mints, its named fields
+    /// over the word vocabulary riding beside it (the linearity bit the
+    /// struct's own fact carries; a tag declaration spells no
+    /// `~Copyable` supers today). The consuming compile's mint lays the
+    /// same shape out, so the declaration constructs by call form and
+    /// matches by struct pattern exactly like the local spelling, and
+    /// the producer's tag-table row seeds the consuming compile's table
+    /// at lowering — union-typed values crossing under ids both modules
+    /// agree on. A tuple payload refuses at the fact like the local
+    /// shape gate refuses the spelling (the atom never mints).
+    PayloadedTag {
+        /// Named fields over the word vocabulary.
+        fields: Vec<TypeField>,
+        /// Whether the declaration subtracts copyability.
+        linear: bool,
+    },
     /// One case minted by a linked enum: the case's own entry in the
     /// type namespace, naming its enum so the consuming compile's case
     /// row maps back. Registers only beside its enum's registration.
@@ -579,7 +596,7 @@ impl TypeFact {
             crate::DefKind::TypeAlias => {
                 Self::alias_fact(package, decls, eligible, package.def(def).span.file, def)
             },
-            crate::DefKind::Tag => Self::tag_fact(decls, def),
+            crate::DefKind::Tag => Self::tag_fact(package, decls, eligible, def),
             crate::DefKind::Trait => {
                 let (decl, sealed) = trait_decl?;
                 Self::trait_fact(decl, carried, sealed)
@@ -749,15 +766,43 @@ impl TypeFact {
         )?)))
     }
 
-    /// The fact one declared tag carries: the unit atom's identity
-    /// alone. A tag restating the predeclared `none` (the universe's
+    /// The fact one declared tag carries: a unit atom rides the
+    /// identity alone, a payloaded spelling rides its field signature —
+    /// the same fields a struct fact solves, through the same word
+    /// solver. A tag restating the predeclared `none` (the universe's
     /// distinguished unit atom) carries no fact — the consuming
     /// compile's own `none` is that same atom, so the selection keeps
-    /// the reserved-name refusal the walk already spells.
-    fn tag_fact(decls: &crate::Decls, def: crate::DefId) -> Option<Self> {
+    /// the reserved-name refusal the walk already spells. A tuple
+    /// payload answers `None` the same way: the shape gate refused the
+    /// spelling before any atom minted, so the def answers no atom here.
+    fn tag_fact(
+        package: &crate::resolve::Package,
+        decls: &crate::Decls,
+        eligible: &FxHashSet<crate::DefId>,
+        def: crate::DefId,
+    ) -> Option<Self> {
         let atom = decls.atoms.get(&def).copied()?;
         match decls.universe.atom_decl(atom).ok()?.kind {
             crate::AtomKind::Unit if atom != crate::TypeId::NONE => Some(Self::Tag),
+            crate::AtomKind::Struct(ref fields) => {
+                let solver = WordSolver {
+                    package,
+                    decls,
+                    eligible,
+                    file: package.def(def).span.file,
+                };
+                let mut out = Vec::with_capacity(fields.len());
+                for field in fields {
+                    out.push(TypeField {
+                        name: field.name.clone()?,
+                        word: solver.word_of_expr(&field.ty)?,
+                    });
+                }
+                Some(Self::PayloadedTag {
+                    fields: out,
+                    linear: false,
+                })
+            },
             _ => None,
         }
     }
@@ -2072,6 +2117,72 @@ mod tests {
             tag_fact("none"),
             None,
             "a tag restating the predeclared none carries no fact"
+        );
+    }
+
+    /// A payloaded tag's fact is its field signature over the word
+    /// vocabulary — the struct fact's own row set under a `tag`
+    /// declaration — a field naming a same-member declared type riding
+    /// the Named word; a tuple payload refuses (the shape gate minted
+    /// no atom for the spelling) and the payloaded restatement of
+    /// `none` refuses with it.
+    #[test]
+    fn the_fact_is_the_payloaded_tag_s_field_signature() {
+        let source = concat!(
+            "pub tag int\n",
+            "pub tag string\n",
+            "pub struct cell {\n",
+            "  n: int,\n",
+            "}\n",
+            "pub tag perr { pos: int, label: string, host: cell }\n",
+            "pub tag terr(int, int)\n",
+            "pub tag none { pos: int }\n",
+            "fn main() -> int {\n",
+            "7\n",
+            "}\n",
+        );
+        let mut files = ds_diag::Files::new();
+        let file = files.add_source("payloaded_tag_fact.ds", source);
+        let ast = ds_parse::parse(&files, file).expect("the source parses");
+        let analyzed = crate::type_of::analyze(&files, &[ast]);
+        let facts =
+            super::TypeFact::member_facts(&analyzed, 0, &std::collections::HashMap::default());
+        let tag_fact = |name: &str| {
+            let def = analyzed
+                .package
+                .lookup_type(name)
+                .unwrap_or_else(|| panic!("{name} declares"));
+            facts.get(&def).map(|fact| (**fact).clone())
+        };
+        assert_eq!(
+            tag_fact("perr"),
+            Some(super::TypeFact::PayloadedTag {
+                fields: vec![
+                    super::TypeField {
+                        name: "pos".to_owned(),
+                        word: super::TypeWord::Scalar(super::ScalarWord::Int),
+                    },
+                    super::TypeField {
+                        name: "label".to_owned(),
+                        word: super::TypeWord::Scalar(super::ScalarWord::Str),
+                    },
+                    super::TypeField {
+                        name: "host".to_owned(),
+                        word: super::TypeWord::Named("cell".to_owned()),
+                    },
+                ],
+                linear: false,
+            })
+        );
+        assert_eq!(
+            tag_fact("terr"),
+            None,
+            "a tuple payload refuses: the shape gate minted no atom"
+        );
+        assert_eq!(
+            tag_fact("none"),
+            None,
+            "a payloaded restatement of the predeclared none carries no fact"
         );
     }
 

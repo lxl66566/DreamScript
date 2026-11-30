@@ -1,0 +1,5 @@
+error[DS2008]: `?` on `int | parse_err` leaves its failure in the value: the return union `int` does not contain it [E4]
+ --> tests/fixtures/negative/ds2008_failure_left_in_value.ds:8:13
+  |
+8 |   const n = parse_int("zz")?
+  |             ^^^^^^^^^^^^^^^^ failure stays in the value

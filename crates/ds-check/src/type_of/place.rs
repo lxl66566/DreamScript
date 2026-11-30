@@ -218,6 +218,38 @@ impl Bodies<'_> {
             (None, Some(ret)) => {
                 let ok = self.decls.universe.diff(total, ret);
                 let propagated = self.decls.universe.inter(total, ret);
+                // The split reads R-members as the propagated failures. A
+                // known failure member surviving into the value means the
+                // return union cannot carry it; reporting here names the
+                // `?` and the union, where the body's containment check
+                // would surface the leaked type alone.
+                let leaks_failure = !val.poisoned
+                    && self.decls.universe.members(ok).iter().any(|&m| {
+                        self.decls.universe.atom_decl(m).is_ok_and(|d| {
+                            matches!(
+                                d.name.as_str(),
+                                "io_err" | "net_err" | "parse_err" | "utf8_err"
+                            )
+                        })
+                    });
+                if leaks_failure {
+                    self.error(
+                        ErrorCode::PropagationNotContained,
+                        format!(
+                            "`?` on `{}` leaves its failure in the value: the return union `{}` \
+                             does not contain it [E4]",
+                            self.decls.universe.render(total),
+                            self.decls.universe.render(ret)
+                        ),
+                        span,
+                        "failure stays in the value",
+                    );
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: true,
+                    };
+                }
                 (ok, propagated)
             },
             (None, None) => {

@@ -3791,6 +3791,216 @@ fn linked_tag_facts_bind_and_run() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// A linked payloaded tag binds through its field-signature fact: the
+/// struct-shaped atom a local `tag name { field: type }` mints, so the
+/// consumer constructs by call form, matches by struct pattern, `is`-
+/// narrows, and `?`-propagates over it exactly like the local
+/// spelling — the producer's own bodies answering over the same shape,
+/// values crossing both ways. The taxonomy face around it crosses
+/// beside it: the alias over the linked tags annotates, the box tag's
+/// payload field holds the whole union, and the box's static `of`
+/// member (an inherent impl over the linked tag) serves the consumer's
+/// call — the owner's structural fact the inherent row rides.
+#[test]
+fn linked_payloaded_tag_facts_bind_and_run() {
+    let member = concat!(
+        "pub tag perr { pos: int }\n",
+        "pub tag uerr\n",
+        "pub enum werr {\n",
+        "  w_other { msg: string },\n",
+        "}\n",
+        "pub type lib_err = perr | uerr | werr\n",
+        "pub tag berr { payload: lib_err, msg: string }\n",
+        "impl berr {\n",
+        "  fn of(e: lib_err, msg: string) -> berr {\n",
+        "    berr(payload: e, msg: msg)\n",
+        "  }\n",
+        "}\n",
+        "pub fn mk(n: int) -> int | perr {\n",
+        "  if n < 0 {\n",
+        "    perr(0 - n)\n",
+        "  } else {\n",
+        "    n\n",
+        "  }\n",
+        "}\n",
+        "pub fn examine(e: int | perr) -> int {\n",
+        "  match e {\n",
+        "    perr { pos } => pos,\n",
+        "    n => n,\n",
+        "  }\n",
+        "}\n",
+        "pub fn classify(e: lib_err) -> string {\n",
+        "  match e {\n",
+        "    perr { pos } => \"p${pos}\"\n",
+        "    uerr => \"u\"\n",
+        "    w_other { msg } => \"w${msg}\"\n",
+        "  }\n",
+        "}\n",
+    );
+    let (work, pkg_id) = bespoke_pkg("shapes-ptag", member);
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (perr, uerr, werr, w_other, berr, lib_err, mk, examine, classify)\n",
+            "\n",
+            "fn probe(n: int) -> string | perr {\n",
+            "  const v = mk(n)?\n",
+            "  \"n${v}\"\n",
+            "}\n",
+            "\n",
+            "fn boxed(e: lib_err) -> string {\n",
+            "  const b = berr.of(e, \"boundary\")\n",
+            "  match b {\n",
+            "    berr { payload, msg } => \"${msg}:${classify(payload)}\"\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const propagated = match probe(-6) {\n",
+            "    perr { pos } => pos,\n",
+            "    s => s.len(),\n",
+            "  }\n",
+            "  const own: lib_err = perr(9)\n",
+            "  const said = classify(own)\n",
+            "  const qual = match w_other(msg: \"xy\") {\n",
+            "    werr::w_other { msg } => msg.len(),\n",
+            "  }\n",
+            "  var narrowed = 0\n",
+            "  const crossed: int | perr = mk(-2)\n",
+            "  if crossed is perr {\n",
+            "    narrowed = crossed.pos\n",
+            "  }\n",
+            "  const hit = match mk(-4) {\n",
+            "    perr { pos } => pos,\n",
+            "    n => n,\n",
+            "  }\n",
+            "  println(\"${propagated} ${said} ${qual} ${narrowed} ${hit}\")\n",
+            "  println(boxed(uerr))\n",
+            "  println(boxed(perr(3)))\n",
+            "  propagated + said.len() + qual + narrowed + hit\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds(&["run", "--print-result", entry]);
+    assert!(ok, "the payloaded-tag run exits 0 (stderr: {err})");
+    // 6 (the ?-propagated position), p9 (the bare arm's answer), 2 (the
+    // qualified case arm), 2 (the is-narrowed position), 4 (the
+    // consumer's own match over a producer value) — the two boxed
+    // boundary lines answering the alias payload whole, and the return
+    // 6 + 2 + 2 + 2 + 4 = 16 echoed after the printlns
+    assert_eq!(
+        out, "6 p9 2 2 4\nboundary:u\nboundary:p3\n16\n",
+        "the payloaded-tag face answers"
+    );
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The payloaded-tag crossing serves warm: the cold run compiles the
+/// linked member in-process and writes its artifact, the warm run
+/// serves the root and the member from disk — the debug markers
+/// proving nothing compiled — and the served module answers the cold
+/// run's bytes-behavior: the payloaded tag's fact and the producer's
+/// own tag row riding the served artifact exactly as the fresh walk
+/// laid them.
+#[test]
+fn the_payloaded_tag_crossing_serves_warm() {
+    let member = concat!(
+        "pub tag perr { pos: int }\n",
+        "pub fn mk(n: int) -> int | perr {\n",
+        "  if n < 0 {\n",
+        "    perr(0 - n)\n",
+        "  } else {\n",
+        "    n\n",
+        "  }\n",
+        "}\n",
+    );
+    let manifest = "name = \"@lib\"\nversion = \"1.0.0\"\n";
+    let work = temp_dir("ptag-warm");
+    let lib = work.join("lib");
+    write_pkg(&lib, manifest, &[("lib.ds", member)]);
+    // the private cache root is the store too, so the fixture installs
+    // into it ahead of the runs
+    let cache = work.join("cache");
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "save",
+        lib.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the fixture installs (stderr: {err})");
+    assert!(
+        out.starts_with("saved "),
+        "the install reports its identity: {out}"
+    );
+    let pkg_id = bundle_identity(manifest, &[("lib.ds", member)]).to_string();
+    let root_manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &root_manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (mk, perr)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const hit = match mk(-4) {\n",
+            "    perr { pos } => pos,\n",
+            "    n => n,\n",
+            "  }\n",
+            "  const made: int | perr = perr(2)\n",
+            "  const said = match made {\n",
+            "    perr { pos } => pos,\n",
+            "    n => n,\n",
+            "  }\n",
+            "  println(\"${hit} ${said}\")\n",
+            "  hit + said\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+
+    // the cold run: the root misses and the linked member misses,
+    // compiling in-process
+    let (ok, cold, err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the cold run succeeds (stderr: {err})");
+    assert_eq!(cold, "4 2\n6\n");
+    assert!(err.contains("ds run cache: miss"), "the root misses: {err}");
+    assert_eq!(
+        err.matches("ds dep cache: miss").count(),
+        1,
+        "the linked member misses cold: {err}"
+    );
+
+    // the warm run: the root serves and the member serves from disk,
+    // nothing compiles, and the payloaded-tag crossing answers the
+    // cold run's output byte for byte
+    let (ok, warm, err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the warm run succeeds (stderr: {err})");
+    assert_eq!(warm, cold, "the warm run prints the cold output");
+    assert!(err.contains("ds run cache: hit"), "the root serves: {err}");
+    assert_eq!(
+        err.matches("ds dep cache: hit").count(),
+        1,
+        "the linked member serves from disk: {err}"
+    );
+    assert_eq!(
+        err.matches("ds dep cache: miss").count(),
+        0,
+        "no member recompiles on the warm run: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// An empty linked enum binds its name and now solves it like the
 /// local spelling (the empty case rows ride the fact, so the
 /// name-solved head the local empty enum gained holds on the consumer
