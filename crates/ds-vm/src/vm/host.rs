@@ -184,7 +184,7 @@ impl Vm {
             });
         }
         // the frame build grows the segment once and writes the metadata
-        // word and the staged arguments in place: the region's chunks
+        // word and the staged arguments in place: the region's words
         // persist across consecutive reentries (RET truncates the len,
         // never the storage), so a word the callee never writes holds the
         // region's previous occupant, the same recycled frame a CALL
@@ -248,7 +248,7 @@ impl Vm {
                 }
                 let slot = u8::try_from(target.layout.params_len() + index)
                     .expect("capture slot fits u8 after the range check");
-                write_slot(
+                write_slot_staged(
                     &mut self.stack,
                     base,
                     slot,
@@ -260,7 +260,7 @@ impl Vm {
             let closure_slot = u8::try_from(target.layout.params_len() + block.len())
                 .expect("the closure word slot fits u8 after the range check");
             let closure_word = closure_id.expect("a block rides only a closure callee");
-            write_slot(
+            write_slot_staged(
                 &mut self.stack,
                 base,
                 closure_slot,

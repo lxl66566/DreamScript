@@ -17,8 +17,8 @@ pub(super) struct StackState<'a> {
 
 impl StackState<'_> {
     /// Grows the segment to `new_len` after the per-entry limit compare.
-    /// Never shrinks; growth appends chunks, so live frames' words
-    /// keep their addresses.
+    /// Never shrinks; growth keeps every live word's value, and every
+    /// reader addresses words by index, so a moved buffer is invisible.
     #[inline]
     pub(super) fn grow(&mut self, new_len: usize) -> Result<(), Trap> {
         if new_len <= self.stack.len() {
@@ -154,7 +154,7 @@ impl StackState<'_> {
     ) -> Result<(), Trap> {
         let body_len = caller.body_len();
         for word in raw {
-            let value = read_value(stack, fp, word.slot, caller.slots(), body_len)?;
+            let value = read_value_staged(stack, fp, word.slot, caller.slots(), body_len)?;
             let staged = value.slot_type();
             // a Ref word staged against a Fn parameter is the
             // callable-defaulted slot: a closure object's word behind

@@ -5,21 +5,22 @@
 //! the running fiber's pool slot and the VM's execution context: three
 //! buffer swaps, no word or object ever copied (a constant-time switch).
 //!
-//! # Segments: chunk-append growth
+//! # Segments: one flat block per fiber
 //!
-//! A fiber's value-stack segment is a list of fixed-capacity chunks. Growth
-//! appends a chunk and never reallocates the ones before it, so a word's
-//! address (chunk base + offset) survives any later growth — the stability
-//! guarantee deep non-tail recursion and captured frame addresses rely on.
-//! This is the same chunk-append discipline the runtime's per-fiber arenas
-//! use: arena marks are per-fiber and fiber switching needs no arena
-//! action; here the segment is per-fiber and switching needs no segment
-//! action beyond the ownership swap.
+//! A fiber's value-stack segment is one flat word buffer behind a
+//! logical-length cursor. Growth extends the buffer — the 1Mi-word stack
+//! ceiling bounds it at one 16 MiB block — and may reallocate, which no
+//! live structure observes: frames, claims, and teardown all address
+//! words by index (`fp` offsets), so a moved buffer is invisible outside
+//! the segment. This mirrors the runtime's per-fiber arenas: arena marks
+//! are per-fiber and fiber switching needs no arena action; here the
+//! segment is per-fiber and switching needs no segment action beyond the
+//! ownership swap.
 //!
-//! Truncation (a frame pop) only moves the logical length cursor; chunks
-//! stay allocated, so a parked fiber keeps its high-water footprint and its
-//! addresses. Reclamation is pool-slot reuse: a dead fiber's chunks are
-//! handed to the next spawn.
+//! Truncation (a frame pop) only moves the length cursor; the allocation
+//! stays, so a parked fiber keeps its high-water footprint and spawn
+//! reuse re-grows into the kept block. Reclamation is pool-slot reuse:
+//! a fresh run's root frame starts from a freed buffer.
 //!
 //! # Resume points and resumers
 //!
@@ -35,16 +36,6 @@ use ds_abi::CodePc;
 use ds_rt::Arena;
 
 use crate::{module::VersionIdx, nursery::NurseryId, object::Objects, value::Word, vm::CallInfo};
-
-/// Log2 of [`CHUNK_WORDS`]: chunk lookup is a shift and a mask.
-const CHUNK_SHIFT: usize = 8;
-
-/// Words per segment chunk: 256 words (4 KiB on 64-bit targets), small
-/// enough that fixture-scale recursion crosses chunk boundaries.
-pub const CHUNK_WORDS: usize = 1 << CHUNK_SHIFT;
-
-/// The mask for a word's offset inside its chunk.
-const CHUNK_MASK: usize = CHUNK_WORDS - 1;
 
 /// A fiber's identity in the VM pool. Index 0 is reserved for the root
 /// fiber a [`crate::Vm::run`] entry drives ([`FIBER_ROOT`]); spawns take
@@ -114,7 +105,7 @@ pub(crate) struct ResumePoint {
 /// holds scratch; every other time they live here.
 #[derive(Debug)]
 pub(crate) struct Fiber {
-    /// The fiber's value-stack segment (chunk-append growth).
+    /// The fiber's value-stack segment (one flat word block).
     pub(crate) segment: Segment,
     /// The fiber's frame arena: the bytes behind its designated
     /// concatenation temporaries. It lives in the pool slot and never
@@ -173,7 +164,8 @@ pub(crate) const ERR_RING_CAP: usize = 64;
 impl Fiber {
     /// An empty fiber: no segment, no frames, nothing resumable. The pool's
     /// root slot starts here and every spawn overwrites its slot wholesale
-    /// (a reused slot keeps its chunks and its store — the objects stay).
+    /// (a reused slot keeps its allocation and its store — the objects
+    /// stay).
     pub(crate) fn empty(id: FiberId) -> Self {
         Self {
             segment: Segment::new(),
@@ -202,24 +194,22 @@ impl Fiber {
     }
 }
 
-/// A per-fiber value-stack segment: fixed-capacity chunks appended on
-/// growth, never reallocated, so existing words keep their addresses across
-/// any later growth. Frames may straddle chunk boundaries — indexing
-/// maps each word to its own chunk. Each chunk is one fixed-length array
-/// behind its own box, so a slot access is one chunk-base load and the
-/// offset add: the shift-and-mask split proves the in-chunk index in
-/// range, which leaves one bounds check on the chunk list.
+/// A per-fiber value-stack segment: one flat word buffer behind a
+/// logical-length cursor. Growth extends the buffer and may reallocate,
+/// which no live structure observes — every read is index-based, so a
+/// moved buffer is invisible outside the segment. A slot access is one
+/// index and one bounds check.
 #[derive(Debug)]
 pub(crate) struct Segment {
-    chunks: Vec<Box<[Word; CHUNK_WORDS]>>,
+    words: Vec<Word>,
     len: usize,
 }
 
 impl Segment {
-    /// An empty segment; the first growth allocates the first chunk.
+    /// An empty segment; the first growth allocates the block.
     pub(crate) fn new() -> Self {
         Self {
-            chunks: Vec::new(),
+            words: Vec::new(),
             len: 0,
         }
     }
@@ -229,15 +219,13 @@ impl Segment {
         self.len
     }
 
-    /// Grows to `new_len`, appending chunks of [`CHUNK_WORDS`] words
-    /// pre-filled with the inert zero word. Never shrinks.
+    /// Grows to `new_len`, extending the buffer with the inert zero word.
+    /// Never shrinks; the extension keeps every existing word's value.
     #[inline]
     pub(crate) fn grow_to(&mut self, new_len: usize) {
-        let needed = new_len.div_ceil(CHUNK_WORDS);
-        while self.chunks.len() < needed {
-            self.chunks.push(Box::new(
-                [Word::Slot(crate::value::Value::I64(0)); CHUNK_WORDS],
-            ));
+        if self.words.len() < new_len {
+            self.words
+                .resize(new_len, Word::Slot(crate::value::Value::I64(0)));
         }
         self.len = new_len;
     }
@@ -249,33 +237,28 @@ impl Segment {
         self[at] = word;
     }
 
-    /// Drops the words past `new_len` (a frame pop). Chunks stay allocated:
-    /// parked fibers keep their footprint and their addresses; only pool
-    /// reuse or [`Segment::clear`] frees them.
+    /// Drops the words past `new_len` (a frame pop). The allocation stays:
+    /// parked fibers keep their footprint; only pool reuse or
+    /// [`Segment::clear`] frees it.
     pub(crate) fn truncate(&mut self, new_len: usize) {
         self.len = self.len.min(new_len);
     }
 
-    /// Frees every chunk (a fresh run's root frame starts from nothing).
+    /// Frees the buffer (a fresh run's root frame starts from nothing).
     pub(crate) fn clear(&mut self) {
-        self.chunks.clear();
+        self.words = Vec::new();
         self.len = 0;
     }
 
-    /// How many chunks the segment owns — the growth witness.
-    pub(crate) fn chunk_count(&self) -> usize {
-        self.chunks.len()
-    }
-
-    /// Words physically allocated across the chunks: the address space a
-    /// stability assertion can name, including words a frame pop truncated
-    /// past (chunks are retained, so their addresses stay meaningful).
+    /// Words physically allocated: the address space a stability
+    /// assertion can name, including words a frame pop truncated past
+    /// (the allocation is retained, so its words stay meaningful).
     pub(crate) fn capacity(&self) -> usize {
-        self.chunks.len() * CHUNK_WORDS
+        self.words.len()
     }
 
-    /// The address of word `i`, for stability assertions across growth and
-    /// switch round-trips.
+    /// The address of word `i`, for stability assertions across switch
+    /// round-trips; a growth may reallocate and move the buffer.
     pub(crate) fn word_addr(&self, i: usize) -> usize {
         (&raw const self[i]) as usize
     }
@@ -283,7 +266,7 @@ impl Segment {
     /// The word at `i` when the logical segment covers it: the teardown
     /// pass reads dying frames' words this way, and a frame region past
     /// the current length (never written, or truncated away) answers
-    /// `None` instead of indexing stale chunks.
+    /// `None` instead of indexing past the cursor.
     pub(crate) fn get(&self, i: usize) -> Option<&Word> {
         (i < self.len()).then(|| &self[i])
     }
@@ -293,13 +276,13 @@ impl std::ops::Index<usize> for Segment {
     type Output = Word;
 
     fn index(&self, i: usize) -> &Word {
-        &self.chunks[i >> CHUNK_SHIFT][i & CHUNK_MASK]
+        &self.words[i]
     }
 }
 
 impl std::ops::IndexMut<usize> for Segment {
     fn index_mut(&mut self, i: usize) -> &mut Word {
-        &mut self.chunks[i >> CHUNK_SHIFT][i & CHUNK_MASK]
+        &mut self.words[i]
     }
 }
 
@@ -314,52 +297,50 @@ mod tests {
     }
 
     #[test]
-    fn growth_appends_chunks_and_keeps_earlier_addresses_stable() {
+    fn growth_extends_the_flat_block_and_keeps_words() {
         let mut seg = Segment::new();
         seg.grow_to(10);
-        assert_eq!(seg.chunk_count(), 1);
+        assert_eq!(seg.capacity(), 10);
         seg[3] = word(3);
-        let addr = seg.word_addr(3);
-        // grow past the first chunk: chunk 0 must not move
-        seg.grow_to(10 * CHUNK_WORDS);
-        assert!(seg.chunk_count() > 1);
-        assert_eq!(seg.word_addr(3), addr, "chunk append never reallocates");
-        assert_eq!(seg[3], word(3), "the word itself survives");
-        // a word in the second chunk maps through its own chunk
-        let mid = CHUNK_WORDS + 1;
-        seg[mid] = word(mid);
-        assert_eq!(seg[mid], word(mid));
+        // grow past the first allocation: the buffer may move, the words
+        // survive
+        seg.grow_to(600);
+        assert_eq!(seg[3], word(3), "the word survives the growth realloc");
+        seg[301] = word(301);
+        assert_eq!(seg[301], word(301), "any index addresses the flat block");
     }
 
     #[test]
-    fn frames_may_straddle_chunk_boundaries() {
+    fn a_frame_span_crosses_any_index_boundary() {
         let mut seg = Segment::new();
-        seg.grow_to(2 * CHUNK_WORDS);
-        // write a frame-sized span across the boundary and read it back
-        for i in (CHUNK_WORDS - 2)..(CHUNK_WORDS + 2) {
+        seg.grow_to(512);
+        // write a frame-sized span across the 256-word line and read it back
+        for i in 254..258 {
             seg[i] = word(i);
         }
-        for i in (CHUNK_WORDS - 2)..(CHUNK_WORDS + 2) {
+        for i in 254..258 {
             assert_eq!(seg[i], word(i));
         }
     }
 
     #[test]
-    fn truncate_keeps_chunks_and_regrow_reuses_them() {
+    fn truncate_keeps_the_allocation_and_regrow_reuses_it() {
         let mut seg = Segment::new();
-        seg.grow_to(2 * CHUNK_WORDS);
-        let chunks = seg.chunk_count();
+        seg.grow_to(512);
+        let words = seg.capacity();
+        seg[7] = word(7);
         seg.truncate(4);
         assert_eq!(seg.len(), 4);
-        assert_eq!(seg.chunk_count(), chunks, "a pop frees no chunks");
-        seg.grow_to(2 * CHUNK_WORDS);
+        assert_eq!(seg.capacity(), words, "a pop frees no allocation");
+        seg.grow_to(512);
         assert_eq!(
-            seg.chunk_count(),
-            chunks,
+            seg.capacity(),
+            words,
             "regrow within capacity appends nothing"
         );
+        assert_eq!(seg[7], word(7), "the retained block answers stale words");
         seg.clear();
-        assert_eq!(seg.chunk_count(), 0);
+        assert_eq!(seg.capacity(), 0);
         assert_eq!(seg.len(), 0);
     }
 }

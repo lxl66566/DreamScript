@@ -30,6 +30,13 @@ impl Vm {
         } else {
             self.pool[fiber.index()].objects.release_pins();
         }
+        // the release freed the store's canonical string copies, so this
+        // fiber's intern rows are stale hints from here on — and code can
+        // still run on this context (the teardown pass fires its hook
+        // drives again after this drain): drop the rows, so every later
+        // load re-interns through the full path instead of serving a
+        // freed id off a pinned-row hit
+        self.reclaim_fiber_kstr_rows(fiber);
         // the door's frames never run again, so the fiber's arena
         // temporaries die with them: a wholesale rewind to the base, the
         // frame marks dropping with it (a recycled slot starts empty)

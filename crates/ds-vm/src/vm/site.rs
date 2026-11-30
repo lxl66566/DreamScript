@@ -146,7 +146,7 @@ pub(super) const WORD_CACHE_SLOTS: usize = 64;
 /// the container combinators' per-element loop — read it instead of
 /// re-hashing the bank; the reentry frame itself needs no reuse state,
 /// since RET truncates the segment's len and never its storage, so the
-/// frame's chunks stay allocated between the calls of one loop and the
+/// frame's allocation stays between the calls of one loop and the
 /// rebuild writes straight into them.
 #[derive(Clone, Debug)]
 pub(super) struct HostedReentry {
@@ -216,13 +216,32 @@ pub(super) type HookDirIndex =
 #[derive(Clone, Copy, Debug)]
 pub(super) struct KstrRowSlot(pub(super) u32);
 
+/// One cached KSTR serve: the interned object id plus whether the row's
+/// own store pins it. A pinned id is the borrow intern's canonical copy —
+/// the store's intern map holds a count on it for the row fiber's whole
+/// execution. The pin releases only at that fiber's death doors, which
+/// drop the fiber's intern rows in the same breath (a teardown hook pass
+/// still runs on the context after the release: its loads re-intern and
+/// re-pin fresh rows), and a slot reuse drops the rows before the id ever
+/// runs again — so while a frame can hit the row, the id is live
+/// and, string content being immutable, exactly what a fresh intern would
+/// serve: the per-hit content re-validation is pure waste for it. An
+/// unpinned id belongs to claimant slots that a rebind or a frame pop can
+/// dec away mid-frame — a freed id can even be recycled to different
+/// content — so a hit on it validates its content every time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct KstrId {
+    pub(super) id: u32,
+    pub(super) pinned: bool,
+}
+
 /// One (pool, fiber) intern row: the object ids the pool's string
 /// constants interned on that fiber's heap, by const index.
 #[derive(Debug)]
 pub(super) struct KstrRow {
     pub(super) pool: usize,
     pub(super) fiber: u32,
-    pub(super) ids: Vec<Option<u32>>,
+    pub(super) ids: Vec<Option<KstrId>>,
 }
 
 impl KstrRow {
@@ -695,11 +714,12 @@ impl Vm {
     /// fiber, index) → object-id mapping from the first load — each heap
     /// interns its own copy of a constant, so a row is only ever served
     /// against the fiber whose store minted it — and a hit serves the id
-    /// only after validating that it still names a live string
-    /// with the pool constant's exact content — no claim is held, so a
-    /// program dropping its last reference still frees the object at the
-    /// same moment as without the cache (a dead or recycled id simply
-    /// falls back to the full intern). Every claiming load, first or
+    /// with no per-hit work when it is the store's pinned canonical copy,
+    /// or only after validating that it still names a live string with
+    /// the pool constant's exact content when it is not — no claim is
+    /// held, so a program dropping its last reference still frees the
+    /// object at the same moment as without the cache (a dead or
+    /// recycled id simply falls back to the full intern). Every claiming load, first or
     /// cached, acquires one count for the destination slot, exactly the
     /// discipline a fresh intern follows; a borrow load (KSTR_BORROW,
     /// the placement pass's proof that the word's count never moves)
@@ -739,18 +759,21 @@ impl Vm {
             .and_then(|row| row.ids.get(idx))
             .copied()
             .flatten();
-        if let Some(id) = cached
-            && self.objects.is_live_str_with(id, text)
+        if let Some(entry) = cached
+            && (entry.pinned || self.objects.is_live_str_with(entry.id, text))
         {
             if claim {
-                self.objects.inc(id)?;
+                self.objects.inc(entry.id)?;
             }
-            return Ok(id);
+            return Ok(entry.id);
         }
         let id = if claim { self.objects.intern(text) } else { self.objects.intern_borrow(text) };
         let (at, row) = self.kstr_cache.open(key, pool.len());
         *slot = Some(at);
-        row.ids[idx] = Some(id);
+        // the borrow intern's map-owned pin is what makes the skip sound:
+        // the id is the store's canonical copy and cannot die or recycle
+        // while this row's fiber can run
+        row.ids[idx] = Some(KstrId { id, pinned: !claim });
         Ok(id)
     }
 }

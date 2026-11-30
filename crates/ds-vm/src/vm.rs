@@ -1082,7 +1082,7 @@ impl Vm {
     /// Builds a fiber's entry frame in its own segment: metadata word,
     /// arguments, zero-filled to the frame span. The caller has already
     /// reset the segment (`clear` for a fresh root run, `truncate(0)` to
-    /// reuse a dead fiber's chunks).
+    /// reuse a dead fiber's allocation).
     pub(crate) fn push_entry_frame(
         fiber: &mut Fiber,
         version: VersionIdx,
@@ -1603,9 +1603,15 @@ mod tests {
         let dropped: KstrRowKey = (0x1000, 1);
         let kept: KstrRowKey = (0x2000, 2);
         let (gone, row) = rows.open(dropped, 2);
-        row.ids[1] = Some(7);
+        row.ids[1] = Some(KstrId {
+            id: 7,
+            pinned: false,
+        });
         let (survives, row) = rows.open(kept, 2);
-        row.ids[1] = Some(9);
+        row.ids[1] = Some(KstrId {
+            id: 9,
+            pinned: false,
+        });
 
         rows.reclaim(|row| row.key() != dropped);
         assert_eq!(rows.len(), 1);
@@ -1616,8 +1622,21 @@ mod tests {
         assert!(rows.row(gone, dropped).is_none());
         let (moved, row) = rows.open(kept, 2);
         assert_ne!(moved.0, survives.0);
-        assert_eq!(row.ids[1], Some(9), "the moved row kept its ids");
-        assert_eq!(rows.row(moved, kept).map(|row| row.ids[1]), Some(Some(9)));
+        assert_eq!(
+            row.ids[1],
+            Some(KstrId {
+                id: 9,
+                pinned: false
+            }),
+            "the moved row kept its ids"
+        );
+        assert_eq!(
+            rows.row(moved, kept).map(|row| row.ids[1]),
+            Some(Some(KstrId {
+                id: 9,
+                pinned: false
+            }))
+        );
     }
 
     /// A reused pool address meets its dead predecessor's row, which is
@@ -1627,10 +1646,19 @@ mod tests {
         let mut rows = KstrRows::default();
         let key: KstrRowKey = (0x1000, 0);
         let (_, row) = rows.open(key, 2);
-        row.ids[1] = Some(3);
+        row.ids[1] = Some(KstrId {
+            id: 3,
+            pinned: true,
+        });
         let (_, row) = rows.open(key, 4);
         assert_eq!(row.ids.len(), 4);
-        assert_eq!(row.ids[1], Some(3));
+        assert_eq!(
+            row.ids[1],
+            Some(KstrId {
+                id: 3,
+                pinned: true
+            })
+        );
     }
 
     /// The version table's single home: the row's `Arc` is an installed

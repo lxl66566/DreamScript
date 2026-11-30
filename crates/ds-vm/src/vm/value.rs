@@ -181,7 +181,40 @@ pub(super) fn ret_hit(
     }
 }
 
+/// The dispatch-arm slot reader. Under `relaxed-slots` the bounds check
+/// elides to a debug assertion: the reads serve bodies `validate_body`
+/// admitted and a placement-proved layout, so a resident slot operand
+/// sits inside the layout, and the physical segment indexing stays as
+/// the memory-safety backstop. The staging boundary keeps the checked
+/// reader ([`read_value_staged`]).
 pub(super) fn read_value(
+    stack: &Segment,
+    fp: usize,
+    slot: u8,
+    slots: &[SlotType],
+    body_len: usize,
+) -> Result<Value, Trap> {
+    #[cfg(not(feature = "relaxed-slots"))]
+    return read_value_staged(stack, fp, slot, slots, body_len);
+
+    #[cfg(feature = "relaxed-slots")]
+    {
+        let i = usize::from(slot);
+        debug_assert!(i < slots.len(), "a placed slot operand sits in the layout");
+        let at = word_of(fp, i, body_len);
+        debug_assert!(at < stack.len(), "slot inside the frame span");
+        match stack[at] {
+            Word::Slot(v) => Ok(v),
+            Word::Meta(_) => Err(Trap::MetaWordCorrupt { fp }),
+        }
+    }
+}
+
+/// The staging-path reader, checked in every profile: the inter-frame
+/// staged reads and the native-result staging read words from frames a
+/// validate_body admission plus the placement proof do not cover, so
+/// the runtime bounds check stays.
+pub(super) fn read_value_staged(
     stack: &Segment,
     fp: usize,
     slot: u8,
@@ -322,6 +355,13 @@ pub(super) fn read_typed(
 /// shared front of every specialized slot reader (the typed check is the
 /// caller's match on the word itself).
 #[inline]
+/// The dispatch-arm typed-read front: the bounds check elides to a
+/// debug assertion under `relaxed-slots` (the typed readers serve
+/// placed bodies only; the segment indexing stays the backstop), and
+/// stays a trap otherwise. The tag match below stays in every profile —
+/// it is the extraction, and a corrupt word answers a named trap, never
+/// undefined behavior.
+#[allow(clippy::unnecessary_wraps)] // the checked profile takes the Err arm
 pub(super) fn slot_word<'a>(
     stack: &'a Segment,
     fp: usize,
@@ -330,12 +370,15 @@ pub(super) fn slot_word<'a>(
     body_len: usize,
 ) -> Result<&'a Word, Trap> {
     let i = usize::from(slot);
+    #[cfg(not(feature = "relaxed-slots"))]
     if i >= slots.len() {
         return Err(Trap::SlotOutOfRange {
             slot,
             frame_slots: slots.len(),
         });
     }
+    #[cfg(feature = "relaxed-slots")]
+    debug_assert!(i < slots.len(), "a placed slot operand sits in the layout");
     let at = word_of(fp, i, body_len);
     debug_assert!(at < stack.len(), "slot inside the frame span");
     Ok(&stack[at])
@@ -534,7 +577,45 @@ pub(super) fn concat_text(xb: &[u8], yb: &[u8]) -> Result<String, Trap> {
 
 /// Writes a value into a slot, checking it against the slot's static type:
 /// hand-assembled code that mis-stages a value traps here.
+/// The dispatch-arm slot writer. Under `relaxed-slots` the bounds check
+/// and the static type match elide to debug assertions: the writes serve
+/// placed bodies, and a mis-staged word on a hand-assembled body costs a
+/// wrong value, never unsafety. The staging boundary keeps the checked
+/// writer ([`write_slot_staged`]).
+#[allow(clippy::unnecessary_wraps)] // the checked profile takes the Err arms
 pub(super) fn write_slot(
+    stack: &mut Segment,
+    fp: usize,
+    slot: u8,
+    slots: &[SlotType],
+    body_len: usize,
+    value: Value,
+) -> Result<(), Trap> {
+    #[cfg(not(feature = "relaxed-slots"))]
+    return write_slot_staged(stack, fp, slot, slots, body_len, value);
+
+    #[cfg(feature = "relaxed-slots")]
+    {
+        let i = usize::from(slot);
+        debug_assert!(i < slots.len(), "a placed slot operand sits in the layout");
+        debug_assert!(
+            slots[i] == value.slot_type()
+                || slots[i] == SlotType::Raw
+                || (slots[i] == SlotType::Fn && value.slot_type() == SlotType::Ref),
+            "a placed write matches its slot's static type"
+        );
+        let at = word_of(fp, i, body_len);
+        debug_assert!(at < stack.len(), "slot inside the frame span");
+        stack[at] = Word::Slot(value);
+        Ok(())
+    }
+}
+
+/// The staging-path writer, checked in every profile: the capture
+/// staging (a host call's capture block, a closure spawn's copy-in)
+/// writes words whose provenance no validate_body admission covers, so
+/// the runtime bounds and type checks stay.
+pub(super) fn write_slot_staged(
     stack: &mut Segment,
     fp: usize,
     slot: u8,

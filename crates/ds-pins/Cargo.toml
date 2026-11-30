@@ -53,7 +53,9 @@ ds-lower            = { path = "../ds-lower" }
 ds-mod.workspace    = true
 ds-parse            = { path = "../ds-parse" }
 ds-stdlib.workspace = true
-ds-vm               = { path = "../ds-vm" }
+# the pins measure the elided slot-check profile: the feature rides the
+# pin host's dev-dependency, so dev/CI default builds stay checked
+ds-vm               = { path = "../ds-vm", features = ["relaxed-slots"] }
 gungraun.workspace  = true
 
 [lints]

@@ -173,7 +173,7 @@ impl Vm {
             // the body boundary, so each write re-checks the word against
             // the slot's declared type exactly like the CALLS copy-in
             let fiber = &mut self.pool[child.index()];
-            write_slot(
+            write_slot_staged(
                 &mut fiber.segment,
                 0,
                 slot,
@@ -257,7 +257,7 @@ impl Vm {
             self.reclaim_fiber_kstr_rows(recycled);
         }
         let fiber = &mut self.pool[slot];
-        fiber.segment.truncate(0); // reuse keeps the chunks: spawn stays cheap
+        fiber.segment.truncate(0); // reuse keeps the allocation: spawn stays cheap
         Self::push_entry_frame(fiber, version, func_id, args, frame_size);
         fiber.resume = Some(ResumePoint {
             version,
@@ -703,19 +703,17 @@ impl Vm {
         self.pool.get(fiber.index()).map(|f| f.max_len)
     }
 
-    /// How many chunks a fiber's segment owns — the chunk-append growth
-    /// witness.
+    /// How many words a fiber's segment has physically allocated — the
+    /// growth witness.
     #[must_use]
-    pub fn fiber_chunk_count(&self, fiber: FiberId) -> Option<usize> {
-        self.pool
-            .get(fiber.index())
-            .map(|f| f.segment.chunk_count())
+    pub fn fiber_alloc_words(&self, fiber: FiberId) -> Option<usize> {
+        self.pool.get(fiber.index()).map(|f| f.segment.capacity())
     }
 
     /// The address of word `index` in a fiber's segment — any allocated
-    /// word, live or truncated-over: stable across later growth (chunks
-    /// never move) and across switch round-trips (a switch copies no
-    /// words).
+    /// word, live or truncated-over: stable across switch round-trips (a
+    /// switch copies no words); a later growth may reallocate and move
+    /// the flat block.
     #[must_use]
     pub fn fiber_word_addr(&self, fiber: FiberId, index: usize) -> Option<usize> {
         self.pool
@@ -835,6 +833,10 @@ impl Vm {
         // drained below, and the release is idempotent). Interrupted and
         // marking deaths release at their own drain doors.
         self.objects.release_pins();
+        // the release freed the store's canonical string copies, so this
+        // fiber's intern rows are stale hints: drop them (a spawn-reused
+        // slot drops them anyway, but the root runs again on this vm)
+        self.reclaim_fiber_kstr_rows(self.current);
         self.pool[self.current.index()].arena.release_all();
         let resumer = self.pool[self.current.index()].resumer;
         let fiber = &mut self.pool[self.current.index()];

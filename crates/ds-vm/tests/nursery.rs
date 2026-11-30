@@ -576,10 +576,10 @@ fn per_child_tco_stays_intact_inside_a_nursery() {
             1_000_000
         ))]))
     );
-    // the tail loop never grew the segment: high-water == entry frame, one
-    // chunk — and the join observed no cancel (there was no back-edge)
+    // the tail loop never grew the segment: high-water == entry frame,
+    // 8 words — and the join observed no cancel (there was no back-edge)
     assert_eq!(vm.fiber_max_len(spin), Some(8));
-    assert_eq!(vm.fiber_chunk_count(spin), Some(1));
+    assert_eq!(vm.fiber_alloc_words(spin), Some(8));
     assert_eq!(vm.fiber_state(spin), Some(FiberState::Dead));
 }
 

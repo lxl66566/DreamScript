@@ -86,12 +86,12 @@
 //!   carry more than one call shape — staged arguments of one type, then a result span of another —
 //!   declare those slots `SlotType::Raw`: every write accepts, every read checks the value's
 //!   concrete type, and call sites check the staged value words.
-//! - Fibers. The VM owns a single-threaded fiber pool: each fiber's value-stack segment is a chunk
-//!   list that grows by chunk append, never realloc, so frame addresses stay stable; TCO holds per
-//!   fiber; a switch swaps segment/call-chain ownership (O(1), no copying); a fiber completing at
-//!   its entry frame marks itself dead and switches back to its resumer. The debug surface is the
-//!   builtin control switch (`fiber_resume`) plus [`Vm::spawn_fiber`]/[`Vm::resume_fiber`]; the
-//!   host injects suspension at the preemption points through [`Vm::request_suspend`].
+//! - Fibers. The VM owns a single-threaded fiber pool: each fiber's value-stack segment is one flat
+//!   word block that grows in place, its reads all index-based; TCO holds per fiber; a switch swaps
+//!   segment/call-chain ownership (O(1), no copying); a fiber completing at its entry frame marks
+//!   itself dead and switches back to its resumer. The debug surface is the builtin control switch
+//!   (`fiber_resume`) plus [`Vm::spawn_fiber`]/[`Vm::resume_fiber`]; the host injects suspension at
+//!   the preemption points through [`Vm::request_suspend`].
 //! - Nurseries. Fibers spawn into a nursery (the child-of link); the join driver drives children to
 //!   death in spawn order and unions per-child outcomes out at the boundary; a first failure raises
 //!   the nursery's cancel flag, observed only at taken backward branches — a linear consume in

@@ -145,14 +145,20 @@ pub(super) fn invoke_native(
     let args: &[Value] = if words <= INLINE_WORDS {
         for (i, word) in inline.iter_mut().enumerate().take(words) {
             let slot = u8::try_from(start + i).expect("slot index fits u8");
-            *word = read_value(stack, fp, slot, caller.slots(), body_len)?;
+            *word = read_value_staged(stack, fp, slot, caller.slots(), body_len)?;
         }
         &inline[..words]
     } else {
         heap.reserve(words);
         for i in 0..words {
             let slot = u8::try_from(start + i).expect("slot index fits u8");
-            heap.push(read_value(stack, fp, slot, caller.slots(), body_len)?);
+            heap.push(read_value_staged(
+                stack,
+                fp,
+                slot,
+                caller.slots(),
+                body_len,
+            )?);
         }
         &heap
     };
@@ -333,7 +339,7 @@ pub(super) fn control_i64(
 ) -> Result<i64, Trap> {
     let body_len = caller.body_len();
     let slot = u8::try_from(caller.arg_area().start + index).expect("slot index fits u8");
-    match read_value(stack, fp, slot, caller.slots(), body_len)? {
+    match read_value_staged(stack, fp, slot, caller.slots(), body_len)? {
         Value::I64(v) => Ok(v),
         v => Err(Trap::CallLayout(SlideError::TypeMismatch {
             index,
@@ -354,7 +360,7 @@ pub(super) fn control_word(
 ) -> Result<Value, Trap> {
     let body_len = caller.body_len();
     let slot = u8::try_from(caller.arg_area().start + index).expect("slot index fits u8");
-    read_value(stack, fp, slot, caller.slots(), body_len)
+    read_value_staged(stack, fp, slot, caller.slots(), body_len)
 }
 
 /// The control paths' infallible one-word overlay: a `Word` write has no
@@ -497,14 +503,20 @@ pub(super) fn invoke_bound(
     let args: &[Value] = if staged <= INLINE_WORDS {
         for (i, word) in inline.iter_mut().enumerate().take(staged) {
             let slot = u8::try_from(start + i).expect("slot index fits u8");
-            *word = read_value(stack, fp, slot, caller.slots(), body_len)?;
+            *word = read_value_staged(stack, fp, slot, caller.slots(), body_len)?;
         }
         &inline[..staged]
     } else {
         heap.reserve(staged);
         for i in 0..staged {
             let slot = u8::try_from(start + i).expect("slot index fits u8");
-            heap.push(read_value(stack, fp, slot, caller.slots(), body_len)?);
+            heap.push(read_value_staged(
+                stack,
+                fp,
+                slot,
+                caller.slots(),
+                body_len,
+            )?);
         }
         &heap
     };

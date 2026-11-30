@@ -1,3 +1,9 @@
+//! The fuzz property keeps the checked build: the relaxed-slots
+//! profile downgrades the dispatch slot checks to debug assertions, so
+//! a random body's wrong-slot access is an assertion stop there, not a
+//! structured trap — the property this file pins only holds checked.
+#![cfg(not(feature = "relaxed-slots"))]
+
 //! Randomized VM-execution property, the nextest-runnable stand-in for the
 //! cargo-fuzz target `fuzz_vm`: structurally generated modules (the shared
 //! generator in fuzz/vm_gen.rs, included by path so target and mirror can

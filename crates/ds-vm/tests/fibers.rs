@@ -621,14 +621,14 @@ fn a_tail_looping_fiber_never_grows_its_segment() {
         vm.resume_fiber(spin, Value::I64(0)),
         Ok(FrameAnswer::one(Value::I64(1_000_000)))
     );
-    // per-fiber TCO: the high-water is the entry frame, one chunk, held
+    // per-fiber TCO: the high-water is the entry frame, 8 words held
     assert_eq!(vm.fiber_max_len(spin), Some(8));
-    assert_eq!(vm.fiber_chunk_count(spin), Some(1));
+    assert_eq!(vm.fiber_alloc_words(spin), Some(8));
     assert_eq!(vm.fiber_state(spin), Some(FiberState::Dead));
 }
 
 #[test]
-fn deep_recursion_grows_by_chunk_append_with_stable_addresses() {
+fn deep_recursion_grows_the_flat_block_in_place() {
     let mut vm = Vm::new(fb_registry());
     let deep = vm
         .spawn_fiber("fb", "deep", &[Value::I64(401)])
@@ -641,27 +641,16 @@ fn deep_recursion_grows_by_chunk_append_with_stable_addresses() {
         Ok(FrameAnswer::one(Value::Tag(PLATFORM_NONE)))
     );
     assert_eq!(vm.fiber_state(deep), Some(FiberState::Preempted));
-    let fp = vm.fiber_top_fp(deep).expect("parked with live frames");
-    let addr = vm.fiber_word_addr(deep, fp).expect("the top frame's base");
-    let chunks = vm.fiber_chunk_count(deep).expect("segment exists");
-    assert!(
-        chunks > 1,
-        "the descent to depth 200 already crossed a chunk boundary"
-    );
-    // continue to zero: ~400 frames total, grown by appended chunks
+    let words = vm.fiber_alloc_words(deep).expect("segment exists");
+    // continue to zero: ~400 frames total, the flat block grown in place
     assert_eq!(
         vm.resume_fiber(deep, Value::I64(0)),
         Ok(FrameAnswer::one(Value::I64(0)))
     );
     assert_eq!(vm.fiber_state(deep), Some(FiberState::Dead));
     assert!(
-        vm.fiber_chunk_count(deep).is_some_and(|c| c > chunks),
-        "the deeper descent appended chunks"
-    );
-    assert_eq!(
-        vm.fiber_word_addr(deep, fp),
-        Some(addr),
-        "the earlier frame's address survived the growth: no realloc, no copy"
+        vm.fiber_alloc_words(deep).is_some_and(|c| c > words),
+        "the deeper descent extended the block"
     );
     let high = vm.fiber_max_len(deep).expect("the segment grew");
     assert!(
@@ -686,7 +675,7 @@ fn a_switch_round_trip_copies_no_words() {
     assert_eq!(vm.fiber_state(echo), Some(FiberState::Preempted));
     let fp = vm.fiber_top_fp(echo).expect("parked with live frames");
     let addr = vm.fiber_word_addr(echo, fp).expect("top frame base");
-    let chunks = vm.fiber_chunk_count(echo).expect("segment exists");
+    let words = vm.fiber_alloc_words(echo).expect("segment exists");
     // park and re-enter: the same frame must sit at the same address
     vm.request_suspend(echo);
     assert_eq!(
@@ -695,7 +684,7 @@ fn a_switch_round_trip_copies_no_words() {
     );
     assert_eq!(vm.fiber_state(echo), Some(FiberState::Preempted));
     assert_eq!(vm.fiber_word_addr(echo, fp), Some(addr));
-    assert_eq!(vm.fiber_chunk_count(echo), Some(chunks));
+    assert_eq!(vm.fiber_alloc_words(echo), Some(words));
     // and the fiber completes: the entry word answers v + 1, RET completes
     assert_eq!(
         vm.resume_fiber(echo, Value::I64(11)),

@@ -20,8 +20,8 @@
 //!    swap retires the prior version; the parked frame pins it until the re-point), re-points the
 //!    parked fiber's resume into the new version at the position where the new submission's code
 //!    begins, grows the frame to the new layout (append-only statements grow monotonically, and
-//!    chunk-append growth keeps every live word's address), and drives to the next park. The prior
-//!    statements' code is skipped by the resume point: side effects never repeat.
+//!    flat-block growth keeps every live word), and drives to the next park. The prior statements'
+//!    code is skipped by the resume point: side effects never repeat.
 //! 4. [`Vm::repl_rollback`] restores a trapped submission's frame: the partial run's own deinit
 //!    claims fire exactly once (the teardown pass over the kept frames, gated by the parked words'
 //!    establishment bands and the pre-step ledger reading — a claim already live when the step
