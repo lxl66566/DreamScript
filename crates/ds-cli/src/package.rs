@@ -1359,6 +1359,12 @@ impl Graph {
         // ride beside them — the shared tag mapping's identity, seeded
         // into the consuming compile's own table at lowering.
         let mut entries = Vec::new();
+        // The origins whose re-exported declarations the selector let
+        // enter the entries above, in first-occurrence order: the impl
+        // fold below serves exactly these — an origin none of the
+        // selected exports names stays out, so a selector's narrow
+        // grain keeps the unselected members' impl rows out too.
+        let mut fold_origins: Vec<String> = Vec::new();
         for export in &package.exports {
             let old = export.decl_span.file;
             if !rebase.contains_key(&old) {
@@ -1415,10 +1421,15 @@ impl Graph {
                     _ => std::sync::Arc::clone(fact),
                 }),
                 link,
-                origin,
+                origin: origin.clone(),
                 func: export.func,
                 std: std_pkg,
             });
+            if let Some(origin) = origin.as_deref()
+                && !fold_origins.iter().any(|seen| seen == origin)
+            {
+                fold_origins.push(origin.to_owned());
+            }
         }
         // The impl rows ride the surface beside the entries: each
         // member body's index addresses THIS package's module, so the
@@ -1428,7 +1439,7 @@ impl Graph {
             .versions
             .get(&name)
             .map_or_else(|| name.clone(), |version| format!("{name}@{version}"));
-        let impls = package
+        let mut impls: Vec<ds_check::import::ImplFact> = package
             .impls
             .iter()
             .map(|fact| ds_check::import::ImplFact {
@@ -1447,7 +1458,7 @@ impl Graph {
         // same way: each member body's index addresses THIS package's
         // module, so the row's link position is the imported package's
         // own — the spans rebased like the entries'
-        let inherent = package
+        let mut inherent: Vec<ds_check::import::InherentFact> = package
             .inherent
             .iter()
             .map(|fact| ds_check::import::InherentFact {
@@ -1467,6 +1478,85 @@ impl Graph {
                 pkg: pkg.clone(),
             })
             .collect();
+        // The re-exported origins' impl rows fold beside the direct
+        // package's own: a consumer importing only a re-exporter sees
+        // the trait and the type through the entries above but none of
+        // the origin's impl rows, and every dispatch over them refuses
+        // DS2013. Each origin the selected exports named, in
+        // first-occurrence order, folds its own impl and inherent
+        // lists with ITS OWN link position (the one the entries ride)
+        // and its own `name@version` stamp: the folded row is still the
+        // origin's row, so the link layering and the fact dedup see the
+        // origin, never the re-exporter. The origin's members register
+        // under the same display rule so the folded spans render, and
+        // the same-origin collection keeps a surface that reaches one
+        // origin through two re-export rows folding once. The
+        // re-exporter's OWN impls over the origin's declarations stay
+        // out: they are the re-exporter's rows, not the origin's, and a
+        // consumer importing the re-exporter alone never selected its
+        // surface for them.
+        for origin in &fold_origins {
+            let origin = origin.as_str();
+            if origin == name {
+                continue;
+            }
+            let Some(origin_package) = self.linked(origin, dep_dsi)? else {
+                continue;
+            };
+            let origin_ambient = source::package_ambient_files(self.no_ambient, origin);
+            let mut origin_rebase: HashMap<FileId, FileId> = HashMap::new();
+            for (at, member) in origin_package.members.iter().enumerate() {
+                let old =
+                    FileId::new(u32::try_from(at + origin_ambient).expect("file count fits u32"));
+                let display = format!("@{}/{}", origin.trim_start_matches('@'), member.path);
+                let new = files.add_source(display, &member.text);
+                origin_rebase.insert(old, new);
+            }
+            // The entry pass above assigned every fold origin its
+            // link position at the export that first named it.
+            let link = positions
+                .get(origin)
+                .copied()
+                .expect("the entry pass assigned the origin's link");
+            let origin_pkg = self.versions.get(origin).map_or_else(
+                || origin.to_owned(),
+                |version| format!("{origin}@{version}"),
+            );
+            impls.extend(
+                origin_package
+                    .impls
+                    .iter()
+                    .map(|fact| ds_check::import::ImplFact {
+                        trait_name: fact.trait_name.clone(),
+                        name: fact.name.clone(),
+                        head: fact.head.clone(),
+                        members: fact.members.clone(),
+                        span: rebase_span(fact.span, &origin_rebase),
+                        link,
+                        pkg: origin_pkg.clone(),
+                        exercised: fact.exercised,
+                        ambient_trait: fact.ambient_trait,
+                    }),
+            );
+            inherent.extend(origin_package.inherent.iter().map(|fact| {
+                ds_check::import::InherentFact {
+                    target: fact.target.clone(),
+                    members: fact
+                        .members
+                        .iter()
+                        .map(|member| ds_check::import::InherentMemberFact {
+                            name: member.name.clone(),
+                            span: rebase_span(member.span, &origin_rebase),
+                            sig: rebase_sig(&member.sig, &origin_rebase),
+                            func: member.func,
+                        })
+                        .collect(),
+                    span: rebase_span(fact.span, &origin_rebase),
+                    link,
+                    pkg: origin_pkg.clone(),
+                }
+            }));
+        }
         // The linked members' generic bodies' template rows: only a
         // member this walk registered rides (its row's declaring file
         // names one of the selected member files, the registration the

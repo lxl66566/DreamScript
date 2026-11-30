@@ -111,6 +111,64 @@ impl Bodies<'_> {
         ))
     }
 
+    /// The re-export chain note on a dispatch refusal: a trait or
+    /// receiver head that crossed as a re-export names the origin
+    /// package its declaration came through, and the impl row the
+    /// dispatch needed only crosses when the origin's own compile
+    /// serves one — a row the origin kept back (a generic or
+    /// conditional impl, an unplanned member) leaves the facade
+    /// consumer with no impl, and this note names that chain instead
+    /// of letting the refusal read as the re-exporter's silence.
+    pub(in crate::type_of) fn reexport_chain_note(
+        &self,
+        trait_names: &[String],
+        recv: Ty,
+    ) -> Option<String> {
+        let mut crossed: Vec<(String, String)> = Vec::new();
+        for name in trait_names {
+            let Some(&def) = self.decls.foreign_type_names.get(name) else {
+                continue;
+            };
+            let Some(origin) = self
+                .package
+                .foreign()
+                .get(&def)
+                .and_then(|entry| entry.origin.clone())
+            else {
+                continue;
+            };
+            if !crossed.iter().any(|(seen, _)| seen == name) {
+                crossed.push((name.clone(), origin));
+            }
+        }
+        for atom in self.decls.universe.members(recv) {
+            let Some(&def) = self.decls.defs_of_atoms.get(&atom) else {
+                continue;
+            };
+            let Some(entry) = self.package.foreign().get(&def) else {
+                continue;
+            };
+            let Some(origin) = entry.origin.as_deref() else {
+                continue;
+            };
+            if !crossed.iter().any(|(seen, _)| seen == &entry.name) {
+                crossed.push((entry.name.clone(), origin.to_owned()));
+            }
+        }
+        if crossed.is_empty() {
+            return None;
+        }
+        let spelled = crossed
+            .iter()
+            .map(|(name, origin)| format!("`{name}` of `{origin}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "this dispatch crossed re-exports ({spelled}); an impl row crosses only when the \
+             origin package's own compile serves it"
+        ))
+    }
+
     pub(in crate::type_of) fn qualified_call(
         &mut self,
         method: MethodId,
@@ -996,6 +1054,9 @@ impl Bodies<'_> {
                 && let Some(note) = self.named_selection_note(trait_id, recv_val.ty)
             {
                 diag = diag.with_note(note);
+            }
+            if let Some(chain) = self.reexport_chain_note(&trait_names, recv_val.ty) {
+                diag = diag.with_note(chain);
             }
             self.diags.push(diag);
             for arg in args {

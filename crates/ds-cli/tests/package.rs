@@ -8770,3 +8770,240 @@ fn the_double_imported_package_registers_its_inherent_facts_once() {
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
+
+// ---- the origin impl fold (a facade consumer's dispatch) ----
+
+/// The origin member carrying the impl a facade consumer's dispatch
+/// needs, over the layering fixture's trait and type.
+fn layer_impl_member(body: &str) -> String {
+    format!(
+        "{LAYER_CELL}impl greet for cell {{\n  fn greet(self) -> string {{\n    \"{body} \
+         ${{self.n}}\"\n  }}\n}}\n"
+    )
+}
+
+/// The facade root's entry: imports the middle package alone and
+/// dispatches the re-exported pair.
+const FOLD_ROOT_SOURCE: &str = concat!(
+    "import @mid (cell, greet)\n",
+    "import @std/io (println)\n",
+    "\n",
+    "fn main() -> () {\n",
+    "  println(cell { n: 3 }.greet())\n",
+    "}\n",
+);
+
+/// The three-package chain dispatches end to end: the origin declares
+/// the trait, the type, and the impl; the middle package re-exports
+/// the pair; the root imports the middle alone and the folded origin
+/// impl answers the dispatch — the row rides the ORIGIN's link
+/// position and `name@version`, so the dispatch compiles against the
+/// origin's body, not the re-exporter's.
+#[test]
+fn a_facade_consumer_dispatches_the_folded_origin_impl() {
+    let work = temp_dir("fold-chain");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(&work, "@deep", &[], &layer_impl_member("deep"));
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@deep"],
+        "pub import @deep (cell, greet)\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@mid"]), &[(
+        "app.ds",
+        FOLD_ROOT_SOURCE,
+    )]);
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(ok, "the facade dispatch serves the run (stderr: {err})");
+    assert_eq!(
+        out, "deep 3\n",
+        "the origin's impl body answers the dispatch"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The same leaf importing the origin beside the middle package
+/// dedupes the impl row to one: the direct import's row and the
+/// surface's folded row are the same fact — the origin's link, the
+/// origin's `name@version` — so the link layers them together and the
+/// run warns nothing.
+#[test]
+fn a_double_import_of_origin_and_middle_dedupes_the_impl_row() {
+    let work = temp_dir("fold-dedup");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(&work, "@deep", &[], &layer_impl_member("deep"));
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@deep"],
+        "pub import @deep (cell, greet)\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@deep", "@mid"]), &[(
+        "app.ds",
+        concat!(
+            "import @deep (cell)\n",
+            "import @mid (greet)\n",
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(cell { n: 3 }.greet())\n",
+            "}\n",
+        ),
+    )]);
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the double-import dispatch serves the run (stderr: {err})"
+    );
+    assert_eq!(out, "deep 3\n", "the deduped row still answers once");
+    assert_eq!(err, "", "the same fact rides once and warns nothing: {err}");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A facade surface reaching one origin through two re-export rows
+/// folds it once at the first occurrence's position: the facade
+/// re-exports the type straight from the origin and the trait through
+/// a middle re-exporter, both rows naming the same origin, and the
+/// leaf dispatching through the facade alone still compiles against
+/// the one folded impl row.
+#[test]
+fn a_surface_reaching_one_origin_twice_folds_it_once() {
+    let work = temp_dir("fold-twice");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(&work, "@deep", &[], &layer_impl_member("deep"));
+    write_layer_pkg(&work, "@mid", &["@deep"], "pub import @deep (greet)\n");
+    write_layer_pkg(
+        &work,
+        "@facade",
+        &["@deep", "@mid"],
+        "pub import @deep (cell)\npub import @mid (greet)\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@facade"]), &[(
+        "app.ds",
+        concat!(
+            "import @facade (cell, greet)\n",
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(cell { n: 3 }.greet())\n",
+            "}\n",
+        ),
+    )]);
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the twice-reached origin serves the run (stderr: {err})"
+    );
+    assert_eq!(out, "deep 3\n", "the one folded row answers the dispatch");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// An origin impl the origin's own compile did not serve — a generic
+/// impl rides no member row — refuses the facade consumer's dispatch
+/// with the re-export chain named: the DS2013 carries a note naming
+/// the crossed declarations' origin package, instead of letting the
+/// missing row vanish into a bare refusal.
+#[test]
+fn an_unserved_origin_impl_refuses_naming_the_reexport_chain() {
+    let work = temp_dir("fold-refused");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@deep",
+        &[],
+        &format!(
+            "{LAYER_CELL}impl[t] greet for cell {{\n  fn greet(self) -> string {{\n    \"deep \
+             ${{self.n}}\"\n  }}\n}}\n"
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@deep"],
+        "pub import @deep (cell, greet)\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@mid"]), &[(
+        "app.ds",
+        FOLD_ROOT_SOURCE,
+    )]);
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(!ok, "the unserved impl refuses the facade dispatch");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS2013"),
+        "the refusal is the unsatisfied constraint's own code: {err}"
+    );
+    assert!(
+        err.contains("this dispatch crossed re-exports (`greet` of `@deep`, `cell` of `@deep`)"),
+        "the note names the re-export chain's origin: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The folded origin impl serves warm: the cold facade run's module
+/// persists to the run cache, the warm run serves it whole — the
+/// folded row and the origin's body indexes replay from the recorded
+/// bytes — and the served run answers the fresh compile's bytes.
+#[test]
+fn the_folded_origin_impl_serves_warm_bytes_identical() {
+    let work = temp_dir("fold-warm");
+    let cache = temp_dir("fold-warm-cache");
+    write_layer_pkg(&work, "@deep", &[], &layer_impl_member("deep"));
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@deep"],
+        "pub import @deep (cell, greet)\n",
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@mid"]), &[(
+        "app.ds",
+        FOLD_ROOT_SOURCE,
+    )]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("UTF-8");
+    let (ok, cold_out, cold_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the cold facade run exits 0 (stderr: {cold_err})");
+    assert_eq!(cold_out, "deep 3\n", "the cold run answers the dispatch");
+    let cold_module = fs::read(the_cached_artifact(&cache)).expect("the dsmod persists");
+
+    let (ok, warm_out, warm_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the warm facade run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the warm run serves the cold module (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, cold_out, "the served run answers the fresh bytes");
+    assert_eq!(
+        fs::read(the_cached_artifact(&cache)).expect("the hit run rewrites"),
+        cold_module,
+        "the served module is byte-identical to the cold compile's"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+    fs::remove_dir_all(&cache).expect("the cache tree removes");
+}
