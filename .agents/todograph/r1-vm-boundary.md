@@ -1,13 +1,14 @@
 ---
 id: r1-vm-boundary
 description: B6 KSTR borrow on an unpinned row; B7 wild-Ref str_content; B8 HUP/ERR dropped; B9 no flush before a read; B13 off-Linux proc_read blocks; R4 the fmt gate glob
-status: in_progress
+status: done
 priority: 1
 type: task
 tags: [review-2026-12-01, vm]
 assignee: lane-d
 created_at: 2026-11-30T21:40:55.769606477Z
-updated_at: 2026-11-30T21:41:46.273713605Z
+updated_at: 2026-11-30T22:13:20.80328055Z
+done_at: 2026-11-30T22:13:20.80328055Z
 ---
 Lane r1-vm (sp-d), worktree wt/r1-vm, branch lane/r1-vm.
 Review source: docs/reviews/2026-12-01-full.md items B6, B7, B8, B9, B13, R4.
@@ -18,3 +19,4 @@ Review source: docs/reviews/2026-12-01-full.md items B6, B7, B8, B9, B13, R4.
 - B13: crates/ds-vm/src/native/proc.rs - Procs::read is one bare read; off-Linux a quiet child blocks it forever and the stop flag is unobservable. Mirror proc_wait's switchable polling behind cfg for the non-Linux path; Linux behavior unchanged; compile-gated pins only.
 - R4: .github/workflows/ci.yml:116 - the fmt gate's single-level globs miss conformance/packages/** (22 files) and benchmarks/startup/*.ds while claiming every .ds. Switch to git ls-files (or globstar) and emulate the command locally to verify the file set.
 Verify: flock -s /tmp/myflock.lock timeout-bounded nextest -p ds-vm -p ds-rt -p ds-cli; targeted regression test per fix where practical.
+DONE (lane r1-vm, sp-d): 865eb648 fix(vm) covers B6 (a borrow hit on a claim-installed unpinned row falls back to intern_borrow; pin: claim-first fixture whose churn reclaims the dead slot, fails pre-fix), B7 (str_content routes the pool through get().ok_or(UnknownObject); pin: a wild-ref EqStr traps instead of panicking at value.rs:466, fails pre-fix), B8 (recv/send wake filters take the hup; pins: real SO_LINGER-0 RST peers over recv and a 32MiB parked send, plus a mock reactor's hup-only wake that spins 10s to the fake timeout pre-fix and lands in 0.15s post-fix), B9 (OutputSink::flush_stdout at read_line's entry; pin: ds-cli process test reading the prompt from a live pipe while stdin holds nothing, 30s pre-fix fail vs 0.09s pass), B13 (pipe_read per cfg: linux bare read unchanged, unix flips non-blocking on the wait twin's PROC_WAIT_POLL rounds, windows peeks via PeekNamedPipe; pins: read answers EOF/write on all platforms, the stop-flag cut gated to unix-non-linux for mac CI; windows/macos paths verified by the standalone harness compile; mingw cross-check of the crate itself impossible here, no C toolchain). bd56bbaa fix(ci): R4 fmt gate via git ls-files 'examples/*.ds' 'benchmarks/*.ds' 'conformance/*.ds' (97 -> 121 files, emulated locally, all canonical, exit 0). Verify: nextest -j 4 -p ds-vm -p ds-rt -p ds-cli --no-fail-fast = 1281 passed; 65 failures ALL pre-existing in ds-cli (ds-cli::package/examples/run_cache/bin-ds) from one root cause at this branch point: the checked-in ambient.dsmod fails the_artifact_matches_a_fresh_generation ('does not verify') because the branch predates main's 3557e9e4 feat(stdlib,cli,lsp) which regenerated it; ds-vm and ds-rt fully green, clippy -D warnings clean on both touched packages, rustfmt clean. NOT done here (other lanes/integration): the artifact regeneration itself, docs/pitfalls updates.

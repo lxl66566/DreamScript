@@ -11,7 +11,7 @@ The core ideas:
 - **No macros.** Metaprogramming is comptime evaluation of ordinary code, static reflection, and derives.
 - **One lowering, tiered execution.** Source lowers once; tier 1 is the bytecode VM running today, the JIT tiers are designed but not started.
 
-Errors are ordinary values — union members of return types, narrowed with `is`, extracted with one handler family (`unwrap_or`, `.ok`, `.err`). No exceptions, no `?.`:
+Errors are ordinary values — union members of return types, narrowed with `is` and match arms, extracted with one handler family (`unwrap_or`, `.ok`, `.err`). No exceptions, no `?.`:
 
 ```ts
 #[derive(show)]
@@ -21,21 +21,23 @@ enum parse_fail { bad_number(string) }
 
 fn parse_row(line: string) -> row | parse_fail {
   const parts = line.split(',')
-  const name = parts.get(0).unwrap_or("?")              // checked read: t | none
+  const name = parts.get(0).unwrap_or("?") // checked read: t | none
   const parsed = parts.get(1).unwrap_or("x").parse_int()
-  if parsed is int {                                      // is narrows the union
-    row { name, hits: parsed }                            // if is an expression; { name } puns
+  // is narrows the union; if is an expression
+  if parsed is int {
+    row { name, hits: parsed } // { name } puns
   } else {
-    bad_number(line)                                      // the error is constructed data
+    bad_number(line) // the error is constructed data
   }
 }
 
 fn load(text: string) -> list[row] {
   var rows = list[row]()
   for line in text.split('\n') {
-    const r = parse_row(line)
-    if r is row {                                         // keep the good members only
-      rows.push(r)
+    // the malformed row drops; the binder arm takes the row member
+    match parse_row(line) {
+      bad_number(_) => {}
+      good => rows.push(good)
     }
   }
   rows
@@ -48,41 +50,39 @@ fn main() -> () {
     total += r.hits
   }
   println("rows ${rows.len()}, hits ${total}")
-  println("first ${first(rows).unwrap_or(row { name: "?", hits: 0 })}")
+  println("first ${rows.first().unwrap_or(row { name: "?", hits: 0 })}")
 }
 // rows 3, hits 9
 // first row { name: ada, hits: 3 }
 ```
 
-Concurrency is stackful fibers in mandatory nurseries: `spawn` exists only inside a `nursery` block, scope exit joins the children, and any function can block — no async/await, no function coloring:
+Concurrency is stackful fibers in mandatory nurseries: `spawn` exists only inside a `nursery` block, scope exit joins the children, the block's value is the children's answers collected in spawn order, and any function can block — no async/await, no function coloring:
 
 ```ts
 fn weight(path: string) -> int {
-  const c = path.char_at(5)
+  const c = path.char_at(1)
   if c is char && c == 'b' {
-    len(path) * 37
+    path.len() * 37
   } else {
-    len(path) * 11
+    path.len() * 11
   }
 }
 
 fn main() -> () {
   const paths = ["/blog", "/docs", "/faq"]
-  var sizes: list[int] = list[int]()
-  nursery {
+  // the block's value is the children's answers, collected in spawn order
+  const sizes = nursery {
     for p in paths {
-      spawn {                                // children run as fibers
-        sizes.push(weight(p))
-      }
+      spawn { weight(p) } // children run as fibers
     }
-  }                                          // scope exit joins every child
+  } // scope exit joins every child
   var total = 0
   for s in sizes {
     total += s
   }
   println("${sizes.len()} pages, ${total} bytes")
 }
-// 3 pages, 154 bytes
+// 3 pages, 284 bytes
 ```
 
 See [docs/en/tutorial.md](docs/en/tutorial.md) for more.

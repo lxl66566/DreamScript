@@ -3,8 +3,23 @@
 // the round trip by content. Every leg answers the io_err union — the
 // write narrows through `is`, the read extracts through the `.err`
 // handler, the size and the existence probe through `?` — so a failed
-// leg answers a value instead of halting. The path is fixed relative to
-// the current directory.
+// leg answers a value instead of halting. The file lands under the OS
+// temp directory (TMPDIR, then TEMP, then the current directory) and
+// the closing remove cleans it up, so the run leaves nothing behind.
+
+fn temp_dir() -> string {
+  const t = env("TMPDIR")
+  if t is string {
+    t
+  } else {
+    const w = env("TEMP")
+    if w is string {
+      w
+    } else {
+      "."
+    }
+  }
+}
 
 fn size_of(path: string) -> int | io_err {
   file_size(path)?
@@ -15,7 +30,7 @@ fn exists(path: string) -> bool | io_err {
 }
 
 fn main() -> () {
-  const path = "ds_files_example.txt"
+  const path = "${temp_dir()}/ds_files_example.txt"
   const text = "files round trip"
   const written = write_file(path, text)
   if written is io_err {
@@ -25,6 +40,7 @@ fn main() -> () {
   println("read back: ${back}")
   println("size: ${size_of(path).err((_: io_err) => -1)}")
   println("exists: ${exists(path).err((_: io_err) => false)}")
+  remove(path)
   if back == text {
     println("round trip ok")
   } else {

@@ -1,6 +1,6 @@
 # Examples
 
-Runnable programs, one surface each, all gated end to end by `crates/ds-cli/tests/examples.rs`; run any of them with `ds run examples/<name>.ds`.
+Runnable programs, one surface each, all gated end to end by `crates/ds-cli/tests/examples.rs`; the script examples run with `ds run examples/<name>.ds`, the one exception being `pub_import.ds` — a package entry over a staged dep chain (the gate stages it; a plain script run declares no deps and binds nothing).
 
 ## Language core
 
@@ -44,5 +44,6 @@ Runnable programs, one surface each, all gated end to end by `crates/ds-cli/test
 
 ## Files and net
 
-- `files.ds` — a write/read round trip through the file-IO natives, every fallible leg answering the `io_err` union (the write narrowed through `is`, the read handled through `.err`, the size and the existence probe extracted through `?`).
+- `files.ds` — a write/read round trip through the file-IO natives, every fallible leg answering the `io_err` union (the write narrowed through `is`, the read handled through `.err`, the size and the existence probe extracted through `?`); the file lands under the OS temp directory and the closing remove leaves nothing behind.
+- `io.ds` — the IO faces narrowed before use: the write-only `open_write` handle (write_exact/flush, the read back through a fresh open_file with seek/read_exact), the `http_get` response record behind `is` (`const r = http_get(url)?` refuses over the struct member with DS4009; with `--args <url>` the run prints status, header count, and body length), and the net handle's `send_bytes`/`recv_bytes` round against a local echo port (the second `--args` value).
 - `net.ds` — a TCP client flow over the linear net_handle: connect, send/recv, close — skipped with instructions and exit 0 when no port is staged with `--args`.

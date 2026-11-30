@@ -176,8 +176,10 @@ fn files_round_trip_runs_through_the_success_typed_read() {
     // every fallible leg rides the ambient's io_err union: the write's
     // `is` narrowing and the size's `?` extraction stay silent on the
     // success path while the read's `.err` handler extracts at run
-    // level, and the written file landing before the read proves the
-    // legs ordered
+    // level; the read-back line proves the write leg landed before the
+    // read, the file itself going to the OS temp directory (the
+    // guarded dir only isolating the no-TMPDIR fallback) with the
+    // example's closing remove cleaning it up
     let dir = support::guarded_dir("ds_cli_files_example-");
     let mut command = ds();
     command
@@ -188,11 +190,24 @@ fn files_round_trip_runs_through_the_success_typed_read() {
         run_ok(&mut command),
         "read back: files round trip\nsize: 16\nexists: true\nround trip ok\n"
     );
-    assert!(
-        dir.join("ds_files_example.txt").exists(),
-        "the write leg landed the file before the read"
-    );
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn io_ds_runs_the_file_leg_and_skips_the_optional_faces() {
+    // the default run does the open_write/open_file round trip under
+    // the OS temp directory and prints the skip instructions for the
+    // argument-driven fetch and byte echo
+    let out = ds()
+        .arg("run")
+        .arg(example("io.ds"))
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the io example runs: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "seek: 0\nround trip ok: 29 bytes\nfetch skipped: run again with a URL and an optional echo port\n  ds run examples/io.ds --args http://127.0.0.1:8000/ 8000\nbyte echo skipped: no port argument\n"
+    );
 }
 
 #[test]

@@ -1,0 +1,150 @@
+// The IO faces in one program, each fallible answer narrowed before
+// use. The write handle: open_write answers `file_handle | io_err` and
+// is write-only (create or truncate), so the read back rides a fresh
+// open_file — `is` narrows the handle out of each union, and
+// write_exact/flush/seek/read_exact ride the raw seams with close_file
+// the explicit close (the deinit would close it anyway). The fetch:
+// http_get answers the response record or net_err — the status is
+// data, a non-2xx answer still a record — and the first natural
+// spelling `const r = http_get(url)?` refuses: over a struct member
+// the kept set has no in-place payload word (DS4009, "bind the union
+// and read it behind `is`"), and inside a `-> ()` body the `?`
+// propagates nothing at all, so a later `r.status` refuses with
+// DS2001. The spelling below binds the union first. The bytes round:
+// net_connect answers the linear net_handle, send_bytes and recv_bytes
+// speak bytes verbatim. The file leg runs everywhere, under the OS
+// temp directory; the fetch wants a URL argument; the byte echo wants
+// a local echo port. With no arguments the run does the file leg,
+// prints instructions, and exits 0.
+
+fn temp_dir() -> string {
+  const t = env("TMPDIR")
+  if t is string {
+    t
+  } else {
+    const w = env("TEMP")
+    if w is string {
+      w
+    } else {
+      "."
+    }
+  }
+}
+
+fn round_trip(path: string) -> () {
+  const text = "io.ds write-handle round trip"
+  const opened = open_write(path)
+  if opened is file_handle {
+    const wrote = write_exact(opened, utf8_encode(text))
+    if wrote is io_err {
+      println("write failed")
+    }
+    const flushed = flush(opened)
+    if flushed is io_err {
+      println("flush failed")
+    }
+    const closed = close_file(opened)
+    closed
+  } else {
+    match opened {
+      not_found { path: p } => println("open failed: ${p}")
+      permission_denied { path: p } => println("open denied: ${p}")
+      already_exists { path: p } => println("open exists: ${p}")
+      timed_out => println("open timed out")
+      unexpected_eof => println("open ended early")
+      io_other { msg } => println("open failed: ${msg}")
+    }
+  }
+  const reader = open_file(path)
+  if reader is file_handle {
+    const at = seek(reader, 0).err((_: io_err) => -1)
+    println("seek: ${at}")
+    const back = read_exact(reader, text.len()).err((_: io_err) => bytes_of(list[byte]()))
+    if back == utf8_encode(text) {
+      println("round trip ok: ${back.len()} bytes")
+    } else {
+      println("round trip FAILED")
+    }
+    const done = close_file(reader)
+    done
+  } else {
+    match reader {
+      not_found { path: p } => println("read open failed: ${p}")
+      permission_denied { path: p } => println("read open denied: ${p}")
+      already_exists { path: p } => println("read open exists: ${p}")
+      timed_out => println("read open timed out")
+      unexpected_eof => println("read open ended early")
+      io_other { msg } => println("read open failed: ${msg}")
+    }
+  }
+}
+
+fn fetch(url: string) -> () {
+  const r = http_get(url)
+  if r is http_resp {
+    println("status ${r.status}, ${r.headers.len()} headers, body ${r.body.len()} bytes")
+  } else {
+    match r {
+      timeout => println("fetch timed out")
+      refused => println("fetch refused")
+      addr_in_use => println("fetch addr in use")
+      reset => println("fetch reset")
+      net_other { msg } => println("fetch failed: ${msg}")
+    }
+  }
+}
+
+fn byte_echo(port: int) -> () {
+  const conn = net_connect("127.0.0.1", port)
+  if conn is net_handle {
+    const sent = send_bytes(conn, utf8_encode("io.ds byte probe"))
+    if sent is net_err {
+      println("send failed")
+    }
+    match recv_bytes(conn, 64) {
+      timeout => println("recv timed out")
+      refused => println("recv refused")
+      addr_in_use => println("recv addr in use")
+      reset => println("recv reset")
+      net_other { msg } => println("recv failed: ${msg}")
+      b => println("echo ${b.len()} bytes: ${b.show()}")
+    }
+    const closed = close_conn(conn)
+    closed
+  } else {
+    match conn {
+      timeout => println("connect timed out")
+      refused => println("connect refused")
+      addr_in_use => println("connect addr in use")
+      reset => println("connect reset")
+      net_other { msg } => println("connect failed: ${msg}")
+    }
+  }
+}
+
+fn main() -> () {
+  const argv = args()
+  const dir = temp_dir()
+  const path = "${dir}/ds_io_example.txt"
+  round_trip(path)
+  remove(path)
+  if argv.len() == 0 {
+    println("fetch skipped: run again with a URL and an optional echo port")
+    println("  ds run examples/io.ds --args http://127.0.0.1:8000/ 8000")
+    println("byte echo skipped: no port argument")
+  } else {
+    const url = argv.get(0).ok((u: string) => u).err((_: none) => "")
+    fetch(url)
+    const port_arg = argv.get(1).ok((p: string) => p).err((_: none) => "")
+    if port_arg == "" {
+      println("byte echo skipped: no port argument")
+    } else {
+      const port = port_arg.parse_int().err((_: parse_err) => -1)
+      if port < 0 {
+        println("the port argument is not an int: ${port_arg}")
+      } else {
+        byte_echo(port)
+      }
+    }
+  }
+}

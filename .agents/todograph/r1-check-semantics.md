@@ -1,13 +1,14 @@
 ---
 id: r1-check-semantics
 description: P0-3 `?` in a unit-return body is a silent no-op; B4 self.file leaks; B5 literal tables drifted; C3 weak diagnostics; B12 facts underflow; C2 conversions
-status: in_progress
+status: done
 priority: 0
 type: task
 tags: [review-2026-12-01, check]
 assignee: lane-c
 created_at: 2026-11-30T21:40:50.324238573Z
-updated_at: 2026-11-30T21:41:46.26010627Z
+updated_at: 2026-11-30T22:08:25.799505279Z
+done_at: 2026-11-30T22:08:25.799505279Z
 ---
 Lane r1-check (sp-c), worktree wt/r1-check, branch lane/r1-check.
 Review source: docs/reviews/2026-12-01-full.md items P0-3, B4, B5, C3, B12, C2.
@@ -18,3 +19,4 @@ Review source: docs/reviews/2026-12-01-full.md items P0-3, B4, B5, C3, B12, C2.
 - B12: crates/ds-lower/src/func/facts.rs:71/:88 build (0..len - 1) before the empty-path early-out at :97 - debug panic / release OOB when a replayed linked generic body carries a written `for comptime` loop and facts are read outside. Hoist the empty-path out above both ranges.
 - C2: add int.to_float (total, exact) and float.to_int to crates/ds-stdlib/ambient.ds. RULING: float.to_int answers int | none on NaN/out-of-range (no trapping twin this round), mirroring the existing option-face members; regenerate the ambient artifacts the way the prior chore(stdlib) regen commits did, in the same commit.
 Verify: manual repro of P0-3/B5 before/after; flock -s /tmp/myflock.lock timeout-bounded nextest -p ds-check -p ds-lower -p ds-stdlib -p ds-cli.
+DONE lane-c (2026-12-01, 6 commits on lane/r1-check): P0-3 the unit-return  refuses DS2008 at the operator naming the swallow and the is/unwrap/failing-return spellings (negative golden ds2008_unit_return_swallow); sweep found no existing silent uses in ambient.ds/examples/conformance. B4 with_file guard across the four self.file save/restore walks (solve enum+alias, query applied-head, pattern enum head). B5 grammar+suffix split take both radix cases, import's fact walker reads the checker's int_literal_value (negated min folds too), cross-package 0XFF const pinned in library_provision; ds-parse tests pin both-case prefixes. C3 DS2001 at a string boundary over a showable scalar carries the str(...) wrap; the brace-colon DS1001 notes the map[k,v]()+set spelling (ds-parse lib.rs, note-gated). B12 empty-path early-out hoisted above the replay branch in facts.rs (no e2e replay-with-comptime harness exists; the fix is the hoist itself). C2 int.to_float/float.to_int landed: needed the runtime seam, so two builtin native seats (122 to_float Total F64, 123 to_int Checked) in ds-abi + ds-vm scalar bodies + evidence.rs member route rows + ambient member tier; ambient artifacts + std_identity regenerated in the same commit; ds-vm types_hybrid table pin rebaselined to 124 entries. Tests: nextest -p ds-parse -p ds-abi -p ds-vm 965/965, -p ds-check -p ds-lower -p ds-stdlib 1405/1405, -p ds-cli 669/669 minus ds-cli::doc the_reference_is_the_dumpers_own_bytes (reference.md drifts by design; manager regens at integration). INTEGRATION NOTES: (1) reference.md needs regen (adds to_int/to_float members and impl rows); (2) ambient.dsmod header folds the BUILD_ID source digest - regenerate gen-ambient-dsmod AFTER merging all lanes or run tests fail with 'the checked-in ambient artifact does not verify'; ast/dsi/std_identity hash AMBIENT_SOURCE only and are final; (3) territory extensions the rulings forced: ds-parse (grammar.pest one line, convert/mod.rs suffix split, lib.rs DS1001 note, parse_suite tests), ds-abi+ds-vm native seats + ds-lower evidence.rs route rows (C2 has no runtime seam without them).

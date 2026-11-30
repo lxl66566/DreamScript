@@ -113,10 +113,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: kunobi-ninja/kache-action@v1
-      # Every .ds source in the repo (examples, benchmark kernels, and
-      # the conformance corpus) must sit at `ds fmt`'s canonical form.
+      # Every tracked .ds under examples, benchmarks, and conformance
+      # (git pathspecs, so the nested corpora — conformance/packages,
+      # benchmarks/startup — ride along) must sit at `ds fmt`'s
+      # canonical form.
       - run: cargo build --locked -p ds-cli
-      - run: target/debug/ds fmt --check examples/*.ds benchmarks/kernels/*.ds conformance/*.ds
+      - run: target/debug/ds fmt --check $(git ls-files 'examples/*.ds' 'benchmarks/*.ds' 'conformance/*.ds')
 
   pin-bake:
     runs-on: ubuntu-latest
