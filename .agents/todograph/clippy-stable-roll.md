@@ -5,9 +5,8 @@ status: open
 priority: 2
 type: task
 tags: [M9, S, chore]
-assignee: r2f
 created_at: 2026-11-29T12:56:03.179937358Z
-updated_at: 2026-11-29T14:10:00.000000000Z
+updated_at: 2026-11-29T20:34:44.79968653Z
 ---
 Two lanes flagged it independently (2026-11-29): cargo clippy fails on landed code under the host's stable 1.100.1 and nightly alike — crates/ds-parse/src/rebase.rs (match_same_arms x3, cast_possible_truncation x2, blocking a clean clippy over ds-fmt), a query.rs type_complexity red, and further reds in landed ds-check/ds-lower code reported by the 76-6 lane. CI pulls the current stable at run time, so the next stable roll hits CI with the same reds; per the testing-and-perf board's ruling, fix them under the toolchains that reproduce rather than ruling them tool-local.
 
