@@ -66,8 +66,9 @@ fn assert_corpus_clean(file: &str, noise: usize) {
 ///   fetch/retry matches use member-test arms plus the leftover page binder.
 /// * range_for: zero noise — the for-over-range and `in` membership items are self-contained under
 ///   the ambient.
-/// * pattern_dispatch: zero noise — the tutorial-pass regressions check clean against the
-///   ambient-owned io_err (the tail `?` over the contained union included).
+/// * pattern_dispatch: the one error is the file's own reject item (a value-tested member arm
+///   closes no atom); the tutorial-pass regressions check clean against the ambient-owned io_err
+///   (the tail `?` over the contained union included).
 /// * while_cond_refs: zero noise — the dying string/list/deinit-claim while conditions are
 ///   self-contained under the ambient.
 /// * nursery_surface: zero noise — the nursery items are self-contained under the ambient (the net
@@ -124,7 +125,8 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     assert_corpus_clean("linearity_modes_rc.ds", 9);
     assert_corpus_clean("effects_nursery.ds", 0);
     assert_corpus_clean("range_for.ds", 0);
-    assert_corpus_clean("pattern_dispatch.ds", 0);
+    // the one error is the file's own reject item, the value-tested member arm
+    assert_corpus_clean("pattern_dispatch.ds", 1);
     // the two errors are the file's own reject items (the mixed-element
     // literal, the range-only `in` spelling)
     assert_corpus_clean("lists_surface.ds", 2);

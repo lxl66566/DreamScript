@@ -455,17 +455,27 @@ fn types_hybrid_typecheck_items_pass() {
     assert_eq!(rejects, [] as [(String, String, ds_diag::Diagnostic); 0]);
 }
 
-/// The tutorial-pass regressions: every item (typecheck and run) checks
+/// The tutorial-pass regressions: every typecheck and run item checks
 /// clean under the pattern-dispatch ambient — the bare-tag arms credit
 /// exhaustiveness, the or-pattern of unit tags is one member set, and
 /// the tail `?` over the contained parse union is the return itself.
+/// The one rejection is the file's own value-tested-arm item: a member
+/// arm carrying a literal payload closes no atom, so the checker's
+/// non-exhaustive refusal lands before lowering's seam ever sees it.
 #[test]
 fn pattern_dispatch_items_check_clean() {
     let rejects = gate(
         "../../conformance/pattern_dispatch.ds",
         PATTERN_DISPATCH_AMBIENT,
     );
-    assert_eq!(rejects, [] as [(String, String, ds_diag::Diagnostic); 0]);
+    assert_eq!(rejects.len(), 1, "one reject item in the file header");
+    let (id, _what, diag) = &rejects[0];
+    assert_eq!(id, "pick");
+    assert_eq!(diag.code.as_str(), "DS2003");
+    assert_eq!(
+        diag.message,
+        "match on `dot | wide` is not exhaustive: missing: `dot`"
+    );
     let path = ds_corpus_path::resolve("../../conformance/pattern_dispatch.ds");
     let source = std::fs::read_to_string(&path).unwrap();
     let mut files = Files::new();
@@ -473,8 +483,9 @@ fn pattern_dispatch_items_check_clean() {
     let cor = files.add_source("corpus.ds", &source);
     let asts = [parse(&files, amb).unwrap(), parse(&files, cor).unwrap()];
     let checked = type_check(&files, &asts);
-    assert!(
-        checked.diags.is_empty(),
+    assert_eq!(
+        checked.diags.len(),
+        1,
         "{}",
         checked
             .diags

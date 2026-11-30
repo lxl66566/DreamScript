@@ -330,6 +330,13 @@ pub(super) fn reserve_item(
             );
         },
         ItemKind::Trait(t) => {
+            // A duplicate label keeps the first def, reported once at
+            // collection with both spans; the def's name span proves
+            // this item owns the def, so a redeclaration skips the
+            // registry without a second refusal.
+            if package.def(def).span != t.name.span {
+                return;
+            }
             // the trait registry shares one label space with the atoms,
             // so a label a case atom (or any other declaration) holds
             // refuses loudly here — the shared type namespace does not

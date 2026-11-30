@@ -68,6 +68,8 @@ const SLEEPER: u32 = 2;
 const PARKED_LOOPER: u32 = 3;
 const TRAPPER: u32 = 4;
 const SPIN_LOOPER: u32 = 5;
+/// The tail looper: its own pool word names its own index.
+const TAIL_LOOPER: u32 = 6;
 /// The napper's park: far inside every generous deadline the tests arm.
 const NAP: i64 = 20_000_000;
 /// The sleeper's park: far past every deadline, and the bound a runaway
@@ -120,6 +122,24 @@ fn racer_defs() -> Vec<FunctionDef> {
             Uop::Kimm { dst: 1, kidx: k(0) },
             Uop::Jmp { target: 1 },
         ]),
+        // the tail looper: one self tail call per iteration — no
+        // backward branch and no park anywhere, so neither the wheel
+        // nor the back-edge poll ever meets it — the transfer's own
+        // observation is the cut it answers
+        def(
+            "tail_looper",
+            &[I64, Raw],
+            0,
+            1,
+            vec![Const::FuncRef(ConstFuncRef::Named {
+                module: "to".into(),
+                func: 6,
+            })],
+            &[Uop::Funcf { frame_slots: 2 }, Uop::Callt {
+                callee: k(0),
+                nargs: 0,
+            }],
+        ),
     ]
 }
 
@@ -190,6 +210,7 @@ fn defs() -> Vec<FunctionDef> {
         ("race_parked_looper", PARKED_LOOPER),
         ("race_trapper", TRAPPER),
         ("race_spin_looper", SPIN_LOOPER),
+        ("race_tail_looper", TAIL_LOOPER),
     ] {
         defs.push(race_disc_def(name, racer));
     }
@@ -341,6 +362,31 @@ fn the_deadline_cuts_a_spinning_racer_at_its_back_edge() {
     assert!(
         elapsed < Duration::from_secs(5).as_nanos(),
         "the racer was cut at its back-edge, the loop never run out"
+    );
+    assert_eq!(vm.fiber_state(FiberId(1)), Some(FiberState::Dead));
+}
+
+#[test]
+fn the_deadline_cuts_a_tail_looping_racer_at_its_transfer() {
+    // a racer whose loop is one self tail call per iteration: no
+    // backward branch and no park anywhere, so neither the wheel nor
+    // the back-edge poll ever meets it — the transfer's own quanta
+    // observation is the cut it answers, the same failure span
+    let mut vm = Vm::new(registry());
+    let started = Instant::now();
+    assert_eq!(
+        answer(&mut vm, "race_tail_looper", SOON),
+        Ok(FrameAnswer::one(Value::Tag(PLATFORM_IO_TIMED_OUT))),
+        "the deadline answers the failure span over the tail-looping racer"
+    );
+    let elapsed = started.elapsed().as_nanos();
+    assert!(
+        elapsed >= u128::try_from(SOON).expect("test span fits") * 3 / 4,
+        "the deadline was waited out"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5).as_nanos(),
+        "the racer was cut at its transfer, the loop never run out"
     );
     assert_eq!(vm.fiber_state(FiberId(1)), Some(FiberState::Dead));
 }

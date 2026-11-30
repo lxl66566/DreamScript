@@ -1625,6 +1625,38 @@ impl Vm {
                                 func,
                                 facts,
                             } => {
+                                // The tail transfer is its own loop edge: a
+                                // self-recursive callee never crosses a taken
+                                // backward branch, so the observation the jump's
+                                // back edge makes rides the transfer — the shared
+                                // quanta countdown bounds the cancel and deadline
+                                // cut latency to one quanta of transfers, the same
+                                // adjudication the back edge answers. Inside a
+                                // teardown drive the observation refuses like the
+                                // back edge's: the cut would kill the fiber whose
+                                // death walk is driving the hook.
+                                self.fuel_tick = self.fuel_tick.wrapping_sub(1);
+                                if self.fuel_tick == 0 {
+                                    self.fuel_tick = FUEL_QUANTA;
+                                    self.poll_race_deadline();
+                                }
+                                if self.cancel_requested() {
+                                    if self.teardown_drive {
+                                        return Err((Trap::ReentrancyRefused, pc));
+                                    }
+                                    match self.cancel_current() {
+                                        Some((a, at)) => {
+                                            active = a;
+                                            pc = at;
+                                            continue 'transfer;
+                                        },
+                                        None => {
+                                            return Ok(DriveOutcome::Died(FrameAnswer::one(
+                                                Value::Tag(PLATFORM_CANCELLED),
+                                            )))
+                                        },
+                                    }
+                                }
                                 self.arena_frame_close(fp);
                                 let mut st = stack_state!();
                                 let t = st

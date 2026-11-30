@@ -723,6 +723,17 @@ fn resolve_and_drive(
             prepared.vm.release_interrupted(FIBER_ROOT);
             Ok(ExitCode::FAILURE)
         },
+        Err(Trap::OutputWrite {
+            kind: std::io::ErrorKind::BrokenPipe,
+        }) => {
+            // the Unix filter convention: the reader of the output went
+            // away (`ds run x.ds | head`) — an orderly end, never a
+            // failure. No report stands (anything written now fails the
+            // same way), and the interrupted root still releases so the
+            // kept frames' deinit hooks fire and their claims drain
+            prepared.vm.release_interrupted(FIBER_ROOT);
+            Ok(ExitCode::SUCCESS)
+        },
         Err(trap) => {
             let report = trap_error(&prepared.vm, &trap);
             // the trapped root keeps its frames for the report; the
@@ -993,6 +1004,12 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::StackOverflow { needed, limit } => {
             format!("stack overflow: entering needs {needed} words, the limit is {limit}")
         },
+        Trap::ReentryOverflow { depth, limit } => {
+            format!(
+                "nested container calls reached {depth} levels of the host's reentry, the limit \
+                 is {limit}"
+            )
+        },
         Trap::IntegerOverflow => "integer overflow".to_owned(),
         Trap::DivideByZero => "division by zero".to_owned(),
         Trap::OversizedShift => "oversized shift".to_owned(),
@@ -1173,6 +1190,18 @@ mod tests {
     use ds_vm::{ReplEntry, StaleReferenceCause, Trap};
 
     use super::describe_trap;
+
+    /// The hosted-reentry bound renders its depth and its limit.
+    #[test]
+    fn the_reentry_overflow_renders_its_bound() {
+        assert_eq!(
+            describe_trap(&Trap::ReentryOverflow {
+                depth: 41,
+                limit: 40
+            }),
+            "nested container calls reached 41 levels of the host's reentry, the limit is 40"
+        );
+    }
 
     /// The REPL session-state refusals render the state they name, never
     /// an unknown-callee trap over a virtual module.

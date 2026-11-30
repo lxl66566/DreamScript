@@ -295,6 +295,119 @@ fn non_exhaustive_match_names_the_missing_set() {
     );
 }
 
+/// A member arm carrying a value test can fail at run, so it closes
+/// no atom: `foo(1)` leaves `foo` in the missing set, while `foo(_)`
+/// and a later no-test member arm cover it, nested payload positions
+/// and applied enum heads alike.
+#[test]
+fn a_value_tested_member_arm_covers_nothing() {
+    // a value-tested member arm closes no atom: `foo(1)` can fail at
+    // run, so `bar` alone does not exhaust; a later no-test member arm
+    // or a wildcard payload covers the atom
+    assert_eq!(
+        check(concat!(
+            "enum e { foo(int), bar }\n",
+            "fn f(x: e) -> int {\n",
+            "  match x {\n",
+            "    foo(1) => 0,\n",
+            "    bar => 1,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `foo | bar` is not exhaustive: missing: `foo`")
+    );
+    clean(concat!(
+        "enum e { foo(int), bar }\n",
+        "fn f(x: e) -> int {\n",
+        "  match x {\n",
+        "    foo(1) => 0,\n",
+        "    foo(n) => n,\n",
+        "    bar => 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    clean(concat!(
+        "enum e { foo(int), bar }\n",
+        "fn f(x: e) -> int {\n",
+        "  match x {\n",
+        "    foo(_) => 0,\n",
+        "    bar => 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a guarded member arm proves nothing either way
+    assert_eq!(
+        check(concat!(
+            "enum e { foo(int), bar }\n",
+            "fn f(x: e) -> int {\n",
+            "  match x {\n",
+            "    foo(n) if n > 0 => n,\n",
+            "    bar => 1,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `foo | bar` is not exhaustive: missing: `foo`")
+    );
+    // a value test at a nested case-payload position leaves the outer
+    // atom open the same way; a later no-test payload arm covers it
+    assert_eq!(
+        check(concat!(
+            "enum inner { one(int) }\n",
+            "enum e { foo(inner), bar }\n",
+            "fn f(x: e) -> int {\n",
+            "  match x {\n",
+            "    foo(one(1)) => 0,\n",
+            "    bar => 1,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `foo | bar` is not exhaustive: missing: `foo`")
+    );
+    clean(concat!(
+        "enum inner { one(int) }\n",
+        "enum e { foo(inner), bar }\n",
+        "fn f(x: e) -> int {\n",
+        "  match x {\n",
+        "    foo(one(1)) => 0,\n",
+        "    foo(one(n)) => n,\n",
+        "    bar => 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // an applied enum head stays case-wise: `some(1)` leaves the head
+    // open, `some(_)` beside it closes it
+    assert_eq!(
+        check(concat!(
+            "enum opt[t] { some(t), nada }\n",
+            "fn f(x: opt[int]) -> int {\n",
+            "  match x {\n",
+            "    some(1) => 1,\n",
+            "    nada => 0,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `opt[int]` is not exhaustive: missing: `opt[int]`")
+    );
+    clean(concat!(
+        "enum opt[t] { some(t), nada }\n",
+        "fn f(x: opt[int]) -> int {\n",
+        "  match x {\n",
+        "    some(1) => 1,\n",
+        "    some(_) => 2,\n",
+        "    nada => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+}
+
 /// The one literal vocabulary the exhaustiveness walk closes at the
 /// value level: both `true` and `false` tested by unguarded arms
 /// exhaust the bool atom itself, so a literal bool match needs no

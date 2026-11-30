@@ -426,22 +426,10 @@ fn main() -> int {
 
 #[test]
 fn the_chain_keeps_its_honest_refusals() {
-    // a tested struct chain without an unguarded catchall leaves the
-    // fall-through open (the chain rule the tuple arms share)
-    refused(
-        "
-struct pt { x: int }
-fn main() -> int {
-  const p = pt { x: 1 }
-  match p {
-    pt { x: 1 } => 1,
-    pt { x: 2 } => 2,
-  }
-  0
-}
-",
-        "a value-level match without a catchall arm",
-    );
+    // a tested struct chain without an unguarded catchall is the
+    // checker's own refusal now (a field test covers no atom, so the
+    // match is non-exhaustive before the chain rule could see it); the
+    // chain refusals below stay checker-clean and lowering-owned
     // a guarded struct arm over a deinit-carrying scrutinee with a Ref
     // word: the guard's binder copy would anchor a second claim, the
     // deinit-scrutinee clause of the match-guards item. A Ref-free

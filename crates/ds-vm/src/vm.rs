@@ -383,6 +383,10 @@ pub struct Vm {
     /// reentries of one callee skip the bank probe. Like the bank, the
     /// key names the callee alone, so fibers share the memo safely.
     reentry: Option<HostedReentry>,
+    /// The live hosted-call nesting depth: the guarded seam charges one
+    /// per entry and releases at its exit, so the bound below the
+    /// charge answers before the host's Rust stack runs out.
+    reentry_depth: u32,
     /// The KSTR pool-const intern cache: per-(pool, fiber) object-id
     /// rows, keyed by the pool's address (stable for its version's
     /// lifetime) and the loading fiber. No claim is held — a hit
@@ -632,6 +636,7 @@ impl Vm {
             call_cache: vec![None; CALL_CACHE_SLOTS],
             word_cache: vec![None; WORD_CACHE_SLOTS],
             reentry: None,
+            reentry_depth: 0,
             kstr_cache: KstrRows::default(),
             hook_dirs: HookDirIndex::default(),
             hook_dirs_stamp: u64::MAX,

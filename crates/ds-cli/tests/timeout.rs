@@ -685,3 +685,76 @@ fn main() -> () {
         "both doors and the mirror answered their own values, each hook once: {stdout}"
     );
 }
+
+#[test]
+fn the_deadline_cuts_a_tail_call_looping_racer() {
+    // a racer whose loop is one self tail call per iteration: no
+    // backward branch and no park anywhere, so neither the wheel nor
+    // the back-edge poll ever meets it — the transfer's own observation
+    // answers the deadline, one quanta of transfers bounding the cut
+    let (status, stdout, stderr) = run_source(
+        r#"fn spin(n: int) -> int {
+  spin(n + 1)
+}
+
+fn main() -> () {
+  const r = timeout(200000000) {
+    const v = spin(0)
+    v
+  }.err((e) => -1)
+  println("raced ${r}")
+}
+"#,
+    );
+    assert!(
+        status.success(),
+        "the handled deadline exits clean: {stderr}"
+    );
+    assert!(
+        stdout.contains("raced -1"),
+        "the deadline answered: {stdout}"
+    );
+}
+
+#[test]
+fn the_nursery_cancel_cuts_a_tail_call_looping_child() {
+    // the cancelling child runs (and dies) first, so the flag stands
+    // before the tail-recursive child's drive starts: the cut lands at
+    // the child's tail transfer — the block answers the payload, the
+    // spinning body never runs on, and the run never hangs
+    let (status, stdout, stderr) = run_source(
+        r#"tag bail
+
+fn spin(n: int) -> int {
+  spin(n + 1)
+}
+
+fn raced() -> bail | int {
+  const ys = nursery {
+    spawn { cancel(bail) }
+    spawn {
+      const v = spin(0)
+      println("child done ${v}")
+    }
+  }
+  ys.len()
+}
+
+fn main() -> () {
+  match raced() {
+    bail => println("cancelled: tail loop was cut")
+    n => println("won ${n}")
+  }
+}
+"#,
+    );
+    assert!(status.success(), "the cancel cut exits clean: {stderr}");
+    assert!(
+        stdout.contains("cancelled: tail loop was cut"),
+        "the block answered the payload: {stdout}"
+    );
+    assert!(
+        !stdout.contains("child done"),
+        "the spinning child never ran on: {stdout}"
+    );
+}

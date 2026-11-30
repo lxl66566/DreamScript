@@ -94,6 +94,35 @@ impl Vm {
         args: &[Value],
         owner: Option<VersionIdx>,
     ) -> Result<FrameAnswer, Trap> {
+        // The Rust-stack guard: every nested hosted call re-drives the
+        // dispatch loop inside the outer drive's Rust frames, so the
+        // nesting depth is Rust recursion the value stack's own limit
+        // never sees (each level reuses the same frames). The bound
+        // answers the structured trap while the host stack still holds:
+        // debug builds spend far more stack per level, so the constant
+        // sits where a debug drive at the bound keeps a wide margin
+        // under the 8 MiB main stack.
+        const REENTRY_DEPTH_LIMIT: u32 = 40;
+        let depth = self.reentry_depth + 1;
+        if depth > REENTRY_DEPTH_LIMIT {
+            return Err(Trap::ReentryOverflow {
+                depth,
+                limit: REENTRY_DEPTH_LIMIT,
+            });
+        }
+        self.reentry_depth = depth;
+        let driven = self.call_hosted_in_driven(callee, args, owner);
+        self.reentry_depth -= 1;
+        driven
+    }
+
+    /// The guarded seam's body: the depth charge already taken.
+    fn call_hosted_in_driven(
+        &mut self,
+        callee: Value,
+        args: &[Value],
+        owner: Option<VersionIdx>,
+    ) -> Result<FrameAnswer, Trap> {
         let nargs = u8::try_from(args.len()).expect("hosted-call arities are tiny");
         let (funcref, captures, closure_id) = match callee {
             Value::Fn(funcref) => (funcref, None, None),

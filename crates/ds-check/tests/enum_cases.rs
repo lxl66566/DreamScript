@@ -448,6 +448,36 @@ fn a_case_of_a_trait_label_refuses_across_files() {
     }
 }
 
+/// A trait redefinition reports once, with both spans: the collection
+/// refusal keeps the first declaration, and the trait registry's
+/// reservation skips the duplicate without a second bare refusal. The
+/// case-clash gate beside it stays its own single report.
+#[test]
+fn a_duplicate_trait_reports_once_with_both_spans() {
+    let source = "tag int\ntrait show { fn m(self) -> int }\ntrait show { fn m(self) -> int }\n";
+    let found = diags(source);
+    let named: Vec<&ds_diag::Diagnostic> = found
+        .iter()
+        .filter(|d| d.message.contains("`show` is already defined"))
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0].code.as_str(), "DS2005");
+    assert_eq!(named[0].labels.len(), 2, "both spans: {named:?}");
+    assert_eq!(named[0].labels[0].label, "first defined here");
+    assert_eq!(named[0].labels[1].label, "redefined here");
+    // the same single report across files
+    let cross = diags_across(
+        "pub trait show { fn m(self) -> int }\n",
+        "pub trait show { fn m(self) -> int }\n",
+    );
+    let named: Vec<&ds_diag::Diagnostic> = cross
+        .iter()
+        .filter(|d| d.message.contains("`show` is already defined"))
+        .collect();
+    assert_eq!(named.len(), 1, "{cross:?}");
+    assert_eq!(named[0].labels.len(), 2, "both spans: {cross:?}");
+}
+
 /// A bare non-generic enum head in an arm tests its whole case set over
 /// the scrutinee — the same intersection an `is` test narrows by — so
 /// the catchall binder takes the remainder instead of the whole

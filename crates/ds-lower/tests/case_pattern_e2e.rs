@@ -11,10 +11,13 @@
 //! the payload's own offsets, the same vocabulary one level deeper). The same slide
 //! carries a struct member arm's tested fields. A tested arm needs a
 //! later no-test arm its member can land in (or a catchall): the
-//! checker's tag-exhaustiveness proof ignores value tests, so a slide
-//! past the last arm would fall into no section. Tested or-alternatives
-//! must share one member: a payload test reads words live only under
-//! its own tag.
+//! checker closes a value-tested arm's atom through any unguarded
+//! no-test arm or catchall, and the arm-remainder walk makes that
+//! closing arm necessarily later (an earlier cover leaves the tested
+//! arm's atom a non-member), so the slide's forward-only landing rule
+//! and the checker's proof coincide — the slide refusal stays as the
+//! direct-lowering belt. Tested or-alternatives must share one member:
+//! a payload test reads words live only under its own tag.
 
 use ds_abi::{RcOp, Uop};
 use ds_check::analyze;
@@ -434,27 +437,6 @@ fn the_nested_test_sits_inside_the_section() {
 
 #[test]
 fn the_dispatch_vocabulary_keeps_its_honest_refusals() {
-    // a tested arm with no later landing: the checker's tag proof
-    // ignores value tests, so the slide must not fall off the chain tail
-    refused(
-        r#"
-enum mixed {
-  here
-  there
-  tagged(int)
-}
-fn main() -> int {
-  const m: mixed = tagged(3)
-  match m {
-    tagged(3) => println("three")
-    here => println("here")
-    there => println("there")
-  }
-  0
-}
-"#,
-        "the failed test would slide past the last arm into no landing section",
-    );
     // a tested or-alternative's payload words are live only under its
     // own tag, so mixing members with payload tests would read dead
     // region words under the other member's tag
@@ -470,6 +452,7 @@ fn main() -> int {
   match m {
     tagged(3) | here => println("three")
     tagged(n) => println("${n}")
+    here => println("here")
     there => println("there")
   }
   0

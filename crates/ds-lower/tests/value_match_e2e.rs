@@ -153,19 +153,11 @@ fn lower_inline(source: &str) -> ds_lower::Lowered {
 fn chain_corners_reject_at_the_lowering_boundary() {
     let cases =
         [
-            (
-                // literal tests prove no coverage, so the checker's
-                // tuple-arity coverage leaves the fall-through open
-                "fn main() -> int { const t = (1, 2)\nmatch t { (0, _) => 1, (_, 2) => 2 } }",
-                "a value-level match without a catchall arm",
-            ),
-            (
-                // a guarded tuple arm covers its member, so the checker
-                // stays quiet — the chain still needs the catchall close
-                "fn main() -> int { const t = (1, 2)\nmatch t { (a, b) if (a > b) => a, (_, 2) => \
-                 2 } }",
-                "a value-level match without a catchall arm",
-            ),
+            // the no-catchall chain corners (literal-tested arms, a
+            // guarded arm over a tested one) are the checker's own
+            // refusal now — a guard or a value test closes no atom, so
+            // the match is non-exhaustive (DS2003) before the chain
+            // rule could see it
             (
                 // the alternatives bind the same name at different words;
                 // the body binds the last alternative's words, so the first

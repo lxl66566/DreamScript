@@ -30,6 +30,19 @@ pub enum Trap {
         /// The configured stack limit.
         limit: usize,
     },
+    /// Nested hosted calls (a container combinator's lambda running
+    /// another combinator) drove the dispatch loop again inside the
+    /// outer drive's Rust frames one time past the reentry depth bound
+    /// — the recursion the value stack's own limit never sees, because
+    /// every nested level reuses the same frames. Answered before the
+    /// host's real stack runs out, so the trap machinery, the kept
+    /// frames, and the deinit hooks all stand.
+    ReentryOverflow {
+        /// The reentry depth the refused call would have reached.
+        depth: u32,
+        /// The configured reentry depth bound.
+        limit: u32,
+    },
     /// An i64 add/sub/mul/div/mod left the i64 range.
     IntegerOverflow,
     /// DIVI64/MODI64 with a zero divisor.

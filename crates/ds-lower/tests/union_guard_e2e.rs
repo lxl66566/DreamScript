@@ -503,25 +503,10 @@ fn main() -> int { 0 }
 "#,
         "a guarded catchall arm over union dispatch",
     );
-    // a live guarded arm with no later settling landing: the checker's
-    // tag proof covers scored through the tested arm, but the guard can
-    // fail into the tested arm's own failure slide, and past it into no
-    // section
-    refused(
-        r#"
-enum grade {
-  plain
-  scored(int)
-}
-fn show(g: grade) -> string {
-  match g {
-    scored(n) if n > 3 => "big"
-    scored(1) => "one"
-    plain => "plain"
-  }
-}
-fn main() -> int { 0 }
-"#,
-        "the failed test would slide past the last arm into no landing section",
-    );
+    // a live guarded arm with no later settling landing is the
+    // checker's own refusal now: a guard and a value test close no
+    // atom, so a match the guard can fail out of is non-exhaustive
+    // (DS2003) before the slide rule could see it — the checker's
+    // no-test-or-catchall closure and the slide's forward landing are
+    // one rule
 }

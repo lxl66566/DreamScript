@@ -17,6 +17,8 @@
 // forward: stage: typecheck
 // branchy: stage: typecheck
 // store: stage: typecheck
+// shape: stage: typecheck
+// pick: stage: reject a value-tested member arm leaves its atom open (DS2003)
 
 // A: a bare unit-tag arm is a member test, not a binding catchall — the
 // scrutinee's value picks the arm, in either arm order
@@ -117,5 +119,20 @@ fn store(text: string) -> () {
     io_other { msg } => ()
     parse_error => ()
     c => ()
+  }
+}
+
+// H: a value-tested member arm closes no atom: `dot(1)` can fail at
+// run, so the match is non-exhaustive without a later no-test `dot` arm
+// or a catchall — the checker refuses before lowering ever sees it
+enum shape {
+  dot(int)
+  wide
+}
+
+fn pick(s: shape) -> () {
+  match s {
+    dot(1) => println("one")
+    wide => println("wide")
   }
 }

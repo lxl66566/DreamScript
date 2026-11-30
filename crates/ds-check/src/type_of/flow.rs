@@ -139,15 +139,18 @@ impl Bodies<'_> {
             self.restore(saved);
             arm_vals.push(body_val);
             if arm.guard.is_none() {
-                covered.extend(arm_cover.iter().copied());
                 Self::tested_bool_literals(&arm.pat, &mut bool_tested);
-                // a value-level arm (any literal test at any depth)
-                // subtracts nothing from the remainder: the test may
-                // fail, so later arms check over the full scrutinee
-                // type — a branch checked on a superset may be dead,
-                // never wrong. The exhaustiveness accounting above
-                // keeps the arm's own cover regardless.
+                // A value-tested arm (a literal anywhere in the
+                // pattern) can fail at run, so it proves nothing: it
+                // closes no atom for exhaustiveness and subtracts
+                // nothing from the remainder. Only no-test arms close
+                // atoms — `foo(_)` covers `foo`, `foo(1)` does not —
+                // and a later no-test arm composes with an earlier
+                // value-tested one by covering the atom itself. A
+                // no-test cover checked on a superset remainder may be
+                // dead, never wrong.
                 if !Self::carries_value_tests(&arm.pat) {
+                    covered.extend(arm_cover.iter().copied());
                     let cover_ty = self.cover_ty(&arm_cover);
                     remaining = self.decls.universe.diff(remaining, cover_ty);
                 }
