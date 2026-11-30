@@ -10,7 +10,10 @@
     { "include": "#chars" },
     { "include": "#numbers" },
     { "include": "#declarations" },
-    { "include": "#builtin-types" },
+    { "include": "#member-call" },
+    { "include": "#member-bare" },
+    { "include": "#builtin-scalars" },
+    { "include": "#ambient-collections" },
     { "include": "#keywords" },
     { "include": "#operators" }
   ],
@@ -27,7 +30,7 @@
           "end": "\\*/"
         },
         {
-          "name": "comment.line.triple-slash.ds",
+          "name": "comment.line.documentation.ds",
           "match": "///.*$"
         },
         {
@@ -58,17 +61,51 @@
       "begin": "\"",
       "end": "\"",
       "patterns": [
+        { "include": "#string-escape" },
+        { "include": "#interpolation-brace" },
+        { "include": "#interpolation-ident" }
+      ]
+    },
+    "string-escape": {
+      "name": "constant.character.escape.ds",
+      "match": "\\\\(u\\{[0-9a-fA-F]{1,6}\\}|[ntr0\\\\\"'$])"
+    },
+    "interpolation-brace": {
+      "name": "meta.interpolation.ds",
+      "begin": "(\\$)(\\{)",
+      "end": "\\}",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.variable.ds" },
+        "2": { "name": "punctuation.definition.interpolation.ds" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.interpolation.ds" }
+      },
+      "patterns": [{ "include": "#expressions" }]
+    },
+    "interpolation-ident": {
+      "name": "meta.interpolation.ds",
+      "match": "(\\$)([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "punctuation.definition.variable.ds" },
+        "2": { "name": "variable.other.readwrite.ds" }
+      }
+    },
+    "expressions": {
+      "patterns": [
+        { "include": "#raw-strings" },
+        { "include": "#strings" },
+        { "include": "#chars" },
+        { "include": "#numbers" },
+        { "include": "#member-call" },
+        { "include": "#member-bare" },
+        { "include": "#builtin-scalars" },
+        { "include": "#ambient-collections" },
+        { "include": "#keywords" },
+        { "include": "#operators" },
         {
-          "name": "constant.character.escape.ds",
-          "match": "\\\\(u\\{[0-9a-fA-F]{1,6}\\}|[ntr0\\\\\"'$])"
-        },
-        {
-          "name": "meta.interpolation.ds",
-          "match": "\\$\\{[^}]*\\}"
-        },
-        {
-          "name": "meta.interpolation.ds",
-          "match": "\\$[A-Za-z_][A-Za-z0-9_]*"
+          "name": "variable.other.readwrite.ds",
+          "match": "[A-Za-z_][A-Za-z0-9_]*"
         }
       ]
     },
@@ -86,7 +123,7 @@
     },
     "numbers": {
       "name": "constant.numeric.ds",
-      "match": "\\b(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?\\d[\\d_]*)?)(?:[iu](?:8|16|32|64|128|size)|f(?:32|64))?"
+      "match": "(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?\\d[\\d_]*)?)(?:[iu](?:8|16|32|64|128|size)|f(?:32|64))?"
     },
     "declarations": {
       "patterns": [
@@ -98,37 +135,72 @@
           }
         },
         {
-          "match": "\\b(struct|enum|tag|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "match": "\\b(struct|enum|tag|trait|type)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "storage.type.ds" },
             "2": { "name": "entity.name.type.ds" }
           }
+        },
+        {
+          "match": "\\b(impl)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)\\s+(for)\\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.ds" },
+            "2": { "name": "entity.name.type.interface.ds" },
+            "3": { "name": "keyword.other.ds" },
+            "4": { "name": "entity.name.type.ds" }
+          }
         }
       ]
     },
-    "builtin-types": {
+    "member-call": {
+      "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "punctuation.accessor.ds" },
+        "2": { "name": "entity.name.function.ds" }
+      }
+    },
+    "member-bare": {
+      "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "punctuation.accessor.ds" },
+        "2": { "name": "variable.other.member.ds" }
+      }
+    },
+    "builtin-scalars": {
       "name": "storage.type.builtin.ds",
-      "match": "\\b(?:int|float|bool|string|bytes|char|byte|u32|never)\\b"
+      "match": "\\b(?:bool|byte|bytes|char|float|int|string|u32)\\b"
+    },
+    "ambient-collections": {
+      "name": "entity.name.type.ds",
+      "match": "\\b(?:arena|box|chan|list|map|string_view)\\b"
     },
     "keywords": {
       "patterns": [
         {
           "name": "keyword.control.ds",
-          "match": "\\b(?:if|else|match|is|while|for|in|break|continue|return|spawn|nursery|comptime|defer)\\b"
+          "match": "\\b(?:break|continue|defer|else|for|if|in|is|match|nursery|return|spawn|while)\\b"
         },
         {
           "name": "keyword.other.ds",
-          "match": "\\b(?:const|var|fn|as|struct|enum|tag|type|trait|impl|pub|extern|mut|move|platform|import)\\b"
+          "match": "\\b(?:const|enum|extern|fn|impl|import|mut|platform|pub|struct|tag|trait|type|var)\\b"
+        },
+        {
+          "name": "variable.language.ds",
+          "match": "\\bself\\b"
+        },
+        {
+          "name": "entity.name.type.ds",
+          "match": "\\bSelf\\b"
         },
         {
           "name": "constant.language.ds",
-          "match": "\\b(?:true|false)\\b"
+          "match": "\\b(?:false|none|true)\\b"
         }
       ]
     },
     "operators": {
       "name": "keyword.operator.ds",
-      "match": "\\+%|\\*%|-%|<<|>>|<=|>=|==|!=|::|=>|[-+*/%&|^!<>?.=~]"
+      "match": "<<=|>>=|\\+%|\\*%|-%|<<|>>|<=|>=|==|!=|::|=>|\\.\\.=?|[-+*/%&|^!<>?.~=?]"
     }
   }
 }

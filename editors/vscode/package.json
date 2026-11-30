@@ -51,7 +51,9 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.71.2",
     "vitest": "^5.0.4",
-    "vsce-pnpm": "^0.1.0"
+    "vsce-pnpm": "^0.1.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.3.2"
   },
   "contributes": {
     "languages": [

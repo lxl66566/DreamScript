@@ -345,8 +345,9 @@ impl Walker<'_> {
 
     /// The class of one package definition, at its declaration or a use.
     fn def_tok(&self, id: DefId, declaration: bool) -> (Tok, u32) {
+        let def = self.package.def(id);
         let mut mods = if declaration { DECLARATION } else { 0 };
-        let tok = match self.package.def(id).kind {
+        let tok = match def.kind {
             DefKind::Fn => Tok::Function,
             // A const binding whose value is a function (a written `fn`
             // converts to one) stays a function at uses and decl alike.
@@ -358,6 +359,10 @@ impl Walker<'_> {
             DefKind::Var => Tok::Variable,
             DefKind::Struct => Tok::Struct,
             DefKind::Enum => Tok::Enum,
+            // The scalar atoms the ambient declares as `pub tag` rows are
+            // the language's own type spellings, not enum cases, so they
+            // read as keywords in type and value positions alike.
+            DefKind::Tag if scalar_atom(&def.name) => Tok::Keyword,
             DefKind::Tag | DefKind::Case => Tok::EnumMember,
             DefKind::Trait => Tok::Interface,
             DefKind::TypeAlias => Tok::Type,
@@ -942,4 +947,14 @@ fn assign_spelling(op: AssignOp) -> &'static str {
         AssignOp::Shl => "<<=",
         AssignOp::Shr => ">>=",
     }
+}
+
+/// The scalar atom names the stdlib ambient declares as `pub tag` rows
+/// (`int`, `float`, and their siblings): the frozen spelling set of the
+/// language's own types.
+fn scalar_atom(name: &str) -> bool {
+    matches!(
+        name,
+        "bool" | "byte" | "bytes" | "char" | "float" | "int" | "string" | "u32"
+    )
 }

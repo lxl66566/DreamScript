@@ -31,4 +31,6 @@ Install a packaged `.vsix` with `code --install-extension <file>` (or the Extens
 
 ## Syntax highlighting
 
-A first-cut TextMate grammar backs plain-colored editing before the server attaches; semantic tokens from `ds lsp` take over once it does.
+Two tiers. While the `ds lsp` server runs, its semantic tokens own the colors: methods, locals, fields, enum cases, builtin type spellings (`int`, `string`, ...), all resolved from the live analysis. The TextMate grammar is the fallback — for server-less sessions and for the spans the server deliberately leaves plain — and is pinned by a real tokenization test (the oniguruma engine VS Code itself runs). It colors member calls after a dot, embeds full expression highlighting inside `${...}` interpolation holes, and colors simple `$x` holes.
+
+If colors look flat while the server runs, check `editor.semanticHighlighting.enabled`: some themes disable semantic highlighting, and setting it to `true` restores the server's tier.
