@@ -347,6 +347,63 @@ fn a_pin_disagreement_with_the_index_refuses_independently() {
     );
 }
 
+/// A CRLF row file parses and serves exactly its LF twin's offer: a
+/// checkout rewritten onto `\r\n` line ends (a Windows clone with
+/// `core.autocrlf`, an editor's save) reads as the same rows and the
+/// same bundle identities, never as a corrupted hash — and the
+/// malformed-hash diagnostic stays accurate over CRLF too, naming the
+/// hash spelling a genuinely drifted row carries.
+#[test]
+fn a_crlf_row_file_serves_its_lf_twin_s_offer() {
+    let fixture = fixture();
+    let registry = Registry::open(&fixture.index);
+    let row = registry.row_path("lib");
+    std::fs::create_dir_all(row.parent().expect("the index segment exists"))
+        .expect("the index segment creates");
+    let lf = format!("1.0.0 blake3:{}\n", fixture.lib.content_hash());
+    let crlf = lf.replace('\n', "\r\n");
+
+    // the bundle lands in the storage the row names
+    let bundle = registry.bundle_path(fixture.lib.content_hash());
+    std::fs::create_dir_all(bundle.parent().expect("the storage has a parent"))
+        .expect("the storage creates");
+    std::fs::write(&bundle, fixture.lib.to_bytes()).expect("the bundle writes");
+
+    // the CRLF twin serves the same package identity the LF row pins
+    std::fs::write(&row, &crlf).expect("the CRLF row writes");
+    let Remote::Found(served) = registry.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("the CRLF row serves its offer");
+    };
+    assert_eq!(
+        served.content_hash(),
+        fixture.lib.content_hash(),
+        "the CRLF row hashes to its LF twin's identity"
+    );
+
+    // the LF twin answers identically: one reading, no spelling audience
+    std::fs::write(&row, &lf).expect("the LF row writes");
+    let Remote::Found(twin) = registry.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("the LF twin serves");
+    };
+    assert_eq!(served.content_hash(), twin.content_hash());
+
+    // a genuinely drifted hash refuses with the hash spelling the row
+    // carries, CRLF or not
+    std::fs::write(
+        &row,
+        crlf.replace(&format!("{}", fixture.lib.content_hash()), "0"),
+    )
+    .expect("the drifted CRLF row writes");
+    let Remote::Refused(message) = registry.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("the drifted hash refuses");
+    };
+    assert!(
+        message.contains("hash must be `blake3:` followed by 32 lowercase hex digits"),
+        "the refusal names the hash grammar: {message}"
+    );
+    let _ = std::fs::remove_file(&row);
+}
+
 #[test]
 fn a_slashed_name_nests_as_its_own_segments() {
     let fixture = fixture();

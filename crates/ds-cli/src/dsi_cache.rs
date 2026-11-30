@@ -29,8 +29,11 @@ use ds_mod::Hash128;
 const DEBUG_ENV: &str = "DS_PREFIX_CACHE_DEBUG";
 
 /// The key fold's domain tag, bumped when the folded component set
-/// changes: old artifacts must never answer a new fold.
-const KEY_DOMAIN: &[u8] = b"ds-prefix-dsi-v3";
+/// changes: old artifacts must never answer a new fold. Bumped to v4
+/// when the host target words joined the fold — the conditional
+/// imports a compile answers move the front-end tables with the host,
+/// so one host's prefix never serves another host's compile.
+const KEY_DOMAIN: &[u8] = b"ds-prefix-dsi-v4";
 
 /// One compile's prefix-cache handle: the resolved root (absent when
 /// the compile is uncached), the ambient identity the key folds, and
@@ -243,7 +246,10 @@ impl PrefixCache {
     ///   repinned library is another key and a prefix folded over the old graph never serves the
     ///   new resolution;
     /// - the build identity: the same build digest the script-mode dsmod cache keys fold, so two
-    ///   builds whose front-end output can differ never share an artifact.
+    ///   builds whose front-end output can differ never share an artifact;
+    /// - the host target's os and arch words: the compiler's own target, the same words the
+    ///   conditional imports answer, so a host whose import set differs composes different
+    ///   front-end tables and never serves or answers another host's prefix.
     fn key(&self, module_name: &str, source_hash: Hash128) -> Hash128 {
         let mut hasher = blake3::Hasher::new();
         hasher.update(KEY_DOMAIN);
@@ -275,6 +281,7 @@ impl PrefixCache {
             hasher.update(hash.as_bytes());
         }
         crate::run_cache::fold_str(&mut hasher, crate::run_cache::BUILD_ID);
+        crate::run_cache::fold_host(&mut hasher, std::env::consts::OS, std::env::consts::ARCH);
         let digest = hasher.finalize();
         let mut bytes = [0u8; 16];
         bytes.copy_from_slice(&digest.as_bytes()[..16]);

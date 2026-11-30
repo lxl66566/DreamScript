@@ -241,7 +241,11 @@ impl Registry {
     /// is one `<version> blake3:<hash>` row per line in strictly
     /// ascending version order, LF line ends, one trailing newline, an
     /// empty file an honest empty listing — so the row bytes are a pure
-    /// function of the offering.
+    /// function of the offering. `\r\n` line ends are tolerated (one
+    /// trailing `\r` strips), the same reading the manifest parser
+    /// takes of its own text format — a checkout the editor or git
+    /// rewrote onto CRLF parses and hashes like its LF twin instead of
+    /// reading as a corrupted hash.
     fn parse_rows(&self, name: &str, text: &str) -> Result<BTreeMap<Version, Hash128>, String> {
         let path = self.row_path(name);
         let file = path.display();
@@ -252,8 +256,9 @@ impl Registry {
         let Some(body) = text.strip_suffix('\n') else {
             return Err(format!("{file}: the last row carries no trailing newline"));
         };
-        for (index, line) in body.split('\n').enumerate() {
+        for (index, raw) in body.split('\n').enumerate() {
             let number = index + 1;
+            let line = raw.strip_suffix('\r').unwrap_or(raw);
             let (ver_text, hash_text) = line.split_once(' ').ok_or_else(|| {
                 format!("{file} line {number}: a row is `<version> blake3:<hash>`")
             })?;

@@ -532,6 +532,190 @@ fn a_warm_package_run_serves_the_dep_members_from_the_cache() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The library fixture over the same resolution the app root pins: a
+/// main-less member importing the middle package, one test asserting
+/// through it, and the manifest pinning @lib at the app's identity.
+fn write_tested_library(work: &Path, lib_id: Hash128) -> PathBuf {
+    let libroot = work.join("libroot");
+    let manifest = format!(
+        "name = \"strkit\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.2.0\", hash = \
+         \"blake3:{lib_id}\" }}\n"
+    );
+    let member = "import @lib/helper (twice)\n\npub fn seven() -> int {\ntwice(21)\n}\n";
+    write_pkg(&libroot, &manifest, &[("lib.ds", member)]);
+    let test = libroot.join("tests");
+    fs::create_dir_all(&test).expect("the tests directory creates");
+    fs::write(
+        test.join("pass.ds"),
+        "import @std/io\n\nfn main() -> () {\nif seven() != 42 \
+         {\ndie(\"drifted\")\n}\nprintln(\"seven answers\")\n}\n",
+    )
+    .expect("the test writes");
+    libroot
+}
+
+/// The run and the test session over one resolution share the dep
+/// tier: a linked member compiles package-shaped under every session
+/// shape, so the dep keys a package run composes are the keys a test
+/// session over the same identities composes — the cold run compiles
+/// and lands both linked members, the test session serves them from
+/// disk and lands its own root artifact alone, and the warm run keeps
+/// serving untouched.
+#[test]
+fn a_run_then_a_test_session_share_the_dep_members() {
+    let (work, lib_id) = fixtures("runtest-share");
+    let root = write_root(&work, &root_manifest(lib_id, false), ROOT_SOURCE);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let cache = work.join("cache");
+    for dir in [work.join("deep"), work.join("lib")] {
+        let (ok, out, err) = ds_env(&cache, None, &[
+            "save",
+            dir.to_str().expect("temp path is UTF-8"),
+        ]);
+        assert!(ok, "ds save {} exits 0 (stderr: {err})", dir.display());
+        assert!(
+            out.starts_with("saved "),
+            "the install reports its identity: {out}"
+        );
+    }
+
+    // the cold package run compiles the graph and lands the root, both
+    // graph dep members, and the shared copies
+    let (ok, cold, err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the cold package run succeeds (stderr: {err})");
+    assert_eq!(cold, "hi\n42\n");
+    assert_eq!(
+        err.matches("ds dep cache: miss").count(),
+        2,
+        "both linked members miss cold: {err}"
+    );
+    assert_eq!(run_artifacts(&cache).len(), 6, "the cold run lands six");
+
+    // the test session over a second root pinning the same resolution:
+    // the linked members serve from the run's dep artifacts, only the
+    // session's own root artifact lands
+    let libroot = write_tested_library(&work, lib_id);
+    let test = libroot.join("tests").join("pass.ds");
+    let (ok, _, err) = ds_debug(&cache, &[
+        "test",
+        libroot.to_str().expect("temp path is UTF-8"),
+        "--run-one",
+        test.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the test session passes (stderr: {err})");
+    assert_eq!(
+        err.matches("ds dep cache: hit").count(),
+        2,
+        "the test session serves the run's dep members from disk: {err}"
+    );
+    assert_eq!(
+        err.matches("ds dep cache: miss").count(),
+        0,
+        "no linked member recompiles for the test session: {err}"
+    );
+    assert_eq!(
+        run_artifacts(&cache).len(),
+        7,
+        "only the session's own root artifact lands: {err}"
+    );
+
+    // the warm run over the untouched tiers keeps serving
+    let (ok, warm, err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the warm run succeeds (stderr: {err})");
+    assert_eq!(warm, cold, "the warm run prints the cold output");
+    assert_eq!(
+        err.matches("ds dep cache: hit").count(),
+        2,
+        "the warm run keeps serving: {err}"
+    );
+    assert_eq!(
+        run_artifacts(&cache).len(),
+        7,
+        "the warm run writes nothing"
+    );
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The shared tier a test session fills is the tier a bare built
+/// artifact's walk consumes: the test session's dep compiles compose
+/// the package reading, the same reading the walk derives off the
+/// artifact's own `@std` row, so a dev loop's tests alone fill the
+/// tier the artifact runs on — the store's bundles removed ahead of
+/// the artifact run, so the shared tier is the only serve there is.
+#[test]
+fn a_test_session_fills_the_shared_tier_an_artifact_walk_consumes() {
+    let (work, lib_id) = fixtures("testfill-shared");
+    let app = write_root(&work, &root_manifest(lib_id, false), ROOT_SOURCE);
+    let entry = app.join("app.ds");
+
+    // the artifact builds over one cache; the test session fills a
+    // second over the same bundles, so the walk's serves name the
+    // test session's fill alone
+    let build_cache = work.join("build-cache");
+    let test_cache = work.join("test-cache");
+    for cache in [&build_cache, &test_cache] {
+        for dir in [work.join("deep"), work.join("lib")] {
+            let (ok, out, err) = ds_env(cache, None, &[
+                "save",
+                dir.to_str().expect("temp path is UTF-8"),
+            ]);
+            assert!(ok, "ds save {} exits 0 (stderr: {err})", dir.display());
+            assert!(
+                out.starts_with("saved "),
+                "the install reports its identity: {out}"
+            );
+        }
+    }
+    let libroot = write_tested_library(&work, lib_id);
+    let test = libroot.join("tests").join("pass.ds");
+    let (ok, _, err) = ds_debug(&test_cache, &[
+        "test",
+        libroot.to_str().expect("temp path is UTF-8"),
+        "--run-one",
+        test.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the test session passes (stderr: {err})");
+
+    let out_path = work.join("app.dsmod");
+    let (ok, _, err) = ds_env(&build_cache, None, &[
+        "build",
+        entry.to_str().expect("temp path is UTF-8"),
+        "--out",
+        out_path.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the package build exits 0 (stderr: {err})");
+
+    // the store's bundles leave the test-filled cache: the artifact
+    // run serves compiled modules alone, and the tier the test session
+    // filled answers every linked demand
+    let pkg_dir = test_cache.join("pkg");
+    for row in fs::read_dir(&pkg_dir)
+        .expect("the store segment reads")
+        .flatten()
+    {
+        if row.path().extension().is_some_and(|ext| ext == "pkg") {
+            fs::remove_file(row.path()).expect("the bundle removes");
+        }
+    }
+
+    let artifact = out_path.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_debug(&test_cache, &["run", "--print-result", artifact]);
+    assert!(
+        ok,
+        "the built artifact runs over the test session's fill (stderr: {err})"
+    );
+    assert_eq!(out, "hi\n42\n", "the walk serves the linked graph");
+    assert_eq!(
+        err.matches("ds dep shared cache: hit").count(),
+        3,
+        "the walk serves @std, @lib, and @deep from the tier the tests filled: {err}"
+    );
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// A built package artifact runs through the walk on the shared
 /// compiled-dep tier: the package run and the build fill the tier, and
 /// the artifact's own dep table drives the same deps-first walk with

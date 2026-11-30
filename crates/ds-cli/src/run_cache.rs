@@ -47,9 +47,11 @@ const DEBUG_ENV: &str = "DS_RUN_CACHE_DEBUG";
 
 /// The fold's domain tag, bumped when the folded component set changes:
 /// old artifacts must never answer a new fold. Bumped to v3 when the
-/// folded dep identity became the transitive bundle identity, so every
+/// folded dep identity became the transitive bundle identity, and to v4
+/// when the host target words joined the fold — two hosts whose
+/// conditional imports differ compose different bytecode, so every
 /// entry an earlier fold keyed answers no lookup.
-const KEY_DOMAIN: &[u8] = b"ds-run-cache-v3";
+const KEY_DOMAIN: &[u8] = b"ds-run-cache-v4";
 
 /// The dep-member fold's domain tag: a linked package's compiled module
 /// is its own artifact family, never the root's — the root compile and
@@ -58,7 +60,10 @@ const KEY_DOMAIN: &[u8] = b"ds-run-cache-v3";
 /// the root compile alone), so the two folds share components but never
 /// a domain. The member's identity is its transitive bundle identity, so
 /// a repin anywhere below re-keys every dependent's artifact here.
-const DEP_KEY_DOMAIN: &[u8] = b"ds-dep-cache-v3";
+/// Bumped to v4 when the host target words joined the fold, for the
+/// same reason the root fold bumped: the conditional imports a dep
+/// compile answers move its link table with the host.
+const DEP_KEY_DOMAIN: &[u8] = b"ds-dep-cache-v4";
 
 /// The shared dep fold's domain tag: the graph-free compiled-dep tier a
 /// bare built artifact's walk consumes. The graph-keyed dep fold pins
@@ -70,8 +75,11 @@ const DEP_KEY_DOMAIN: &[u8] = b"ds-dep-cache-v3";
 /// never a domain, and neither answers the other's file. Bumped to v2
 /// with the dep identity's move to the transitive bundle identity: two
 /// worlds compiled against different transitive content once shared a
-/// key here, and the first-compiled world served both.
-const SHARED_DEP_KEY_DOMAIN: &[u8] = b"ds-dep-shared-v2";
+/// key here, and the first-compiled world served both. Bumped to v3
+/// when the host target words joined the fold, for the same reason the
+/// root fold bumped: the walk naming the demand runs on the host the
+/// bytecode must load on.
+const SHARED_DEP_KEY_DOMAIN: &[u8] = b"ds-dep-shared-v3";
 
 /// The artifact-pin list's marker inside a fold: the dep list and the
 /// artifact list share the name-then-hash pair framing, so the marker
@@ -109,12 +117,14 @@ pub(crate) fn ambient_identity(identities: &BTreeMap<String, Hash128>, script: b
 }
 
 /// One run's cache handle: the resolved root (absent when the run is
-/// uncached), the ambient identity the key folds, the resolved graph's
-/// dep identities (the empty list for a plain script), and its native
+/// uncached), the ambient identity the root key folds, the ambient
+/// identity the dep and shared folds key, the resolved graph's dep
+/// identities (the empty list for a plain script), and its native
 /// artifact pins (the empty list for a plain script).
 pub(crate) struct RunCache {
     root: Option<PathBuf>,
     ambient: Option<Hash128>,
+    dep_ambient: Option<Hash128>,
     deps: BTreeMap<String, Hash128>,
     artifacts: BTreeMap<String, Hash128>,
     debug: bool,
@@ -136,7 +146,9 @@ impl RunCache {
 
     /// Resolves the cache for one bare built artifact's walk: the
     /// shared dep tier only — no graph identities, no artifact pins, the
-    /// ambient identity the artifact's own `@std` dep row derives. The
+    /// ambient identity the artifact's own `@std` dep row derives, read
+    /// the same way every graph handle's dep folds read it, so the tier
+    /// one world fills is the tier the same world's walk consumes. The
     /// walk's dep demands fold nothing but what the dep modules' own
     /// bytes commit to, so any package run's or build's fill serves.
     pub(crate) fn discover_shared(enabled: bool, ambient: Option<Hash128>) -> Self {
@@ -144,6 +156,7 @@ impl RunCache {
         let cache = Self {
             root: enabled.then(ds_pkg::store::cache_root).flatten(),
             ambient,
+            dep_ambient: ambient,
             deps: BTreeMap::new(),
             artifacts: BTreeMap::new(),
             debug,
@@ -188,10 +201,20 @@ impl RunCache {
         script: bool,
     ) -> Self {
         let ambient = (!no_ambient).then(|| ambient_identity(identities, script));
+        // the dep and shared folds key the compile that produces the
+        // dep artifacts, and a linked member's compile is always
+        // package-shaped (`Graph::compile` pins `script` false), so its
+        // ambient composition follows the package rule no matter which
+        // session shape the entry picked: a `ds test` session and a
+        // package run over one graph key — and so share — every linked
+        // member's artifact, and the shared tier the run and the build
+        // fill is the tier a bare artifact's walk derives.
+        let dep_ambient = (!no_ambient).then(|| ambient_identity(identities, false));
         let debug = std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty());
         let cache = Self {
             root: enabled.then(ds_pkg::store::cache_root).flatten(),
             ambient,
+            dep_ambient,
             deps: identities.clone(),
             artifacts: artifacts.clone(),
             debug,
@@ -481,27 +504,38 @@ impl RunCache {
     ///   re-keys instead of paying the refused read;
     /// - the build identity: a build-time digest of the compiler crates' source trees (the package
     ///   version alone in packaged builds), so two builds whose bytecode output can differ never
-    ///   share an artifact.
+    ///   share an artifact;
+    /// - the host target's os and arch words: the compiler's own target, the same words the
+    ///   conditional imports answer, so a host whose import set differs composes different bytecode
+    ///   and never serves or answers another host's artifact.
     fn key(&self, module_name: &str, source_hash: Hash128) -> Hash128 {
-        self.fold(KEY_DOMAIN, module_name, source_hash)
+        self.fold(KEY_DOMAIN, module_name, source_hash, self.ambient)
     }
 
     /// The dep-member fold: the same component set over its own domain
     /// tag, keyed on the member's link name and its transitive bundle
-    /// identity. The graph identities and artifact pins ride the fold like
+    /// identity. The ambient the fold keys is the dep compile's own
+    /// composition — a linked member compiles package-shaped under
+    /// every session shape, so a `ds test` session and a package run
+    /// over one graph key the member alike and each serves the other's
+    /// artifacts from disk. The graph identities and artifact pins ride the fold like
     /// the root's: a dep module's own dep list pins the content its
     /// imports linked at, so any dep's moved identity is another key for
     /// every member, and a moved artifact pin re-keys the member the same
     /// way — an artifact linked against a transitive dep's old content
     /// never serves a new resolution.
     fn dep_key(&self, name: &str, identity: Hash128) -> Hash128 {
-        self.fold(DEP_KEY_DOMAIN, name, identity)
+        self.fold(DEP_KEY_DOMAIN, name, identity, self.dep_ambient)
     }
 
     /// The shared dep-member fold: the member's link name and transitive
-    /// bundle identity over the ambient identity, the format version, and
-    /// the build identity — the components the dep module's own bytes
-    /// commit to, never the consuming graph's. The dep module's own link
+    /// bundle identity over the dep composition's ambient identity, the
+    /// format version, and the build identity — the components the dep
+    /// module's own bytes commit to, never the consuming graph's. The
+    /// ambient rides the package reading a linked member's compile always
+    /// composes, the same reading a bare artifact walk derives off the
+    /// artifact's own `@std` row, so the tier one world's run or build
+    /// fills is the tier the same world's walk consumes. The dep module's own link
     /// table pins its transitive content and the walk's install-time
     /// checks judge it, so the tier never dresses one world's module as
     /// another: two transitive worlds land two keys, and a demand no key
@@ -511,22 +545,34 @@ impl RunCache {
             SHARED_DEP_KEY_DOMAIN,
             name,
             identity,
-            self.ambient,
+            self.dep_ambient,
             &BTreeMap::new(),
             &BTreeMap::new(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
         )
     }
 
     /// One domain-tagged blake3-128 fold over the shared component set
-    /// (see `key`'s component list).
-    fn fold(&self, domain: &[u8], module_name: &str, source_hash: Hash128) -> Hash128 {
+    /// (see `key`'s component list), the caller picking the ambient the
+    /// tier keys: the entry session's for the root fold, the dep
+    /// compile's own composition for the dep fold.
+    fn fold(
+        &self,
+        domain: &[u8],
+        module_name: &str,
+        source_hash: Hash128,
+        ambient: Option<Hash128>,
+    ) -> Hash128 {
         fold_components(
             domain,
             module_name,
             source_hash,
-            self.ambient,
+            ambient,
             &self.deps,
             &self.artifacts,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
         )
     }
 
@@ -579,12 +625,26 @@ pub(crate) fn fold_str(hasher: &mut blake3::Hasher, text: &str) {
     hasher.update(text.as_bytes());
 }
 
+/// The host-target component one key fold appends: the compiler
+/// target's os and arch words, framed like any string component. A
+/// compile's conditional imports answer these very words, so the
+/// bytecode and the front-end tables move with the host and the key
+/// moves with them — two hosts sharing one `$DS_CACHE` never serve
+/// each other's artifacts.
+pub(crate) fn fold_host(hasher: &mut blake3::Hasher, os: &str, arch: &str) {
+    fold_str(hasher, os);
+    fold_str(hasher, arch);
+}
+
 /// One domain-tagged blake3-128 fold over every input that changes the
 /// produced bytecode for one source text: the module name, the content
 /// identity, the ambient identity (the marker byte when none), the
 /// caller's dep identities and artifact pins (the graph fold's extra
 /// components; the shared dep fold passes both maps empty), the dsmod
-/// format version, and the build identity.
+/// format version, the build identity, and the host target words. The
+/// host words ride as inputs so a fold's divergence across triples is
+/// testable where the fold is defined; every production caller passes
+/// the compiler's own target.
 fn fold_components(
     domain: &[u8],
     module_name: &str,
@@ -592,6 +652,8 @@ fn fold_components(
     ambient: Option<Hash128>,
     deps: &BTreeMap<String, Hash128>,
     artifacts: &BTreeMap<String, Hash128>,
+    host_os: &str,
+    host_arch: &str,
 ) -> Hash128 {
     let mut hasher = blake3::Hasher::new();
     hasher.update(domain);
@@ -625,6 +687,7 @@ fn fold_components(
     }
     hasher.update(&[FORMAT_VERSION]);
     fold_str(&mut hasher, BUILD_ID);
+    fold_host(&mut hasher, host_os, host_arch);
     let digest = hasher.finalize();
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest.as_bytes()[..16]);
@@ -956,6 +1019,139 @@ mod tests {
             both.key("app", source),
             swapped.key("app", source),
             "the pin's name frames its hash"
+        );
+    }
+
+    /// The host target words re-key every fold: two hosts whose
+    /// conditional imports differ compose different bytecode over one
+    /// source, so a fold keyed over one target's words never answers
+    /// another target's lookup. The fold's inputs are tested directly —
+    /// the compiler's own target rides every production call, and no
+    /// test spawns a real cross-host pair.
+    #[test]
+    fn the_host_target_words_rekey_every_fold() {
+        let source = Hash128::compute(b"fn main() -> () { }");
+        let member = Hash128::compute(b"pub fn twice(n: int) -> int { 2 * n }");
+        let ambient = Some(Hash128::compute(b"ambient"));
+        let at = |os: &'static str, arch: &'static str| {
+            super::fold_components(
+                super::KEY_DOMAIN,
+                "app",
+                source,
+                ambient,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                os,
+                arch,
+            )
+        };
+        assert_ne!(
+            at("windows", "x86_64"),
+            at("linux", "x86_64"),
+            "the os word re-keys the root fold"
+        );
+        assert_ne!(
+            at("windows", "x86_64"),
+            at("windows", "aarch64"),
+            "the arch word re-keys the root fold"
+        );
+        let deps = BTreeMap::from([("@lib".to_owned(), Hash128::compute(b"one"))]);
+        let graphed = |os: &'static str, arch: &'static str| {
+            super::fold_components(
+                super::DEP_KEY_DOMAIN,
+                "@lib",
+                member,
+                ambient,
+                &deps,
+                &BTreeMap::new(),
+                os,
+                arch,
+            )
+        };
+        assert_ne!(
+            graphed("windows", "x86_64"),
+            graphed("linux", "x86_64"),
+            "the host words re-key the dep fold"
+        );
+        let shared = |os: &'static str, arch: &'static str| {
+            super::fold_components(
+                super::SHARED_DEP_KEY_DOMAIN,
+                "@lib",
+                member,
+                ambient,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                os,
+                arch,
+            )
+        };
+        assert_ne!(
+            shared("windows", "x86_64"),
+            shared("linux", "x86_64"),
+            "the host words re-key the shared dep fold"
+        );
+    }
+
+    /// The dep and shared folds key the dep compile's own composition,
+    /// never the entry session's ambient shape: a linked member compiles
+    /// package-shaped under every session, so a `ds test` session
+    /// (script) and a package run over one std-declaring graph share
+    /// every dep key — run then test serves the members from disk — and
+    /// the shared tier the test session fills is the tier a bare
+    /// artifact walk derives off its own `@std` row. The root fold keeps
+    /// the entry's own shape: a test session composes the merged
+    /// ambient and a package run the shrunk core, different modules.
+    #[test]
+    fn the_dep_folds_key_the_dep_composition_not_the_entry_session() {
+        let source = Hash128::compute(b"fn main() -> () { }");
+        let member = Hash128::compute(b"pub fn twice(n: int) -> int { 2 * n }");
+        let identities = BTreeMap::from([
+            ("@std".to_owned(), Hash128::compute(b"bundle")),
+            ("@lib".to_owned(), Hash128::compute(b"one")),
+        ]);
+        let session = RunCache::discover_linked(false, false, &identities, &BTreeMap::new(), true);
+        let package = RunCache::discover_linked(false, false, &identities, &BTreeMap::new(), false);
+        assert_ne!(
+            session.key("app", source),
+            package.key("app", source),
+            "the root fold keeps the entry session's own ambient shape"
+        );
+        assert_eq!(
+            session.dep_key("@lib", member),
+            package.dep_key("@lib", member),
+            "the dep fold keys the package composition under both session shapes"
+        );
+        assert_eq!(
+            session.shared_dep_key("@lib", member),
+            package.shared_dep_key("@lib", member),
+            "the shared fold keys the package composition under both session shapes"
+        );
+        // the session's shared key is the one a bare artifact walk
+        // derives for the same world: the `@std` row names the bundle
+        // identity, so the walk reads the shrunk core the dep compile
+        // composed
+        let bare = RunCache::discover_shared(
+            false,
+            Some(Hash128::compute(ds_stdlib::AMBIENT_CORE_SOURCE.as_bytes())),
+        );
+        assert_eq!(
+            session.shared_dep_key("@lib", member),
+            bare.shared_dep_key("@lib", member),
+            "the shared tier the session fills is the tier the bare walk consumes"
+        );
+        // the no-ambient marker keeps both dep folds apart from every
+        // ambient-shaped fold
+        let no_ambient =
+            RunCache::discover_linked(false, true, &identities, &BTreeMap::new(), true);
+        assert_ne!(
+            session.dep_key("@lib", member),
+            no_ambient.dep_key("@lib", member),
+            "the no-ambient marker re-keys the dep fold"
+        );
+        assert_ne!(
+            session.shared_dep_key("@lib", member),
+            no_ambient.shared_dep_key("@lib", member),
+            "the no-ambient marker re-keys the shared fold"
         );
     }
 }
