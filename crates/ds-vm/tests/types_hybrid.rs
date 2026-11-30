@@ -1201,9 +1201,20 @@ fn both_native_modules_are_installed_and_resolvable() {
         reg.resolve_native("builtin", 123).is_some(),
         "the float width's int read (123)"
     );
+    // the counting twins (124, 125): the list's and the map's
+    // predicate walks answering the accepted count, the reentrant
+    // generic bodies over reserved table seats
     assert!(
-        reg.resolve_native("builtin", 124).is_none(),
-        "124 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 124).is_some(),
+        "the list count's reserved seat (124)"
+    );
+    assert!(
+        reg.resolve_native("builtin", 125).is_some(),
+        "the map count's reserved seat (125)"
+    );
+    assert!(
+        reg.resolve_native("builtin", 126).is_none(),
+        "126 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the
@@ -1218,7 +1229,8 @@ fn both_native_modules_are_installed_and_resolvable() {
  deadline twin seams, the list membership read, the char conversion's str_char seat,
  the owning container's construct/read/store/take/compare quintet, the comparator sort's
  sort_by seat, the generic minimum's reserved seat, the checked reference's mint and
- borrowed deref, the owning container's claimed-read seam, the numeric width bridges"
+ borrowed deref, the owning container's claimed-read seam, the numeric width bridges,
+ the counting twins' reserved seats"
     );
     // the installed platform handler: the dense world-call ABI, every op
     // served by the default platform

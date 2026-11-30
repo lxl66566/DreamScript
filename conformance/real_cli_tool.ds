@@ -195,10 +195,10 @@ fn len_report(ws: list[string]) -> string {
   const ls = ws.map((w) => w.len())
   if ls.len() == 0 { return "no words" }
   const total = ls.reduce(0, (a, b) => a + b)
-  const short = ls.filter((l) => l <= 3).len()
-  const mid = ls.filter((l) => l >= 4 && l <= 6).len()
-  const long = ls.filter((l) => l >= 7 && l <= 9).len()
-  const huge = ls.filter((l) => l >= 10).len()
+  const short = ls.count((l) => l <= 3)
+  const mid = ls.count((l) => l >= 4 && l <= 6)
+  const long = ls.count((l) => l >= 7 && l <= 9)
+  const huge = ls.count((l) => l >= 10)
   "words ${ls.len()} avg ${total / ls.len()} lengths: <=3 ${short} 4-6 ${mid} 7-9 ${long} >=10 ${huge}"
 }
 

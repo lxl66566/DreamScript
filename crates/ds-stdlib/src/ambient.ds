@@ -104,18 +104,17 @@ impl show for string {
 // carries no trapping op (the `concat` extern, the `join` member, and
 // a for-in walk, never `+`/`+=`): a method call's effect row unions
 // every registered candidate's, so a trapping show body would name
-// `trap` at every `.show()` call site.
+// `trap` at every `.show()` call site. The separator rides the `join`
+// the body already builds, so the walk is one push per byte.
 /// Renders the payload as a byte list: `bytes[1, 2, 255]`, empty
 /// printing `bytes[]`.
 impl show for bytes {
   fn show(self) -> string {
     var parts = list[string]()
-    var first = true
     for b in byte_list(self) {
-      if first { first = false } else { parts.push(", ") }
       parts.push(str(b))
     }
-    concat("bytes[", concat(parts.join(""), "]"))
+    concat("bytes[", concat(parts.join(", "), "]"))
   }
 }
 
@@ -527,6 +526,11 @@ impl[k, v] map[k, v] {
   // iteration seam `keys` composes with the value spans in one pass.
   /// The rows as (key, value) tuples, in entry order.
   fn entries (self) -> list[(k, v)]
+  // The count over the rows: each row's key and value through the
+  // predicate, no intermediate list built.
+  /// The rows the predicate accepts, counted without building any
+  /// intermediate list.
+  fn count (self, f: fn(k, v) -> bool) -> int
   /// The row count.
   fn len (self) -> int
 }
@@ -572,6 +576,11 @@ impl[t] list[t] {
   fn filter (self, f: fn(t) -> bool) -> list[t]
   /// The accepted and rejected elements as a tuple of two lists.
   fn partition (self, f: fn(t) -> bool) -> (list[t], list[t])
+  // The count beside the filtered face: the same predicate walk
+  // without the answer list, the filter-then-len spelling's total.
+  /// The elements the predicate accepts, counted without building the
+  /// filtered list.
+  fn count (self, f: fn(t) -> bool) -> int
   /// Folds the elements into one over the initial value.
   fn reduce (self, init: t, f: fn(t, t) -> t) -> t
   // The sequence pair: the element-first prepend (`xs.cons(x)` stages
@@ -1464,6 +1473,10 @@ impl u32 {
 extern fn collect[t] (xs: list[t]) -> list[t]
 extern fn first[t] (xs: list[t]) -> t?
 extern fn filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
+// the counting twins: the filtered face's walk answering the accepted
+// count, no result list built
+extern fn list_count[t] (xs: list[t], f: fn(t) -> bool) -> int
+extern fn map_count[k, v] (m: map[k, v], f: fn(k, v) -> bool) -> int
 extern fn partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
 extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
 // The ord-routed pair and list sort's native seams: the source

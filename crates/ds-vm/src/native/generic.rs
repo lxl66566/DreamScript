@@ -31,8 +31,10 @@
 //! `partition` runs `filter`'s predicate with two destinations — a
 //! true answer pushes onto the first fresh list, a false one onto the
 //! second — and the two list `Ref`s answer as the tag-less multi-word
-//! total: no discriminant, the two words are the tuple itself. A
-//! drive that ends the fiber or parks at the host instead of
+//! total: no discriminant, the two words are the tuple itself. The
+//! counting twins (indices 124, 125) run `filter`'s predicate and the
+//! map row walk answering only the accepted count — no result list
+//! built. A drive that ends the fiber or parks at the host instead of
 //! returning refuses honestly: a Rust-side loop cannot suspend.
 
 use std::sync::LazyLock;
@@ -110,6 +112,8 @@ pub(super) const GENERIC_BODIES: &[(&str, GenericFn)] = &[
     ("abs", abs_generic_fn),
     ("map", map_generic_fn),
     ("filter", filter_generic_fn),
+    ("list_count", list_count_generic_fn),
+    ("map_count", map_count_generic_fn),
     ("reduce", reduce_generic_fn),
     ("fork_map", par_map_generic_fn),
     ("partition", partition_generic_fn),
@@ -486,6 +490,57 @@ pub(super) fn filter_generic_fn(
         }
     }
     Ok(NativeResult::Word(Value::Ref(res)))
+}
+
+/// `list_count`'s one body: each element's whole span runs through the
+/// predicate exactly as `filter`'s does, a true answer counting one —
+/// the walk builds no result list, the accepted count the one-word
+/// answer.
+pub(super) fn list_count_generic_fn(
+    vm: &mut Vm,
+    _evidence: &[Value],
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let f = fn_arg(args, 1)?;
+    let list = ref_arg(args, 0)?;
+    let (elems, stride) = {
+        let (mut heaps, _) = vm.split();
+        let (elems, stride) = heaps.list_at(list)?;
+        (elems.to_vec(), stride.max(1))
+    };
+    let mut kept: i64 = 0;
+    for at in (0..elems.len()).step_by(stride) {
+        if predicate_bool(&vm.call_hosted(f, &elems[at..at + stride])?)? {
+            kept += 1;
+        }
+    }
+    Ok(NativeResult::Word(Value::I64(kept)))
+}
+
+/// `map_count`'s one body: the entry walk reads each row's key word
+/// and value span (the copy read `map_entries` serves, the map keeping
+/// its counts), each row stages key leading and runs through the
+/// predicate as `filter`'s element does, a true answer counting one —
+/// no intermediate list built.
+pub(super) fn map_count_generic_fn(
+    vm: &mut Vm,
+    _evidence: &[Value],
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let f = fn_arg(args, 1)?;
+    let map = ref_arg(args, 0)?;
+    let (words, stride) = {
+        let (mut heaps, _) = vm.split();
+        heaps.map_entries(map)?
+    };
+    let stride = stride.max(1);
+    let mut kept: i64 = 0;
+    for at in (0..words.len()).step_by(stride) {
+        if predicate_bool(&vm.call_hosted(f, &words[at..at + stride])?)? {
+            kept += 1;
+        }
+    }
+    Ok(NativeResult::Word(Value::I64(kept)))
 }
 
 /// `partition`'s one body: each element's whole span runs through the

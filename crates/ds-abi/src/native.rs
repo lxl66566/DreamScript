@@ -498,8 +498,16 @@ pub const BUILTIN_TO_FLOAT: u32 = 122;
 /// zero under the ok discriminant, none for NaN and for magnitudes at or past the 2^63 edge
 /// (the checked-read convention, no trapping twin).
 pub const BUILTIN_TO_INT: u32 = 123;
+/// `list_count(xs: list[t], f: fn(t) -> bool) -> int` — the list combinator's counting twin: the
+/// predicate walk without the filtered answer list, one word per accepted element, total and
+/// pure.
+pub const BUILTIN_LIST_COUNT: u32 = 124;
+/// `map_count(m: map[k, v], f: fn(k, v) -> bool) -> int` — the map row walk's counting twin:
+/// each row's key and value span through the predicate, the accepted row count the one-word
+/// answer, total and pure.
+pub const BUILTIN_MAP_COUNT: u32 = 125;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_TO_INT + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_MAP_COUNT + 1;
 
 // The comptime reflection module's rows.
 
@@ -2523,6 +2531,31 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
         staging: Staging::Fixed,
         shape: NativeShape::Total(SlotType::Ref),
         instances: &[BuiltinInstance::List],
+    },
+    // the counting twins: `filter`'s predicate walk answering the
+    // accepted element (row) count — one `int` word, no result list
+    // built, the filter-then-len spelling's total without the answer
+    // list's allocation. The map row stages its key word leading the
+    // value span, the constraint list [k, v] like the map reads'.
+    GenericNative {
+        name: "list_count",
+        module: NativeModule::Builtin,
+        index: BUILTIN_LIST_COUNT,
+        evidence: 1,
+        params: &[SlotType::Ref, SlotType::Fn],
+        staging: Staging::Fixed,
+        shape: NativeShape::Total(SlotType::I64),
+        instances: &[BuiltinInstance::List],
+    },
+    GenericNative {
+        name: "map_count",
+        module: NativeModule::Builtin,
+        index: BUILTIN_MAP_COUNT,
+        evidence: 2,
+        params: &[SlotType::Ref, SlotType::Fn],
+        staging: Staging::Fixed,
+        shape: NativeShape::Total(SlotType::I64),
+        instances: &[BuiltinInstance::Map],
     },
     // the result is the folded value's whole word span: its words
     // are the call's own result type's, a per-call-site fact (the

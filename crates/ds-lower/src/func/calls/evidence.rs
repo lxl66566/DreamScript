@@ -334,6 +334,8 @@ impl FnLower<'_, '_, '_> {
             ("list", "collect") => ("collect", false, false),
             ("list", "first") => ("first", false, false),
             ("list", "filter") => ("filter", false, false),
+            ("list", "count") => ("list_count", false, false),
+            ("map", "count") => ("map_count", false, false),
             ("list", "partition") => ("partition", false, false),
             ("list", "reduce") => ("reduce", false, false),
             ("list", "sort_by") => ("sort_by", false, false),
