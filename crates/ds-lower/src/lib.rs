@@ -57,6 +57,7 @@ mod shape;
 mod types;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -1011,14 +1012,14 @@ fn plan_item(
         // nothing.
         let bounds = Rc::new(fn_bounds(def, analyzed));
         let pairs = plan.demand(&BodyId::Free(def));
-        plan.register_generic(GenericFn {
-            name: name.name.clone(),
+        plan.register_generic(GenericFn::new(
+            name.name.clone(),
             def,
-            lambda: local.init.clone(),
+            local.init.clone(),
             pairs,
             bounds,
-            replay: None,
-        });
+            None,
+        ));
         return;
     }
     plan.push(name.name.clone(), def, local);
@@ -1361,7 +1362,10 @@ where
     struct Body<'a> {
         id: BodyId,
         bounds: Rc<HashMap<String, HashSet<TraitId>>>,
-        expr: Rc<Expr>,
+        /// The tree the walk reads: a free generic fn's lambda body is the
+        /// analyzed tree itself, while a generic impl/trait member's block
+        /// needs the enclosing expression node around it.
+        tree: Cow<'a, Expr>,
         res: &'a ds_check::Resolutions,
     }
     let mut bodies: Vec<Body> = Vec::new();
@@ -1402,7 +1406,7 @@ where
                         bodies.push(Body {
                             id: BodyId::Free(def),
                             bounds,
-                            expr: Rc::new((**body).clone()),
+                            tree: Cow::Borrowed(body),
                             res: &analyzed.resolutions[span.file.as_u32() as usize],
                         });
                     },
@@ -1427,7 +1431,7 @@ where
                                     member: f.name.name.clone(),
                                 },
                                 bounds: bounds.clone(),
-                                expr: Rc::new(Expr::Block(body.clone())),
+                                tree: Cow::Owned(Expr::Block(body.clone())),
                                 res: &analyzed.resolutions[f.span.file.as_u32() as usize],
                             });
                         }
@@ -1456,7 +1460,7 @@ where
                                     member: f.name.name.clone(),
                                 },
                                 bounds: bounds.clone(),
-                                expr: Rc::new(Expr::Block(body.clone())),
+                                tree: Cow::Owned(Expr::Block(body.clone())),
                                 res: &analyzed.resolutions[f.span.file.as_u32() as usize],
                             });
                         }
@@ -1476,7 +1480,7 @@ where
             body.res,
             None,
             &body.bounds,
-            &body.expr,
+            &body.tree,
             &table,
         ));
         table.insert(body.id.clone(), pairs);
@@ -1490,7 +1494,7 @@ where
                 body.res,
                 None,
                 &body.bounds,
-                &body.expr,
+                &body.tree,
                 &current,
             ));
             changed |= current.get(&body.id) != Some(pairs.as_slice());

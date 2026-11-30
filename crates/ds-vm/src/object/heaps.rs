@@ -1146,7 +1146,9 @@ impl<'a> Heaps<'a> {
     /// greatest fixed point), any real mismatch surfacing through some
     /// first-visit pair.
     pub(crate) fn content_eq(&mut self, x: RefId, y: RefId) -> Result<bool, Trap> {
-        self.pairs_eq(vec![(Value::Ref(x), Value::Ref(y))])
+        let mut scratch = CompareScratch::default();
+        scratch.pending.push((Value::Ref(x), Value::Ref(y)));
+        self.pairs_eq(&mut scratch)
     }
 
     /// Whether any element span of list object `list` equals the probe
@@ -1177,29 +1179,38 @@ impl<'a> Heaps<'a> {
         // routes: a borrowed slice dies at the next routed call
         let elems: Vec<Value> = elems.to_vec();
         let step = stride.max(1);
+        // one scratch serves every element compared, so a membership scan
+        // allocates only what its first walk grows
+        let mut scratch = CompareScratch::default();
         for at in (0..elems.len()).step_by(step) {
-            let pairs: Vec<(Value, Value)> = probe
-                .iter()
-                .copied()
-                .zip(elems[at..at + stride].iter().copied())
-                .collect();
-            if self.pairs_eq(pairs)? {
+            scratch.pending.clear();
+            scratch
+                .pending
+                .extend(probe.iter().copied().zip(elems[at..at + stride].iter().copied()));
+            if self.pairs_eq(&mut scratch)? {
                 return Ok(true);
             }
         }
         Ok(false)
     }
 
-    /// The pairwise walk one content compare runs: the pending pair
-    /// stack the entry site seeds (two reference words for
-    /// [`Heaps::content_eq`], one probe-element pair per element for
-    /// [`Heaps::list_contains`]).
-    fn pairs_eq(&mut self, mut pending: Vec<(Value, Value)>) -> Result<bool, Trap> {
-        let mut assumed: Vec<(RefId, RefId)> = Vec::new();
+    /// The pairwise walk one content compare runs: the entry site seeds
+    /// `scratch.pending` (two reference words for [`Heaps::content_eq`],
+    /// one probe-element pair per element for [`Heaps::list_contains`]).
+    /// The memo and row buffers enter empty every walk.
+    fn pairs_eq(&mut self, scratch: &mut CompareScratch) -> Result<bool, Trap> {
+        let CompareScratch {
+            pending,
+            assumed,
+            left,
+            right,
+        } = scratch;
         // the two row buffers, reused across the walk so a many-row
         // compare allocates no per-row vector (the death scratch's spill
         // shape, walk-local: no store borrow survives a routed call)
-        let (mut left, mut right) = (Vec::new(), Vec::new());
+        assumed.clear();
+        left.clear();
+        right.clear();
         while let Some((l, r)) = pending.pop() {
             // an equal word pair — one scalar (bit-structural, a float's
             // own judge), one shared object — needs no walk; unequal
@@ -1252,10 +1263,10 @@ impl<'a> Heaps<'a> {
                         // row); the key is its own map's row, so only the
                         // right side can miss — a missing row answers
                         // unequal at once
-                        if !self.map_row_scratch(a, key, &mut left)? {
+                        if !self.map_row_scratch(a, key, left)? {
                             return Ok(false);
                         }
-                        if !self.map_row_scratch(b, key, &mut right)? {
+                        if !self.map_row_scratch(b, key, right)? {
                             return Ok(false);
                         }
                         if left.len() != right.len() {
@@ -1290,6 +1301,22 @@ impl<'a> Heaps<'a> {
         }
         Ok(true)
     }
+}
+
+/// The content-compare walk's working area: the pending pair stack the
+/// entry site seeds, the in-progress pair memo, and the two row buffers.
+/// One entry owns one scratch, so a membership scan reuses them across
+/// every element instead of allocating a pair stack per comparison.
+#[derive(Debug, Default)]
+struct CompareScratch {
+    /// The pairs still to compare: seeded by the entry site, spent by the walk.
+    pending: Vec<(Value, Value)>,
+    /// The pairs in progress, so a cyclic structure answers instead of looping.
+    assumed: Vec<(RefId, RefId)>,
+    /// A list operand's copied element words.
+    left: Vec<Value>,
+    /// A map operand's row values, the right side's beside `left`'s.
+    right: Vec<Value>,
 }
 
 /// The content-compare face one heap object presents: which payload walk

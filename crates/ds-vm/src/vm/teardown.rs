@@ -161,6 +161,7 @@ impl Vm {
             std::mem::swap(&mut self.objects, &mut slot.objects);
             self.current = fiber;
             self.ctx_live = true;
+            self.refresh_cancel_armed();
         }
         self.teardown_drive = true;
         for (row, callee, words, release) in drives {
@@ -194,6 +195,7 @@ impl Vm {
             std::mem::swap(&mut self.objects, &mut slot.objects);
             self.current = resume;
             self.ctx_live = true;
+            self.refresh_cancel_armed();
         }
     }
 

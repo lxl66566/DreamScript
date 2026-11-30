@@ -172,20 +172,25 @@ impl Objects {
                 }
             }
         }
-        let old = match self.heap.payload_mut::<Object>(header) {
+        // only the replaced span's `Ref` words outlive the payload borrow:
+        // the incoming span overwrites the rest in place
+        let replaced = match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
                 let at = at * stride;
                 data.holds_ref |= incoming;
-                let old = data.elems[at..at + stride].to_vec();
+                let mut replaced = Vec::new();
+                for value in &data.elems[at..at + stride] {
+                    if let Value::Ref(word) = *value {
+                        replaced.push(word);
+                    }
+                }
                 data.elems[at..at + stride].copy_from_slice(words);
-                old
+                replaced
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
-        for value in old {
-            if let Value::Ref(word) = value {
-                self.release_stored(word);
-            }
+        for word in replaced {
+            self.release_stored(word);
         }
         Ok(())
     }
@@ -220,10 +225,17 @@ impl Objects {
         let Some(at) = at else {
             return Err(Trap::ListIndex { obj, index, len });
         };
+        // the span leaves the payload; only its `Ref` words need to
+        // escape the borrow
         let removed = match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
                 let start = at * stride;
-                let removed = data.elems.drain(start..start + stride).collect::<Vec<_>>();
+                let mut removed = Vec::new();
+                for value in data.elems.drain(start..start + stride) {
+                    if let Value::Ref(word) = value {
+                        removed.push(word);
+                    }
+                }
                 if data.elems.is_empty() {
                     data.stride = 0;
                 }
@@ -231,10 +243,8 @@ impl Objects {
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
-        for value in removed {
-            if let Value::Ref(word) = value {
-                self.release_stored(word);
-            }
+        for word in removed {
+            self.release_stored(word);
         }
         Ok(())
     }
@@ -346,7 +356,14 @@ impl Objects {
         // both operands' facts are already recorded: the join inherits them
         // instead of scanning the buffer it just built
         let holds_ref = self.list_holds_ref(lhs)? || self.list_holds_ref(rhs)?;
-        let ((front, front_s), (back, back_s)) = (self.list_parts(lhs)?, self.list_parts(rhs)?);
+        let (front_len, front_s) = {
+            let (front, stride) = self.list_parts(lhs)?;
+            (front.len(), stride)
+        };
+        let (back_len, back_s) = {
+            let (back, stride) = self.list_parts(rhs)?;
+            (back.len(), stride)
+        };
         let stride = match (front_s, back_s) {
             (0, s) | (s, 0) => s,
             (s, t) if s == t => s,
@@ -360,7 +377,11 @@ impl Objects {
                 })
             },
         };
-        let mut elems = Vec::with_capacity(front.len() + back.len());
+        // the joined span comes from the store's span pool; the operands
+        // are borrowed again only after the buffer is taken
+        let mut elems = self.span_buffer(front_len + back_len);
+        let (front, _) = self.list_parts(lhs)?;
+        let (back, _) = self.list_parts(rhs)?;
         elems.extend_from_slice(front);
         elems.extend_from_slice(back);
         // the acquires run over the joined buffer before it moves into the

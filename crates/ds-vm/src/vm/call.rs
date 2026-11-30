@@ -524,22 +524,22 @@ pub(super) fn invoke_bound(
         symbol: module.name(index).to_owned(),
         reason: word,
     };
+    // the marshaled arguments stage inline like a native's, with the heap
+    // buffer the oversized fallback
+    let mut inline = [ds_ffi::Arg::Int(0); INLINE_WORDS];
+    let mut heap = Vec::new();
+    let marshaled: &mut [ds_ffi::Arg<'_>] = if args.len() <= INLINE_WORDS {
+        &mut inline[..args.len()]
+    } else {
+        heap.resize(args.len(), ds_ffi::Arg::Int(0));
+        &mut heap
+    };
     let mut params = Vec::with_capacity(args.len());
-    let mut marshaled = Vec::with_capacity(args.len());
-    for &value in args {
-        match value {
-            Value::I64(word) => {
-                params.push(ds_ffi::Param::Int);
-                marshaled.push(ds_ffi::Arg::Int(word));
-            },
-            Value::Bool(flag) => {
-                params.push(ds_ffi::Param::Bool);
-                marshaled.push(ds_ffi::Arg::Bool(flag));
-            },
-            Value::F64(number) => {
-                params.push(ds_ffi::Param::Float);
-                marshaled.push(ds_ffi::Arg::Float(number));
-            },
+    for (at, &value) in args.iter().enumerate() {
+        let (param, arg) = match value {
+            Value::I64(word) => (ds_ffi::Param::Int, ds_ffi::Arg::Int(word)),
+            Value::Bool(flag) => (ds_ffi::Param::Bool, ds_ffi::Arg::Bool(flag)),
+            Value::F64(number) => (ds_ffi::Param::Float, ds_ffi::Arg::Float(number)),
             // a string or bytes word marshals as its call-scoped
             // (pointer, length) pair: a heap word's own payload decides
             // the encoding (the store holds exactly one of the two
@@ -547,11 +547,9 @@ pub(super) fn invoke_bound(
             // running fiber's arena
             Value::Ref(id) => {
                 if let Ok(text) = heaps.str_ref(id) {
-                    params.push(ds_ffi::Param::Str);
-                    marshaled.push(ds_ffi::Arg::Str(text));
+                    (ds_ffi::Param::Str, ds_ffi::Arg::Str(text))
                 } else if let Ok(data) = heaps.bytes_ref(id) {
-                    params.push(ds_ffi::Param::Bytes);
-                    marshaled.push(ds_ffi::Arg::Bytes(data));
+                    (ds_ffi::Param::Bytes, ds_ffi::Arg::Bytes(data))
                 } else {
                     return Err(outside(
                         "a staged word outside the int, bool, float, string, and bytes slice",
@@ -571,15 +569,16 @@ pub(super) fn invoke_bound(
                 let bytes = unsafe { &*bytes };
                 let text = core::str::from_utf8(bytes)
                     .map_err(|_| outside("a staged arena word outside UTF-8 text"))?;
-                params.push(ds_ffi::Param::Str);
-                marshaled.push(ds_ffi::Arg::Str(text));
+                (ds_ffi::Param::Str, ds_ffi::Arg::Str(text))
             },
             _ => {
                 return Err(outside(
                     "a staged word outside the int, bool, float, string, and bytes slice",
                 ));
             },
-        }
+        };
+        params.push(param);
+        marshaled[at] = arg;
     }
     let symbol = module.symbol(index).ok_or_else(|| Trap::BoundMarshaling {
         symbol: module.name(index).to_owned(),
@@ -590,7 +589,7 @@ pub(super) fn invoke_bound(
         ret: crate::bound::marshal_ret(ret),
     };
     let answer = symbol
-        .call(&sig, &marshaled)
+        .call(&sig, marshaled)
         .map_err(|error| Trap::BoundMarshaling {
             symbol: module.name(index).to_owned(),
             reason: match error {
@@ -608,6 +607,5 @@ pub(super) fn invoke_bound(
         })?;
     // the marshaled borrows end with the call: the pair answer's fresh
     // object is the only thing left to allocate
-    drop(marshaled);
     Ok(crate::bound::answer_value(heaps, answer, ret))
 }

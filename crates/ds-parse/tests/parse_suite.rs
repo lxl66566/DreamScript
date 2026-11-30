@@ -2042,3 +2042,49 @@ fn a_leading_bom_is_refused_by_name() {
     assert!(message.contains("byte-order mark"), "{message}");
     assert_eq!(suggestions, 1, "the diagnostic offers removal");
 }
+
+/// A declaration's interior comments land in its own deep trivia: the walk
+/// that converts the node collects them, so positions held by a peeked
+/// wrapper (a return annotation, an import rename, an instance selection)
+/// are covered as well.
+#[test]
+fn interior_comments_reach_the_deep_trivia_pool() {
+    let texts = |item: &ds_parse::Item, src: &str| -> Vec<String> {
+        item.trailing_trivia
+            .iter()
+            .map(|t| doc_text(src, t).to_owned())
+            .collect()
+    };
+    // A return annotation carries the comments around its arrow.
+    let (ast, src) = ok_with_source("fn f(x: int) /* a */ -> /* b */ int { 0 }\n");
+    assert_eq!(texts(&ast.blocks[0].items[0], &src), ["/* a */", "/* b */"]);
+    // An import rename holds one on each side of `as`.
+    let (ast, src) = ok_with_source("import @std/csv (reader /* a */ as /* b */ row)\n");
+    assert_eq!(texts(&ast.blocks[0].items[0], &src), ["/* a */", "/* b */"]);
+    // An instance selection holds the one after `as`.
+    let (ast, src) = ok_with_source("impl show for point as /* c */ fast {}\n");
+    assert_eq!(texts(&ast.blocks[0].items[0], &src), ["/* c */"]);
+    // A type chain keeps the comments between its members.
+    let (ast, src) = ok_with_source("type t = int /* c */ | string\n");
+    assert_eq!(texts(&ast.blocks[0].items[0], &src), ["/* c */"]);
+    // A statement's interior comments are the statement's pool, not the
+    // declaration's, and a nested block owns its own.
+    let (ast, src) = ok_with_source("fn g() -> int {\n  const x = f(1, /* arg */ 2)\n  x\n}\n");
+    let ItemKind::Local(local) = &ast.blocks[0].items[0].kind else {
+        panic!("fn item converts onto a local");
+    };
+    let Expr::Lambda { body, .. } = &local.init else {
+        panic!("fn item converts onto a lambda");
+    };
+    let Expr::Block(body) = body.as_ref() else {
+        panic!("lambda body is a block");
+    };
+    let stmt = &body.stmts[0];
+    let interior: Vec<&str> = stmt
+        .trailing_trivia
+        .iter()
+        .map(|t| doc_text(&src, t))
+        .collect();
+    assert_eq!(interior, ["/* arg */"]);
+    assert_eq!(texts(&ast.blocks[0].items[0], &src), Vec::<String>::new());
+}

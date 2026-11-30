@@ -151,6 +151,7 @@ impl Vm {
     fn face_drive(&mut self, nursery: NurseryId, cancel_first: bool) -> Vec<ChildOutcome> {
         if cancel_first {
             self.nurseries[nursery.index()].cancelled = true;
+            self.refresh_cancel_armed();
         }
         let frame = self.push_drive_frame(nursery, None, DriveSeam::Face);
         match self.nursery_drive_run(frame) {
@@ -199,6 +200,7 @@ impl Vm {
         std::mem::swap(&mut self.objects, &mut fiber.objects);
         self.current = target;
         self.ctx_live = true;
+        self.refresh_cancel_armed();
     }
 
     /// Snapshots a nursery into a drive frame and marks it in flight: the
@@ -335,6 +337,7 @@ impl Vm {
             let outcome = outcome.unwrap_or(ChildOutcome::Cancelled);
             if matches!(outcome, ChildOutcome::Trapped(_)) {
                 self.nurseries[nursery.index()].cancelled = true;
+                self.refresh_cancel_armed();
             }
             self.nurseries[nursery.index()].record(child, outcome);
         }
@@ -538,6 +541,7 @@ impl Vm {
             }
             if !self.nurseries[frame.nursery.index()].cancelled && self.wait_world(None).is_err() {
                 self.nurseries[frame.nursery.index()].cancelled = true;
+                self.refresh_cancel_armed();
             }
             frame.cursor = 0;
         }

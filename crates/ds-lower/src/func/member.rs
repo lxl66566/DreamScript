@@ -518,7 +518,7 @@ impl Plan {
             .insert((generic.impl_site, generic.member.clone()), index);
         self.functions.push(PlannedFn {
             name: generic.name.clone(),
-            lambda: (*generic.body).clone(),
+            lambda: Rc::clone(&generic.body),
             def: None,
             deinit: None,
             captures: Rc::new(Vec::new()),
@@ -643,7 +643,7 @@ impl Plan {
             let index = u32::try_from(self.functions.len()).expect("function index fits u32");
             self.functions.push(PlannedFn {
                 name,
-                lambda: (*generic.body).clone(),
+                lambda: Rc::clone(&generic.body),
                 def: None,
                 deinit: None,
                 captures: Rc::new(Vec::new()),

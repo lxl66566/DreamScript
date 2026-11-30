@@ -96,11 +96,12 @@
 //!   holds the native's acquired one.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     rc::Rc,
 };
 
 use ds_diag::Span;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     func::{GuardJump, Op},
@@ -188,12 +189,12 @@ pub(crate) type State = BTreeMap<u8, Owned>;
 #[derive(Default)]
 struct Window {
     /// Words the window's CALL reads or will read.
-    readers: HashSet<u8>,
+    readers: FxHashSet<u8>,
     /// Words whose death decs fire at this window's flush, in
     /// first-deferral order; `seen` dedupes a word both staged and dying
     /// at one call so the count dies exactly once.
     deferred: Vec<u8>,
-    seen: HashSet<u8>,
+    seen: FxHashSet<u8>,
     /// Body words whose plain count dec fires at this window's flush
     /// with no drop shape of their own: a channel send's staged payload
     /// span — the claim spent at the staging (the hook fact rides into
@@ -281,9 +282,9 @@ pub(crate) struct Placement {
     /// output is deterministic).
     owned: State,
     /// The binder spans naming each word (alias sets).
-    binders: HashMap<u8, HashSet<Span>>,
+    binders: FxHashMap<u8, FxHashSet<Span>>,
     /// The words each binder names (for use notification).
-    binder_words: HashMap<Span, Vec<u8>>,
+    binder_words: FxHashMap<Span, Vec<u8>>,
     /// Every binder's words at registration, never removed by a scope
     /// pop: the session-long placement record the REPL's `:drop` seam
     /// reads (unlike `binder_words`, which scope ends consume).
@@ -294,36 +295,36 @@ pub(crate) struct Placement {
     /// still read it). Words registered before their production wait in
     /// `pin_later`.
     pin_bound: bool,
-    pin_later: HashSet<u8>,
+    pin_later: FxHashSet<u8>,
     /// The death use of each word: the latest last-use among its binders,
     /// or the forced move site. `None`-keyed absence means no binder death
     /// is known (anonymous temps die at first consumption; unused binders
     /// die at scope end).
-    death: HashMap<u8, Span>,
+    death: FxHashMap<u8, Span>,
     /// The most recent use span seen for each word.
-    seen: HashMap<u8, Span>,
+    seen: FxHashMap<u8, Span>,
     /// Words whose count forwarded into a callee at the current use (the
     /// `f(s, s)` corner).
-    forwarded: HashSet<u8>,
+    forwarded: FxHashSet<u8>,
     /// Words a borrowed registration names (a borrow parameter, a
     /// handler member alias, a pattern field): the binder aliases the
     /// owner's value, so the frame never anchors its deinit claim
     /// there — the owner's own drop site fires the hook.
-    borrowed: HashSet<u8>,
+    borrowed: FxHashSet<u8>,
     /// The words a checked-reference mint read (`arena.ref`): the reference
     /// aliases that arena object at every later use, so the word stays live
     /// to the frame exit — its release defers past the last source use the
     /// checker recorded, the conservative reach of an alias the frame may
     /// hold in a field, a tuple, or a collection. Keyed by slot, since a
     /// mut window re-stores the receiver's word there.
-    aliases: HashSet<u8>,
+    aliases: FxHashSet<u8>,
     /// Loop nesting depth of the current walk position.
     loop_depth: usize,
     /// The words owned at each enclosing loop's entry: a loop-carried
     /// word's claim survives the whole body (every in-body death site is
     /// suppressed), its content rolls over at in-body overwrites, and the
     /// final content dies past the join.
-    loop_claims: Vec<HashSet<u8>>,
+    loop_claims: Vec<FxHashSet<u8>>,
     /// The open native-call borrow windows, outermost first.
     windows: Vec<Window>,
     /// The establishment band each claim site anchors: keyed by the
@@ -331,7 +332,7 @@ pub(crate) struct Placement {
     /// destination writes the same one — the join's intersection
     /// compares the owned entries whole, and a band varying by arm would
     /// drop the claim there.
-    site_bands: HashMap<u8, u8>,
+    site_bands: FxHashMap<u8, u8>,
     /// The words one value block's tail answer stages past its own
     /// scope end: the block's consumer claims them outside, so the
     /// leaving binders' release must not spend their counts first.
@@ -353,7 +354,7 @@ pub(crate) struct Placement {
     /// counts never moved: a slot qualifies for the borrow rewrite
     /// exactly when it is still here at finalization (see the module
     /// docs' temporary classification).
-    kstr_slots: HashSet<u8>,
+    kstr_slots: FxHashSet<u8>,
     /// The slots whose sole production so far is a fresh concatenation
     /// and whose counts never moved: the arena-serving candidates, the
     /// STRCAT slice of the same classification. A slot stays only when
@@ -361,7 +362,7 @@ pub(crate) struct Placement {
     /// drops every still-owned word of the loop's own depth, because a
     /// word alive across the back edge would outlive the back-edge
     /// restore that reclaims its arena bytes.
-    strcat_slots: HashSet<u8>,
+    strcat_slots: FxHashSet<u8>,
 }
 
 impl Placement {
@@ -372,25 +373,25 @@ impl Placement {
         Self {
             facts,
             owned: BTreeMap::new(),
-            site_bands: HashMap::new(),
-            binders: HashMap::new(),
-            binder_words: HashMap::new(),
-            registered: HashMap::new(),
+            site_bands: FxHashMap::default(),
+            binders: FxHashMap::default(),
+            binder_words: FxHashMap::default(),
+            registered: HashMap::default(),
             pin_bound: false,
-            pin_later: HashSet::new(),
-            death: HashMap::new(),
-            seen: HashMap::new(),
-            forwarded: HashSet::new(),
-            borrowed: HashSet::new(),
-            aliases: HashSet::new(),
+            pin_later: FxHashSet::default(),
+            death: FxHashMap::default(),
+            seen: FxHashMap::default(),
+            forwarded: FxHashSet::default(),
+            borrowed: FxHashSet::default(),
+            aliases: FxHashSet::default(),
             loop_depth: 0,
             loop_claims: Vec::new(),
             windows: Vec::new(),
             tail_staged: Vec::new(),
             diverged: false,
             handoff_stage: Vec::new(),
-            kstr_slots: HashSet::new(),
-            strcat_slots: HashSet::new(),
+            kstr_slots: FxHashSet::default(),
+            strcat_slots: FxHashSet::default(),
         }
     }
 
@@ -454,14 +455,14 @@ impl Placement {
     /// The slots that qualified for the borrow rewrite: drained at
     /// finalization, after the whole walk, so a transition on any path
     /// has already disqualified its slot.
-    pub(crate) fn take_kstr_slots(&mut self) -> HashSet<u8> {
+    pub(crate) fn take_kstr_slots(&mut self) -> FxHashSet<u8> {
         std::mem::take(&mut self.kstr_slots)
     }
 
     /// The slots that qualified for arena serving: drained at
     /// finalization, after the whole walk (see the module docs'
     /// temporary classification).
-    pub(crate) fn take_strcat_slots(&mut self) -> HashSet<u8> {
+    pub(crate) fn take_strcat_slots(&mut self) -> FxHashSet<u8> {
         std::mem::take(&mut self.strcat_slots)
     }
 
@@ -755,7 +756,7 @@ impl Placement {
             // outside the block, so its release is the consumer's, not
             // the scope's.
             if self.owned.contains_key(&word)
-                && self.binders.get(&word).is_none_or(HashSet::is_empty)
+                && self.binders.get(&word).is_none_or(FxHashSet::is_empty)
                 && !self.tail_staged.contains(&word)
             {
                 self.drop_word(code, word);
@@ -862,7 +863,7 @@ impl Placement {
         }
         match self.death.get(&word) {
             Some(death) => self.seen.get(&word).is_some_and(|seen| seen == death),
-            None => self.binders.get(&word).is_none_or(HashSet::is_empty),
+            None => self.binders.get(&word).is_none_or(FxHashSet::is_empty),
         }
     }
 
@@ -1352,7 +1353,7 @@ impl Placement {
     pub(crate) fn drop_unnamed(&mut self, code: &mut Vec<Op>, words: &[u8]) {
         for &word in words {
             if self.owned.contains_key(&word)
-                && self.binders.get(&word).is_none_or(HashSet::is_empty)
+                && self.binders.get(&word).is_none_or(FxHashSet::is_empty)
             {
                 self.drop_word(code, word);
             }

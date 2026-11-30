@@ -415,7 +415,7 @@ pub struct Decls {
     /// resolves; the lowering pass shapes the application's values
     /// through it, and an instantiation derives the substituted
     /// application's entry from its source's.
-    pub apply_structs: std::collections::HashMap<TypeId, std::rc::Rc<[SolvedField]>>,
+    pub apply_structs: FxHashMap<TypeId, std::rc::Rc<[SolvedField]>>,
     /// The per-case facts of every minted application of a user-declared
     /// generic enum: each case's def, the atom its values carry under
     /// the application's arguments, and the case's solved payload
@@ -424,7 +424,7 @@ pub struct Decls {
     /// the post-resolution walk covering the rest); the lowering pass
     /// shapes the application's union through it, and an instantiation
     /// derives the substituted application's entry from its source's.
-    pub apply_enums: std::collections::HashMap<TypeId, std::rc::Rc<[AppliedCase]>>,
+    pub apply_enums: FxHashMap<TypeId, std::rc::Rc<[AppliedCase]>>,
     /// The `#[sealed]` traits, keyed by the trait def with the sealed
     /// name occurrence's span: the origin attribute whose seal admits
     /// only the trait's own declaring file's impls. A local trait

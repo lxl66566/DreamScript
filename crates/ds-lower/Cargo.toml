@@ -21,8 +21,9 @@ ds-diag             = { path = "../ds-diag" }
 ds-dsi              = { workspace = true }
 ds-mod              = { path = "../ds-mod" }
 ds-parse            = { path = "../ds-parse", features = ["ast-serde"] }
-postcard.workspace  = true
-thiserror.workspace = true
+postcard.workspace   = true
+rustc-hash.workspace = true
+thiserror.workspace  = true
 
 [dev-dependencies]
 criterion.workspace = true

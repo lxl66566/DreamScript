@@ -23,8 +23,11 @@ pub(crate) struct GenericFn {
     pub(crate) name: String,
     /// The fn's package definition.
     pub(crate) def: DefId,
-    /// The fn's lambda shape: its parameters and block.
-    pub(crate) lambda: Expr,
+    /// The fn's lambda shape: its parameters and block, held once for
+    /// the ONE body and every instance the plan pushes.
+    pub(crate) lambda: Rc<Expr>,
+    /// The declared-body view of the same tree, planned per entry.
+    pub(crate) decl: Rc<DeclFn>,
     /// The body's runtime-evidence demands after the package-wide
     /// propagation, the same list for the ONE body and every instance.
     pub(crate) pairs: Rc<Vec<RuntimePair>>,
@@ -35,6 +38,40 @@ pub(crate) struct GenericFn {
     /// tables. `None` on every own-package declaration, whose facts the
     /// analyzed package carries.
     pub(crate) replay: Option<Rc<ReplayBody>>,
+}
+
+impl GenericFn {
+    /// One free generic fn: the lambda shape the ONE body and every instance
+    /// plan from, and the declared-body view of that same tree — its
+    /// parameter list and block, built once here instead of per entry.
+    pub(crate) fn new(
+        name: String,
+        def: DefId,
+        lambda: Expr,
+        pairs: Rc<Vec<RuntimePair>>,
+        bounds: Rc<HashMap<String, HashSet<TraitId>>>,
+        replay: Option<Rc<ReplayBody>>,
+    ) -> Self {
+        let lambda = Rc::new(lambda);
+        let decl = {
+            let Expr::Lambda { params, body, .. } = &*lambda else {
+                unreachable!("a free generic fn registers a lambda-armed local");
+            };
+            Rc::new(DeclFn {
+                params: Rc::new(params.clone()),
+                body: Rc::new((**body).clone()),
+            })
+        };
+        Self {
+            name,
+            def,
+            lambda,
+            decl,
+            pairs,
+            bounds,
+            replay,
+        }
+    }
 }
 
 /// One linked generic body the plan replays: the decoded checked-records
@@ -89,7 +126,7 @@ pub(super) fn walk_entry(
             entry.bounds.clone(),
             entry.subst.clone(),
             entry.lambda.span().file,
-            entry_body(entry).clone(),
+            WalkedBody::of(entry),
             entry.comptime_instance.clone(),
             entry.comptime_path.clone(),
             entry.comptime_stack.clone(),
@@ -122,11 +159,42 @@ pub(super) fn walk_entry(
             None => &analyzed.resolutions[file.as_u32() as usize],
         },
     };
-    let walked = discover_expr(plan, found, &ctx, &body);
+    let walked = discover_expr(plan, found, &ctx, body.expr());
     found.comptime_path = saved_path;
     found.comptime_stack = saved_stack;
     found.comptime_instance = saved_scope;
     walked
+}
+
+/// The body tree a walking entry reads, held as a shared handle: the walk
+/// plans nested entries through `&mut plan`, so it cannot keep the plan's
+/// own borrow of the entry.
+enum WalkedBody {
+    /// A declared entry's block.
+    Block(Rc<Expr>),
+    /// A const-arrow lambda, whose own block is the body.
+    Lambda(Rc<Expr>),
+}
+
+impl WalkedBody {
+    /// The handle for one planned entry.
+    fn of(entry: &PlannedFn) -> Self {
+        match &entry.decl {
+            Some(decl) => Self::Block(Rc::clone(&decl.body)),
+            None => Self::Lambda(Rc::clone(&entry.lambda)),
+        }
+    }
+
+    /// The body tree the discovery walks.
+    fn expr(&self) -> &Expr {
+        match self {
+            Self::Block(block) => block,
+            Self::Lambda(lambda) => match &**lambda {
+                Expr::Lambda { body, .. } => body,
+                _ => unreachable!("a non-declared entry plans a lambda shape"),
+            },
+        }
+    }
 }
 
 /// One call site entering a free generic fn: the instance over the
@@ -608,24 +676,13 @@ impl Plan {
             let ret = substituted(ret)?;
             let name = self.instance_name(found, &generic.name, &key);
             let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-            let Expr::Lambda {
-                params: declared,
-                body: block,
-                ..
-            } = &generic.lambda
-            else {
-                unreachable!("a free generic fn plans a lambda-armed local");
-            };
             self.functions.push(PlannedFn {
                 name,
-                lambda: generic.lambda.clone(),
+                lambda: Rc::clone(&generic.lambda),
                 def: Some(generic.def),
                 deinit: None,
                 captures: Rc::new(Vec::new()),
-                decl: Some(Rc::new(DeclFn {
-                    params: Rc::new(declared.clone()),
-                    body: Rc::new((**block).clone()),
-                })),
+                decl: Some(Rc::clone(&generic.decl)),
                 ret: Some(ret),
                 evidence: generic.pairs.clone(),
                 bounds: generic.bounds.clone(),

@@ -534,6 +534,7 @@ impl Vm {
             std::mem::swap(&mut self.objects, &mut slot.objects);
             self.current = FIBER_ROOT;
             self.ctx_live = true;
+            self.refresh_cancel_armed();
         }
         let mut hook_trap = None;
         if let Some(site) = site

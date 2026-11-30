@@ -382,11 +382,13 @@ fn capture_children_answer_doubled() {
 
 /// Shape one, pinned at its measured cost: one foreign capture per child
 /// of a 64-element batch — the spawn copy-in's row, held for the child's
-/// whole life, released by its exit dec. The capture batch pays 129
+/// whole life, released by its exit dec. The capture batch pays 128
 /// allocations over the bare batch: 64 child ledger tables (the hashbrown
-/// first-insert allocation, one per child), 64 capture-block copies the
-/// spawn staging materializes (`closure_parts`), and the closure's own
-/// capture block. Re-bake this pin when any of those three sites changes.
+/// first-insert allocation, one per child) and 64 capture-block copies the
+/// spawn staging materializes (`closure_parts`); the closure's own capture
+/// block comes from the store's span pool, filled by the warm run's death,
+/// so the steady-state batch pays no allocation for it. Re-bake this pin
+/// when any of those sites changes.
 #[test]
 fn capture_children_pin_their_measured_cost_over_bare() {
     let _serial = SERIAL
@@ -403,9 +405,9 @@ fn capture_children_pin_their_measured_cost_over_bare() {
     );
     assert_eq!(
         hold.saturating_sub(bare),
-        129,
-        "the capture batch's measured cost: {CHILDREN} child ledger tables, {CHILDREN} \
-         capture-block copies at spawn, one closure block"
+        128,
+        "the capture batch's measured cost: {CHILDREN} child ledger tables and {CHILDREN} \
+         capture-block copies at spawn, the closure's block pooled"
     );
 }
 

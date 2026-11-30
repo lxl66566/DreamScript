@@ -127,6 +127,7 @@ impl Vm {
             if let Some(race) = self.nurseries[slot].race.as_mut() {
                 race.expired = true;
             }
+            self.refresh_cancel_armed();
             if let Some(&racer) = self.nurseries[slot].children.first() {
                 self.cut_race_racer(racer);
             }
@@ -150,6 +151,7 @@ impl Vm {
                 nursery.cancelled = true;
             }
         }
+        self.refresh_cancel_armed();
         let fiber = &self.pool[racer.index()];
         let parked = matches!(
             fiber.state,

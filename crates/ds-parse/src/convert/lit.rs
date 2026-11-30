@@ -1,5 +1,7 @@
 //! Literal conversion: numbers, chars, and structured strings.
 
+use std::borrow::Cow;
+
 use ds_diag::{Diagnostic, ErrorCode, Span};
 use pest::iterators::Pair;
 
@@ -12,22 +14,20 @@ impl Ctx {
     // ===== literals =====
 
     pub(super) fn int_lit(&mut self, p: Pair<'_, Rule>, neg: bool) -> Literal {
-        let text = p.as_str().replace('_', "");
-        let (digits, suffix) = split_int_suffix(&text);
-        let text = if neg { format!("-{digits}") } else { digits.to_owned() };
+        let raw = unseparated(p.as_str());
+        let (digits, suffix) = split_int_suffix(&raw);
         Literal::Int {
             suffix: suffix.to_owned(),
-            text,
+            text: literal_text(digits, neg),
         }
     }
 
     pub(super) fn float_lit(&mut self, p: Pair<'_, Rule>, neg: bool) -> Literal {
-        let text = p.as_str().replace('_', "");
-        let (digits, suffix) = split_float_suffix(&text);
-        let text = if neg { format!("-{digits}") } else { digits.to_owned() };
+        let raw = unseparated(p.as_str());
+        let (digits, suffix) = split_float_suffix(&raw);
         Literal::Float {
             suffix: suffix.to_owned(),
-            text,
+            text: literal_text(digits, neg),
         }
     }
 
@@ -129,8 +129,8 @@ impl Ctx {
                             text: std::mem::take(&mut text),
                         });
                     }
-                    let hole_expr = inner(&c)
-                        .find(|e| e.as_rule() == Rule::expr)
+                    let hole_expr = self
+                        .child_matching(&c, |e| e.as_rule() == Rule::expr)
                         .map(|e| self.expr(e));
                     parts.push(StrPart::Expr {
                         span: hspan,
@@ -217,4 +217,21 @@ impl Ctx {
             text: body,
         }
     }
+}
+
+/// A numeric literal's spelling without its `_` group separators: they sit
+/// between digits, so the suffix split has to read the stripped text.
+fn unseparated(raw: &str) -> Cow<'_, str> {
+    if raw.contains('_') { Cow::Owned(raw.replace('_', "")) } else { Cow::Borrowed(raw) }
+}
+
+/// A numeric literal's owned text: its digits, with the sign a negated
+/// literal spell carries.
+fn literal_text(digits: &str, neg: bool) -> String {
+    let mut text = String::with_capacity(digits.len() + usize::from(neg));
+    if neg {
+        text.push('-');
+    }
+    text.push_str(digits);
+    text
 }

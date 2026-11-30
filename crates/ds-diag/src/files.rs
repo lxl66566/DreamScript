@@ -322,7 +322,8 @@ impl Files {
     }
 
     /// Byte range of the 1-based `line`, excluding its terminator (`\n` or
-    /// `\r\n`).
+    /// `\r\n`). A lone `\r` at the very end of the file is stripped like a
+    /// terminator's: it is not source the excerpt can carry.
     ///
     /// # Panics
     ///
@@ -338,8 +339,15 @@ impl Files {
         );
         let start = starts[(line - 1) as usize];
         let Some(&next) = starts.get(line as usize) else {
-            // Last line: no terminator follows, so nothing to strip.
-            return start..f.len;
+            // Last line: no terminator follows, but a lone trailing \r is
+            // display noise like the \r of a CRLF, and an excerpt cannot carry
+            // it without moving the cursor off the caret line.
+            let end = if f.len > start && f.source.as_bytes()[(f.len - 1) as usize] == b'\r' {
+                f.len - 1
+            } else {
+                f.len
+            };
+            return start..end;
         };
         let end = next - 1;
         // Strip the \r of a CRLF terminator.
@@ -413,10 +421,13 @@ mod tests {
         assert_eq!(files.line_span(f, 1), 0..1);
         assert_eq!(files.line_span(f, 2), 3..5);
         assert_eq!(files.location(f, 5), Location { line: 2, col: 3 });
-        // A lone \r is ordinary content, not a line break.
+        // A lone \r is ordinary content, not a line break: it stays on the
+        // line, though a trailing one is not excerpt text.
         let f = files.add_source("b.ds", "x\r");
         assert_eq!(files.line_count(f), 1);
-        assert_eq!(files.line_span(f, 1), 0..2);
+        assert_eq!(files.line_span(f, 1), 0..1);
+        let f = files.add_source("c.ds", "x\rz");
+        assert_eq!(files.line_span(f, 1), 0..3);
     }
 
     #[test]

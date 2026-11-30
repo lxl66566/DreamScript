@@ -1195,7 +1195,9 @@ impl Vm {
                             },
                         };
                         let overlay_base = slots.len() - f.layout.arg_area_len();
-                        let mut captures = Vec::with_capacity(usize::from(n));
+                        // the capture block comes from the store's span
+                        // pool, cleared: the object's death returns it
+                        let mut captures = self.objects.span_buffer(usize::from(n));
                         // the wrapped fn captures: their wrapper's birth
                         // count IS the outer object's edge, so the general
                         // per-Ref acquire below skips them
@@ -1461,35 +1463,53 @@ impl Vm {
                             func: std::ptr::from_ref(f) as usize,
                             row: active.version,
                         };
-                        // the site's one probe: a uop hit pushes the frame
-                        // straight off the entry (no plan, no raw list, no
-                        // table row read), a native hit hands the shared
-                        // table across, and every other shape (an unfilled
-                        // slot, a bound callee, a site staging `Raw` words,
-                        // a refusal riding the entry) falls to the general
-                        // resolution below
-                        let resolved = match call_hit(
+                        // the site's one probe: a uop hit whose site stages
+                        // no `Raw` word pushes the frame straight off the
+                        // entry (`push_frame`, the general path's own push,
+                        // with no plan, raw list, or version table row read)
+                        // and enters the callee; a native hit hands the
+                        // shared table across; every other shape (an unfilled
+                        // slot, a bound callee, a site staging `Raw` words, a
+                        // refusal riding the entry, a past-limit frame)
+                        // falls to the general resolution below
+                        let site = site_probe(
                             self.call_cache[pc.0 as usize & (CALL_CACHE_SLOTS - 1)].as_ref(),
                             caller.func,
                             pc.0,
                             self.registry.generation(),
-                            &mut self.stack,
-                            &mut self.callinfo,
-                            self.limit,
-                            &mut self.pool[self.current.index()].max_len,
-                            fp,
-                            body_len,
-                        ) {
-                            CallHit::Pushed(t) => {
+                        );
+                        if let Some(CallSite {
+                            callee:
+                                CachedCallee::Uop {
+                                    version,
+                                    func,
+                                    facts:
+                                        SiteFacts::Ready {
+                                            raw: None,
+                                            frame_size,
+                                            ..
+                                        },
+                                },
+                            ..
+                        }) = site
+                        {
+                            // a past-limit frame falls to the general path,
+                            // which raises the same StackOverflow
+                            let mut st = stack_state!();
+                            if let Ok(t) =
+                                st.push_frame(*version, *func, *frame_size, body_len, fp, pc.0 + 1)
+                            {
                                 active = Active {
                                     version: t.version,
                                     func: t.func,
                                 };
                                 pc = CodePc(0);
                                 continue 'transfer;
-                            },
-                            CallHit::Native { table, index } => Resolved::Native { table, index },
-                            CallHit::Miss => self
+                            }
+                        }
+                        let resolved = match call_native(site) {
+                            Some((table, index)) => Resolved::Native { table, index },
+                            None => self
                                 .resolve_site(pool, caller, &f.layout, pc.0, callee, nargs)
                                 .map_err(|e| (e, pc))?,
                         };
@@ -1659,6 +1679,46 @@ impl Vm {
                             func: std::ptr::from_ref(f) as usize,
                             row: active.version,
                         };
+                        // the site's one probe: a uop hit slides the tail
+                        // frame under the layout facts the entry already
+                        // holds (borrowed, not cloned); every other shape
+                        // takes the general resolution below
+                        let cache_at = pc.0 as usize & (CALL_CACHE_SLOTS - 1);
+                        let cached = site_probe(
+                            self.call_cache[cache_at].as_ref(),
+                            caller.func,
+                            pc.0,
+                            self.registry.generation(),
+                        )
+                        .and_then(|site| match site.callee {
+                            CachedCallee::Uop { version, func, .. } => Some((version, func)),
+                            CachedCallee::Native { .. } | CachedCallee::Bound { .. } => None,
+                        });
+                        if let Some((version, func)) = cached {
+                            tail_transfer_observation!();
+                            self.arena_frame_close(fp);
+                            // the observation either transfers away or
+                            // returns with the probed entry untouched (nothing
+                            // inside a drive installs), so the entry's own
+                            // facts are still the site's
+                            let Some(CallSite {
+                                callee: CachedCallee::Uop { facts, .. },
+                                ..
+                            }) = &self.call_cache[cache_at]
+                            else {
+                                unreachable!("the probed cache entry stands until the transfer")
+                            };
+                            let mut st = stack_state!();
+                            let t = st
+                                .tail_call(version, func, facts, &f.layout, fp)
+                                .map_err(|e| (e, pc))?;
+                            active = Active {
+                                version: t.version,
+                                func: t.func,
+                            };
+                            pc = CodePc(0);
+                            continue 'transfer;
+                        }
                         let resolved = self
                             .resolve_site(pool, caller, &f.layout, pc.0, callee, nargs)
                             .map_err(|e| (e, pc))?;

@@ -527,7 +527,7 @@ pub fn effects_of_resolved<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
-    let mut graph = HashMap::new();
+    let mut graph = FxHashMap::default();
     let exprs = graph_of(
         asts,
         package,
@@ -571,7 +571,7 @@ pub fn solved_method_rows<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
-    let mut graph = HashMap::new();
+    let mut graph = FxHashMap::default();
     // The method-half serve reads the solved method nodes only; the
     // walk's per-span table is dropped unused.
     let _ = graph_of(
@@ -629,7 +629,7 @@ pub fn effects_of_resolved_served<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
-    let mut seeds = HashMap::new();
+    let mut seeds = FxHashMap::default();
     for row in served_defs {
         seeds.insert(Node::Def(row.def), Info {
             base: row.row,
@@ -674,7 +674,7 @@ fn graph_of<T>(
     holes: &HoleShowDispatches,
     declared: &DeclaredRows,
     world: &WorldCaps,
-    graph: &mut HashMap<Node, Info>,
+    graph: &mut FxHashMap<Node, Info>,
 ) -> FxHashMap<Span, ExprAcc>
 where
     T: std::borrow::Borrow<Ast>,
@@ -732,7 +732,7 @@ where
 /// Same inputs as the node fixpoint, read once — no second walk.
 fn finalize_expr_rows(
     exprs: FxHashMap<Span, ExprAcc>,
-    solved: &HashMap<Node, (EffectRow, u8)>,
+    solved: &FxHashMap<Node, (EffectRow, u8)>,
 ) -> FxHashMap<Span, EffectRow> {
     exprs
         .into_iter()
@@ -760,7 +760,7 @@ fn finalize_expr_rows(
 /// names per compile.
 fn assemble(
     package: &Package,
-    solved: &HashMap<Node, (EffectRow, u8)>,
+    solved: &FxHashMap<Node, (EffectRow, u8)>,
     expr_rows: FxHashMap<Span, EffectRow>,
     park: Option<&crate::Park<ServedEffectNames>>,
 ) -> Effects {
@@ -835,8 +835,8 @@ fn assemble(
 /// rows, and its capability set unions its base with its edges' callee
 /// sets (unmasked — the error masks never touch world), until nothing
 /// grows. Both lattices only grow and are finite, so this terminates.
-fn solve(graph: &HashMap<Node, Info>) -> HashMap<Node, (EffectRow, u8)> {
-    let mut solved: HashMap<Node, (EffectRow, u8)> = graph
+fn solve(graph: &FxHashMap<Node, Info>) -> FxHashMap<Node, (EffectRow, u8)> {
+    let mut solved: FxHashMap<Node, (EffectRow, u8)> = graph
         .iter()
         .map(|(node, info)| (*node, (info.base, info.base_caps)))
         .collect();
@@ -878,7 +878,7 @@ struct Walker<'a, 'g> {
     /// sits behind the implicit call, so this record is the edge's only
     /// source.
     holes: &'a HoleShowDispatches,
-    graph: &'g mut HashMap<Node, Info>,
+    graph: &'g mut FxHashMap<Node, Info>,
     /// Finished per-expression accumulators, keyed by span: the table's
     /// pre-fixpoint form, shared across the package's files (spans carry
     /// their file, so entries never collide).

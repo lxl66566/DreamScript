@@ -614,6 +614,7 @@ dependencies = [
  "ds-stdlib",
  "ds-vm",
  "postcard",
+ "rustc-hash",
  "thiserror",
 ]
 

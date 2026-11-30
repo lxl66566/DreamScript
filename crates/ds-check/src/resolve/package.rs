@@ -185,11 +185,6 @@ impl PackageBase {
     }
 }
 
-/// Two packages are equal when their effective tables answer the same:
-/// the base and growth tiers flatten to the same def, method, and file
-/// runs and the same name resolutions (the drift gates' served-vs-fresh
-/// comparison — one side carries the served base, the other a flat
-/// walk).
 /// One linked generic body's replay seed: the foreign def each
 /// selection registered, the template row, and the file map its spans
 /// rebase through.
@@ -199,8 +194,21 @@ pub(super) type LinkedTemplates = (
     std::rc::Rc<std::collections::HashMap<ds_diag::FileId, ds_diag::FileId>>,
 );
 
+/// Two packages are equal when their effective tables answer the same: the
+/// base and growth tiers flatten to the same def, method, and file runs and
+/// the same name resolutions (the drift gates' served-vs-fresh comparison —
+/// one side carries the served base, the other a flat walk).
 impl PartialEq for Package {
+    // A renewal compare holds the same parked base arc on both sides: its rows
+    // are then the same rows by identity, so only the growth tier can still
+    // disagree and the compare reads that tier alone instead of walking the
+    // shared namespace.
     fn eq(&self, other: &Self) -> bool {
+        if let (Some(left), Some(right)) = (&self.base, &other.base)
+            && Arc::ptr_eq(left, right)
+        {
+            return self.growth_eq(other);
+        }
         self.defs().eq(other.defs())
             && self.methods().eq(other.methods())
             && self.files().eq(other.files())
@@ -284,9 +292,33 @@ impl Package {
                 .flat_map(|base| base.method_index.keys()),
         );
         names.all(|name| {
-            self.method_candidates(name).collect::<Vec<_>>()
-                == other.method_candidates(name).collect::<Vec<_>>()
+            self.method_candidates(name)
+                .eq(other.method_candidates(name))
         })
+    }
+
+    /// Whether the growth tiers answer the same, their base tiers being one
+    /// shared arc: the def, method, and file runs beyond the shared prefix, the
+    /// growth name tables (a growth insert never shadows a base row, so a name
+    /// outside them answers the shared base on both sides), and the method runs
+    /// of every name either growth index carries (a growth entry seeds itself
+    /// from the base, so a shadowed name answers alone).
+    fn growth_eq(&self, other: &Self) -> bool {
+        self.method_len() == other.method_len()
+            && self.defs == other.defs
+            && self.methods == other.methods
+            && self.files == other.files
+            && self.type_names == other.type_names
+            && self.value_names == other.value_names
+            && self.case_names == other.case_names
+            && self
+                .method_index
+                .keys()
+                .chain(other.method_index.keys())
+                .all(|name| {
+                    self.method_candidates(name)
+                        .eq(other.method_candidates(name))
+                })
     }
 
     /// Number of registered methods across both tiers.
@@ -1606,5 +1638,100 @@ fn inherent_owner(target: &Type) -> String {
         Type::Paren { inner, .. } => inherent_owner(inner),
         Type::Path { path, .. } if path.segments.len() == 1 => path.segments[0].name.clone(),
         other => crate::decls::render_type(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: ds_diag::FileId = ds_diag::FileId::new(0);
+
+    fn def(name: &str, at: u32) -> Def {
+        Def {
+            name: name.to_owned(),
+            kind: DefKind::Fn,
+            vis: Vis::Pub,
+            span: Span::new(
+                FILE,
+                at,
+                at + u32::try_from(name.len()).expect("the fixture fits u32"),
+            ),
+        }
+    }
+
+    /// A package whose rows sit in its own growth tier, the fresh walk's
+    /// shape.
+    fn growth_package(names: &[&str]) -> Package {
+        let mut package = Package::new();
+        package.files.push(FILE);
+        for (slot, name) in names.iter().enumerate() {
+            let slot = u32::try_from(slot).expect("the fixture fits u32");
+            let id = DefId::from_raw(slot);
+            package.defs.push(def(name, slot));
+            package.value_names.insert((*name).to_owned(), id);
+        }
+        package
+    }
+
+    /// The same rows in a base tier: the served tier a member compile
+    /// installs.
+    fn base_over(names: &[&str]) -> PackageBase {
+        PackageBase {
+            files: vec![FILE],
+            defs: names
+                .iter()
+                .enumerate()
+                .map(|(slot, name)| def(name, u32::try_from(slot).expect("the fixture fits u32")))
+                .collect(),
+            value_names: names
+                .iter()
+                .enumerate()
+                .map(|(slot, name)| {
+                    let slot = u32::try_from(slot).expect("the fixture fits u32");
+                    ((*name).to_owned(), DefId::from_raw(slot))
+                })
+                .collect(),
+            ..PackageBase::default()
+        }
+    }
+
+    /// Equality is over the effective tables, not the tiers: a served base and
+    /// a flat walk over the same rows answer equal, which is what the drift
+    /// gates compare.
+    #[test]
+    fn a_served_base_equals_the_flat_walk_over_the_same_rows() {
+        let served = Package::with_base(Arc::new(base_over(&["speak"])));
+        assert_eq!(served, growth_package(&["speak"]));
+        assert_ne!(served, growth_package(&["listen"]));
+    }
+
+    /// A renewal compare holds the same base arc on both sides: the growth
+    /// tier alone decides it.
+    #[test]
+    fn a_shared_base_answers_by_the_growth_tier() {
+        let base = Arc::new(base_over(&["speak"]));
+        let mut grown = Package::with_base(Arc::clone(&base));
+        grown.defs.push(def("listen", 1));
+        grown
+            .value_names
+            .insert("listen".to_owned(), DefId::from_raw(1));
+
+        let empty = Package::with_base(Arc::clone(&base));
+        assert_eq!(Package::with_base(Arc::clone(&base)), empty);
+        assert_ne!(grown, Package::with_base(base));
+    }
+
+    /// Distinct base arcs still compare their rows.
+    #[test]
+    fn distinct_base_arcs_compare_their_rows() {
+        let rows = base_over(&["speak"]);
+        let left = Package::with_base(Arc::new(rows.clone()));
+        let right = Package::with_base(Arc::new(rows));
+        assert!(!Arc::ptr_eq(
+            left.base.as_ref().expect("the fixture carries a base"),
+            right.base.as_ref().expect("the fixture carries a base"),
+        ));
+        assert_eq!(left, right);
     }
 }

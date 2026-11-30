@@ -772,6 +772,29 @@ fn call_site_cache_redirects_after_a_target_swap() {
     }
 }
 
+/// A warm site re-enters through the cached resolution: the second drive
+/// into one entry pushes the callee's frame (CALL) or slides the tail
+/// frame (CALLT) with no lookup, and answers unchanged.
+#[test]
+fn warm_call_sites_answer_from_the_inline_cache() {
+    for tail in [false, true] {
+        let mut reg = ModuleRegistry::new();
+        reg.install(answer_lib(7));
+        reg.install(caller_module(tail));
+        let mut vm = Vm::new(reg);
+        assert_eq!(
+            vm.run("app", "main", &[Value::I64(0)]),
+            Ok(FrameAnswer::one(Value::I64(7))),
+            "the cold site resolves and fills"
+        );
+        assert_eq!(
+            vm.run("app", "main", &[Value::I64(0)]),
+            Ok(FrameAnswer::one(Value::I64(7))),
+            "the warm site answers from its cached resolution"
+        );
+    }
+}
+
 /// The cache keys a site on the FUNCTION, not its module version: two
 /// same-shaped functions in one module — identical bodies, call sites at
 /// identical pcs, different callees — must never serve each other's

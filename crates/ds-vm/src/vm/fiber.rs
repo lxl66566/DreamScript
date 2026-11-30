@@ -754,6 +754,7 @@ impl Vm {
             std::mem::swap(&mut self.objects, &mut fiber.objects);
             self.current = target;
             self.ctx_live = true;
+            self.refresh_cancel_armed();
         }
         let fiber = &mut self.pool[target.index()];
         let resume = fiber

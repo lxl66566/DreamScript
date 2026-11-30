@@ -2,7 +2,7 @@
 //! (single-line spans, blank-line gaps) that drive the formatter's
 //! source-driven layout decisions.
 
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 
 use ds_diag::Span;
 
@@ -17,6 +17,13 @@ pub(crate) struct Ctx<'s> {
     /// foreign types, conversion placeholders, comments): a deep comment
     /// inside one of them is carried by those bytes already.
     emitted: RefCell<Vec<Span>>,
+    /// The furthest source offset emitted so far: a query past it has no
+    /// container, which answers every comment after the last literal without
+    /// walking the list.
+    emitted_end: Cell<u32>,
+    /// The line starts of the source, built on the first [`Ctx::line_of`]
+    /// probe: the recovery passes that count lines are the only readers.
+    line_starts: OnceCell<Vec<u32>>,
 }
 
 impl<'s> Ctx<'s> {
@@ -25,6 +32,8 @@ impl<'s> Ctx<'s> {
             src,
             verbatim: RefCell::new(Vec::new()),
             emitted: RefCell::new(Vec::new()),
+            emitted_end: Cell::new(0),
+            line_starts: OnceCell::new(),
         }
     }
 
@@ -41,6 +50,7 @@ impl<'s> Ctx<'s> {
         let start = out.len();
         self.verbatim.borrow_mut().push((start, start + text.len()));
         self.emitted.borrow_mut().push(span);
+        self.emitted_end.set(self.emitted_end.get().max(span.end));
         out.push_str(text);
     }
 
@@ -49,9 +59,16 @@ impl<'s> Ctx<'s> {
     /// hole's) answers true: the literal's bytes carry it, so printing the
     /// trivia would duplicate it.
     pub(crate) fn carried_verbatim(&self, span: Span) -> bool {
+        // Nothing emitted reaches this far, so nothing can contain it.
+        if span.end > self.emitted_end.get() {
+            return false;
+        }
+        // Newest first: the container is the most recent span reaching past
+        // the query, and a hole's comment is answered by its own literal.
         self.emitted
             .borrow()
             .iter()
+            .rev()
             .any(|s| s.start <= span.start && span.end <= s.end)
     }
 
@@ -127,9 +144,12 @@ impl<'s> Ctx<'s> {
     /// doc runs count line adjacency the way the parse layer's line-start
     /// table does.
     pub(crate) fn line_of(&self, off: u32) -> u32 {
-        // Offsets are u32 by the Files contract.
-        #[allow(clippy::cast_possible_truncation)]
-        let line = memchr::memchr_iter(b'\n', &self.src.as_bytes()[..off as usize]).count() as u32;
-        line + 1
+        let starts = self
+            .line_starts
+            .get_or_init(|| ds_diag::line_starts_of(self.src));
+        // Every line start at or below the offset opens a line the offset has
+        // reached, its own line inclusive.
+        u32::try_from(starts.partition_point(|&start| start <= off))
+            .expect("line count overflows u32")
     }
 }

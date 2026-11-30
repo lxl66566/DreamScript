@@ -101,21 +101,21 @@ impl show for string {
 // The bytes representation: `show` renders the payload as
 // a byte list — `bytes[1, 2, 255]`, empty printing `bytes[]` — one
 // decimal per payload byte over the `list[byte]` bridge. The body
-// carries no trapping op (the `concat` extern and a for-in walk, never
-// `+`/`+=`): a method call's effect row unions every registered
-// candidate's, so a trapping show body would name `trap` at every
-// `.show()` call site.
+// carries no trapping op (the `concat` extern, the `join` member, and
+// a for-in walk, never `+`/`+=`): a method call's effect row unions
+// every registered candidate's, so a trapping show body would name
+// `trap` at every `.show()` call site.
 /// Renders the payload as a byte list: `bytes[1, 2, 255]`, empty
 /// printing `bytes[]`.
 impl show for bytes {
   fn show(self) -> string {
-    var out = "bytes["
+    var parts = list[string]()
     var first = true
     for b in byte_list(self) {
-      if first { first = false } else { out = concat(out, ", ") }
-      out = concat(out, str(b))
+      if first { first = false } else { parts.push(", ") }
+      parts.push(str(b))
     }
-    concat(out, "]")
+    concat("bytes[", concat(parts.join(""), "]"))
   }
 }
 
@@ -686,14 +686,16 @@ impl[t: ord] list[t] {
 }
 
 // The nested-list splice: one flat body over the element's own type
-// parameter, each inner list concatenated onto the answer.
+// parameter, every inner element appended onto the answer.
 /// The nested-list splice.
 impl[r] list[list[r]] {
-  /// The inner lists concatenated in order.
+  /// The inner lists' elements in order.
   fn flatten (self) -> list[r] {
     var out = list[r]()
     for ys in self {
-      out = out.concat(ys)
+      for y in ys {
+        out.push(y)
+      }
     }
     out
   }
@@ -733,7 +735,7 @@ impl[t] list[fn() -> t] {
     var out = list[t]()
     var j = 0
     while j < self.len() {
-      out = out.concat([answers.recv()])
+      out.push(answers.recv())
       j += 1
     }
     out

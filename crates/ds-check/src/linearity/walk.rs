@@ -50,7 +50,7 @@ use super::*;
 pub(super) struct Lin<'a> {
     pub(super) package: &'a Package,
     pub(super) decls: &'a Decls,
-    pub(super) facts: &'a HashMap<Span, BinderFact>,
+    pub(super) facts: &'a FxHashMap<Span, BinderFact>,
     /// The `for comptime` copies' binder facts, keyed by the copy path
     /// and the binder span: a copy-local binder's fact lives in its
     /// copy's record, never the body-wide table.

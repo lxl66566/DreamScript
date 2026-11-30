@@ -392,6 +392,7 @@ impl Vm {
         std::mem::swap(&mut self.objects, &mut root_slot.objects);
         self.current = FIBER_ROOT;
         self.ctx_live = true;
+        self.refresh_cancel_armed();
         let active = Active {
             version,
             func: func_id,

@@ -47,6 +47,7 @@ use std::{collections::HashMap, fmt::Write as _, rc::Rc};
 
 use ds_abi::{BuiltinInstance, SlotType};
 use ds_check::{Analyzed, Ty, TypeExpr, TypeId, Universe};
+use rustc_hash::FxHashMap;
 
 use crate::{error::LowerError, types::Subst};
 
@@ -339,13 +340,13 @@ pub(crate) struct Shapes<'a> {
     minted: &'a HashMap<(u32, Ty), Ty>,
     /// The solved field signatures the plan's substitutions derived, the
     /// frozen read's first table over the analyzed package's own.
-    apply_lens: &'a HashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
+    apply_lens: &'a FxHashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
     /// The per-case facts the plan's substitutions derived, the frozen
     /// read's first table over the analyzed package's own.
-    enum_lens: &'a HashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
+    enum_lens: &'a FxHashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
     /// The case atoms the substitutions minted, keyed by
     /// (substitution, the source record's own case atom).
-    case_mints: &'a HashMap<(u32, TypeId), TypeId>,
+    case_mints: &'a FxHashMap<(u32, TypeId), TypeId>,
     /// The instantiation the body being lowered was planned under.
     active: Option<Rc<Subst>>,
     /// Every struct whose declaration carries a `deinit` member: the
@@ -358,12 +359,12 @@ pub(crate) struct Shapes<'a> {
     /// reads only `analyzed` and `declared_deinits`, both fixed at
     /// construction, and mints no tag id, so an entry never goes stale
     /// (unlike `Universe::atom_ty`, which a mint clears).
-    atom_cache: HashMap<TypeId, Rc<Shape>>,
+    atom_cache: FxHashMap<TypeId, Rc<Shape>>,
     /// Word spans of the member lists the runtime-evidence chain
     /// substitutes per link: those lists key no `Ty`, so the cache is
     /// keyed by the list itself.
     member_cache: HashMap<Box<[TypeId]>, SpanWords>,
-    tags: HashMap<TypeId, u8>,
+    tags: FxHashMap<TypeId, u8>,
     /// The served splice's rows whose labels resolve to no atom of this
     /// package: the ambient's own bodies mint those rows in a fresh walk
     /// (structural atoms a body check registers), while a compile whose
@@ -391,9 +392,9 @@ impl<'a> Shapes<'a> {
             declared_deinits,
             cache: HashMap::new(),
             word_cache: HashMap::new(),
-            atom_cache: HashMap::new(),
+            atom_cache: FxHashMap::default(),
             member_cache: HashMap::new(),
-            tags: HashMap::new(),
+            tags: FxHashMap::default(),
             unkeyed_rows: Vec::new(),
             next_tag: 0,
         }
@@ -2437,8 +2438,8 @@ mod tests {
             .map(|val| val.ty)
             .find(|ty| analyzed.decls.universe.render(*ty) == rendered)
             .unwrap_or_else(|| panic!("no expression of {rendered}"));
-        let empty_apply = HashMap::new();
-        let empty_enum_apply = HashMap::new();
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
         let types =
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
@@ -2830,8 +2831,8 @@ mod tests {
 
         // the keyed seed: quiet at 5, loud at 6, an exact repeat skipped,
         // the local atom's row dropped, a name resolving to nothing dropped
-        let empty_apply = HashMap::new();
-        let empty_enum_apply = HashMap::new();
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
         let types =
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
@@ -2854,8 +2855,8 @@ mod tests {
 
         // a second linked name claiming a keyed id refuses, naming the
         // row and the holder
-        let empty_apply = HashMap::new();
-        let empty_enum_apply = HashMap::new();
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
         let types =
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut crossed = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
@@ -2871,8 +2872,8 @@ mod tests {
         );
 
         // a row reaching the reserved range refuses
-        let empty_apply = HashMap::new();
-        let empty_enum_apply = HashMap::new();
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
         let types =
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut reserved = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
@@ -3043,8 +3044,8 @@ mod tests {
 
         // the unkeyed ambient atoms take the producer's ids as their
         // reservations, and an exact repeat is a no-op
-        let empty_apply = HashMap::new();
-        let empty_enum_apply = HashMap::new();
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
         let types =
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());

@@ -725,7 +725,7 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
         let (params, body): (&[Param], &Expr) = if let Some(decl) = &planned.decl {
             (&decl.params, &decl.body)
         } else {
-            let Expr::Lambda { params, body, .. } = &planned.lambda else {
+            let Expr::Lambda { params, body, .. } = &*planned.lambda else {
                 return Err(LowerError::unsupported(
                     planned.lambda.span(),
                     "a non-lambda function body",
@@ -1074,12 +1074,14 @@ pub(crate) fn seed_replay(
     // own-package body takes, over the decoded trees, iterated until no
     // body's list grows (a nested replayed callee's own list feeds the
     // caller's).
-    struct DemandBody {
+    struct DemandBody<'a> {
         id: BodyId,
         res: Resolutions,
         replay: Rc<ReplayBody>,
         bounds: Rc<HashMap<String, HashSet<TraitId>>>,
-        expr: Rc<Expr>,
+        /// The decoded lambda's own block: the trees live in `decoded`,
+        /// which outlives the propagation.
+        expr: &'a Expr,
     }
     let bodies: Vec<DemandBody> = decoded
         .iter()
@@ -1093,7 +1095,7 @@ pub(crate) fn seed_replay(
                 res: body.replay.res.clone(),
                 replay: Rc::clone(&body.replay),
                 bounds: Rc::clone(&body.bounds),
-                expr: Rc::new((**block).clone()),
+                expr: block,
             }
         })
         .collect();
@@ -1105,7 +1107,7 @@ pub(crate) fn seed_replay(
                 &body.res,
                 Some(&body.replay),
                 &body.bounds,
-                &body.expr,
+                body.expr,
                 &table,
             ));
             table.insert(body.id.clone(), pairs);
@@ -1119,7 +1121,7 @@ pub(crate) fn seed_replay(
                     &body.res,
                     Some(&body.replay),
                     &body.bounds,
-                    &body.expr,
+                    body.expr,
                     &current,
                 ));
                 changed |= current.get(&body.id) != Some(pairs.as_slice());
@@ -1133,14 +1135,14 @@ pub(crate) fn seed_replay(
     }
     for body in decoded {
         let pairs = plan.demand(&BodyId::Free(body.def));
-        plan.register_generic(GenericFn {
-            name: body.name,
-            def: body.def,
-            lambda: body.lambda,
+        plan.register_generic(GenericFn::new(
+            body.name,
+            body.def,
+            body.lambda,
             pairs,
-            bounds: body.bounds,
-            replay: Some(body.replay),
-        });
+            body.bounds,
+            Some(body.replay),
+        ));
     }
     Ok(())
 }

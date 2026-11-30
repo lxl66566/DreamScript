@@ -72,6 +72,7 @@ impl Objects {
             cycle_gate: 0,
             collect_cycles: true,
             cycle: CycleScratch::default(),
+            spans: SpanPool::default(),
         }
     }
 
@@ -181,6 +182,21 @@ impl Objects {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.live == 0
+    }
+
+    /// A cleared element-span buffer with room for at least `words` words:
+    /// the builder-side door to the store's span pool. The builder fills
+    /// it in element order and hands it to the fresh object, whose death
+    /// returns it.
+    pub(crate) fn span_buffer(&mut self, words: usize) -> Vec<Value> {
+        self.spans.take(words)
+    }
+
+    /// How many element-span buffers the store keeps for reuse: the span
+    /// pool's retained length, never more than its per-capacity cap.
+    #[must_use]
+    pub fn spans_buffered(&self) -> usize {
+        self.spans.len()
     }
 
     /// The payload of the live object `obj` names, if it names one.
@@ -431,7 +447,14 @@ impl Objects {
                 // buffer drops whole either way
                 Object::List(data) => {
                     let elems = std::mem::take(&mut data.elems);
-                    if data.holds_ref { elems } else { Vec::new() }
+                    if data.holds_ref {
+                        elems
+                    } else {
+                        // a span with no `Ref` word owes no dec walk; its
+                        // buffer still returns to the pool
+                        self.spans.release(elems);
+                        Vec::new()
+                    }
                 },
                 Object::Closure(closure) => std::mem::take(&mut closure.captures),
                 Object::Cell(data) => {
@@ -566,6 +589,11 @@ impl Objects {
                     self.register_candidate(child.id(), child_header);
                 }
             }
+            // the element span a composite moved out of its payload
+            // returns to the store's span pool once its owned counts have
+            // dropped: the pool hands it out cleared, and no live object
+            // references it
+            self.spans.release(owned);
             // reverse push pops in owned order: the first child's whole
             // subtree frees before the next sibling
             dying.extend(zeros.drain(..).rev());

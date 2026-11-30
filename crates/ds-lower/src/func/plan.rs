@@ -13,7 +13,7 @@ use super::*;
 #[derive(Clone)]
 pub(crate) struct PlannedFn {
     pub(crate) name: String,
-    pub(crate) lambda: Expr,
+    pub(crate) lambda: Rc<Expr>,
     /// The package definition the function names; `None` for a
     /// synthesized lambda value (no package def exists, and nothing
     /// resolves to it by name — its word calls) and for an impl-member
@@ -463,15 +463,16 @@ impl Plan {
             .get(&def)
             .copied()
             .expect("the planning gate checked a typed value");
+        let lambda = Rc::new(local.init.clone());
         self.functions.push(PlannedFn {
             name,
-            lambda: local.init.clone(),
+            lambda: Rc::clone(&lambda),
             def: Some(def),
             deinit: None,
             captures: Rc::new(Vec::new()),
             decl: Some(Rc::new(DeclFn {
                 params: Rc::new(Vec::new()),
-                body: Rc::new(local.init.clone()),
+                body: Rc::clone(&lambda),
             })),
             ret: Some(ret),
             evidence: Rc::new(Vec::new()),
@@ -494,7 +495,7 @@ impl Plan {
         );
         self.functions.push(PlannedFn {
             name,
-            lambda: local.init.clone(),
+            lambda: Rc::new(local.init.clone()),
             def: Some(def),
             deinit: None,
             captures: Rc::new(Vec::new()),
@@ -533,7 +534,7 @@ impl Plan {
         let comptime_instance = self.functions[enclosing as usize].comptime_instance.clone();
         self.functions.push(PlannedFn {
             name,
-            lambda: lambda.clone(),
+            lambda: Rc::new(lambda.clone()),
             def: None,
             deinit: None,
             captures: captures.clone(),
@@ -599,7 +600,7 @@ impl Plan {
         let comptime_instance = self.functions[enclosing as usize].comptime_instance.clone();
         self.functions.push(PlannedFn {
             name,
-            lambda,
+            lambda: Rc::new(lambda),
             def: None,
             deinit: None,
             captures: captures.clone(),
@@ -660,19 +661,13 @@ impl Plan {
     pub(crate) fn push_free_generic(&mut self, generic: &GenericFn) -> u32 {
         let index = u32::try_from(self.functions.len()).expect("function index fits u32");
         self.index.insert(generic.def, index);
-        let Expr::Lambda { params, body, .. } = &generic.lambda else {
-            unreachable!("a free generic fn plans a lambda-armed local");
-        };
         self.functions.push(PlannedFn {
             name: generic.name.clone(),
-            lambda: generic.lambda.clone(),
+            lambda: Rc::clone(&generic.lambda),
             def: Some(generic.def),
             deinit: None,
             captures: Rc::new(Vec::new()),
-            decl: Some(Rc::new(DeclFn {
-                params: Rc::new(params.clone()),
-                body: Rc::new((**body).clone()),
-            })),
+            decl: Some(Rc::clone(&generic.decl)),
             ret: None,
             evidence: generic.pairs.clone(),
             bounds: generic.bounds.clone(),
@@ -708,7 +703,7 @@ impl Plan {
         self.impl_index.insert((impl_site, member), index);
         self.functions.push(PlannedFn {
             name,
-            lambda: (*body).clone(),
+            lambda: Rc::clone(&body),
             def: None,
             captures: Rc::new(Vec::new()),
             decl: Some(Rc::new(DeclFn { params, body })),
@@ -758,7 +753,7 @@ impl Plan {
         }
         self.functions.push(PlannedFn {
             name,
-            lambda: (*body).clone(),
+            lambda: Rc::clone(&body),
             def: None,
             deinit: None,
             captures: Rc::new(Vec::new()),
@@ -826,7 +821,7 @@ impl Plan {
         self.carried_defaults.insert(name.clone(), index);
         self.functions.push(PlannedFn {
             name,
-            lambda,
+            lambda: Rc::new(lambda),
             def: None,
             deinit: Some(body),
             captures: Rc::new(Vec::new()),
@@ -938,7 +933,8 @@ impl Plan {
                 Some(ds_mod::Template {
                     name: generic.name.clone(),
                     file: file.name().to_owned(),
-                    tree: postcard::to_allocvec(&generic.lambda).expect("the body tree serializes"),
+                    tree: postcard::to_allocvec(&*generic.lambda)
+                        .expect("the body tree serializes"),
                     // the checked-records bundle: the template payload's
                     // version 1, the name-mapped tables of this body's span
                     records: ds_dsi::encode_records(analyzed, span),
@@ -1427,19 +1423,6 @@ pub(crate) struct Discovery<'a, 't> {
     /// definition and solved arguments), set from the planned entry
     /// `walk_entry` lowers; `None` outside one.
     pub(crate) comptime_instance: Option<Rc<ds_check::type_of::InstanceScope>>,
-}
-
-/// One planned entry's body expression: a declared body lowers its
-/// block directly, every other entry is the lambda shape holding the
-/// body.
-pub(super) fn entry_body(entry: &PlannedFn) -> &Expr {
-    if let Some(decl) = &entry.decl {
-        return &decl.body;
-    }
-    let Expr::Lambda { body, .. } = &entry.lambda else {
-        unreachable!("a non-declared entry plans a lambda shape");
-    };
-    body
 }
 
 /// The discovery walk's threaded context: the enclosing entry's table

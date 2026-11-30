@@ -2,6 +2,8 @@
 //! rebasing into the emitted function record, the callee FuncRef
 //! constants, and the zero loads of dead payload words.
 
+use rustc_hash::FxHashSet;
+
 use super::*;
 
 impl FnLower<'_, '_, '_> {
@@ -64,7 +66,7 @@ impl FnLower<'_, '_, '_> {
         if !arena.is_empty() {
             // a marked loop's body holds a designated concatenation
             // somewhere between its head and back edge
-            let designated = |index: usize, arena: &HashSet<u8>| match self.code[index] {
+            let designated = |index: usize, arena: &FxHashSet<u8>| match self.code[index] {
                 Op::Data {
                     op: DataOp::StrCat,
                     dst:

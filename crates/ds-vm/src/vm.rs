@@ -352,6 +352,12 @@ pub struct Vm {
     pub(crate) ctx_live: bool,
     pub(crate) pool: Vec<Fiber>,
     pub(crate) current: FiberId,
+    /// The running fiber's raised cancel flag, cached so a taken backward
+    /// branch reads one byte instead of walking the pool row and the
+    /// nursery table. [`Vm::refresh_cancel_armed`] re-derives it at every
+    /// writer of `current` and every writer of a nursery's cancel flag; a
+    /// missing writer would observe a cancel one switch late.
+    cancel_armed: bool,
     /// The nursery pool: one slot per open-or-consumed nursery, Dead
     /// slots reuse like fiber slots.
     pub(crate) nurseries: Vec<Nursery>,
@@ -631,6 +637,7 @@ impl Vm {
             ctx_live: false,
             pool: vec![Fiber::empty(FIBER_ROOT)],
             current: FIBER_ROOT,
+            cancel_armed: false,
             nurseries: Vec::new(),
             root_nursery: None,
             limit,
@@ -983,6 +990,7 @@ impl Vm {
                 self.resolve_race(n, fiber, &ChildOutcome::Trapped(trap.clone()));
             }
         }
+        self.refresh_cancel_armed();
     }
 
     /// Whether the running fiber observes a cancel discipline:
@@ -993,13 +1001,24 @@ impl Vm {
     /// here. A timeout racer's own nursery is its race's: the wheel's
     /// deadline door and the back-edge deadline poll raise the same
     /// flag, so the racer observes its deadline exactly a user cancel's
-    /// flag.
+    /// flag. The nursery half is the cached byte
+    /// ([`Vm::refresh_cancel_armed`]); the shutdown half stays a live
+    /// read beside it.
     #[inline]
     fn cancel_requested(&self) -> bool {
-        self.shutdown
-            || self.pool[self.current.index()]
-                .nursery
-                .is_some_and(|n| self.nurseries[n.index()].cancelled)
+        self.shutdown || self.cancel_armed
+    }
+
+    /// Re-derives [`Vm::cancel_armed`] from the running fiber's nursery
+    /// link. Every writer of `current` (the switch doors, the context
+    /// takeovers, the root entries) and every writer of a nursery's cancel
+    /// flag calls this, so the cached byte answers exactly what a live read
+    /// of the running fiber's nursery would.
+    pub(crate) fn refresh_cancel_armed(&mut self) {
+        let armed = self.pool[self.current.index()]
+            .nursery
+            .is_some_and(|n| self.nurseries[n.index()].cancelled);
+        self.cancel_armed = armed;
     }
 
     /// The back-edge deadline poll: the running fiber's own race
@@ -1031,6 +1050,9 @@ impl Vm {
         if let Some(race) = nursery.race.as_mut() {
             race.expired = true;
         }
+        // the same back edge bounds this flag and checks it, so the cached
+        // byte must carry the raise before the check runs
+        self.refresh_cancel_armed();
     }
 
     /// Resolves and checks a run/spawn entry: unknown function, arity,
@@ -1879,5 +1901,75 @@ mod tests {
         // nursery link alone — no nursery stands cancelled
         vm.trap_child(recycled, &Trap::DivideByZero);
         assert!(vm.nurseries.iter().all(|n| !n.cancelled));
+    }
+
+    /// The cached cancel byte's switch discipline: a taken backward branch
+    /// answers the flag of the fiber the drive runs, so a switch re-derives
+    /// it from the target instead of carrying the parked fiber's bit.
+    #[test]
+    fn the_cancel_cache_follows_the_fiber_a_switch_makes_current() {
+        // `(v: int) -> int`: decrement to zero over a taken backward branch,
+        // so the drive runs several back edges when nothing cuts it
+        let countdown = crate::program::FunctionDef {
+            name: "countdown".into(),
+            layout: FrameLayout::new(
+                vec![SlotType::I64, SlotType::I64, SlotType::I64, SlotType::Bool],
+                1,
+                0,
+            )
+            .expect("valid layout"),
+            pool: vec![Const::I64(1), Const::I64(0)],
+            code: crate::program::assemble(&[
+                Uop::Funcf { frame_slots: 4 },
+                Uop::Kimm {
+                    dst: 1,
+                    kidx: ConstIdx(0),
+                },
+                Uop::Kimm {
+                    dst: 2,
+                    kidx: ConstIdx(1),
+                },
+                Uop::SubI64 {
+                    dst: 0,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                Uop::GtI64 {
+                    dst: 3,
+                    lhs: 0,
+                    rhs: 2,
+                },
+                Uop::Jmpif { cond: 3, target: 3 },
+                Uop::Ret { src: 0 },
+            ])
+            .expect("fixture body encodes"),
+        };
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.install_module(ModuleVersion::new("m", vec![countdown]).expect("valid fixture module"))
+            .expect("install");
+        // a canceled nursery: the drive's first back edge answers the
+        // sentinel, so the loop's own answer never lands
+        let cancelled = vm.open_fresh_nursery();
+        let cut = vm
+            .spawn_fiber_in(cancelled, "m", "countdown", &[Value::I64(5)])
+            .expect("spawn under the raised flag");
+        vm.nurseries[cancelled.index()].cancelled = true;
+        assert_eq!(
+            vm.resume_fiber(cut, Value::I64(0)),
+            Ok(FrameAnswer::one(Value::Tag(PLATFORM_CANCELLED)))
+        );
+        assert_eq!(vm.fiber_state(cut), Some(FiberState::Dead));
+        // the next drive switches into a fiber of a live nursery: the bit
+        // the cut observed must not survive the switch, so the whole loop
+        // lands instead of being cut at the first back edge
+        let live = vm.open_fresh_nursery();
+        let counter = vm
+            .spawn_fiber_in(live, "m", "countdown", &[Value::I64(5)])
+            .expect("spawn counter");
+        assert_eq!(
+            vm.resume_fiber(counter, Value::I64(0)),
+            Ok(FrameAnswer::one(Value::I64(0)))
+        );
+        assert_eq!(vm.fiber_state(counter), Some(FiberState::Dead));
     }
 }

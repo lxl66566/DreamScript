@@ -19,7 +19,15 @@ impl Ctx {
         ctor: impl Fn(Span, Box<Type>, Box<Type>) -> Type,
     ) -> Type {
         let span = self.span(&p);
-        let terms: Vec<Pair<'_, Rule>> = inner(&p).filter(|c| is_type_rule(c)).collect();
+        let mut terms: Vec<Pair<'_, Rule>> = Vec::new();
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
+            if is_type_rule(&c) {
+                terms.push(c);
+            }
+        }
         if self.chain_guard(terms.len(), span) {
             return Type::TypeKw(span);
         }
@@ -49,7 +57,10 @@ impl Ctx {
                 let span = self.span(&p);
                 let mut inner_ty = Type::TypeKw(span);
                 let mut marks: Vec<Span> = Vec::new();
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::opt_mark => marks.push(self.span(&c)),
                         _ => inner_ty = self.type_expr(c),
@@ -72,7 +83,10 @@ impl Ctx {
                 let span = self.span(&p);
                 let mut atom = None;
                 let mut negs: Vec<Span> = Vec::new();
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::neg_prefix => negs.push(self.span(&c)),
                         _ => atom = Some(self.type_expr(c)),
@@ -96,7 +110,10 @@ impl Ctx {
                 let span = self.span(&p);
                 let mut path = None;
                 let mut payload = Vec::new();
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         // `case_type` spells its head with the plain `path`
                         // rule, not `type_path`.
@@ -121,7 +138,10 @@ impl Ctx {
                 let span = self.span(&p);
                 let mut path = None;
                 let mut args = Vec::new();
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::type_path => path = Some(self.conv_path(c)),
                         Rule::type_args_bracket | Rule::type_args_angle => args = self.type_args(c),
@@ -143,7 +163,10 @@ impl Ctx {
                 let span = self.span(&p);
                 let mut items = Vec::new();
                 let mut trailing = false;
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::type_expr => items.push(self.type_expr(c)),
                         _ => trailing = true,
@@ -165,11 +188,14 @@ impl Ctx {
                 let span = self.span(&p);
                 let mut params = Vec::new();
                 let mut ret = None;
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::params => params = self.params(c),
                         Rule::ret_ann => {
-                            if let Some(t) = inner(&c).next() {
+                            if let Some(t) = self.first_child(&c) {
                                 ret = Some(Box::new(self.type_expr(t)));
                             }
                         },
@@ -182,7 +208,10 @@ impl Ctx {
                 let span = self.span(&p);
                 let mut mutable = false;
                 let mut pointee = Type::TypeKw(span);
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::kw_mut => mutable = true,
                         _ => pointee = self.type_expr(c),
@@ -219,7 +248,10 @@ impl Ctx {
             let mut pats = Vec::new();
             // pat_single is silent, so pat_or's inner pairs are the atoms
             // themselves; pat_atom's fallback covers anything unexpected.
-            for c in inner(&inner_pat) {
+            for c in inner_pat.clone().into_inner() {
+                if self.note(&c) {
+                    continue;
+                }
                 pats.push(self.pat_atom(c));
             }
             if pats.len() > 1 {
@@ -256,7 +288,10 @@ impl Ctx {
             Rule::pat_literal => {
                 let mut neg = false;
                 let mut lit = Literal::Bool(false);
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::pat_neg => neg = true,
                         Rule::kw_true => lit = Literal::Bool(true),
@@ -298,7 +333,10 @@ impl Ctx {
             Rule::pat_head => {
                 let mut path = None;
                 let mut tail = None;
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::path => path = Some(self.conv_path(c)),
                         _ => tail = Some(c),
@@ -319,7 +357,10 @@ impl Ctx {
             Rule::tuple_pattern => {
                 let mut pats = Vec::new();
                 let mut trailing = false;
-                for c in inner(&p) {
+                for c in p.clone().into_inner() {
+                    if self.note(&c) {
+                        continue;
+                    }
                     match c.as_rule() {
                         Rule::pattern => pats.push(self.pattern(c)),
                         Rule::pt_trail => trailing = true,
@@ -338,20 +379,34 @@ impl Ctx {
 
     /// A call pattern's arguments; the head pair carries the span and path.
     fn pat_call(&mut self, p: Pair<'_, Rule>, span: Span, path: Path) -> Pattern {
-        let args = inner(&p)
-            .filter(|c| c.as_rule() == Rule::pattern)
-            .map(|c| self.pattern(c))
-            .collect();
+        let mut args = Vec::new();
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
+            if c.as_rule() == Rule::pattern {
+                args.push(self.pattern(c));
+            }
+        }
         Pattern::Call { span, path, args }
     }
 
     /// A struct pattern's fields; the head pair carries the span and path.
     fn pat_struct(&mut self, p: Pair<'_, Rule>, span: Span, path: Path) -> Pattern {
         let mut fields = Vec::new();
-        for c in inner(&p).filter(|c| c.as_rule() == Rule::pat_field) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
+            if c.as_rule() != Rule::pat_field {
+                continue;
+            }
             let mut name = None;
             let mut pat = None;
-            for fc in inner(&c) {
+            for fc in c.clone().into_inner() {
+                if self.note(&fc) {
+                    continue;
+                }
                 match fc.as_rule() {
                     Rule::ident => name = Some(self.ident(fc)),
                     Rule::pattern => pat = Some(self.pattern(fc)),

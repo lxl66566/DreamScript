@@ -995,6 +995,7 @@ impl Vm {
                 nursery.cancelled = true;
             }
         }
+        self.refresh_cancel_armed();
     }
 
     /// One fiber the executor's pass must cut: parked at a

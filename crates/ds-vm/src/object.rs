@@ -569,6 +569,58 @@ struct DeathScratch {
     words: Vec<Value>,
 }
 
+/// Element-span buffers a dying object hands back, one LIFO bucket per
+/// capacity class: the store's element-side buffer free list, the twin
+/// of the block pool behind the id table. A builder takes a cleared
+/// buffer with room for its span and the object's death returns it after
+/// the span moves out of the payload, so a steady-state build allocates
+/// no element span of its own.
+///
+/// Retention is bounded twice over — only spans of up to
+/// [`SPAN_POOL_MAX_CAPACITY`] words are kept and each bucket holds at
+/// most [`SPAN_POOL_PER_BUCKET`] buffers — and the pool frees whole with
+/// the store.
+#[derive(Debug, Default)]
+struct SpanPool {
+    buckets: [Vec<Vec<Value>>; SPAN_POOL_MAX_CAPACITY + 1],
+}
+
+impl SpanPool {
+    /// A cleared buffer with room for at least `words` words: the
+    /// smallest kept bucket that fits, a fresh span otherwise. A kept
+    /// buffer wider than the request is handed out whole.
+    fn take(&mut self, words: usize) -> Vec<Value> {
+        if words <= SPAN_POOL_MAX_CAPACITY {
+            for bucket in &mut self.buckets[words..] {
+                if let Some(buffer) = bucket.pop() {
+                    return buffer;
+                }
+            }
+        }
+        Vec::with_capacity(words)
+    }
+
+    /// Keeps `buffer`, the span its owner's death just moved out of the
+    /// payload, for the next build of that capacity. The words still in
+    /// it drop here: a handed-out buffer holds no stale word.
+    fn release(&mut self, mut buffer: Vec<Value>) {
+        let capacity = buffer.capacity();
+        if capacity == 0 || capacity > SPAN_POOL_MAX_CAPACITY {
+            return;
+        }
+        buffer.clear();
+        let bucket = &mut self.buckets[capacity];
+        if bucket.len() < SPAN_POOL_PER_BUCKET {
+            bucket.push(buffer);
+        }
+    }
+
+    /// How many buffers the pool keeps across its buckets.
+    fn len(&self) -> usize {
+        self.buckets.iter().map(Vec::len).sum()
+    }
+}
+
 /// The cycle collector's working buffers, reused across passes so a
 /// steady-state scan allocates nothing: `scan` is the closed set S in
 /// insertion order, `sim` the shadow counts (its keys are S), `alive`
@@ -588,6 +640,13 @@ const SCAN_ALLOCATIONS: u32 = 8192;
 /// The candidate buffer's ceiling: a scan fires early once this many
 /// registrations wait, whatever the allocation cadence.
 const MAX_CANDIDATES: usize = 1024;
+
+/// The widest element span [`SpanPool`] keeps, in words: the hot shapes
+/// are a closure's capture block and a short list's element span.
+const SPAN_POOL_MAX_CAPACITY: usize = 8;
+
+/// Buffers kept per capacity class: the span pool's retention cap.
+const SPAN_POOL_PER_BUCKET: usize = 8;
 
 /// One intern row: the canonical object holding the content plus whether
 /// the map's own pin holds a count on it. A pinned entry never decs to
@@ -683,6 +742,9 @@ pub struct Objects {
     collect_cycles: bool,
     /// The collector's reused work buffers.
     cycle: CycleScratch,
+    /// The element spans dying objects hand back, reused by the next
+    /// builder of the same capacity class.
+    spans: SpanPool,
 }
 
 // SAFETY: the store's raw pointers (the table's block headers, the death
@@ -2433,5 +2495,45 @@ mod tests {
                 given: 1,
             })
         );
+    }
+
+    /// The span pool's retention: only buffers up to its widest kept
+    /// capacity are kept, one bucket per capacity, each bucket capped,
+    /// and a buffer wider than the pool frees normally.
+    #[test]
+    fn the_span_pool_caps_its_retention() {
+        let mut pool = SpanPool::default();
+        for _ in 0..SPAN_POOL_PER_BUCKET + 4 {
+            pool.release(Vec::with_capacity(4));
+        }
+        assert_eq!(pool.len(), SPAN_POOL_PER_BUCKET, "a bucket keeps its cap");
+        for _ in 0..SPAN_POOL_PER_BUCKET + 4 {
+            pool.release(Vec::with_capacity(SPAN_POOL_MAX_CAPACITY + 1));
+        }
+        assert_eq!(
+            pool.len(),
+            SPAN_POOL_PER_BUCKET,
+            "a span wider than the pool is not kept"
+        );
+        // the request takes from the smallest kept bucket that fits
+        assert_eq!(pool.take(3).capacity(), 4);
+        assert_eq!(pool.take(2).capacity(), 4, "a wider kept span serves");
+        assert_eq!(pool.take(SPAN_POOL_MAX_CAPACITY + 1).capacity(), 9);
+        assert_eq!(pool.len(), SPAN_POOL_PER_BUCKET - 2);
+    }
+
+    /// A dead list's span returns to the pool cleared: the next builder
+    /// that takes it cannot read its previous owner's words.
+    #[test]
+    fn a_dead_lists_span_returns_to_the_pool_cleared() {
+        let mut current = Objects::new(FIBER_ROOT);
+        let list = current.alloc_list(vec![Value::I64(7), Value::I64(8)]);
+        current.dec(list).expect("the list's owner drops");
+        assert!(current.is_empty(), "the list freed whole");
+        assert_eq!(current.spans_buffered(), 1, "its span returned to the pool");
+        let mut buffer = current.span_buffer(2);
+        assert!(buffer.is_empty(), "a pooled span arrives cleared");
+        buffer.push(Value::I64(9));
+        assert_eq!(buffer, vec![Value::I64(9)]);
     }
 }

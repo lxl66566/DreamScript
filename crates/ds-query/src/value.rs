@@ -136,6 +136,12 @@ fn same_diags(left: &[Diagnostic], right: &[Diagnostic]) -> bool {
     sig(left) == sig(right)
 }
 
+/// Compare two shared payloads by mutation identity first: a memo hit hands
+/// out the same arc, so pointer identity answers before the contents walk.
+fn same_arc<T: ?Sized + PartialEq>(left: &Arc<T>, right: &Arc<T>) -> bool {
+    Arc::ptr_eq(left, right) || left == right
+}
+
 impl PartialEq for LinearityOutput {
     fn eq(&self, other: &Self) -> bool {
         same_diags(&self.diags, &other.diags)
@@ -276,9 +282,9 @@ impl PartialEq for ResolveOutput {
     // `resolutions`, which the equality below compares, so comparing the
     // index too would walk the package twice.
     fn eq(&self, other: &Self) -> bool {
-        self.package == other.package
-            && self.resolutions == other.resolutions
-            && self.diags == other.diags
+        same_arc(&self.package, &other.package)
+            && same_arc(&self.resolutions, &other.resolutions)
+            && same_arc(&self.diags, &other.diags)
     }
 }
 
@@ -374,9 +380,9 @@ impl PartialEq for CheckedPackageOutput {
     // itself, so the substrate it slices is never staler than the last
     // compute.
     fn eq(&self, other: &Self) -> bool {
-        self.package == other.package
-            && self.diags == other.diags
-            && self.type_names == other.type_names
+        same_arc(&self.package, &other.package)
+            && same_arc(&self.diags, &other.diags)
+            && same_arc(&self.type_names, &other.type_names)
     }
 }
 
@@ -485,17 +491,17 @@ impl PartialEq for AnalyzedOutput {
     // text did — so a reader whose tables went stale re-derives through
     // its own dependency chain, never through this renewal alone.
     //
-    // The package and the resolutions ride as the resolve memo's own
-    // arcs, and `Arc` equality answers pointer-identical arcs without a
-    // walk, so a bundle recomputed against a renewed resolve skips both
-    // deep walks; the type rows are cached per value (see
-    // [`AnalyzedOutput::new`]), so the compare never renders.
+    // The package and the resolutions ride as shared handles, and
+    // [`same_arc`] answers pointer-identical arcs without a walk, so a
+    // bundle recomputed against a renewed resolve skips both deep walks; the
+    // type rows are cached per value (see [`AnalyzedOutput::new`]), so the
+    // compare never renders.
     fn eq(&self, other: &Self) -> bool {
         let (left, right) = (&self.analyzed, &other.analyzed);
-        left.package == right.package
-            && left.resolutions == right.resolutions
+        same_arc(&left.package, &right.package)
+            && same_arc(&left.resolutions, &right.resolutions)
             && left.checked.diags == right.checked.diags
-            && self.rendered_def_types == other.rendered_def_types
+            && same_arc(&self.rendered_def_types, &other.rendered_def_types)
     }
 }
 
@@ -581,9 +587,11 @@ pub enum QueryValue {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use ds_diag::{Diagnostic, ErrorCode, FileId, Span};
 
-    use super::same_diags;
+    use super::{same_arc, same_diags};
 
     fn span(file: u32, start: u32, end: u32) -> Span {
         Span::new(FileId::new(file), start, end)
@@ -627,10 +635,7 @@ mod tests {
             &checked.bundle.checked,
             &analyzed.analyzed.checked
         ));
-        assert!(std::sync::Arc::ptr_eq(
-            &checked.bundle.asts,
-            &analyzed.analyzed.asts
-        ));
+        assert!(Arc::ptr_eq(&checked.bundle.asts, &analyzed.analyzed.asts));
     }
 
     /// A primary/secondary swap moves the fact between blocks (the slice
@@ -642,5 +647,30 @@ mod tests {
             .with_primary(span(0, 0, 1), "moved here")
             .with_secondary(span(0, 10, 11), "used again");
         assert!(!same_diags(&[moved(0)], &[swapped]));
+    }
+
+    /// Content equality says nothing; only pointer identity answers true here,
+    /// so the shared-arc spelling is what this asserts.
+    struct NeverEqual;
+
+    impl PartialEq for NeverEqual {
+        fn eq(&self, _other: &Self) -> bool {
+            false
+        }
+    }
+
+    /// One payload shared by both sides answers equal without a content walk.
+    #[test]
+    fn a_shared_arc_answers_by_pointer_identity() {
+        let shared = Arc::new(NeverEqual);
+        assert!(same_arc(&shared, &shared));
+    }
+
+    /// Distinct arcs over equal contents still renew the memo: equality stays
+    /// "equal contents renew".
+    #[test]
+    fn a_distinct_arc_compares_its_contents() {
+        assert!(same_arc(&Arc::new(1_u32), &Arc::new(1_u32)));
+        assert!(!same_arc(&Arc::new(1_u32), &Arc::new(2_u32)));
     }
 }

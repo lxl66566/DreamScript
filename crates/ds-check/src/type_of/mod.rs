@@ -44,11 +44,7 @@
 //! feed method selection, `~Copyable` belongs to it); ranges, indexing, and
 //! `in`-containment (they need the ambient stdlib's type vocabulary).
 
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use ds_diag::{Diagnostic, ErrorCode, FileId, Files, LabelStyle, Span};
 use ds_parse::{
@@ -406,7 +402,7 @@ pub struct Checked {
     /// copyability its type had at the binding site. The linearity
     /// pass consumes this; top-level bindings derive theirs from
     /// `def_types` directly.
-    pub binders: HashMap<Span, crate::linearity::BinderFact>,
+    pub binders: FxHashMap<Span, crate::linearity::BinderFact>,
     /// The binder spans of every block-local `fn` declaration's own
     /// name: the name is in scope inside the declaration's body alone,
     /// so the lowering answers a use of one with the fn's own callable
@@ -932,7 +928,7 @@ where
         decls::build_over(package, &trees, resolutions, served).map_err(|_| ())?;
     let res_by_file = FilePositions::new(&trees);
     let mut def_types = FxHashMap::default();
-    let mut binders = HashMap::default();
+    let mut binders = FxHashMap::default();
     let mut self_fns = FxHashSet::default();
     let mut expr_types = FxHashMap::default();
     let mut generic_calls = FxHashMap::default();
@@ -1367,7 +1363,7 @@ fn expand_comptime_instances(
         // per-instance tables plus the site table are the real ones the
         // lowering and the worklist read.
         let mut scratch_def_types = def_types.clone();
-        let mut scratch_binders = HashMap::default();
+        let mut scratch_binders = FxHashMap::default();
         let mut scratch_expr_types = FxHashMap::default();
         let mut scratch_generic_calls = FxHashMap::default();
         let mut scratch_trait_calls = FxHashMap::default();
@@ -1623,7 +1619,7 @@ struct Bodies<'a> {
     file: Option<FileId>,
     decls: &'a mut Decls,
     def_types: &'a mut FxHashMap<DefId, Ty>,
-    binders: &'a mut HashMap<Span, crate::linearity::BinderFact>,
+    binders: &'a mut FxHashMap<Span, crate::linearity::BinderFact>,
     self_fns: &'a mut FxHashSet<Span>,
     expr_types: &'a mut FxHashMap<Span, Val>,
     generic_calls: &'a mut FxHashMap<Span, Vec<Ty>>,

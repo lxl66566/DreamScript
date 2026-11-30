@@ -19,6 +19,7 @@
 use std::{collections::HashMap, rc::Rc};
 
 use ds_check::{AtomKind, Ty, TypeExpr, TypeId, Universe};
+use rustc_hash::FxHashMap;
 
 use crate::{error::LowerError, shape::is_var_atom};
 
@@ -101,22 +102,22 @@ pub(crate) struct Types<'a> {
     /// checker's recorded fields when the source atom is one it minted,
     /// else an outer substitution's derivation. Keyed by the minted
     /// atom; the analyzed package's own entries live on its tables.
-    apply_structs: HashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
+    apply_structs: FxHashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
     /// The analyzed package's own solved signatures, the derivation's
     /// source table for the atoms the checker minted.
-    analyzed_apply_structs: &'a HashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
+    analyzed_apply_structs: &'a FxHashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
     /// The per-case facts of every enum application atom a
     /// substitution minted, derived from its source's own record —
     /// the minted case atoms substituted per the same rule.
-    apply_enums: HashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
+    apply_enums: FxHashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
     /// The payloaded case atoms each substitution minted, keyed by
     /// (substitution, the source record's own case atom): the arm
     /// and construction reads map the checked record's atom to the
     /// instance's own.
-    case_mints: HashMap<(u32, TypeId), TypeId>,
+    case_mints: FxHashMap<(u32, TypeId), TypeId>,
     /// The analyzed package's own per-case facts, the derivation's
     /// source table for the applications the checker minted.
-    analyzed_apply_enums: &'a HashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
+    analyzed_apply_enums: &'a FxHashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
 }
 
 impl<'a> Types<'a> {
@@ -124,17 +125,17 @@ impl<'a> Types<'a> {
     /// application signatures.
     pub(crate) fn new(
         universe: &'a Universe,
-        analyzed_apply_structs: &'a HashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
-        analyzed_apply_enums: &'a HashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
+        analyzed_apply_structs: &'a FxHashMap<TypeId, Rc<[ds_check::decls::SolvedField]>>,
+        analyzed_apply_enums: &'a FxHashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>>,
     ) -> Self {
         Self {
             uni: Uni::Analyzed(universe),
             next_id: 1,
             minted: HashMap::new(),
-            apply_structs: HashMap::new(),
+            apply_structs: FxHashMap::default(),
             analyzed_apply_structs,
-            apply_enums: HashMap::new(),
-            case_mints: HashMap::new(),
+            apply_enums: FxHashMap::default(),
+            case_mints: FxHashMap::default(),
             analyzed_apply_enums,
         }
     }
@@ -175,19 +176,19 @@ impl<'a> Types<'a> {
 
     /// The substitution's own derived signatures, the frozen read's
     /// first table.
-    pub(crate) fn apply_map(&self) -> &HashMap<TypeId, Rc<[ds_check::decls::SolvedField]>> {
+    pub(crate) fn apply_map(&self) -> &FxHashMap<TypeId, Rc<[ds_check::decls::SolvedField]>> {
         &self.apply_structs
     }
 
     /// The substitution's own derived case records, the frozen read's
     /// first table over the analyzed package's own.
-    pub(crate) fn apply_enum_map(&self) -> &HashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>> {
+    pub(crate) fn apply_enum_map(&self) -> &FxHashMap<TypeId, Rc<[ds_check::decls::AppliedCase]>> {
         &self.apply_enums
     }
 
     /// The case atoms each substitution minted, keyed by
     /// (substitution, the source record's own atom).
-    pub(crate) fn case_mint_map(&self) -> &HashMap<(u32, TypeId), TypeId> {
+    pub(crate) fn case_mint_map(&self) -> &FxHashMap<(u32, TypeId), TypeId> {
         &self.case_mints
     }
 
@@ -506,8 +507,8 @@ mod tests {
         let optional = universe.union(var_ty, io_ty);
         let expected = universe.union(point_ty, io_ty);
 
-        let empty_apply = HashMap::new();
-        let empty_enum_apply = HashMap::new();
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
         let mut types = Types::new(&universe, &empty_apply, &empty_enum_apply);
         let subst = types.subst(HashMap::from([(var, point_ty)]));
         // a type naming no substituted variable is itself, and nothing

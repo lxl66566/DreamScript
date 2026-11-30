@@ -24,8 +24,8 @@ use ds_vm::{
     },
     assemble,
     native::{
-        BUILTIN_LIST_CONCAT, BUILTIN_LIST_GET, BUILTIN_LIST_LEN, BUILTIN_LIST_NEW, BUILTIN_SPLIT,
-        PLATFORM_NONE,
+        BUILTIN_LIST_CONCAT, BUILTIN_LIST_CONTAINS, BUILTIN_LIST_GET, BUILTIN_LIST_LEN,
+        BUILTIN_LIST_NEW, BUILTIN_SPLIT, PLATFORM_NONE,
     },
 };
 
@@ -41,7 +41,7 @@ fn builtin(index: u32) -> Const {
 }
 
 /// The shared pool, copied per function (the payload granularity): the
-/// space separator (KSTR-staged) and the five list-facing natives.
+/// space separator (KSTR-staged) and the six list-facing natives.
 fn pool() -> Vec<Const> {
     vec![
         Const::Str(" ".into()),                   // k0
@@ -52,6 +52,7 @@ fn pool() -> Vec<Const> {
         builtin(BUILTIN_LIST_CONCAT),             // k5
         Const::I64(BuiltinInstance::List as i64), // k6: the evidence word
         Const::I64(1),                            // k7: the char tag constant
+        builtin(BUILTIN_LIST_CONTAINS),           // k8
     ]
 }
 
@@ -68,7 +69,7 @@ fn li_registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
     // the list surface is pure core: `Vm::new` installs the builtin table
     reg.install(
-        ModuleVersion::new("li", vec![fresh(), words(), parts(), count(), at(), glue()])
+        ModuleVersion::new("li", vec![fresh(), words(), parts(), count(), at(), glue(), has()])
             .expect("valid fixture module"),
     );
     reg
@@ -185,6 +186,22 @@ fn glue() -> FunctionDef {
     ])
 }
 
+/// `(list, probe: string) -> bool`: `list_contains` with the receiver and
+/// the probe word staged in the argument area; the answer overlays the
+/// receiver.
+fn has() -> FunctionDef {
+    def("has", &[Ref, Ref, Raw, Raw], 2, 2, &[
+        Uop::Funcf { frame_slots: 4 },
+        Uop::Mov { dst: 2, src: 0 },
+        Uop::Mov { dst: 3, src: 1 },
+        Uop::Call {
+            callee: k(8),
+            nargs: 2,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
 fn run_value(vm: &mut Vm, func: &str, args: &[Value]) -> Value {
     let answer = vm.run("li", func, args).expect("the fixture runs");
     let [word] = answer.as_slice() else {
@@ -285,4 +302,48 @@ fn concat_joins_into_a_fresh_object_sharing_elements() {
     }
     assert_eq!(count_of(&mut vm, glued), 4);
     assert_eq!(at_string(&mut vm, glued, 3), "d");
+}
+
+/// The membership read walks a `Ref`-carrying list element by element and
+/// moves no count: a stored element matches by content, an absent probe
+/// answers false, and the list keeps its one edge per element through
+/// every scan.
+#[test]
+fn contains_matches_a_held_element_by_content_and_moves_no_count() {
+    let mut vm = Vm::new(li_registry());
+    let text = vm.intern_str("alpha beta gamma");
+    let list = run_value(&mut vm, "words", &[text]);
+    let probe = vm.intern_str("beta");
+    assert_eq!(run_value(&mut vm, "has", &[list, probe]), Value::Bool(true));
+    let absent = vm.intern_str("delta");
+    assert_eq!(
+        run_value(&mut vm, "has", &[list, absent]),
+        Value::Bool(false)
+    );
+    // a fresh, non-interned string object of equal content matches the
+    // stored element: the walk compares content, not identity
+    let space = vm.intern_str(" ");
+    let gamma = vm.intern_str("gamma");
+    let Value::Ref(one) = run_value(&mut vm, "parts", &[gamma, space]) else {
+        unreachable!("split answers a list ref");
+    };
+    let held = vm
+        .objects()
+        .list_at(one.id())
+        .expect("the one-part split")
+        .to_vec();
+    let [fresh] = held.as_slice() else {
+        panic!("one part, got {held:?}")
+    };
+    assert_eq!(run_value(&mut vm, "has", &[list, *fresh]), Value::Bool(true));
+    // the list keeps its one edge per element through both scans
+    let Value::Ref(id) = list else {
+        unreachable!("split answers a list ref");
+    };
+    for word in vm.objects().list_at(id.id()).expect("a split list").to_vec() {
+        let Value::Ref(word) = word else {
+            panic!("string elements are refs: {word:?}")
+        };
+        assert_eq!(vm.objects().rc_at(word.id()), Ok(1), "the list's one edge");
+    }
 }

@@ -293,7 +293,7 @@ impl FnLower<'_, '_, '_> {
             let sig = self.analyzed.decls.fns.get(&def)?;
             return Some(sig.params.iter().map(|param| param.mode).collect());
         }
-        if let Expr::Lambda { params, .. } = &planned.lambda {
+        if let Expr::Lambda { params, .. } = &*planned.lambda {
             return Some(params.iter().map(|param| param.mode).collect());
         }
         None
@@ -374,7 +374,7 @@ impl FnLower<'_, '_, '_> {
     /// lambda — a factory: its fn-typed result is the closure word the
     /// tail constructs, so a caller of it classifies the result slot Ref.
     pub(in crate::func) fn tail_builds_a_closure(&self, index: u32) -> bool {
-        let Expr::Lambda { body, .. } = &self.plan.functions()[index as usize].lambda else {
+        let Expr::Lambda { body, .. } = &*self.plan.functions()[index as usize].lambda else {
             return false;
         };
         let mut tail = &**body;

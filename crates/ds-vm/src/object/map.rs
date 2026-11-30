@@ -326,19 +326,25 @@ impl Objects {
                     self.acquire_stored(word);
                 }
             }
-            let old = match self.heap.payload_mut::<Object>(header) {
+            // only the replaced span's `Ref` words outlive the payload
+            // borrow: the incoming span overwrites the rest in place
+            let replaced = match self.heap.payload_mut::<Object>(header) {
                 Object::Map(data) => {
                     let at = at * data.vstride;
-                    let old = data.values[at..at + value.len()].to_vec();
-                    data.values[at..at + value.len()].copy_from_slice(value);
-                    old
+                    let stop = at + value.len();
+                    let mut replaced = Vec::new();
+                    for word in &data.values[at..stop] {
+                        if let Value::Ref(word) = *word {
+                            replaced.push(word);
+                        }
+                    }
+                    data.values[at..stop].copy_from_slice(value);
+                    replaced
                 },
                 _ => return Err(Trap::UnknownObject { obj }),
             };
-            for word in old {
-                if let Value::Ref(word) = word {
-                    self.release_stored(word);
-                }
+            for word in replaced {
+                self.release_stored(word);
             }
             return Ok(());
         }
@@ -455,27 +461,30 @@ impl Objects {
         let Some(at) = at else {
             return Ok(());
         };
-        let (key, value) = match self.heap.payload_mut::<Object>(header) {
+        // the row leaves the payload; only its `Ref` words need to escape
+        // the borrow
+        let (key, replaced) = match self.heap.payload_mut::<Object>(header) {
             Object::Map(data) => {
                 let key = data.keys.remove(at);
                 data.hashes.remove(at);
                 let start = at * data.vstride;
-                let value = data
-                    .values
-                    .drain(start..start + data.vstride)
-                    .collect::<Vec<_>>();
+                let stop = start + data.vstride;
+                let mut replaced = Vec::new();
+                for word in data.values.drain(start..stop) {
+                    if let Value::Ref(word) = word {
+                        replaced.push(word);
+                    }
+                }
                 data.index_rebuild();
-                (key, value)
+                (key, replaced)
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
         if let Value::Ref(word) = key {
             self.release_stored(word);
         }
-        for value in value {
-            if let Value::Ref(word) = value {
-                self.release_stored(word);
-            }
+        for word in replaced {
+            self.release_stored(word);
         }
         Ok(())
     }

@@ -15,102 +15,33 @@ pub(super) enum RetHit {
     General,
 }
 
-/// The outcome of [`call_hit`]: the callee's frame stands pushed, the
-/// site's cached native hands its shared table across, or the site is no
-/// cache hit and the caller takes the general path.
-pub(super) enum CallHit {
-    Pushed(Transfer),
-    Native {
-        table: Arc<Vec<NativeFunction>>,
-        index: u32,
-    },
-    Miss,
-}
-
-/// CALL's single cache probe: on a uop hit whose site stages no `Raw`
-/// word, the callee's metadata word lands in the caller's call word and
-/// the chain gains the callee's entry — exactly the general path's push
-/// ([`StackState::call`]) with the plan, the raw list, and the version
-/// table row all read straight off the cache entry instead of re-derived.
-/// A native hit answers the shared table and index the general path's
-/// native seam takes, so both cached kinds pay one probe per call. Every
-/// refusal the general path raises (a layout-static refusal riding the
-/// entry, a past-limit frame) and every other entry shape answer
-/// [`CallHit::Miss`] before any word moves, so the general path then runs
-/// untouched and raises the same trap. The three key words are the
+/// The cache probe both call seams share: the three key words are the
 /// caller's identity, the pc, and the registry's install generation — a
 /// hit is a resolution no install has undone.
 #[inline]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn call_hit(
+pub(super) fn site_probe(
     site: Option<&CallSite>,
     caller: usize,
     pc: u32,
     stamp: u64,
-    stack: &mut Segment,
-    callinfo: &mut Vec<CallInfo>,
-    limit: usize,
-    max_len: &mut usize,
-    fp: usize,
-    body_len: usize,
-) -> CallHit {
+) -> Option<&CallSite> {
+    site.filter(|site| site.caller == caller && site.pc == pc && site.stamp == stamp)
+}
+
+/// CALL's cached-native shape: a native site answers the shared table and
+/// index the general path's native seam takes, at one `Arc` clone per
+/// cached native call. Every other entry shape answers `None` so the
+/// general path runs untouched.
+#[inline]
+pub(super) fn call_native(site: Option<&CallSite>) -> Option<(Arc<Vec<NativeFunction>>, u32)> {
     let Some(CallSite {
-        caller: at,
-        pc: at_pc,
-        stamp: at_stamp,
-        callee,
+        callee: CachedCallee::Native { table, index },
+        ..
     }) = site
     else {
-        return CallHit::Miss;
+        return None;
     };
-    if *at != caller || *at_pc != pc || *at_stamp != stamp {
-        return CallHit::Miss;
-    }
-    match callee {
-        CachedCallee::Uop {
-            version,
-            func,
-            facts:
-                SiteFacts::Ready {
-                    raw: None,
-                    frame_size,
-                    ..
-                },
-        } => {
-            // the callee's metadata word lands in the caller's call word:
-            // fp + 1 + body_len (the pinned physical mapping)
-            let callee_fp = fp + 1 + body_len;
-            let end = callee_fp + *frame_size as usize;
-            if end > limit {
-                return CallHit::Miss;
-            }
-            if end > stack.len() {
-                stack.grow_to(end);
-                *max_len = (*max_len).max(end);
-            }
-            stack[callee_fp] = Word::Meta(FrameMetadata {
-                return_pc: CodePc(pc + 1),
-                frame_size: *frame_size,
-                tail: TailChain::default(),
-            });
-            callinfo.push(CallInfo {
-                fp: callee_fp,
-                module: *version,
-                func: *func,
-            });
-            CallHit::Pushed(Transfer {
-                version: *version,
-                func: *func,
-            })
-        },
-        CachedCallee::Native { table, index } => CallHit::Native {
-            table: Arc::clone(table),
-            index: *index,
-        },
-        // a bound callee and a uop entry staging `Raw` words (or carrying
-        // a refusal) keep the general path's own handling
-        CachedCallee::Bound { .. } | CachedCallee::Uop { .. } => CallHit::Miss,
-    }
+    Some((Arc::clone(table), *index))
 }
 
 /// RET's common return: the result word overlays slot 0, the caller's

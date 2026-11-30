@@ -43,6 +43,10 @@ pub(crate) struct Ctx {
     diags: Vec<Diagnostic>,
     script: bool,
     script_stmts: Vec<Stmt>,
+    /// Comments the conversion walk collected for the node it is converting:
+    /// [`Ctx::conv_item`] and every statement [`Ctx::block`] converts take it
+    /// as that node's deep trivia, and nested blocks swap in a fresh pool.
+    deep: Vec<Trivia>,
 }
 
 /// Converts the `file` pair into an [`Ast`]; `script` folds the entry file's
@@ -60,6 +64,7 @@ pub(crate) fn convert(
         diags: Vec::new(),
         script,
         script_stmts: Vec::new(),
+        deep: Vec::new(),
     };
     let Some(file_pair) = pairs.into_iter().next() else {
         return Err(vec![Diagnostic::error(
@@ -302,6 +307,57 @@ impl Ctx {
         Span::new(self.file, s.start() as u32, s.end() as u32)
     }
 
+    /// Records one comment child in the pool of the node under conversion,
+    /// reporting whether `p` was one. The conversion walk reads every pair's
+    /// children once and routes the comments here, so no pair subtree is
+    /// descended a second time for its trivia.
+    fn note(&mut self, p: &Pair<'_, Rule>) -> bool {
+        if !is_trivia(p) {
+            return false;
+        }
+        self.deep.push(self.trivia(p));
+        true
+    }
+
+    /// [`Ctx::note`] over every child of `p`.
+    fn note_children(&mut self, p: &Pair<'_, Rule>) {
+        for c in p.clone().into_inner() {
+            self.note(&c);
+        }
+    }
+
+    /// [`Ctx::note`] over every child of `p`, yielding the remaining children
+    /// in source order.
+    fn children<'i>(&mut self, p: &Pair<'i, Rule>) -> Vec<Pair<'i, Rule>> {
+        let mut out = Vec::new();
+        for c in p.clone().into_inner() {
+            if !self.note(&c) {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The first child [`Ctx::children`] yields.
+    fn first_child<'i>(&mut self, p: &Pair<'i, Rule>) -> Option<Pair<'i, Rule>> {
+        self.child_matching(p, |_| true)
+    }
+
+    /// The first child [`Ctx::children`] yields that satisfies `want`.
+    fn child_matching<'i>(
+        &mut self,
+        p: &Pair<'i, Rule>,
+        want: impl Fn(&Pair<'i, Rule>) -> bool,
+    ) -> Option<Pair<'i, Rule>> {
+        let mut out = None;
+        for c in p.clone().into_inner() {
+            if !self.note(&c) && out.is_none() && want(&c) {
+                out = Some(c);
+            }
+        }
+        out
+    }
+
     fn err(&mut self, span: Span, code: ErrorCode, msg: impl Into<String>) {
         self.diags
             .push(Diagnostic::error(code, msg).with_primary(span, "here"));
@@ -525,7 +581,11 @@ impl Ctx {
                     entries.push((end_line, entry));
                 },
                 Rule::expr => {
+                    // A top-level statement keeps no deep trivia: its leading and
+                    // trailing channels are the block's own.
+                    let outer = std::mem::take(&mut self.deep);
                     let stmt = script_stmt_expr(self, c, pending);
+                    self.deep = outer;
                     if let Some(stmt) = stmt {
                         let end_line = self.line(stmt.span.end);
                         entries.push((end_line, Entry::Stmt(stmt)));
@@ -582,24 +642,16 @@ impl Ctx {
         }
     }
 
-    /// Recursively collects comment pairs not owned by a nested container.
-    fn deep_trivia(&self, p: &Pair<'_, Rule>, out: &mut Vec<Trivia>) {
-        for c in p.clone().into_inner() {
-            match c.as_rule() {
-                Rule::line_comment | Rule::block_comment => out.push(self.trivia(&c)),
-                // Nested blocks own their statement trivia themselves.
-                Rule::block_expr | Rule::file_block => {},
-                _ => self.deep_trivia(&c, out),
-            }
-        }
-    }
-
     fn conv_item(&mut self, p: Pair<'_, Rule>) -> Item {
         let span = self.span(&p);
+        self.deep.clear();
         let mut attrs = Vec::new();
         let mut vis = None;
         let mut kind = None;
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::attr => attrs.push(self.conv_attr(c)),
                 Rule::vis => vis = Some(self.conv_vis(c)),
@@ -617,8 +669,6 @@ impl Ctx {
                 _ => {},
             }
         }
-        let mut trailing = Vec::new();
-        self.deep_trivia(&p, &mut trailing);
         Item {
             span,
             attrs,
@@ -634,7 +684,7 @@ impl Ctx {
             })),
             leading_trivia: Vec::new(),
             doc: Vec::new(),
-            trailing_trivia: trailing,
+            trailing_trivia: std::mem::take(&mut self.deep),
         }
     }
 
@@ -642,11 +692,17 @@ impl Ctx {
         let span = self.span(&p);
         let mut name = None;
         let mut args = Vec::new();
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::ident => name = Some(self.ident(c)),
                 Rule::attr_args => {
-                    for a in inner(&c) {
+                    for a in c.clone().into_inner() {
+                        if self.note(&a) {
+                            continue;
+                        }
                         if a.as_rule() == Rule::attr_arg {
                             if let Some(path) = inner(&a).next() {
                                 args.push(self.conv_path(path));
@@ -682,6 +738,7 @@ impl Ctx {
 
     fn conv_vis(&mut self, p: Pair<'_, Rule>) -> Vis {
         let span = self.span(&p);
+        self.note_children(&p);
         if p.as_str().contains('(') { Vis::PubPkg(span) } else { Vis::Pub(span) }
     }
 
@@ -693,7 +750,10 @@ impl Ctx {
         let span = self.span(&p);
         let mut name = None;
         let mut provides = Vec::new();
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::string_lit => {
                     let nspan = self.span(&c);
@@ -720,9 +780,12 @@ impl Ctx {
                     });
                 },
                 Rule::provides_list => {
-                    for cap in inner(&c) {
+                    for cap in c.clone().into_inner() {
+                        if self.note(&cap) {
+                            continue;
+                        }
                         if cap.as_rule() == Rule::provides_cap {
-                            let ident = inner(&cap).next().unwrap_or_else(|| cap.clone());
+                            let ident = self.first_child(&cap).unwrap_or_else(|| cap.clone());
                             provides.push(self.ident(ident));
                         }
                     }
@@ -746,13 +809,19 @@ impl Ctx {
         let mut select = Vec::new();
         let mut alias = None;
         let mut cond = None;
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::import_path => {
                     let at_sign = c.as_str().starts_with('@');
                     let pspan = self.span(&c);
                     let mut segments = Vec::new();
-                    for s in inner(&c) {
+                    for s in c.clone().into_inner() {
+                        if self.note(&s) {
+                            continue;
+                        }
                         if s.as_rule() == Rule::ident {
                             segments.push(self.ident(s));
                         }
@@ -764,32 +833,43 @@ impl Ctx {
                     });
                 },
                 Rule::import_select => {
-                    for s in inner(&c) {
+                    for s in c.clone().into_inner() {
+                        if self.note(&s) {
+                            continue;
+                        }
                         if s.as_rule() == Rule::sel_item {
                             let sel_span = self.span(&s);
-                            let mut it = inner(&s);
-                            let name = it
-                                .next()
-                                .map(|i| self.ident(i))
-                                .unwrap_or(self.bad_ident(sel_span));
-                            let sel_alias = it.next().map(|i| self.ident(i));
+                            let mut name = None;
+                            let mut sel_alias = None;
+                            for i in s.clone().into_inner() {
+                                if self.note(&i) {
+                                    continue;
+                                }
+                                if i.as_rule() == Rule::ident {
+                                    let ident = self.ident(i);
+                                    if name.is_none() {
+                                        name = Some(ident);
+                                    } else {
+                                        sel_alias = Some(ident);
+                                    }
+                                }
+                            }
                             select.push(ImportSel {
                                 span: sel_span,
-                                name,
+                                name: name.unwrap_or_else(|| self.bad_ident(sel_span)),
                                 alias: sel_alias,
                             });
                         }
                     }
                 },
                 Rule::import_alias => {
-                    if let Some(i) = inner(&c).next() {
+                    if let Some(i) = self.first_child(&c) {
                         alias = Some(self.ident(i));
                     }
                 },
                 Rule::import_cond => {
-                    // The first child is the `kw_if` pair; the condition
-                    // follows it.
-                    if let Some(e) = inner(&c).find(|c| c.as_rule() == Rule::expr_nos) {
+                    // The condition expression follows the `kw_if` pair.
+                    if let Some(e) = self.child_matching(&c, |c| c.as_rule() == Rule::expr_nos) {
                         cond = Some(self.expr(e));
                     }
                 },
@@ -822,11 +902,17 @@ impl Ctx {
         let mut pat = Pattern::Wildcard(span);
         let mut ty = None;
         let mut init = Expr::Invalid(span);
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::local_kw => mutable = c.as_str().starts_with("var"),
                 Rule::local_pat => {
-                    for lp in inner(&c) {
+                    for lp in c.clone().into_inner() {
+                        if self.note(&lp) {
+                            continue;
+                        }
                         match lp.as_rule() {
                             Rule::pattern => pat = self.pattern(lp),
                             Rule::type_expr => ty = Some(self.type_expr(lp)),
@@ -907,13 +993,16 @@ impl Ctx {
         let mut ret = None;
         let mut body = None;
         let mut bind = None;
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::ident => name = Some(self.ident(c)),
                 Rule::generics => generics = self.generics(c),
                 Rule::params => params = self.params(c),
                 Rule::ret_ann => {
-                    if let Some(t) = inner(&c).next() {
+                    if let Some(t) = self.first_child(&c) {
                         ret = Some(self.type_expr(t));
                     }
                 },
@@ -964,14 +1053,20 @@ impl Ctx {
 
     fn generics(&mut self, p: Pair<'_, Rule>) -> Vec<TypeParam> {
         let mut out = Vec::new();
-        for g in inner(&p) {
+        for g in p.clone().into_inner() {
+            if self.note(&g) {
+                continue;
+            }
             if g.as_rule() != Rule::gparam {
                 continue;
             }
             let span = self.span(&g);
             let mut name = None;
             let mut bound = None;
-            for c in inner(&g) {
+            for c in g.clone().into_inner() {
+                if self.note(&c) {
+                    continue;
+                }
                 match c.as_rule() {
                     Rule::ident => name = Some(self.ident(c)),
                     Rule::type_expr => bound = Some(self.type_expr(c)),
@@ -989,7 +1084,10 @@ impl Ctx {
 
     fn params(&mut self, p: Pair<'_, Rule>) -> Vec<Param> {
         let mut out = Vec::new();
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             if c.as_rule() != Rule::param {
                 continue;
             }
@@ -998,7 +1096,10 @@ impl Ctx {
             let mut name = None;
             let mut ty = None;
             let mut default = None;
-            for pc in inner(&c) {
+            for pc in c.clone().into_inner() {
+                if self.note(&pc) {
+                    continue;
+                }
                 match pc.as_rule() {
                     Rule::param_mode => {
                         let mspan = self.span(&pc);
@@ -1012,7 +1113,7 @@ impl Ctx {
                     Rule::ident => name = Some(self.ident(pc)),
                     Rule::type_expr => ty = Some(self.type_expr(pc)),
                     Rule::param_default => {
-                        if let Some(e) = inner(&pc).next() {
+                        if let Some(e) = self.first_child(&pc) {
                             let dspan = self.span(&pc);
                             let value = self.expr(e);
                             default = Some(self.literal_default(value, dspan));
@@ -1068,22 +1169,31 @@ impl Ctx {
         let mut supers = Vec::new();
         let mut members = Vec::new();
         let mut has_body = false;
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::ident => name = Some(self.ident(c)),
                 Rule::generics => generics = self.generics(c),
                 Rule::super_list => {
-                    for t in inner(&c) {
+                    for t in c.clone().into_inner() {
+                        if self.note(&t) {
+                            continue;
+                        }
                         supers.push(self.type_expr(t));
                     }
                 },
                 Rule::struct_body => {
                     has_body = true;
-                    for m in inner(&c) {
+                    for m in c.clone().into_inner() {
+                        if self.note(&m) {
+                            continue;
+                        }
                         match m.as_rule() {
                             Rule::field_member => members.push(StructMember::Field(self.field(m))),
                             Rule::deinit_member => {
-                                if let Some(b) = inner(&m).next() {
+                                if let Some(b) = self.first_child(&m) {
                                     members.push(StructMember::Deinit {
                                         span: self.span(&m),
                                         body: self.block(b),
@@ -1111,7 +1221,10 @@ impl Ctx {
         let span = self.span(&p);
         let mut name = None;
         let mut ty = Type::TypeKw(span);
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 // a declared field name may be a keyword (the reflection
                 // record's `type` member); the wrapper's inner pair is
@@ -1140,12 +1253,18 @@ impl Ctx {
         let mut generics = Vec::new();
         let mut supers = Vec::new();
         let mut cases = Vec::new();
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::ident => name = Some(self.ident(c)),
                 Rule::generics => generics = self.generics(c),
                 Rule::super_list => {
-                    for t in inner(&c) {
+                    for t in c.clone().into_inner() {
+                        if self.note(&t) {
+                            continue;
+                        }
                         supers.push(self.type_expr(t));
                     }
                 },
@@ -1154,20 +1273,29 @@ impl Ctx {
                     let mut cname = None;
                     let mut payload = EnumPayload::None;
                     let mut default = None;
-                    for cc in inner(&c) {
+                    for cc in c.clone().into_inner() {
+                        if self.note(&cc) {
+                            continue;
+                        }
                         match cc.as_rule() {
                             Rule::case_default => default = Some(self.span(&cc)),
                             Rule::ident => cname = Some(self.ident(cc)),
                             Rule::case_tuple => {
                                 let mut types = Vec::new();
-                                for t in inner(&cc) {
+                                for t in cc.clone().into_inner() {
+                                    if self.note(&t) {
+                                        continue;
+                                    }
                                     types.push(self.type_expr(t));
                                 }
                                 payload = EnumPayload::Tuple(types);
                             },
                             Rule::case_struct => {
                                 let mut fields = Vec::new();
-                                for f in inner(&cc) {
+                                for f in cc.clone().into_inner() {
+                                    if self.note(&f) {
+                                        continue;
+                                    }
                                     if f.as_rule() == Rule::field_member {
                                         fields.push(self.field(f));
                                     }
@@ -1198,22 +1326,30 @@ impl Ctx {
 
     fn conv_tag(&mut self, p: Pair<'_, Rule>) -> TagDecl {
         let span = self.span(&p);
-        let name = inner(&p)
-            .find(|c| c.as_rule() == Rule::ident)
-            .map(|c| self.ident(c));
+        let mut name = None;
         let mut payload = EnumPayload::None;
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
+                Rule::ident => name = Some(self.ident(c)),
                 Rule::case_tuple => {
                     let mut types = Vec::new();
-                    for t in inner(&c) {
+                    for t in c.clone().into_inner() {
+                        if self.note(&t) {
+                            continue;
+                        }
                         types.push(self.type_expr(t));
                     }
                     payload = EnumPayload::Tuple(types);
                 },
                 Rule::case_struct => {
                     let mut fields = Vec::new();
-                    for f in inner(&c) {
+                    for f in c.clone().into_inner() {
+                        if self.note(&f) {
+                            continue;
+                        }
                         if f.as_rule() == Rule::field_member {
                             fields.push(self.field(f));
                         }
@@ -1235,7 +1371,10 @@ impl Ctx {
         let mut name = None;
         let mut generics = Vec::new();
         let mut ty = Type::TypeKw(span);
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::ident => name = Some(self.ident(c)),
                 Rule::generics => generics = self.generics(c),
@@ -1257,22 +1396,31 @@ impl Ctx {
         let mut generics = Vec::new();
         let mut supers = Vec::new();
         let mut members = Vec::new();
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::ident => name = Some(self.ident(c)),
                 Rule::generics => generics = self.generics(c),
                 Rule::super_list => {
-                    for t in inner(&c) {
+                    for t in c.clone().into_inner() {
+                        if self.note(&t) {
+                            continue;
+                        }
                         supers.push(self.type_expr(t));
                     }
                 },
                 Rule::member_list => {
-                    for m in inner(&c) {
+                    for m in c.clone().into_inner() {
+                        if self.note(&m) {
+                            continue;
+                        }
                         match m.as_rule() {
                             Rule::assoc_type => {
                                 let mspan = self.span(&m);
-                                let aname = inner(&m)
-                                    .find(|a| a.as_rule() == Rule::ident)
+                                let aname = self
+                                    .child_matching(&m, |a| a.as_rule() == Rule::ident)
                                     .map(|a| self.ident(a));
                                 members.push(TraitMember::AssocType {
                                     span: mspan,
@@ -1329,7 +1477,10 @@ impl Ctx {
             bind: None,
             doc: Vec::new(),
         };
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::ident => {
                     name = Some(self.ident(c));
@@ -1362,11 +1513,14 @@ impl Ctx {
                     }
                 },
                 Rule::member_sig => {
-                    for sc in inner(&c) {
+                    for sc in c.clone().into_inner() {
+                        if self.note(&sc) {
+                            continue;
+                        }
                         match sc.as_rule() {
                             Rule::params => fd.params = self.params(sc),
                             Rule::ret_ann => {
-                                if let Some(t) = inner(&sc).next() {
+                                if let Some(t) = self.first_child(&sc) {
                                     fd.ret = Some(self.type_expr(t));
                                 }
                             },
@@ -1401,14 +1555,20 @@ impl Ctx {
         let mut name = None;
         let mut target = Type::TypeKw(span);
         let mut fns = Vec::new();
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             match c.as_rule() {
                 Rule::generics => generics = self.generics(c),
                 Rule::impl_trait => {
                     let tspan = self.span(&c);
                     let mut path = None;
                     let mut args = Vec::new();
-                    for tc in inner(&c) {
+                    for tc in c.clone().into_inner() {
+                        if self.note(&tc) {
+                            continue;
+                        }
                         match tc.as_rule() {
                             Rule::path => path = Some(self.conv_path(tc)),
                             Rule::type_args_bracket | Rule::type_args_angle => {
@@ -1427,10 +1587,13 @@ impl Ctx {
                 },
                 Rule::type_expr => target = self.type_expr(c),
                 Rule::impl_name => {
-                    name = inner(&c).next().map(|i| self.ident(i));
+                    name = self.first_child(&c).map(|i| self.ident(i));
                 },
                 Rule::impl_body => {
-                    for f in inner(&c) {
+                    for f in c.clone().into_inner() {
+                        if self.note(&f) {
+                            continue;
+                        }
                         match f.as_rule() {
                             Rule::fn_item => fns.push(self.conv_fn(f, false)),
                             // A `const`/`var` member is DS1010 (fn-only
@@ -1475,7 +1638,10 @@ impl Ctx {
         };
         let span = self.span(&p);
         let mut segments = Vec::new();
-        for c in inner(&p) {
+        for c in p.clone().into_inner() {
+            if self.note(&c) {
+                continue;
+            }
             if c.as_rule() == Rule::ident {
                 segments.push(self.ident(c));
             }
@@ -1486,7 +1652,10 @@ impl Ctx {
     fn type_args(&mut self, p: Pair<'_, Rule>) -> Vec<Type> {
         // `type_arg` is a silent wrapper: its children bubble up directly.
         let mut out = Vec::new();
-        for t in inner(&p) {
+        for t in p.clone().into_inner() {
+            if self.note(&t) {
+                continue;
+            }
             match t.as_rule() {
                 Rule::type_expr => out.push(self.type_expr(t)),
                 Rule::string_lit | Rule::raw_hashed | Rule::raw_zero => {
