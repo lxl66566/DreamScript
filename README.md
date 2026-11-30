@@ -121,11 +121,13 @@ vim.lsp.config('ds', { cmd = { 'ds', 'lsp' }, filetypes = { 'ds' } })
 vim.lsp.enable('ds')
 ```
 
+The Visual Studio Code extension lives in [editors/vscode](editors/vscode) (`pnpm package` there builds a `.vsix`; see its README).
+
 ## Repository layout
 
 One Cargo workspace. The pipeline runs ds-parse -> ds-query -> ds-check -> ds-lower -> ds-vm over ds-abi, ds-mod, and ds-diag, with ds-fmt, ds-rt, ds-stdlib, ds-meta, ds-pkg, ds-dsi, ds-lsp, ds-pins, and ds-corpus-path beside them and the `ds` binary in ds-cli. The crate-to-milestone map is in [docs/en/implementation-plan.md](docs/en/implementation-plan.md).
 
-Supporting directories: `conformance/` (the seed corpus, every item with stage expectations and golden outputs; every bug regression lands there), `benchmarks/` (cross-language kernels timed against other interpreters), `examples/`, `fuzz/`.
+Supporting directories: `conformance/` (the seed corpus, every item with stage expectations and golden outputs; every bug regression lands there), `benchmarks/` (cross-language kernels timed against other interpreters), `editors/vscode/` (the editor extension), `examples/`, `fuzz/`.
 
 ## Building and testing
 

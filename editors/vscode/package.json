@@ -1,0 +1,119 @@
+{
+  "name": "dreamscript-vscode",
+  "displayName": "DreamScript",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Language support for DreamScript: DreamScript language server, formatting, and run/dev/repl/test commands",
+  "categories": [
+    "Formatters",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "dreamscript"
+  ],
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lxl66566/DreamScript",
+    "directory": "editors/vscode"
+  },
+  "publisher": "lxl66566",
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "package": "vsce-pnpm package --pnpm --no-dependencies",
+    "fmt": "oxfmt",
+    "lint": "oxlint . && eslint .",
+    "fix": "oxlint --fix . && eslint --fix . && oxfmt",
+    "check": "tsc --noEmit",
+    "verify": "pnpm fmt:check && pnpm lint && pnpm check && pnpm test",
+    "fmt:check": "oxfmt --check",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@lxl66566/eslint-plugin-import-purity": "^0.1.0",
+    "@types/node": "^20.14.0",
+    "@types/vscode": "1.91.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.12.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-import-x": "^4.17.1",
+    "eslint-plugin-perfectionist": "^5.12.1",
+    "eslint-plugin-regexp": "^3.3.1",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.88.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.71.2",
+    "vitest": "^5.0.4",
+    "vsce-pnpm": "^0.1.0"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "dreamscript",
+        "aliases": [
+          "DreamScript"
+        ],
+        "extensions": [
+          ".ds"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "dreamscript",
+        "scopeName": "source.ds",
+        "path": "./syntaxes/dreamscript.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "dreamscript.run",
+        "title": "DreamScript: Run File",
+        "enablement": "editorLangId == dreamscript"
+      },
+      {
+        "command": "dreamscript.dev",
+        "title": "DreamScript: Dev File (watch, recompile, swap)",
+        "enablement": "editorLangId == dreamscript"
+      },
+      {
+        "command": "dreamscript.repl",
+        "title": "DreamScript: Start REPL"
+      },
+      {
+        "command": "dreamscript.test",
+        "title": "DreamScript: Run Package Tests"
+      }
+    ],
+    "configuration": {
+      "title": "DreamScript",
+      "properties": {
+        "dreamscript.serverPath": {
+          "type": "string",
+          "default": "ds",
+          "markdownDescription": "Path to the `ds` binary that serves the language server and runs the commands. A plain name resolves through `PATH`; an absolute or relative path is used as-is."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[dreamscript]": {
+        "editor.insertSpaces": true,
+        "editor.tabSize": 2,
+        "editor.formatOnType": true
+      }
+    }
+  },
+  "activationEvents": [],
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975"
+}

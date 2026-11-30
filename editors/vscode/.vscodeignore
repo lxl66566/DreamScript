@@ -1,0 +1,15 @@
+.editorconfig
+.gitignore
+src/**
+node_modules/**
+coverage/**
+dist/**/*.map
+esbuild.mjs
+eslint.config.js
+.oxlintrc.json
+.oxfmtrc.json
+pnpm-lock.yaml
+pnpm-workspace.yaml
+tsconfig.json
+*.test.ts
+*.vsix

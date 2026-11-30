@@ -1,0 +1,134 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "DreamScript",
+  "scopeName": "source.ds",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#attributes" },
+    { "include": "#raw-strings" },
+    { "include": "#strings" },
+    { "include": "#chars" },
+    { "include": "#numbers" },
+    { "include": "#declarations" },
+    { "include": "#builtin-types" },
+    { "include": "#keywords" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.separator.ds",
+          "match": "^##.*$"
+        },
+        {
+          "name": "comment.block.ds",
+          "begin": "/\\*",
+          "end": "\\*/"
+        },
+        {
+          "name": "comment.line.triple-slash.ds",
+          "match": "///.*$"
+        },
+        {
+          "name": "comment.line.double-slash.ds",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "attributes": {
+      "name": "meta.attribute.ds",
+      "begin": "#\\[",
+      "end": "\\]",
+      "patterns": [
+        {
+          "name": "entity.other.attribute-name.ds",
+          "match": "[a-z_]+(?=\\()"
+        }
+      ]
+    },
+    "raw-strings": {
+      "name": "string.quoted.raw.ds",
+      "begin": "r(#+)?\"",
+      "end": "\"\\1",
+      "contentName": "meta.string-contents.raw.ds"
+    },
+    "strings": {
+      "name": "string.quoted.double.ds",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.ds",
+          "match": "\\\\(u\\{[0-9a-fA-F]{1,6}\\}|[ntr0\\\\\"'$])"
+        },
+        {
+          "name": "meta.interpolation.ds",
+          "match": "\\$\\{[^}]*\\}"
+        },
+        {
+          "name": "meta.interpolation.ds",
+          "match": "\\$[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "chars": {
+      "patterns": [
+        {
+          "name": "constant.character.byte.ds",
+          "match": "b'(\\\\(?:u\\{[0-9a-fA-F]{1,6}\\}|[ntr0\\\\\"'$])|[^'\\\\])'"
+        },
+        {
+          "name": "constant.character.ds",
+          "match": "'(\\\\(?:u\\{[0-9a-fA-F]{1,6}\\}|[ntr0\\\\\"'$])|[^'\\\\])'"
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.ds",
+      "match": "\\b(?:0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|\\d[\\d_]*(?:\\.[\\d_]+)?(?:[eE][+-]?\\d[\\d_]*)?)(?:[iu](?:8|16|32|64|128|size)|f(?:32|64))?"
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.fn.ds" },
+            "2": { "name": "entity.name.function.ds" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum|tag|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.ds" },
+            "2": { "name": "entity.name.type.ds" }
+          }
+        }
+      ]
+    },
+    "builtin-types": {
+      "name": "storage.type.builtin.ds",
+      "match": "\\b(?:int|float|bool|string|bytes|char|byte|u32|never)\\b"
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.ds",
+          "match": "\\b(?:if|else|match|is|while|for|in|break|continue|return|spawn|nursery|comptime|defer)\\b"
+        },
+        {
+          "name": "keyword.other.ds",
+          "match": "\\b(?:const|var|fn|as|struct|enum|tag|type|trait|impl|pub|extern|mut|move|platform|import)\\b"
+        },
+        {
+          "name": "constant.language.ds",
+          "match": "\\b(?:true|false)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.ds",
+      "match": "\\+%|\\*%|-%|<<|>>|<=|>=|==|!=|::|=>|[-+*/%&|^!<>?.=~]"
+    }
+  }
+}

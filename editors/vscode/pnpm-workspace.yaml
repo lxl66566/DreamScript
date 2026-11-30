@@ -1,0 +1,7 @@
+allowBuilds:
+  '@vscode/vsce': true
+  '@vscode/vsce-sign': true
+  esbuild: true
+  unrs-resolver: true
+minimumReleaseAgeExclude:
+  - '@lxl66566/eslint-plugin-import-purity@0.1.0'
