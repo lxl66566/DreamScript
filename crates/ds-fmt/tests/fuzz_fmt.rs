@@ -5,18 +5,14 @@
 //! insertions) and raw grammar-shaped noise — through the formatter's
 //! acceptance gates: the formatted output parses, `fmt(fmt(x)) ==
 //! fmt(x)`, the re-parsed AST keeps its shape (the shared probe), and
-//! the blank-line budget holds. A mutation that no longer parses is
+//! the blank-line and comment budgets hold. A mutation that no longer parses is
 //! skipped (the leg feeds the formatter garbage, not new syntax); a
 //! source that parses must hold every gate. The seed is a constant, so a
 //! failure reproduces.
 //!
-//! The comment budget runs only over sources without `///`: the leg
-//! found the formatter duplicating a doc run above a one-line field list
-//! inside a multi-line enum payload (grammar-reachable, tracked by the
-//! ignored regression test below), and until that closes the budget
-//! assertion would fire on every doc-carrying mutation of that class
-//! instead of surfacing new finds. The curated suites
-//! (`corpus.rs`, `generated.rs`) keep the full comment budget.
+//! The comment budget's own find rides below: the leg once caught the
+//! formatter duplicating a doc run above a one-line field list inside a
+//! multi-line enum payload, and the pinned input stays as the regression.
 
 mod common;
 
@@ -144,15 +140,11 @@ fn hold_gates(name: &str, src: &str) -> bool {
         a.blanks, b.blanks,
         "{name}: blank-line budget changed between elements\n--- src:\n{src}\n--- output:\n{once}"
     );
-    // the comment budget skips doc-carrying sources while the doc-run
-    // duplication find stays open (see the header and the ignored test)
-    if !src.contains("///") {
-        assert_eq!(
-            a.comments, b.comments,
-            "{name}: comment budget changed (dropped, invented, or moved across \
-             declarations)\n--- src:\n{src}\n--- output:\n{once}"
-        );
-    }
+    assert_eq!(
+        a.comments, b.comments,
+        "{name}: comment budget changed (dropped, invented, or moved across declarations)\n--- \
+         src:\n{src}\n--- output:\n{once}"
+    );
     true
 }
 
@@ -198,12 +190,11 @@ fn mutated_and_noise_inputs_hold_the_gates() {
 }
 
 /// The leg's find, pinned: a doc run above a one-line field list inside a
-/// multi-line enum payload prints once per field (the parse files the run
-/// into every field slot of the shared line, and the multi-line payload
-/// print renders each slot's site). Grammar-reachable without any
-/// mutation; remove the ignore when the formatter owns the run once.
+/// multi-line enum payload printed once per field, because the parse files
+/// the run into every field slot of the shared line and the multi-line
+/// payload print rendered each slot. Each doc line prints exactly once
+/// since; the input stays as the regression pin.
 #[test]
-#[ignore = "open find: doc run duplicated over a one-line field list in a multi-line enum payload"]
 fn doc_run_over_hybrid_payload_duplicated() {
     common::check(
         "doc_hybrid",

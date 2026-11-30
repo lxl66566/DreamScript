@@ -86,6 +86,14 @@ const SOURCE: &str = concat!(
     "}\n",
 );
 
+// The analysis surface owns the package behind an Arc: the checked
+// tables stay host-side inside one thread, so the Arc is the API's own
+// stable handle, never a thread share.
+#[allow(clippy::arc_with_non_send_sync)]
+fn shared_package(package: ds_check::resolve::Package) -> Arc<ds_check::resolve::Package> {
+    Arc::new(package)
+}
+
 /// Builds the module once per test VM: parse -> link over the member
 /// surface -> check -> lower -> write -> read back -> install. Both
 /// native tables must precede the loader's install (pool FuncRefs
@@ -305,7 +313,7 @@ fn build_vm() -> (Vm, Lowered) {
     let analyzed = ds_check::type_of::analyze_resolved(
         &files,
         std::slice::from_ref(&ast).into(),
-        Arc::new(package),
+        shared_package(package),
         resolutions.into(),
         Vec::<Diagnostic>::new(),
         Arc::default(),
@@ -544,7 +552,7 @@ fn build_trait_vm() -> (Vm, Lowered) {
     let analyzed = ds_check::type_of::analyze_resolved(
         &files,
         std::slice::from_ref(&ast).into(),
-        Arc::new(package),
+        shared_package(package),
         resolutions.into(),
         Vec::<Diagnostic>::new(),
         Arc::default(),
@@ -777,7 +785,7 @@ fn build_default_vm() -> (Vm, Lowered) {
     let analyzed = ds_check::type_of::analyze_resolved(
         &files,
         std::slice::from_ref(&ast).into(),
-        Arc::new(package),
+        shared_package(package),
         resolutions.into(),
         Vec::<Diagnostic>::new(),
         Arc::default(),
@@ -1074,7 +1082,7 @@ fn build_union_vm() -> (Vm, Lowered) {
     let analyzed = ds_check::type_of::analyze_resolved(
         &files,
         std::slice::from_ref(&ast).into(),
-        Arc::new(package),
+        shared_package(package),
         resolutions.into(),
         Vec::<Diagnostic>::new(),
         Arc::default(),
@@ -1305,7 +1313,7 @@ fn build_union_default_vm() -> (Vm, Lowered) {
     let analyzed = ds_check::type_of::analyze_resolved(
         &files,
         std::slice::from_ref(&ast).into(),
-        Arc::new(package),
+        shared_package(package),
         resolutions.into(),
         Vec::<Diagnostic>::new(),
         Arc::default(),

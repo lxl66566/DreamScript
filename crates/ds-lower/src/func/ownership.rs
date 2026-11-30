@@ -244,9 +244,9 @@ impl FnLower<'_, '_, '_> {
         let mut claims = Vec::new();
         for site in sites {
             claims.extend(self.claim_from_site(
-                site,
+                &site,
                 std::slice::from_ref(&atom),
-                shape.clone(),
+                &shape,
                 span,
             )?);
         }
@@ -262,7 +262,7 @@ impl FnLower<'_, '_, '_> {
         let members = self.members(ty).to_vec();
         let mut claims = Vec::new();
         for site in sites {
-            claims.extend(self.claim_from_site(site, &members, shape.clone(), span)?);
+            claims.extend(self.claim_from_site(&site, &members, &shape, span)?);
         }
         Ok(claims)
     }
@@ -273,9 +273,9 @@ impl FnLower<'_, '_, '_> {
     /// tag), the value's whole span otherwise.
     fn claim_from_site(
         &mut self,
-        site: ClaimSite,
+        site: &ClaimSite,
         members: &[TypeId],
-        shape: Rc<Shape>,
+        shape: &Rc<Shape>,
         span: Span,
     ) -> Result<Option<DeinitClaim>, LowerError> {
         // The hook's address: a linked producer's own synthesized body
@@ -316,8 +316,8 @@ impl FnLower<'_, '_, '_> {
         // hands it to the channel native beside the payload span
         // The claim's own layout: the value's shape, or the union the
         // claim's own field lays out when the claim anchors a field.
-        let layout = match &*shape {
-            Shape::Union(_) => shape.clone(),
+        let layout = match &**shape {
+            Shape::Union(_) => Rc::clone(shape),
             _ if site.nested => {
                 let [only] = members else {
                     return Err(LowerError::unsupported(
@@ -335,7 +335,7 @@ impl FnLower<'_, '_, '_> {
                 })?;
                 Rc::new(self.shapes.members_shape(&members, 0)?)
             },
-            _ => shape.clone(),
+            _ => Rc::clone(shape),
         };
         let (offset, hook, staged): (u8, Hook, Rc<[SlotType]>) = if site.element {
             // The claim anchors the claimed value's own word inside the
@@ -451,8 +451,8 @@ impl FnLower<'_, '_, '_> {
     /// word, so the rows compose; a value declaring its own deinit still
     /// refuses a nested union field beside its whole-span hook.
     fn deinit_member(&mut self, ty: Ty, span: Span) -> Result<Vec<ClaimSite>, LowerError> {
-        let own = self.claim_member_in(self.members(ty), span)?;
-        let nested = self.nested_claim_fields(ty, span)?;
+        let own = self.claim_member_in(self.members(ty))?;
+        let nested = self.nested_claim_fields(ty)?;
         Self::resolve_claim_sites(own, nested, span)
     }
 
@@ -485,7 +485,7 @@ impl FnLower<'_, '_, '_> {
         let mut nested = Vec::new();
         let shape = self.shapes.atom_shape(atom)?;
         if let Shape::Struct(s) | Shape::Tuple(s) = &*shape {
-            self.nested_fields_of(atom, &s.fields, span, &mut nested)?;
+            self.nested_fields_of(atom, &s.fields, &mut nested)?;
         }
         Self::resolve_claim_sites(own, nested, span)
     }
@@ -518,11 +518,7 @@ impl FnLower<'_, '_, '_> {
     /// reserves each deinit member's span exclusively, so two such
     /// members anchor disjoint words), and every other member's deinit
     /// elements anchor their own payload words beside it.
-    fn claim_member_in(
-        &mut self,
-        members: &[TypeId],
-        span: Span,
-    ) -> Result<Vec<ClaimSite>, LowerError> {
+    fn claim_member_in(&mut self, members: &[TypeId]) -> Result<Vec<ClaimSite>, LowerError> {
         let mut found = Vec::new();
         for atom in members {
             let before = found.len();
@@ -542,7 +538,7 @@ impl FnLower<'_, '_, '_> {
                 });
                 continue;
             }
-            for (def, offset, slots) in self.atom_claim_multi(*atom, span)? {
+            for (def, offset, slots) in self.atom_claim_multi(*atom)? {
                 found.push(ClaimSite {
                     def,
                     member: *atom,
@@ -583,7 +579,6 @@ impl FnLower<'_, '_, '_> {
     fn atom_claim_multi(
         &mut self,
         atom: TypeId,
-        span: Span,
     ) -> Result<Vec<(DefId, u8, Vec<SlotType>)>, LowerError> {
         if self.shapes.atom_declares_deinit(atom) {
             let Some(def) = self.member_def(atom) else {
@@ -603,7 +598,7 @@ impl FnLower<'_, '_, '_> {
                 }
                 let mut found = Vec::new();
                 for (field, element) in s.fields.iter().zip(elements) {
-                    for (def, offset, slots) in self.atom_claim_multi(element, span)? {
+                    for (def, offset, slots) in self.atom_claim_multi(element)? {
                         found.push((def, span_offset(field.word, offset)?, slots));
                     }
                 }
@@ -621,7 +616,7 @@ impl FnLower<'_, '_, '_> {
                     if self.shapes.tuple_atom_elements(*only).is_none() {
                         continue;
                     }
-                    for (def, offset, slots) in self.atom_claim_multi(*only, span)? {
+                    for (def, offset, slots) in self.atom_claim_multi(*only)? {
                         found.push((def, span_offset(field.word, offset)?, slots));
                     }
                 }
@@ -635,7 +630,7 @@ impl FnLower<'_, '_, '_> {
     /// the field's word offset from the value's base. A value lays its own
     /// fields at consecutive words; a union lays every member's payload
     /// past the tag word, so a union member's field is never at the base.
-    fn nested_claim_fields(&mut self, ty: Ty, span: Span) -> Result<Vec<ClaimSite>, LowerError> {
+    fn nested_claim_fields(&mut self, ty: Ty) -> Result<Vec<ClaimSite>, LowerError> {
         let shape = self.shapes.shape(ty)?;
         let mut found = Vec::new();
         match &*shape {
@@ -643,11 +638,11 @@ impl FnLower<'_, '_, '_> {
                 let [only] = self.members(ty) else {
                     return Ok(Vec::new());
                 };
-                self.nested_fields_of(*only, &s.fields, span, &mut found)?;
+                self.nested_fields_of(*only, &s.fields, &mut found)?;
             },
             Shape::Union(u) => {
                 for member in &u.members {
-                    self.nested_fields_of(member.atom, &member.fields, span, &mut found)?;
+                    self.nested_fields_of(member.atom, &member.fields, &mut found)?;
                 }
             },
             Shape::Word(_) => {},
@@ -661,7 +656,6 @@ impl FnLower<'_, '_, '_> {
         &mut self,
         atom: TypeId,
         fields: &[MemberField],
-        span: Span,
         found: &mut Vec<ClaimSite>,
     ) -> Result<(), LowerError> {
         for (index, field) in fields.iter().enumerate() {
@@ -673,7 +667,7 @@ impl FnLower<'_, '_, '_> {
             if members.len() < 2 {
                 continue;
             }
-            for site in self.claim_member_in(&members, span)? {
+            for site in self.claim_member_in(&members)? {
                 found.push(ClaimSite {
                     field_word: field.word,
                     field: index,

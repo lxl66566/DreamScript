@@ -921,7 +921,10 @@ impl FileResolver<'_> {
     }
 
     /// A brace-construction head `user { ... }`: the type namespace
-    /// only; longer paths are module paths.
+    /// only; a two-segment case-label pair takes the qualified label
+    /// route (the checker answers the cross-spelling — a case
+    /// constructs by call form), every other qualified head is a module
+    /// path.
     fn ctor_path_use(&mut self, path: &Path) {
         match path.segments.as_slice() {
             [only] => {
@@ -937,17 +940,38 @@ impl FileResolver<'_> {
                     self.unknown_name_at(only, candidates, "struct");
                 }
             },
-            _ => {
-                self.diags.push(
-                    Diagnostic::error(
-                        ErrorCode::UnresolvedName,
-                        "qualified struct literals resolve through imports, which land with \
-                         modules [G4]",
+            [head, tail] => {
+                if let Some(def) = self
+                    .package
+                    .lookup_type_in(self.file, &head.name)
+                    .or_else(|| self.package.foreign_type_def(&head.name))
+                    && matches!(
+                        self.package.def(def).kind,
+                        DefKind::Tag | DefKind::Case | DefKind::Enum | DefKind::TypeAlias
                     )
-                    .with_primary(path.span, "qualified constructor path"),
-                );
+                {
+                    self.qualified_label_use(def, head, tail);
+                } else {
+                    self.qualified_ctor_refusal(path);
+                }
+            },
+            _ => {
+                self.qualified_ctor_refusal(path);
             },
         }
+    }
+
+    /// The module-path refusal a brace form's qualified head keeps
+    /// outside the case-label route: a struct constructs by its own
+    /// bare name.
+    fn qualified_ctor_refusal(&mut self, path: &Path) {
+        self.diags.push(
+            Diagnostic::error(
+                ErrorCode::UnresolvedName,
+                "qualified struct literals resolve through imports, which land with modules [G4]",
+            )
+            .with_primary(path.span, "qualified constructor path"),
+        );
     }
 
     /// A UFCS dot-call's method position: free functions first, then
@@ -1387,6 +1411,7 @@ impl FileResolver<'_> {
                         let routed = self
                             .package
                             .lookup_type_in(self.file, &head.name)
+                            .or_else(|| self.package.foreign_type_def(&head.name))
                             .is_some_and(|def| self.qualified_label_use(def, head, tail));
                         if !routed {
                             self.diags.push(
@@ -1597,6 +1622,7 @@ impl FileResolver<'_> {
                     .package
                     .lookup_type_in(self.file, &head.name)
                     .or_else(|| self.import_type_binding(&head.name))
+                    .or_else(|| self.package.foreign_type_def(&head.name))
                 {
                     if self.package.def(def).kind == DefKind::Enum {
                         self.def_use(head.span, def);
@@ -1673,7 +1699,8 @@ impl FileResolver<'_> {
 
     /// The qualified `type::label` routing: a type-family head
     /// (tag, case, enum, alias) routes its label to the declaring
-    /// declaration the HEAD's own file names — the escape hatch the bare
+    /// declaration the HEAD's own file names — a linked head answers
+    /// through the foreign rows instead — the escape hatch the bare
     /// label's ambiguity refusal points at. Membership in the head's set
     /// is the checker's universe work, never the resolver's. Returns
     /// whether the pair took the route (the caller keeps its own
@@ -1696,6 +1723,18 @@ impl FileResolver<'_> {
             .or_else(|| self.package.lookup_type_in(head_file, &tail.name))
             .filter(|&d| matches!(self.package.def(d).kind, DefKind::Tag | DefKind::Case))
         {
+            self.def_use(tail.span, label_def);
+        } else if let Some(label_def) = self
+            .package
+            .foreign_type_def(&tail.name)
+            .filter(|&d| matches!(self.package.def(d).kind, DefKind::Tag | DefKind::Case))
+            .filter(|&d| self.package.def(d).vis.exported())
+        {
+            // a linked head's own label families ride the foreign rows
+            // beside their enum or tag family: the label answers by its
+            // registered def, the same record the selection import
+            // binds, and the checker's membership verdict stays the
+            // only other gate
             self.def_use(tail.span, label_def);
         } else {
             self.unknown_name(tail, self.shadowing_candidates());

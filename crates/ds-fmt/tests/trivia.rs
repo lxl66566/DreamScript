@@ -113,6 +113,13 @@ fn member_and_field_docs_print_where_they_stood() {
         fmt_once("t.ds", "enum shape {\npoint {\n/// radius\nr: int\n}\n}\n"),
         "enum shape {\n  point {\n    /// radius\n    r: int\n  }\n}\n"
     );
+    // The run above a one-line member list attaches to every member on
+    // the shared line; the expanded print renders it once, above the
+    // first member.
+    assert_eq!(
+        fmt_once("t.ds", "struct point {\n/// shared\nx: int, y: int\n}\n"),
+        "struct point {\n  /// shared\n  x: int\n  y: int\n}\n"
+    );
     // A multi-line doc block keeps its whole run above the member.
     assert_eq!(
         fmt_once(
@@ -252,6 +259,15 @@ fn one_line_payload_case_docs_print_on_their_cases() {
             "enum shape {\n/// the case's\npoint {\nr: int\n}\n}\n"
         ),
         "enum shape {\n  /// the case's\n  point {\n    r: int\n  }\n}\n"
+    );
+    // A field sharing the case's line claims the case's run in its slot
+    // too; the case site prints first and the field drops the duplicate.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "enum shape {\n/// the case's\npoint { x: int\n}\n}\n"
+        ),
+        "enum shape {\n  /// the case's\n  point {\n    x: int\n  }\n}\n"
     );
     // The in-place placement round-trips idempotently.
     let once = fmt_once(

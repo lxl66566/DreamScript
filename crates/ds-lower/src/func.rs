@@ -1007,10 +1007,6 @@ pub(crate) fn seed_replay(
     types: &mut crate::types::Types<'_>,
     plan: &mut Plan,
 ) -> Result<(), LowerError> {
-    let rows = analyzed.package.linked_templates();
-    if rows.is_empty() {
-        return Ok(());
-    }
     // Decode first, so a nested replayed callee's demands read a
     // complete body list: the walk below iterates to its own fixpoint
     // over the decoded trees.
@@ -1020,6 +1016,23 @@ pub(crate) fn seed_replay(
         lambda: Expr,
         replay: Rc<ReplayBody>,
         bounds: Rc<HashMap<String, HashSet<TraitId>>>,
+    }
+    // The runtime-evidence demands: the same propagation walk an
+    // own-package body takes, over the decoded trees, iterated until no
+    // body's list grows (a nested replayed callee's own list feeds the
+    // caller's).
+    struct DemandBody<'a> {
+        id: BodyId,
+        res: Resolutions,
+        replay: Rc<ReplayBody>,
+        bounds: Rc<HashMap<String, HashSet<TraitId>>>,
+        /// The decoded lambda's own block: the trees live in `decoded`,
+        /// which outlives the propagation.
+        expr: &'a Expr,
+    }
+    let rows = analyzed.package.linked_templates();
+    if rows.is_empty() {
+        return Ok(());
     }
     let mut decoded: Vec<Decoded> = Vec::with_capacity(rows.len());
     for (def, row, files) in rows {
@@ -1070,19 +1083,8 @@ pub(crate) fn seed_replay(
             bounds: Rc::new(crate::fn_bounds(*def, analyzed)),
         });
     }
-    // The runtime-evidence demands: the same propagation walk an
-    // own-package body takes, over the decoded trees, iterated until no
-    // body's list grows (a nested replayed callee's own list feeds the
-    // caller's).
-    struct DemandBody<'a> {
-        id: BodyId,
-        res: Resolutions,
-        replay: Rc<ReplayBody>,
-        bounds: Rc<HashMap<String, HashSet<TraitId>>>,
-        /// The decoded lambda's own block: the trees live in `decoded`,
-        /// which outlives the propagation.
-        expr: &'a Expr,
-    }
+    // The runtime-evidence demands iterate over `decoded` to a
+    // fixpoint below; `DemandBody` names one row that walk carries.
     let bodies: Vec<DemandBody> = decoded
         .iter()
         .filter(|body| !body.bounds.is_empty())
@@ -1172,6 +1174,47 @@ fn replay_refusal(name: &str, refused: ds_dsi::RecordsError) -> LowerError {
     }
 }
 
+/// One type's variable atoms' names, walked member-first for a
+/// signature or application's own order.
+fn walk_ty(universe: &ds_check::Universe, ty: Ty, out: &mut ds_dsi::VarMap) {
+    for &atom in universe.members(ty) {
+        walk_atom(universe, atom, out);
+    }
+}
+
+/// One atom's variable atoms' names: a variable atom names itself; an
+/// application's arguments and a tuple's elements walk in their own
+/// order.
+fn walk_atom(universe: &ds_check::Universe, atom: TypeId, out: &mut ds_dsi::VarMap) {
+    if crate::shape::is_var_atom(universe, atom)
+        && let Some(name) = crate::shape::var_param_name(universe, atom)
+    {
+        out.insert(name, atom);
+    }
+    let Ok(decl) = universe.atom_decl(atom) else {
+        return;
+    };
+    match &decl.kind {
+        AtomKind::Apply(_, args) => {
+            for &arg in args {
+                walk_ty(universe, arg, out);
+            }
+        },
+        AtomKind::Tuple(elements) => {
+            for &element in elements {
+                walk_atom(universe, element, out);
+            }
+        },
+        AtomKind::FnSig(params, ret) => {
+            for &param in params {
+                walk_ty(universe, param, out);
+            }
+            walk_ty(universe, *ret, out);
+        },
+        _ => {},
+    }
+}
+
 /// The replayed body's own parameter names to this compile's minted
 /// variable atoms: the def type the checker minted over the foreign
 /// signature carries them, and the decode resolves the producer's
@@ -1184,40 +1227,6 @@ fn replay_vars(analyzed: &Analyzed, def: DefId) -> ds_dsi::VarMap {
         return out;
     };
     let universe = &analyzed.decls.universe;
-    fn walk_ty(universe: &ds_check::Universe, ty: Ty, out: &mut ds_dsi::VarMap) {
-        for &atom in universe.members(ty) {
-            walk_atom(universe, atom, out);
-        }
-    }
-    fn walk_atom(universe: &ds_check::Universe, atom: TypeId, out: &mut ds_dsi::VarMap) {
-        if crate::shape::is_var_atom(universe, atom)
-            && let Some(name) = crate::shape::var_param_name(universe, atom)
-        {
-            out.insert(name, atom);
-        }
-        let Ok(decl) = universe.atom_decl(atom) else {
-            return;
-        };
-        match &decl.kind {
-            AtomKind::Apply(_, args) => {
-                for &arg in args {
-                    walk_ty(universe, arg, out);
-                }
-            },
-            AtomKind::Tuple(elements) => {
-                for &element in elements {
-                    walk_atom(universe, element, out);
-                }
-            },
-            AtomKind::FnSig(params, ret) => {
-                for &param in params {
-                    walk_ty(universe, param, out);
-                }
-                walk_ty(universe, *ret, out);
-            },
-            _ => {},
-        }
-    }
     if let Some((params, ret)) = fn_sig_of(universe, fn_ty) {
         for &param in params {
             walk_ty(universe, param, &mut out);

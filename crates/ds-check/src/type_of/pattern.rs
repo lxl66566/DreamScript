@@ -6,24 +6,45 @@ use super::*;
 
 impl Bodies<'_> {
     /// One match-arm pattern against a scrutinee type: the atoms it
-    /// covers plus its binder tuples `(name, span, ty)` from the same
-    /// walk.
+    /// covers, its binder tuples `(name, span, ty)` from the same
+    /// walk, and whether the arm can fail at run — a payload
+    /// sub-pattern covering its field type only partially slides the
+    /// value to the next arm like a literal test.
     pub(crate) fn pattern_cover(
         &mut self,
         pat: &Pattern,
         scrut: Ty,
         ann: Option<&Type>,
-    ) -> (Vec<TypeId>, Vec<(String, Span, Ty)>) {
+    ) -> (Vec<TypeId>, Vec<(String, Span, Ty)>, bool) {
         let mut covered = Vec::new();
         let mut binders = Vec::new();
-        self.pattern_walk(pat, scrut, ann, &mut covered, &mut binders, 0, true);
-        (covered, binders)
+        let mut failing = false;
+        self.pattern_walk(
+            pat,
+            scrut,
+            ann,
+            &mut covered,
+            &mut binders,
+            &mut failing,
+            0,
+            true,
+        );
+        (covered, binders, failing)
     }
 
     /// Binds one declaration pattern's binders into the current scope.
     pub(crate) fn bind_pattern(&mut self, pat: &Pattern, scrut: Ty, mutable: bool) {
         let mut binders = Vec::new();
-        self.pattern_walk(pat, scrut, None, &mut Vec::new(), &mut binders, 0, false);
+        self.pattern_walk(
+            pat,
+            scrut,
+            None,
+            &mut Vec::new(),
+            &mut binders,
+            &mut false,
+            0,
+            false,
+        );
         for (_, span, ty) in binders {
             self.bind_local(span, Binding { ty, mutable });
         }
@@ -36,7 +57,16 @@ impl Bodies<'_> {
         scrut: Ty,
     ) -> Vec<(String, Option<DefId>, Ty)> {
         let mut binders = Vec::new();
-        self.pattern_walk(pat, scrut, None, &mut Vec::new(), &mut binders, 0, false);
+        self.pattern_walk(
+            pat,
+            scrut,
+            None,
+            &mut Vec::new(),
+            &mut binders,
+            &mut false,
+            0,
+            false,
+        );
         binders
             .into_iter()
             .map(|(name, _, ty)| {
@@ -47,7 +77,9 @@ impl Bodies<'_> {
     }
 
     /// One pattern walk: coverage accumulates into `covered`, binder
-    /// tuples `(name, span, ty)` into `binders`. `depth` guards against
+    /// tuples `(name, span, ty)` into `binders`. `failing` reports a
+    /// run-failing sub-position test — a payload sub-pattern covering
+    /// its field type only partially. `depth` guards against
     /// pathological or-pattern nesting. `arm` marks a test position
     /// (match arms); declarations keep every identifier a binding.
     pub(crate) fn pattern_walk(
@@ -57,6 +89,7 @@ impl Bodies<'_> {
         ann: Option<&Type>,
         covered: &mut Vec<TypeId>,
         binders: &mut Vec<(String, Span, Ty)>,
+        failing: &mut bool,
         depth: usize,
         arm: bool,
     ) {
@@ -126,16 +159,40 @@ impl Bodies<'_> {
                                 .with_primary(*span, "wrong arity"),
                             );
                         }
+                        // The payload sub-pattern's atoms are
+                        // members of the payload's own type, never the
+                        // scrutinee's: walking them into the arm's
+                        // covered set would subtract a payload member
+                        // from the match's remainder, so later arms
+                        // diagnose against a corrupted remainder. The
+                        // arm's cover is its own case decision, taken
+                        // below; binder tuples still thread.
                         for (sub, field_ty) in args.iter().zip(fields.iter()) {
+                            let mut sub_covered = Vec::new();
                             self.pattern_walk(
                                 sub,
                                 *field_ty,
                                 None,
-                                covered,
+                                &mut sub_covered,
                                 binders,
+                                failing,
                                 depth + 1,
                                 arm,
                             );
+                            // A sub-pattern covering its field type's
+                            // every member atom matches every payload
+                            // value; a partial cover is a tag test that
+                            // can fail at run, sliding the value to the
+                            // next arm like a literal test.
+                            if !self
+                                .decls
+                                .universe
+                                .members(*field_ty)
+                                .iter()
+                                .all(|member| sub_covered.contains(member))
+                            {
+                                *failing = true;
+                            }
                         }
                         self.case_cover(*span, atom, &members, scrut, covered);
                     },
@@ -216,9 +273,22 @@ impl Bodies<'_> {
                                 None,
                                 &mut field_covered,
                                 binders,
+                                failing,
                                 depth + 1,
                                 arm,
                             );
+                            // The same run-failing rule as a case
+                            // payload: a field sub-pattern covering its
+                            // field type only partially can fail at run.
+                            if !self
+                                .decls
+                                .universe
+                                .members(scrut_field)
+                                .iter()
+                                .all(|member| field_covered.contains(member))
+                            {
+                                *failing = true;
+                            }
                         },
                         None => binders.push((
                             name.name.clone(),
@@ -236,7 +306,16 @@ impl Bodies<'_> {
                 trailing_comma,
             } => {
                 if pats.len() == 1 && !trailing_comma {
-                    self.pattern_walk(&pats[0], scrut, ann, covered, binders, depth + 1, arm);
+                    self.pattern_walk(
+                        &pats[0],
+                        scrut,
+                        ann,
+                        covered,
+                        binders,
+                        failing,
+                        depth + 1,
+                        arm,
+                    );
                     return;
                 }
                 if !arm && members.len() != 1 {
@@ -276,6 +355,7 @@ impl Bodies<'_> {
                                 None,
                                 covered,
                                 binders,
+                                failing,
                                 depth + 1,
                                 arm,
                             );
@@ -307,6 +387,7 @@ impl Bodies<'_> {
                         None,
                         &mut sub_covered,
                         &mut sub_binders,
+                        failing,
                         depth + 1,
                         arm,
                     );

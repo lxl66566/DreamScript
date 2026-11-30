@@ -83,7 +83,7 @@ impl FnLower<'_, '_, '_> {
                 // in-place CALLS plus return by the callee word's own
                 // proof, so it reports a transfer like a local binding's.
                 self.replay()
-                    .is_some_and(|recs| recs.field_calls.contains(&call_span))
+                    .is_some_and(|recs| recs.field_calls.contains(call_span))
                     || self.analyzed.checked.field_calls.contains(call_span)
                     || match self.res().get(name.span) {
                         Some(Res::Dot(DotRes::Free { func, .. })) => {

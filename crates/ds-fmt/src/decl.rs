@@ -12,10 +12,11 @@
 //!   (block-bodied followers).
 //! - an attached member/field `///` doc run renders immediately above its member at the member's
 //!   indent, and an enum case recovers its run from the item's deep trivia by the same rule (a bare
-//!   or tuple case carries no parse-layer slot; a struct payload's field slots never hold the run
-//!   above the case — a one-line payload claims it in every slot its print has no site for, and a
-//!   multi-line payload opens on the case's line so a field's run sits below it); every other
-//!   interior comment keeps the item-trailing migration.
+//!   or tuple case carries no parse-layer slot; the run above a case belongs to its case — the case
+//!   site prints before the payload's field sites, so a field sharing the case's line drops the
+//!   same claim). The run above a one-line member/field list attaches to every entry on the shared
+//!   line, so a doc line another site already printed drops: each doc line prints exactly once.
+//!   Every other interior comment keeps the item-trailing migration.
 
 use ds_diag::Span;
 use ds_parse::{
@@ -242,8 +243,14 @@ fn write_struct(ctx: &Ctx, out: &mut String, base: usize, s: &StructDecl) {
 
 /// One attached member/field doc run, printed where it stood: each line
 /// verbatim at the member's own indent, immediately above the member.
+/// The run above a one-line member/field list attaches to every entry on
+/// the shared line, so a line another site already printed drops here —
+/// each doc line prints exactly once.
 fn push_doc(ctx: &Ctx, out: &mut String, indent: usize, doc: &[Trivia]) {
     for t in doc {
+        if !ctx.claim_doc(t.span) {
+            continue;
+        }
         push_indent(out, indent);
         ctx.push_verbatim(out, t.span);
         out.push('\n');
@@ -277,15 +284,12 @@ pub(crate) fn is_member_doc(kind: &ItemKind, span: Span) -> bool {
 /// immediately above its case, recovered from the item's deep trivia by
 /// the parse layer's own member rule — the contiguous own-line `///` lines
 /// ending directly above the case. A bare or tuple case carries no
-/// parse-layer doc slot, so the recovery is its only home. A struct
-/// payload's fields hold the slots, but no field slot holds the run above
-/// the case: a one-line payload shares the case's line with its fields
-/// (every field slot claims the run while the one-line payload print has
-/// no field-doc site to render it), and a multi-line payload opens on the
-/// case's line (a field's run sits directly above the field's own line,
-/// below the case's), so the case claims the run in both shapes. One
-/// entry per case, in case order; the tail migration skips exactly these
-/// trivia.
+/// parse-layer doc slot, so the recovery is its only home; a struct
+/// payload's field slots claim only runs above the fields' own lines, so
+/// the run above the case is the case's in every payload shape — when a
+/// field shares the case's line, its slot claims the same run anyway, but
+/// the case site prints first and the duplicate drops. One entry per case,
+/// in case order; the tail migration skips exactly these trivia.
 pub(crate) fn enum_case_docs(ctx: &Ctx, e: &EnumDecl, deep: &[Trivia]) -> Vec<Vec<Trivia>> {
     let mut docs = Vec::with_capacity(e.cases.len());
     for c in &e.cases {

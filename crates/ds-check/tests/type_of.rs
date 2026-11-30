@@ -406,6 +406,120 @@ fn a_value_tested_member_arm_covers_nothing() {
     ));
 }
 
+/// A nested case pattern inside an enum-payload arm resolves against
+/// the payload's own type: its coverage stays inside the payload — a
+/// partial case test is a run-failing tag test like a literal, closing
+/// no outer atom and leaving the later arms the full remainder — so
+/// the foreign-case refusal names the payload type, a tested payload
+/// arm needs a later settling arm, and both nested spellings beside a
+/// settling arm check clean.
+#[test]
+fn nested_case_payload_arms_resolve_the_payloads_own_type() {
+    // the settling spellings: a tested payload arm beside a no-test
+    // payload arm closes the case; both spellings accepted
+    clean(concat!(
+        "enum inner { duo, mono }\n",
+        "enum bar { foo(inner), baz }\n",
+        "fn f(x: bar) -> int {\n",
+        "  match x {\n",
+        "    foo(inner::duo) => 1,\n",
+        "    foo(v) => 2,\n",
+        "    baz => 3,\n",
+        "  }\n",
+        "}\n",
+    ));
+    clean(concat!(
+        "enum inner { duo, mono }\n",
+        "enum bar { foo(inner), baz }\n",
+        "fn f(x: bar) -> int {\n",
+        "  match x {\n",
+        "    foo(duo) => 1,\n",
+        "    foo(_) => 2,\n",
+        "    baz => 3,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a full case-set or-pattern in the payload matches every payload
+    // value, so it closes the outer atom by itself
+    clean(concat!(
+        "enum inner { duo, mono }\n",
+        "enum bar { foo(inner), baz }\n",
+        "fn f(x: bar) -> int {\n",
+        "  match x {\n",
+        "    foo(duo | mono) => 1,\n",
+        "    baz => 2,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // the same member test inside a struct payload field
+    clean(concat!(
+        "enum inner { duo, mono }\n",
+        "enum bar { foo { it: inner }, baz }\n",
+        "fn f(x: bar) -> int {\n",
+        "  match x {\n",
+        "    foo { it: inner::duo } => 1,\n",
+        "    foo { it: _ } => 2,\n",
+        "    baz => 3,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // the foreign nested case refuses naming the payload's own type,
+    // never the outer case or the scrutinee: the qualified spelling
+    // reports the case atom, the bare spelling the unknown member
+    assert_eq!(
+        check(concat!(
+            "enum inner { duo, mono }\n",
+            "enum other { alien }\n",
+            "enum bar { foo(inner) }\n",
+            "fn f(x: bar) -> int {\n",
+            "  match x {\n",
+            "    foo(other::alien) => 1,\n",
+            "    _ => 0,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2001 pattern `alien` is not a member of `duo | mono`")
+    );
+    assert_eq!(
+        check(concat!(
+            "enum inner { duo, mono }\n",
+            "enum other { alien }\n",
+            "enum bar { foo(inner) }\n",
+            "fn f(x: bar) -> int {\n",
+            "  match x {\n",
+            "    foo(alien) => 1,\n",
+            "    _ => 0,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2045 a bare `alien` names no member of `duo | mono` [F9.5]")
+    );
+    // a tested payload arm alone closes no outer atom, the same ruling
+    // a literal test follows: it needs a later no-test payload arm or
+    // catchall, and it never shrinks the remainder the sibling arms
+    // resolve against
+    assert_eq!(
+        check(concat!(
+            "enum inner { duo, mono }\n",
+            "enum bar { foo(inner), baz }\n",
+            "fn f(x: bar) -> int {\n",
+            "  match x {\n",
+            "    foo(inner::duo) => 1,\n",
+            "    foo(inner::mono) => 2,\n",
+            "    baz => 3,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `foo | baz` is not exhaustive: missing: `foo`")
+    );
+}
+
 /// The one literal vocabulary the exhaustiveness walk closes at the
 /// value level: both `true` and `false` tested by unguarded arms
 /// exhaust the bool atom itself, so a literal bool match needs no

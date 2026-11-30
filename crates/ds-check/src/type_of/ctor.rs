@@ -12,18 +12,65 @@ impl Bodies<'_> {
                 poisoned: false,
             };
         };
-        let [only] = path.segments.as_slice() else {
-            self.error(
-                ErrorCode::UnresolvedName,
-                "qualified struct literals resolve through imports [G4]".to_owned(),
-                path.span,
-                "qualified path",
-            );
-            return Val {
-                ty: self.empty(),
-                diverges: false,
-                poisoned: false,
-            };
+        let only = match path.segments.as_slice() {
+            [only] => only,
+            [head, tail] => {
+                // The qualified case-label pair the resolver's label
+                // route recorded: the brace form is the cross-spelling
+                // on the case — the call form names the qualified pair.
+                // Any other qualified pair already refused at the
+                // resolver; the empty value keeps the downstream
+                // boundaries silent.
+                let is_label = matches!(
+                    self.res.get(tail.span),
+                    Some(Res::Def(def))
+                        if matches!(self.package.def(*def).kind, DefKind::Tag | DefKind::Case)
+                );
+                if !is_label {
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: false,
+                    }; // the resolver reported
+                }
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "`{}::{}` is an enum case; construct it by call form: `{}::{}`(...)",
+                        head.name, tail.name, head.name, tail.name
+                    ),
+                    path.span,
+                    "brace form on an enum case",
+                );
+                for (_, value) in fields {
+                    if let Some(expr) = value {
+                        self.expr(expr, None);
+                    }
+                }
+                return Val {
+                    ty: self.empty(),
+                    diverges: false,
+                    poisoned: false,
+                };
+            },
+            _ => {
+                self.error(
+                    ErrorCode::UnresolvedName,
+                    "qualified struct literals resolve through imports [G4]".to_owned(),
+                    path.span,
+                    "qualified path",
+                );
+                for (_, value) in fields {
+                    if let Some(expr) = value {
+                        self.expr(expr, None);
+                    }
+                }
+                return Val {
+                    ty: self.empty(),
+                    diverges: false,
+                    poisoned: false,
+                };
+            },
         };
         let Some(def) = self
             .package

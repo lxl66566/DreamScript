@@ -110,7 +110,7 @@ impl Bodies<'_> {
         let mut remaining = scrut_ty;
         for arm in arms {
             let saved = self.snapshot();
-            let (arm_cover, arm_binders) =
+            let (arm_cover, arm_binders, arm_failing) =
                 self.pattern_cover(&arm.pat, remaining, arm.ann.as_ref());
             if let Some(bind) = scrut_bind {
                 // An arm covering no member atom (a literal arm) refines
@@ -143,13 +143,17 @@ impl Bodies<'_> {
                 // A value-tested arm (a literal anywhere in the
                 // pattern) can fail at run, so it proves nothing: it
                 // closes no atom for exhaustiveness and subtracts
-                // nothing from the remainder. Only no-test arms close
-                // atoms — `foo(_)` covers `foo`, `foo(1)` does not —
+                // nothing from the remainder. A payload sub-pattern
+                // covering its field type only partially is the same
+                // kind of run-failing test — the arm's own member match
+                // holds, the payload's tag test can slide the value to
+                // the next arm. Only no-test arms close atoms —
+                // `foo(_)` covers `foo`, `foo(1)` and `foo(duo)` do not —
                 // and a later no-test arm composes with an earlier
                 // value-tested one by covering the atom itself. A
                 // no-test cover checked on a superset remainder may be
                 // dead, never wrong.
-                if !Self::carries_value_tests(&arm.pat) {
+                if !Self::carries_value_tests(&arm.pat) && !arm_failing {
                     covered.extend(arm_cover.iter().copied());
                     let cover_ty = self.cover_ty(&arm_cover);
                     remaining = self.decls.universe.diff(remaining, cover_ty);

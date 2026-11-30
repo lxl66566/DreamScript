@@ -311,31 +311,31 @@ fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> Vec<Ty> {
         return out;
     };
     let checked = &replay.records;
-    for (_, val) in &checked.expr_types {
+    for val in checked.expr_types.values() {
         out.push(val.ty);
     }
-    for (_, fact) in &checked.binders {
+    for fact in checked.binders.values() {
         out.push(fact.ty);
     }
-    for (_, solved) in &checked.generic_calls {
+    for solved in checked.generic_calls.values() {
         out.extend(solved.iter().copied());
     }
-    for (_, bounds) in &checked.generic_call_bounds {
+    for bounds in checked.generic_call_bounds.values() {
         out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
     }
-    for (_, call) in &checked.trait_calls {
+    for call in checked.trait_calls.values() {
         out.push(call.recv);
     }
-    for (_, params) in &checked.member_call_params {
+    for params in checked.member_call_params.values() {
         out.extend(params.iter().copied());
     }
-    for (_, solved) in &checked.member_call_clauses {
+    for solved in checked.member_call_clauses.values() {
         out.extend(solved.iter().copied());
     }
-    for (_, ty) in &checked.is_tests {
+    for ty in checked.is_tests.values() {
         out.push(*ty);
     }
-    for (_, store) in &checked.place_stores {
+    for store in checked.place_stores.values() {
         out.push(store.root_ty);
         for step in &store.steps {
             match step {
@@ -345,7 +345,7 @@ fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> Vec<Ty> {
             }
         }
     }
-    for (_, rec) in &checked.comptime_records {
+    for rec in checked.comptime_records.values() {
         push_copy_types(rec, &mut out);
     }
     out.sort_unstable_by_key(|ty: &Ty| ty.index());
@@ -622,7 +622,7 @@ impl Plan {
             &body,
             generic.lambda.span(),
             &generic.lambda,
-            Some((ds_check::type_of::InstanceBody::Fn(generic.def), args)),
+            Some(&(ds_check::type_of::InstanceBody::Fn(generic.def), args)),
             generic.replay.as_deref(),
         )?;
         let mut planned = false;
@@ -751,24 +751,15 @@ pub(super) fn instance_key(
     body: &[Ty],
     within: Span,
     tree: &Expr,
-    scope: Option<(ds_check::type_of::InstanceBody, &[Ty])>,
+    scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
     replay: Option<&ReplayBody>,
 ) -> Result<Rc<InstanceKey>, LowerError> {
     let mut fold = KeyFold::default();
-    if let Some((body, args)) = &scope {
+    if let Some((body, args)) = scope {
         fold.in_flight.insert((body.clone(), args.to_vec()));
     }
     let keys = key_fold_keys(
-        plan,
-        found,
-        subst,
-        body,
-        within,
-        tree,
-        scope.as_ref(),
-        replay,
-        true,
-        &mut fold,
+        plan, found, subst, body, within, tree, scope, replay, true, &mut fold,
     )?;
     Ok(Rc::from(keys))
 }
@@ -794,6 +785,7 @@ struct KeyFold {
 /// computation finite under it.
 const CALLEE_KEY_DEPTH: usize = 64;
 
+#[allow(clippy::too_many_arguments)]
 fn key_fold_keys(
     plan: &Plan,
     found: &mut Discovery<'_, '_>,
@@ -836,7 +828,7 @@ fn key_fold_keys(
 /// the walk's own spans, so the scan mirrors its coverage and the
 /// resolver answers the callee's definition from the same name the
 /// walk read.
-fn call_callee_at<'a>(e: &'a Expr, at: Span) -> Option<&'a Expr> {
+fn call_callee_at(e: &Expr, at: Span) -> Option<&Expr> {
     if let Expr::Call { span, callee, .. } = e
         && *span == at
     {

@@ -66,13 +66,7 @@ impl Package {
     /// replay from these, decoding each tree and records bundle under
     /// the def the consumer's own namespace minted.
     #[must_use]
-    pub fn linked_templates(
-        &self,
-    ) -> &[(
-        DefId,
-        ds_mod::Template,
-        std::rc::Rc<std::collections::HashMap<ds_diag::FileId, ds_diag::FileId>>,
-    )] {
+    pub fn linked_templates(&self) -> &[LinkedTemplates] {
         &self.linked_templates
     }
 

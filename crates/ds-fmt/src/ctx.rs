@@ -21,6 +21,12 @@ pub(crate) struct Ctx<'s> {
     /// container, which answers every comment after the last literal without
     /// walking the list.
     emitted_end: Cell<u32>,
+    /// Doc-run trivia already printed at a member, field, or case site.
+    /// The run above a one-line member/field list attaches to every entry
+    /// on the shared line, and a payload field sharing its case's line
+    /// lets both the case recovery and the field slot claim the run — the
+    /// first claiming site prints the line, later claims drop it.
+    doc_printed: RefCell<Vec<Span>>,
     /// The line starts of the source, built on the first [`Ctx::line_of`]
     /// probe: the recovery passes that count lines are the only readers.
     line_starts: OnceCell<Vec<u32>>,
@@ -33,6 +39,7 @@ impl<'s> Ctx<'s> {
             verbatim: RefCell::new(Vec::new()),
             emitted: RefCell::new(Vec::new()),
             emitted_end: Cell::new(0),
+            doc_printed: RefCell::new(Vec::new()),
             line_starts: OnceCell::new(),
         }
     }
@@ -109,6 +116,18 @@ impl<'s> Ctx<'s> {
     /// The whole source, for separator recovery over gap windows.
     pub(crate) fn src(&self) -> &'s str {
         self.src
+    }
+
+    /// Claims one doc trivia for its print site: `false` when another site
+    /// already printed the line, so the caller drops the duplicate. Each doc
+    /// line prints exactly once across the whole render.
+    pub(crate) fn claim_doc(&self, span: Span) -> bool {
+        let mut printed = self.doc_printed.borrow_mut();
+        if printed.contains(&span) {
+            return false;
+        }
+        printed.push(span);
+        true
     }
 
     /// Whether a span lies entirely on one source line. Drives the

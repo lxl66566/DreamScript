@@ -47,7 +47,7 @@ fn run_source(name: &str, source: &str) -> (Vm, Result<FrameAnswer, ds_vm::Trap>
     let file_name = format!("{name}.ds");
     let id = files.add_source(&file_name, source);
     let asts = [parse(&files, id)
-        .unwrap_or_else(|e| panic!("the source does not parse ({e:?}); SOURCE:\n{}", source))];
+        .unwrap_or_else(|e| panic!("the source does not parse ({e:?}); SOURCE:\n{source}"))];
     let analyzed = analyze(&files, &asts);
     assert!(
         analyzed.checked.diags.is_empty(),
