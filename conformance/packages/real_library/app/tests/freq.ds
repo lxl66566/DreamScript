@@ -1,0 +1,12 @@
+fn main() -> () {
+  // The word_freq member: the counts, the descending order, and the
+  // alphabetical tie break.
+  const rows = word_freq("b A a B b a c")
+  assert_eq_int(rows.len(), 3, "three distinct words over the lowered text")
+  assert_eq_string(rows.get(0).ok((r: count_row) => r.word).err((_: none) => "?"), "a", "the count tie breaks alphabetically")
+  assert_eq_int(rows.get(0).ok((r: count_row) => r.count).err((_: none) => -1), 3, "a occurs three times")
+  assert_eq_string(rows.get(1).ok((r: count_row) => r.word).err((_: none) => "?"), "b", "the second row holds the other tie member")
+  assert_eq_int(rows.get(2).ok((r: count_row) => r.count).err((_: none) => -1), 1, "the rare word lands last with one hit")
+  assert_eq_int(word_freq("word").len(), 1, "one word one row")
+  assert_eq_int(word_freq("  ").len(), 0, "whitespace counts nothing")
+}

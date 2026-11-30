@@ -1,0 +1,168 @@
+// source: the real-program corpus slice 2 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: the tested library package: the strkit text-metrics library (the greedy word wrap, the dynamic-table edit distance, the slug fold, the title casing, and the frequency rows) whose behavior the tests directory asserts under ds test; the package is a library with no fn main of its own, so the fixture gates through the check leg here while the runner's list and pass output pin in crates/ds-cli/tests/conformance.rs
+// items:
+// count_row: stage: typecheck
+// wrap_text: stage: typecheck
+// ends_agree: stage: typecheck
+// levenshtein: stage: typecheck
+// min3: stage: typecheck
+// slugify: stage: typecheck
+// title_case: stage: typecheck
+// word_freq: stage: typecheck
+// freq_order: stage: typecheck
+
+// One word's frequency row.
+pub struct count_row {
+  word: string
+  count: int
+}
+
+// The greedy word wrap: words break onto the next line when the current
+// line plus the word passes the width, a single word longer than the
+// width keeping its own line; an empty text answers the empty block.
+pub fn wrap_text(text: string, width: int) -> string {
+  if width < 1 { return "" }
+  const ws = text.split(' ').filter((w) => w != "")
+  if ws.len() == 0 { return "" }
+  var out = ""
+  var line = ""
+  for w in ws {
+    if line == "" {
+      line = w
+    } else {
+      if line.len() + 1 + w.len() <= width {
+        line = "${line} ${w}"
+      } else {
+        out = "${out}${line}\n"
+        line = w
+      }
+    }
+  }
+  if line != "" {
+    out = "${out}${line}"
+  } else {}
+  out
+}
+
+// Both ends of an optional char pair agree: none against none answers
+// true, a char against none false, and two chars compare structurally.
+fn ends_agree(x: char | none, y: char | none) -> bool {
+  match x {
+    none => y is none
+    c => {
+      match y {
+        none => false
+        d => c == d
+      }
+    }
+  }
+}
+
+// The edit distance over the dynamic table: one row per prefix of the
+// left word, each cell the least of deletion, insertion, and
+// substitution (a matching pair costing nothing), the bottom-right
+// cell the answer.
+pub fn levenshtein(a: string, b: string) -> int {
+  var table = list[list[int]]()
+  for i in 0..=a.len() {
+    var cells = list[int]()
+    for j in 0..=b.len() {
+      if i == 0 {
+        cells.push(j)
+      } else {
+        if j == 0 {
+          cells.push(i)
+        } else {
+          const cost = if ends_agree(a.char_at(i - 1), b.char_at(j - 1)) { 0 } else { 1 }
+          cells.push(min3(table[i - 1][j] + 1, cells[j - 1] + 1, table[i - 1][j - 1] + cost))
+        }
+      }
+    }
+    table.push(cells)
+  }
+  table[a.len()][b.len()]
+}
+
+fn min3(x: int, y: int, z: int) -> int {
+  if x <= y {
+    if x <= z { x } else { z }
+  } else {
+    if y <= z { y } else { z }
+  }
+}
+
+// The url slug: every run of letters and digits keeps as one lowercase
+// word, every other run folds into one dash, the leading and trailing
+// noise dropping off the ends.
+pub fn slugify(s: string) -> string {
+  var word = ""
+  var out = list[string]()
+  var i = 0
+  while i < s.len() {
+    const c = s.char_at(i)
+    match c {
+      none => { i = s.len() }
+      ch => {
+        const code = code_of(ch)
+        const alnum = (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || (code >= 48 && code <= 57)
+        if alnum {
+          word = "${word}${ch}"
+        } else {
+          if word != "" {
+            out.push(word.to_lower())
+          } else {}
+          word = ""
+        }
+      }
+    }
+    i += 1
+  }
+  if word != "" {
+    out.push(word.to_lower())
+  } else {}
+  out.join('-')
+}
+
+// Every word capitalized: the first character uppercased, the rest
+// lowercased, the spacing kept as written.
+pub fn title_case(s: string) -> string {
+  var out = list[string]()
+  for w in s.split(' ') {
+    if w == "" {
+      out.push(w)
+    } else {
+      const head = w.substring(0, 1).ok((v: string) => v).err((_: none) => "")
+      const rest = w.substring(1, w.len()).ok((v: string) => v).err((_: none) => "")
+      out.push(head.to_upper() + rest.to_lower())
+    }
+  }
+  out.join(' ')
+}
+
+// The frequency rows over the text's lowercased words: count
+// descending, the word breaking ties alphabetically.
+pub fn word_freq(text: string) -> list[count_row] {
+  var m = map[string, int]()
+  for w in text.split(' ').map((w) => w.to_lower()).filter((w) => w != "") {
+    const n = m.get(w).ok((v: int) => v).err((_: none) => 0)
+    m.set(w, n + 1)
+  }
+  var rows = list[count_row]()
+  for k in m.keys() {
+    rows.push(count_row { word: k, count: m.get(k).ok((v: int) => v).err((_: none) => 0) })
+  }
+  const sorted = rows.sort_by(freq_order)
+  sorted
+}
+
+fn freq_order(a: count_row, b: count_row) -> int {
+  if a.count < b.count {
+    1
+  } else {
+    if b.count < a.count {
+      -1
+    } else {
+      str_compare(a.word, b.word)
+    }
+  }
+}

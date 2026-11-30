@@ -1,0 +1,606 @@
+// source: the real-program corpus slice 2 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: a file-format conversion tool: it seeds a line-oriented record catalog under the argv root, parses it with per-record validation into typed records, writes the catalog as minified JSON and reads it back through the json face with a full round-trip check, renders the same records as CSV with quoting and reparses the CSV with a character-walking parser, and prints the faults, both documents, the round-trip verdicts, and a decade histogram
+// items:
+// book: stage: run
+// conv_fault: stage: run
+// describe_fault: stage: run
+// split_records: stage: run
+// key_of: stage: run
+// at_or: stage: run
+// str_field: stage: run
+// int_field: stage: run
+// tags_field: stage: run
+// schema_fault: stage: run
+// finish_book: stage: run
+// parse_record: stage: run
+// parse_catalog: stage: run
+// json_tag: stage: run
+// book_json: stage: run
+// read_text: stage: run
+// write_text: stage: run
+// read_doc: stage: run
+// write_doc: stage: run
+// json_to_book: stage: run
+// json_round_trip: stage: run
+// csv_field: stage: run
+// book_row: stage: run
+// render_csv: stage: run
+// csv_rows: stage: run
+// row_to_book: stage: run
+// csv_round_trip: stage: run
+// fault_report: stage: run
+// decade_report: stage: run
+// seed_catalog: stage: run
+// usage: stage: run
+// main: stage: run
+
+## the record model
+
+// one catalog record: the required identity and descriptive fields
+// beside the two optional ones the conversion writes only when present
+struct book {
+  id: string
+  title: string
+  author: string
+  year: int
+  tags: list[string]
+  price_cents: int
+}
+
+// one record's conversion fault: which record, which field, why
+enum conv_fault {
+  missing_field { record: int, id: string, what: string }
+  bad_number { record: int, id: string, what: string, got: string }
+  dup_id { record: int, id: string }
+  unknown_key { record: int, id: string, word: string }
+}
+
+fn describe_fault(f: conv_fault) -> string {
+  match f {
+    missing_field(record, id, what) => "record ${record} (${id}): missing ${what}"
+    bad_number(record, id, what, got) => "record ${record} (${id}): ${what} is not a number: '${got}'"
+    dup_id(record, id) => "record ${record}: duplicate id '${id}'"
+    unknown_key(record, id, word) => "record ${record} (${id}): unknown key '${word}'"
+  }
+}
+
+## the rec parser
+
+// the text splits into records on blank lines, each record carrying its
+// ordinal and its non-empty lines
+fn split_records(text: string) -> list[(int, list[string])] {
+  var out = list[(int, list[string])]()
+  var lines = list[string]()
+  var no = 0
+  for line in text.split('\n') {
+    if line.trim() == "" {
+      if lines.len() > 0 {
+        no += 1
+        out.push((no, lines))
+        lines = list[string]()
+      } else {}
+    } else {
+      lines.push(line)
+    }
+  }
+  if lines.len() > 0 {
+    no += 1
+    out.push((no, lines))
+  } else {}
+  out
+}
+
+// the char at the position, a caller-chosen stand-in past the end, so
+// the character walks need no none arms of their own
+fn at_or(s: string, i: int, alt: char) -> char {
+  const c = s.char_at(i)
+  match c {
+    none => alt
+    ch => ch
+  }
+}
+
+// one line's key and value split at the first colon, both trimmed
+fn key_of(line: string) -> (string, string) {
+  var at = 0
+  var i = 0
+  while i < line.len() {
+    const ch = at_or(line, i, '\0')
+    if ch == ':' {
+      at = i
+      i = line.len()
+    }
+    i += 1
+  }
+  const key = line.substring(0, at).ok((v: string) => v).err((_: none) => "")
+  const val = line.substring(at + 1, line.len()).ok((v: string) => v).err((_: none) => "")
+  (key.trim(), val.trim())
+}
+
+// the record's one keyed value, or the fault for a missing field
+fn str_field(record: int, id: string, lines: list[string], field: string) -> string | conv_fault {
+  for line in lines {
+    const (key, val) = key_of(line)
+    if key == field {
+      return val
+    } else {}
+  }
+  missing_field(record, id, field)
+}
+
+// the required integer field, a non-number fault beside the missing one
+fn int_field(record: int, id: string, lines: list[string], field: string) -> int | conv_fault {
+  const got = str_field(record, id, lines, field)
+  if got is conv_fault {
+    got
+  } else {
+    const n = got.parse_int()
+    if n is parse_err {
+      bad_number(record, id, field, got)
+    } else {
+      n
+    }
+  }
+}
+
+// the optional comma-separated tags: absent answers the empty list,
+// present entries trim
+fn tags_field(lines: list[string]) -> list[string] {
+  for line in lines {
+    const (key, val) = key_of(line)
+    if key == "tags" {
+      return val.split(',').map((t) => t.trim()).filter((t) => t != "")
+    } else {}
+  }
+  list[string]()
+}
+
+// the schema scan: the record's keys against the known vocabulary, the
+// first unknown key answering its fault, none over a clean record
+fn schema_fault(record: int, id: string, lines: list[string]) -> conv_fault | none {
+  for key_line in lines {
+    const (key, val) = key_of(key_line)
+    const known = key == "id" || key == "title" || key == "author" || key == "year" || key == "tags" || key == "price_cents"
+    if !(known) {
+      return unknown_key(record, id, key)
+    }
+  }
+  none
+}
+
+// the price's own number check and the finished record
+fn finish_book(record: int, id: string, title: string, author: string, year: int, price: string, lines: list[string]) -> book | conv_fault {
+  const n = price.parse_int()
+  if n is parse_err {
+    bad_number(record, id, "price_cents", price)
+  } else {
+    book { id: id, title: title, author: author, year: year, tags: tags_field(lines), price_cents: n }
+  }
+}
+
+// one record parses or faults: the id first (so every later fault can
+// name it) through the `?` early exit, then the unknown keys refused by
+// the schema, the required fields, and the price tail
+fn parse_record(record: int, lines: list[string]) -> book | conv_fault {
+  const id = str_field(record, "?", lines, "id")?
+  const bad = schema_fault(record, id, lines)
+  if bad is conv_fault { return bad } else {}
+  const title = str_field(record, id, lines, "title")?
+  const author = str_field(record, id, lines, "author")?
+  const year = int_field(record, id, lines, "year")?
+  const price = str_field(record, id, lines, "price_cents")?
+  finish_book(record, id, title, author, year, price, lines)
+}
+
+// the whole catalog: each record parses or faults, the duplicate ids
+// fault beside the parse faults, first-seen order kept
+fn parse_catalog(text: string) -> (list[book], list[conv_fault]) {
+  var books = list[book]()
+  var faults = list[conv_fault]()
+  var seen = map[string, int]()
+  for pair in split_records(text) {
+    const (record, lines) = pair
+    const parsed = parse_record(record, lines)
+    if parsed is book {
+      if seen.contains(parsed.id) {
+        faults.push(dup_id(record, parsed.id))
+      } else {
+        seen.set(parsed.id, record)
+        books.push(parsed)
+      }
+    } else {
+      faults.push(parsed)
+    }
+  }
+  (books, faults)
+}
+
+## the json leg
+
+// one tag as the json face's own string case, the declared json return
+// widening the case atom the generic map's inference cannot
+fn json_tag(t: string) -> json {
+  json_string(t)
+}
+
+// one record as a json object: the optional members stay out when the
+// record carries no value, the map's fixed write order fixing the
+// document order
+fn book_json(b: book) -> json {
+  var m = map[string, json]()
+  m.set("id", json_string(b.id))
+  m.set("title", json_string(b.title))
+  m.set("author", json_string(b.author))
+  m.set("year", json_int(b.year))
+  if b.tags.len() > 0 {
+    m.set("tags", json_array(b.tags.map(json_tag)))
+  } else {}
+  if b.price_cents > 0 {
+    m.set("price_cents", json_int(b.price_cents))
+  } else {}
+  json_object(m)
+}
+
+fn read_text(path: string) -> string {
+  const got = read_file(path)
+  if got is io_err {
+    eprintln("convert: read failed on '${path}'")
+    exit(1)
+  } else {
+    got
+  }
+}
+
+fn write_text(path: string, text: string) -> () {
+  const put = write_file(path, text)
+  if put is io_err {
+    eprintln("convert: write failed on '${path}'")
+    exit(1)
+  } else {}
+}
+
+// one document read back through the json face, a malformed document
+// fatal at the tool's boundary
+fn read_doc(path: string) -> json {
+  const doc = parse_json(read_text(path))
+  if doc is parse_err {
+    eprintln("convert: '${path}' is not a json document")
+    exit(1)
+  } else {
+    doc
+  }
+}
+
+fn write_doc(path: string, doc: json) -> () {
+  write_text(path, to_json(doc))
+}
+
+// one json object back into a record: the required members refuse as
+// parse errors, the absent optional members answer their defaults
+fn json_to_book(doc: json) -> book | string {
+  const id = json_member(doc, "id")
+  if id is none { return "the id member is missing" }
+  const id_s = json_as_string(id)
+  if id_s is parse_err { return "the id member is not a string" }
+  const title = json_member(doc, "title")
+  if title is none { return "the title member is missing" }
+  const title_s = json_as_string(title)
+  if title_s is parse_err { return "the title member is not a string" }
+  const author = json_member(doc, "author")
+  if author is none { return "the author member is missing" }
+  const author_s = json_as_string(author)
+  if author_s is parse_err { return "the author member is not a string" }
+  const year = json_member(doc, "year")
+  if year is none { return "the year member is missing" }
+  const year_n = json_as_int(year)
+  if year_n is parse_err { return "the year member is not an int" }
+  var tags = list[string]()
+  const tag_member = json_member(doc, "tags")
+  if tag_member is json {
+    const arr = json_as_array(tag_member)
+    if arr is parse_err {
+      return "the tags member is not an array"
+    }
+    for t in arr {
+      const s = json_as_string(t)
+      if s is parse_err {
+        return "a tag is not a string"
+      }
+      tags.push(s)
+    }
+  } else {}
+  var price = 0
+  const price_member = json_member(doc, "price_cents")
+  if price_member is json {
+    const n = json_as_int(price_member)
+    if n is parse_err {
+      return "the price member is not an int"
+    }
+    price = n
+  } else {}
+  book { id: id_s, title: title_s, author: author_s, year: year_n, tags: tags, price_cents: price }
+}
+
+// the read-back document walks into records again and compares against
+// the parse's own records: the verdict and the count
+fn json_round_trip(path: string, want: list[book]) -> () {
+  const doc = read_doc(path)
+  const items = json_as_array(doc)
+  if items is parse_err {
+    println("json round trip: the document is not an array")
+    return
+  }
+  var back = list[book]()
+  var bad = ""
+  for j in items {
+    const b = json_to_book(j)
+    if b is book {
+      back.push(b)
+    } else {
+      bad = b
+    }
+  }
+  if bad != "" {
+    println("json round trip: ${bad}")
+  } else {
+    if back == want {
+      println("json round trip: ${back.len()} record(s) identical")
+    } else {
+      println("json round trip: drifted")
+    }
+  }
+}
+
+## the csv leg
+
+// one csv field: a comma, quote, or newline inside quotes it and
+// doubles the embedded quotes
+fn csv_field(s: string) -> string {
+  var needs = false
+  var i = 0
+  while i < s.len() {
+    const ch = at_or(s, i, '\0')
+    if ch == ',' || ch == '"' || ch == '\n' { needs = true }
+    i += 1
+  }
+  if needs {
+    var out = "\""
+    var j = 0
+    while j < s.len() {
+      const ch = at_or(s, j, '\0')
+      if ch == '"' {
+        out = "${out}\"\""
+      } else {
+        out = "${out}${ch}"
+      }
+      j += 1
+    }
+    "${out}\""
+  } else {
+    s
+  }
+}
+
+// the record's row: the tags join on the semicolon so the comma stays
+// the csv separator's own
+fn book_row(b: book) -> list[string] {
+  [b.id, b.title, b.author, "${b.year}", b.tags.join(';'), "${b.price_cents}"]
+}
+
+// the whole catalog as csv text: the header row beside every record
+fn render_csv(bs: list[book]) -> string {
+  var out = "id,title,author,year,tags,price_cents\n"
+  for b in bs {
+    out = "${out}${book_row(b).map((f) => csv_field(f)).join(',')}\n"
+  }
+  out
+}
+
+// the csv parser: a character walk over quote state, doubling quotes
+// inside a quoted field, the comma ending a field, the newline ending
+// a record (the final record with or without a trailing newline)
+fn csv_rows(text: string) -> list[list[string]] {
+  var rows = list[list[string]]()
+  var row = list[string]()
+  var field = ""
+  var quoted = false
+  var i = 0
+  while i < text.len() {
+    const ch = at_or(text, i, '\0')
+    if quoted {
+      if ch == '"' {
+        const peek = text.char_at(i + 1)
+        if peek is char && peek == '"' {
+          field = "${field}\""
+          i += 1
+        } else {
+          quoted = false
+        }
+      } else {
+        field = "${field}${ch}"
+      }
+    } else {
+      if ch == '"' {
+        quoted = true
+      } else {
+        if ch == ',' {
+          row.push(field)
+          field = ""
+        } else {
+          if ch == '\n' {
+            row.push(field)
+            rows.push(row)
+            row = list[string]()
+            field = ""
+          } else {
+            field = "${field}${ch}"
+          }
+        }
+      }
+    }
+    i += 1
+  }
+  if field != "" || row.len() > 0 {
+    row.push(field)
+    rows.push(row)
+  } else {}
+  rows
+}
+
+// one csv row back into a record, the column count and number shapes
+// checked
+fn row_to_book(row: list[string]) -> book | string {
+  if row.len() != 6 { return "a row carries ${row.len()} columns, wanted 6" }
+  const year = row.get(3).ok((v: string) => v).err((_: none) => "").parse_int()
+  if year is parse_err { return "the year column is not a number" }
+  const price = row.get(5).ok((v: string) => v).err((_: none) => "").parse_int()
+  if price is parse_err { return "the price column is not a number" }
+  const tags_raw = row.get(4).ok((v: string) => v).err((_: none) => "")
+  var tags = list[string]()
+  for t in tags_raw.split(';') {
+    if t != "" { tags.push(t) } else {}
+  }
+  book { id: row.get(0).ok((v: string) => v).err((_: none) => ""), title: row.get(1).ok((v: string) => v).err((_: none) => ""), author: row.get(2).ok((v: string) => v).err((_: none) => ""), year: year, tags: tags, price_cents: price }
+}
+
+// the csv read-back walk and comparison
+fn csv_round_trip(text: string, want: list[book]) -> () {
+  var back = list[book]()
+  var bad = ""
+  const rows = csv_rows(text)
+  for pair in rows.enumerate() {
+    const (i, row) = pair
+    if i == 0 {
+      // the header row walks the same parse
+    } else {
+      const b = row_to_book(row)
+      if b is book {
+        back.push(b)
+      } else {
+        bad = b
+      }
+    }
+  }
+  if bad != "" {
+    println("csv round trip: ${bad}")
+  } else {
+    if back == want {
+      println("csv round trip: ${back.len()} record(s) identical")
+    } else {
+      println("csv round trip: drifted")
+    }
+  }
+}
+
+## the reports
+
+// the conversion faults in record order
+fn fault_report(faults: list[conv_fault]) -> () {
+  println("conversion faults: ${faults.len()}")
+  for f in faults {
+    println("  ${describe_fault(f)}")
+  }
+}
+
+// the per-decade histogram over the kept records, the decades sorted
+fn decade_report(bs: list[book]) -> () {
+  var m = map[string, int]()
+  for b in bs {
+    const decade = "${b.year / 10 * 10}s"
+    const n = m.get(decade).ok((v: int) => v).err((_: none) => 0)
+    m.set(decade, n + 1)
+  }
+  println("decades:")
+  for d in m.keys().sort() {
+    const n = m.get(d).ok((v: int) => v).err((_: none) => 0)
+    println("  ${d} x${n}")
+  }
+}
+
+## the driver
+
+// the seeded catalog: five clean records (the second carrying the csv
+// quoting edges) and four faulted ones the conversion reports
+fn seed_catalog() -> string {
+  r#"id: b1
+title: DreamScript, a field guide
+author: Ada Lovelace
+year: 2026
+tags: language, tools
+price_cents: 2999
+
+id: b2
+title: The "quoted" compiler
+author: Grace Hopper
+year: 1970
+tags: compilers, history
+price_cents: 1250
+
+id: b3
+title: Portability Notes
+author: Someone Else
+year: 1999
+price_cents: 123
+
+id: b4
+title: Structures
+author: Niklaus Wirth
+year: 1976
+price_cents: 400
+
+id: b5
+author: Missing Title
+year: 1980
+price_cents: 900
+
+id: b6
+title: Algorithms
+author: Cormen
+year: nineteen
+price_cents: 500
+
+id: b1
+title: The Duplicate
+author: Someone
+year: 2000
+price_cents: 100
+
+id: b7
+title: The Unknown Key
+author: Someone
+year: 2001
+rating: five
+price_cents: 100"#
+}
+
+fn usage() -> string {
+  r#"convert: the catalog at <root>/catalog.rec converts to json and csv, both documents read back and compared
+usage: convert <root>
+the reports print relative paths and record data only, so any root answers identically"#
+}
+
+fn main() -> () {
+  const argv = args()
+  if argv.len() == 0 {
+    println(usage())
+    return
+  }
+  const root = argv.get(0).ok((v: string) => v).err((_: none) => "")
+  const rec_path = "${root}/catalog.rec"
+  const json_path = "${root}/catalog.json"
+  const csv_path = "${root}/catalog.csv"
+  write_text(rec_path, seed_catalog())
+  const (books, faults) = parse_catalog(read_text(rec_path))
+  fault_report(faults)
+  println("kept ${books.len()} record(s)")
+  write_doc(json_path, json_array(books.map((b) => book_json(b))))
+  println("== catalog.json")
+  println(read_text(json_path))
+  json_round_trip(json_path, books)
+  const csv = render_csv(books)
+  write_text(csv_path, csv)
+  println("== catalog.csv")
+  print(csv)
+  csv_round_trip(read_text(csv_path), books)
+  decade_report(books)
+}

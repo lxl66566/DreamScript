@@ -767,7 +767,7 @@ flags:
     assert!(out.status.success(), "the freq run exits clean");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        r"words 104 distinct 5 min 3
+        r"words 104 distinct 60 min 3
 is            12
 the           10
 a             8
@@ -815,5 +815,381 @@ flags:
   --limit N        only the first N rows print (freq)
   --ignore-case    fold the corpus to lower case first
 "
+    );
+}
+
+/// The real-program corpus slice 2 (the same card's follow-up): the
+/// remaining five loads. Three run from staged argv roots (a fresh
+/// guarded temp dir each, the programs printing relative paths only, so
+/// the goldens never depend on where the root sits), the tested library
+/// package runs under `ds test`, and the native binding runs over a
+/// package whose manifest pins a C-ABI fixture the test builds itself.
+///
+/// the directory sync round: the whole-tree mirror, the scratch sweep,
+/// the converged second sync, and the final report
+#[test]
+fn the_directory_sync_program_mirrors_cleans_and_reports() {
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_dir_sync.ds"))
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "the no-args run prints the usage and exits clean"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "dirsync: mirrors the tree at <root>/src into <root>/mirror and cleans scratch \
+         files\nusage: dirsync <root>\nrounds:\n\x20 1. seed the source tree and mirror it \
+         whole\n\x20 2. clean scratch suffixes (.tmp, .bak) out of the source, mutate the\n\x20    \
+         tree, and resync so the mirror converges\nthe report prints relative paths only, so any \
+         root answers identically\n"
+    );
+    let root = support::guarded_dir("ds-cli-conformance-dirsync-");
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_dir_sync.ds"))
+        .arg(format!("--args={}", root.display()))
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the seeded run exits clean: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "== sync 1\n\x20 copy docs/guides/quickstart.md (45 bytes)\n\x20 copy docs/guides/tour.md \
+         (38 bytes)\n\x20 copy docs/readme.md (42 bytes)\n\x20 copy draft.tmp (33 bytes)\n\x20 \
+         copy lib/old.ds (33 bytes)\n\x20 copy lib/util.ds (35 bytes)\n\x20 copy lib/util.ds.bak \
+         (35 bytes)\n\x20 copy notes/a.txt (9 bytes)\n\x20 copy readme.txt (51 bytes)\n\x20 plan: \
+         9 copied 0 overwritten 0 removed 0 rmdir 0 skipped\n== cleanup (.tmp, .bak)\n\x20 \
+         removed draft.tmp\n\x20 removed lib/util.ds.bak\n\x20 swept 2 scratch file(s)\n== sync \
+         2\n\x20 copy docs/news.md (39 bytes)\n\x20 overwrite docs/readme.md (was 42, now 53 \
+         bytes)\n\x20 copy tools/build.ds (24 bytes)\n\x20 remove draft.tmp\n\x20 remove \
+         lib/old.ds\n\x20 remove lib/util.ds.bak\n\x20 remove notes/a.txt\n\x20 rmdir notes\n\x20 \
+         plan: 2 copied 1 overwritten 4 removed 1 rmdir 4 skipped\n== mirror report\n\x20 45 \
+         docs/guides/quickstart.md\n\x20 38 docs/guides/tour.md\n\x20 39 docs/news.md\n\x20 53 \
+         docs/readme.md\n\x20 35 lib/util.ds\n\x20 51 readme.txt\n\x20 24 tools/build.ds\n\x20 \
+         files 7 dirs 4 bytes 285\n"
+    );
+}
+
+/// the rec catalog through both format legs: the fault report, the
+/// minified json document read back identical, the quoted csv read back
+/// identical, and the decade histogram
+#[test]
+fn the_format_conversion_program_round_trips_json_and_csv() {
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_format_convert.ds"))
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "the no-args run prints the usage and exits clean"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "convert: the catalog at <root>/catalog.rec converts to json and csv, both documents read \
+         back and compared\nusage: convert <root>\nthe reports print relative paths and record \
+         data only, so any root answers identically\n"
+    );
+    let root = support::guarded_dir("ds-cli-conformance-convert-");
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_format_convert.ds"))
+        .arg(format!("--args={}", root.display()))
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the seeded run exits clean: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "conversion faults: 4\n\x20 record 5 (b5): missing title\n\x20 record 6 (b6): year is not \
+         a number: 'nineteen'\n\x20 record 7: duplicate id 'b1'\n\x20 record 8 (b7): unknown key \
+         'rating'\nkept 4 record(s)\n== catalog.json\n[{\"id\":\"b1\",\"title\":\"DreamScript, a \
+         field guide\",\"author\":\"Ada \
+         Lovelace\",\"year\":2026,\"tags\":[\"language\",\"tools\"],\"price_cents\":2999},{\"id\":\
+         \"b2\",\"title\":\"The \\\"quoted\\\" compiler\",\"author\":\"Grace \
+         Hopper\",\"year\":1970,\"tags\":[\"compilers\",\"history\"],\"price_cents\":1250},{\"id\"\
+         :\"b3\",\"title\":\"Portability Notes\",\"author\":\"Someone \
+         Else\",\"year\":1999,\"price_cents\":123},{\"id\":\"b4\",\"title\":\"Structures\",\"\
+         author\":\"Niklaus Wirth\",\"year\":1976,\"price_cents\":400}]\njson round trip: 4 \
+         record(s) identical\n== \
+         catalog.csv\nid,title,author,year,tags,price_cents\nb1,\"DreamScript, a field \
+         guide\",Ada Lovelace,2026,language;tools,2999\nb2,\"The \"\"quoted\"\" compiler\",Grace \
+         Hopper,1970,compilers;history,1250\nb3,Portability Notes,Someone \
+         Else,1999,,123\nb4,Structures,Niklaus Wirth,1976,,400\ncsv round trip: 4 record(s) \
+         identical\ndecades:\n\x20 1970s x2\n\x20 1990s x1\n\x20 2020s x1\n"
+    );
+}
+
+/// the build script over the four-package graph: the unknown-dep
+/// refusal, and the three staleness rounds (nothing cached, the app
+/// edit alone, the core edit rebuilding the dependents)
+#[test]
+fn the_build_script_program_stamps_and_rebuilds_by_content() {
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_build_script.ds"))
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "the no-args run prints the usage and exits clean"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "build: writes a four-package ds graph under <root>/graph and builds it under \
+         <root>/build\nusage: build <root>\nthe rounds:\n\x20 1. the initial build (the broken \
+         package refused, the rest in dependency order)\n\x20 2. the empty round (every package \
+         cached)\n\x20 3. the app edit (one package rebuilds)\n\x20 4. the core edit (the \
+         dependents rebuild transitively)\nthe digests are content folds, so any root answers \
+         identically\n"
+    );
+    let root = support::guarded_dir("ds-cli-conformance-buildscript-");
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_build_script.ds"))
+        .arg(format!("--args={}", root.display()))
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the seeded run exits clean: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "== writing the graph\n\x20 app: 2 member(s), 2 dep(s)\n\x20 bad: 1 member(s), 1 \
+         dep(s)\n\x20 core: 1 member(s), 0 dep(s)\n\x20 net: 1 member(s), 1 dep(s)\ndependency \
+         check: package 'bad' depends on unknown 'ghost'\n== round 1: the initial build\n\x20 \
+         build core digest 29b60429d829a68e\n\x20 build net digest 43c300cb6d53c316\n\x20 build \
+         app digest 58e12d09213f2eb6\n\x20 round: 3 built 0 cached\n== round 2: no changes\n\x20 \
+         cache core digest 29b60429d829a68e\n\x20 cache net digest 43c300cb6d53c316\n\x20 cache \
+         app digest 58e12d09213f2eb6\n\x20 round: 0 built 3 cached\n== round 3: the app member \
+         grew\n\x20 cache core digest 29b60429d829a68e\n\x20 cache net digest \
+         43c300cb6d53c316\n\x20 build app digest -1607b42c472f5503 (was 58e12d09213f2eb6)\n\x20 \
+         round: 1 built 2 cached\n== round 4: the core member moved\n\x20 build core digest \
+         43199b95e36576e1 (was 29b60429d829a68e)\n\x20 build net digest 79305ff4a679c007 (was \
+         43c300cb6d53c316)\n\x20 build app digest 5c4e3641a74d260b (was -1607b42c472f5503)\n\x20 \
+         round: 3 built 0 cached\n"
+    );
+}
+
+/// The tested library package (conformance/packages/real_library): the
+/// discovery list in ascending order, and the passing suite's output
+/// with the per-test wall times normalized away, byte-pinned.
+#[test]
+fn the_tested_library_package_passes_its_ds_test_suite() {
+    let root = ds_corpus_path::dir().join("packages/real_library/app");
+    let out = ds()
+        .arg("test")
+        .arg("--list")
+        .arg(&root)
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the list run exits clean");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "tests/edit_distance.ds\ntests/freq.ds\ntests/slug.ds\ntests/title.ds\ntests/wrap.ds\n"
+    );
+    let out = ds()
+        .arg("test")
+        .arg(&root)
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the suite passes: {out:?}");
+    let normalized: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|line| match line.rfind(" (") {
+            Some(at) if line.ends_with(')') && line[..at].contains(" ... ") => {
+                line[..at].to_owned()
+            },
+            _ => line.to_owned(),
+        })
+        .collect();
+    let pinned = normalized.join("\n") + "\n";
+    assert_eq!(
+        pinned,
+        "test tests/edit_distance.ds ... ok\ntest tests/freq.ds ... ok\ntest tests/slug.ds ... \
+         ok\ntest tests/title.ds ... ok\ntest tests/wrap.ds ... ok\ntest result: ok. 5 passed; 0 \
+         failed; 5 total\n"
+    );
+}
+
+/// The native-library binding program's harness: the host's rustc builds
+/// the fixture C-ABI library (a cdylib, no C toolchain), the store
+/// installs it under the identity the root's manifest pins, `ds save`
+/// installs the package, and the run byte-pins the report — every
+/// C answer beside the pure-ds reference's own.
+const NATIVE_FIXTURE_SOURCE: &str = r#"
+use std::cell::UnsafeCell;
+
+struct Scratch(UnsafeCell<[u8; 64]>);
+
+unsafe impl Sync for Scratch {}
+
+static SCRATCH: Scratch = Scratch(UnsafeCell::new([0; 64]));
+
+#[repr(C)]
+pub struct DsPair {
+    ptr: *const u8,
+    len: usize,
+}
+
+fn fill(bytes: &[u8]) -> DsPair {
+    let scratch = unsafe { &mut *SCRATCH.0.get() };
+    scratch[..bytes.len()].copy_from_slice(bytes);
+    DsPair { ptr: scratch.as_ptr(), len: bytes.len() }
+}
+
+fn read<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if data.is_null() {
+        return &[];
+    }
+    unsafe { std::slice::from_raw_parts(data, len) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_fnv(data: *const u8, len: usize) -> i64 {
+    let mut h: i64 = -3780766303436895579;
+    for &byte in read(data, len) {
+        h = (h ^ i64::from(byte)).wrapping_mul(1099511628211);
+    }
+    h
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_upper(data: *const u8, len: usize) -> DsPair {
+    let upper: Vec<u8> = read(data, len)
+        .iter()
+        .map(|&byte| if byte.is_ascii_lowercase() { byte - 32 } else { byte })
+        .collect();
+    fill(&upper)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_mix(a: i64, b: i64, c: i64) -> i64 {
+    a.wrapping_mul(31)
+        .wrapping_add(b.wrapping_mul(17))
+        .wrapping_add(c)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_weight(data: *const u8, len: usize, scale: f64) -> f64 {
+    // the fold seeds +0.0 (an empty tally answers a positive zero, the
+    // same word the ds reference answers — std's Sum seeds -0.0)
+    let tally: f64 = read(data, len)
+        .iter()
+        .fold(0.0, |acc, &byte| acc + f64::from(byte));
+    tally * scale
+}
+"#;
+
+/// The fixture library's file name per platform: the loader-recognized
+/// spelling rustc emits for a cdylib.
+fn native_library_name() -> &'static str {
+    if cfg!(windows) {
+        "dscli_native_fixture.dll"
+    } else if cfg!(target_os = "macos") {
+        "libdscli_native_fixture.dylib"
+    } else {
+        "libdscli_native_fixture.so"
+    }
+}
+
+/// The host's target triple, the spelling the root's manifest pins.
+fn native_host_triple() -> &'static str {
+    if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
+        "x86_64-pc-windows-msvc"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "windows")) {
+        "aarch64-pc-windows-msvc"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "aarch64-apple-darwin"
+    } else {
+        "unknown-unknown"
+    }
+}
+
+/// Compiles the fixture C-ABI library with the host's rustc and answers
+/// its bytes. Cargo sets `RUSTC` for the test binary, so a build failure
+/// is a test failure carrying rustc's own stderr — never a silent pass.
+fn build_native_fixture(dir: &Path) -> Vec<u8> {
+    let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let source = dir.join("fixture.rs");
+    fs::write(&source, NATIVE_FIXTURE_SOURCE).expect("the fixture source writes");
+    let out = dir.join(native_library_name());
+    let built = Command::new(rustc)
+        .arg("--edition=2024")
+        .arg("--crate-type=cdylib")
+        .arg("--crate-name=dscli_native_fixture")
+        .arg(&source)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap_or_else(|error| panic!("the fixture's rustc runs: {error}"));
+    assert!(
+        built.status.success(),
+        "the fixture cdylib builds (rustc stderr: {})",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    fs::read(&out).expect("the built fixture reads back")
+}
+
+#[test]
+fn the_native_binding_program_runs_over_the_installed_artifact() {
+    let work = support::guarded_dir("ds-cli-conformance-native-");
+    let dylib = build_native_fixture(&work);
+    let identity = ds_pkg::artifact_content_hash(&dylib);
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    fs::write(
+        root.join("ds.pkg"),
+        format!(
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts]\nmath = {{ ver = \"1.0.0\", \
+             target = \"{}\", hash = \"blake3:{identity}\" }}\n",
+            native_host_triple()
+        ),
+    )
+    .expect("the manifest writes");
+    fs::write(
+        root.join("main.ds"),
+        fs::read(corpus("real_native_binding.ds")).expect("the corpus program reads"),
+    )
+    .expect("the package source writes");
+    let cache = test_cache();
+    ds_pkg::Store::open(&cache)
+        .install_artifact(identity, &dylib)
+        .expect("the fixture library installs into the store");
+    let saved = ds()
+        .arg("save")
+        .arg(&root)
+        .output()
+        .expect("the binary runs");
+    assert!(saved.status.success(), "ds save exits 0: {saved:?}");
+    let out = ds()
+        .arg("run")
+        .arg(root.join("main.ds"))
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the bound run exits clean: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "fnv 'Hello, binding!': c 8492890395436258755 ds 8492890395436258755 match\nfnv \
+         'DreamScript': c 5530406300577120487 ds 5530406300577120487 match\nfnv '': c \
+         -3780766303436895579 ds -3780766303436895579 match\nfnv 'native-library round': c \
+         3625510587207935272 ds 3625510587207935272 match\nfnv \
+         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': c -8327215555527191803 ds -8327215555527191803 \
+         match\nupper 'Hello, binding!': c HELLO, BINDING! ds HELLO, BINDING! match\nupper \
+         'DreamScript': c DREAMSCRIPT ds DREAMSCRIPT match\nupper '': c  ds  match\nupper \
+         'native-library round': c NATIVE-LIBRARY ROUND ds NATIVE-LIBRARY ROUND match\nupper \
+         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': c AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ds \
+         AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA match\nmix (1, 2, 3): c 68 ds 68 match\nmix (0, 0, 0): \
+         c 0 ds 0 match\nmix (17, 31, 45): c 1099 ds 1099 match\nmix (-5, 9, 2): c 0 ds 0 \
+         match\nweight 'Hello, binding!': c 2680 ds 2680 match\nweight 'DreamScript': c 2236 ds \
+         2236 match\nweight '': c 0 ds 0 match\nweight 'native-library round': c 4066 ds 4066 \
+         match\nweight 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': c 6208 ds 6208 match\nsummary: 19 of \
+         19 checks match\n",
+        "the native report: every C answer beside the pure-ds reference's own"
     );
 }

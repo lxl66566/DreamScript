@@ -49,8 +49,8 @@
 //! it above its case line; a struct payload's field slots never hold the run above the case (a
 //! one-line payload claims it in every slot while its print has no field-doc site, and a
 //! multi-line payload opens on the case's line), so the case recovers the run the same way.
-//! Blank-line runs between elements collapse to at most one blank line. `##` separators are recovered verbatim
-//! from the source (text and column preserved) and a blank line around a
+//! Blank-line runs between elements collapse to at most one blank line. `##` separators are
+//! recovered verbatim from the source (text and column preserved) and a blank line around a
 //! separator is preserved; in a script entry they keep their place too — a
 //! `##`-carrying entry renders in its script shape with the separators between
 //! its statement groups, and only an unseparated entry folds to the written

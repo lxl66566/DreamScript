@@ -222,10 +222,10 @@ fn the_toml_reader_crosses_the_driver_package() {
             "}\n",
             "\n",
             "fn main() -> int {\n",
-            "  const text = \"title = \\\"slice one\\\"\\n\\\"the key\\\" = 9\\n[owner.tags]\\ncount \
-             = 1_000\\nnums = [ 1.5,\\n  2.0, ]\\non = true\\n[owner]\\nname = 'ada'\\nborn = \
-             1979-05-27T07:32:00Z\\nlate = 'second visit'\\n[owner.nest]\\ndeep = { a = 3, b = \
-             { c = \\\"inner\\\" } }\\n\"\n",
+            "  const text = \"title = \\\"slice one\\\"\\n\\\"the key\\\" = \
+             9\\n[owner.tags]\\ncount = 1_000\\nnums = [ 1.5,\\n  2.0, ]\\non = \
+             true\\n[owner]\\nname = 'ada'\\nborn = 1979-05-27T07:32:00Z\\nlate = 'second \
+             visit'\\n[owner.nest]\\ndeep = { a = 3, b = { c = \\\"inner\\\" } }\\n\"\n",
             "  match parse_toml(text) {\n",
             "    parse_err { pos } => println(\"parse_err:${pos}\")\n",
             "    d => {\n",
@@ -321,7 +321,9 @@ const EXT_DOC: &str = concat!(
 /// One document's spelling as the body of a ds string literal (the
 /// grammar's own escapes kept, newlines and quotes ds-escaped).
 fn ds_literal(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 /// The grammar extension rows: table-array headers reading as arrays
@@ -393,9 +395,13 @@ fn the_toml_grammar_extensions_read_and_write_back() {
             "}}\n",
             "\n",
             "fn nums (d: toml) -> () {{\n",
-            "  println(\"n:${{str(val(member(d, \"hex\").dec_int()))}}:${{str(val(member(d, \"oct\").dec_int()))}}:${{str(val(member(d, \"bin\").dec_int()))}}\")\n",
-            "  println(\"f:${{str(fval(member(d, \"neg_inf\").dec_float()))}}:${{str(fval(member(d, \"pos_inf\").dec_float()))}}:${{str(fval(member(d, \"word_inf\").dec_float()))}}\")\n",
-            "  println(\"g:${{str(fval(member(d, \"word_nan\").dec_float()))}}:${{str(fval(member(d, \"pnan\").dec_float()))}}\")\n",
+            "  println(\"n:${{str(val(member(d, \"hex\").dec_int()))}}:${{str(val(member(d, \
+             \"oct\").dec_int()))}}:${{str(val(member(d, \"bin\").dec_int()))}}\")\n",
+            "  println(\"f:${{str(fval(member(d, \
+             \"neg_inf\").dec_float()))}}:${{str(fval(member(d, \
+             \"pos_inf\").dec_float()))}}:${{str(fval(member(d, \"word_inf\").dec_float()))}}\")\n",
+            "  println(\"g:${{str(fval(member(d, \
+             \"word_nan\").dec_float()))}}:${{str(fval(member(d, \"pnan\").dec_float()))}}\")\n",
             "}}\n",
             "\n",
             "fn deep (n: int) -> string {{\n",

@@ -1,0 +1,171 @@
+// source: the real-program corpus slice 2 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: the native-library binding program: a small C library (a byte digest, an ASCII uppercaser, an int mixer, and a byte weight) binds through extern "math" under a package manifest's artifact pin, and the ds side wraps each extern in a typed helper, recomputes the same answers in pure ds, and reports each comparison — the run rides the installed artifact, so the golden lives in the harness test that builds the library, pins the manifest, and byte-pins the report
+// items:
+// check_row: stage: run
+// samples: stage: run
+// triples: stage: run
+// c_fnv_of: stage: run
+// ds_fnv_of: stage: run
+// c_upper_of: stage: run
+// ds_upper_of: stage: run
+// c_mix_of: stage: run
+// ds_mix_of: stage: run
+// c_weight_of: stage: run
+// ds_weight_of: stage: run
+// say_match: stage: run
+// fnv_leg: stage: run
+// upper_leg: stage: run
+// mix_leg: stage: run
+// weight_leg: stage: run
+// main: stage: run
+
+## the bound library
+
+// the C library's four symbols: the byte digest over a string's pair,
+// the uppercaser answering its own pair, the int mixer over three
+// words, and the byte weight over a bytes pair beside a float word
+extern "math" fn ds_fnv(data: string) -> int
+extern "math" fn ds_upper(text: string) -> string
+extern "math" fn ds_mix(a: int, b: int, c: int) -> int
+extern "math" fn ds_weight(data: bytes, scale: float) -> float
+
+## the reference implementations
+
+// the fixed texts every leg walks
+fn samples() -> list[string] {
+  ["Hello, binding!", "DreamScript", "", "native-library round", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+}
+
+// the int triples the mixer leg folds
+fn triples() -> list[(int, int, int)] {
+  [(1, 2, 3), (0, 0, 0), (17, 31, 45), (-5, 9, 2)]
+}
+
+fn c_fnv_of(text: string) -> int {
+  ds_fnv(text)
+}
+
+// the ds reference digest: FNV-1a over the text's chars, the wrapping
+// ops keeping the fold inside the int word exactly the way the C side
+// folds the bytes
+fn ds_fnv_of(text: string) -> int {
+  var h = -3780766303436895579
+  var i = 0
+  while i < text.len() {
+    const c = text.char_at(i)
+    match c {
+      none => { i = text.len() }
+      ch => {
+        h = (h ^ code_of(ch)) *% 1099511628211
+      }
+    }
+    i += 1
+  }
+  h
+}
+
+fn c_upper_of(text: string) -> string {
+  ds_upper(text)
+}
+
+fn ds_upper_of(text: string) -> string {
+  text.to_upper()
+}
+
+fn c_mix_of(a: int, b: int, c: int) -> int {
+  ds_mix(a, b, c)
+}
+
+fn ds_mix_of(a: int, b: int, c: int) -> int {
+  a * 31 + b * 17 + c
+}
+
+fn c_weight_of(text: string, scale: float) -> float {
+  ds_weight(utf8_encode(text), scale)
+}
+
+// the byte weight in ds: the char codes sum as one int word, the sum
+// crossing into the float domain through the string round trip (no
+// int-to-float bridge exists in the landed subset)
+fn ds_weight_of(text: string, scale: float) -> float {
+  var total = 0
+  var i = 0
+  while i < text.len() {
+    const c = text.char_at(i)
+    match c {
+      none => { i = text.len() }
+      ch => {
+        total += code_of(ch)
+      }
+    }
+    i += 1
+  }
+  str(total).parse_float().ok((v: float) => v).err((_: parse_err) => 0.0) * scale
+}
+
+## the report
+
+// one comparison row: the label, the two answers, and the verdict
+struct check_row {
+  name: string
+  left: string
+  right: string
+  ok: bool
+}
+
+fn say_match(ok: bool) -> string {
+  if ok { "match" } else { "MISMATCH" }
+}
+
+fn fnv_leg() -> list[check_row] {
+  var out = list[check_row]()
+  for s in samples() {
+    const c = c_fnv_of(s)
+    const d = ds_fnv_of(s)
+    out.push(check_row { name: "fnv '${s}'", left: "${c}", right: "${d}", ok: c == d })
+  }
+  out
+}
+
+fn upper_leg() -> list[check_row] {
+  var out = list[check_row]()
+  for s in samples() {
+    const c = c_upper_of(s)
+    const d = ds_upper_of(s)
+    out.push(check_row { name: "upper '${s}'", left: c, right: d, ok: c == d })
+  }
+  out
+}
+
+fn mix_leg() -> list[check_row] {
+  var out = list[check_row]()
+  for pair in triples() {
+    const (a, b, c) = pair
+    const from_c = c_mix_of(a, b, c)
+    const from_ds = ds_mix_of(a, b, c)
+    out.push(check_row { name: "mix (${a}, ${b}, ${c})", left: "${from_c}", right: "${from_ds}", ok: from_c == from_ds })
+  }
+  out
+}
+
+fn weight_leg() -> list[check_row] {
+  var out = list[check_row]()
+  for s in samples() {
+    const c = c_weight_of(s, 2.0)
+    const d = ds_weight_of(s, 2.0)
+    out.push(check_row { name: "weight '${s}'", left: "${c}", right: "${d}", ok: c == d })
+  }
+  out
+}
+
+fn main() -> () {
+  const legs = fnv_leg().concat(upper_leg()).concat(mix_leg()).concat(weight_leg())
+  var passed = 0
+  for row in legs {
+    println("${row.name}: c ${row.left} ds ${row.right} ${say_match(row.ok)}")
+    if row.ok {
+      passed += 1
+    } else {}
+  }
+  println("summary: ${passed} of ${legs.len()} checks match")
+}

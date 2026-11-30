@@ -43,10 +43,12 @@ enum parse_result {
 
 ## the latency marker
 
-// the digits at the offset, or none where a non-digit opens the run;
-// the count rides beside the value so the marker's tail can be checked
-fn digits_at(text: string, start: int) -> int | none {
+// the digits at the offset beside the count they span, or none where a
+// non-digit opens the run; the count rides beside the value so the
+// marker's tail can be checked
+fn digits_at(text: string, start: int) -> (int, int) | none {
   var n = 0
+  var count = 0
   var i = start
   while i < text.len() {
     const c = text.char_at(i)
@@ -56,6 +58,7 @@ fn digits_at(text: string, start: int) -> int | none {
         const code = code_of(ch)
         if code >= 48 && code <= 57 {
           n = n * 10 + (code - 48)
+          count += 1
           i += 1
         } else {
           i = text.len()
@@ -71,22 +74,21 @@ fn digits_at(text: string, start: int) -> int | none {
   } else {
     return none
   }
-  n
+  (n, count)
 }
 
 // the "in <n>ms" marker of the message: the digits after the marker
-// word with "ms" behind them, none otherwise
+// word with "ms" as their immediate suffix, none otherwise
 fn extract_latency(msg: string) -> int? {
   const at = msg.index_of("in ")
   if at is none { return none }
   const start = at + 3
-  const n = digits_at(msg, start)
-  if n is none { return none }
-  const tail = msg.substring(start, msg.len())
-  if tail is none { return none }
-  const after = msg.index_of("ms")
-  if after is none { return none }
-  if after >= start { n } else { none }
+  const walk = digits_at(msg, start)
+  if walk is none { return none }
+  const (n, count) = walk
+  const unit = msg.substring(start + count, start + count + 2)
+  if unit is none { return none }
+  if unit == "ms" { n } else { none }
 }
 
 ## the line grammar

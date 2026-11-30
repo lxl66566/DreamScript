@@ -1,12 +1,13 @@
 ---
 id: enum-payload-cycle
 description: A direct recursive enum payload passes the check and stack-overflows the compiler at lowering; the cyclic walk misses enum case payloads
-status: open
+status: in_progress
 priority: 1
 type: task
 tags: [M2, S, correctness, corpus-found]
+assignee: r2o
 created_at: 2026-11-29T13:39:03.709552712Z
-updated_at: 2026-11-29T13:39:03.709552712Z
+updated_at: 2026-11-29T13:39:08.27887437Z
 ---
 Found 2026-11-29 by the real-program corpus (lane r2h, reproducible on pristine main): a DIRECT recursive enum payload passes `ds check` and stack-overflows the compiler on `ds run` — no construction needed. Repro: `enum expr { num { v: int }, bin { left: expr, right: expr } }` plus any main that mentions the type — the check answers clean, the run's lowering walks the payload type's layout recursively and the compiler itself dies (a C4b-family value-position cycle).
 

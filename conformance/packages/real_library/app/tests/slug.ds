@@ -1,0 +1,9 @@
+fn main() -> () {
+  // The slugify member: the punctuation runs fold, the case lowers, and
+  // the ends trim.
+  assert_eq_string(slugify("Hello, World! (again)"), "hello-world-again", "punctuation folds to dashes")
+  assert_eq_string(slugify("  Multi   Dash -- Fold  "), "multi-dash-fold", "runs collapse and ends trim")
+  assert_eq_string(slugify("v2 of the Toolkit"), "v2-of-the-toolkit", "digits keep and case lowers")
+  assert_eq_string(slugify("!!!"), "", "noise alone slugs empty")
+  assert_eq_string(slugify("UPPER"), "upper", "the single word lowers")
+}

@@ -154,10 +154,13 @@ fn freq_report(o: opts) -> string {
   const folded = if o.ignore_case { words(corpus_text()).map((w) => w.to_lower()) } else { words(corpus_text()) }
   const sorted = count_words(folded, o).sort_by(by_count)
   const shown = if o.limit > 0 { sorted.take(o.limit) } else { sorted }
+  // distinct counts the whole folded vocabulary; the min filter and the
+  // limit only choose which rows print below the header
+  const distinct = count_words(folded, default_opts()).len()
   const header = if o.min_count > 1 {
-    "words ${folded.len()} distinct ${count_words(folded, o).len()} min ${o.min_count}"
+    "words ${folded.len()} distinct ${distinct} min ${o.min_count}"
   } else {
-    "words ${folded.len()} distinct ${count_words(folded, o).len()}"
+    "words ${folded.len()} distinct ${distinct}"
   }
   var out = "${header}\n"
   for c in shown {
