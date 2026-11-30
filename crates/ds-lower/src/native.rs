@@ -105,6 +105,10 @@ mod tests {
                 ds_abi::native::HOOK_STAMP >= crate::shape::FIRST_RESERVED_TAG,
                 "the hook stamp sits inside the reserved run"
             );
+            assert!(
+                ds_abi::native::HOOK_STAMP_GUARDED >= crate::shape::FIRST_RESERVED_TAG,
+                "the guarded hook stamp sits inside the reserved run"
+            );
         }
     }
 

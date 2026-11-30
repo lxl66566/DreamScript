@@ -507,8 +507,10 @@ impl<'a> FnLower<'a, '_, '_> {
             let incoming = self.value(&value.value)?;
             let deinit = self.deinit_claims(incoming.ty, value.value.span())?;
             // the hook fact names one flat payload span: a tuple's
-            // per-element claim anchors inside the span, and a union's
-            // guard has no word to ride
+            // per-element claim anchors inside the span, and a guarded
+            // union payload keeps the refusal until the box's own
+            // guarded round (the channel send's guarded stamp owns the
+            // encoding)
             let guarded_payload = self.members(incoming.ty).len() > 1
                 || matches!(&*self.shapes.shape(incoming.ty)?, Shape::Tuple(_))
                 || deinit.iter().any(|claim| claim.hook.guard.is_some());
@@ -518,8 +520,9 @@ impl<'a> FnLower<'a, '_, '_> {
                     return Err(LowerError::unsupported(
                         value.value.span(),
                         "a deinit-carrying union payload",
-                        "the box's hook fact carries one flat payload span and no tag guard; a \
-                         nested union position owns the per-span claim seam",
+                        "the box's hook fact names one flat payload span; a guarded union payload \
+                         keeps the refusal until the box's own guarded round (the channel send's \
+                         guarded stamp owns the encoding)",
                     ));
                 },
                 [claim] => Some((claim.offset, claim.hook.clone())),

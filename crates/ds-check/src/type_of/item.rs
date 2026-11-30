@@ -144,7 +144,14 @@ impl Bodies<'_> {
             let [only] = tr.path.segments.as_slice() else {
                 return None
             };
-            self.package.lookup_type(&only.name)
+            // A linked trait's def rides no type-namespace row, so the
+            // reference resolves through the link table the same way the
+            // instance declaration does — the member obligations
+            // (name agreement, signature agreement, completeness) run
+            // over a linked trait's rows exactly like a local one's.
+            self.package
+                .lookup_type(&only.name)
+                .or_else(|| self.package.foreign_type_def(&only.name))
         });
         let member_names: Option<Vec<String>> =
             trait_def.and_then(|def| self.decls.trait_members.get(&def).cloned());

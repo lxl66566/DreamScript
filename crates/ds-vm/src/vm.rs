@@ -84,7 +84,7 @@ use crate::{
         PLATFORM_IO_TIMED_OUT, PLATFORM_NONE, TimerNative,
     },
     nursery::{ChildOutcome, JoinOutcome, Nursery, NurseryId, NurseryState, Race},
-    object::{ChanFire, ChanHook, ChanPop, ChanSender, Heaps, Objects},
+    object::{ChanFire, ChanHook, ChanPop, ChanSender, Heaps, HookGuard, Objects},
     program::{Const, ConstFuncRef, ConstKind},
     reactor::Reactor,
     sched::{SchedState, WaitEntry, Wake, WorldWait},

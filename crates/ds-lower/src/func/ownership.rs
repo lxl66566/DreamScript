@@ -486,6 +486,7 @@ impl FnLower<'_, '_, '_> {
     ) -> Result<Vec<ClaimSite>, LowerError> {
         let mut found = Vec::new();
         for atom in members {
+            let before = found.len();
             if self.shapes.atom_declares_deinit(*atom) {
                 let Some(def) = self.member_def(*atom) else {
                     continue;
@@ -513,6 +514,15 @@ impl FnLower<'_, '_, '_> {
                     element: true,
                 });
             }
+            // this walk's member enumeration and the shape layer's
+            // reservation predicate read two separate walks over the
+            // same atoms: a member minting a claim without the
+            // reservation would share its anchor word with another
+            // member's payload — impossible by construction today
+            debug_assert!(
+                before == found.len() || self.shapes.atom_carries_claim(*atom),
+                "a claim-carrying member the shape layer did not reserve"
+            );
         }
         Ok(found)
     }

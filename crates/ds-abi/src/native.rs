@@ -36,6 +36,13 @@ pub const PLATFORM_IO_OK: u8 = u8::MAX;
 /// and the owning container's constructed or stored held value alike. Nothing else writes the
 /// value, so the last staged word decides the staging's shape.
 pub const HOOK_STAMP: u8 = u8::MAX - 1;
+/// The guarded hook fact's stamp: the trailing word a guarded union payload stages after its
+/// payload span — the guard pair (the member tag plus the payload word holding it, then the hook's
+/// argument window) riding the words before the function-index word, which keeps its position
+/// directly ahead of the stamp. The fire doors test the payload's tag word before firing: a
+/// payload staged on another arm (the error member) fires nothing and releases its held counts
+/// alone.
+pub const HOOK_STAMP_GUARDED: u8 = u8::MAX - 2;
 /// The parse reader's failure discriminant; the payload word carries the position it gave up at.
 pub const PLATFORM_PARSE_ERR: u8 = u8::MAX - 3;
 /// The predeclared `none` atom's tag id: every checked read's miss answer and every optional

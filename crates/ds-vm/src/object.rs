@@ -232,8 +232,74 @@ pub(crate) struct ChanHook {
     pub(crate) module: u32,
     /// The hook's function-table index in the sending module.
     pub(crate) func: u32,
-    /// The payload span's word count (the hook's parameter count).
+    /// The payload span's word count (the fire's staleness gate; a
+    /// guarded fact stages the hook's arguments from its member window
+    /// alone).
     pub(crate) width: u8,
+    /// The guarded fact's member window: the union member the claim
+    /// names, so the fire doors test the payload's tag word and stage
+    /// the hook's arguments from the member's own words. `None` names a
+    /// flat fact — the whole payload span is the hook's arguments and no
+    /// guard fires.
+    pub(crate) guard: Option<HookGuard>,
+}
+
+/// A guarded fact's member window: the tag id the fire doors test
+/// against the payload's tag word, the payload word index holding that
+/// tag, and the hook's argument window inside the payload span (its
+/// offset plus width — the member's own words, staged from the claim's
+/// anchor while the payload spans the union's whole tag-plus-region).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HookGuard {
+    /// The deinit member's tag id.
+    pub(crate) tag: u8,
+    /// The payload word index holding the union's tag.
+    pub(crate) word: u8,
+    /// The hook's argument window's offset inside the payload span.
+    pub(crate) span: u8,
+    /// The hook's argument window's width.
+    pub(crate) width: u8,
+}
+
+impl HookGuard {
+    /// Decodes the stamp's two packed guard words: the member tag with
+    /// the payload word holding it, then the hook's argument window
+    /// (offset plus width). `None` names a mis-packed staging (a value
+    /// outside the two bytes).
+    pub(crate) fn decode(guard: i64, window: i64) -> Option<Self> {
+        let byte =
+            |word: i64, shift: u32| -> Option<u8> { u8::try_from((word >> shift) & 0xff).ok() };
+        if !(0..=0xffff).contains(&guard) || !(0..=0xffff).contains(&window) {
+            return None;
+        }
+        Some(Self {
+            tag: byte(guard, 0)?,
+            word: byte(guard, 8)?,
+            span: byte(window, 0)?,
+            width: byte(window, 8)?,
+        })
+    }
+}
+
+impl ChanHook {
+    /// The hook's argument words inside `words`, or `None` when the
+    /// guarded fact's member test misses: the payload carries another
+    /// arm (the error member), so no hook fires and the held edge
+    /// counts release alone. A flat fact answers the whole span.
+    pub(crate) fn member_args<'a>(&self, words: &'a [Value]) -> Option<&'a [Value]> {
+        let Some(guard) = &self.guard else {
+            return Some(words);
+        };
+        let armed = matches!(words.get(usize::from(guard.word)), Some(Value::Tag(tag)) if *tag == guard.tag);
+        if !armed {
+            return None;
+        }
+        let span = usize::from(guard.span);
+        let end = span + usize::from(guard.width);
+        words
+            .get(span..end)
+            .filter(|args| args.len() == usize::from(guard.width))
+    }
 }
 
 /// One element whose wait ended with no receiver: the span's words (an

@@ -9,7 +9,7 @@
 //! container while the answer's own claim registration owns the hook
 //! from there.
 
-use ds_abi::native::HOOK_STAMP;
+use ds_abi::native::{HOOK_STAMP, HOOK_STAMP_GUARDED};
 
 use super::*;
 
@@ -82,9 +82,12 @@ impl Vm {
 /// Strips the trailing hook-fact stamp off a staged span: the last word
 /// the stamp tag names the fact (the `$deinit` function-table index
 /// riding the word before it), the calling frame's version row and
-/// module id minting the fact. A span without the stamp stages no fact —
-/// the stamp's value is a reserved platform discriminant no user tag
-/// mints, so the last staged word decides the staging's shape.
+/// module id minting the fact. A guarded stamp carries its guard pair
+/// ahead of the index — the member tag with its payload word, then the
+/// hook's argument window — decoded exactly the channel send's mint.
+/// A span without the stamp stages no fact — the stamp's values are
+/// reserved platform discriminants no user tag mints, so the last staged
+/// word decides the staging's shape.
 fn take_hook_stamp(
     words: &mut Vec<Value>,
     version: VersionIdx,
@@ -93,12 +96,24 @@ fn take_hook_stamp(
     let Some(Value::Tag(tag)) = words.last().copied() else {
         return Ok(None);
     };
-    if tag != HOOK_STAMP {
+    let guarded = tag == HOOK_STAMP_GUARDED;
+    if tag != HOOK_STAMP && !guarded {
         return Ok(None);
     }
     words.pop();
     let Value::I64(idx) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
         return Err(Trap::UnknownObject { obj: 0 });
+    };
+    let guard = if guarded {
+        let Value::I64(window) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
+            return Err(Trap::UnknownObject { obj: 0 });
+        };
+        let Value::I64(guard) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
+            return Err(Trap::UnknownObject { obj: 0 });
+        };
+        Some(HookGuard::decode(guard, window).ok_or(Trap::UnknownObject { obj: 0 })?)
+    } else {
+        None
     };
     let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
     let width = u8::try_from(words.len()).map_err(|_| Trap::UnknownObject { obj: 0 })?;
@@ -107,5 +122,6 @@ fn take_hook_stamp(
         module,
         func,
         width,
+        guard,
     }))
 }

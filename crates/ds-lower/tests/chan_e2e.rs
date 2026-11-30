@@ -7,8 +7,12 @@
 //! receiver's own registration owns the hook); a buffered element the
 //! channel never delivers fires as the buffer's own death door; a parked
 //! sender cut at the cancel fires from the lease sweep; a deadline-cut
-//! sender fires from the wake's deregistration. The standing seams keep
-//! their refusals (the list's element slot, the arena's slot).
+//! sender fires from the wake's deregistration. A guarded union member
+//! payload rides the guarded stamp — the payload's tag word naming the
+//! member at the fire doors, the hook staging the member's own words —
+//! so the error arm of the same channel type fires nothing at any door.
+//! The standing seams keep their refusals (the list's element slot, the
+//! arena's slot).
 
 use std::fmt::Write as _;
 
@@ -22,7 +26,9 @@ use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
 const ATOMS: &str = concat!(
     "tag int\n",
     "tag string\n",
-    "tag oops\n",
+    "enum io_err {\n",
+    "  timed_out\n",
+    "}\n",
     "trait Copyable { }\n",
     "enum net_err {\n",
     "  timeout\n",
@@ -32,6 +38,9 @@ const ATOMS: &str = concat!(
     "extern fn chan_new[t] (cap: int) -> chan[t]\n",
     "extern fn chan_send[t] (ch: chan[t], move x: t) -> ()\n",
     "extern fn chan_recv[t] (ch: chan[t]) -> t\n",
+    "extern fn chan_send_deadline[t] (ch: chan[t], nanos: int, move x: t) -> () | \
+     io_err::timed_out\n",
+    "extern fn chan_recv_deadline[t] (ch: chan[t], nanos: int) -> t | io_err::timed_out\n",
     "extern fn println (msg: string) -> ()\n",
     "extern fn str_int (x: int) -> string\n",
     "struct list[t]\n",
@@ -45,12 +54,25 @@ const ATOMS: &str = concat!(
     "impl[t] chan[t] {\n",
     "  fn send (self, move x: t) -> ()\n",
     "  fn recv (self) -> t\n",
+    "  fn send_deadline (self, nanos: int, move x: t) -> () | io_err::timed_out\n",
+    "  fn recv_deadline (self, nanos: int) -> t | io_err::timed_out\n",
     "}\n",
     "\n",
     "struct held: ~Copyable {\n",
     "  id: int\n",
     "  deinit { println(\"dying ${self.id}\") }\n",
     "}\n",
+    "\n",
+    "struct res: ~Copyable {\n",
+    "  id: int\n",
+    "  deinit { println(\"res ${self.id} gone\") }\n",
+    "}\n",
+    "\n",
+    "struct oops {\n",
+    "  note: string\n",
+    "}\n",
+    "\n",
+    "type outcome = res | oops\n",
     "\n",
 );
 
@@ -328,5 +350,220 @@ fn main() -> int {
 ",
         ),
         "a deinit-carrying arena element",
+    );
+}
+
+/// Delivery of a guarded member payload: the sent `res | oops` value
+/// carries the member arm, the recv's own registration adopts the claim
+/// (the guard testing the answer's tag word at the receiver's death),
+/// and the hook fires exactly once — the sender's claim spent at the
+/// send, so no second fire rides the send path.
+#[test]
+fn a_guarded_member_payload_fires_once_at_the_receivers_death() {
+    acceptance(
+        "chan_guarded_delivered",
+        &source(
+            r#"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const h: outcome = res { id: 1 }
+  ch.send(h)
+  const got = ch.recv()
+  match got {
+    res { id } => println("got ${id}")
+    oops { note } => println("oops ${note}")
+  }
+  0
+}
+"#,
+        ),
+        "got 1\nres 1 gone\n",
+    );
+}
+
+/// The error arm of the same channel type never fires: the payload
+/// carries the error member, so every door's guard test misses and no
+/// hook runs anywhere — the delivery answers the error's own words,
+/// the counts releasing at the receiver's scope end.
+#[test]
+fn an_error_arm_payload_never_fires_any_hook() {
+    acceptance(
+        "chan_guarded_error_delivered",
+        &source(
+            r#"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const e: outcome = oops { note: "boom" }
+  ch.send(e)
+  const got = ch.recv()
+  match got {
+    res { id } => println("got ${id}")
+    oops { note } => println("oops ${note}")
+  }
+  0
+}
+"#,
+        ),
+        "oops boom\n",
+    );
+}
+
+/// A never-delivered guarded element fires at the channel's own death:
+/// the fact's guard test reads the buffered payload's tag word at the
+/// fire, so the member arm fires once and the buffer's edge counts
+/// release behind the hook.
+#[test]
+fn a_never_delivered_guarded_element_fires_at_the_channels_death() {
+    acceptance(
+        "chan_guarded_never_delivered",
+        &source(
+            r#"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const h: outcome = res { id: 3 }
+  ch.send(h)
+  println("sent")
+  0
+}
+"#,
+        ),
+        "res 3 gone\nsent\n",
+    );
+}
+
+/// A never-delivered error-arm element releases silently: the channel's
+/// death door tests the guard, misses, and releases the held edge counts
+/// alone — the error's string count dies with its dec, no hook anywhere.
+#[test]
+fn a_never_delivered_error_arm_releases_silently() {
+    acceptance(
+        "chan_guarded_error_death",
+        &source(
+            r#"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const e: outcome = oops { note: "boom" }
+  ch.send(e)
+  println("sent")
+  0
+}
+"#,
+        ),
+        "sent\n",
+    );
+}
+
+/// A parked sender carrying the guarded member arm, cut at the cancel:
+/// the lease sweep takes the entry and the teardown drive fires the
+/// kept fact once — the guard test reading the queued span's tag word.
+#[test]
+fn a_cut_parked_sender_fires_the_guarded_hook() {
+    let (vm, got) = run_source(
+        "chan_guarded_cut_sender",
+        &source(
+            r#"
+fn main() -> int | net_err {
+  const ch = chan[outcome](0)
+  const joined = nursery {
+    spawn { cancel(timeout) }
+    spawn {
+      const h: outcome = res { id: 7 }
+      ch.send(h)
+      0
+    }
+  }
+  println("joined ${list_len(joined)}")
+  0
+}
+"#,
+        ),
+    );
+    assert!(
+        matches!(
+            &got,
+            Ok(FrameAnswer::Words { head, n: 2 }) if head[0] == Value::Tag(1)
+        ),
+        "the failure span answers: {got:?}"
+    );
+    assert_eq!(vm.captured_output(), "res 7 gone\n".as_bytes());
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// A parked sender carrying the error arm, cut at the cancel: the sweep
+/// takes the entry, the guard test misses, and no hook fires — the
+/// queued span's counts were the parked frame's own, released by the
+/// drain.
+#[test]
+fn a_cut_parked_sender_on_the_error_arm_fires_nothing() {
+    let (vm, got) = run_source(
+        "chan_guarded_cut_error",
+        &source(
+            r#"
+fn main() -> int | net_err {
+  const ch = chan[outcome](0)
+  const joined = nursery {
+    spawn { cancel(timeout) }
+    spawn {
+      const e: outcome = oops { note: "boom" }
+      ch.send(e)
+      0
+    }
+  }
+  println("joined ${list_len(joined)}")
+  0
+}
+"#,
+        ),
+    );
+    assert!(
+        matches!(
+            &got,
+            Ok(FrameAnswer::Words { head, n: 2 }) if head[0] == Value::Tag(1)
+        ),
+        "the failure span answers: {got:?}"
+    );
+    assert_eq!(vm.captured_output(), "".as_bytes());
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// The deadline twins' own doors: a `send_deadline` parked on the
+/// rendezvous expires at the wheel, the removed entry's fact queuing a
+/// fire that drains at the next dispatch boundary — the guard test
+/// firing the member arm's hook exactly once — while a deadline send
+/// that deposits delivers through the deadline recv's ok answer, the
+/// receiver's registration adopting the claim at the widened union.
+#[test]
+fn a_deadline_cut_sender_fires_and_a_deadline_recv_delivers() {
+    acceptance(
+        "chan_guarded_deadline",
+        &source(
+            r#"
+fn main() -> int {
+  const cut = chan[outcome](0)
+  const h: outcome = res { id: 9 }
+  cut.send_deadline(50000000, h)
+  println("cut")
+  const live = chan[outcome](1)
+  const m: outcome = res { id: 4 }
+  live.send_deadline(5000000000, m)
+  const got = live.recv_deadline(5000000000)
+  match got {
+    res { id } => println("got ${id}")
+    oops { note } => println("oops ${note}")
+    timed_out => println("never")
+  }
+  0
+}
+"#,
+        ),
+        "res 9 gone\ncut\ngot 4\nres 4 gone\n",
     );
 }

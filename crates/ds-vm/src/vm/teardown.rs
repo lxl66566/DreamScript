@@ -89,13 +89,18 @@ impl Vm {
         let mut drives: Vec<(VersionIdx, FuncRef, Vec<Value>, Vec<Value>)> = Vec::new();
         // the cut sweep's queue fires go first: the queued span is the
         // innermost value's death, and its hook reads objects the drain
-        // has not released yet
+        // has not released yet. A guarded fact whose payload carries
+        // another arm queues no drive — its held counts are the parked
+        // frame's own, released by the drain
         if chan_sweep {
             for fire in self.sweep_chan_leases(fiber) {
+                let Some(args) = fire.hook.member_args(&fire.words) else {
+                    continue;
+                };
                 drives.push((
                     fire.hook.version,
                     FuncRef::new(fire.hook.module, fire.hook.func),
-                    fire.words,
+                    args.to_vec(),
                     Vec::new(),
                 ));
             }
@@ -117,10 +122,22 @@ impl Vm {
             {
                 continue;
             }
+            let Some(args) = fire.hook.member_args(&fire.words) else {
+                // a guarded fact whose payload carries another arm: no
+                // hook, the held edge counts releasing alone
+                for word in &fire.held {
+                    if let Value::Ref(id) = word
+                        && self.heaps().dec_edge(*id).is_err()
+                    {
+                        break;
+                    }
+                }
+                continue;
+            };
             drives.push((
                 fire.hook.version,
                 FuncRef::new(fire.hook.module, fire.hook.func),
-                fire.words,
+                args.to_vec(),
                 fire.held,
             ));
         }

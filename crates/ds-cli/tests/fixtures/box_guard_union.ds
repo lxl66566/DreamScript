@@ -1,8 +1,9 @@
 // purpose: the owning container over a deinit-carrying union value — a
-// guarded member keeps the construction's refusal: the hook fact
-// carries one flat payload span and no tag guard, so a union position
-// owns the per-span claim seam. The union element crosses through a
-// generic fn (the call-position bracket spells single types alone).
+// guarded member keeps the construction's refusal: the box's hook fact
+// names one flat payload span, so a guarded union payload waits for the
+// box's own guarded round (the channel send's guarded stamp owns the
+// encoding). The union element crosses through a generic fn (the
+// call-position bracket spells single types alone).
 
 struct handle: ~Copyable {
   id: int

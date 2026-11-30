@@ -1,7 +1,7 @@
 //! Channel steps: the send and receive fast paths, rendezvous parking, and
 //! the deadline and wake seams.
 
-use ds_abi::native::HOOK_STAMP;
+use ds_abi::native::{HOOK_STAMP, HOOK_STAMP_GUARDED};
 
 use super::*;
 
@@ -387,7 +387,12 @@ impl Vm {
     /// after the payload span, so the last staged word decides the
     /// staging's shape — the mint point of the channel hook fact (code
     /// identity beside the buffer's edge counts; no count, no ledger
-    /// row). The stamp words strip off the payload span the doors read.
+    /// row). A guarded payload stages two guard words ahead of the
+    /// index: the member tag packed with the payload word holding the
+    /// union's tag, then the hook's argument window (offset plus width)
+    /// packed the same way — the fire doors test the tag word and stage
+    /// the hook's arguments from the member window. The stamp words
+    /// strip off the payload span the doors read.
     fn chan_hook_stamp(
         &mut self,
         mut payload: Vec<Value>,
@@ -410,6 +415,27 @@ impl Vm {
                     func,
                     width: u8::try_from(payload.len())
                         .map_err(|_| Trap::UnknownObject { obj: 0 })?,
+                    guard: None,
+                })
+            },
+            Value::Tag(tag) if tag == HOOK_STAMP_GUARDED => {
+                let idx = control_i64(&self.stack, fp, caller, usize::from(nargs) - 2)?;
+                let window = control_i64(&self.stack, fp, caller, usize::from(nargs) - 3)?;
+                let guard = control_i64(&self.stack, fp, caller, usize::from(nargs) - 4)?;
+                payload.pop();
+                payload.pop();
+                payload.pop();
+                payload.pop();
+                let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+                Some(ChanHook {
+                    version,
+                    module,
+                    func,
+                    width: u8::try_from(payload.len())
+                        .map_err(|_| Trap::UnknownObject { obj: 0 })?,
+                    guard: Some(
+                        HookGuard::decode(guard, window).ok_or(Trap::UnknownObject { obj: 0 })?,
+                    ),
                 })
             },
             _ => None,
@@ -488,8 +514,10 @@ impl Vm {
     /// trapping, or a raised cancel flag refuses with
     /// `Trap::ReentrancyRefused`, its effects standing, the fire
     /// consumed) — then releases the fire's held edge counts through the
-    /// funnels, the fire-before-release door order. A stale queue fire
-    /// (dead span words, no held counts) skips silently.
+    /// funnels, the fire-before-release door order. A guarded fact whose
+    /// payload carries another arm (the error member) fires nothing and
+    /// its held counts release alone. A stale queue fire (dead span
+    /// words, no held counts) skips silently.
     pub(crate) fn drain_chan_fires(&mut self) -> Result<(), Trap> {
         let mut fires = std::mem::take(&mut self.chan_fires);
         fires.extend(self.objects.take_fires());
@@ -501,10 +529,20 @@ impl Vm {
                 // fact: fires nothing
                 continue;
             }
+            let Some(args) = fire.hook.member_args(&fire.words) else {
+                // a guarded fact whose payload carries another arm: no
+                // hook, the held edge counts releasing alone
+                for word in &fire.held {
+                    if let Value::Ref(id) = word {
+                        self.heaps().dec_edge(*id)?;
+                    }
+                }
+                continue;
+            };
             self.teardown_drive = true;
             let hook_result = self.call_hosted_in(
                 Value::Fn(FuncRef::new(fire.hook.module, fire.hook.func)),
-                &fire.words,
+                args,
                 Some(fire.hook.version),
             );
             self.teardown_drive = false;

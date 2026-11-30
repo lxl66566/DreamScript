@@ -2861,10 +2861,20 @@ fn the_qualified_trait_spelling_dispatches_over_the_link() {
 /// marks the member omittable, and a consumer's dispatch whose solving
 /// impl spells no member — the producer's own omitting impl or the
 /// consumer's local one — CALLGs into the linked default body, the
-/// spelled impl answering its own body over the same trait.
+/// spelled impl answering its own body over the same trait. A warm run
+/// serves the cold run's module bytes over the crossed default bodies.
 #[test]
 fn the_trait_default_bodies_cross_and_run() {
     let (work, pkg_id) = shapes_fixtures("shapes-defaults");
+    // the fixture installs into this test's own store so the run's
+    // cold compile and its served replay share one cache tier
+    let cache = temp_dir("shapes-defaults-run");
+    let pkg = work.join("shapes");
+    let (ok, _, err) = ds_env(&cache, None, &[
+        "save",
+        pkg.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the shapes fixture installs (stderr: {err})");
     let manifest = shapes_root_manifest(&pkg_id);
     let root = write_root(
         &work,
@@ -2888,11 +2898,25 @@ fn the_trait_default_bodies_cross_and_run() {
     );
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
-    let (ok, out, err) = ds(&["run", "--print-result", entry]);
-    assert!(ok, "the default-body run exits 0 (stderr: {err})");
+    let (ok, cold_out, cold_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the default-body run exits 0 (stderr: {cold_err})");
     // the linked omitting impl's site 7, the consumer's own omitting
     // impl 7, and the spelled string head's tail site 5
-    assert_eq!(out, "19\n", "the run echoes the dispatched total");
+    assert_eq!(cold_out, "19\n", "the run echoes the dispatched total");
+    let cold_module = fs::read(the_cached_artifact(&cache)).expect("the dsmod persists");
+
+    let (ok, warm_out, warm_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the warm default-body run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the warm run serves the cold module (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, cold_out, "the served run answers the fresh bytes");
+    assert_eq!(
+        fs::read(the_cached_artifact(&cache)).expect("the hit run rewrites"),
+        cold_module,
+        "the served module is byte-identical to the cold compile's"
+    );
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
@@ -2992,6 +3016,170 @@ fn a_wide_receiver_into_a_linked_default_body_refuses() {
         "the refusal names the seam (stderr: {err})"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A linked trait's own impl obligations run over its crossed member
+/// rows exactly like a local declaration's: a consumer's impl of a
+/// linked trait that spells a member the trait never declared, spells
+/// a member against the trait's registered signature, or omits a
+/// bodiless member refuses at the impl's own door — never as a
+/// runtime ABI trap behind a clean check — while the omittable member
+/// (its declared default body crossed) still omits and dispatches.
+#[test]
+fn the_consumer_impl_obligations_check_over_a_linked_trait() {
+    let (work, pkg_id) = bespoke_pkg(
+        "linked-impl-obligations",
+        concat!(
+            "pub trait mixed {\n",
+            "  fn need(self) -> int\n",
+            "  fn give(self) -> int {\n",
+            "    7\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    for (tag, source, refusal) in [
+        (
+            "bogus-member",
+            concat!(
+                "import @lib (mixed)\n",
+                "\n",
+                "impl mixed for float {\n",
+                "  fn bogus(self) -> int {\n",
+                "    1\n",
+                "  }\n",
+                "}\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  0\n",
+                "}\n",
+            ),
+            "the implemented trait has no member `bogus`",
+        ),
+        (
+            "wrong-signature",
+            concat!(
+                "import @lib (mixed)\n",
+                "\n",
+                "impl mixed for float {\n",
+                "  fn need(self) -> string {\n",
+                "    \"x\"\n",
+                "  }\n",
+                "}\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  0\n",
+                "}\n",
+            ),
+            "impl member `need` returns `string`, the trait member declares `int`",
+        ),
+        (
+            "bodiless-omission",
+            concat!(
+                "import @lib (mixed)\n",
+                "\n",
+                "impl mixed for float {\n",
+                "}\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  0\n",
+                "}\n",
+            ),
+            "implements no `need` member, and the trait member declares no default body",
+        ),
+    ] {
+        let (ok, out, err) = bespoke_run(&work, &pkg_id, source);
+        assert!(!ok, "the {tag} impl refuses");
+        assert_eq!(out, "");
+        assert!(
+            err.contains(refusal),
+            "the {tag} refusal names the seam (stderr: {err})"
+        );
+        fs::remove_dir_all(&work).expect("the temp tree removes");
+    }
+    // the obligation gate sits at its exact boundary: spelling the
+    // bodiless member and omitting the defaulted one still runs, the
+    // linked default body answering the omitted member's call
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @std/io\n",
+            "import @lib (mixed)\n",
+            "\n",
+            "impl mixed for float {\n",
+            "  fn need(self) -> int {\n",
+            "    3\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const f: float = 1.5\n",
+            "  println(\"${f.need() + f.give()}\")\n",
+            "  f.need() + f.give()\n",
+            "}\n",
+        ),
+    );
+    assert!(
+        ok,
+        "the spelled impl omitting the defaulted member runs (stderr: {err})"
+    );
+    assert_eq!(
+        out, "10\n10\n",
+        "the linked default body answers the omitted call"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A linked trait spelling a supertrait or an associated type keeps its
+/// selection refusal at the consumer's import: the member rows a plain
+/// trait crosses answer no obligation or evidence question the
+/// supertrait raises locally (a local trait's supers carry no impl
+/// obligation and widen no evidence today), and an associated type is
+/// member machinery of its own — both wait on their local-semantics
+/// rounds, so the crossing refuses typed at the import row.
+#[test]
+fn a_linked_traits_supertrait_and_associated_type_keep_their_selection_refusal() {
+    for (tag, member, name) in [
+        (
+            "linked-supertrait",
+            concat!(
+                "pub trait base {\n",
+                "  fn one(self) -> int\n",
+                "}\n",
+                "\n",
+                "pub trait derived: base {\n",
+                "  fn two(self) -> int\n",
+                "}\n",
+            ),
+            "derived",
+        ),
+        (
+            "linked-associated-type",
+            concat!(
+                "pub trait has_a {\n",
+                "  type A\n",
+                "  fn take(self) -> int\n",
+                "}\n",
+            ),
+            "has_a",
+        ),
+    ] {
+        let (work, pkg_id) = bespoke_pkg(tag, member);
+        let (ok, out, err) = bespoke_run(
+            &work,
+            &pkg_id,
+            &format!("import @lib ({name})\n\nfn main() -> int {{\n  0\n}}\n"),
+        );
+        assert!(!ok, "the {tag} trait refuses its selection");
+        assert_eq!(out, "");
+        assert!(
+            err.contains("DS4021")
+                && err.contains(&format!("`{name}` cannot bind across packages this round")),
+            "the {tag} refusal names the trait at its import row (stderr: {err})"
+        );
+        fs::remove_dir_all(&work).expect("the temp tree removes");
+    }
 }
 
 /// A producer's inherent impls cross the link seam (the type-keyed

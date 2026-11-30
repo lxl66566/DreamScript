@@ -132,9 +132,10 @@ fn the_claimed_held_value_fires_once_per_death_door() {
 }
 
 /// A guarded union member refuses the construction at the lowering:
-/// the hook fact carries one flat payload span and no tag guard, so a
-/// union position owns the per-span claim seam (the check stays clean,
-/// the refusal is the lowerer's own).
+/// the box's hook fact names one flat payload span, so a guarded union
+/// payload keeps the refusal until the box's own guarded round — the
+/// channel send's guarded stamp owns the encoding (the check stays
+/// clean, the refusal is the lowerer's own).
 #[test]
 fn a_guarded_union_member_refuses_the_hook_fact() {
     let dir = workdir("guard");

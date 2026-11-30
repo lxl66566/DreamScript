@@ -144,6 +144,7 @@ mod tests {
             module: 0,
             func,
             width: 1,
+            guard: None,
         }
     }
 

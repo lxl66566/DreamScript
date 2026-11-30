@@ -726,9 +726,13 @@ impl FnLower<'_, '_, '_> {
         // send or an owning container's store: the claim spends at the
         // call, its hook fact riding the minted stamp (the element slot
         // is unique per send or store)
-        let mut hook_claim: Option<(Hook, Span)> = None;
-        // the claim payload's first staged word (its base): set inside the
-        // staging loop, read by the moves loop
+        // the one element slot's deinit claim with its anchor's word
+        // offset inside the payload span: the stamp staging reads the
+        // guard's word and the hook's argument window from it, the
+        // moves loop the anchor's staged position
+        let mut hook_claim: Option<(Hook, u8)> = None;
+        // the claim payload's anchor word's staged position: set inside
+        // the staging loop, read by the moves loop
         let mut claim_base_at: Option<usize> = None;
         for (index, arg) in arg_exprs.iter().enumerate() {
             let param_ty = param_types
@@ -810,9 +814,11 @@ impl FnLower<'_, '_, '_> {
             // still own edge counts, never claims: the fact is code
             // identity beside the counts, no ledger row. A guarded
             // payload — a union, or a value whose base word is a
-            // deinit-carrying union field's tag — keeps the
-            // nested-position refusal: the fact carries one flat span
-            // and no tag guard.
+            // deinit-carrying union field's tag — rides the channel's
+            // guarded stamp: the payload's tag word names the member
+            // at the fire doors, so the error arm fires nothing, while
+            // the box keeps the flat-span refusal until its own
+            // guarded round.
             let hook_payload = !deinit.is_empty()
                 && matches!(element_slot, Some((slot, _)) if slot == index)
                 && matches!(
@@ -823,27 +829,45 @@ impl FnLower<'_, '_, '_> {
                             || native.name == "box_set"
                 );
             // the hook fact names one flat payload span: a tuple's
-            // per-element claim anchors inside the span, and a union's
-            // guard has no word to ride
-            let guarded_payload = self.members(arg_val.ty).len() > 1
-                || matches!(&*self.shapes.shape(arg_val.ty)?, Shape::Tuple(_))
-                || deinit.iter().any(|claim| claim.hook.guard.is_some());
-            if hook_payload && guarded_payload {
+            // per-element claim anchors inside the span, so every
+            // element slot refuses it; the box refuses a guarded union
+            // payload beside it, the channel send's guarded stamp alone
+            // admitting one
+            let channel_payload = matches!(
+                &target,
+                Callee::Builtin(native)
+                    if native.name == "chan_send" || native.name == "chan_send_deadline"
+            );
+            let tuple_payload = matches!(&*self.shapes.shape(arg_val.ty)?, Shape::Tuple(_));
+            if hook_payload && tuple_payload {
                 return Err(LowerError::unsupported(
                     arg.span(),
-                    "a deinit-carrying union or tuple payload",
-                    "the hook fact carries one flat payload span and no tag guard; a union or \
-                     tuple position owns the per-span claim seam",
+                    "a deinit-carrying tuple payload",
+                    "the hook fact names one flat payload span: a tuple's per-element claims \
+                     anchor inside the span; per-span deinit claims own the seam",
+                ));
+            }
+            if hook_payload
+                && !channel_payload
+                && (self.members(arg_val.ty).len() > 1
+                    || deinit.iter().any(|claim| claim.hook.guard.is_some()))
+            {
+                return Err(LowerError::unsupported(
+                    arg.span(),
+                    "a deinit-carrying union payload",
+                    "the box's hook fact names one flat payload span; a guarded union payload \
+                     keeps the refusal until the box's own guarded round (the channel send's \
+                     guarded stamp owns the encoding)",
                 ));
             }
             hook_claim = if hook_payload {
                 match deinit.as_slice() {
-                    [claim] => Some((claim.hook.clone(), arg.span())),
+                    [claim] => Some((claim.hook.clone(), claim.offset)),
                     // the multi-claim enumeration reaches a struct
                     // payload whose tuple field carries several
                     // deinit elements: the hook fact names one flat
                     // span and one claim, so the send and the store
-                    // refuse the same way the guarded payloads do
+                    // refuse the same way the tuple payloads do
                     _ => {
                         return Err(LowerError::unsupported(
                             arg.span(),
@@ -1059,10 +1083,10 @@ impl FnLower<'_, '_, '_> {
                 counted.push(false);
                 word_arg.push(index);
             } else {
-                // the claim payload's first staged word is the claim's
-                // anchor: the moves loop spends the claim there
-                if hook_claim.is_some() {
-                    claim_base_at = Some(staged.len());
+                // the claim payload's anchor word: the moves loop spends
+                // the claim at its own offset inside the staged span
+                if let Some((_, offset)) = hook_claim.as_ref() {
+                    claim_base_at = Some(staged.len() + usize::from(*offset));
                 }
                 let addrs = self
                     .word_addrs(&arg_val.place, arg_val.ty)
@@ -1163,21 +1187,67 @@ impl FnLower<'_, '_, '_> {
             counted.push(false);
             word_arg.push(usize::MAX);
         }
-        // the hook fact's stamp: a deinit-carrying payload
-        // stages two trailing words — the payload's `$deinit`
-        // function-table index, then the reserved stamp tag — so the
-        // call's last staged word decides the staging's shape (nothing
-        // else writes the stamp tag, and a payload without a claim
-        // stages no stamp at all)
-        if let Some((hook, _)) = hook_claim.as_ref() {
-            self.guard_staged_count(staged.len() + 2)?;
-            let at = staged.len();
-            staged.push(SlotType::I64);
-            staged.push(SlotType::Tag);
-            counted.push(false);
-            counted.push(false);
-            word_arg.push(usize::MAX);
-            word_arg.push(usize::MAX);
+        // the hook fact's stamp: a deinit-carrying payload stages two
+        // trailing words — the payload's `$deinit` function-table
+        // index, then the reserved stamp tag — so the call's last
+        // staged word decides the staging's shape (nothing else writes
+        // the stamp tags, and a payload without a claim stages no
+        // stamp at all). A guarded claim stages its guard pair ahead of
+        // the index under the guarded stamp tag: the member tag packed
+        // with the payload word holding the union's tag, then the
+        // hook's argument window (its offset plus width inside the
+        // payload span, both packed the same way) — the fire doors
+        // test the tag word and stage the hook's arguments from the
+        // member's own words, so the error arm fires nothing
+        if let Some((hook, offset)) = hook_claim.as_ref() {
+            let at = match hook.guard {
+                None => {
+                    self.guard_staged_count(staged.len() + 2)?;
+                    let at = staged.len();
+                    staged.push(SlotType::I64);
+                    staged.push(SlotType::Tag);
+                    counted.push(false);
+                    counted.push(false);
+                    word_arg.push(usize::MAX);
+                    word_arg.push(usize::MAX);
+                    at
+                },
+                Some(tag) => {
+                    self.guard_staged_count(staged.len() + 4)?;
+                    let at = staged.len();
+                    for _ in 0..3 {
+                        staged.push(SlotType::I64);
+                        counted.push(false);
+                        word_arg.push(usize::MAX);
+                    }
+                    staged.push(SlotType::Tag);
+                    counted.push(false);
+                    word_arg.push(usize::MAX);
+                    // the tag word sits before the claim's anchor: the
+                    // union's own tag word, a member element's read
+                    // backward from its payload word
+                    let guard_word = offset
+                        .checked_sub(hook.guard_back)
+                        .ok_or_else(|| mismatch("a guarded channel payload's tag word"))?;
+                    let args_at = offset
+                        .checked_add(hook.span)
+                        .ok_or_else(|| mismatch("a guarded channel payload's argument window"))?;
+                    let kidx =
+                        self.pool(Constant::I64(i64::from(tag) | (i64::from(guard_word) << 8)));
+                    self.emit(Op::Kimm {
+                        dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                        kidx,
+                    });
+                    let kidx = self.pool(Constant::I64(
+                        i64::from(args_at) | (i64::from(hook.width) << 8),
+                    ));
+                    self.emit(Op::Kimm {
+                        dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
+                        kidx,
+                    });
+                    at + 2
+                },
+            };
             let kidx = self.pool(Constant::I64(i64::from(hook.func)));
             self.emit(Op::Kimm {
                 dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
@@ -1185,7 +1255,11 @@ impl FnLower<'_, '_, '_> {
             });
             self.emit(Op::TagNew {
                 dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
-                tag: ds_abi::native::HOOK_STAMP,
+                tag: if hook.guard.is_some() {
+                    ds_abi::native::HOOK_STAMP_GUARDED
+                } else {
+                    ds_abi::native::HOOK_STAMP
+                },
             });
         }
         self.guard_staged_count(staged.len())?;
