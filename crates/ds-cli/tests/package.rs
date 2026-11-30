@@ -5511,7 +5511,7 @@ fn save_refuses_empty_roots() {
     fs::create_dir_all(&empty).expect("the empty dir creates");
     let (ok, _, err) = ds(&["save", empty.to_str().expect("temp path is UTF-8")]);
     assert!(!ok, "a root with no manifest exits nonzero");
-    assert!(err.contains("reading"), "stderr: {err}");
+    assert!(err.contains("no .ds source member"), "stderr: {err}");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 

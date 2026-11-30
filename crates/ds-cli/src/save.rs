@@ -7,17 +7,31 @@
 //! whose members refuse names its own error at the save boundary
 //! instead of a consumer's failed link. The install stays the verb's
 //! only store write.
+//!
+//! A root with no manifest generates one instead of demanding it (the
+//! script-mode freeze): the members' imports name the deps the package
+//! used, the one name that resolves manifest-free — the reserved `@std`
+//! package at the toolchain's own version and content — pins into a
+//! generated ds.pkg, and the ordinary save reads it back, compiles, and
+//! installs. Any other import resolves nowhere manifest-free, so the
+//! generation refuses loudly and writes nothing.
 
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use ds_pkg::{Package, Store};
+use ds_diag::{Diagnostic, Files, render};
+use ds_parse::{ItemKind, parse};
+use ds_pkg::{DepBound, Package, Store, Version};
 
-use crate::package::{self, MANIFEST_FILE};
+use crate::{
+    package::{self, MANIFEST_FILE},
+    scaffold, source,
+};
 
 /// The `ds save` surface: one package root.
 #[derive(Debug, Args)]
@@ -30,11 +44,16 @@ pub struct SaveArgs {
 ///
 /// # Errors
 ///
-/// An unreadable or drifting manifest, a root with no .ds source, a
-/// bundle the framing refuses, a package the save-time compile or its
-/// own resolution refuses, and a store the platform will not write.
+/// An unreadable or drifting manifest (or one the generation cannot
+/// honestly write), a root with no .ds source, a bundle the framing
+/// refuses, a package the save-time compile or its own resolution
+/// refuses, and a store the platform will not write.
 pub fn save(args: &SaveArgs) -> Result<()> {
-    let manifest = package::read_manifest(&args.dir.join(MANIFEST_FILE))?;
+    let manifest_path = args.dir.join(MANIFEST_FILE);
+    if !manifest_path.is_file() {
+        generate_manifest(&args.dir, &manifest_path)?;
+    }
+    let manifest = package::read_manifest(&manifest_path)?;
     if manifest.name == ds_stdlib::STD_PACKAGE_NAME {
         bail!(
             "`{}` is the reserved standard-library package name; the toolchain's default install \
@@ -65,6 +84,88 @@ pub fn save(args: &SaveArgs) -> Result<()> {
         manifest.name, manifest.version
     );
     Ok(())
+}
+
+/// The manifest-free half of the verb: the walked members parse in the
+/// package-member grammar (the grammar the generated package's members
+/// live under), the imports they record name the deps the package used,
+/// and the resolvable one pins into a generated ds.pkg — the reserved
+/// `@std` package at the toolchain's own version and bundle content,
+/// the pin the resolution validates the default install against. A
+/// self-named import stays local (the link validation's own rule); any
+/// other name refuses, nothing written — a manifest pinning an
+/// unresolvable import would install a package no consumer links.
+///
+/// # Errors
+///
+/// A root with no .ds source, a member outside UTF-8 or the
+/// package-member grammar, a directory whose name no manifest can
+/// carry, and a manifest already at the path (a concurrent writer's
+/// race; the ordinary path refuses the same way).
+fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
+    let mut manifest = scaffold::scaffold_manifest(dir)?;
+    let texts = member_texts(&collect_members(dir)?)?;
+    let mut files = Files::new();
+    let mut used: Vec<String> = Vec::new();
+    for (path, text) in &texts {
+        let file = files.add_source(path.clone(), text);
+        let ast =
+            parse(&files, file).map_err(|diags| member_parse_refusal(path, &diags, &files))?;
+        for block in &ast.blocks {
+            for item in &block.items {
+                let ItemKind::Import(import) = &item.kind else {
+                    continue;
+                };
+                if !source::import_held(import) {
+                    continue;
+                }
+                let name = source::import_link_name(import);
+                if !used.contains(&name) {
+                    used.push(name);
+                }
+            }
+        }
+    }
+    let mut deps = BTreeMap::new();
+    for name in used {
+        if name == manifest.name {
+            continue;
+        }
+        if name != ds_stdlib::STD_PACKAGE_NAME {
+            bail!(
+                "the members import `{name}`, which resolves nowhere manifest-free; declare it \
+                 under [deps] in ds.pkg with its version and blake3 pin (a saved package's \
+                 install prints the pin), or `ds link <dir>` for a local package"
+            );
+        }
+        deps.insert(name, DepBound::Pin {
+            ver: Version::parse(ds_stdlib::STD_PACKAGE_VERSION)
+                .expect("the toolchain's own @std version parses"),
+            hash: ds_stdlib::std_package().content_hash(),
+        });
+    }
+    manifest.deps = deps;
+    scaffold::write_manifest(dir, &manifest)?;
+    eprintln!(
+        "generated {} {} at {}",
+        manifest.name,
+        manifest.version,
+        manifest_path.display()
+    );
+    Ok(())
+}
+
+/// A member outside the package-member grammar refuses the generation,
+/// its diagnostics rendering the way the manifest's own drift
+/// diagnostics render.
+fn member_parse_refusal(path: &str, diags: &[Diagnostic], files: &Files) -> anyhow::Error {
+    for diag in diags {
+        eprint!("{}", render::human(diag, files));
+    }
+    anyhow!(
+        "member `{path}` does not parse ({} diagnostic(s))",
+        diags.len()
+    )
 }
 
 /// Every .ds source below the root, keyed by its '/'-separated path

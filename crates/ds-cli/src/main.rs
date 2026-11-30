@@ -3,7 +3,9 @@
 //! `ds check` runs the static story over .ds sources, `ds run` executes
 //! one module — a dsmod file, or a .ds source compiled in-process —, `ds
 //! build` compiles a .ds source to a dsmod module, `ds save` installs a
-//! working-tree package into the content-addressed store, `ds fmt`
+//! working-tree package into the content-addressed store (generating the
+//! ds.pkg of a manifest-free root), `ds init`/`ds new` write a first
+//! `ds.pkg`, `ds link` records a local package as a path dep, `ds fmt`
 //! rewrites .ds sources in place, `ds info` renders a package's `.dsi`
 //! API surface, `ds doc` renders the deterministic surface dumper — the
 //! toolchain's language and @std reference, one target's documented
@@ -13,8 +15,8 @@
 //! with a persistent session, `ds lsp` serves the language-server
 //! protocol on stdin/stdout, `ds dev` drives the hot-reload loop
 //! (compile, watch, swap), and `ds test` runs a package root's `tests/`
-//! scripts. Every further subcommand (link) lands when the backend it
-//! drives lands — no stub commands.
+//! scripts. Every further subcommand lands when the backend it drives
+//! lands — no stub commands.
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -34,6 +36,7 @@ mod repl;
 mod run;
 mod run_cache;
 mod save;
+mod scaffold;
 mod shutdown;
 mod source;
 mod test;
@@ -64,6 +67,12 @@ enum Command {
     Build(build::BuildArgs),
     /// Install a working-tree package into the content-addressed store
     Save(save::SaveArgs),
+    /// Write a ds.pkg manifest for the current directory
+    Init(scaffold::InitArgs),
+    /// Create a new package directory with a ds.pkg manifest
+    New(scaffold::NewArgs),
+    /// Link a local package directory as this package's path dep
+    Link(scaffold::LinkArgs),
     /// Render a package's `.dsi` API surface
     Info(info::InfoArgs),
     /// Render the language and @std reference, a target's documented surface, or the error-code
@@ -90,6 +99,9 @@ fn main() -> ExitCode {
         Command::Test(args) => test::test(&args),
         Command::Build(args) => build::build(&args).map(|()| ExitCode::SUCCESS),
         Command::Save(args) => save::save(&args).map(|()| ExitCode::SUCCESS),
+        Command::Init(args) => scaffold::init(&args).map(|()| ExitCode::SUCCESS),
+        Command::New(args) => scaffold::new(&args).map(|()| ExitCode::SUCCESS),
+        Command::Link(args) => scaffold::link(&args).map(|()| ExitCode::SUCCESS),
         Command::Info(args) => info::info(&args).map(|()| ExitCode::SUCCESS),
         Command::Doc(args) => doc::doc(&args).map(|()| ExitCode::SUCCESS),
         Command::Bind(args) => bind::bind(&args).map(|()| ExitCode::SUCCESS),
