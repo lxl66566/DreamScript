@@ -186,7 +186,7 @@ impl FnLower<'_, '_, '_> {
                 ));
             }
             if !claims.is_empty() && addrs.len() == field.width() {
-                self.transfer_claims(target.base + field.word, v.place.base, v.ty, true)?;
+                self.transfer_claims(target.base + field.word, v.place.base, v.ty)?;
             }
             if addrs.len() != field.width() {
                 // A member value into a union-typed field re-spans
@@ -307,10 +307,11 @@ impl FnLower<'_, '_, '_> {
             tag,
         });
         self.zero_init_member(region_base, &u.words, &member.fields)?;
-        // the member value's own claim moves into the field: the field's
-        // guarded claim re-anchors it at the region's base word, and the
-        // source temp must not fire it too
-        self.transfer_claims(region_base, v.place.base, v.ty, false)?;
+        // the member value's own claims spend here: the field's claims
+        // anchor their own words, and the literal's registration arms
+        // them over the value's layout, so the source temp must not
+        // fire them too
+        self.spend_claims(v.place.base, v.ty)?;
         let addrs = self.word_addrs(&v.place, v.ty)?;
         let srcs = ordered_field_srcs(&addrs, &member.fields)?;
         for (field, srcs) in member.fields.iter().zip(srcs) {
@@ -364,7 +365,7 @@ impl FnLower<'_, '_, '_> {
             // the element's own claim anchors the element's word: the
             // store moves the value whole, so the claim travels before
             // any counted word copies
-            self.transfer_claims(target.base + field.word, v.place.base, v.ty, true)?;
+            self.transfer_claims(target.base + field.word, v.place.base, v.ty)?;
             self.store_field_span(target.base, field, &addrs);
         }
         // the constructed tuple's claims anchor their element words; the

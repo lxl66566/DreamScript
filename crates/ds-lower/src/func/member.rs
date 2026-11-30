@@ -550,7 +550,10 @@ impl Plan {
         for &ty in body.iter() {
             found.types.substitute(&subst, ty)?;
         }
-        let key = instance::instance_key(found, &subst, &body, generic.body.span())?;
+        // No expansion scope rides a member body: its per-instance copies
+        // refuse at lowering, so no copy dispatch can bake and the fold
+        // reads none.
+        let key = instance::instance_key(found, &subst, &body, generic.body.span(), None)?;
         let mut planned = false;
         let index = if let Some(&index) =
             self.member_instances

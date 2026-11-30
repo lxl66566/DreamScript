@@ -361,7 +361,7 @@ impl FnLower<'_, '_, '_> {
             Shape::Struct(s) => {
                 let target = self.temp_span(self.ret_ty)?;
                 let addrs = self.word_addrs(place, src_ty)?;
-                self.transfer_claims(target.base, place.base, src_ty, true)?;
+                self.transfer_claims(target.base, place.base, src_ty)?;
                 self.stage_answer_handoffs(target.base, place.base, src_ty, true)?;
                 let srcs = ordered_field_srcs(&addrs, &s.fields)?;
                 for (field, srcs) in s.fields.iter().zip(srcs) {
@@ -385,7 +385,7 @@ impl FnLower<'_, '_, '_> {
             Shape::Tuple(s) => {
                 let target = self.temp_span(self.ret_ty)?;
                 let addrs = self.word_addrs(place, src_ty)?;
-                self.transfer_claims(target.base, place.base, src_ty, true)?;
+                self.transfer_claims(target.base, place.base, src_ty)?;
                 self.stage_answer_handoffs(target.base, place.base, src_ty, true)?;
                 let srcs = ordered_field_srcs(&addrs, &s.fields)?;
                 for (field, srcs) in s.fields.iter().zip(srcs) {
@@ -458,10 +458,14 @@ impl FnLower<'_, '_, '_> {
                     no_span(),
                 )?;
                 let target = self.temp_span(self.ret_ty)?;
-                // the value's claim moves to the return temp: the caller's
-                // registration owns it from the transfer on
-                self.transfer_claims(target.base, place.base, src_ty, false)?;
+                // the hand-off records capture the source entries before
+                // the spend clears their bands: the sites stage from the
+                // slots the value still occupies when a cut finds the frame
                 self.stage_answer_handoffs(target.base, place.base, src_ty, false)?;
+                // the value's claims spend here: the caller's own
+                // registration arms the return layout's anchors, so no
+                // hook fires inside this frame for a value that left
+                self.spend_claims(place.base, src_ty)?;
                 let tag = self.shapes.tag_id(atom)?;
                 self.emit(Op::TagNew {
                     dst: Slot::body(target.base),
@@ -487,13 +491,17 @@ impl FnLower<'_, '_, '_> {
         }
     }
 
-    /// Stages the answer hand-off sites after the return shape's claim
-    /// transfer: each claim the answer carried out of the frame keeps a
+    /// Stages the answer hand-off sites around the return shape's claim
+    /// move: each claim the answer carried out of the frame keeps a
     /// band-guarded directory site staging from its source slot, so a
     /// cut frame's drain fires it once while the completed exit's spent
-    /// band skips the shape. `same_layout` pairs each claim's offset on
-    /// both sides (a struct or tuple answer); the collapsed union anchor
-    /// lands every claim on the return temp's base word.
+    /// band skips the shape. A same-layout move lands the moved entries
+    /// on the return temp (a struct or tuple answer: the records read
+    /// the moved entry's hook and source band); the spend-and-rearm
+    /// shape (a union answer) removes the source entries instead, so
+    /// the records capture the source entries' own hook and band before
+    /// the spend clears them, and the return temp's re-armed anchors
+    /// stay the receiver's registration alone.
     fn stage_answer_handoffs(
         &mut self,
         target: u8,
@@ -502,8 +510,12 @@ impl FnLower<'_, '_, '_> {
         same_layout: bool,
     ) -> Result<(), LowerError> {
         for claim in self.deinit_claims(src_ty, no_span())? {
-            let dst = if same_layout { target + claim.offset } else { target };
-            self.rc.stage_handoff_entry(source + claim.offset, dst);
+            let src = source + claim.offset;
+            if same_layout {
+                self.rc.stage_handoff_entry(src, target + claim.offset);
+            } else {
+                self.rc.stage_source_handoff(src);
+            }
         }
         Ok(())
     }
@@ -519,25 +531,47 @@ impl FnLower<'_, '_, '_> {
             return Err(mismatch("a `?` exit in a non-union return"));
         }
         let target = self.temp_span(self.ret_ty)?;
-        // the propagated value's claim moves with its words when the
-        // return union carries one: the source's entry lands on the target
-        // before the re-span copies anything, so the copy forwards the
-        // counts instead of inc-ing a second set and the frame exit below
-        // fires no hook the target owns next; the target registers its own
-        // guard over its layout. A claim-less target keeps the copy
-        // discipline and drops the source's claim behind the copy.
+        let PlaceShape::Span(underlying) = src_place.shape else {
+            return Err(mismatch("a re-span source"));
+        };
+        // the propagated value's claims spend when the return union
+        // carries claims of its own: the target registers the layout's
+        // anchors below, so no hook fires inside this frame for a value
+        // that left. A claim-less return fires the source's claims
+        // behind the copy — the value dies with this frame.
         let claimed = !self.deinit_claims(self.ret_ty, no_span())?.is_empty();
-        let source_claim = self.rc.claim_base_of(src_place.base);
-        if claimed && let Some(claim) = source_claim {
-            self.rc.copied(&mut self.code, target.base, claim);
-            self.rc.stage_handoff_entry(claim, target.base);
+        if claimed {
+            // each claim the value carries keeps its cut-side site staging
+            // from the source slot: the spend below spends the band on the
+            // completed path — the site's guard skips it — and a cut
+            // frame's drain reads the armed band and fires the hook once
+            // from where the value still sits
+            for claim in self.deinit_claims(underlying, no_span())? {
+                self.rc.stage_source_handoff(src_place.base + claim.offset);
+            }
+            self.spend_claims(src_place.base, underlying)?;
         }
         self.respan_into(&target, self.ret_ty, src_place, member)?;
         if claimed {
             let band = self.claim_site_band(target.base)?;
             self.register_claim_at(target.base, self.ret_ty, band)?;
-        } else if let Some(claim) = source_claim {
-            self.rc.drop_word(&mut self.code, claim);
+            // the claim leaves with the words: the re-armed bands spend
+            // here, so a completed exit leaves no SET band in the dead
+            // slot memory a later frame's slots recycle
+            for claim in self.deinit_claims(self.ret_ty, no_span())? {
+                self.rc
+                    .spend_band(&mut self.code, target.base + claim.offset);
+            }
+        } else {
+            // the return carries no claims, so the source's own fire
+            // here — the value dies with this frame
+            let source_claims = self.deinit_claims(underlying, no_span())?;
+            for claim in source_claims {
+                let anchor = src_place.base + claim.offset;
+                if self.rc.has_claim(anchor) {
+                    self.rc.drop_word(&mut self.code, anchor);
+                }
+            }
         }
         let n = self.shapes.words(self.ret_ty)?.len();
         // the span's references transfer out with the return
@@ -637,11 +671,16 @@ impl FnLower<'_, '_, '_> {
         } else {
             None
         };
-        // the claims move to the destination under its own layout: a
-        // tuple keeps the element offsets, a union re-anchors them at
-        // its guarded base word
-        let same_layout = !matches!(&*self.shapes.shape(dst_ty)?, Shape::Union(_));
-        self.transfer_claims(dst.base, src.place.base, src.ty, same_layout)?;
+        // the claims leave the source here: a same-layout destination
+        // (a tuple or a struct) keeps every anchor's offset, a union
+        // destination's own registration arms its layout's anchors, so
+        // the source's claims spend — no hook fires inside this frame
+        // for a value that moved
+        if matches!(&*self.shapes.shape(dst_ty)?, Shape::Union(_)) {
+            self.spend_claims(src.place.base, src.ty)?;
+        } else {
+            self.transfer_claims(dst.base, src.place.base, src.ty)?;
+        }
         // Two applications of distinct generic enums with equal word
         // layouts move whole when an instance the shapes share lowered
         // the value: the shared body keyed the first site's nominal

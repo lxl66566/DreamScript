@@ -129,10 +129,15 @@ pub(crate) struct Hook {
     /// Offsets of the span's `Ref` words from the claim's base word.
     pub(crate) refs: Rc<[u8]>,
     /// The union member's tag id whose payload the hook stages: the
-    /// drop and the registration test the claim's base word against it,
+    /// drop and the registration test the claim's guard word against it,
     /// so a union value carrying another member fires nothing. `None`
     /// for a bare deinit value, whose claim has no second member.
     pub(crate) guard: Option<u8>,
+    /// How many words before the claim's anchor the guard tag word
+    /// sits: 0 tests the anchor itself (every claim anchored at the
+    /// governing tag word), a member element's claim reads the member's
+    /// tag word backward from its own payload word.
+    pub(crate) guard_back: u8,
 }
 
 /// One outstanding reference count this frame must account for.
@@ -511,7 +516,7 @@ impl Placement {
             // the disarm runs for every other member's value: the deinit
             // member's tag jumps over the band clear, so its claim stays
             // armed for the teardown doors
-            Self::emit_guard(code, base, guard, GuardJump::Equal);
+            Self::emit_guard(code, base - hook.guard_back, guard, GuardJump::Equal);
             Self::emit_band(code, band, false);
             code.push(Op::LocalLabel);
         }
@@ -585,8 +590,10 @@ impl Placement {
     /// The base word of the span claim covering `word`, if one does: a
     /// folded word of a deinit value answers its claim's base, so a
     /// hand-off can fire the claim while the value's words are live. A
-    /// union claim covers its member's payload span (the base word's tag
-    /// included), so a payload word maps back to the union's base.
+    /// union claim covers its member's payload span, so a payload word
+    /// maps back to the claim's own anchor: the tag word for a
+    /// base-anchored member claim, the element's word for a member
+    /// element's claim.
     pub(crate) fn claim_base_of(&self, word: u8) -> Option<u8> {
         self.owned.iter().find_map(|(base, owned)| {
             let hook = owned.hook.as_ref()?;
@@ -594,6 +601,23 @@ impl Placement {
                 && usize::from(word - base) < usize::from(hook.span) + usize::from(hook.width))
             .then_some(*base)
         })
+    }
+
+    /// Spends one claim without firing it: the claimed value moved
+    /// whole into a destination whose own registration re-arms the
+    /// layout's anchors, so this frame's establishment clears and the
+    /// entry leaves — no hook, no decs, the counts riding the copied
+    /// words to the destination's own claim.
+    pub(crate) fn spend_claim(&mut self, code: &mut Vec<Op>, word: u8) {
+        if let Some(owned) = self.owned.get_mut(&word)
+            && owned.hook.is_some()
+        {
+            if let Some(band) = owned.band {
+                Self::emit_band(code, band, false);
+            }
+            self.transit(word);
+            self.owned.remove(&word);
+        }
     }
 
     /// Fires one word's deinit claim at a hand-off: the word
@@ -612,7 +636,7 @@ impl Placement {
             return;
         };
         if let Some(guard) = hook.guard {
-            Self::emit_guard(code, word, guard, GuardJump::NotEqual);
+            Self::emit_guard(code, word - hook.guard_back, guard, GuardJump::NotEqual);
         }
         for index in 0..hook.width {
             code.push(Op::Mov {
@@ -1239,7 +1263,7 @@ impl Placement {
     fn emit_drop(code: &mut Vec<Op>, word: u8, owned: Owned) {
         if let Some(hook) = owned.hook {
             if let Some(guard) = hook.guard {
-                Self::emit_guard(code, word, guard, GuardJump::NotEqual);
+                Self::emit_guard(code, word - hook.guard_back, guard, GuardJump::NotEqual);
             }
             for index in 0..hook.width {
                 code.push(Op::Mov {
@@ -1291,7 +1315,7 @@ impl Placement {
     fn emit_band(code: &mut Vec<Op>, band: u8, set: bool) {
         code.push(Op::TagNew {
             dst: super::func::Slot::body(band),
-            tag: if set { super::shape::CLAIM_BAND_SET } else { super::shape::CLAIM_BAND_CLEAR },
+            tag: if set { CLAIM_BAND_SET } else { super::shape::CLAIM_BAND_CLEAR },
         });
     }
 
@@ -1487,6 +1511,36 @@ impl Placement {
         }
     }
 
+    /// Spends one claim's establishment band at `word`: a claim the frame
+    /// exits with (handed to the answer's receiver) re-arms a band at its
+    /// return temp, and the completed exit would leave it SET in the dead
+    /// slot memory a later frame's slots recycle — the reserved tags keep
+    /// a stale word from spoofing a fresh claim, and the spend keeps the
+    /// discipline honest at the source.
+    pub(crate) fn spend_band(&mut self, code: &mut Vec<Op>, word: u8) {
+        if let Some(owned) = self.owned.get_mut(&word)
+            && owned.band_live
+            && let Some(band) = owned.band
+        {
+            Self::emit_band(code, band, false);
+            owned.band_live = false;
+        }
+    }
+
+    /// Stages one answer hand-off straight from the source slot: the
+    /// spend-and-rearm hand-off removes the source entry before the
+    /// destination registers its own anchors, so the record captures the
+    /// source entry's own hook and band — the site stages from the slot
+    /// the value still occupies when a cut finds the frame, the spent
+    /// band skips it on the completed path.
+    pub(crate) fn stage_source_handoff(&mut self, src: u8) {
+        if let Some(owned) = self.owned.get(&src)
+            && let (Some(hook), Some(band)) = (owned.hook.clone(), owned.band)
+        {
+            self.handoff_stage.push((src, hook, band));
+        }
+    }
+
     /// Stages the hand-off of a claim that leaves in its own words (the
     /// contiguous return): the band spends here — the completed exit must
     /// skip the site — and the word itself is the source slot.
@@ -1583,6 +1637,7 @@ mod tests {
             span: 0,
             refs: Rc::from(refs),
             guard: None,
+            guard_back: 0,
         }
     }
 
@@ -1604,7 +1659,7 @@ mod tests {
             code,
             vec![Op::TagNew {
                 dst: Slot::body(9),
-                tag: super::super::shape::CLAIM_BAND_SET,
+                tag: CLAIM_BAND_SET,
             }],
             "registration lands the establishment band"
         );
@@ -1674,6 +1729,7 @@ mod tests {
     fn a_guarded_registration_arms_the_band_and_disarms_it_for_other_members() {
         let guarded = Hook {
             guard: Some(4),
+            guard_back: 0,
             ..hook(42, 1, &[0])
         };
         let mut rc = placement();
@@ -1684,7 +1740,7 @@ mod tests {
             vec![
                 Op::TagNew {
                     dst: Slot::body(9),
-                    tag: super::super::shape::CLAIM_BAND_SET,
+                    tag: CLAIM_BAND_SET,
                 },
                 Op::TagGuard {
                     src: Slot::body(3),
@@ -1855,7 +1911,7 @@ mod tests {
             code,
             vec![Op::TagNew {
                 dst: Slot::body(7),
-                tag: super::super::shape::CLAIM_BAND_SET,
+                tag: CLAIM_BAND_SET,
             }],
             "the doors read the moved claim live at its slot"
         );
@@ -1893,7 +1949,7 @@ mod tests {
             code,
             vec![Op::TagNew {
                 dst: Slot::body(6),
-                tag: super::super::shape::CLAIM_BAND_SET,
+                tag: CLAIM_BAND_SET,
             }],
             "the re-registration re-establishes the anchor's band"
         );

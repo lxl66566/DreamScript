@@ -88,7 +88,8 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
 /// written `slot[int]` field sums 4+5, and the substituted nested
 /// projection 2). The callable rows: a written copy's capturing lambda
 /// prints its own copy's keyed read (l=1, l=hi — the capture's type is
-/// the copy's), the per-instance lambda bodies sum their shape (3+4,
+/// the copy's), a written copy's block fn answers per copy (4, l, 4,
+/// r), the per-instance lambda bodies sum their shape (3+4,
 /// 3+4+5), the copy's spawned child reads its projected record with the
 /// enclosing nursery joining the answers (1+2), and each copy's own
 /// nursery joins its two children (2*5, 2*6).
@@ -129,6 +130,10 @@ const GOLDEN: &str = concat!(
     "2\n",
     "l=1\n",
     "l=hi\n",
+    "4\n",
+    "l\n",
+    "4\n",
+    "r\n",
     "7\n",
     "12\n",
     "3\n",
@@ -422,6 +427,55 @@ fn main() -> () {
 ",
         "",
     ),
+    // A copy-local block fn's body types under the copy's scope, so its
+    // binders' facts live in the copy's record: the double move inside
+    // the block fn refuses exactly like the copy body's own.
+    (
+        "struct res: ~Copyable { id: int, deinit { println(\"d\") } }
+struct cell { v: int }
+
+fn go(p: string) -> int {
+  for comptime f in fields(cell) {
+    fn eat() -> int {
+      const a = res { id: 1 }
+      const b = a
+      const c = a
+      0
+    }
+    eat()
+  }
+  0
+}
+
+fn main() -> () {
+  println(go(\"q\").show())
+}
+",
+        "is no longer usable",
+    ),
+    (
+        "struct res: ~Copyable { id: int, deinit { println(\"d\") } }
+struct cell { v: int }
+
+fn probe[t](x: t) -> int {
+  for comptime f in fields(t) {
+    fn eat() -> int {
+      const a = res { id: 1 }
+      const b = a
+      const c = a
+      0
+    }
+    eat()
+  }
+  0
+}
+
+fn main() -> () {
+  println(probe(cell { v: 1 }).show())
+}
+",
+        "is no longer usable",
+    ),
 ];
 
 /// The lowering doors: the checker accepts each source, and the lowering
@@ -522,4 +576,43 @@ fn the_seam_refusals_hold_their_doors_and_the_keyed_write_passes_clean() {
         );
     }
     let _ = fs::remove_dir_all(dir);
+}
+/// The instance key hears the per-instance copy's records: two entering
+/// shapes whose field atoms lower identically (one integer word each)
+/// carry different `shows` impls, and the keyed read's trait dispatch
+/// inside the copy stages its own shape's impl — the fold reading only
+/// the body-wide tables would share one instance body and bake the
+/// first shape's impl into both calls. Served and fresh agree.
+#[test]
+fn the_per_instance_copys_dispatch_keys_its_own_instances() {
+    let source = "struct ia { w: int }\nstruct ca { w: char }\nstruct si { v: ia }\nstruct sc { \
+                  v: ca }\n\ntrait shows { fn show(self) -> string }\nimpl shows for ia { fn \
+                  show(self) -> string { \"i\" } }\nimpl shows for ca { fn show(self) -> string { \
+                  \"c\" } }\n\nfn probe[t](p: t) -> string {\n  var out = \"\"\n  for comptime f \
+                  in fields(t) {\n    out += p.[f.name].show()\n  }\n  out\n}\n\nfn main() -> () \
+                  {\n  println(probe(si { v: ia { w: 1 } }))\n  println(probe(sc { v: ca { w: 'z' \
+                  } }))\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("dispatch-key");
+        let path = dir.join("dispatch_key.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the dispatch-key run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "i\nc\n",
+            "each shape stages its own impl ({mode})"
+        );
+    }
 }

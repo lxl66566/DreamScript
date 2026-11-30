@@ -259,6 +259,16 @@ pub(crate) enum ShapeKey {
     /// alone would bake the first entering shape's comparator into the
     /// twin's calls.
     OrdInstance(u32),
+    /// The impl instance one copy-local trait dispatch inside a
+    /// per-instance copy's expansion stages: the checker's solved
+    /// instance id, the same space as OrdInstance holds. Same-shaped
+    /// receivers dispatching to different impls share a shape key, so
+    /// the identity joins the key unshared — the ord seam's precedent.
+    DispatchInstance(u32),
+    /// The method one copy-local inherent or interpolation-show
+    /// dispatch inside a per-instance copy's expansion stages: the id
+    /// names the impl item the baked body reaches.
+    DispatchMethod(u32),
 }
 
 /// The key one union takes: each member's atom with its payload fields'
@@ -959,6 +969,12 @@ impl<'a> Shapes<'a> {
             },
             ShapeKey::OrdInstance(id) => {
                 write!(out, "ord:{id}").expect("a String write");
+            },
+            ShapeKey::DispatchInstance(id) => {
+                write!(out, "disp-i:{id}").expect("a String write");
+            },
+            ShapeKey::DispatchMethod(id) => {
+                write!(out, "disp-m:{id}").expect("a String write");
             },
             ShapeKey::Union(members) => {
                 out.push_str("union(");

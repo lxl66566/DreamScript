@@ -362,6 +362,17 @@ fn copy_lambdas (b: blend) -> () {
   }
 }
 
+// A written copy declaring a block fn: the declaration's own binder and
+// the synthesized body's records descend the copy path, and each copy's
+// call answers its own copy.
+fn copy_block_fns (p: pair) -> () {
+  for comptime f in fields(pair) {
+    fn twice(n: int) -> int { n + n }
+    println(twice(2).show())
+    println(f.name)
+  }
+}
+
 // A per-instance copy mints its own lambda body per entering shape: the
 // synthesized body's keyed read lands in the expansion's instance
 // tables under the walked fn's definition and solved arguments.
@@ -393,6 +404,7 @@ fn outer_spawns (p: pair) -> int {
 // budget, so the rows run here.
 fn callables () -> () {
   copy_lambdas(blend { i: 1, s: "hi" })
+  copy_block_fns(pair { l: 1, r: 2 })
   println(per_lambdas(pair { l: 3, r: 4 }).show())
   println(per_lambdas(nums { a: 3, b: 4, c: 5 }).show())
   println(outer_spawns(pair { l: 1, r: 2 }).show())

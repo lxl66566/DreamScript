@@ -420,7 +420,13 @@ impl Plan {
         for &ty in body.iter() {
             found.types.substitute(&subst, ty)?;
         }
-        let key = instance_key(found, &subst, &body, generic.lambda.span())?;
+        let key = instance_key(
+            found,
+            &subst,
+            &body,
+            generic.lambda.span(),
+            Some((generic.def, args)),
+        )?;
         let mut planned = false;
         let index = if let Some(&index) = self.instances.get(&(generic.def, key.clone())) {
             index
@@ -552,6 +558,7 @@ pub(super) fn instance_key(
     subst: &Subst,
     body: &[Ty],
     within: Span,
+    scope: Option<(DefId, &[Ty])>,
 ) -> Result<Rc<InstanceKey>, LowerError> {
     let deinits = found.deinits.clone();
     let mut probe = Shapes::new(found.analyzed, found.types, deinits);
@@ -561,7 +568,62 @@ pub(super) fn instance_key(
         keys.push(probe.type_key(ty)?);
     }
     ord_seam_keys(found, subst, within, &mut keys)?;
+    copy_dispatch_keys(found, scope, within, &mut keys);
     Ok(Rc::from(keys))
+}
+
+/// The dispatch identities one planned instance's per-instance copy
+/// expansions bake: the checker-solved trait instance, inherent method,
+/// and interpolation-show method each copy-local dispatch stage rides.
+/// Same-shaped receivers dispatching to different impls share a shape
+/// key, so the identities join the key unshared — the ord seam's
+/// precedent — and the rows sort by copy path and span, keeping the
+/// key (and the instance names it digests) deterministic run to run. A
+/// body with no expansion scope (the ONE body, a member body) lowers
+/// its per-instance copies as a refusal, so nothing bakes and the fold
+/// reads none.
+fn copy_dispatch_keys(
+    found: &Discovery<'_, '_>,
+    scope: Option<(DefId, &[Ty])>,
+    within: Span,
+    keys: &mut Vec<ShapeKey>,
+) {
+    let Some((def, args)) = scope else {
+        return;
+    };
+    let inside =
+        |at: Span| at.file == within.file && at.start >= within.start && at.end <= within.end;
+    let mut staged: Vec<(Vec<u32>, u32, u32, Vec<ShapeKey>)> = found
+        .analyzed
+        .checked
+        .comptime_instance_records
+        .iter()
+        .filter(|((row_def, row_args, _, at), rec)| {
+            *row_def == def
+                && row_args.as_slice() == args
+                && inside(*at)
+                && (rec.trait_call.is_some()
+                    || rec.inherent_call.is_some()
+                    || rec.hole_show.is_some())
+        })
+        .map(|((_, _, path, at), rec)| {
+            let mut staged_keys = Vec::new();
+            if let Some(call) = &rec.trait_call {
+                staged_keys.push(ShapeKey::DispatchInstance(call.instance.index()));
+            }
+            if let Some(method) = rec.inherent_call {
+                staged_keys.push(ShapeKey::DispatchMethod(method.index()));
+            }
+            if let Some(method) = rec.hole_show {
+                staged_keys.push(ShapeKey::DispatchMethod(method.index()));
+            }
+            (path.clone(), at.start, at.end, staged_keys)
+        })
+        .collect();
+    staged.sort_by(|left, right| (&left.0, left.1, left.2).cmp(&(&right.0, right.1, right.2)));
+    for (_, _, _, staged_keys) in staged {
+        keys.extend(staged_keys);
+    }
 }
 
 /// The ord instances the body's seams bake: an ord bound the written

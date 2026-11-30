@@ -1537,3 +1537,61 @@ fn a_per_instance_copys_local_binder_stays_clean_across_shapes() {
         lin.moves
     );
 }
+
+#[test]
+fn a_written_copys_block_fn_reads_its_copys_records() {
+    // A block fn declared inside a written copy types under the copy's
+    // scope, so its body's binder facts live in the copy's record and
+    // the affine walk reads them through the copy tables: the double
+    // move inside the block fn refuses exactly like the copy body's
+    // own, and the declaration's own binder rebinds from the record.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "fn go(p: string) -> int {\n",
+        "  for comptime f in fields(cell) {\n",
+        "    fn eat() -> int {\n",
+        "      const h = open_handle(p)\n",
+        "      take_handle(h)\n",
+        "      take_handle(h)\n",
+        "      0\n",
+        "    }\n",
+        "    eat()\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `h` is no longer usable");
+}
+
+#[test]
+fn a_per_instance_copys_block_fn_reads_its_expansions_records() {
+    // The per-instance expansion's records fold into the walk's copy
+    // tables, so a block fn declared inside one reads its own
+    // expansion's facts: the double move inside the block fn refuses
+    // exactly like the written copy's.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "fn probe[t](x: t) -> int {\n",
+        "  for comptime f in fields(t) {\n",
+        "    fn eat() -> int {\n",
+        "      const h = open_handle(\"q\")\n",
+        "      take_handle(h)\n",
+        "      take_handle(h)\n",
+        "      0\n",
+        "    }\n",
+        "    eat()\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  probe(cell { v: 1 })\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `h` is no longer usable");
+}

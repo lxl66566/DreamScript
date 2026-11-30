@@ -1450,14 +1450,16 @@ impl FnLower<'_, '_, '_> {
         // result's only writer and must survive the reconcile instead
         // of dying at the join as one arm's divergent count
         let flow_dead = kept.is_empty();
-        // the kept value leaves with the claim: the operand's entry lands
-        // on the result before the re-span copies any word, so the copy
-        // forwards the counts instead of inc-ing a second set and the
-        // operand's own death fires nothing. The result's own hook over
-        // its layout arms under the tag it reads.
-        if !flow_dead && let Some(claim) = self.rc.claim_base_of(src.place.base) {
-            self.rc.copied(&mut self.code, result.base, claim);
+        // the handled members' claims stay armed for the handler arm's
+        // own drop; the kept members' claims spend here — the re-span's
+        // copies see unmapped sources and the result's own registration
+        // arms its layout's anchors, so the operand's death fires
+        // nothing for a value that left
+        if !flow_dead {
+            let handled_tags = self.handled_tags(&handled)?;
+            self.spend_unhandled_claims(src.place.base, src_ty, &handled_tags)?;
         }
+        let mut kept_jmps: Vec<usize> = Vec::new();
         if kept.len() == 1 && !self.is_span_ty(ty) {
             // the result is the one kept atom itself: claiming that
             // atom is honest — the word-address path extracts the
@@ -1471,6 +1473,15 @@ impl FnLower<'_, '_, '_> {
                 },
                 recv.span(),
             )?;
+            // the result registers its own claim over its layout: the
+            // moved entry carries the operand's hook, whose guarded span
+            // resolves the destination's words — a collapsed struct
+            // result re-anchors the plain hook instead
+            if !flow_dead {
+                self.reanchor_answer(&result, ty, answer_band)?;
+                kept_jmps.push(self.code.len());
+                self.emit(Op::Jmp { target: join });
+            }
         } else {
             let labels: Vec<usize> = kept.iter().map(|_| self.label()).collect();
             for (member, label) in kept.iter().zip(&labels) {
@@ -1493,19 +1504,17 @@ impl FnLower<'_, '_, '_> {
             for (member, label) in kept.iter().zip(labels) {
                 self.bind_label(label);
                 self.respan_into(&result, ty, &src.place, *member)?;
+                // the arm's own claim re-anchor and its exit: an arm
+                // jumps to the join and never falls into the sibling
+                // arm's re-span, which would overwrite the result
+                // behind the tag the dispatch matched
+                self.reanchor_answer(&result, ty, answer_band)?;
+                kept_jmps.push(self.code.len());
+                self.emit(Op::Jmp { target: join });
             }
-        }
-        // the result registers its own claim over its layout: the moved
-        // entry carries the operand's hook, whose guarded span resolves
-        // the destination's words — a collapsed struct result re-anchors
-        // the plain hook instead
-        if !flow_dead {
-            self.reanchor_answer(&result, ty, answer_band)?;
         }
         let arm_ok = self.rc.take();
         let ok_div = self.rc.diverged();
-        let ok_jmp = self.code.len();
-        self.emit(Op::Jmp { target: join });
         self.rc.restore(base);
         self.bind_label(handler_lbl);
         {
@@ -1544,9 +1553,7 @@ impl FnLower<'_, '_, '_> {
                 )?;
                 self.widen_into(&result, ty, &body_tp, body.span())?;
             }
-            if let Some(claim) = self.rc.claim_base_of(src.place.base) {
-                self.rc.drop_word(&mut self.code, claim);
-            }
+            self.fire_handled_claims(src.place.base, src_ty, &handled)?;
             self.reanchor_answer(&result, ty, answer_band)?;
             self.scope_pop();
         }
@@ -1556,9 +1563,14 @@ impl FnLower<'_, '_, '_> {
             .rc
             .reconcile(&[(arm_ok, ok_div || flow_dead), (arm_err, err_div)]);
         if let [ok, err] = &dying[..] {
-            let mut epilogue = Vec::new();
-            Placement::emit_drops(&mut epilogue, ok);
-            self.splice(epilogue, ok_jmp);
+            let mut shift = 0;
+            for at in &kept_jmps {
+                let mut epilogue = Vec::new();
+                Placement::emit_drops(&mut epilogue, ok);
+                let len = epilogue.len();
+                self.splice(epilogue, at + shift);
+                shift += len;
+            }
             self.arm_epilogue(err);
         }
         self.bind_label(join);
@@ -1643,11 +1655,13 @@ impl FnLower<'_, '_, '_> {
         // err_value's kept-empty arm): the handler's answer is the
         // result's only writer and must survive the reconcile
         let flow_dead = remainder.is_empty();
-        // the flowing value leaves with the claim, exactly err_value's
-        // kept side: the entry lands on the result before the re-span
-        // copies any word
-        if !flow_dead && let Some(claim) = self.rc.claim_base_of(src.place.base) {
-            self.rc.copied(&mut self.code, result.base, claim);
+        // the flowing value's kept claims spend here, exactly
+        // err_value's kept side: the re-span's copies see unmapped
+        // sources, and the handled members' claims stay armed for the
+        // handler arm's own drop
+        if !flow_dead {
+            let handled_tags = self.handled_tags(&handled)?;
+            self.spend_unhandled_claims(src.place.base, src_ty, &handled_tags)?;
         }
         if remainder.is_empty() {
             // every member jumps to the handler; the fallthrough is dead
@@ -1742,9 +1756,7 @@ impl FnLower<'_, '_, '_> {
             // the operand dies here (err_value's handler arm): the
             // narrowed alias ended with the body, and an answer that is
             // not the value itself leaves nothing else holding it
-            if let Some(claim) = self.rc.claim_base_of(src.place.base) {
-                self.rc.drop_word(&mut self.code, claim);
-            }
+            self.fire_handled_claims(src.place.base, src_ty, &handled)?;
             self.reanchor_answer(&result, ty, answer_band)?;
             self.scope_pop();
         }

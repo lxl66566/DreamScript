@@ -829,7 +829,20 @@ impl FnLower<'_, '_, '_> {
             chan_claim = if channel_payload {
                 match deinit.as_slice() {
                     [claim] => Some((claim.hook.clone(), arg.span())),
-                    _ => unreachable!("the claim exists"),
+                    // the multi-claim enumeration reaches a struct
+                    // payload whose tuple field carries several
+                    // deinit elements: the hook fact names one flat
+                    // span and one claim, so the send refuses the
+                    // same way the guarded payloads do
+                    _ => {
+                        return Err(LowerError::unsupported(
+                            arg.span(),
+                            "a multi-claim channel payload",
+                            "the channel's hook fact names one claim; a payload whose claims span \
+                             several words keeps the element-slot refusal; per-span deinit claims \
+                             own the seam",
+                        ));
+                    },
                 }
             } else {
                 None
@@ -992,22 +1005,10 @@ impl FnLower<'_, '_, '_> {
                         arg_val
                     } else {
                         let temp = self.temp_span(param_ty)?;
-                        // a tuple's per-element claims each anchor
-                        // their own word, while the union's one guarded
-                        // claim names one payload span
-                        if deinit.len() > 1 {
-                            return Err(LowerError::unsupported(
-                                arg.span(),
-                                "a deinit-carrying tuple argument into a union parameter",
-                                "the union's guarded claim names one element; widen a single \
-                                 carrier",
-                            ));
-                        }
-                        // the consuming hand-off's claim lands on the
-                        // staging temp inside the re-span, before any
-                        // word copies, so the copy forwards the counts
-                        // instead of inc-ing a second set; the temp's own
-                        // hook arms under the tag it reads
+                        // the source's claims spend inside the re-span
+                        // (a union destination's own registration arms
+                        // its layout's anchors), and the callee's bind
+                        // arms the parameter's claims at its own words
                         self.widen_into(&temp, param_ty, &arg_val, arg.span())?;
                         TypedPlace {
                             place: temp,

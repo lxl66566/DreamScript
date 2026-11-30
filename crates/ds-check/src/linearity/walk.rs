@@ -225,7 +225,7 @@ impl<'a> Lin<'a> {
                 continue;
             };
             self.scopes.push(Vec::new());
-            let copyable = self.facts.get(span).is_none_or(|fact| fact.copyable);
+            let copyable = self.binder_fact(*span).is_none_or(|fact| fact.copyable);
             self.bind_binder(*span, "self", copyable, false);
             self.block(body);
             self.drop_scope(*span);
@@ -706,8 +706,7 @@ impl<'a> Lin<'a> {
         }
         self.drop_scope(at);
         let copyable = self
-            .facts
-            .get(&f.name.span)
+            .binder_fact(f.name.span)
             .is_none_or(|fact| fact.copyable);
         self.bind_binder(f.name.span, &f.name.name, copyable, true);
     }

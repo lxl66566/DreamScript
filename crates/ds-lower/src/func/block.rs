@@ -507,7 +507,7 @@ impl FnLower<'_, '_, '_> {
                         // the element's claim moves with the copy: the
                         // source tuple's entry must not fire beside the
                         // fresh slot's
-                        self.transfer_claims(target, base, fact.ty, true)?;
+                        self.transfer_claims(target, base, fact.ty)?;
                         self.emit(Op::Mov {
                             dst: Slot::body(target),
                             src: Slot::body(base),
@@ -534,7 +534,7 @@ impl FnLower<'_, '_, '_> {
                         // a deinit-carrying element's claim travels with
                         // its whole span: the source temp's copy must not
                         // stay armed beside the fresh slot's
-                        self.transfer_claims(target.base, base, fact.ty, true)?;
+                        self.transfer_claims(target.base, base, fact.ty)?;
                         for (offset, addr) in src.iter().enumerate() {
                             let word =
                                 target.base + u8::try_from(offset).expect("element span fits u8");

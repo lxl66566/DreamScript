@@ -882,7 +882,7 @@ impl<'a> FnLower<'a, '_, '_> {
             // whole-span store moves them onto the slot's own words, the
             // struct literal's rule
             if !self.deinit_claims(v.ty, arg.value.span())?.is_empty() {
-                self.transfer_claims(target.base + field.word, v.place.base, v.ty, true)?;
+                self.transfer_claims(target.base + field.word, v.place.base, v.ty)?;
             }
             // a fn-typed payload field holds the closure Ref word: the
             // struct literal's own store rule (the proven scalar wrapping,
