@@ -186,6 +186,13 @@ impl<'a> Heaps<'a> {
         self.claimed_alloc(id)
     }
 
+    /// A cleared element-span buffer with room for at least `words` words
+    /// on the running fiber's store: the builder-side door to its span
+    /// pool, whose object death returns the buffer.
+    pub(crate) fn span_buffer(&mut self, words: usize) -> Vec<Value> {
+        self.current.span_buffer(words)
+    }
+
     /// A fresh list over `elems` at an explicit element stride with the
     /// caller's holds-a-`Ref` fact (a copy door inheriting it from the
     /// source it copied), as its word — the caller's frame claim, the
@@ -1184,9 +1191,12 @@ impl<'a> Heaps<'a> {
         let mut scratch = CompareScratch::default();
         for at in (0..elems.len()).step_by(step) {
             scratch.pending.clear();
-            scratch
-                .pending
-                .extend(probe.iter().copied().zip(elems[at..at + stride].iter().copied()));
+            scratch.pending.extend(
+                probe
+                    .iter()
+                    .copied()
+                    .zip(elems[at..at + stride].iter().copied()),
+            );
             if self.pairs_eq(&mut scratch)? {
                 return Ok(true);
             }

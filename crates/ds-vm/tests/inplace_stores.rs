@@ -53,12 +53,20 @@ fn a_map_overwrite_and_its_removal_release_the_displaced_row() {
         .set_map(map, held(key), &ResolvedKey::Word, &[held(value)])
         .expect("the map accepts the row");
     assert_eq!(objects.rc_at(key), Ok(2), "the caller's count and the row");
-    assert_eq!(objects.rc_at(value), Ok(2), "the caller's count and the row");
+    assert_eq!(
+        objects.rc_at(value),
+        Ok(2),
+        "the caller's count and the row"
+    );
     let current = objects.alloc_str("example".to_owned());
     objects
         .set_map(map, held(key), &ResolvedKey::Word, &[held(current)])
         .expect("the content-equal key overwrites");
-    assert_eq!(objects.rc_at(value), Ok(1), "the replaced row's edge released");
+    assert_eq!(
+        objects.rc_at(value),
+        Ok(1),
+        "the replaced row's edge released"
+    );
     assert_eq!(objects.rc_at(current), Ok(2), "the incoming row acquired");
     assert_eq!(objects.rc_at(key), Ok(2), "the key's row stands");
     assert_eq!(
@@ -74,8 +82,12 @@ fn a_map_overwrite_and_its_removal_release_the_displaced_row() {
     assert_eq!(objects.map_len(map), Ok(0));
     objects.dec(map).expect("the map's owner drops");
     objects.dec(key).expect("the caller drops the key");
-    objects.dec(value).expect("the caller drops the replaced value");
-    objects.dec(current).expect("the caller drops the removed value");
+    objects
+        .dec(value)
+        .expect("the caller drops the replaced value");
+    objects
+        .dec(current)
+        .expect("the caller drops the removed value");
     assert!(objects.is_empty(), "the removed row leaves no count");
 }
 
@@ -86,21 +98,17 @@ fn a_map_overwrite_releases_every_held_word_of_a_wider_span() {
     let a = objects.alloc_str("a".to_owned());
     let b = objects.alloc_str("b".to_owned());
     objects
-        .set_map(
-            map,
-            Value::I64(1),
-            &ResolvedKey::Word,
-            &[Value::I64(7), held(a)],
-        )
+        .set_map(map, Value::I64(1), &ResolvedKey::Word, &[
+            Value::I64(7),
+            held(a),
+        ])
         .expect("the two-word row lands");
     assert_eq!(objects.rc_at(a), Ok(2), "the caller's count and the row");
     objects
-        .set_map(
-            map,
-            Value::I64(1),
-            &ResolvedKey::Word,
-            &[Value::I64(8), held(b)],
-        )
+        .set_map(map, Value::I64(1), &ResolvedKey::Word, &[
+            Value::I64(8),
+            held(b),
+        ])
         .expect("the wider span overwrites");
     assert_eq!(
         objects.rc_at(a),

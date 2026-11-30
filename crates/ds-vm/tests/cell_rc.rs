@@ -39,38 +39,44 @@ fn def(name: &str, slots: &[SlotType], params: usize, args: usize, body: &[Inst]
 /// release is one dec of the answer word; the frame's shares follow — the
 /// box's death cascades into the container edge, the list word decs last.
 fn balance_stream() -> FunctionDef {
-    let mut main = def("main", &[SlotType::Ref, SlotType::Ref, SlotType::Raw], 0, 1, &[
-        Uop::Funcf { frame_slots: 3 }.into(),
-        // slot 0 = a fresh list
-        Uop::Call {
-            callee: k(0),
-            nargs: 0,
-        }
-        .into(),
-        Uop::Mov { dst: 0, src: 2 }.into(),
-        // the held word staged, then the box takes its own edge count
-        Uop::Mov { dst: 2, src: 0 }.into(),
-        Uop::Call {
-            callee: k(1),
-            nargs: 1,
-        }
-        .into(),
-        // slot 1 = the box word
-        Uop::Mov { dst: 1, src: 2 }.into(),
-        // the copy-out read, released once (the lowered reader's dec)
-        Uop::Mov { dst: 2, src: 1 }.into(),
-        Uop::Call {
-            callee: k(2),
-            nargs: 1,
-        }
-        .into(),
-        RcOp::Dec { src: 2 }.into(),
-        // the frame's shares: the box, then the list
-        RcOp::Dec { src: 1 }.into(),
-        RcOp::Dec { src: 0 }.into(),
-        Uop::Kimm { dst: 2, kidx: k(3) }.into(),
-        Uop::Ret { src: 2 }.into(),
-    ]);
+    let mut main = def(
+        "main",
+        &[SlotType::Ref, SlotType::Ref, SlotType::Raw],
+        0,
+        1,
+        &[
+            Uop::Funcf { frame_slots: 3 }.into(),
+            // slot 0 = a fresh list
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }
+            .into(),
+            Uop::Mov { dst: 0, src: 2 }.into(),
+            // the held word staged, then the box takes its own edge count
+            Uop::Mov { dst: 2, src: 0 }.into(),
+            Uop::Call {
+                callee: k(1),
+                nargs: 1,
+            }
+            .into(),
+            // slot 1 = the box word
+            Uop::Mov { dst: 1, src: 2 }.into(),
+            // the copy-out read, released once (the lowered reader's dec)
+            Uop::Mov { dst: 2, src: 1 }.into(),
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            }
+            .into(),
+            RcOp::Dec { src: 2 }.into(),
+            // the frame's shares: the box, then the list
+            RcOp::Dec { src: 1 }.into(),
+            RcOp::Dec { src: 0 }.into(),
+            Uop::Kimm { dst: 2, kidx: k(3) }.into(),
+            Uop::Ret { src: 2 }.into(),
+        ],
+    );
     main.pool = vec![
         builtin(BUILTIN_LIST_NEW),
         builtin(BUILTIN_BOX_NEW),
@@ -82,7 +88,9 @@ fn balance_stream() -> FunctionDef {
 
 fn registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
-    reg.install(ModuleVersion::new("cell_rc", vec![balance_stream()]).expect("valid fixture module"));
+    reg.install(
+        ModuleVersion::new("cell_rc", vec![balance_stream()]).expect("valid fixture module"),
+    );
     reg
 }
 

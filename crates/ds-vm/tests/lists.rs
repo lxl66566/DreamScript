@@ -69,8 +69,16 @@ fn li_registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
     // the list surface is pure core: `Vm::new` installs the builtin table
     reg.install(
-        ModuleVersion::new("li", vec![fresh(), words(), parts(), count(), at(), glue(), has()])
-            .expect("valid fixture module"),
+        ModuleVersion::new("li", vec![
+            fresh(),
+            words(),
+            parts(),
+            count(),
+            at(),
+            glue(),
+            has(),
+        ])
+        .expect("valid fixture module"),
     );
     reg
 }
@@ -335,12 +343,20 @@ fn contains_matches_a_held_element_by_content_and_moves_no_count() {
     let [fresh] = held.as_slice() else {
         panic!("one part, got {held:?}")
     };
-    assert_eq!(run_value(&mut vm, "has", &[list, *fresh]), Value::Bool(true));
+    assert_eq!(
+        run_value(&mut vm, "has", &[list, *fresh]),
+        Value::Bool(true)
+    );
     // the list keeps its one edge per element through both scans
     let Value::Ref(id) = list else {
         unreachable!("split answers a list ref");
     };
-    for word in vm.objects().list_at(id.id()).expect("a split list").to_vec() {
+    for word in vm
+        .objects()
+        .list_at(id.id())
+        .expect("a split list")
+        .to_vec()
+    {
         let Value::Ref(word) = word else {
             panic!("string elements are refs: {word:?}")
         };

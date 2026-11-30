@@ -28,12 +28,11 @@
 
 use ds_rt::Reference;
 
-use crate::object::{ElementSpan, span_holds_ref};
-
 use super::{
     sink::{i64_arg, ref_arg},
     *,
 };
+use crate::object::{ElementSpan, span_holds_ref};
 
 // total: the Result is the calling convention every native shares, not
 // this body's
@@ -284,9 +283,12 @@ pub(super) fn cons_fn(
     // that is not the source's, so the join's fact is the source's OR the
     // head's (read before the source's span borrows the router)
     let holds_ref = heaps.list_holds_ref(list)? || span_holds_ref(head);
-    let (rest, stride) = heaps.list_at(list)?;
     // an empty rest list is stride-polymorphic, so the head's width fixes
     // the fresh stride; a non-empty one must repeat it exactly
+    let (rest_len, stride) = {
+        let (rest, stride) = heaps.list_at(list)?;
+        (rest.len(), stride)
+    };
     let stride = match stride {
         0 => head.len(),
         s if s == head.len() => s,
@@ -298,7 +300,10 @@ pub(super) fn cons_fn(
             })
         },
     };
-    let mut elems = Vec::with_capacity(rest.len() + head.len());
+    // the fresh span comes from the store's pool, so the source's slice
+    // borrows the router again only after the buffer is taken
+    let mut elems = heaps.span_buffer(rest_len + head.len());
+    let (rest, _) = heaps.list_at(list)?;
     elems.extend_from_slice(head);
     elems.extend_from_slice(rest);
     copy_into_fresh_list(heaps, elems, stride, holds_ref)
@@ -310,10 +315,16 @@ pub(super) fn tail_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     // an empty list skips nothing and answers the empty list
-    let holds_ref = heaps.list_holds_ref(ref_arg(args, 0)?)?;
-    let (elems, stride) = heaps.list_at(ref_arg(args, 0)?)?;
-    let skipped = elems.get(stride..).unwrap_or(&[]).to_vec();
-    copy_into_fresh_list(heaps, skipped, stride, holds_ref)
+    let source = ref_arg(args, 0)?;
+    let holds_ref = heaps.list_holds_ref(source)?;
+    let (skipped, stride) = {
+        let (elems, stride) = heaps.list_at(source)?;
+        (elems.len().saturating_sub(stride), stride)
+    };
+    let mut fresh = heaps.span_buffer(skipped);
+    let (elems, _) = heaps.list_at(source)?;
+    fresh.extend_from_slice(elems.get(stride..).unwrap_or(&[]));
+    copy_into_fresh_list(heaps, fresh, stride, holds_ref)
 }
 
 pub(super) fn collect_fn(
@@ -321,10 +332,16 @@ pub(super) fn collect_fn(
     _out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    let holds_ref = heaps.list_holds_ref(ref_arg(args, 0)?)?;
-    let (elems, stride) = heaps.list_at(ref_arg(args, 0)?)?;
-    let elems = elems.to_vec();
-    copy_into_fresh_list(heaps, elems, stride, holds_ref)
+    let source = ref_arg(args, 0)?;
+    let holds_ref = heaps.list_holds_ref(source)?;
+    let (width, stride) = {
+        let (elems, stride) = heaps.list_at(source)?;
+        (elems.len(), stride)
+    };
+    let mut fresh = heaps.span_buffer(width);
+    let (elems, _) = heaps.list_at(source)?;
+    fresh.extend_from_slice(elems);
+    copy_into_fresh_list(heaps, fresh, stride, holds_ref)
 }
 
 /// `first`'s one body: the checked first element in

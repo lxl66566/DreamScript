@@ -2699,7 +2699,10 @@ mod tests {
                 continue;
             };
             let want = match family {
-                FailureClasses::Io | FailureClasses::Net | FailureClasses::Utf8 => SlotType::Ref,
+                FailureClasses::Io
+                | FailureClasses::Net
+                | FailureClasses::Utf8
+                | FailureClasses::NetUtf8 => SlotType::Ref,
                 FailureClasses::Parse | FailureClasses::TimedOut => SlotType::I64,
             };
             assert_eq!(fail_payload, want, "{}'s failure word", row.name);

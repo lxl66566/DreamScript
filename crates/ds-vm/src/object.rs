@@ -576,43 +576,78 @@ struct DeathScratch {
 /// the span moves out of the payload, so a steady-state build allocates
 /// no element span of its own.
 ///
-/// Retention is bounded twice over — only spans of up to
-/// [`SPAN_POOL_MAX_CAPACITY`] words are kept and each bucket holds at
-/// most [`SPAN_POOL_PER_BUCKET`] buffers — and the pool frees whole with
-/// the store.
+/// The classes are powers of two words, so every span a builder asks for
+/// comes back at its class's capacity: a list whose element span grows a
+/// word per build keeps taking the buffer its own predecessor returned,
+/// and the span never leaves the pool to be mapped and unmapped.
+///
+/// Retention is bounded three times over — only spans of up to
+/// [`SPAN_POOL_MAX_CAPACITY`] words are kept, each bucket holds at most
+/// [`SPAN_POOL_PER_BUCKET`] buffers, and the pool retains at most
+/// [`SPAN_POOL_MAX_RETAINED_WORDS`] words across its buckets — and the
+/// pool frees whole with the store.
 #[derive(Debug, Default)]
 struct SpanPool {
-    buckets: [Vec<Vec<Value>>; SPAN_POOL_MAX_CAPACITY + 1],
+    buckets: [Vec<Vec<Value>>; SPAN_POOL_CLASSES],
 }
 
 impl SpanPool {
-    /// A cleared buffer with room for at least `words` words: the
-    /// smallest kept bucket that fits, a fresh span otherwise. A kept
-    /// buffer wider than the request is handed out whole.
-    fn take(&mut self, words: usize) -> Vec<Value> {
-        if words <= SPAN_POOL_MAX_CAPACITY {
-            for bucket in &mut self.buckets[words..] {
-                if let Some(buffer) = bucket.pop() {
-                    return buffer;
-                }
-            }
+    /// The class a span of `words` words belongs to: its capacity's power
+    /// of two, `None` for an empty span or one past the widest kept
+    /// class.
+    fn class_of(words: usize) -> Option<usize> {
+        if words == 0 || words > SPAN_POOL_MAX_CAPACITY {
+            return None;
         }
-        Vec::with_capacity(words)
+        Some(words.next_power_of_two().trailing_zeros() as usize)
+    }
+
+    /// The words a class's buffers hold.
+    fn class_capacity(class: usize) -> usize {
+        1 << class
+    }
+
+    /// A cleared buffer with room for at least `words` words: the class's
+    /// kept buffer, a fresh span of that class otherwise. A kept buffer
+    /// answers every request of its class whole.
+    fn take(&mut self, words: usize) -> Vec<Value> {
+        match Self::class_of(words) {
+            Some(class) => self.buckets[class]
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(Self::class_capacity(class))),
+            None => Vec::with_capacity(words),
+        }
     }
 
     /// Keeps `buffer`, the span its owner's death just moved out of the
-    /// payload, for the next build of that capacity. The words still in
-    /// it drop here: a handed-out buffer holds no stale word.
+    /// payload, for the next build of its class: a shrunk capacity is
+    /// widened to the class so the buffer answers that class's requests,
+    /// and a pool at either cap drops it instead. The words still in it
+    /// drop here: a handed-out buffer holds no stale word.
     fn release(&mut self, mut buffer: Vec<Value>) {
-        let capacity = buffer.capacity();
-        if capacity == 0 || capacity > SPAN_POOL_MAX_CAPACITY {
+        let Some(class) = Self::class_of(buffer.capacity()) else {
+            return;
+        };
+        let capacity = Self::class_capacity(class);
+        buffer.clear();
+        if buffer.capacity() < capacity {
+            buffer.reserve_exact(capacity);
+        }
+        if self.buckets[class].len() >= SPAN_POOL_PER_BUCKET
+            || self.retained_words() + capacity > SPAN_POOL_MAX_RETAINED_WORDS
+        {
             return;
         }
-        buffer.clear();
-        let bucket = &mut self.buckets[capacity];
-        if bucket.len() < SPAN_POOL_PER_BUCKET {
-            bucket.push(buffer);
-        }
+        self.buckets[class].push(buffer);
+    }
+
+    /// The words the pool keeps across its buckets.
+    fn retained_words(&self) -> usize {
+        self.buckets
+            .iter()
+            .enumerate()
+            .map(|(class, bucket)| bucket.len() * Self::class_capacity(class))
+            .sum()
     }
 
     /// How many buffers the pool keeps across its buckets.
@@ -641,12 +676,21 @@ const SCAN_ALLOCATIONS: u32 = 8192;
 /// registrations wait, whatever the allocation cadence.
 const MAX_CANDIDATES: usize = 1024;
 
-/// The widest element span [`SpanPool`] keeps, in words: the hot shapes
-/// are a closure's capture block and a short list's element span.
-const SPAN_POOL_MAX_CAPACITY: usize = 8;
+/// The widest element span [`SpanPool`] keeps, in words: a closure's
+/// capture block, a short list's element span, and the whole-span copies
+/// the container producers build up to a list the consumer closes over.
+const SPAN_POOL_MAX_CAPACITY: usize = 16_384;
+
+/// The pool's capacity classes, [`SPAN_POOL_MAX_CAPACITY`] included:
+/// class `n`'s buffers hold `1 << n` element words.
+const SPAN_POOL_CLASSES: usize = SPAN_POOL_MAX_CAPACITY.trailing_zeros() as usize + 1;
 
 /// Buffers kept per capacity class: the span pool's retention cap.
 const SPAN_POOL_PER_BUCKET: usize = 8;
+
+/// Element words the pool retains across its buckets: the cap that bounds
+/// a run whose spans keep growing instead of repeating.
+const SPAN_POOL_MAX_RETAINED_WORDS: usize = 1 << 16;
 
 /// One intern row: the canonical object holding the content plus whether
 /// the map's own pin holds a count on it. A pinned entry never decs to
@@ -1297,10 +1341,12 @@ mod tests {
         let pair = objects.alloc_map();
         let pair_key = objects.alloc_str("pair".to_owned());
         objects
-            .set_map(pair, Value::Ref(RefId::new(FIBER_ROOT, pair_key)), &ResolvedKey::Word, &[
-                Value::I64(7),
-                Value::Bool(true),
-            ])
+            .set_map(
+                pair,
+                Value::Ref(RefId::new(FIBER_ROOT, pair_key)),
+                &ResolvedKey::Word,
+                &[Value::I64(7), Value::Bool(true)],
+            )
             .expect("the two-word row stores");
         let mut pool = vec![Fiber::empty(FIBER_ROOT)];
         let mut claims = vec![ClaimTable::new(FIBER_ROOT)];
@@ -1455,7 +1501,9 @@ mod tests {
         let strings = objects.alloc_list(vec![Value::Ref(held_word)]);
         assert_eq!(objects.list_holds_ref(strings), Ok(true), "a held span");
         // a scalar append never flips the fact, a held one always does
-        objects.push_list(scalars, &[Value::I64(2)]).expect("a scalar appends");
+        objects
+            .push_list(scalars, &[Value::I64(2)])
+            .expect("a scalar appends");
         assert_eq!(objects.list_holds_ref(scalars), Ok(false));
         objects
             .push_list(scalars, &[Value::Ref(held_word)])
@@ -1491,10 +1539,7 @@ mod tests {
         let scalars = objects.alloc_list(vec![Value::I64(1), Value::Bool(true)]);
         assert_eq!(objects.list_holds_ref(scalars), Ok(false));
         objects.dec(scalars).expect("the scalar list's owner drops");
-        assert!(
-            objects.is_empty(),
-            "a ref-free span leaves no count behind"
-        );
+        assert!(objects.is_empty(), "a ref-free span leaves no count behind");
         // the held shape: one count per `Ref` element word (the adopting
         // list's edge, acquired here), the container's own word inside it
         let a = objects.alloc_str("a".to_owned());
@@ -1516,7 +1561,11 @@ mod tests {
         objects.dec(held_list).expect("the held list's owner drops");
         assert_eq!(objects.rc_at(a), Ok(1), "each held word released its edge");
         assert_eq!(objects.rc_at(b), Ok(1), "each held word released its edge");
-        assert_eq!(objects.rc_at(cell), Ok(1), "the container kept its own count");
+        assert_eq!(
+            objects.rc_at(cell),
+            Ok(1),
+            "the container kept its own count"
+        );
         objects.dec(cell).expect("the container's owner drops");
         assert_eq!(
             objects.len(),
@@ -2497,9 +2546,9 @@ mod tests {
         );
     }
 
-    /// The span pool's retention: only buffers up to its widest kept
-    /// capacity are kept, one bucket per capacity, each bucket capped,
-    /// and a buffer wider than the pool frees normally.
+    /// The span pool's retention: only buffers up to its widest class are
+    /// kept, one bucket per class, each bucket capped, the retained words
+    /// capped, and a buffer wider than the pool frees normally.
     #[test]
     fn the_span_pool_caps_its_retention() {
         let mut pool = SpanPool::default();
@@ -2515,11 +2564,75 @@ mod tests {
             SPAN_POOL_PER_BUCKET,
             "a span wider than the pool is not kept"
         );
-        // the request takes from the smallest kept bucket that fits
+        // a request takes its own class's buffer, and a class with none
+        // left answers a fresh span of that class
         assert_eq!(pool.take(3).capacity(), 4);
-        assert_eq!(pool.take(2).capacity(), 4, "a wider kept span serves");
-        assert_eq!(pool.take(SPAN_POOL_MAX_CAPACITY + 1).capacity(), 9);
-        assert_eq!(pool.len(), SPAN_POOL_PER_BUCKET - 2);
+        assert_eq!(
+            pool.take(2).capacity(),
+            2,
+            "another class allocates its own"
+        );
+        assert_eq!(
+            pool.take(SPAN_POOL_MAX_CAPACITY + 1).capacity(),
+            SPAN_POOL_MAX_CAPACITY + 1,
+            "past the widest class a builder allocates exactly"
+        );
+        assert_eq!(pool.len(), SPAN_POOL_PER_BUCKET - 1);
+    }
+
+    /// A released span is widened to its class, so the buffer answers any
+    /// request the class covers, and the retained words stay under the
+    /// pool's total cap however many classes fill up.
+    #[test]
+    fn a_released_span_widens_to_its_class_and_the_pool_caps_its_words() {
+        let mut pool = SpanPool::default();
+        pool.release(Vec::with_capacity(3));
+        assert_eq!(pool.take(4).capacity(), 4, "class 2 serves four words");
+        for class in 0..SPAN_POOL_CLASSES {
+            for _ in 0..SPAN_POOL_PER_BUCKET {
+                pool.release(Vec::with_capacity(SpanPool::class_capacity(class)));
+            }
+        }
+        assert!(
+            pool.retained_words() <= SPAN_POOL_MAX_RETAINED_WORDS,
+            "the retained words stay under the pool's cap"
+        );
+    }
+
+    /// A list whose span grows a word per build keeps taking the buffer
+    /// its own predecessor returned: the store maps one span per class for
+    /// the whole ladder, so the growing copy never pays the OS a fresh
+    /// span it then hands back on the displaced list's death.
+    #[test]
+    fn a_growing_list_reuses_the_span_its_predecessor_returned() {
+        let mut current = Objects::new(FIBER_ROOT);
+        let mut live = current.alloc_list(Vec::new());
+        for width in 1..=600 {
+            let mut elems = current.span_buffer(width);
+            assert!(
+                elems.capacity() >= width,
+                "the pooled span has room for the build"
+            );
+            elems.resize(width, Value::I64(1));
+            let fresh = current.alloc_list(elems);
+            current.dec(live).expect("the displaced list's owner drops");
+            live = fresh;
+            assert!(
+                current.spans_buffered() <= 2 * SPAN_POOL_CLASSES,
+                "the ladder keeps at most two spans per class, not one per build"
+            );
+        }
+        assert_eq!(current.dec(live), Ok(()));
+        assert!(current.is_empty(), "the ladder died whole");
+        assert!(
+            current.spans_buffered() > 0,
+            "the ladder's spans wait in the store's pool"
+        );
+        assert_eq!(
+            Objects::new(FIBER_ROOT).spans_buffered(),
+            0,
+            "the pool belongs to the store and a fresh store keeps nothing"
+        );
     }
 
     /// A dead list's span returns to the pool cleared: the next builder

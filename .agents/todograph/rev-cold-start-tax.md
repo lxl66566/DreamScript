@@ -1,11 +1,14 @@
 ---
 id: rev-cold-start-tax
 description: The cold pipeline startup regressed about 1.65x since the 11-20 table; find the cost drivers and rule a diet
-status: open
+status: done
 priority: 1
 type: task
 tags: [performance, regression]
 created_at: 2026-11-30T14:36:40.386517845Z
-updated_at: 2026-11-30T14:36:40.386517845Z
+updated_at: 2026-11-30T17:33:13.662207665Z
+done_at: 2026-11-30T17:33:13.662207665Z
 ---
 Found by the 2026-11-30 table refresh with a same-day, same-machine A/B (the ac6a4738 tree rebuilt and re-benched beside HEAD): the cold pipeline regressed hard while the kernel suite stayed flat. Startup medians over 30 runs, old tree vs HEAD, both release builds, exclusive lock: floor 4.9 to 5.1ms (noise), trivial 19.6 to 32.3ms (+65%), small-real 18.6 to 32.6ms (+76%), warm 4.1 to 4.7ms (+14%). The interpreter baselines and fib did not move (python fib 431 to 428ms), so this is software, not the machine. The growth sits in the front half of the cold run (parse to install): the window carried the top-level `?` boundary widening (the folded entry carrying the whole failure taxonomy), the exhaustiveness value-test walk, supertrait obligations, alias and replay registrations, the claim planning and deinit crossings, and the ambient surface's breadth. Investigate the cold path's cost drivers (instrument or bisect the window's commits), then decide a diet: the boundary widening and the checker walks are the first suspects; warm's +14% is the artifact install cost growing with the surface. The nursery kernel's +40 percent measured the same day is a separate known purchase (the cancel and deadline observation on CALLT and CALLTG transfers, the B3 fix), not part of this card.
+
+2026-12-01: drivers measured and a diet landed. The cold trivial run was 282.07M Ir (32.4 ms) of which 215.4M (76.4%) was a fresh pest parse + AST conversion of the 128 KB session ambient and 99.2% of it was ambient registration (the same script with --no-ambient is 2.13M Ir); the card's suspected checker walks were 6.2% combined. Root cause: every served tier (precompiled blob, .dsi prefix, spliced dsmod) was keyed on the merged composition while `ds run`/`ds build`/`ds check` register the session shape, and the switch was a `!std_declared` boolean that silently means "no artifact". Landed: an explicit `AmbientShape` with a 16-byte header as the sole discriminator, a second `ambient_session.ast` minted by the same generator (plus its drift twin), a `CompiledSource.served` marker so the serve is proven by a gate rather than a timer, and the no-clone `Expanded` recompute. Result on the merged tree: cold trivial 282.07M to 60.63M Ir (-78.5%), wall 32.4 to 12.9 ms (-60%), small-real 32.4 to 13.0 ms; `ds check` serves the session tree through the query gate too. Residual: the session/core `.dsi` prefix and spliced dsmod are still minted over the merged composition, so analyze (17.4M) and lowering (31.2M) remain fresh per cold run; reseating all three tiers is card 182 slice 2 and must land with the undeclaring registration flip.

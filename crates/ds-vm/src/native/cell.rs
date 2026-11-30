@@ -19,9 +19,8 @@
 //! free one (the other holders keep the value), a unique one moves in
 //! place.
 
-use crate::object::ElementSpan;
-
 use super::{sink::ref_arg, *};
+use crate::object::ElementSpan;
 
 /// The hooked seams' refusal stub: the dispatcher's cell step owns the
 /// construction and the store (the hook fact's mint needs the calling

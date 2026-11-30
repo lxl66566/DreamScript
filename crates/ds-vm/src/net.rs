@@ -1246,7 +1246,11 @@ mod tests {
     use ds_abi::SlotType;
 
     use super::*;
-    use crate::{fiber::FIBER_ROOT, object::{MapHit, Objects}, value::RefId};
+    use crate::{
+        fiber::FIBER_ROOT,
+        object::{MapHit, Objects},
+        value::RefId,
+    };
 
     /// The timeout discipline: a never-answering socket yields the
     /// timeout detail, not the OS's EAGAIN rendering, and the class
