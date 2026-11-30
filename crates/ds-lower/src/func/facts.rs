@@ -32,25 +32,53 @@ impl<'a> FnLower<'a, '_, '_> {
     /// definition and solved arguments; a written loop's under the copy
     /// path alone. A body-wide table cannot hold them; the lowering
     /// reads the active expansion's record first, the once-check's
-    /// second.
+    /// second. Each table walks the path's prefixes longest-first after
+    /// its exact row: a record read inside a nested copy answers the
+    /// innermost enclosing copy that declared it (a binder bound in the
+    /// enclosing copy reads its fact at the deeper path).
     pub(super) fn copy_record(&self, span: Span) -> Option<&ds_check::type_of::CopyRecords> {
         if self.comptime_path.is_empty() {
             return None;
         }
-        if let Some(scope) = &self.comptime_instance
-            && let Some(rec) = self.analyzed.checked.comptime_instance_records.get(&(
+        if let Some(scope) = &self.comptime_instance {
+            if let Some(rec) = self.analyzed.checked.comptime_instance_records.get(&(
                 scope.0,
                 Rc::clone(&scope.1),
                 self.comptime_path.clone(),
                 span,
-            ))
-        {
-            return Some(rec);
+            )) {
+                return Some(rec);
+            }
+            for depth in (0..self.comptime_path.len() - 1).rev() {
+                if let Some(rec) = self.analyzed.checked.comptime_instance_records.get(&(
+                    scope.0,
+                    Rc::clone(&scope.1),
+                    self.comptime_path[..=depth].to_vec(),
+                    span,
+                )) {
+                    return Some(rec);
+                }
+            }
         }
-        self.analyzed
+        if let Some(rec) = self
+            .analyzed
             .checked
             .comptime_records
             .get(&(self.comptime_path.clone(), span))
+        {
+            return Some(rec);
+        }
+        for depth in (0..self.comptime_path.len() - 1).rev() {
+            if let Some(rec) = self
+                .analyzed
+                .checked
+                .comptime_records
+                .get(&(self.comptime_path[..=depth].to_vec(), span))
+            {
+                return Some(rec);
+            }
+        }
+        None
     }
 
     pub(super) fn copy_binder(&self, span: Span) -> Option<BinderFact> {

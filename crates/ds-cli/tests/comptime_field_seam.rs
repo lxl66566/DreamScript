@@ -81,7 +81,9 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
 /// constants, the nested records' tags, the three-level projection's
 /// count (2x2x1) and its keyed sum (1+2+3+4), the per-instance
 /// enclosing loop projecting its own nested field set per shape (4,
-/// then 6), and a generic application's written fields ranging under
+/// then 6), the nested copies reading the enclosing copy's own local
+/// counters (l=2, r=2, and the per-instance keyed sum 10), and a
+/// generic application's written fields ranging under
 /// its own solved signature (the per-instance `slot[int]` loop 3, the
 /// written `slot[int]` field sums 4+5, and the substituted nested
 /// projection 2). The callable rows: a written copy's capturing lambda
@@ -132,6 +134,9 @@ const GOLDEN: &str = concat!(
     "3\n",
     "10\n",
     "12\n",
+    "l=2\n",
+    "r=2\n",
+    "10\n",
     "",
 );
 
@@ -344,6 +349,50 @@ fn main() -> () {
     add()
     println(total.show())
   }
+}
+",
+        "moved here",
+    ),
+    // The per-instance copy's affine facts come from the expansion's
+    // own records: a double move inside one refuses exactly like the
+    // written loop's above.
+    (
+        "struct res: ~Copyable { id: int, deinit { println(\"d\") } }
+struct pair { l: int, r: int }
+
+fn probe[t] (p: t) -> int {
+  for comptime f in fields(t) {
+    const a = res { id: 1 }
+    const b = a
+    const c = a
+    println(f.name)
+  }
+  0
+}
+
+fn main() -> () {
+  println(probe(pair { l: 1, r: 2 }).show())
+}
+",
+        "is no longer usable",
+    ),
+    // A `var` bound inside a per-instance copy and captured by a lambda
+    // there moves at the construction, the read after it refusing.
+    (
+        "struct pair { l: int, r: int }
+
+fn probe[t] (p: t) -> int {
+  for comptime f in fields(t) {
+    var total = 0
+    const add = () -> () { total += 1 }
+    add()
+    println(total.show())
+  }
+  0
+}
+
+fn main() -> () {
+  println(probe(pair { l: 1, r: 2 }).show())
 }
 ",
         "moved here",

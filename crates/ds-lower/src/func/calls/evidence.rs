@@ -1251,16 +1251,11 @@ impl FnLower<'_, '_, '_> {
                         .to_owned(),
                 ));
             };
-            // the handle's owner stays the interpreter binding: the C side
-            // reads the opaque key and closes nothing, so a consuming
-            // hand-off has no claim contract over this seam
-            if self.handle_word(ty) && matches!(param.mode, ds_parse::ParamMode::Consume(_)) {
-                return Err(refuse(
-                    "a `move` opaque handle parameter; the C-ABI seam borrows the handle — the \
-                     interpreter binding owns it and its deinit closes the resource once"
-                        .to_owned(),
-                ));
-            }
+            // the handle parameter's mode splits the claim: a borrow keeps
+            // the passing binding's claim — the C side reads the opaque key
+            // and closes nothing — while a `move` hands the resource over,
+            // the staged claim spending at the call (the consuming-argument
+            // staging) and the foreign side owning the one close
             if self.marshal_word(ty).is_none() {
                 return Err(refuse(
                     "the C-ABI marshaling slice rules int, bool, float, string, and bytes \

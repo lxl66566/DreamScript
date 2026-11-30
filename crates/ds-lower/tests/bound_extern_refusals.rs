@@ -387,19 +387,30 @@ fn a_handle_parameter_lowers() {
     );
 }
 
-/// A consuming handle parameter refuses: the C side closes nothing over
-/// this seam, so the claim cannot leave the interpreter binding.
+/// A consuming handle parameter lowers onto the same one key word: the
+/// staged claim spends at the call — the foreign side owns the close —
+/// and the wire shape carries no mode of its own.
 #[test]
-fn a_moved_handle_parameter_refuses() {
+fn a_moved_handle_parameter_lowers() {
     let source = format!(
         "{HANDLE_PRELUDE}extern \"math\" fn ds_clamp () -> handle\nextern \"math\" fn ds_add \
          (move h: handle) -> int\n\nfn main () -> int {{\nconst h = ds_clamp()\nconst v = \
          ds_add(h)\nv\n}}\n"
     );
-    refusal(
-        &source,
-        &[("math", MATH_SYMBOLS)],
-        "a `move` opaque handle parameter",
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the consuming hand-off stages the borrowed shape's one key word"
     );
 }
 

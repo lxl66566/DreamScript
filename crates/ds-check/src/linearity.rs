@@ -139,11 +139,13 @@ pub fn linearity_check<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
+    let instance_facts = comptime_instance_facts(checked);
     let mut lin = Lin {
         package,
         decls,
         facts: &checked.binders,
         copy_facts: &checked.comptime_records,
+        instance_facts: &instance_facts,
         def_types: &checked.def_types,
         copy_counts: comptime_copy_counts(checked),
         copy_path: Vec::new(),
@@ -246,11 +248,13 @@ pub fn linearity_check_served<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
+    let instance_facts = comptime_instance_facts(checked);
     let mut lin = Lin {
         package,
         decls,
         facts: &checked.binders,
         copy_facts: &checked.comptime_records,
+        instance_facts: &instance_facts,
         def_types: &checked.def_types,
         copy_counts: comptime_copy_counts(checked),
         copy_path: Vec::new(),
@@ -362,6 +366,43 @@ pub fn comptime_copy_counts(checked: &Checked) -> ComptimeCopyCounts {
     }
     ComptimeCopyCounts { spans, nested }
 }
+
+/// The per-instance expansions' copy-local binder facts, folded over
+/// the expansions into one row per copy path and binder span: an
+/// expansion's records key by the instance scope, which the affine
+/// audit does not descend, while its rows key by span and so are
+/// shared across expansions. Copyability folds conjunctively (one
+/// linear shape makes the binding linear in every expansion),
+/// mutability disjunctively, and the type rides the smallest
+/// expansion's (declaration order, then the solved arguments'
+/// interning order) so the fold is process-deterministic.
+#[must_use]
+pub fn comptime_instance_facts(checked: &Checked) -> FxHashMap<(Vec<u32>, Span), BinderFact> {
+    let mut folds: FxHashMap<(Vec<u32>, Span), ((u32, Vec<u32>), BinderFact)> =
+        FxHashMap::default();
+    for ((def, args, path, span), rec) in &checked.comptime_instance_records {
+        let Some(fact) = rec.binder else {
+            continue;
+        };
+        let order = (
+            def.index(),
+            args.iter().map(|ty| ty.index()).collect::<Vec<_>>(),
+        );
+        let fold = folds
+            .entry((path.clone(), *span))
+            .or_insert((order.clone(), fact));
+        fold.1.copyable &= fact.copyable;
+        fold.1.mutable |= fact.mutable;
+        if order < fold.0 {
+            fold.0 = order;
+            fold.1.ty = fact.ty;
+        }
+    }
+    folds
+        .into_iter()
+        .map(|(key, (_, fact))| (key, fact))
+        .collect()
+}
 // ---- helpers ------------------------------------------------------------------
 
 fn moved_diag(name: &str, at: Span, moved_at: Span) -> Diagnostic {
@@ -425,11 +466,13 @@ mod tests {
             panic!("one parameter binder, got {:#?}", checked.binders);
         };
         let place = Place::Local(binder);
+        let instance_facts = comptime_instance_facts(&checked);
         let mut lin = Lin {
             package: &package,
             decls: &decls,
             facts: &checked.binders,
             copy_facts: &checked.comptime_records,
+            instance_facts: &instance_facts,
             def_types: &checked.def_types,
             copy_counts: ComptimeCopyCounts {
                 spans: HashMap::default(),

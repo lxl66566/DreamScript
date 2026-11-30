@@ -26,6 +26,10 @@
 // nested record's `name`/`tag`/`type` composing recursively (a
 // three-level projection and its keyed reads), and a per-instance
 // enclosing loop projecting the nested field set per entering shape.
+// The enclosing rows pin a nested copy reading the enclosing copy's
+// own local records (a counter bound in the enclosing copy mutating
+// inside the nested copy), the per-instance twin riding the
+// expansion's records the same way.
 // The callable rows pin the last residual: a written copy mints a
 // capturing lambda (its capture the copy's own keyed read, so the
 // capture's type is the copy's), a per-instance copy mints its lambda
@@ -411,6 +415,34 @@ fn inner_nursery (p: pair) -> () {
   }
 }
 
+// A nested copy reads the enclosing copy's own local records: the
+// counter bound in the enclosing copy mutates inside the nested copy,
+// whose own walk keys the deeper path.
+fn nested_enclosing () -> () {
+  for comptime f in fields(outer) {
+    var t = 0
+    for comptime g in fields(f.type) {
+      t += 1
+    }
+    println(f.name + "=" + t.show())
+  }
+}
+
+// The per-instance twin: the enclosing copy's local counter mutates
+// inside the nested copy, and the keyed compound add rides the
+// expansion's records through the same enclosing-path fallback.
+fn per_nested_enclosing[t] (p: t) -> int {
+  var total = 0
+  for comptime f in fields(t) {
+    var n = 0
+    for comptime g in fields(f.type) {
+      n += p.[f.name].[g.name]
+    }
+    total += n
+  }
+  total
+}
+
 fn main() -> () {
   println(sum_keyed(nums { a: 3, b: 4, c: 5 }).show())
   println(write_all(nums { a: 1, b: 2, c: 3 }).show())
@@ -454,4 +486,6 @@ fn main() -> () {
   const pc: packor[int] = packor { left: slot { item: 1 }, right: slot { item: 2 } }
   println(app_nested(pc).show())
   callables()
+  nested_enclosing()
+  println(per_nested_enclosing(outer { l: inner { a: 1, b: 2 }, r: inner { a: 3, b: 4 } }).show())
 }

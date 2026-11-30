@@ -55,6 +55,12 @@ pub(super) struct Lin<'a> {
     /// and the binder span: a copy-local binder's fact lives in its
     /// copy's record, never the body-wide table.
     pub(super) copy_facts: &'a FxHashMap<(Vec<u32>, Span), crate::type_of::CopyRecords>,
+    /// The per-instance expansions' folded copy-local binder facts,
+    /// keyed by the structural copy path and the binder span: an
+    /// expansion's records key by the instance scope, which the audit
+    /// walk does not descend, so the fold rides the path the walk
+    /// holds.
+    pub(super) instance_facts: &'a FxHashMap<(Vec<u32>, Span), BinderFact>,
     pub(super) def_types: &'a FxHashMap<DefId, Ty>,
     /// The comptime copies each loop audits: the span-keyed loops and
     /// the nested `fields(f.type)` projections' per-enclosing-copy
@@ -262,8 +268,7 @@ impl<'a> Lin<'a> {
 
     fn bind_param(&mut self, param: &'a Param) {
         let copyable = self
-            .facts
-            .get(&param.name.span)
+            .binder_fact(param.name.span)
             .is_none_or(|fact| fact.copyable);
         self.bind_binder(
             param.name.span,
@@ -290,16 +295,21 @@ impl<'a> Lin<'a> {
         }
     }
 
-    /// One binder's affine fact: inside a written `for comptime` copy
-    /// the checker recorded it per copy, the body-wide table holding
-    /// every other binder's. The copy-local tables key by the copy path
-    /// the binding site sat at — a read inside a nested `fields(f.type)`
+    /// One binder's affine fact: inside a `for comptime` copy the
+    /// checker recorded it per copy, the body-wide table holding every
+    /// other binder's. The copy-local tables key by the copy path the
+    /// binding site sat at — a read inside a nested `fields(f.type)`
     /// copy at path `[i, j]` sees binders of the enclosing copy `[i]` —
-    /// so the lookup walks the current path's prefixes longest-first
-    /// before falling to the body-wide table.
+    /// so the lookup walks the current path's prefixes longest-first,
+    /// the per-instance expansions' folded rows ahead of the once
+    /// check's written copies (the same precedence every other record
+    /// read takes), before falling to the body-wide table.
     fn binder_fact(&self, span: Span) -> Option<&'a BinderFact> {
         for depth in (0..self.copy_path.len()).rev() {
             let key = (self.copy_path[..=depth].to_vec(), span);
+            if let Some(fact) = self.instance_facts.get(&key) {
+                return Some(fact);
+            }
             if let Some(rec) = self.copy_facts.get(&key)
                 && let Some(fact) = &rec.binder
             {

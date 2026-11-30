@@ -1455,3 +1455,85 @@ fn a_nested_loop_over_a_two_field_application_refuses_the_second_use() {
         "value `h` is moved again on a re-executing path"
     );
 }
+
+#[test]
+fn a_per_instance_copys_local_binder_carries_its_record() {
+    // A binder bound inside a per-instance copy resolves its fact
+    // through the expansion's records, folded over the expansions: the
+    // double move inside one copy refuses exactly like a written
+    // copy's, whose once-check rows the audit read directly.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "fn walk[t](x: t) -> int {\n",
+        "  for comptime f in fields(t) {\n",
+        "    const h = open_handle(\"p\")\n",
+        "    take_handle(h)\n",
+        "    take_handle(h)\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  walk(cell { v: 1 })\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `h` is no longer usable");
+}
+
+#[test]
+fn a_per_instance_copys_captured_var_refuses_after_the_construction() {
+    // A `var` bound inside a per-instance copy and captured by a lambda
+    // there moves at the construction: the copy's tail read refuses,
+    // exactly like the written copy's twin.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "fn walk[t](x: t) -> int {\n",
+        "  for comptime f in fields(t) {\n",
+        "    var n: int = 0\n",
+        "    const bump = () => n = n + 1\n",
+        "    bump()\n",
+        "    n\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  walk(cell { v: 1 })\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `n` is no longer usable");
+}
+
+#[test]
+fn a_per_instance_copys_local_binder_stays_clean_across_shapes() {
+    // Two entering shapes of different field counts fold one fact per
+    // binder: the copyable local borrows through every copy of both
+    // expansions, and no move rows appear.
+    let (checked, lin) = comptime_case(concat!(
+        "struct cell { v: int }\n",
+        "struct pair { l: cell, r: cell }\n",
+        "fn walk[t](x: t) -> int {\n",
+        "  var seen = 0\n",
+        "  for comptime f in fields(t) {\n",
+        "    const k: int = 1\n",
+        "    seen += k\n",
+        "  }\n",
+        "  seen\n",
+        "}\n",
+        "fn go(p: string) -> int {\n",
+        "  walk(cell { v: 1 })\n",
+        "  walk(pair { l: cell { v: 1 }, r: cell { v: 2 } })\n",
+        "}\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(
+        lin.moves.is_empty(),
+        "the copyable local borrows: {:#?}",
+        lin.moves
+    );
+}

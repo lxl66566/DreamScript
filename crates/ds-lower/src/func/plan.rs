@@ -1601,8 +1601,11 @@ pub(super) fn extraction_lambda_taker(
 /// The copy record at one span for the plan-side walks: inside an
 /// active `for comptime` copy the checker's facts live in the
 /// per-copy tables — the active expansion's instance records first,
-/// the once-check's copies second. The lowering's own lens reads the
-/// same precedence, so the plan and the walk hold one truth.
+/// the once-check's copies second, each walking the path's prefixes
+/// longest-first after its exact row so a record read inside a nested
+/// copy answers the innermost enclosing copy that declared it. The
+/// lowering's own lens reads the same precedence, so the plan and the
+/// walk hold one truth.
 pub(super) fn copy_record_at<'a>(
     checked: &'a ds_check::type_of::Checked,
     instance: Option<&ds_check::type_of::InstanceScope>,
@@ -1612,15 +1615,37 @@ pub(super) fn copy_record_at<'a>(
     if path.is_empty() {
         return None;
     }
-    if let Some((def, args)) = instance
-        && let Some(rec) =
+    if let Some((def, args)) = instance {
+        if let Some(rec) =
             checked
                 .comptime_instance_records
                 .get(&(*def, Rc::clone(args), path.to_vec(), span))
-    {
+        {
+            return Some(rec);
+        }
+        for depth in (0..path.len() - 1).rev() {
+            if let Some(rec) = checked.comptime_instance_records.get(&(
+                *def,
+                Rc::clone(args),
+                path[..=depth].to_vec(),
+                span,
+            )) {
+                return Some(rec);
+            }
+        }
+    }
+    if let Some(rec) = checked.comptime_records.get(&(path.to_vec(), span)) {
         return Some(rec);
     }
-    checked.comptime_records.get(&(path.to_vec(), span))
+    for depth in (0..path.len() - 1).rev() {
+        if let Some(rec) = checked
+            .comptime_records
+            .get(&(path[..=depth].to_vec(), span))
+        {
+            return Some(rec);
+        }
+    }
+    None
 }
 
 /// The record binder's span one `for comptime` pattern binds: the

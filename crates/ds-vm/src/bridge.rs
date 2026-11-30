@@ -97,7 +97,7 @@ fn bounded(timeout: Duration) -> io::Error {
 
 /// A panicking twin's refusal detail: the payload's message when it carries one, a
 /// generic line otherwise.
-fn panic_detail(payload: Box<dyn std::any::Any + Send>) -> String {
+fn panic_detail(payload: &(dyn std::any::Any + Send)) -> String {
     let message = payload
         .downcast_ref::<&str>()
         .map(|s| (*s).to_owned())
@@ -134,7 +134,9 @@ impl Bridge {
                 let completion = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
                     Ok(completion) => completion,
                     Err(payload) => Completion::Refused {
-                        detail: panic_detail(payload),
+                        // &*payload, never &payload: &Box coerces by un-sizing the box as the
+                        // concrete type, so downcast silently misses the inner panic value
+                        detail: panic_detail(&*payload),
                     },
                 };
                 if let Some(state) = Weak::upgrade(&state) {
@@ -224,10 +226,6 @@ impl Drop for State {
     }
 }
 
-/// The recv twin: one blocking read on the subject's clone, bounded by the socket's own
-/// read timeout. An empty answer is the orderly close, exactly the parked wake's read.
-// the twins own their subjects: the side thread takes the clone and the staged bytes by value
-#[allow(clippy::needless_pass_by_value)]
 /// The recv twin: one bounded read on the subject's clone. The clone shares the table
 /// row's open-file description, so the blocking mode is not the twin's own: a would-block
 /// may be the OS read timeout's expiry or a reactor installed midflight flipping the row

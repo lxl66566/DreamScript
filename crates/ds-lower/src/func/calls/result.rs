@@ -297,10 +297,12 @@ impl FnLower<'_, '_, '_> {
 
     /// Whether the parameter at one written-argument position consumes
     /// its argument (`move` mode): the callee is a planned body (a
-    /// local callee or a trait dispatch's impl body) or a runtime
+    /// local callee or a trait dispatch's impl body), a runtime
     /// dispatch through the trait member's declared signature (impl
-    /// bodies agree with the declaration). Natives carry no modes, and a
-    /// position with no readable mode borrows.
+    /// bodies agree with the declaration), or a bound extern reading
+    /// its own declared signature — the consuming hand-off spends the
+    /// staged claim at the call. Natives carry no modes, and a position
+    /// with no readable mode borrows.
     pub(in crate::func) fn consuming_args(
         &self,
         target: Callee,
@@ -309,7 +311,7 @@ impl FnLower<'_, '_, '_> {
     ) -> Vec<bool> {
         let modes: Option<Vec<ds_parse::ParamMode>> = match target {
             Callee::Local(index) => self.planned_param_modes(index),
-            Callee::Foreign { def: Some(def), .. } => self
+            Callee::Foreign { def: Some(def), .. } | Callee::Bound { def, .. } => self
                 .analyzed
                 .decls
                 .fns
@@ -339,7 +341,7 @@ impl FnLower<'_, '_, '_> {
                     .map(|sig| sig.params.iter().map(|param| param.mode).collect()),
                 _ => None,
             },
-            Callee::Builtin(_) | Callee::Generic(_) | Callee::Bound { .. } => None,
+            Callee::Builtin(_) | Callee::Generic(_) => None,
         };
         match modes {
             Some(modes) => (0..args)

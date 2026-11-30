@@ -625,7 +625,9 @@ fn the_marshaled_pair_answers_copy_into_the_interpreter_heap() {
 
 /// The deinit-carrying handle fixture: a table of open handles whose
 /// keys the exports hand out, read, and close. The close counter is the
-/// deinit's witness — a handle closed twice or never reads wrong.
+/// deinit's witness — a handle closed twice or never reads wrong. The
+/// consuming export closes the resource itself, so the consuming
+/// hand-off's counter reads the foreign side's close alone.
 const HANDLE_FIXTURE_SOURCE: &str = r#"
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -654,6 +656,7 @@ pub extern "C" fn ds_closed() -> i64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ds_consume_handle(key: i64) -> i64 {
+    CLOSED.fetch_add(1, Ordering::SeqCst);
     key
 }
 "#;
@@ -717,11 +720,13 @@ fn the_deinit_carrying_handle_answers_over_the_installed_artifact() {
     );
 }
 
-/// A consuming handle parameter refuses at the seam: the marshaling face
-/// borrows the key, so the receiving binding would close a resource the
-/// C side already closed.
+/// A consuming handle parameter hands the resource over: the `move`
+/// spends the passing binding's staged claim at the call, so the
+/// foreign side's close is the only one — a consumed handle fires no
+/// deinit, in tail position and out. The close counter reads one close
+/// per consumed handle; a claim the frame kept would read higher.
 #[test]
-fn a_moved_handle_parameter_refuses_the_run() {
+fn a_consuming_handle_parameter_hands_the_resource_over() {
     let source = concat!(
         "struct fixture_handle: ~Copyable {\n",
         "  key: int\n",
@@ -729,22 +734,46 @@ fn a_moved_handle_parameter_refuses_the_run() {
         "}\n",
         "\n",
         "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
-        "extern \"math\" fn ds_use_handle (move h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_consume_handle (move h: fixture_handle) -> int\n",
         "extern \"math\" fn ds_close_handle (key: int)\n",
+        "extern \"math\" fn ds_closed () -> int\n",
         "\n",
-        "fn main () -> int {\n",
-        "  const h = ds_open_handle()\n",
-        "  ds_use_handle(h)\n",
+        "fn opened () -> fixture_handle {\n",
+        "  ds_open_handle()\n",
+        "}\n",
+        "\n",
+        "fn consume_tail () -> int {\n",
+        "  const h = opened()\n",
+        "  ds_consume_handle(h)\n",
+        "}\n",
+        "\n",
+        "fn consume_mid () -> int {\n",
+        "  const h = opened()\n",
+        "  const got = ds_consume_handle(h)\n",
+        "  got\n",
+        "}\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "  (consume_tail() + consume_mid(), ds_closed())\n",
         "}\n",
     );
     let (root, cache, _) = fixture_both("handle-move", true, HANDLE_FIXTURE_SOURCE, source);
     let entry = root.join("app.ds");
-    let (ok, out, err) = ds(&cache, &["run", entry.to_str().expect("the path is UTF-8")]);
-    assert!(!ok, "the moved handle refuses (stdout: {out})");
-    assert!(
-        err.contains("the bound extern `ds_use_handle` refuses")
-            && err.contains("`move` opaque handle parameter"),
-        "the refusal names the consuming hand-off (stdout: {out}, stderr: {err})"
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the consuming hand-off runs (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "2",
+        "both consumes answer the handed keys (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "2",
+        "each consumed handle closed exactly once, through the C side alone (stdout: {out})"
     );
 }
 
