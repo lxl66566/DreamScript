@@ -1,0 +1,50 @@
+// purpose: the lambda-taking combinators' literal half — a written
+// lambda at `xs.map(f)`/`xs.filter(f)`. The named-fn twin
+// (combinator_semantics_named.ds) spells the same bodies as named
+// functions passed indirectly and must answer byte-identical stdout.
+
+struct point {
+  x: int
+  y: int
+}
+
+fn at(xs: list[int], i: int) -> int {
+  const cell = xs.get(i)
+  cell.ok((x: int) => x).err((_: none) => -1)
+}
+
+fn atp(xs: list[point], i: int) -> string {
+  const cell = xs.get(i)
+  cell.ok((p: point) => "(${p.x},${p.y})").err((_: none) => "?")
+}
+
+fn ats(xs: list[string], i: int) -> string {
+  const cell = xs.get(i)
+  cell.ok((w: string) => w).err((_: none) => "?")
+}
+
+fn wrap(xs: list[int]) -> list[int] {
+  xs.map((x: int) => x * 10)
+}
+
+fn main() -> int {
+  const xs = [1, 2, 3, 4]
+  const doubled = xs.map((x: int) => x * 2)
+  println("map ${doubled.len()} ${at(doubled, 0)} ${at(doubled, 3)}")
+  const evens = xs.filter((x: int) => x % 2 == 0)
+  println("fil ${evens.len()} ${at(evens, 0)} ${at(evens, 1)}")
+  println("empty ${list[int]().map((x: int) => x).len()}")
+  println("emptyf ${list[int]().filter((x: int) => true).len()}")
+  const pts = [point { x: 1, y: 2 }, point { x: 3, y: 4 }]
+  const shifted = pts.map((p: point) => point { x: p.x + 1, y: p.y - 1 })
+  println("pts ${shifted.len()} ${atp(shifted, 0)} ${atp(shifted, 1)}")
+  const wide = pts.filter((p: point) => p.x > 1)
+  println("wide ${wide.len()} ${atp(wide, 0)}")
+  const words = ["alpha", "be"]
+  const banged = words.map((w: string) => "${w}!")
+  println("str ${banged.len()} ${ats(banged, 0)} ${ats(banged, 1)}")
+  println("tail ${at(wrap(xs), 1)}")
+  const chained = xs.map((x: int) => x + 1).map((y: int) => y * 3)
+  println("chain ${chained.len()} ${at(chained, 0)} ${at(chained, 3)}")
+  0
+}

@@ -1,0 +1,20 @@
+// purpose: the frozen iteration count: the lambda captures the
+// receiver binding itself (the receiver evaluates before the capture
+// moves it) and appends through the closure — the elements appended
+// after the count froze are never visited, so the answer holds exactly
+// the entry count's elements.
+
+fn main() -> int {
+  var xs: list[int] = list[int]()
+  var i: int = 0
+  while i < 4 {
+    xs.push(i)
+    i += 1
+  }
+  const ys = xs.filter((x: int) => {
+    xs.push(9)
+    true
+  })
+  println("kept ${ys.len()}")
+  0
+}

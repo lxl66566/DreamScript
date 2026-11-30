@@ -1,0 +1,39 @@
+// purpose: the capturing spellings agree: a capturing literal lambda
+// and the same body pre-bound to a closure variable answer
+// byte-identical stdout over scalars and Ref words.
+
+fn at(xs: list[int], i: int) -> int {
+  const cell = xs.get(i)
+  cell.ok((x: int) => x).err((_: none) => -1)
+}
+
+fn ats(xs: list[string], i: int) -> string {
+  const cell = xs.get(i)
+  cell.ok((w: string) => w).err((_: none) => "?")
+}
+
+fn main() -> int {
+  const xs = [1, 2, 3]
+  const k = 10
+  const lifted = xs.map((x: int) => x + k)
+  println("lit ${lifted.len()} ${at(lifted, 0)} ${at(lifted, 2)}")
+  const gate = 1
+  const kept = xs.filter((x: int) => x > gate)
+  println("litf ${kept.len()} ${at(kept, 0)}")
+  const suffix = "!"
+  const banged = xs.map((x: int) => "n${x}${suffix}")
+  println("lits ${banged.len()} ${ats(banged, 0)} ${ats(banged, 2)}")
+  const k2 = 10
+  const f = (x: int) => x + k2
+  const lifted2 = xs.map(f)
+  println("nat ${lifted2.len()} ${at(lifted2, 0)} ${at(lifted2, 2)}")
+  const gate2 = 1
+  const g = (x: int) => x > gate2
+  const kept2 = xs.filter(g)
+  println("natf ${kept2.len()} ${at(kept2, 0)}")
+  const suffix2 = "!"
+  const h = (x: int) => "n${x}${suffix2}"
+  const banged2 = xs.map(h)
+  println("nats ${banged2.len()} ${ats(banged2, 0)} ${ats(banged2, 2)}")
+  0
+}

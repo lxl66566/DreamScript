@@ -1,0 +1,10 @@
+// purpose: the trap propagates out of the combinator with the frames
+// kept: the literal lambda's overflow on the first element ends the
+// run through the ordinary trap door (exit 1, the trap line on
+// stderr).
+
+fn main() -> int {
+  const ys = [2, 1, 3].map((x: int) => x * 9000000000000000000)
+  println("never ${ys.len()}")
+  0
+}

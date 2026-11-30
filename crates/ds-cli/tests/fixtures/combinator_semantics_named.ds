@@ -1,0 +1,90 @@
+// purpose: the named-fn half of the combinator differential corpus:
+// the same bodies combinator_semantics_literal.ds spells as literal
+// lambdas, pre-bound to named functions passed indirectly — the run
+// must answer byte-identical stdout.
+
+struct point {
+  x: int
+  y: int
+}
+
+fn twice(x: int) -> int {
+  x * 2
+}
+
+fn even(x: int) -> bool {
+  x % 2 == 0
+}
+
+fn ident(x: int) -> int {
+  x
+}
+
+fn always(x: int) -> bool {
+  true
+}
+
+fn shift(p: point) -> point {
+  point { x: p.x + 1, y: p.y - 1 }
+}
+
+fn is_wide(p: point) -> bool {
+  p.x > 1
+}
+
+fn bang(w: string) -> string {
+  "${w}!"
+}
+
+fn times10(x: int) -> int {
+  x * 10
+}
+
+fn plus1(x: int) -> int {
+  x + 1
+}
+
+fn triple(y: int) -> int {
+  y * 3
+}
+
+fn at(xs: list[int], i: int) -> int {
+  const cell = xs.get(i)
+  cell.ok((x: int) => x).err((_: none) => -1)
+}
+
+fn atp(xs: list[point], i: int) -> string {
+  const cell = xs.get(i)
+  cell.ok((p: point) => "(${p.x},${p.y})").err((_: none) => "?")
+}
+
+fn ats(xs: list[string], i: int) -> string {
+  const cell = xs.get(i)
+  cell.ok((w: string) => w).err((_: none) => "?")
+}
+
+fn wrap(xs: list[int]) -> list[int] {
+  xs.map(times10)
+}
+
+fn main() -> int {
+  const xs = [1, 2, 3, 4]
+  const doubled = xs.map(twice)
+  println("map ${doubled.len()} ${at(doubled, 0)} ${at(doubled, 3)}")
+  const evens = xs.filter(even)
+  println("fil ${evens.len()} ${at(evens, 0)} ${at(evens, 1)}")
+  println("empty ${list[int]().map(ident).len()}")
+  println("emptyf ${list[int]().filter(always).len()}")
+  const pts = [point { x: 1, y: 2 }, point { x: 3, y: 4 }]
+  const shifted = pts.map(shift)
+  println("pts ${shifted.len()} ${atp(shifted, 0)} ${atp(shifted, 1)}")
+  const wide = pts.filter(is_wide)
+  println("wide ${wide.len()} ${atp(wide, 0)}")
+  const words = ["alpha", "be"]
+  const banged = words.map(bang)
+  println("str ${banged.len()} ${ats(banged, 0)} ${ats(banged, 1)}")
+  println("tail ${at(wrap(xs), 1)}")
+  const chained = xs.map(plus1).map(triple)
+  println("chain ${chained.len()} ${at(chained, 0)} ${at(chained, 3)}")
+  0
+}
