@@ -384,6 +384,33 @@ impl Bodies<'_> {
             self.case_cover(name.span, atom, members, scrut, covered);
             return;
         }
+        // A bare non-generic enum head names its whole case set: the
+        // head mints no atom of its own (its type is the union of its
+        // cases), so the arm covers the scrutinee members its cases
+        // overlap — the same intersection an `is` test narrows by —
+        // leaving the later catchall binder the remainder. No overlap
+        // keeps the unknown-member refusal, never a silent binding.
+        if arm && let Some(cases) = self.enum_head_case_atoms(&name.name) {
+            let hits: Vec<TypeId> = cases
+                .into_iter()
+                .filter(|atom| members.contains(atom))
+                .collect();
+            if hits.is_empty() {
+                self.error(
+                    ErrorCode::UnknownTagMember,
+                    format!(
+                        "a bare `{}` names no member of `{}` [F9.5]",
+                        name.name,
+                        self.decls.universe.render(scrut)
+                    ),
+                    name.span,
+                    "unknown member",
+                );
+                return;
+            }
+            covered.extend(hits);
+            return;
+        }
         let ty = match ann {
             Some(ann) => match self.solve_here(ann) {
                 Some(solved) => {
@@ -718,6 +745,34 @@ impl Bodies<'_> {
         }
     }
 
+    /// Which bool literal values a pattern tests, at any depth through
+    /// tuples, struct fields, case payloads, and or-alternatives: the
+    /// one literal vocabulary the exhaustiveness walk can close at the
+    /// value level (both values tested exhaust the bool atom itself).
+    pub(crate) fn tested_bool_literals(pat: &Pattern, tested: &mut [bool; 2]) {
+        match pat {
+            Pattern::Literal {
+                lit: Literal::Bool(value),
+                ..
+            } => tested[usize::from(*value)] = true,
+            Pattern::Tuple { pats, .. }
+            | Pattern::Or { pats, .. }
+            | Pattern::Call { args: pats, .. } => {
+                for sub in pats {
+                    Self::tested_bool_literals(sub, tested);
+                }
+            },
+            Pattern::Struct { fields, .. } => {
+                for (_, sub) in fields {
+                    if let Some(sub) = sub {
+                        Self::tested_bool_literals(sub, tested);
+                    }
+                }
+            },
+            _ => {},
+        }
+    }
+
     /// Whether one arm's pattern carries value-level tests — a literal
     /// or string anywhere in the pattern, at any depth through tuples,
     /// struct fields, case payloads, and or-alternatives. Such an arm
@@ -801,6 +856,34 @@ impl Bodies<'_> {
             .or_else(|| self.case_def_of(name))
             .or_else(|| self.decls.foreign_type(name))?;
         self.decls.atoms.get(&def).copied()
+    }
+
+    /// The case atoms a bare non-generic enum head names: the head mints
+    /// no atom of its own, so the label tests its whole case set. The
+    /// case labels resolve under the enum's declaring file, the same
+    /// scoped walk a type annotation's own expansion runs. `None` when
+    /// the name spells no enum head (a generic head keeps its own atom;
+    /// every other constructor keeps its earlier single-atom reading).
+    fn enum_head_case_atoms(&mut self, name: &str) -> Option<Vec<TypeId>> {
+        let def = self.type_def_of(name)?;
+        if self.package.def(def).kind != DefKind::Enum {
+            return None;
+        }
+        if self.decls.atoms.contains_key(&def) {
+            return None;
+        }
+        let shape = self.decls.enums.get(&def)?.clone();
+        let decl_file = self.file;
+        self.file = Some(self.package.def(def).span.file);
+        let mut atoms = Vec::with_capacity(shape.cases.len());
+        for (case_name, ..) in &shape.cases {
+            let case_def = self
+                .case_def_of(case_name)
+                .or_else(|| self.decls.foreign_type(case_name))?;
+            atoms.push(self.decls.atoms.get(&case_def).copied()?);
+        }
+        self.file = decl_file;
+        Some(atoms)
     }
 
     /// The directed pattern label: the remaining scrutinee's

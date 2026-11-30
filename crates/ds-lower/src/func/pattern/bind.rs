@@ -20,7 +20,9 @@ impl FnLower<'_, '_, '_> {
     /// through any alternative that binds.
     fn pattern_binds_words(&self, pat: &Pattern) -> bool {
         match pat {
-            Pattern::Binding { name, .. } => self.binding_atom(&name.name).is_none(),
+            Pattern::Binding { name, .. } => {
+                self.binding_atom(&name.name).is_none() && self.enum_head_def(&name.name).is_none()
+            },
             Pattern::Tuple { pats, .. } | Pattern::Call { args: pats, .. } => {
                 pats.iter().any(|sub| self.pattern_binds_words(sub))
             },
@@ -88,7 +90,10 @@ impl FnLower<'_, '_, '_> {
         scrut: &TypedPlace,
     ) -> Result<(), LowerError> {
         match pat {
-            Pattern::Binding { span, name } if self.binding_atom(&name.name).is_none() => {
+            Pattern::Binding { span, name }
+                if self.binding_atom(&name.name).is_none()
+                    && self.enum_head_def(&name.name).is_none() =>
+            {
                 self.binders.insert(*span, copy.place.clone());
                 self.rc_bind(*span, &copy.place, scrut.ty)?;
                 self.scope_insert(&name.name, *span);
@@ -465,7 +470,9 @@ impl FnLower<'_, '_, '_> {
             | Pattern::Str { .. }
             | Pattern::RawStr { .. } => Ok(Vec::new()),
             Pattern::Binding { name, .. } => {
-                if self.binding_atom(&name.name).is_some() {
+                if self.binding_atom(&name.name).is_some()
+                    || self.enum_head_def(&name.name).is_some()
+                {
                     return Err(LowerError::unsupported(
                         pattern_span(pat),
                         "a member-test or-pattern alternative",
@@ -908,7 +915,7 @@ impl FnLower<'_, '_, '_> {
                 }
                 Ok(vec![self.tuple_arm_member(scrut.ty, pats.len(), *span)?])
             },
-            _ => self.pattern_atoms(pat),
+            _ => self.pattern_atoms(pat, scrut.ty),
         }
     }
 
@@ -952,9 +959,14 @@ impl FnLower<'_, '_, '_> {
     /// The member atoms a pattern tests; empty for a catchall arm. A
     /// bare identifier names a member test when the type namespace
     /// carries it — the same resolution the checker applies, so the
-    /// two layers never disagree — and an or-pattern contributes every
-    /// alternative's atom.
-    pub(super) fn pattern_atoms(&mut self, pat: &Pattern) -> Result<Vec<TypeId>, LowerError> {
+    /// two layers never disagree — an enum-head label its case atoms
+    /// over the scrutinee's members, and an or-pattern every
+    /// alternative's atoms.
+    pub(super) fn pattern_atoms(
+        &mut self,
+        pat: &Pattern,
+        scrut: Ty,
+    ) -> Result<Vec<TypeId>, LowerError> {
         match pat {
             Pattern::Wildcard(_) => Ok(Vec::new()),
             Pattern::Binding { name, .. } => {
@@ -964,21 +976,29 @@ impl FnLower<'_, '_, '_> {
                 if let Some(atom) = self.directed_tag(name.span) {
                     return Ok(vec![atom]);
                 }
-                Ok(self.binding_atom(&name.name).into_iter().collect())
+                if let Some(atom) = self.binding_atom(&name.name) {
+                    return Ok(vec![atom]);
+                }
+                // A bare enum head tests its case atoms that are
+                // scrutinee members — the cover the checker's walk
+                // proved over the same intersection.
+                Ok(self
+                    .enum_head_arm_atoms(&name.name, scrut)
+                    .unwrap_or_default())
             },
             Pattern::Or { pats, .. } => {
                 let mut atoms = Vec::with_capacity(pats.len());
                 for sub in pats {
-                    let sub_atoms = self.pattern_atoms(sub)?;
-                    let [atom] = sub_atoms.as_slice() else {
+                    let sub_atoms = self.pattern_atoms(sub, scrut)?;
+                    if sub_atoms.is_empty() {
                         return Err(LowerError::unsupported(
                             pattern_span(sub),
                             "an or-pattern alternative that is not one member test",
                             "or-arms test tags this round; binding alternatives need their own \
                              seam",
                         ));
-                    };
-                    atoms.push(*atom);
+                    }
+                    atoms.extend(sub_atoms);
                 }
                 Ok(atoms)
             },
@@ -1069,6 +1089,42 @@ impl FnLower<'_, '_, '_> {
             .or_else(|| self.analyzed.package.lookup_case(name))
             .or_else(|| self.analyzed.decls.foreign_type(name))?;
         self.analyzed.decls.atoms.get(&def).copied()
+    }
+
+    /// The def of a bare non-generic enum head label: the head mints no
+    /// atom of its own (its type is the union of its cases), so the
+    /// label is a member test the atom table cannot spell — the same
+    /// reading the checker's coverage walk carries. `None` for every
+    /// other name (a generic head keeps its own atom).
+    fn enum_head_def(&self, name: &str) -> Option<DefId> {
+        let def = self.analyzed.package.lookup_type(name)?;
+        (self.analyzed.package.def(def).kind == ds_check::DefKind::Enum
+            && !self.analyzed.decls.atoms.contains_key(&def))
+        .then_some(def)
+    }
+
+    /// The case atoms an enum-head arm label tests over a scrutinee: the
+    /// head's case atoms intersected with the scrutinee's members, the
+    /// cover the checker's walk proved. `None` when the label names no
+    /// enum head (a plain catchall binder).
+    fn enum_head_arm_atoms(&self, name: &str, scrut: Ty) -> Option<Vec<TypeId>> {
+        let def = self.enum_head_def(name)?;
+        let shape = self.analyzed.decls.enums.get(&def)?.clone();
+        let enum_file = self.analyzed.package.def(def).span.file;
+        let members = self.members(scrut);
+        let mut atoms = Vec::new();
+        for (case_name, ..) in &shape.cases {
+            let case_def = self
+                .analyzed
+                .package
+                .lookup_case_in(enum_file, case_name)
+                .or_else(|| self.analyzed.decls.foreign_type(case_name))?;
+            let atom = self.analyzed.decls.atoms.get(&case_def).copied()?;
+            if members.contains(&atom) {
+                atoms.push(atom);
+            }
+        }
+        (!atoms.is_empty()).then_some(atoms)
     }
 
     /// Binds one arm's pattern binders to scrutinee words.
@@ -1167,7 +1223,9 @@ impl FnLower<'_, '_, '_> {
     ) -> Result<(), LowerError> {
         match pat {
             Pattern::Binding { span, name } => {
-                if self.binding_atom(&name.name).is_some() {
+                if self.binding_atom(&name.name).is_some()
+                    || self.enum_head_def(&name.name).is_some()
+                {
                     // a bare tag arm tests membership; nothing binds
                     return Ok(());
                 }
@@ -1416,7 +1474,9 @@ impl FnLower<'_, '_, '_> {
                             // payload has no union of its own to test
                             // (union-typed payload fields refuse at their
                             // shape)
-                            if self.binding_atom(&name.name).is_some() {
+                            if self.binding_atom(&name.name).is_some()
+                                || self.enum_head_def(&name.name).is_some()
+                            {
                                 return Err(LowerError::unsupported(
                                     *span,
                                     "an atom-named case payload sub-pattern",
@@ -1550,7 +1610,10 @@ impl FnLower<'_, '_, '_> {
             match sub {
                 Pattern::Wildcard(_) => {},
                 Pattern::Binding { span, name } => {
-                    if arm && self.binding_atom(&name.name).is_some() {
+                    if arm
+                        && (self.binding_atom(&name.name).is_some()
+                            || self.enum_head_def(&name.name).is_some())
+                    {
                         // an atom-named element is a member test;
                         // nothing binds
                         continue;

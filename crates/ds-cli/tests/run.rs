@@ -577,3 +577,31 @@ fn a_runaway_comptime_loop_answers_the_step_budget_at_the_run() {
         "the refusal names the budget: {err}"
     );
 }
+
+/// The multi-case enum head arm dispatches through the ambient's own
+/// failure taxonomy: every case atom gets its tag test (the
+/// Ref-carrying payload cases included) and the catchall binder takes
+/// the list remainder alone, so each value lands in its own arm.
+#[test]
+fn an_enum_head_arm_dispatches_the_io_taxonomy() {
+    let path = env::temp_dir().join(format!("ds-cli-run-head-arm-{}.ds", std::process::id()));
+    fs::write(
+        &path,
+        concat!(
+            "fn f(r: list[string] | io_err) -> int {\n",
+            "  match r {\n",
+            "    io_err => 0\n",
+            "    xs => xs.len()\n",
+            "  }\n",
+            "}\n",
+            "fn main() -> () {\n",
+            "  println(\"${f([\"a\", \"b\", \"c\"])} ${f(not_found(\"x\"))} ${f(timed_out)}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("the source writes");
+    let (ok, out, err) = ds_run(&["run", path.to_str().expect("temp path is UTF-8")]);
+    fs::remove_file(&path).expect("the temp source removes");
+    assert!(ok, "the head-arm run exits 0 (stderr: {err})");
+    assert_eq!(out, "3 0 0\n");
+}

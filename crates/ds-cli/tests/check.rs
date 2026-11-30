@@ -623,3 +623,142 @@ fn a_user_type_and_a_case_keep_either_declaration_order() {
         assert_eq!(stderr, "", "the declaration order changes nothing");
     }
 }
+
+/// One temp source checked under the ambient, answering (exit code, stderr).
+fn ambient_check(prefix: &str, source: &str) -> (i32, String) {
+    let dir = support::guarded_dir(prefix);
+    let path = dir.join("probe.ds");
+    fs::write(&path, source).expect("the temp source writes");
+    let out = ds_check(&["check", path.to_str().expect("temp path is UTF-8")]);
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+    (out.status.code().unwrap_or(-1), stderr)
+}
+
+/// The corpus-found match gap over the ambient's own multi-case enums:
+/// a head arm subtracts its case set from the catchall binder (the
+/// io-union programs' natural spelling, with the diverging sibling
+/// leaving the binder the list alone) — while the honest refusals
+/// stay: a head naming no scrutinee member refuses beside the
+/// catchall's whole-union use, and the never-typed binder keeps its
+/// genuinely ambiguous call.
+#[test]
+fn enum_head_arms_narrow_the_catchall_under_the_ambient() {
+    // the multi-case head arm refines the catchall binder
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-head-arm-",
+        concat!(
+            "fn f(r: list[string] | io_err) -> int {\n",
+            "  match r {\n",
+            "    io_err => 0,\n",
+            "    xs => xs.len(),\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(code, 0, "the head arm narrows the catchall: {stderr}");
+    assert_eq!(stderr, "");
+    // the diverging sibling arm leaves the binder the list alone
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-head-arm-",
+        concat!(
+            "fn f(r: list[string] | io_err) -> int {\n",
+            "  match r {\n",
+            "    io_err => panic(\"io\"),\n",
+            "    xs => {\n",
+            "      var n = 0\n",
+            "      for name in xs { n = n + 1 }\n",
+            "      n\n",
+            "    },\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(
+        code, 0,
+        "the diverging sibling narrows the binder: {stderr}"
+    );
+    assert_eq!(stderr, "");
+    // a head naming no scrutinee member refuses; the catchall then
+    // keeps the whole union, so its ambiguous call refuses beside it
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-head-refusal-",
+        concat!(
+            "fn f(r: string | list[int]) -> int {\n",
+            "  match r {\n",
+            "    io_err => 0,\n",
+            "    xs => xs.len(),\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("DS2045") && stderr.contains("a bare `io_err` names no member of"),
+        "the non-member head refuses: {stderr}"
+    );
+    assert!(
+        stderr.contains("DS2013") && stderr.contains("no method `len` accepts receiver"),
+        "the unrefined catchall call refuses: {stderr}"
+    );
+    // the never-typed scrutinee keeps the genuinely ambiguous catchall:
+    // no arm head names a member, so the binder holds the whole
+    // (uninhabited) scrutinee and every len owner accepts it
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-head-refusal-",
+        concat!(
+            "fn f(r: never) -> int {\n",
+            "  match r {\n",
+            "    io_err => 0,\n",
+            "    xs => xs.len(),\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("DS2045") && stderr.contains("a bare `io_err` names no member of `never`"),
+        "the head names no never member: {stderr}"
+    );
+    assert!(
+        stderr.contains("DS2014") && stderr.contains("truly ambiguous"),
+        "the never-typed binder's call stays ambiguous: {stderr}"
+    );
+}
+
+/// The corpus-found bool match gap: both literals tested by unguarded
+/// arms exhaust the atom, while one literal alone keeps the honest
+/// missing-`bool` refusal.
+#[test]
+fn literal_bool_arms_exhaust_under_the_ambient() {
+    // both bool literals exhaust the atom
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-bool-match-",
+        concat!(
+            "fn f(ok: bool) -> string {\n",
+            "  match ok {\n",
+            "    true => \"yes\",\n",
+            "    false => \"no\",\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(code, 0, "the literal pair exhausts bool: {stderr}");
+    assert_eq!(stderr, "");
+    // one literal alone keeps the missing-`bool` refusal
+    let (code, stderr) = ambient_check(
+        "ds-cli-check-bool-match-",
+        concat!(
+            "fn f(ok: bool) -> string {\n",
+            "  match ok {\n",
+            "    true => \"yes\",\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("DS2003")
+            && stderr.contains("match on `bool` is not exhaustive: missing: `bool`"),
+        "the one-literal match stays refused: {stderr}"
+    );
+}

@@ -582,3 +582,39 @@ fn a_chain_that_cannot_fail_needs_no_catchall() {
         "no guard or test can fail, so no entry jumps: {placed:?}"
     );
 }
+
+/// The checker's literal proof closes the chain over the bool atom
+/// alone: both literals tested by unguarded arms leave no value past
+/// the last test, so the chain runs without a catchall and each value
+/// lands in its own arm whatever the arm order.
+#[test]
+fn the_literal_bool_chain_runs_without_a_catchall() {
+    let mut vm = probe_vm(
+        "bool_literal_chain",
+        concat!(
+            "tag int\n",
+            "tag bool\n",
+            "\n",
+            "fn pick(ok: bool) -> int {\n",
+            "  match ok {\n",
+            "    true => 1,\n",
+            "    false => 2,\n",
+            "  }\n",
+            "}\n",
+            "fn rev(ok: bool) -> int {\n",
+            "  match ok {\n",
+            "    false => 3,\n",
+            "    true => 4,\n",
+            "  }\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  pick(true) + pick(false) + rev(true) + rev(false)\n",
+            "}\n",
+        ),
+    );
+    assert_eq!(
+        vm.run("bool_literal_chain", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(10))),
+        "each literal lands in its own arm in both orders"
+    );
+}

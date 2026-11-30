@@ -295,6 +295,95 @@ fn non_exhaustive_match_names_the_missing_set() {
     );
 }
 
+/// The one literal vocabulary the exhaustiveness walk closes at the
+/// value level: both `true` and `false` tested by unguarded arms
+/// exhaust the bool atom itself, so a literal bool match needs no
+/// catchall; one literal alone, or a guarded literal, keeps the honest
+/// missing-`bool` refusal, and a catchall beside the pair stays clean.
+#[test]
+fn literal_bool_arms_exhaust_the_bool_atom_when_both_tested() {
+    clean(concat!(
+        "fn f(ok: bool) -> string {\n",
+        "  match ok {\n",
+        "    true => \"yes\",\n",
+        "    false => \"no\",\n",
+        "  }\n",
+        "}\n",
+    ));
+    // the arms run in order, so the reversed pair is the same cover
+    clean(concat!(
+        "fn f(ok: bool) -> string {\n",
+        "  match ok {\n",
+        "    false => \"no\",\n",
+        "    true => \"yes\",\n",
+        "  }\n",
+        "}\n",
+    ));
+    // an or-pattern carrying both literals is one always-matching arm
+    clean(concat!(
+        "fn f(ok: bool) -> string {\n",
+        "  match ok {\n",
+        "    true | false => \"either\",\n",
+        "  }\n",
+        "}\n",
+    ));
+    // one literal alone misses the other value, so the atom stays
+    // uncovered and the missing set names the whole atom
+    assert_eq!(
+        check(concat!(
+            "fn f(ok: bool) -> string {\n",
+            "  match ok {\n",
+            "    true => \"yes\",\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `bool` is not exhaustive: missing: `bool`")
+    );
+    // a guarded literal proves nothing, so the pair needs the unguarded
+    // test on both sides
+    assert_eq!(
+        check(concat!(
+            "fn f(ok: bool, c: bool) -> string {\n",
+            "  match ok {\n",
+            "    true if c == true => \"yes\",\n",
+            "    false => \"no\",\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `bool` is not exhaustive: missing: `bool`")
+    );
+    // the literal closure composes beside a catchall over a wider
+    // union; the literal arms subtract nothing from the remainder, so
+    // the catchall binder keeps the whole scrutinee type
+    clean(concat!(
+        "fn f(x: bool | int) -> int {\n",
+        "  match x {\n",
+        "    true => 1,\n",
+        "    false => 2,\n",
+        "    i => 3,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // without the catchall the union's other member stays missing
+    assert_eq!(
+        check(concat!(
+            "fn f(x: bool | int) -> int {\n",
+            "  match x {\n",
+            "    true => 1,\n",
+            "    false => 2,\n",
+            "  }\n",
+            "}\n",
+        ))
+        .last()
+        .map(String::as_str),
+        Some("DS2003 match on `int | bool` is not exhaustive: missing: `int`")
+    );
+}
+
 #[test]
 fn bare_tag_arms_are_member_tests() {
     // A bare unit-tag arm names a member test: it credits

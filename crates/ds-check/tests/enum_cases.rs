@@ -447,3 +447,116 @@ fn a_case_of_a_trait_label_refuses_across_files() {
         assert_eq!(found[0].code.as_str(), "DS2005", "{found:?}");
     }
 }
+
+/// A bare non-generic enum head in an arm tests its whole case set over
+/// the scrutinee — the same intersection an `is` test narrows by — so
+/// the catchall binder takes the remainder instead of the whole
+/// scrutinee union. A head whose cases name no scrutinee member keeps
+/// the unknown-member refusal, never a silent binding, and an
+/// alias-named arm keeps the binder reading (aliases are sets, not
+/// constructors).
+#[test]
+fn enum_head_arms_cover_their_case_set_and_narrow_the_catchall() {
+    clean(concat!(
+        "tag int\n",
+        "enum mark { red, blue { n: int } }\n",
+        "fn f(r: int | mark) -> int {\n",
+        "  match r {\n",
+        "    mark => 0,\n",
+        "    xs => xs + 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // the binder takes the remainder: a diverging sibling arm leaves
+    // the catchall the list alone, so the loop reads its elements
+    clean(concat!(
+        "tag int\n",
+        "tag string\n",
+        "tag bool\n",
+        "enum mark { red, blue { n: int } }\n",
+        "struct list[t]\n",
+        "fn f(r: list[string] | mark) -> int {\n",
+        "  match r {\n",
+        "    mark => {\n",
+        "      while true { }\n",
+        "      0\n",
+        "    },\n",
+        "    xs => {\n",
+        "      var n = 0\n",
+        "      for x in xs { n = n + 1 }\n",
+        "      n\n",
+        "    },\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a per-case arm beside the head arm still names its own case
+    clean(concat!(
+        "tag int\n",
+        "enum mark { red, blue { n: int } }\n",
+        "fn g(r: mark | int) -> int {\n",
+        "  match r {\n",
+        "    mark => 0,\n",
+        "    i => i + 1,\n",
+        "  }\n",
+        "}\n",
+        "fn h(r: mark | int) -> int {\n",
+        "  match r {\n",
+        "    red => 0,\n",
+        "    blue { n } => n,\n",
+        "    i => i + 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // the head alone leaves the other members honestly missing
+    let found = codes(concat!(
+        "tag int\n",
+        "enum mark { red, blue { n: int } }\n",
+        "fn f(r: mark | int) -> int {\n",
+        "  match r {\n",
+        "    mark => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|(code, msg)| *code == "DS2003" && msg.contains("missing: `int`")),
+        "the head arm leaves the sibling member missing: {found:?}"
+    );
+    // a head whose cases name no member refuses; the catchall binder
+    // then keeps the whole scrutinee union
+    let found = codes(concat!(
+        "tag int\n",
+        "enum mark { red, blue { n: int } }\n",
+        "enum tone { dark, light }\n",
+        "fn f(r: tone | int) -> int {\n",
+        "  match r {\n",
+        "    mark => 0,\n",
+        "    x => x + 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found.iter().any(|(code, msg)| *code == "DS2045"
+            && msg.contains("a bare `mark` names no member of `int | dark | light`")),
+        "the non-member head refuses unknown-member: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(code, msg)| *code == "DS2001" && msg.contains("`int | dark | light`")),
+        "the catchall keeps the whole union: {found:?}"
+    );
+    // an alias-named arm keeps the binder reading: aliases are sets,
+    // not constructors, so the label binds instead of testing
+    clean(concat!(
+        "tag int\n",
+        "enum mark { red, blue { n: int } }\n",
+        "type with_mark = mark | int\n",
+        "fn f(x: with_mark) -> int {\n",
+        "  match x {\n",
+        "    with_mark => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+}

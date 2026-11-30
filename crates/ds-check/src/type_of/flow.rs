@@ -100,6 +100,10 @@ impl Bodies<'_> {
         let scrut_bind = self.path_local(scrutinee);
         let mut covered: Vec<TypeId> = Vec::new();
         let mut arm_vals = Vec::with_capacity(arms.len());
+        // The bool literals some unguarded arm tests: the one literal
+        // vocabulary the atom-set walk cannot close by itself, since
+        // both `true` and `false` name the same atom.
+        let mut bool_tested = [false, false];
         // Arms type and cover sequentially: each arm sees the members
         // earlier arms left, so `s: string, i => ...` binds `i` the
         // remainder.
@@ -136,6 +140,7 @@ impl Bodies<'_> {
             arm_vals.push(body_val);
             if arm.guard.is_none() {
                 covered.extend(arm_cover.iter().copied());
+                Self::tested_bool_literals(&arm.pat, &mut bool_tested);
                 // a value-level arm (any literal test at any depth)
                 // subtracts nothing from the remainder: the test may
                 // fail, so later arms check over the full scrutinee
@@ -155,6 +160,16 @@ impl Bodies<'_> {
         // itself or every minted case atom empties the remainder, while
         // a case minting no atom (a payloaded case over a generic head)
         // keeps the match honestly non-exhaustive.
+        if bool_tested[0]
+            && bool_tested[1]
+            && let Some(bool_atom) = self.decls.universe.atom_by_name("bool")
+            && self.decls.universe.members(scrut_ty).contains(&bool_atom)
+        {
+            // Both bool literals tested means no bool value slips past
+            // the arms; one alone keeps the honest missing-`bool`
+            // refusal.
+            covered.push(bool_atom);
+        }
         let missing = match self.applied_enum_head(scrut_ty) {
             Some((head_atom, case_atoms, unminted)) => {
                 if covered.contains(&head_atom)

@@ -185,7 +185,7 @@ impl FnLower<'_, '_, '_> {
             {
                 let mut distinct: Vec<TypeId> = Vec::new();
                 for alt in pats {
-                    for atom in self.pattern_atoms(alt)? {
+                    for atom in self.pattern_atoms(alt, scrut.ty)? {
                         let atom = self.pattern_member_atom(scrut, atom, arm.span)?;
                         if !distinct.contains(&atom) {
                             distinct.push(atom);
@@ -386,7 +386,13 @@ impl FnLower<'_, '_, '_> {
                 .map(|(index, _)| index);
             let can_fail =
                 kinds.contains(&ValueArmKind::Tested) || arms.iter().any(|arm| arm.guard.is_some());
-            if can_fail && catchall.is_none() {
+            // The checker's value-level proof closes the one literal
+            // chain it can: over the bool atom alone, both literals
+            // tested by unguarded arms leave no value past the last
+            // test, so the chain runs without a catchall (the last
+            // arm's own entry is its dead mismatch edge).
+            let closed = catchall.is_none() && self.bool_literals_close(arms, scrut.ty);
+            if can_fail && catchall.is_none() && !closed {
                 let span = arms.first().map_or_else(no_span, |arm| arm.span);
                 return Err(LowerError::unsupported(
                     span,
@@ -450,8 +456,30 @@ impl FnLower<'_, '_, '_> {
             scrut,
             arms,
             value,
-            catchall.expect("the safety check passed"),
+            // A closed literal chain carries no catchall arm; the last
+            // arm's dead mismatch edge lands on its own entry.
+            catchall.unwrap_or(arms.len() - 1),
         )
+    }
+
+    /// Whether the unguarded arms' bool literal tests cover both values
+    /// of a scrutinee that is the bool atom alone: the value-level
+    /// coverage the checker's exhaustiveness walk proved, mirrored here
+    /// because the chain's fall-through is dead exactly then.
+    fn bool_literals_close(&self, arms: &[MatchArm], scrut: Ty) -> bool {
+        let Some(bool_atom) = self.universe().atom_by_name("bool") else {
+            return false;
+        };
+        if self.members(scrut) != [bool_atom] {
+            return false;
+        }
+        let mut tested = [false, false];
+        for arm in arms {
+            if arm.guard.is_none() {
+                tested_bool_literals(&arm.pat, &mut tested);
+            }
+        }
+        tested[0] && tested[1]
     }
 
     /// The linear arm chain over a non-union value: every arm's section
@@ -576,5 +604,33 @@ impl FnLower<'_, '_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+/// Which bool literal values a pattern tests, at any depth through
+/// tuples, struct fields, case payloads, and or-alternatives — the same
+/// scan the checker's exhaustiveness walk runs over the arms, so the
+/// two layers agree on when a literal chain closes.
+fn tested_bool_literals(pat: &Pattern, tested: &mut [bool; 2]) {
+    match pat {
+        Pattern::Literal {
+            lit: Literal::Bool(value),
+            ..
+        } => tested[usize::from(*value)] = true,
+        Pattern::Tuple { pats, .. }
+        | Pattern::Or { pats, .. }
+        | Pattern::Call { args: pats, .. } => {
+            for sub in pats {
+                tested_bool_literals(sub, tested);
+            }
+        },
+        Pattern::Struct { fields, .. } => {
+            for (_, sub) in fields {
+                if let Some(sub) = sub {
+                    tested_bool_literals(sub, tested);
+                }
+            }
+        },
+        _ => {},
     }
 }
