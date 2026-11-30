@@ -126,7 +126,10 @@ fn registry(borrowing: bool) -> ModuleRegistry {
 }
 
 pub(crate) fn drive(borrowing: bool) -> Value {
+    // the collector's allocation-side gate reads one word per alloc; the
+    // pin kernels opt out so the committed Ir tables stay deterministic
     let mut vm = Vm::new(registry(borrowing));
+    vm.set_cycle_collection(false);
     let answer = vm.run("string_temp", "main", &[]).expect("the kernel runs");
     let [got] = answer.as_slice() else {
         panic!("the kernel answers one word");

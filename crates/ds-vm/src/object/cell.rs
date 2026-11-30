@@ -115,6 +115,7 @@ impl Objects {
                     hook: fired,
                     words: old,
                     held,
+                    collected: false,
                 });
             },
             None => {

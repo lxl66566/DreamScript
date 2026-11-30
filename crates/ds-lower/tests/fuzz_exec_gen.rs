@@ -117,6 +117,7 @@ fn generated_programs_answer_their_oracle() {
         total.pub_selectionless_refusals += drawn.pub_selectionless_refusals;
         total.pub_std_refusals += drawn.pub_std_refusals;
         total.std_graphs += drawn.std_graphs;
+        total.cycles += drawn.cycles;
         total.std_rows += drawn.std_rows;
         total.std_configs += drawn.std_configs;
         total.std_url_consts += drawn.std_url_consts;
@@ -194,6 +195,7 @@ fn generated_programs_answer_their_oracle() {
         "the chain's merged-ambient @std refusal is drawn"
     );
     assert!(total.std_graphs > 0, "@std declaration graphs are drawn");
+    assert!(total.cycles > 0, "cyclic graph shapes are drawn");
     assert!(
         total.std_rows > 0,
         "the `row` alias's keyed map value is drawn"

@@ -460,6 +460,7 @@ impl Vm {
                 hook,
                 words: sender.payload,
                 held: Vec::new(),
+                collected: false,
             });
         }
     }
@@ -486,6 +487,7 @@ impl Vm {
                         hook,
                         words: sender.payload,
                         held: Vec::new(),
+                        collected: false,
                     });
                 }
             }
@@ -522,9 +524,12 @@ impl Vm {
         let mut fires = std::mem::take(&mut self.chan_fires);
         fires.extend(self.objects.take_fires());
         for fire in fires {
-            if (fire.held.is_empty() && !self.fire_words_live(&fire.words))
-                || fire.words.len() != usize::from(fire.hook.width)
-            {
+            // a collector-staged fire never gates: the same pass freed
+            // the garbage members its span names, and its held span was
+            // filtered at staging, so the hook fires exactly once
+            let stale =
+                !fire.collected && fire.held.is_empty() && !self.fire_words_live(&fire.words);
+            if stale || fire.words.len() != usize::from(fire.hook.width) {
                 // a stale queue fire (dead span words) or a corrupted
                 // fact: fires nothing
                 continue;

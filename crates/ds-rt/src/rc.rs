@@ -40,9 +40,9 @@ pub fn drop_deinit<T>() -> DeinitFn {
 }
 
 /// Header of a reference-counted heap block. `repr(C)` because the layout is
-/// the committed format: `flags` is the two-hook collector word (cycle-candidate
-/// registration bit, weak-ref head) that the header carries dormant - always
-/// zero in v0, reserved for the growth path.
+/// the committed format: `flags` is the two-hook collector word - bit 0 marks a
+/// block whose id sits in its store's buffered cycle-candidate list, bits 1-31
+/// stay reserved for the weak-ref head.
 ///
 /// The field order follows the access pattern: every clone and every non-unique
 /// drop touches `rc` alone, the unique death reads `deinit` next, and only the
@@ -69,6 +69,10 @@ pub struct RcHeader {
 }
 
 impl RcHeader {
+    /// The collector's candidate bit: bit 0 of `flags`, set while the block's
+    /// id sits in its store's buffered candidate list.
+    pub(crate) const CANDIDATE: u32 = 1;
+
     /// Fresh header for a uniquely-owned live block.
     pub(crate) fn fresh(size: usize, align: usize, deinit: Option<DeinitFn>) -> Self {
         Self {
@@ -84,6 +88,23 @@ impl RcHeader {
     #[must_use]
     pub fn rc(&self) -> u32 {
         self.rc
+    }
+
+    /// Whether the block's id sits in its store's buffered candidate list.
+    #[must_use]
+    pub fn is_candidate(&self) -> bool {
+        self.flags & Self::CANDIDATE != 0
+    }
+
+    /// Marks the block a buffered cycle candidate.
+    pub(crate) fn set_candidate(&mut self) {
+        self.flags |= Self::CANDIDATE;
+    }
+
+    /// Clears the candidate mark: the pass inspected the id (collected or
+    /// survived), so a later nonzero dec may re-buffer it.
+    pub(crate) fn clear_candidate(&mut self) {
+        self.flags &= !Self::CANDIDATE;
     }
 
     /// `rc_inc`: one more explicit clone owns the block.

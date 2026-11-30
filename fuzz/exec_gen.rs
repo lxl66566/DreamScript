@@ -297,6 +297,11 @@ pub struct Drawn {
     /// The episode's past-budget arrow refusal drawn: the pre-scan
     /// answers the live-arrow diagnostic and the input never runs.
     pub depth_over: u32,
+    /// Cycle-collector episodes: a three-node box cycle with
+    /// deinit-carrying payloads built in a counted loop and freed whole
+    /// by the buffered-candidate pass (the heap-drain assert covering
+    /// the cyclic shapes).
+    pub cycles: u32,
 }
 
 /// One generated program: its source, the oracle stdout, and the census.
@@ -1967,6 +1972,44 @@ fn typed_arrows(depth: usize) -> String {
     out
 }
 
+impl Gen<'_> {
+    /// The cycle collector's episode: a three-node box cycle builds in
+    /// a counted loop over the free box seams (every edge installed at a
+    /// construction, the closing edge through the one unique receiver),
+    /// the bindings drop, and the buffered candidates cross the pass's
+    /// pressure gate, so every cycle frees whole — the churn's
+    /// allocations forcing the last cycle's scan before the episode's
+    /// own answer prints. The exercise's heap-drain assert covers the
+    /// cyclic shapes: under plain counting these loops leak.
+    fn ep_cycles(&mut self) {
+        self.decl("struct box[t]");
+        self.decl("struct link {");
+        self.decl("  next: box[link] | none");
+        self.decl("}");
+        self.decl("extern fn box_new[t] (move x: t) -> box[t]");
+        self.decl("extern fn box_set[t] (b: mut box[t], move x: t) -> ()");
+        self.decl("extern fn str_int (x: int) -> string");
+        self.line("var cyc = 0");
+        self.line("while cyc < 120 {");
+        self.line("  var b = box_new(link { next: none })");
+        self.line("  var b2 = b");
+        self.line("  var a = box_new(link { next: b2 })");
+        self.line("  var c = box_new(link { next: none })");
+        self.line("  var a2 = a");
+        self.line("  box_set(c, link { next: a2 })");
+        self.line("  cyc += 1");
+        self.line("}");
+        self.line("var churn = 0");
+        self.line("while churn < 4000 {");
+        self.line("  const noise = \"n\" + str_int(churn)");
+        self.line("  churn += 1");
+        self.line("}");
+        self.line("println(\"cycled 120\")");
+        self.answer("cycled 120");
+        self.drawn.cycles += 1;
+    }
+}
+
 pub fn generate(data: &[u8]) -> Program {
     let mut stream = Stream::new(data);
     let g = &mut Gen {
@@ -2047,6 +2090,8 @@ pub fn generate(data: &[u8]) -> Program {
     g.ep_pub_import();
     g.seal_episode();
     g.ep_std_graph();
+    g.ep_cycles();
+    g.seal_episode();
     g.decls.push_str(
         "fn at_int(xs: list[int], i: int) -> int {\n  const cell = list_get(xs, i)\n  cell.ok((x: \
          int) => x).err((_: none) => -1)\n}\n\nfn pair_at(xs: list[pair], i: int) -> pair {\n  \

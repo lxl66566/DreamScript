@@ -2,6 +2,57 @@
 
 use super::*;
 
+/// A fire's held span loses the words a collector pass frees in the same
+/// breath: their counts die with the set, so the door must release only
+/// what survives.
+fn retain_surviving_held(
+    held: &mut Vec<Value>,
+    collected: Option<&std::collections::HashSet<u32>>,
+) {
+    if let Some(skip) = collected {
+        held.retain(|word| match word {
+            Value::Ref(id) => !skip.contains(&id.id()),
+            _ => true,
+        });
+    }
+}
+
+/// The `Ref` words a payload owns, read-only — the same words the death
+/// cascade extracts and decs (lists per element, closures per capture,
+/// cells per held word, maps per key and value word, chans per buffered
+/// element, arenas per live slot word). Only local words answer: a
+/// foreign word's count sits on its own heap, so the walk never crosses.
+fn owned_ref_words(payload: &Object, owner: FiberId, out: &mut Vec<RefId>) {
+    fn local<'a, I>(words: &'a I, owner: FiberId) -> impl Iterator<Item = RefId> + 'a
+    where
+        I: ?Sized,
+        &'a I: IntoIterator<Item = &'a Value>,
+    {
+        words.into_iter().filter_map(move |word| match word {
+            Value::Ref(id) if id.fiber() == owner => Some(*id),
+            _ => None,
+        })
+    }
+    match payload {
+        Object::List(data) => out.extend(local(&data.elems, owner)),
+        Object::Closure(closure) => out.extend(local(&closure.captures, owner)),
+        Object::Cell(data) => out.extend(local(&data.words, owner)),
+        Object::Map(data) => {
+            out.extend(local(&data.keys, owner));
+            out.extend(local(&data.values, owner));
+        },
+        Object::Chan(data) => out.extend(local(&data.elems, owner)),
+        Object::Arena(data) => {
+            for slot in &data.slots {
+                if let Some(words) = &slot.words {
+                    out.extend(local(words, owner));
+                }
+            }
+        },
+        Object::Str(_) | Object::Bytes(_) => {},
+    }
+}
+
 impl Objects {
     /// An empty heap owned by `owner`.
     #[must_use]
@@ -17,6 +68,10 @@ impl Objects {
             pending: VecDeque::new(),
             scratch: DeathScratch::default(),
             fires: Vec::new(),
+            candidates: Vec::new(),
+            cycle_gate: 0,
+            collect_cycles: true,
+            cycle: CycleScratch::default(),
         }
     }
 
@@ -24,6 +79,24 @@ impl Objects {
     #[must_use]
     pub fn owner(&self) -> FiberId {
         self.owner
+    }
+
+    /// Opts this store in or out of the cycle collector (on by default).
+    /// The host face is [`crate::Vm::set_cycle_collection`], which drives
+    /// every store; this is the per-store half.
+    pub fn set_cycle_collection(&mut self, on: bool) {
+        self.collect_cycles = on;
+        if !on {
+            self.cycle_gate = 0;
+        }
+    }
+
+    /// How many candidate registrations wait for the next pass (the
+    /// introspection tests' witness; drained whole by every pass).
+    #[must_use]
+    #[cfg(test)]
+    pub(crate) fn candidates_buffered(&self) -> usize {
+        self.candidates.len()
     }
 
     /// Pops the oldest queued cross-heap operation, if any — the routing
@@ -139,6 +212,7 @@ impl Objects {
     /// Claims one id for a fresh block of `object`: the free list first
     /// (the dec-to-alloc pairing), the table tail otherwise. The block's
     /// birth count is 1 — the caller owns the object.
+    #[allow(clippy::let_and_return)]
     pub(super) fn alloc(&mut self, object: Object) -> u32 {
         let header = self.heap.alloc_store(object, Some(drop_deinit::<Object>()));
         let id = if let Some(id) = self.free_head {
@@ -154,6 +228,22 @@ impl Objects {
             id
         };
         self.live += 1;
+        // the pass's one allocation-side trigger: a single loaded word —
+        // zero names the collector off or the buffer empty (the state a
+        // cycle-free program's every allocation loads, tests, and
+        // skips), nonzero counts allocations since the first
+        // registration, gated against the cadence and the buffer's
+        // pressure. The fresh id is safe: its birth count is the
+        // caller's, a witness no scan can subtract.
+        if self.cycle_gate != 0 {
+            self.cycle_gate = self.cycle_gate.saturating_add(1);
+            if self.cycle_gate >= SCAN_ALLOCATIONS || self.candidates.len() > MAX_CANDIDATES {
+                self.cycle_gate = 0;
+                if !self.candidates.is_empty() {
+                    self.collect_cycles_pass();
+                }
+            }
+        }
         id
     }
 
@@ -248,6 +338,10 @@ impl Objects {
         let header = self.header_of(obj)?;
         if self.heap.rc_dec_count(header) {
             self.free(obj, header);
+        } else {
+            // a dec leaving the count above zero is the one hint a
+            // cycle's binding churn gives: flag the object a candidate
+            self.register_candidate(obj, header);
         }
         Ok(())
     }
@@ -267,6 +361,53 @@ impl Objects {
         let mut zeros = std::mem::take(&mut self.scratch.zeros);
         let mut spill = std::mem::take(&mut self.scratch.words);
         dying.push((obj, header));
+        self.run_cascade(&mut dying, &mut zeros, &mut spill, None);
+        self.scratch.dying = dying;
+        self.scratch.zeros = zeros;
+        self.scratch.words = spill;
+    }
+
+    /// Frees a collected garbage set whole: every member seeds the
+    /// cascade at its current count, the cascade skipping decs whose
+    /// target dies in the same pass (a member's count is internal edge
+    /// noise — its own seed frees it). A collector cascade also stages
+    /// hook fires with the garbage members filtered from the held spans,
+    /// so a door releases only counts on survivors. A dangling child
+    /// outside the set still panics: the shadow counts guarantee every
+    /// freed object's external edges are gone, so a miss is a balance
+    /// bug like any other.
+    fn free_collected(&mut self, garbage: &[u32], skip: &std::collections::HashSet<u32>) {
+        let mut dying = std::mem::take(&mut self.scratch.dying);
+        let mut zeros = std::mem::take(&mut self.scratch.zeros);
+        let mut spill = std::mem::take(&mut self.scratch.words);
+        for &id in garbage {
+            // every member is live: the pass runs no dec before its frees
+            let header = self
+                .header_of(id)
+                .expect("a garbage member stays live into its own free");
+            dying.push((id, header));
+        }
+        self.run_cascade(&mut dying, &mut zeros, &mut spill, Some(skip));
+        self.scratch.dying = dying;
+        self.scratch.zeros = zeros;
+        self.scratch.words = spill;
+    }
+
+    /// The death cascade's one body, shared by the unique death and the
+    /// collector's pass. `collected` names the garbage set of a
+    /// collector-driven walk: its members are skipped as child decs (they
+    /// free from their own seeds) and filtered from staged fires' held
+    /// spans, and a hook fire so staged answers `collected` so the door
+    /// skips the stale-span gate (the staged words may name members this
+    /// pass freed; the hook must fire exactly once). `None` is the
+    /// ordinary walk, whose strict child panic stays.
+    fn run_cascade(
+        &mut self,
+        dying: &mut Vec<(u32, NonNull<RcHeader>)>,
+        zeros: &mut Vec<(u32, NonNull<RcHeader>)>,
+        spill: &mut Vec<Value>,
+        collected: Option<&std::collections::HashSet<u32>>,
+    ) {
         while let Some((id, header)) = dying.pop() {
             // an interned entry pointing here must not outlive the object:
             // the next intern of the same content allocates a fresh one
@@ -297,12 +438,18 @@ impl Objects {
                     match std::mem::take(&mut data.hook) {
                         Some(hook) => {
                             let words = std::mem::take(&mut data.words);
-                            let held: Vec<Value> = words
+                            let mut held: Vec<Value> = words
                                 .iter()
                                 .filter(|word| matches!(word, Value::Ref(_)))
                                 .copied()
                                 .collect();
-                            self.fires.push(ChanFire { hook, words, held });
+                            retain_surviving_held(&mut held, collected);
+                            self.fires.push(ChanFire {
+                                hook,
+                                words,
+                                held,
+                                collected: collected.is_some(),
+                            });
                             Vec::new()
                         },
                         None => std::mem::take(&mut data.words),
@@ -333,15 +480,17 @@ impl Objects {
                         for (index, words) in elems.chunks(stride).enumerate() {
                             match hooks.get(index).cloned().flatten() {
                                 Some(hook) => {
-                                    let held: Vec<Value> = words
+                                    let mut held: Vec<Value> = words
                                         .iter()
                                         .filter(|word| matches!(word, Value::Ref(_)))
                                         .copied()
                                         .collect();
+                                    retain_surviving_held(&mut held, collected);
                                     self.fires.push(ChanFire {
                                         hook,
                                         words: words.to_vec(),
                                         held,
+                                        collected: collected.is_some(),
                                     });
                                 },
                                 None => released.extend_from_slice(words),
@@ -356,6 +505,7 @@ impl Objects {
                                     hook,
                                     words: sender.payload,
                                     held: Vec::new(),
+                                    collected: collected.is_some(),
                                 });
                             }
                         }
@@ -392,21 +542,159 @@ impl Objects {
                     self.pending.push_back(ForeignOp::Dec(child));
                     continue;
                 }
+                if collected.is_some_and(|skip| skip.contains(&child.id())) {
+                    // the target dies whole in this same pass: its own
+                    // seed frees it, the count it holds is internal edge
+                    // noise, and the slot may already be threaded
+                    continue;
+                }
                 let child_header = match self.table.get(child.id() as usize) {
                     Some(Slot::Live(header)) => *header,
                     _ => panic!("a stored element reference is live"),
                 };
                 if self.heap.rc_dec_count(child_header) {
                     zeros.push((child.id(), child_header));
+                } else if collected.is_none() {
+                    // the same hint the dec funnel saw: a survivor of a
+                    // nonzero dec may close a cycle of its own
+                    self.register_candidate(child.id(), child_header);
                 }
             }
             // reverse push pops in owned order: the first child's whole
             // subtree frees before the next sibling
             dying.extend(zeros.drain(..).rev());
         }
-        self.scratch.dying = dying;
-        self.scratch.zeros = zeros;
-        self.scratch.words = spill;
+    }
+
+    /// The collection pass: trial deletion over shadow counts. The
+    /// buffered candidates seed a closed scan set S (each root still live
+    /// under its mark, plus its transitive local children — exactly the
+    /// words the death cascade extracts). Every object in S carries a
+    /// shadow count seeded from its real count; one shadow drops per
+    /// internal edge (a word of S held by a member of S), and a count
+    /// from anywhere else — a local non-member, a foreign word, a frame
+    /// claim, an intern pin — is a witness that subtracts from nothing.
+    /// The objects whose shadow survives seed an alive closure (a live
+    /// referrer keeps everything it reaches), and the rest is garbage:
+    /// real counts never moved, so there is no restore phase — the set
+    /// frees whole with the cascade skipping internal decs, and a
+    /// survivor only clears its mark, free to re-buffer on a later dec.
+    fn collect_cycles_pass(&mut self) {
+        let roots = std::mem::take(&mut self.candidates);
+        let mut scan = std::mem::take(&mut self.cycle.scan);
+        let mut sim = std::mem::take(&mut self.cycle.sim);
+        // the closed set: still-live marked roots, then their local
+        // children read-only. A stale root — freed or reused since its
+        // registration — carries no mark and drops out here.
+        let mut work: Vec<u32> = Vec::new();
+        for root in roots {
+            if let Ok(header) = self.header_of(root)
+                && self.heap.is_candidate(header)
+            {
+                work.push(root);
+            }
+        }
+        while let Some(id) = work.pop() {
+            if sim.contains_key(&id) {
+                continue;
+            }
+            let Ok(header) = self.header_of(id) else {
+                continue;
+            };
+            sim.insert(id, self.heap.rc_count(header));
+            scan.push(id);
+            let mut kids = Vec::new();
+            owned_ref_words(self.heap.payload::<Object>(header), self.owner, &mut kids);
+            work.extend(kids.iter().map(|word| word.id()));
+        }
+        // one shadow subtraction per internal edge
+        for &id in &scan {
+            let header = self
+                .header_of(id)
+                .expect("a scanned object stays live within the pass");
+            let mut kids = Vec::new();
+            owned_ref_words(self.heap.payload::<Object>(header), self.owner, &mut kids);
+            for word in kids {
+                if let Some(shadow) = sim.get_mut(&word.id()) {
+                    *shadow -= 1;
+                }
+            }
+        }
+        // the alive closure: a surviving shadow passes through to
+        // everything it reaches
+        let mut alive = std::collections::HashSet::new();
+        let mut wave = std::mem::take(&mut self.cycle.alive);
+        wave.extend(scan.iter().copied().filter(|id| sim[id] > 0));
+        while let Some(id) = wave.pop() {
+            if !alive.insert(id) {
+                continue;
+            }
+            let Ok(header) = self.header_of(id) else {
+                continue;
+            };
+            let mut kids = Vec::new();
+            owned_ref_words(self.heap.payload::<Object>(header), self.owner, &mut kids);
+            for word in kids {
+                if sim.contains_key(&word.id()) && !alive.contains(&word.id()) {
+                    wave.push(word.id());
+                }
+            }
+        }
+        let garbage: Vec<u32> = scan
+            .iter()
+            .copied()
+            .filter(|id| !alive.contains(id))
+            .collect();
+        if garbage.is_empty() {
+            // survivors: clear the marks, the next nonzero dec re-buffers
+            for &id in &scan {
+                if let Ok(header) = self.header_of(id) {
+                    self.heap.clear_candidate(header);
+                }
+            }
+        } else {
+            let skip: std::collections::HashSet<u32> = garbage.iter().copied().collect();
+            for &id in &scan {
+                if !skip.contains(&id)
+                    && let Ok(header) = self.header_of(id)
+                {
+                    self.heap.clear_candidate(header);
+                }
+            }
+            self.free_collected(&garbage, &skip);
+        }
+        scan.clear();
+        sim.clear();
+        wave.clear();
+        self.cycle.scan = scan;
+        self.cycle.sim = sim;
+        self.cycle.alive = wave;
+    }
+
+    /// Registers `obj` a cycle candidate after a dec left its count above
+    /// zero: only the container kinds whose free() extracts `Ref` words
+    /// (list, map, closure, cell, chan, arena) buffer — strings and bytes
+    /// hold none, keeping pinned intern rows out — and the header's bit 0
+    /// dedups, so a live object sits in the buffer at most once.
+    #[inline]
+    fn register_candidate(&mut self, obj: u32, header: NonNull<RcHeader>) {
+        if !self.collect_cycles || self.heap.is_candidate(header) {
+            return;
+        }
+        if matches!(
+            self.heap.payload::<Object>(header),
+            Object::Str(_) | Object::Bytes(_)
+        ) {
+            return;
+        }
+        self.heap.set_candidate(header);
+        if self.candidates.is_empty() {
+            // re-arm the allocation gate: the cadence counts from the
+            // buffer's first registration, and the pass (which drains
+            // the buffer) leaves the gate resting at zero
+            self.cycle_gate = 1;
+        }
+        self.candidates.push(obj);
     }
 
     /// Allocates a fresh closure object (the header FuncRef plus the

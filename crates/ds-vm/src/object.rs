@@ -79,6 +79,9 @@ mod map;
 mod rc;
 mod text;
 
+#[cfg(test)]
+mod cycle_tests;
+
 pub use heaps::*;
 use map::*;
 
@@ -314,8 +317,16 @@ pub(crate) struct ChanFire {
     /// The element's whole word span, still live.
     pub(crate) words: Vec<Value>,
     /// The span's `Ref` words whose edge counts this fire owns: dec'd
-    /// after the hook returns (the fire-before-release door order).
+    /// after the hook returns (the fire-before-release door order). A
+    /// collector-staged fire filtered its span's garbage members out at
+    /// staging (the whole set dies in the same pass), so a held word
+    /// always names a survivor.
     pub(crate) held: Vec<Value>,
+    /// Whether the fire was staged by a cycle-collector cascade: the
+    /// staged words may name members the same pass freed, so the fire
+    /// door skips the stale-span gate (the hook must fire exactly once)
+    /// and releases only the filtered held counts.
+    pub(crate) collected: bool,
 }
 
 #[derive(Debug)]
@@ -486,6 +497,26 @@ struct DeathScratch {
     words: Vec<Value>,
 }
 
+/// The cycle collector's working buffers, reused across passes so a
+/// steady-state scan allocates nothing: `scan` is the closed set S in
+/// insertion order, `sim` the shadow counts (its keys are S), `alive`
+/// the alive-closure worklist, and `garbage` the skip set a
+/// collector-driven cascade consults.
+#[derive(Debug, Default)]
+struct CycleScratch {
+    scan: Vec<u32>,
+    sim: HashMap<u32, u32>,
+    alive: Vec<u32>,
+}
+
+/// Allocations between two collection passes, counted from the buffer's
+/// first registration: the pass's cadence gate.
+const SCAN_ALLOCATIONS: u32 = 8192;
+
+/// The candidate buffer's ceiling: a scan fires early once this many
+/// registrations wait, whatever the allocation cadence.
+const MAX_CANDIDATES: usize = 1024;
+
 /// One intern row: the canonical object holding the content plus whether
 /// the map's own pin holds a count on it. A pinned entry never decs to
 /// zero, so its object never frees and its row never unbinds — the exact
@@ -565,6 +596,21 @@ pub struct Objects {
     /// under a hosted drive (the cascade has none), each fire releasing
     /// its held edge counts after the hook returns.
     fires: Vec<ChanFire>,
+    /// The buffered cycle candidates: eligible-kind ids a nonzero dec
+    /// flagged, at most one entry per live object (the header's bit 0
+    /// dedups). Drained whole by every collection pass.
+    candidates: Vec<u32>,
+    /// The allocation-side gate, one word for the whole per-allocation
+    /// cost: zero means the collector is off or the buffer is empty —
+    /// the state every allocation of a cycle-free program loads, tests,
+    /// and skips — and nonzero counts allocations since the buffer's
+    /// first registration, the pass's cadence gate.
+    cycle_gate: u32,
+    /// Whether the store runs the cycle collector (the host's opt-out,
+    /// default on; a pin harness turns it off for deterministic counts).
+    collect_cycles: bool,
+    /// The collector's reused work buffers.
+    cycle: CycleScratch,
 }
 
 // SAFETY: the store's raw pointers (the table's block headers, the death

@@ -846,6 +846,20 @@ impl Vm {
         self.out.set_argv(argv);
     }
 
+    /// Opts every store in or out of the cycle collector (on by default).
+    /// A self-referential container leaks under plain counting — its
+    /// members' counts never reach zero — so the collector buffers
+    /// nonzero-dec candidates per store and runs a shadow-count trial
+    /// deletion at allocation-time thresholds. The opt-out exists for
+    /// deterministic instruction-count pins; stores a later fork pool
+    /// pushes start collected-on.
+    pub fn set_cycle_collection(&mut self, on: bool) {
+        self.objects.set_cycle_collection(on);
+        for fiber in &mut self.pool {
+            fiber.objects.set_cycle_collection(on);
+        }
+    }
+
     /// The current fiber's heap object store: hosts and tests inspect run
     /// results (string content, list elements) by the `Ref` word a run
     /// returned. The drive ends on this fiber, so its store is parked in

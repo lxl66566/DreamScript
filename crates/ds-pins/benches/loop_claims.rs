@@ -239,7 +239,10 @@ fn registry(rebuild: bool, release_at_use: bool) -> ModuleRegistry {
 pub(crate) fn drive(rebuild: bool, release_at_use: bool) -> Value {
     // Vm::new installs the builtin core (concat's native table), so the
     // rebuild kernel's pool FuncRef resolves
+    // the collector's allocation-side gate reads one word per alloc; the
+    // pin kernels opt out so the committed Ir tables stay deterministic
     let mut vm = Vm::new(registry(rebuild, release_at_use));
+    vm.set_cycle_collection(false);
     let answer = vm.run("loop_claims", "main", &[]).expect("the kernel runs");
     let [got] = answer.as_slice() else {
         panic!("the kernel answers one word");

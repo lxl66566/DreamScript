@@ -56,7 +56,10 @@ platform "std" provides <console, fsys, net, time, proc>
 pub enum never { }
 
 /// The copy marker: a type whose words copy carries it; `~Copyable`
-/// on a struct declaration opts out.
+/// on a struct declaration opts out. A declared deinit fires exactly
+/// once at the unique death, and the deinit order among the members of
+/// a reference cycle the collector frees is unspecified but
+/// deterministic.
 pub trait Copyable { }
 
 // The show derive's target: one member answering the

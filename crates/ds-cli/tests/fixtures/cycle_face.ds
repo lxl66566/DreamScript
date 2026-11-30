@@ -1,0 +1,39 @@
+// purpose: the cycle collector end to end through `ds run`: a three-node
+// box cycle whose nodes each carry a deinit-carrying payload builds in a
+// loop (each edge installed at a construction, the closing edge through
+// the one receiver that is still unique), the bindings drop, and the
+// buffered candidates cross the pass's pressure gate — every cycle frees
+// whole and the payloads' deinit facts fire exactly once each through
+// the fires door, with the allocation burst forcing the last cycle's
+// scan. Under plain counting nothing here would ever free: the loops'
+// cycles leak and the "owned" lines never print.
+
+struct owned: ~Copyable {
+  n: int
+  deinit { println("owned ${self.n} dies") }
+}
+
+struct link {
+  next: box[link] | none
+  own: box[owned] | none
+}
+
+fn main() -> int {
+  var i = 0
+  while i < 1200 {
+    var b = box[link](link { next: none, own: box[owned](owned { n: 2 }) })
+    var b2 = b
+    var a = box[link](link { next: b2, own: box[owned](owned { n: 1 }) })
+    var c = box[link](link { next: none, own: none })
+    var a2 = a
+    c.set(link { next: a2, own: box[owned](owned { n: 3 }) })
+    i += 1
+  }
+  var j = 0
+  while j < 9000 {
+    const noise = "n" + str(j)
+    j += 1
+  }
+  println("done")
+  0
+}

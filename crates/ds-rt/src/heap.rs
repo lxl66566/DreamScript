@@ -264,6 +264,38 @@ impl Heap {
         RcHeader::inc_at(header);
     }
 
+    /// Whether the block `header` names carries the cycle collector's
+    /// candidate mark (flags bit 0).
+    #[allow(clippy::unused_self)]
+    #[must_use]
+    pub fn is_candidate(&self, header: NonNull<RcHeader>) -> bool {
+        // SAFETY: `header` names a live block on this (owning) thread; the
+        // read is confined and lasts only this statement.
+        unsafe { (*header.as_ptr()).is_candidate() }
+    }
+
+    /// Marks the block `header` names a buffered cycle candidate (flags
+    /// bit 0). The id sits in its store's candidate list while the mark
+    /// stands, so a second registration dedups on the mark alone.
+    #[allow(clippy::unused_self)]
+    pub fn set_candidate(&self, header: NonNull<RcHeader>) {
+        // SAFETY: `header` names a live block on this (owning) thread; the
+        // read-modify-write races with nothing and the exclusive borrow
+        // lasts only this statement.
+        unsafe { &mut *header.as_ptr() }.set_candidate();
+    }
+
+    /// Clears the candidate mark of the block `header` names: the pass
+    /// inspected the id (collected or survived), so a later nonzero dec
+    /// may re-buffer it.
+    #[allow(clippy::unused_self)]
+    pub fn clear_candidate(&self, header: NonNull<RcHeader>) {
+        // SAFETY: `header` names a live block on this (owning) thread; the
+        // read-modify-write races with nothing and the exclusive borrow
+        // lasts only this statement.
+        unsafe { &mut *header.as_ptr() }.clear_candidate();
+    }
+
     /// The count move of `rc_dec` without the death work: one owner drops, and
     /// the returned flag names the unique death. The store-facing half of the
     /// split dec - an owner that drives its own death order (extracting owned

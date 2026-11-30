@@ -239,7 +239,10 @@ fn drive(module: Module) -> Value {
     // the run path's own order: the platform installs ahead of the module
     // so the loader validates any world call site against the served ops
     registry.install_platform(Platform::std());
+    // the collector's allocation-side gate reads one word per alloc; the
+    // pin kernels opt out so the committed Ir tables stay deterministic
     let mut vm = Vm::new(registry);
+    vm.set_cycle_collection(false);
     vm.install_dsmod(module)
         .expect("the kernel module installs");
     let answer = vm.run(&name, "main", &[]).expect("the kernel runs");
