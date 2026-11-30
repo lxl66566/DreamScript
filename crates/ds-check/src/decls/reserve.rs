@@ -393,6 +393,18 @@ pub(super) fn reserve_item(
                         def,
                         t.generics.iter().map(|p| p.name.name.clone()).collect(),
                     );
+                    decls
+                        .trait_supers
+                        .insert(def, t.supers.iter().filter_map(super_trait_name).collect());
+                    if super_cycle(package, decls, def) {
+                        diags.push(
+                            Diagnostic::error(
+                                ErrorCode::SuperCycle,
+                                format!("`{}`'s supertraits reach back to itself", t.name.name),
+                            )
+                            .with_primary(t.name.span, "cyclic supertraits"),
+                        );
+                    }
                 }
             }
         },
@@ -501,4 +513,43 @@ pub fn consts_base(tree: &Ast, package: &Package) -> Arc<IdTable<DefId, Arc<Loca
         }
     }
     Arc::new(table)
+}
+
+/// One written supertrait bound's path head, when it spells a
+/// single-segment path: the name-keyed form the supers table carries.
+fn super_trait_name(ty: &Type) -> Option<String> {
+    let Type::Path { path, .. } = ty else {
+        return None;
+    };
+    let [only] = path.segments.as_slice() else {
+        return None;
+    };
+    Some(only.name.clone())
+}
+
+/// Whether the trait's supertrait graph reaches back to it: a
+/// depth-first walk over the recorded super names, each resolving
+/// through the type namespace and the alias chain. A cycle poisons
+/// every obligation resolution and membership walk over the graph, so
+/// the declaration refuses.
+fn super_cycle(package: &Package, decls: &Decls, def: DefId) -> bool {
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut stack = vec![def];
+    while let Some(current) = stack.pop() {
+        let Some(names) = decls.trait_supers.get(&current) else {
+            continue;
+        };
+        for name in names.clone() {
+            let Some(next) = resolve_trait_def(package, decls, &name) else {
+                continue;
+            };
+            if next == def {
+                return true;
+            }
+            if seen.insert(next) {
+                stack.push(next);
+            }
+        }
+    }
+    false
 }

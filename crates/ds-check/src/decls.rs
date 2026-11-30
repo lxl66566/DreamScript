@@ -234,6 +234,30 @@ pub struct CaseDecl {
     pub payload: EnumPayload,
 }
 
+/// One declared impl branch's supertrait obligations: the implemented
+/// trait, the branch's solved head, and its kept bounds as assumptions.
+/// An impl of a derived trait owes an in-scope instance of each
+/// supertrait over its own head; the settle walk proves the debt once
+/// every instance, local and linked, stands, so a linked base impl
+/// serves the door a local one does.
+pub struct SuperObligation {
+    /// The impl item's span: the diagnostic site.
+    pub item: Span,
+    /// The implemented trait's def.
+    pub trait_def: DefId,
+    /// The branch's solved head.
+    pub head: Ty,
+    /// The branch's kept bounds, solved: the assumptions the super
+    /// resolution proves under.
+    pub assumptions: Vec<(TraitId, Ty)>,
+    /// The impl's instance rows: shadowed when an obligation misses, so
+    /// an unmet supertrait withdraws the impl's evidence.
+    pub branches: Vec<InstanceId>,
+    /// Whether the branch records trait members (an unconditional
+    /// declaration): membership extends through the supers only then.
+    pub memberships: bool,
+}
+
 /// The declaration tables one package checks against: the universe and
 /// instance environment plus the AST-shaped shapes and signatures.
 #[derive(Default)]
@@ -404,6 +428,14 @@ pub struct Decls {
     /// the declaration's refuses, and a linked impl row declares only
     /// from the trait's own link position.
     pub sealed_traits: IdTable<DefId, Span>,
+    /// Each trait's supertrait names, as written: single-segment path
+    /// heads, name-keyed so a linked trait's install records the same
+    /// shape a local declaration does.
+    pub trait_supers: IdTable<DefId, Vec<String>>,
+    /// One declared impl branch's supertrait obligations: the shapes the
+    /// settle walk resolves once every instance, local and linked,
+    /// stands.
+    pub impl_super_obligations: Vec<SuperObligation>,
 }
 
 impl Decls {
@@ -656,9 +688,9 @@ fn declare_linked_impl(
             let decl = InstanceDecl::new(trait_id, head).with_name(name);
             match decls.instances.declare(&mut decls.universe, &decl) {
                 Ok(ids) => {
-                    for id in ids {
+                    for id in &ids {
                         decls.linked_impls.insert(
-                            id,
+                            *id,
                             Arc::new(ForeignImplLink {
                                 position: fact.link,
                                 members: fact.members.clone(),
@@ -666,6 +698,22 @@ fn declare_linked_impl(
                                 exercised: fact.exercised,
                             }),
                         );
+                    }
+                    // The linked row owes the same supertrait obligations
+                    // a local impl does; the entries ride the settle walk
+                    // like the shape pass's own.
+                    for id in &ids {
+                        let Ok(branch_head) = decls.instances.head(*id) else {
+                            continue;
+                        };
+                        decls.impl_super_obligations.push(SuperObligation {
+                            item: fact.span,
+                            trait_def,
+                            head: branch_head,
+                            assumptions: Vec::new(),
+                            branches: ids.clone(),
+                            memberships: true,
+                        });
                     }
                 },
                 Err(err) => diags.push(linked_instance_diag(&decls.universe, &err, fact)),
@@ -936,6 +984,9 @@ where
         };
         declare_linked_impl(package, &mut decls, &mut diags, fact, trait_def, trait_id);
     }
+    // The impl doors' supertrait obligations settle here: every
+    // instance, the shape pass's own and the linked rows', stands.
+    settle_super_obligations(package, &mut decls, &mut diags);
     // The linked inherent impls install after every foreign type minted
     // and the trait rows above: each member row keys onto the method id
     // the link pass registered, the written signature serving the

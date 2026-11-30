@@ -211,17 +211,173 @@ pub(super) fn declare_instance(
     // coherence probes and call-site resolution run per slot, so a named
     // impl coexists with an unnamed one over the same head.
     let name = imp.name.as_ref().map(|n| Arc::from(n.name.as_str()));
+    // The membership gate reads the declared bounds before the
+    // declaration consumes them: an unconditional declaration is the
+    // only one whose branches record trait members.
+    let memberships = conditions.is_empty();
     let decl = InstanceDecl::new(trait_id, head)
         .with_name(name)
         .with_conditions(conditions);
     match decls.instances.declare(&mut decls.universe, &decl) {
         Ok(ids) => {
-            for id in ids {
-                decls.instance_impls.insert(id, item.span);
+            for id in &ids {
+                decls.instance_impls.insert(*id, item.span);
+            }
+            // The supertrait obligations settle once every instance,
+            // local and linked, stands: the entries carry each branch's
+            // own solved head and kept bounds.
+            for id in &ids {
+                let Ok(branch_head) = decls.instances.head(*id) else {
+                    continue;
+                };
+                let Ok(kept) = decls.instances.conditions(*id) else {
+                    continue;
+                };
+                decls.impl_super_obligations.push(SuperObligation {
+                    item: item.span,
+                    trait_def: owner,
+                    head: branch_head,
+                    assumptions: kept.iter().map(|cond| (cond.trait_id, cond.ty)).collect(),
+                    branches: ids.clone(),
+                    memberships,
+                });
             }
         },
         Err(err) => diags.push(instance_diag(&decls.universe, &err, item, &imp.target)),
     }
+}
+
+/// The settle walk over the recorded impl obligations: every instance,
+/// the shape pass's own and the linked rows', now stands, so each
+/// entry's supertraits resolve over the full declared set. An unmet
+/// obligation refuses at the impl item, naming the supertrait and the
+/// head, and shadows the impl's rows — its evidence withdrawn. A
+/// satisfied unconditional branch extends its head's membership
+/// through the supers transitively: the widened set face the is-tests
+/// and trait-typed holes read.
+///
+/// The walk scores to a fixed point before anything finalizes: a
+/// shadow can turn another entry's serving instance into a miss (the
+/// transitive chain, the deepest link first unmet only after the link
+/// before it withdrew), so every pass that shadows re-scores all
+/// entries; a pass that shadows nothing settles the whole batch.
+pub(crate) fn settle_super_obligations(
+    package: &Package,
+    decls: &mut Decls,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let entries = std::mem::take(&mut decls.impl_super_obligations);
+    let mut missed = vec![false; entries.len()];
+    loop {
+        let mut shadowed_any = false;
+        for (index, ob) in entries.iter().enumerate() {
+            if missed[index] || first_unmet_super(package, decls, ob).is_none() {
+                continue;
+            }
+            missed[index] = true;
+            shadowed_any = true;
+            for id in &ob.branches {
+                decls.instances.shadow(*id);
+            }
+        }
+        if !shadowed_any {
+            break;
+        }
+    }
+    for ob in &entries {
+        if let Some(name) = first_unmet_super(package, decls, ob) {
+            diags.push(super_obligation_diag(package, decls, ob, &name));
+            continue;
+        }
+        if !ob.memberships {
+            continue;
+        }
+        let supers = super_ids_of(package, decls, ob.trait_def);
+        let members = decls.universe.members(ob.head).to_vec();
+        for atom in members {
+            for &super_id in &supers {
+                let _ = decls.universe.impl_trait(super_id, atom);
+            }
+        }
+    }
+}
+
+/// The entry's first unmet supertrait, naming it for the refusal: each
+/// recorded super resolves through the type namespace and the alias
+/// chain, then the resolution proves an instance over the branch's own
+/// head under the branch's kept bounds. Shadowing only ever removes
+/// servers, so a miss stays a miss and the re-score terminates.
+fn first_unmet_super(package: &Package, decls: &Decls, ob: &SuperObligation) -> Option<String> {
+    let names = decls.trait_supers.get(&ob.trait_def)?.clone();
+    for name in names {
+        let Some(super_def) = resolve_trait_def(package, decls, &name) else {
+            continue;
+        };
+        let Some(&super_id) = decls.traits.get(&super_def) else {
+            continue;
+        };
+        if !crate::instance_solve::resolve(
+            &decls.universe,
+            &decls.instances,
+            &ob.assumptions,
+            super_id,
+            ob.head,
+            None,
+        )
+        .satisfied()
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// The transitive supertrait ids of one trait def: the recorded names
+/// resolve breadth-first over the supers table, cycles impossible (the
+/// declaration refuses them).
+fn super_ids_of(package: &Package, decls: &Decls, trait_def: DefId) -> Vec<TraitId> {
+    let mut out = Vec::new();
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut stack = vec![trait_def];
+    while let Some(current) = stack.pop() {
+        let Some(names) = decls.trait_supers.get(&current) else {
+            continue;
+        };
+        for name in names.clone() {
+            let Some(next) = resolve_trait_def(package, decls, &name) else {
+                continue;
+            };
+            if !seen.insert(next) {
+                continue;
+            }
+            stack.push(next);
+            if let Some(&id) = decls.traits.get(&next) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// The unmet supertrait obligation's refusal at the impl item: the same
+/// code a call site's missing instance renders, the obligation being
+/// that call's proof moved to the declaration door.
+fn super_obligation_diag(
+    package: &Package,
+    decls: &Decls,
+    ob: &SuperObligation,
+    super_name: &str,
+) -> Diagnostic {
+    let trait_name = package.def(ob.trait_def).name.clone();
+    Diagnostic::error(
+        ErrorCode::UnsatisfiedConstraint,
+        format!(
+            "no instance of `{super_name}` for `{}`: the `{trait_name}` impl needs each \
+             supertrait implemented over its own head",
+            decls.universe.render(ob.head)
+        ),
+    )
+    .with_primary(ob.item, "impl missing a supertrait instance")
 }
 
 /// Renders a coherence failure as one diagnostic naming the written head,

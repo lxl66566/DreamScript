@@ -3353,55 +3353,379 @@ fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
-/// A linked trait spelling a supertrait or an associated type keeps its
-/// selection refusal at the consumer's import: the member rows a plain
-/// trait crosses answer no obligation or evidence question the
-/// supertrait raises locally (a local trait's supers carry no impl
-/// obligation and widen no evidence today), and an associated type is
-/// member machinery of its own — both wait on their local-semantics
-/// rounds, so the crossing refuses typed at the import row.
+/// A linked trait spelling an associated type keeps its selection
+/// refusal at the consumer's import: an associated type is member
+/// machinery of its own — a per-impl type member the fact format does
+/// not carry — so it is a full round, and the pair refuses typed at the
+/// import row. A supertrait crosses since the local ruling landed; only
+/// the associated type keeps the refusal.
 #[test]
-fn a_linked_traits_supertrait_and_associated_type_keep_their_selection_refusal() {
-    for (tag, member, name) in [
-        (
-            "linked-supertrait",
-            concat!(
-                "pub trait base {\n",
-                "  fn one(self) -> int\n",
-                "}\n",
-                "\n",
-                "pub trait derived: base {\n",
-                "  fn two(self) -> int\n",
-                "}\n",
-            ),
-            "derived",
+fn a_linked_traits_associated_type_keeps_its_selection_refusal() {
+    let tag = "linked-associated-type";
+    let member = concat!(
+        "pub trait has_a {\n",
+        "  type A\n",
+        "  fn take(self) -> int\n",
+        "}\n",
+    );
+    let name = "has_a";
+    let (work, pkg_id) = bespoke_pkg(tag, member);
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        &format!("import @lib ({name})\n\nfn main() -> int {{\n  0\n}}\n"),
+    );
+    assert!(!ok, "the {tag} trait refuses its selection");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS4021")
+            && err.contains(&format!("`{name}` cannot bind across packages this round")),
+        "the {tag} refusal names the trait at its import row (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A linked trait's supertraits cross the link seam: the fact carries
+/// each super's name, the consumer's own impl of the derived trait owes
+/// the same obligation a local declaration does — its door served by
+/// the linked base impl over the same head — and the base-typed hole
+/// reads the face the linked memberships widen. The warm run serves the
+/// cold compile's module bytes.
+#[test]
+fn the_linked_supertraits_cross_and_run() {
+    let (work, pkg_id) = bespoke_pkg(
+        "linked-supertraits-run",
+        concat!(
+            "pub trait base {\n",
+            "  fn one(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub trait derived: base {\n",
+            "  fn two(self) -> int\n",
+            "}\n",
+            "\n",
+            "impl base for int {\n",
+            "  fn one(self) -> int {\n",
+            "    1\n",
+            "  }\n",
+            "}\n",
         ),
-        (
-            "linked-associated-type",
-            concat!(
-                "pub trait has_a {\n",
-                "  type A\n",
-                "  fn take(self) -> int\n",
-                "}\n",
-            ),
-            "has_a",
+    );
+    // the fixture installs into this test's own store so the cold
+    // compile and its served replay share one cache tier
+    let cache = temp_dir("linked-supertraits-run");
+    let pkg = work.join("lib");
+    let (ok, _, err) = ds_env(&cache, None, &[
+        "save",
+        pkg.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the fixture installs (stderr: {err})");
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (base, derived)\n",
+            "\n",
+            "impl derived for int {\n",
+            "  fn two(self) -> int {\n",
+            "    99\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn grab_derived(x: derived) -> int {\n",
+            "  x.two()\n",
+            "}\n",
+            "\n",
+            "fn grab_base(x: base) -> int {\n",
+            "  x.one()\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const a = grab_derived(5)\n",
+            "  const b = grab_base(7)\n",
+            "  println(\"${a} ${b}\")\n",
+            "  a + b\n",
+            "}\n",
         ),
-    ] {
-        let (work, pkg_id) = bespoke_pkg(tag, member);
-        let (ok, out, err) = bespoke_run(
-            &work,
-            &pkg_id,
-            &format!("import @lib ({name})\n\nfn main() -> int {{\n  0\n}}\n"),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, cold_out, cold_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the linked-supertrait run exits 0 (stderr: {cold_err})");
+    assert_eq!(cold_out, "99 1\n100\n", "the run answers every dispatch");
+    let cold_module = fs::read(the_cached_artifact(&cache)).expect("the dsmod persists");
+
+    let (ok, warm_out, warm_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
+    assert!(ok, "the warm run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the warm run serves the cold module (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, cold_out, "the served run answers the fresh bytes");
+    assert_eq!(
+        fs::read(the_cached_artifact(&cache)).expect("the hit run rewrites"),
+        cold_module,
+        "the served module is byte-identical to the cold compile's"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The sealed-super interaction: a sealed base trait admits only its
+/// declaring package's impls, so a consumer's derived impl runs only
+/// where a linked base impl serves the obligation — the linked base row
+/// over `int` standing behind the consumer's own impl — and a derived
+/// impl over a head no base impl stood behind refuses at its own impl
+/// item.
+#[test]
+fn the_sealed_super_serves_only_where_a_linked_base_impl_stands() {
+    let (work, pkg_id) = bespoke_pkg(
+        "sealed-super",
+        concat!(
+            "#[sealed]\n",
+            "pub trait base {\n",
+            "  fn one(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub trait derived: base {\n",
+            "  fn two(self) -> int\n",
+            "}\n",
+            "\n",
+            "impl base for int {\n",
+            "  fn one(self) -> int {\n",
+            "    1\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    for (tag, head, served) in [("served", "int", true), ("unserved", "float", false)] {
+        let source = format!(
+            "import @lib (base, derived)\n\nimpl derived for {head} {{\n  fn two(self) -> int \
+             {{\n    99\n  }}\n}}\n\nfn grab(x: derived) -> int {{\n  x.two()\n}}\n\nfn main() -> \
+             int {{\n  const v = grab(5)\n  println(\"${{v}}\")\n  v\n}}\n"
         );
-        assert!(!ok, "the {tag} trait refuses its selection");
-        assert_eq!(out, "");
-        assert!(
-            err.contains("DS4021")
-                && err.contains(&format!("`{name}` cannot bind across packages this round")),
-            "the {tag} refusal names the trait at its import row (stderr: {err})"
-        );
-        fs::remove_dir_all(&work).expect("the temp tree removes");
+        let (ok, out, err) = bespoke_run(&work, &pkg_id, &source);
+        if served {
+            assert!(ok, "the served {tag} impl runs (stderr: {err})");
+            assert_eq!(out, "99\n99\n", "the served impl dispatches");
+        } else {
+            assert!(!ok, "the unserved {tag} impl refuses");
+            assert_eq!(out, "");
+            assert!(
+                err.contains("DS2013")
+                    && err.contains("no instance of `base` for `float`")
+                    && err.contains("impl missing a supertrait instance"),
+                "the refusal names the obligation at the impl item (stderr: {err})"
+            );
+        }
     }
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A consumer's impl of a linked derived trait with no base instance
+/// over its head refuses at its own impl item: the obligation the
+/// ruling moves from the call site to the declaration door.
+#[test]
+fn a_missing_base_impl_refuses_at_the_consumer_impl_door() {
+    let (work, pkg_id) = bespoke_pkg(
+        "super-no-base",
+        concat!(
+            "pub trait base {\n",
+            "  fn one(self) -> int\n",
+            "}\n",
+            "\n",
+            "pub trait derived: base {\n",
+            "  fn two(self) -> int\n",
+            "}\n",
+        ),
+    );
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @lib (base, derived)\n",
+            "\n",
+            "impl derived for float {\n",
+            "  fn two(self) -> int {\n",
+            "    2\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    assert!(!ok, "the missing base impl refuses");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS2013")
+            && err.contains("no instance of `base` for `float`")
+            && err.contains("impl missing a supertrait instance"),
+        "the refusal names the super and the head at the impl item (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The obligation chains transitively: with no `base` impl in scope,
+/// the `derived` impl misses its own door and the `more_derived` impl
+/// misses after it — the fixed-point settle scores the deepest link
+/// only once the link before it withdrew its evidence.
+#[test]
+fn the_supertrait_obligations_chain_transitively() {
+    let dir = temp_dir("super-chain");
+    let path = dir.join("chain.ds");
+    fs::write(
+        &path,
+        concat!(
+            "trait base {\n",
+            "  fn one(self) -> int\n",
+            "}\n",
+            "\n",
+            "trait derived: base {\n",
+            "  fn two(self) -> int\n",
+            "}\n",
+            "\n",
+            "trait more_derived: derived {\n",
+            "  fn three(self) -> int\n",
+            "}\n",
+            "\n",
+            "impl more_derived for int {\n",
+            "  fn three(self) -> int {\n",
+            "    3\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "impl derived for int {\n",
+            "  fn two(self) -> int {\n",
+            "    2\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the chain fixture writes");
+    let (ok, out, err) = ds(&["check", path.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the chain refuses");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("no instance of `base` for `int`: the `derived` impl")
+            && err.contains("no instance of `derived` for `int`: the `more_derived` impl"),
+        "the cascade names every unmet link at its own impl item (stderr: {err})"
+    );
+    fs::remove_dir_all(&dir).expect("the temp tree removes");
+}
+
+/// A base-bound generic call dispatches over a derived-implemented
+/// receiver: the derived impl's obligation proves through the generic
+/// base impl under the `num` assumption, the transitive membership
+/// widens the base face the base-typed hole and the is-test read, and
+/// the call dispatches into the generic base body.
+#[test]
+fn a_base_bound_call_dispatches_over_a_derived_implemented_receiver() {
+    let dir = temp_dir("super-generic-dispatch");
+    let path = dir.join("main.ds");
+    fs::write(
+        &path,
+        concat!(
+            "trait num {\n",
+            "  fn zero(self) -> int\n",
+            "}\n",
+            "\n",
+            "trait base {\n",
+            "  fn one(self) -> int\n",
+            "}\n",
+            "\n",
+            "trait derived: base {\n",
+            "  fn two(self) -> int\n",
+            "}\n",
+            "\n",
+            "impl num for int {\n",
+            "  fn zero(self) -> int {\n",
+            "    0\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "impl [t: num] base for list[t] {\n",
+            "  fn one(self) -> int {\n",
+            "    1\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "impl derived for list[int] {\n",
+            "  fn two(self) -> int {\n",
+            "    2\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn grab(x: base) -> int {\n",
+            "  x.one()\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const xs = [7, 8]\n",
+            "  const member = xs is base\n",
+            "  if member {\n",
+            "    const v = grab(xs)\n",
+            "    println(\"${v}\")\n",
+            "    v\n",
+            "  } else {\n",
+            "    2\n",
+            "  }\n",
+            "}\n",
+        ),
+    )
+    .expect("the dispatch fixture writes");
+    let (ok, out, err) = ds(&[
+        "run",
+        "--print-result",
+        path.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the dispatch run exits 0 (stderr: {err})");
+    assert_eq!(
+        out, "1\n1\n",
+        "the run dispatches through the generic base body"
+    );
+    fs::remove_dir_all(&dir).expect("the temp tree removes");
+}
+
+/// A supertrait cycle refuses at the trait declaration.
+#[test]
+fn a_supertrait_cycle_refuses_at_the_declaration() {
+    let dir = temp_dir("super-cycle");
+    let path = dir.join("cycle.ds");
+    fs::write(
+        &path,
+        concat!(
+            "trait a: b {\n",
+            "  fn pa(self) -> int\n",
+            "}\n",
+            "\n",
+            "trait b: a {\n",
+            "  fn pb(self) -> int\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the cycle fixture writes");
+    let (ok, out, err) = ds(&["check", path.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the cycle refuses");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS2060") && err.contains("`b`'s supertraits reach back to itself"),
+        "the refusal names the cycle at the declaration (stderr: {err})"
+    );
+    fs::remove_dir_all(&dir).expect("the temp tree removes");
 }
 
 /// A producer's inherent impls cross the link seam (the type-keyed

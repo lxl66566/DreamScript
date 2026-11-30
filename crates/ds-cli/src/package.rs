@@ -1408,6 +1408,7 @@ impl Graph {
                             ds_check::import::TraitFact {
                                 members,
                                 sealed: trait_fact.sealed,
+                                supers: trait_fact.supers.clone(),
                             },
                         ))
                     },

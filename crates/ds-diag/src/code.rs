@@ -249,6 +249,8 @@ error_codes! {
     ReferenceUncarriable => "DS2058", Type,
     /// A declaration whose value layout is cyclic: a struct, tag-payload, or enum case-payload field nests back into its own declaration with no container word between, so no finite frame layout exists. Recursion must be spelled through a container (`box[t]`, `list[t]`, `map[k, v]`, `chan[t]`, `arena[t]`, `ref[t]`).
     CyclicFieldType => "DS2059", Type,
+    /// A trait's supertrait graph reaches back to the trait itself, directly or transitively.
+    SuperCycle => "DS2060", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -418,6 +420,7 @@ mod tests {
             ("ReferenceAcrossFiber", "DS2057", ErrorClass::Type),
             ("ReferenceUncarriable", "DS2058", ErrorClass::Type),
             ("CyclicFieldType", "DS2059", ErrorClass::Type),
+            ("SuperCycle", "DS2060", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),

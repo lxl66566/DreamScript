@@ -225,6 +225,7 @@ pub(super) fn install_foreign_trait(
         );
     }
     decls.trait_generics.insert(def, Vec::new());
+    decls.trait_supers.insert(def, fact.supers.clone());
 }
 
 /// Renders a linked impl's refused instance declaration: the same

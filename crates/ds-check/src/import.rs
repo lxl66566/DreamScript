@@ -290,6 +290,10 @@ pub enum TypeFact {
 pub struct TraitFact {
     /// The trait's member rows, in declaration order.
     pub members: Vec<TraitMemberFact>,
+    /// The trait's supertrait names, as written: each names a trait of
+    /// the declaring package whose own fact crossed, so the consumer's
+    /// impls owe the same obligations a local declaration carries.
+    pub supers: Vec<String>,
     /// The declaration carries the `#[sealed]` origin attribute: the
     /// trait admits only its declaring package's own impls, so a
     /// consuming compile refuses its own impls over the trait and the
@@ -318,7 +322,7 @@ pub struct TraitMemberFact {
 
 impl PartialEq for TraitFact {
     fn eq(&self, other: &Self) -> bool {
-        self.members == other.members && self.sealed == other.sealed
+        self.members == other.members && self.sealed == other.sealed && self.supers == other.supers
     }
 }
 
@@ -551,6 +555,7 @@ impl TypeFact {
                     decls,
                     &deinit,
                     &eligible,
+                    &traits,
                     traits.get(&def).copied(),
                     carried,
                     def,
@@ -573,6 +578,7 @@ impl TypeFact {
         decls: &crate::Decls,
         deinit: &std::collections::HashSet<u32>,
         eligible: &FxHashSet<crate::DefId>,
+        traits: &FxHashMap<crate::DefId, (&ds_parse::TraitDecl, bool)>,
         trait_decl: Option<(&ds_parse::TraitDecl, bool)>,
         carried: &FxHashMap<String, u32>,
         def: crate::DefId,
@@ -599,27 +605,72 @@ impl TypeFact {
             crate::DefKind::Tag => Self::tag_fact(package, decls, eligible, def),
             crate::DefKind::Trait => {
                 let (decl, sealed) = trait_decl?;
-                Self::trait_fact(decl, carried, sealed)
+                Self::trait_fact(
+                    package,
+                    eligible,
+                    traits,
+                    def,
+                    decl,
+                    carried,
+                    sealed,
+                    &mut FxHashSet::default(),
+                )
             },
             _ => None,
         }
     }
 
     /// The fact one declared trait carries, when it stays plain: no
-    /// generic parameters, no supertraits, and no associated types.
-    /// Every row carries the written signature the member's registered
-    /// method id already holds; a member declaring a default body
-    /// carries the body's table index when the body crossed — the
-    /// carried table names exactly the bodies that plan and stage no
-    /// runtime evidence, so a body the walk refused keeps its member's
-    /// row bodiless and the consumer's impls must spell it.
+    /// generic parameters and no associated types, and every supertrait
+    /// names a trait whose own fact crosses. Every row carries the
+    /// written signature the member's registered method id already
+    /// holds; a member declaring a default body carries the body's
+    /// table index when the body crossed — the carried table names
+    /// exactly the bodies that plan and stage no runtime evidence, so a
+    /// body the walk refused keeps its member's row bodiless and the
+    /// consumer's impls must spell it.
     fn trait_fact(
+        package: &crate::resolve::Package,
+        eligible: &FxHashSet<crate::DefId>,
+        traits: &FxHashMap<crate::DefId, (&ds_parse::TraitDecl, bool)>,
+        def: crate::DefId,
         t: &ds_parse::TraitDecl,
         carried: &FxHashMap<String, u32>,
         sealed: bool,
+        visited: &mut FxHashSet<crate::DefId>,
     ) -> Option<Self> {
-        if !t.generics.is_empty() || !t.supers.is_empty() {
+        if !t.generics.is_empty() {
             return None;
+        }
+        if !visited.insert(def) {
+            return None;
+        }
+        let mut supers = Vec::with_capacity(t.supers.len());
+        for super_ty in &t.supers {
+            let ds_parse::Type::Path { path, .. } = super_ty else {
+                return None;
+            };
+            let [only] = path.segments.as_slice() else {
+                return None;
+            };
+            let super_def = package.lookup_type(&only.name)?;
+            if !eligible.contains(&super_def)
+                || !matches!(package.def(super_def).kind, crate::DefKind::Trait)
+            {
+                return None;
+            }
+            let (super_decl, super_sealed) = traits.get(&super_def).copied()?;
+            Self::trait_fact(
+                package,
+                eligible,
+                traits,
+                super_def,
+                super_decl,
+                carried,
+                super_sealed,
+                visited,
+            )?;
+            supers.push(only.name.clone());
         }
         let mut members = Vec::with_capacity(t.members.len());
         for member in &t.members {
@@ -642,7 +693,11 @@ impl TypeFact {
                 default_func,
             });
         }
-        Some(Self::Trait(TraitFact { members, sealed }))
+        Some(Self::Trait(TraitFact {
+            members,
+            sealed,
+            supers,
+        }))
     }
 
     /// The fact one declared struct carries, when its whole shape
@@ -2804,13 +2859,13 @@ mod tests {
     }
 
     /// The trait vocabulary carries: a plain trait's member rows in
-    /// declaration order, each with its written signature; a member
-    /// carrying a default body, a generic trait, and a supertrait
-    /// refuse the crossing whole. The impl walk keys each plain impl's
-    /// member rows by the mangled table names the plan owns — the head
-    /// one word of the same vocabulary a struct field spells — refusing
-    /// an impl of a trait that refused and an impl whose members did
-    /// not all plan.
+    /// declaration order, each with its written signature, a
+    /// supertrait's supers riding name-keyed beside them; a member
+    /// carrying a default body and a generic trait refuse the crossing
+    /// whole. The impl walk keys each plain impl's member rows by the
+    /// mangled table names the plan owns — the head one word of the
+    /// same vocabulary a struct field spells — refusing an impl of a
+    /// trait that refused and an impl whose members did not all plan.
     #[test]
     fn the_fact_is_the_trait_s_member_rows() {
         let source = concat!(
@@ -2890,9 +2945,19 @@ mod tests {
             1,
             "the written signature rides the row"
         );
-        for refused in ["wide", "sub"] {
+        for refused in ["wide"] {
             assert_eq!(fact(refused), None, "{refused} carries no fact");
         }
+        // a supertrait's rows ride beside its supers, name-keyed
+        let Some(super::TypeFact::Trait(sub)) = fact("sub") else {
+            panic!("sub carries its rows and supers");
+        };
+        assert_eq!(
+            sub.members.len(),
+            0,
+            "the bare supertrait spells no members"
+        );
+        assert_eq!(sub.supers, vec!["sizing".to_owned()]);
         // a defaulted member's row crosses bodiless over an empty
         // carried table, and its body's own link rides when the table
         // names the mangled row the plan holds
