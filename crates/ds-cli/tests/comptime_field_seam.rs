@@ -684,3 +684,154 @@ fn the_generic_callees_transitive_key_keys_the_staged_callee_bodies() {
         }
     }
 }
+
+/// The ord seam inside a per-instance copy keys its own instance: two
+/// entering shapes whose lists hold same-shaped elements (one integer
+/// word each) carry different ord impls, and the copy-local `.sort()`
+/// bakes its own shape's comparator — the key reading only the
+/// body-wide bound rows would share one instance body and sort both
+/// shapes by the first entering shape's order. Served and fresh agree.
+#[test]
+fn the_copy_local_ord_seam_keys_its_own_instances() {
+    let source =
+        "struct ia { w: int }\nstruct ca { w: int }\n\nimpl ord for ia {\n  fn compare(self, \
+         other: Self) -> int { self.w.compare(other.w) }\n}\nimpl ord for ca {\n  fn \
+         compare(self, other: Self) -> int { other.w.compare(self.w) }\n}\n\nstruct si { v: \
+         list[ia] }\nstruct sc { v: list[ca] }\n\nfn probe[t](p: t) -> t {\n  var q = p\n  for \
+         comptime f in fields(t) {\n    q.[f.name] = q.[f.name].sort()\n  }\n  q\n}\n\nfn \
+         at_ia(xs: list[ia], i: int) -> int {\n  const cell = xs.get(i)\n  cell.ok((x: ia) => \
+         x.w).unwrap_or(-1)\n}\n\nfn at_ca(xs: list[ca], i: int) -> int {\n  const cell = \
+         xs.get(i)\n  cell.ok((x: ca) => x.w).unwrap_or(-1)\n}\n\nfn main() -> () {\n  const a = \
+         probe(si { v: [ia { w: 2 }, ia { w: 1 }] })\n  println(\"${at_ia(a.v, 0)}\")\n  const c \
+         = probe(sc { v: [ca { w: 2 }, ca { w: 1 }] })\n  println(\"${at_ca(c.v, 0)}\")\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("ord-copy-key");
+        let path = dir.join("ord_copy_key.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the ord-copy-key run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "1\n2\n",
+            "each shape sorts by its own ord impl ({mode})"
+        );
+    }
+}
+
+/// A copy-local generic call's served bound keys the evidence chain it
+/// stages: two entering shapes whose fields carry same-shaped atoms
+/// with different `shows` impls hand distinct served instances to a
+/// callee whose frame reads its bound dispatch from the staged words,
+/// and the entering copy bakes each shape's own chain — the fold
+/// reading only the callee's transitive key would share one instance
+/// body and stage the first shape's chain for both. The body-wide twin
+/// keeps its runtime form (the frame's own evidence slot, staged by the
+/// entering site). Served and fresh agree.
+#[test]
+fn a_served_copy_local_bound_keys_the_staged_evidence_chain() {
+    let copy_local = "struct ia { w: int }\nstruct ca { w: char }\ntrait shows { fn show(self) -> \
+                      string }\nimpl shows for ia { fn show(self) -> string { \"i\" } }\nimpl \
+                      shows for ca { fn show(self) -> string { \"c\" } }\n\nstruct si { v: ia \
+                      }\nstruct sc { v: ca }\n\nfn teller[t: shows](x: t) -> string { x.show() \
+                      }\n\nfn probe[t](p: t) -> string {\n  var out = \"\"\n  for comptime f in \
+                      fields(t) {\n    out += teller(p.[f.name])\n  }\n  out\n}\n\nfn main() -> \
+                      () {\n  println(probe(si { v: ia { w: 1 } }))\n  println(probe(sc { v: ca { \
+                      w: 'z' } }))\n}\n";
+    let body_wide = "struct ia { w: int }\nstruct ca { w: char }\ntrait shows { fn show(self) -> \
+                     string }\nimpl shows for ia { fn show(self) -> string { \"i\" } }\nimpl \
+                     shows for ca { fn show(self) -> string { \"c\" } }\n\nstruct si { v: ia \
+                     }\nstruct sc { v: ca }\n\nfn teller[t: shows](x: t) -> string { x.show() \
+                     }\n\nfn probe[t: shows](p: t) -> string { teller(p) }\n\nfn main() -> () {\n  \
+                     println(probe(ia { w: 1 }))\n  println(probe(ca { w: 'z' }))\n}\n";
+    let cases = [
+        (
+            copy_local,
+            "i\nc\n",
+            "the copy-local site stages its own chain",
+        ),
+        (
+            body_wide,
+            "i\nc\n",
+            "the body-wide site reads the frame's own evidence slot",
+        ),
+    ];
+    for (index, (source, golden, note)) in cases.into_iter().enumerate() {
+        for mode in ["", "--no-cache"] {
+            let dir = workdir("served-bound-key");
+            let path = dir.join(format!("served_bound_key{index}.ds"));
+            fs::write(&path, source).expect("the fixture writes");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+            command
+                .arg("run")
+                .arg(&path)
+                .env("DS_CACHE", dir.join("cache"));
+            if !mode.is_empty() {
+                command.arg(mode);
+            }
+            let out = run(&mut command, &dir);
+            assert!(
+                out.status.success(),
+                "the served-bound-key run passes ({note}, {mode}): {out:?}"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                golden,
+                "each shape stages its own chain ({note}, {mode})"
+            );
+        }
+    }
+}
+
+/// A copy-local directed label rides the folded types: two entering
+/// shapes whose fields hold applications of one payloaded generic enum
+/// key apart through the applications' own case atoms (the union key
+/// the instance fold carries), so each shape's match arms bake their
+/// own application's tags — a shared body would test the first
+/// application's payload tag and the second shape's value fall through
+/// the catchall-free chain. Unit-case atoms are shared across
+/// applications, so no shape pair can diverge on the directed record
+/// alone; the pin keeps the door observable anyway. Served and fresh
+/// agree.
+#[test]
+fn copy_local_directed_labels_bake_their_own_applications_tags() {
+    let source = "enum pg[t] { big(t), tiny }\nstruct ia { w: int }\nstruct ca { w: char \
+                  }\nstruct da { v: pg[ia] }\nstruct dc { v: pg[ca] }\n\nfn probe[t](p: t) -> \
+                  string {\n  var out = \"\"\n  for comptime f in fields(t) {\n    match \
+                  p.[f.name] {\n      big(_) => { out += \"b\" }\n      tiny => { out += \"t\" \
+                  }\n    }\n  }\n  out\n}\n\nfn main() -> () {\n  println(probe(da { v: tiny \
+                  }))\n  println(probe(dc { v: big(ca { w: 'z' }) }))\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("directed-tag-key");
+        let path = dir.join("directed_tag_key.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the directed-tag-key run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "t\nb\n",
+            "each shape bakes its own application's tags ({mode})"
+        );
+    }
+}

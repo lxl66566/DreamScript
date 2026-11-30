@@ -755,6 +755,7 @@ fn key_fold_keys(
     }
     ord_seam_keys(found, subst, within, &mut keys)?;
     copy_dispatch_keys(found, scope, within, &mut keys);
+    copy_bound_keys(plan, found, subst, scope, within, tree, &mut keys)?;
     call_callee_keys(
         plan, found, subst, within, tree, scope, replay, fold, &mut keys,
     )?;
@@ -1133,10 +1134,149 @@ fn copy_dispatch_keys(
     }
 }
 
-/// The ord instances the body's seams bake: an ord bound the written
-/// walk answered only through an in-scope assumption (the element type
-/// is the body's own variable) joins the key with the serving instance
-/// the substitution resolves, whenever it concretizes the variable.
+/// The bound answers one planned instance's per-instance copy
+/// expansions bake at copy-local seam and call sites: an ord row's
+/// serving instance (the sort's comparator word, the ord-routed pick's
+/// callable — the same bake the body-wide rows cover) and a served row
+/// whose callee's frame stages a runtime-evidence chain for the bound
+/// (the constant word the entering site bakes exactly when the callee's
+/// demands name the pair). Same-shaped entering shapes whose copies
+/// resolve different instances share a shape key, so the ids join the
+/// key unshared — the ord seam's and the copy dispatch's precedent.
+/// Rows the callee demands nothing for stay out: their served ids bake
+/// nothing, and folding them would split shapes the sharing pins hold
+/// together. A body with no expansion scope (the ONE body, a member
+/// body) reads none — a member body carries no expansion rows at all,
+/// its per-instance copies refusing at lowering. Rows sort by copy
+/// path and span, keeping the key (and the instance names it digests)
+/// deterministic run to run.
+fn copy_bound_keys(
+    plan: &Plan,
+    found: &mut Discovery<'_, '_>,
+    subst: &Subst,
+    scope: Option<(DefId, &[Ty])>,
+    within: Span,
+    tree: &Expr,
+    keys: &mut Vec<ShapeKey>,
+) -> Result<(), LowerError> {
+    let Some((def, args)) = scope else {
+        return Ok(());
+    };
+    let universe = &found.analyzed.decls.universe;
+    let ord = universe.trait_by_name("ord");
+    let inside =
+        |at: Span| at.file == within.file && at.start >= within.start && at.end <= within.end;
+    // the row list carries each record beside its kind: the chain demand
+    // reads the same record's callee facts (the inherent call's method),
+    // and the ord re-solve wants the row's own span
+    let mut rows: Vec<(&Vec<u32>, Span, bool, &ds_check::type_of::CopyRecords)> = Vec::new();
+    for ((row_def, row_args, path, at), rec) in &found.analyzed.checked.comptime_instance_records {
+        if *row_def != def || row_args.as_slice() != args || !inside(*at) {
+            continue;
+        }
+        if rec.generic_bounds.is_some() {
+            rows.push((path, *at, true, rec));
+        }
+        if rec.inherent_bounds.is_some() {
+            rows.push((path, *at, false, rec));
+        }
+    }
+    rows.sort_by(|left, right| {
+        (&left.0, left.1.start, left.1.end).cmp(&(&right.0, right.1.start, right.1.end))
+    });
+    let mut baked: Vec<u32> = Vec::new();
+    let mut chains: Vec<ShapeKey> = Vec::new();
+    for (_, at, generic, rec) in rows {
+        if generic {
+            let bounds = rec.generic_bounds.as_ref().expect("the row filter ran");
+            for &(var, bound, served, solved) in bounds {
+                if Some(bound) == ord {
+                    match served {
+                        Some(instance) => baked.push(instance.index()),
+                        None => {
+                            let Some(ord) = ord else { continue };
+                            // the expansion's solved type is concrete; the
+                            // substitution is the identity over it, the
+                            // same resolve the site's own seam runs
+                            ord_seam_instance(found, subst, universe, ord, solved, at, &mut baked)?;
+                        },
+                    }
+                } else if let Some(instance) = served
+                    && let Some(callee) = call_callee_at(tree, at)
+                    && let Some(def) = free_callee_def(
+                        found,
+                        &found.analyzed.resolutions[within.file.as_u32() as usize],
+                        None,
+                        callee,
+                        at,
+                    )
+                    && let Some(generic) = plan.generic_fn(def)
+                    && generic
+                        .pairs
+                        .iter()
+                        .any(|pair| pair_binds(found, pair, universe, var, bound))
+                {
+                    chains.push(ShapeKey::DispatchInstance(instance.index()));
+                }
+            }
+        } else {
+            let bounds = rec.inherent_bounds.as_ref().expect("the row filter ran");
+            for &(var, bound, served) in bounds {
+                if Some(bound) == ord {
+                    if let Some(instance) = served {
+                        // a concrete expansion target resolves the
+                        // instance the site's own seam bakes; an
+                        // unserved row belongs to a body the walk
+                        // refused already (an ambiguous or unserved
+                        // concrete target fires at the check)
+                        baked.push(instance.index());
+                    }
+                } else if let Some(instance) = served
+                    && let Some(&method) = rec.inherent_call.as_ref()
+                    && let Some(&impl_site) = found.analyzed.decls.inherent_impls.get(&method)
+                    && let Some(member) =
+                        plan.generic_member(impl_site, &found.analyzed.package.method(method).name)
+                    && member
+                        .pairs
+                        .iter()
+                        .any(|pair| pair_binds(found, pair, universe, var, bound))
+                {
+                    chains.push(ShapeKey::DispatchInstance(instance.index()));
+                }
+            }
+        }
+    }
+    baked.sort_unstable();
+    keys.extend(baked.into_iter().map(ShapeKey::OrdInstance));
+    keys.extend(chains);
+    Ok(())
+}
+
+/// Whether one runtime-evidence demand names the bound a copy-local
+/// call's row records: the pair keys by the written parameter name the
+/// row's variable bridges to, and the demand's member belongs to the
+/// row's trait — the same match the entering site's staging runs.
+fn pair_binds(
+    found: &Discovery<'_, '_>,
+    pair: &RuntimePair,
+    universe: &ds_check::Universe,
+    var: TypeId,
+    bound: TraitId,
+) -> bool {
+    if crate::shape::var_param_name(universe, var).as_deref() != Some(pair.var.as_str()) {
+        return false;
+    }
+    let MethodOwner::Trait(def) = found.analyzed.package.method(pair.method).owner else {
+        return false;
+    };
+    found.analyzed.decls.traits.get(&def).copied() == Some(bound)
+}
+
+/// The ord instances the body-wide seam rows bake: an ord bound the
+/// written walk answered only through an in-scope assumption (the
+/// element type is the body's own variable) joins the key with the
+/// serving instance the substitution resolves, whenever it concretizes
+/// the variable.
 /// The lowering's ord seams (the sort's comparator word, the ord-routed
 /// picks) re-solve the same rows through the same resolve, so the key
 /// must determine the baked callable — the entries sort ascending,
