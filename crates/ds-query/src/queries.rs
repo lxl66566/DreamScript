@@ -109,7 +109,9 @@ fn package_asts(ctx: &mut Ctx<'_>) -> Result<Vec<Arc<Ast>>, QueryError> {
 /// expand, so every pass checks the same synthesized impls. Package
 /// grain like `resolve`: the dependency is the whole parse set plus the
 /// file-set input, so a derive attribute edit anywhere re-derives this
-/// value and everything reading it.
+/// value. Renewal is tree equality (see [`ExpandedOutput`]): a parse
+/// move whose trees recomputed identically stands on the memo, and the
+/// resolve and check family below never recomputes with it.
 pub(crate) fn expanded(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::Expanded(_) = key else {
         return Err(QueryError::KindMismatch(key));
@@ -242,16 +244,18 @@ pub(crate) fn checked_package(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
 /// expansion read is the identity anchor alone: the bundle's span-keyed
 /// tables move only when the expansion does, and a renewal that pinned
 /// the bundle against a shifted span would serve stale facts, so the
-/// recompute keys on the expansion's always-changed rule and slices the
-/// fresh substrate the checked package just built.
+/// recompute keys on the expansion's renewal — a re-derivation that
+/// renews changed moves the slices onto the fresh substrate the checked
+/// package just built, and one that renews through tree equality leaves
+/// the memo standing.
 pub(crate) fn analyzed(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::Analyzed(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
     // The expansion read is the identity anchor, not a data source: the
     // bundle below may renew against an unchanged identity while a
-    // span-keyed fact moved, so the recompute must key on the
-    // expansion's always-changed rule.
+    // span-keyed fact moved, so the recompute keys on the expansion's
+    // renewal.
     ctx.get::<crate::query::Expanded>(package)?;
     let checked = ctx.get::<crate::query::CheckedPackage>(package)?;
     Ok(QueryValue::Analyzed(AnalyzedOutput::new(
@@ -314,8 +318,9 @@ pub(crate) fn type_of(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Qu
 /// Package grain like `checked_package`: the bundle is the data substrate
 /// and the expansion is the identity anchor — the bundle may renew
 /// against an unchanged identity while a span-keyed fact moved, so the
-/// pass re-derives whenever the expansion recomputes (always) and renews
-/// through its own fact lists. The fact index buckets every placement and
+/// pass re-derives whenever the expansion renews changed and renews
+/// through its own fact lists (an expansion recompute that stood on
+/// tree equality leaves this pass standing too). The fact index buckets every placement and
 /// every diagnostic's primary label by the block it addresses, so a
 /// definition's facts are one lookup.
 pub(crate) fn package_linearity(
@@ -327,8 +332,8 @@ pub(crate) fn package_linearity(
     };
     // The expansion read is the identity anchor, not a data source: the
     // bundle below may renew against an unchanged identity while a
-    // span-keyed fact moved, so the recompute must key on the expansion's
-    // always-changed rule.
+    // span-keyed fact moved, so the recompute keys on the expansion's
+    // renewal.
     ctx.get::<crate::query::Expanded>(package)?;
     let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
     let bundle = &analyzed.analyzed;

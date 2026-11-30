@@ -416,7 +416,14 @@ impl DevSession {
         for (name, module) in modules {
             vm.install_bound(&name, module);
         }
-        let compiled = match package::compile_root(path, &graph, false, None, None) {
+        let members = match package::root_members(path) {
+            Ok(members) => members,
+            Err(error) => {
+                eprintln!("dev: {error:#}");
+                return None;
+            },
+        };
+        let compiled = match package::compile_root(path, members, &graph, false, None, None) {
             Ok(compiled) => compiled,
             Err(error) => {
                 eprintln!("dev: {error:#}");

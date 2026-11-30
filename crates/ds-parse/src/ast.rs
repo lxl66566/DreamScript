@@ -12,7 +12,7 @@
 use ds_diag::{FileId, Span};
 
 /// One parsed file: its blocks in source order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Ast {
     /// The file these blocks were parsed from.
@@ -24,7 +24,7 @@ pub struct Ast {
 }
 
 /// A `##`-delimited slice of a file.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Block {
     /// Span from the first item to the last (or the separator).
@@ -56,7 +56,7 @@ pub enum TriviaKind {
 }
 
 /// A top-level definition, possibly attributed and visibility-annotated.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Item {
     /// Span of the whole item including attributes and visibility.
@@ -88,7 +88,7 @@ pub struct Item {
 }
 
 /// A `#[name(args)]` attribute.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Attribute {
     /// Span including `#[...]`.
@@ -120,7 +120,7 @@ impl Vis {
 }
 
 /// One top-level definition.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ItemKind {
     /// `import path (sel)? as alias? if cond?`.
@@ -151,7 +151,7 @@ pub enum ItemKind {
 }
 
 /// An import declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImportDecl {
     /// Span of the whole declaration.
@@ -167,7 +167,7 @@ pub struct ImportDecl {
 }
 
 /// The `@std/csv`-style path of an import.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImportPath {
     /// Span of the whole path.
@@ -179,7 +179,7 @@ pub struct ImportPath {
 }
 
 /// One entry of an import's selective list.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImportSel {
     /// Span of the entry.
@@ -191,7 +191,7 @@ pub struct ImportSel {
 }
 
 /// A `const`/`var` binding statement or item.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LocalDecl {
     /// Span of the whole declaration.
@@ -209,7 +209,7 @@ pub struct LocalDecl {
 /// A named function declaration: bodiless top-level signatures plus every
 /// trait/impl member (bodied `fn` declarations at top level convert onto
 /// [`ItemKind::Local`]).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FnDecl {
     /// Span of the whole declaration.
@@ -240,7 +240,7 @@ pub struct FnDecl {
 
 /// The extern's bind target: one plain string literal's text, the
 /// `[artifacts]` name the declaration resolves through the package graph.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BindName {
     /// Span of the string literal.
@@ -250,7 +250,7 @@ pub struct BindName {
 }
 
 /// One declared generic parameter.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TypeParam {
     /// Span of the parameter.
@@ -262,7 +262,7 @@ pub struct TypeParam {
 }
 
 /// One parameter of a function or function type.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Param {
     /// Span of the parameter.
@@ -294,7 +294,7 @@ pub enum ParamMode {
 }
 
 /// A struct declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StructDecl {
     /// Span of the whole declaration.
@@ -312,7 +312,7 @@ pub struct StructDecl {
 }
 
 /// One member of a struct body.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum StructMember {
     /// `name: type` field.
@@ -327,7 +327,7 @@ pub enum StructMember {
 }
 
 /// A struct field or struct-pattern field.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FieldDecl {
     /// Span of `name: type`.
@@ -344,7 +344,7 @@ pub struct FieldDecl {
 }
 
 /// An enum declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EnumDecl {
     /// Span of the whole declaration.
@@ -360,7 +360,7 @@ pub struct EnumDecl {
 }
 
 /// One case of an enum.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EnumCase {
     /// Span of the case, annotation included.
@@ -375,7 +375,7 @@ pub struct EnumCase {
 }
 
 /// The payload of an enum case.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EnumPayload {
     /// No payload.
@@ -391,7 +391,7 @@ pub enum EnumPayload {
 /// of the platform's declared row — the provides list names the world
 /// capabilities the platform serves, an absent list providing nothing
 /// (the embed target).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformDecl {
     /// Span of the whole declaration.
@@ -403,7 +403,7 @@ pub struct PlatformDecl {
 }
 
 /// The platform's name: one plain string literal's text.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlatformName {
     /// Span of the string literal.
@@ -414,7 +414,7 @@ pub struct PlatformName {
 
 /// A tag declaration: bare the unit form, payloaded the
 /// inhabited-by-construction form a minted payload case has.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TagDecl {
     /// Span of the declaration.
@@ -426,7 +426,7 @@ pub struct TagDecl {
 }
 
 /// A type alias.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TypeAliasDecl {
     /// Span of the whole declaration.
@@ -440,7 +440,7 @@ pub struct TypeAliasDecl {
 }
 
 /// A trait declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TraitDecl {
     /// Span of the whole declaration.
@@ -456,7 +456,7 @@ pub struct TraitDecl {
 }
 
 /// One trait member.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TraitMember {
     /// Associated type `type A`.
@@ -475,7 +475,7 @@ pub enum TraitMember {
 
 /// An impl block: inherent (`impl list<t> { ... }`) or
 /// trait (`impl[T: ord] ord for list<t> { ... }`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImplDecl {
     /// Span of the whole declaration.
@@ -506,7 +506,7 @@ pub enum Delim {
 }
 
 /// A type expression.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Type {
     /// Nominal path, optionally generic: `list<int>`.
@@ -651,7 +651,7 @@ impl Path {
 }
 
 /// A trait reference in an impl head: path plus optional generic args.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TypeRef {
     /// Span of the reference.
@@ -673,7 +673,7 @@ pub struct Ident {
 }
 
 /// A pattern.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Pattern {
     /// `_`.
@@ -752,7 +752,7 @@ pub enum Pattern {
 }
 
 /// One match arm.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MatchArm {
     /// Span of the whole arm.
@@ -768,7 +768,7 @@ pub struct MatchArm {
 }
 
 /// A `{ ... }` block; its value is the final expression.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BlockExpr {
     /// Span including braces.
@@ -780,7 +780,7 @@ pub struct BlockExpr {
 }
 
 /// One statement inside a block.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Stmt {
     /// Span of the statement.
@@ -795,7 +795,7 @@ pub struct Stmt {
 
 /// A statement is a binding, a block-local `fn` declaration, or an
 /// expression.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum StmtKind {
     /// `const`/`var` binding.
@@ -810,7 +810,7 @@ pub enum StmtKind {
 }
 
 /// An expression.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Expr {
     /// Integer literal; text is unparsed digits plus suffix.
@@ -1170,7 +1170,7 @@ impl Expr {
 }
 
 /// One argument of a call: positional, or named (`f(x: 1)`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CallArg {
     /// Span of the whole argument.
@@ -1182,7 +1182,7 @@ pub struct CallArg {
 }
 
 /// One part of an interpolated string.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum StrPart {
     /// Literal text with escapes already cooked.
@@ -1209,7 +1209,7 @@ pub enum StrPart {
 }
 
 /// A non-string literal.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Literal {
     /// Integer: raw digits text (radix prefix kept) and suffix.

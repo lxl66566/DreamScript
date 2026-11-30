@@ -457,7 +457,14 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
         &pins,
         script,
     );
-    let compiled = package::compile_root(&args.file, graph, script, Some(&prefix), Some(&cache))?;
+    let compiled = package::compile_root(
+        &args.file,
+        members,
+        graph,
+        script,
+        Some(&prefix),
+        Some(&cache),
+    )?;
     let name = compiled.name.clone();
     let function_count = compiled.lowered.functions().len();
     let sidecar = crate::verdict::encode(&compiled.verdicts);

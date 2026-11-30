@@ -33,6 +33,7 @@ use ds_mod::Hash128;
 
 use crate::{
     manifest::{ArtifactBound, ArtifactModel, DepBound, Manifest},
+    package::Package,
     version::Version,
 };
 
@@ -63,6 +64,9 @@ pub enum Demand<'a> {
 /// pin) and the member identity folded over the bundle's source
 /// members where the provider decoded them — the two identities a
 /// consumer may record, so asking for either never decodes a bundle.
+/// The decoded bundle rides beside the identities: the provider read
+/// and validated it to answer, so the consumer's member retention
+/// never loads the same file again.
 #[derive(Clone, Debug)]
 pub struct ProvidedPackage {
     /// The served manifest; its name and version must match the demand.
@@ -74,6 +78,11 @@ pub struct ProvidedPackage {
     /// other dep at the bundle content hash beside it, since a member
     /// fold cannot tell two transitive worlds apart.
     pub member_identity: Hash128,
+    /// The decoded bundle the identities fold from: the store load,
+    /// the hook fetch, and the directory read each held one in hand,
+    /// so the consumer's members come from this and not a second load
+    /// of the same content.
+    pub bundle: Package,
 }
 
 /// The provider seam's answer for one demand. The distinction the
@@ -328,6 +337,10 @@ pub struct ResolvedPackage {
     pub member_identity: Hash128,
     /// The manifest at the resolved version.
     pub manifest: Manifest,
+    /// The decoded bundle the provider served, carried from the
+    /// seam's own answer: the consumer's member sets read it instead
+    /// of reloading the identity's file from the store.
+    pub bundle: Package,
     /// The directory a path demand read from; a registry-served package
     /// carries none.
     pub dir: Option<PathBuf>,
@@ -554,6 +567,7 @@ pub fn resolve(
                             content_hash: pinned,
                             member_identity: provided.member_identity,
                             manifest: provided.manifest,
+                            bundle: provided.bundle,
                             dir: None,
                         });
                     },
@@ -594,6 +608,7 @@ pub fn resolve(
                             content_hash: provided.content_hash,
                             member_identity: provided.member_identity,
                             manifest: provided.manifest,
+                            bundle: provided.bundle,
                             dir: Some(dir),
                         });
                     },

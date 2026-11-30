@@ -28,7 +28,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
+    time::SystemTime,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -279,30 +280,20 @@ type Members = BTreeMap<String, Rc<[Member]>>;
 /// member identity.
 type Identities = BTreeMap<String, Hash128>;
 
-/// Each resolved dep's member set, the run path's own fold: one store
-/// bundle load and validation per dep, the members the run's graph
-/// retains — the identities both graph entries record ride the
-/// resolution seam instead (the provider answered them off the decoded
-/// bundle), so the light key entry never loads a bundle and the heavy
-/// entry's own identities are the seam's by construction.
+/// Each resolved dep's member set, the run path's own fold: the members
+/// the run's graph retains, read off each resolved dep's carried bundle
+/// — the resolution walk decoded the bundle once at the provider seam
+/// (its identities answered there), so this fold never loads the same
+/// file from the store again.
 ///
 /// # Errors
 ///
-/// A dep whose installed bundle will not validate, and one framing no
-/// source member.
-fn dep_members(store: &Store, resolved: &ds_pkg::Resolved) -> Result<Members> {
+/// A dep whose bundle frames no source member, and one member that is
+/// not UTF-8 text.
+fn dep_members(resolved: &ds_pkg::Resolved) -> Result<Members> {
     let mut members = BTreeMap::new();
     for (name, package) in resolved.deps() {
-        let bundle = store
-            .load(package.content_hash)
-            .map_err(|error| anyhow!("{error}"))?
-            .with_context(|| {
-                format!(
-                    "the store holds no valid bundle for `{name}` at {} after resolving it",
-                    package.content_hash
-                )
-            })?;
-        let package_members = members_of(name, &bundle)?;
+        let package_members = members_of(name, &package.bundle)?;
         members.insert(name.clone(), package_members.into());
     }
     Ok(members)
@@ -423,13 +414,69 @@ pub(crate) fn resolution_fingerprint(entry: &Path) -> Option<Hash128> {
     Some(Hash128::new(hash))
 }
 
+/// The path-dep fingerprint memo's per-directory row: the stat
+/// signature of the manifest and every member the walk admits — path,
+/// mtime, byte length — and the content hash that signature pinned.
+struct DirHash {
+    stats: Vec<(PathBuf, SystemTime, u64)>,
+    hash: Hash128,
+}
+
+/// The per-directory memo behind [`fold_path_deps`]: a directory whose
+/// stat signature still matches answers its pinned content hash without
+/// re-reading or re-hashing a byte, so a hover's fingerprint compare
+/// stats the tree instead of reading it. The guard covers reads and
+/// writes alone; the derive and the hash run outside it.
+static DIR_HASHES: Mutex<BTreeMap<PathBuf, DirHash>> = Mutex::new(BTreeMap::new());
+
+/// The package content hash of one path-dep directory, memoized on the
+/// walk's stat signature: the manifest and every walked member statted
+/// (no content read), a matching signature answering the pinned hash,
+/// any drift re-deriving through the directory's own package build.
+/// `None` mirrors [`ds_pkg::dir_package`]'s refusals — an unreadable
+/// tree folds nothing, the caller's `continue`.
+fn path_dep_hash(dir: &Path) -> Option<Hash128> {
+    let stats = dir_stats(dir)?;
+    {
+        let memo = DIR_HASHES.lock().ok()?;
+        if let Some(row) = memo.get(dir)
+            && row.stats == stats
+        {
+            return Some(row.hash);
+        }
+    }
+    let package = ds_pkg::dir_package(dir).ok()?;
+    let hash = package.content_hash();
+    if let Ok(mut memo) = DIR_HASHES.lock() {
+        memo.insert(dir.to_path_buf(), DirHash { stats, hash });
+    }
+    Some(hash)
+}
+
+/// The (path, mtime, length) rows of one directory's manifest and every
+/// member the walk admits: the cheap signature the memo keys on — stats
+/// alone, no content read. `None` when the tree's shape refuses (no
+/// manifest, an unreadable entry), the caller's miss.
+fn dir_stats(dir: &Path) -> Option<Vec<(PathBuf, SystemTime, u64)>> {
+    let mut stats = Vec::new();
+    let manifest = dir.join(MANIFEST_FILE);
+    let meta = fs::metadata(&manifest).ok()?;
+    stats.push((manifest, meta.modified().ok()?, meta.len()));
+    for path in ds_pkg::walk_sources(dir).ok()? {
+        let meta = fs::metadata(&path).ok()?;
+        stats.push((path, meta.modified().ok()?, meta.len()));
+    }
+    Some(stats)
+}
+
 /// The path dep half of the resolution fingerprint: each directory's
 /// package content hash — the content-addressed fold the path-dep
 /// round keys the store by, so a dep source edit moves the
 /// fingerprint — followed by the dep's own manifest's path edges
 /// against the dep's own root, the same relative resolution the graph
 /// walk applies. Each directory folds once, so a cycle the resolution
-/// refuses cannot loop the fold.
+/// refuses cannot loop the fold; the per-directory hash rides the stat
+/// memo ([`path_dep_hash`]), so an unchanged tree costs stats alone.
 fn fold_path_deps(
     hasher: &mut blake3::Hasher,
     manifest: &Manifest,
@@ -444,11 +491,16 @@ fn fold_path_deps(
         if !visited.insert(dir.clone()) {
             continue;
         }
-        let Ok(package) = ds_pkg::dir_package(&dir) else {
+        let Some(hash) = path_dep_hash(&dir) else {
             continue;
         };
-        hasher.update(package.content_hash().as_bytes());
-        if let Ok(dep_manifest) = package.manifest(FileId::new(0)) {
+        hasher.update(hash.as_bytes());
+        // the dep's own manifest drives the nested walk: the raw bytes
+        // parse to the same dep edges the framed bundle's canonical
+        // member would, and only the deps map feeds the fold
+        if let Ok(text) = fs::read_to_string(dir.join(MANIFEST_FILE))
+            && let Ok(dep_manifest) = Manifest::parse(&text, FileId::new(0))
+        {
             fold_path_deps(hasher, &dep_manifest, &dir, visited);
         }
     }
@@ -485,7 +537,7 @@ pub(crate) fn open(entry: &Path, no_ambient: bool) -> Result<Option<Graph>> {
         };
         ensure_artifact(&front.store, front.registry.as_ref(), name, artifact)?;
     }
-    let members = dep_members(&front.store, &front.resolved)?;
+    let members = dep_members(&front.resolved)?;
     let identities = identities_of(&front.resolved);
     let versions = versions_of(&front.resolved);
     let artifacts = front.resolved.artifacts().clone();
@@ -570,7 +622,7 @@ pub(crate) fn compile_for_save(
         return Ok(());
     };
     let graph = Graph {
-        members: MemberSets::Resolved(dep_members(&front.store, &front.resolved)?),
+        members: MemberSets::Resolved(dep_members(&front.resolved)?),
         identities: identities_of(&front.resolved),
         versions: versions_of(&front.resolved),
         artifacts: front.resolved.artifacts().clone(),
@@ -889,6 +941,7 @@ fn default_std(store: &Store, ver: &Version) -> Fetched {
             manifest,
             content_hash,
             member_identity,
+            bundle: package,
         }),
         Err(error) => Fetched::Refused(format!(
             "the default @std package does not install into the store: {error}"
@@ -1650,21 +1703,24 @@ impl Graph {
     }
 }
 
-/// Reads and compiles one package-shaped root over its member set (one
-/// package, one namespace): a manifest-free root stays the single
-/// member the script rule always compiled, while a manifest beside the
-/// entry composes the entry member and every sibling into one compile
-/// unit — the same member walk a dep-side compile rides — under the
-/// composed member identity the caches key on. The module name keeps
-/// the script rule (the file stem), the first member's display path
-/// keeps the invoked entry spelling, and the writer records the graph's
-/// identities for the imports the whole member set declares, the
-/// recorded list validating against the graph. `script` parses the
-/// root's first member as a script — top-level statements folding into
-/// the synthesized `main`, the manifest-free run path's rule over the
-/// implicit `@std` graph — while a manifest-declared root keeps the
-/// member grammar. `prefix_cache` is the caller's prefix tier, keyed on
-/// the same dep identities; `None` runs uncached.
+/// Compiles one package-shaped root over `members`, its walked member
+/// set (one package, one namespace) — the set [`root_members`] composes,
+/// passed through by a caller that already walked it for its cache key,
+/// so a run never reads the member files twice. A manifest-free root
+/// stays the single member the script rule always compiled, while a
+/// manifest beside the entry composes the entry member and every
+/// sibling into one compile unit — the same member walk a dep-side
+/// compile rides — under the composed member identity the caches key
+/// on. The module name keeps the script rule (the file stem), the
+/// first member's display path keeps the invoked entry spelling, and
+/// the writer records the graph's identities for the imports the whole
+/// member set declares, the recorded list validating against the
+/// graph. `script` parses the root's first member as a script —
+/// top-level statements folding into the synthesized `main`, the
+/// manifest-free run path's rule over the implicit `@std` graph —
+/// while a manifest-declared root keeps the member grammar.
+/// `prefix_cache` is the caller's prefix tier, keyed on the same dep
+/// identities; `None` runs uncached.
 ///
 /// # Errors
 ///
@@ -1672,12 +1728,12 @@ impl Graph {
 /// validation refusal of the recorded imports.
 pub(crate) fn compile_root(
     file: &Path,
+    members: Vec<Member>,
     graph: &Graph,
     script: bool,
     prefix_cache: Option<&crate::dsi_cache::PrefixCache>,
     dep_dsi: Option<&crate::run_cache::RunCache>,
 ) -> Result<CompiledSource> {
-    let members = root_members(file)?;
     let name = source::script_module_name(file)?;
     let identity = member_identity(&members);
     let sources = entry_sources(file, &members);
@@ -2031,7 +2087,8 @@ mod tests {
             let graph = super::open(entry, false)
                 .expect("the entry resolves")
                 .expect("the root carries a manifest");
-            super::compile_root(entry, &graph, false, None, None)
+            let members = super::root_members(entry).expect("the root's members walk");
+            super::compile_root(entry, members, &graph, false, None, None)
                 .expect("the package compiles and lowers")
         };
         let replayed = compile(&app.join("main.ds"));
@@ -2084,5 +2141,58 @@ mod tests {
                 .len(),
             "the splice serves in front of the replay, never falling back"
         );
+    }
+
+    /// The fingerprint memo's agreement: an unchanged path-dep tree
+    /// answers the memoed hash across calls, an edit to a dep member
+    /// moves the fingerprint, and restoring the member's bytes re-lands
+    /// the original hash — the content-driven identity the memo serves
+    /// without re-reading the tree.
+    #[test]
+    fn a_path_dep_edit_moves_the_fingerprint_and_an_unchanged_tree_stands_on_the_memo() {
+        let work =
+            std::env::temp_dir().join(format!("ds-cli-package-print-{}", std::process::id()));
+        std::fs::create_dir_all(work.join("app")).expect("the app root creates");
+        std::fs::create_dir_all(work.join("dep")).expect("the dep root creates");
+        std::fs::write(
+            work.join("dep").join(super::MANIFEST_FILE),
+            "name = \"@dep\"\nversion = \"1.0.0\"\n",
+        )
+        .expect("the dep manifest writes");
+        let original = "pub fn pick(n: int) -> int {\n  n\n}\n";
+        std::fs::write(work.join("dep").join("lib.ds"), original).expect("the dep member writes");
+        std::fs::write(
+            work.join("app").join(super::MANIFEST_FILE),
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@dep]\npath = \"../dep\"\n",
+        )
+        .expect("the app manifest writes");
+        std::fs::write(
+            work.join("app").join("main.ds"),
+            "import @dep (pick)\n\nfn main() -> int {\n  pick(1)\n}\n",
+        )
+        .expect("the entry writes");
+        let entry = work.join("app").join("main.ds");
+        let first = super::resolution_fingerprint(&entry).expect("the fingerprint folds");
+        let second = super::resolution_fingerprint(&entry).expect("the fingerprint folds");
+        assert_eq!(first, second, "the unchanged tree answers the memoed hash");
+
+        // a longer dep body moves the stats signature and the fingerprint
+        std::fs::write(
+            work.join("dep").join("lib.ds"),
+            "pub fn pick(n: int) -> int {\n  n + 1\n}\n",
+        )
+        .expect("the dep member edits");
+        let edited = super::resolution_fingerprint(&entry).expect("the fingerprint folds");
+        assert_ne!(first, edited, "the dep edit moved the fingerprint");
+
+        // restoring the bytes re-lands the original hash through the memo
+        std::fs::write(work.join("dep").join("lib.ds"), original).expect("the dep member restores");
+        let restored = super::resolution_fingerprint(&entry).expect("the fingerprint folds");
+        assert_eq!(
+            first, restored,
+            "the restored content re-folds the original hash"
+        );
+
+        std::fs::remove_dir_all(&work).expect("the work dir removes");
     }
 }

@@ -84,7 +84,14 @@ fn build_root(
         &pins,
         script,
     );
-    package::compile_root(file, graph, script, Some(&linked), None)
+    package::compile_root(
+        file,
+        package::root_members(file)?,
+        graph,
+        script,
+        Some(&linked),
+        None,
+    )
 }
 
 /// Fills the shared compiled-dep tier from the graph's memoized linked

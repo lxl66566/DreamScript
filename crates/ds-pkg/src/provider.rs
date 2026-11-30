@@ -5,7 +5,8 @@
 //! index — misses filled by a caller-supplied remote fetch hook. Every
 //! answer carries the bundle's member identity beside its manifest,
 //! folded where the content was decoded, so a consumer keying a cache
-//! never loads and decodes the bundle again. The net natives stay out
+//! never loads and decodes the bundle again — and the decoded bundle
+//! itself, so the consumer's member retention reuses the one read. The net natives stay out
 //! of scope here — the platform's tls capability serves https, but the
 //! remote side stays abstract: the registry client serves the hook — a
 //! local index root or a git remote's snapshot — the verified bundles
@@ -106,7 +107,7 @@ where
             return self.unserved(name);
         };
         match hook(name, version) {
-            Remote::Found(package) => self.serve_fetched(name, &package),
+            Remote::Found(package) => self.serve_fetched(name, package),
             Remote::UnknownName => Fetched::UnknownName,
             Remote::Unoffered { best } => Fetched::Unoffered { best },
             Remote::Refused(message) => Fetched::Refused(message),
@@ -132,6 +133,7 @@ where
             manifest,
             content_hash: pin,
             member_identity,
+            bundle: package,
         }))
     }
 
@@ -164,7 +166,7 @@ where
     /// wrong answer — and the served answer carries the manifest's own
     /// name and version, which resolution validates against the demand
     /// and the pin.
-    fn serve_fetched(&mut self, name: &str, package: &Package) -> Fetched {
+    fn serve_fetched(&mut self, name: &str, package: Package) -> Fetched {
         let Ok(manifest) = package.manifest(FileId::new(0)) else {
             return self.unserved(name);
         };
@@ -179,11 +181,12 @@ where
         let identity = package.content_hash();
         // an install failure degrades to serving without caching: the
         // next demand refetches rather than a wrong answer serving
-        let _ = self.store.install(package);
+        let _ = self.store.install(&package);
         Fetched::Found(ProvidedPackage {
             manifest,
             content_hash: identity,
             member_identity,
+            bundle: package,
         })
     }
 }
@@ -224,5 +227,6 @@ pub fn fetch_path(store: &Store, dir: &Path) -> Fetched {
         manifest,
         content_hash: identity,
         member_identity,
+        bundle: package,
     })
 }

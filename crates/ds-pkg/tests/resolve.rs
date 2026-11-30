@@ -74,6 +74,7 @@ impl Registry {
                     member_identity: package
                         .member_identity()
                         .expect("fixture bundle folds its members"),
+                    bundle: package.clone(),
                 },
             );
         }
@@ -329,11 +330,13 @@ fn the_taxonomy_refuses() {
                 manifest: ca.clone(),
                 content_hash: hash_a,
                 member_identity: Hash128::ZERO,
+                bundle: package_of(&ca),
             }),
             "cb" => Fetched::Found(ProvidedPackage {
                 manifest: cb.clone(),
                 content_hash: hash_b,
                 member_identity: Hash128::ZERO,
+                bundle: package_of(&cb),
             }),
             _ => Fetched::UnknownName,
         },
@@ -378,6 +381,7 @@ fn a_served_mismatch_is_the_demand_unserved() {
             manifest: other.manifest(FileId::new(0)).unwrap(),
             content_hash: other.content_hash(),
             member_identity: other.member_identity().unwrap(),
+            bundle: other.clone(),
         });
         rows.insert("swap".to_owned(), versions);
         rows
@@ -484,6 +488,7 @@ fn content_under_another_name_is_the_demand_unserved() {
         manifest: other.manifest(FileId::new(0)).unwrap(),
         content_hash: other.content_hash(),
         member_identity: other.member_identity().unwrap(),
+        bundle: other.clone(),
     };
     let root = manifest_of("app", "1.0.0", &[("swap", "1.0.0", other.content_hash())]);
     let error = resolve(&root, Path::new("."), |name, demand| match demand {
@@ -1108,18 +1113,20 @@ fn path_shape_conflicts_refuse() {
 
     // one name at both shapes across declarers: the root path-demands
     // @x while a served registry package pins it
+    let served_manifest = Manifest::parse(
+        &format!(
+            "name = \"@reg\"\nversion = \"1.0.0\"\n\n[deps]\nx = {{ ver = \"1.0.0\", hash = \
+             \"blake3:{}\" }}\n",
+            Hash128::ZERO
+        ),
+        FileId::new(0),
+    )
+    .unwrap();
     let served = ProvidedPackage {
-        manifest: Manifest::parse(
-            &format!(
-                "name = \"@reg\"\nversion = \"1.0.0\"\n\n[deps]\nx = {{ ver = \"1.0.0\", hash = \
-                 \"blake3:{}\" }}\n",
-                Hash128::ZERO
-            ),
-            FileId::new(0),
-        )
-        .unwrap(),
+        manifest: served_manifest.clone(),
         content_hash: Hash128::new([0x77; 16]),
         member_identity: Hash128::ZERO,
+        bundle: package_of(&served_manifest),
     };
     let mut text = String::from("name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n");
     let _ = writeln!(
@@ -1139,14 +1146,16 @@ fn path_shape_conflicts_refuse() {
 
     // a served package declaring a path dep of its own (nothing else
     // demanding the name): the orphan refusal, never a fetch
+    let orphan_manifest = Manifest::parse(
+        "name = \"@reg\"\nversion = \"1.0.0\"\n\n[deps.@z]\npath = \"../nowhere\"\n",
+        FileId::new(0),
+    )
+    .unwrap();
     let orphan = ProvidedPackage {
-        manifest: Manifest::parse(
-            "name = \"@reg\"\nversion = \"1.0.0\"\n\n[deps.@z]\npath = \"../nowhere\"\n",
-            FileId::new(0),
-        )
-        .unwrap(),
+        manifest: orphan_manifest.clone(),
         content_hash: Hash128::new([0x77; 16]),
         member_identity: Hash128::ZERO,
+        bundle: package_of(&orphan_manifest),
     };
     let manifest = Manifest::parse(
         &format!(

@@ -161,9 +161,10 @@ impl Eq for LinearityOutput {}
 /// Renewal identity: the fact lists themselves. The pass reads the analyzed
 /// bundle for its tables, but the bundle may renew against an unchanged
 /// identity while a span-keyed fact moved, so the dependency set also
-/// carries the expansion — whose recompute always counts as changed — and
-/// the pass re-derives on every parse move, renewing only when its own
-/// facts compare equal.
+/// carries the expansion — which renews through tree equality, so an
+/// expansion recompute that stood there leaves this pass standing — and
+/// the pass re-derives when the expansion renews changed, renewing only
+/// when its own facts compare equal.
 #[derive(Clone, Debug)]
 pub struct PackageLinearityOutput {
     /// Diagnostics in walk order.
@@ -224,11 +225,20 @@ impl PackageLinearityOutput {
 /// so every package-grain pass checks the same synthesized impls without
 /// expanding per query.
 ///
-/// Renewal identity: none — a recomputed expansion always counts as
-/// changed. The trees implement no structural equality, so renewal
-/// cannot prove the recompute equal; the conservative answer only costs
-/// the recompute itself, since a parse value moves only when its source
-/// text did, and each reader then renews through its own identity.
+/// Renewal identity: the trees themselves, compared structurally. The
+/// expansion is a pure function of the parse set — the same purity
+/// contract the parse value's source equality leans on — and the trees
+/// implement full structural equality (every field the parse mints,
+/// compiler-checked by the derives), so a recompute that mints identical
+/// trees proves itself equal and every package-grain reader stands on
+/// its memo. The edit class this serves: a source change the parse
+/// renews (its text moved) whose tree is identical — comment bytes
+/// inside an unchanged comment span, for example — re-derives the
+/// expansion once and renews it, and the resolve/check/linearity family
+/// below never recomputes. A tree that moved (any token insertion shifts
+/// the spans after it) renews changed, exactly as the always-changed rule
+/// did. The diagnostics are a pure function of the trees, so tree
+/// equality carries them; nothing else rides in the value.
 #[derive(Clone, Debug)]
 pub struct ExpandedOutput {
     /// The expanded trees, position-aligned with the package's parseable
@@ -243,10 +253,16 @@ pub struct ExpandedOutput {
 }
 
 impl PartialEq for ExpandedOutput {
-    // Always changed; see the type docs for why the conservative answer
-    // is the only sound one and what it costs.
-    fn eq(&self, _other: &Self) -> bool {
-        false
+    // Tree equality stands in for whole-value equality: the diagnostics
+    // are a pure function of the trees (see the type docs). Sharing a
+    // tree arc is the one case that answers without the walk.
+    fn eq(&self, other: &Self) -> bool {
+        self.asts.len() == other.asts.len()
+            && self
+                .asts
+                .iter()
+                .zip(other.asts.iter())
+                .all(|(left, right)| same_arc(left, right))
     }
 }
 
