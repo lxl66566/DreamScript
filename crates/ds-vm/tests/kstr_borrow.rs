@@ -115,3 +115,76 @@ fn a_borrow_load_validates_the_pool_kind() {
         other => panic!("the borrow load refuses a non-string pool entry at validation: {other:?}"),
     }
 }
+
+/// The claim-first row: an acquiring load installs the entry unpinned
+/// (the claimant's own count is the entry's only support), and the next
+/// load of the same constant is a borrow. A borrow hit on that unpinned
+/// entry cannot serve it — the borrow holds no count, so the claimant's
+/// dec to zero would leave the borrowed word naming a freed id — and
+/// falls back to the borrow intern, whose map pin takes the entry over.
+/// The churn after the dec reclaims what the unpinned support lost: a
+/// claim of another content reuses the dead slot, so a stale borrowed
+/// word reads the wrong content (or a dead one) instead of the pinned
+/// canonical copy — the fixture answers true only when the pin took
+/// over at the borrow hit.
+fn claim_first_registry() -> ModuleRegistry {
+    let mut main = def(
+        "main",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::Ref,
+            SlotType::Ref,
+        ],
+        0,
+        0,
+        &[
+            Uop::Funcf { frame_slots: 5 }.into(),
+            // the acquiring load first: the row entry installs unpinned
+            Uop::Kstr { dst: 1, kidx: k(0) }.into(),
+            // the borrow load hits the unpinned entry: the borrow intern
+            // takes over under the map's pin
+            Uop::KstrBorrow { dst: 0, kidx: k(0) }.into(),
+            // the claimant drops its count: only the pin holds the object
+            RcOp::Dec { src: 1 }.into(),
+            // a claim of another content: on a stale (freed) borrowed
+            // word this reclaims the dead slot, so the staleness reads
+            // as the wrong content, never as an accidental match
+            Uop::Kstr { dst: 3, kidx: k(1) }.into(),
+            // the borrowed word still names the live canonical copy (a
+            // second borrow of the same constant rides the pinned row)
+            Uop::KstrBorrow { dst: 4, kidx: k(0) }.into(),
+            Uop::EqStr {
+                dst: 2,
+                lhs: 0,
+                rhs: 4,
+            }
+            .into(),
+            // the churn claim's own consumption: the frame stays linear
+            RcOp::Dec { src: 3 }.into(),
+            Uop::Ret { src: 2 }.into(),
+        ],
+    );
+    main.pool = vec![Const::Str("pinned".into()), Const::Str("other".into())];
+    let mut reg = ModuleRegistry::new();
+    reg.install(ModuleVersion::new("kstr_borrow", vec![main]).expect("valid fixture module"));
+    reg
+}
+
+#[test]
+fn a_borrow_hit_on_a_claim_installed_entry_pins_before_serving() {
+    let mut vm = Vm::new(claim_first_registry());
+    let got = vm.run("kstr_borrow", "main", &[]);
+    assert_eq!(
+        got,
+        Ok(FrameAnswer::one(Value::Bool(true))),
+        "the borrowed word names the pinned canonical copy across the claimant's dec and the \
+         reclaim"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the completed root released the pin and the claims: {} live",
+        vm.objects().len()
+    );
+}

@@ -16,7 +16,8 @@
 //! overlay slots declare `Raw` because the same words stage arguments first.
 
 use ds_vm::{
-    Const, ConstFuncRef, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Trap, Value, Vm,
+    Const, ConstFuncRef, FiberId, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Trap,
+    Value, Vm,
     abi::{
         ConstIdx, FrameLayout, Inst, RcOp, SlideError, SlotType,
         SlotType::{Bool, I64, Raw, Ref, Tag},
@@ -30,6 +31,7 @@ use ds_vm::{
         PLATFORM_PARSE_ERR,
     },
     platform::{OP_PRINTLN, Platform, STD_NAME},
+    value::RefId,
 };
 
 fn k(idx: u16) -> ConstIdx {
@@ -1011,5 +1013,31 @@ fn join_refuses_a_non_string_element_at_its_position() {
             expected: Ref,
             actual: I64,
         })
+    );
+}
+
+/// A wild `Ref` word — a fiber index the pool never held — reaching the
+/// string content read traps with the object face's unknown-object
+/// floor instead of indexing past the pool: a host-planted word is
+/// data, the routing stays total, and the string face answers the
+/// named refusal like every object read does.
+#[test]
+fn a_wild_ref_word_traps_the_string_content_read() {
+    let wild_eq = def("wild_eq", &[Ref, Ref, Bool], 2, 0, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::EqStr {
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        },
+        Uop::Ret { src: 2 },
+    ]);
+    let mut vm = Vm::new(registry(vec![wild_eq]));
+    let staged = vm.intern_str("held");
+    let wild = Value::Ref(RefId::new(FiberId(99), 0));
+    assert_eq!(
+        vm.run("st", "wild_eq", &[wild, staged]),
+        Err(Trap::UnknownObject { obj: 0 }),
+        "the wild word's fiber names no pool slot: the unknown-object floor, never an index panic"
     );
 }

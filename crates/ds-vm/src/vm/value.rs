@@ -463,7 +463,13 @@ pub(super) fn str_content<'a>(
             let store = if ctx_live && id.fiber() == current {
                 objects
             } else {
-                &pool[id.fiber().index()].objects
+                // the pool lookup routes the wild word the same face the
+                // object reads do: a fiber the pool never held traps, it
+                // never indexes past the table
+                &pool
+                    .get(id.fiber().index())
+                    .ok_or(Trap::UnknownObject { obj: id.id() })?
+                    .objects
             };
             Ok(store.str_at(id.id())?.as_bytes())
         },

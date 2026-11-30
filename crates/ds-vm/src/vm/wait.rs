@@ -624,7 +624,12 @@ impl Vm {
                 WorldWait::Recv {
                     conn: id, max, raw, ..
                 } => {
-                    let Some(event) = ready.filter(|event| event.read) else {
+                    // the hup takes the arm beside the read bit: a peer's
+                    // reset reports ERR/HUP with no direction bit set, and
+                    // a dropped wake on a level-triggered interest would
+                    // spin every poll round to the deadline's fake timeout
+                    // — the attempt below answers the reset itself
+                    let Some(event) = ready.filter(|event| event.read || event.hup) else {
                         return;
                     };
                     let _ = event;
@@ -648,7 +653,12 @@ impl Vm {
                 WorldWait::Send {
                     conn: id, mut data, ..
                 } => {
-                    if !ready.is_some_and(|event| event.write) {
+                    // the hup takes the arm beside the write bit: a peer's
+                    // reset reports ERR/HUP with no direction bit set, and
+                    // a dropped wake on a level-triggered interest would
+                    // spin every poll round to the deadline's fake timeout
+                    // — the attempt below answers the reset itself
+                    if !ready.is_some_and(|event| event.write || event.hup) {
                         return;
                     }
                     match self.out.net().try_send(id, &mut data) {

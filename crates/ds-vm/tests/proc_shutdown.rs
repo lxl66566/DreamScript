@@ -32,8 +32,8 @@ use ds_vm::{
     assemble,
     native::{BUILTIN_CONCAT, BUILTIN_SPLIT, PLATFORM_IO_OK, PLATFORM_NONE},
     platform::{
-        Capability, OP_PROC_CLOSE, OP_PROC_SPAWN, OP_PROC_TRY_WAIT, OP_PROC_WAIT, Platform,
-        STD_NAME,
+        Capability, OP_PROC_CLOSE, OP_PROC_READ, OP_PROC_READ_ERR, OP_PROC_SPAWN, OP_PROC_TRY_WAIT,
+        OP_PROC_WAIT, Platform, STD_NAME,
     },
 };
 
@@ -73,6 +73,9 @@ fn pool() -> Vec<Const> {
         platform(OP_PROC_TRY_WAIT),     // k7
         platform(OP_PROC_CLOSE),        // k8
         Const::I64(1),                  // k9: the char tag constant
+        platform(OP_PROC_READ),         // k10
+        platform(OP_PROC_READ_ERR),     // k11
+        Const::I64(4096),               // k12: the read bound
     ]
 }
 
@@ -164,6 +167,41 @@ fn close_child_def() -> FunctionDef {
     ])
 }
 
+/// `(pid: int) -> string`: one `proc_read` — the stdout probe.
+fn read_child_def() -> FunctionDef {
+    def("read_child", &[I64, Raw, Raw], 1, 2, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::Kimm {
+            dst: 2,
+            kidx: k(12),
+        },
+        Uop::Call {
+            callee: k(10),
+            nargs: 2,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
+/// `(pid: int) -> string`: one `proc_read_err` — the stderr probe, the
+/// stdout twin's own shape.
+fn read_err_child_def() -> FunctionDef {
+    def("read_err_child", &[I64, Raw, Raw], 1, 2, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::Kimm {
+            dst: 2,
+            kidx: k(12),
+        },
+        Uop::Call {
+            callee: k(11),
+            nargs: 2,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
 fn registry(defs: Vec<FunctionDef>) -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
     reg.install_platform(Platform::new("std", &[Capability::Proc]));
@@ -206,6 +244,18 @@ fn answer_tag(answer: &FrameAnswer) -> u8 {
         panic!("the answer is a tag word, got {answer:?}");
     };
     *tag
+}
+
+/// One fixture's answer, read as its string payload.
+fn answer_string(vm: &Vm, answer: &FrameAnswer) -> String {
+    let [Value::Ref(id)] = answer.as_slice() else {
+        panic!("the answer is a string ref, got {answer:?}");
+    };
+    let id = *id;
+    vm.objects_of(id)
+        .str_at(id.id())
+        .expect("the answer names a string")
+        .to_owned()
 }
 
 /// A blocked wait cut by a flipped stop flag answers the shutdown trap
@@ -319,4 +369,88 @@ fn an_exited_childs_status_wins_over_the_standing_stop_flag() {
     assert_eq!(answer_i64(&waited), 5, "the status wins over the flag");
     vm.run("io", "close_child", &[Value::I64(pid)])
         .expect("the close lands");
+}
+
+/// The read row answers the pipe's orderly end with the empty string,
+/// the stdout and stderr twins the same shape — the poll twins'
+/// baseline and the Linux bare read's own answer, one behavior every
+/// platform shares.
+#[test]
+fn the_blocking_read_answers_the_orderly_end_with_the_empty_string() {
+    let mut vm = blocking_vm(vec![
+        spawn_def(),
+        read_child_def(),
+        read_err_child_def(),
+        close_child_def(),
+    ]);
+    let pid = spawn(&mut vm, "exit 0");
+    let out = vm
+        .run("io", "read_child", &[Value::I64(pid)])
+        .expect("the read lands");
+    assert_eq!(
+        answer_string(&vm, &out),
+        "",
+        "the orderly end is the empty string"
+    );
+    let err = vm
+        .run("io", "read_err_child", &[Value::I64(pid)])
+        .expect("the stderr read lands");
+    assert_eq!(
+        answer_string(&vm, &err),
+        "",
+        "the stderr twin answers the same"
+    );
+    vm.run("io", "close_child", &[Value::I64(pid)])
+        .expect("the close lands");
+}
+
+/// The read row answers a quiet child's mid-flight write with the
+/// written bytes: on the polling twins the write lands within one
+/// round, on Linux the one blocking read wakes on the data the same
+/// way — the semantics the polling never bends.
+#[test]
+fn the_blocking_read_answers_the_childs_write() {
+    let mut vm = blocking_vm(vec![spawn_def(), read_child_def(), close_child_def()]);
+    let pid = spawn(&mut vm, "sleep 0.4; echo hello");
+    let out = vm
+        .run("io", "read_child", &[Value::I64(pid)])
+        .expect("the read lands");
+    assert_eq!(answer_string(&vm, &out), "hello\n", "the write lands whole");
+    vm.run("io", "close_child", &[Value::I64(pid)])
+        .expect("the close lands");
+}
+
+/// A flipped stop flag cuts a blocked read within one poll interval —
+/// the polling twins' own pin (off-Linux the read polls the pipe on
+/// the wait twin's bounded rounds; Linux's bare read and parked twin
+/// own their shapes there, so this pin lives with the polling twins).
+/// The cut is not a drain: the child still runs, the close kills it
+/// clean.
+#[cfg(all(unix, not(target_os = "linux")))]
+#[test]
+fn a_flipped_stop_flag_cuts_the_blocked_read_within_one_interval() {
+    let mut vm = blocking_vm(vec![spawn_def(), read_child_def(), close_child_def()]);
+    let pid = spawn(&mut vm, "sleep 30");
+    let stop = Arc::new(AtomicBool::new(false));
+    vm.set_shutdown_flag(Arc::clone(&stop));
+    let worker_stop = Arc::clone(&stop);
+    let setter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        let flipped = Instant::now();
+        worker_stop.store(true, Ordering::Relaxed);
+        flipped
+    });
+    let outcome = vm.run("io", "read_child", &[Value::I64(pid)]);
+    let flipped = setter.join().expect("the flag's setter lands");
+    match outcome {
+        Err(Trap::Shutdown) => {},
+        other => panic!("the stopped read answers the trap, got {other:?}"),
+    }
+    assert!(
+        flipped.elapsed() < Duration::from_secs(2),
+        "the flag cut the blocked read within one poll interval: {:?}",
+        flipped.elapsed()
+    );
+    vm.run("io", "close_child", &[Value::I64(pid)])
+        .expect("the close kills the still-running child");
 }

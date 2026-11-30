@@ -9,9 +9,12 @@
 
 use std::{
     env, fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 mod support;
@@ -130,6 +133,76 @@ fn read_line_reads_stdin_until_eof() {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "first\nsecond\n<eof>\n"
+    );
+}
+
+/// A prompt `print`ed without a trailing newline reaches stdout before
+/// the read parks on stdin: the input natives flush stdout at their
+/// entry, so the tutorial's `print("name: ")` then `read_line()` shape
+/// shows its prompt while stdin still holds nothing (the line buffer
+/// would hold it silent to the close). The run answers only after the
+/// prompt's read, the answer line riding the same stream.
+#[test]
+fn a_prompt_reaches_stdout_before_the_read_parks() {
+    let source = source_file(
+        "prompt",
+        "fn main() -> () {\n  print(\"name: \")\n  const line = read_line().ok((l: string) => \
+         l).err((_: none) => \"<eof>\")\n  println(line)\n}\n",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", test_cache())
+        .arg("run")
+        .arg(&source)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the ds binary spawns");
+    // stdin stays silent until the prompt shows: only the read entry's
+    // flush can surface it
+    let (tx, rx) = mpsc::channel();
+    let mut stdout = child.stdout.take().expect("stdout pipes");
+    let reader = thread::spawn(move || {
+        let mut buf = [0u8; 256];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                },
+            }
+        }
+    });
+    let prompt = rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the prompt reached stdout before the read parked on stdin");
+    assert_eq!(
+        prompt, b"name: ",
+        "the prompt rides the flush, no newline behind it"
+    );
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin pipes")
+        .write_all(b"ada\n")
+        .expect("the answer writes");
+    drop(child.stdin.take());
+    let mut rest = Vec::new();
+    while let Ok(chunk) = rx.recv_timeout(Duration::from_secs(30)) {
+        rest.extend_from_slice(&chunk);
+    }
+    reader.join().expect("the reader lands");
+    let status = child.wait().expect("the run completes");
+    assert!(
+        status.success(),
+        "stderr checked by the prompt's own answer"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&rest),
+        "ada\n",
+        "the answer line follows the prompt"
     );
 }
 

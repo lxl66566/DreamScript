@@ -23,10 +23,11 @@
 //! the net face's own parked-twin discipline, the wake performing the
 //! op once and delivering its answer at the parked site. A kernel
 //! without pidfd (or a non-Linux host, or no reactor) keeps the
-//! blocking twin: the read rows block the calling fiber exactly
-//! `proc_run`'s own wait, and the wait twin polls the child on a
-//! bounded sleep loop — a waitpid owns no portable interrupt shape,
-//! so the host's stop flag cuts a blocked wait within one interval. `proc_close_in` is the
+//! blocking twin: on Linux the read rows block the calling fiber
+//! exactly `proc_run`'s own wait, while off-Linux they poll the pipe
+//! on the wait twin's bounded sleep loop — a waitpid owns no portable
+//! interrupt shape and a quiet child owns no portable wake, so the
+//! host's stop flag cuts a blocked wait or read within one interval. `proc_close_in` is the
 //! stdin-close seam — the child's end-of-input while the handle stays live — and
 //! `proc_close` the raw idempotent-close seam the `proc_handle` deinit
 //! pairs with: a close of a still-running child kills and reaps it, so
@@ -174,31 +175,30 @@ pub const PROC_PARK_TIMEOUT: Duration = Duration::from_hours(24);
 /// cost a reactor-less embedder's blocking fallback pays.
 const PROC_WAIT_POLL: Duration = Duration::from_millis(10);
 
-/// The process face's raw OS binding:
-/// `pidfd_open` for the exit interest and `fcntl(O_NONBLOCK)` for the
-/// pipes — libc's own symbols over no crate, the epoll driver's
+/// The process face's raw OS binding: `fcntl(O_NONBLOCK)` for the
+/// pipes (every unix) and `pidfd_open` for the exit interest (Linux)
+/// — libc's own symbols over no crate, the epoll driver's
 /// OS-own-symbols precedent (`crate::net`'s raw_sock the same
 /// discipline). The parked twins are the linux reactor's own this
-/// round; a non-linux host keeps the blocking twins under any reactor.
-#[cfg(target_os = "linux")]
+/// round; a non-linux host keeps the blocking twins under any
+/// reactor, its read twins sharing the non-blocking flip for their
+/// poll rounds.
+#[cfg(unix)]
 mod raw_proc {
     use std::{
-        ffi::{c_int, c_long},
+        ffi::c_int,
         io,
         os::fd::{FromRawFd as _, OwnedFd},
     };
 
     // the kernel ABI constants: the fcntl commands and the
-    // non-blocking flag, the pidfd_open syscall number (the generic
-    // table every live arch shares, Linux 5.3's own)
+    // non-blocking flag
     pub const F_GETFL: c_int = 3;
     pub const F_SETFL: c_int = 4;
     pub const O_NONBLOCK: c_int = 0o4000;
-    const SYS_PIDFD_OPEN: c_long = 434;
 
     unsafe extern "C" {
         fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
-        fn syscall(num: c_long, ...) -> c_long;
     }
 
     /// Opens the exit-interest fd of `pid`: readable once the process
@@ -206,7 +206,18 @@ mod raw_proc {
     /// close-on-exec by the kernel's own default. An error names a
     /// kernel without pidfd (EINVAL/ENOSYS) or a refused fd — the
     /// caller's blocking twin the answer either way.
+    #[cfg(target_os = "linux")]
     pub fn pidfd_open(pid: u32) -> io::Result<OwnedFd> {
+        use std::ffi::c_long;
+
+        // the pidfd_open syscall number (the generic table every
+        // live arch shares, Linux 5.3's own)
+        const SYS_PIDFD_OPEN: c_long = 434;
+
+        unsafe extern "C" {
+            fn syscall(num: c_long, ...) -> c_long;
+        }
+
         // SAFETY: the plain syscall trap; a negative answer is the OS
         // refusal, a nonnegative one the fd the owned handle adopts
         let fd = unsafe { syscall(SYS_PIDFD_OPEN, c_long::from(pid), 0) };
@@ -386,43 +397,36 @@ impl Procs {
     }
 
     /// Reads at most `max` bytes from handle `pid`'s child on its
-    /// stdout pipe: one blocking read, so an empty answer means the
-    /// child's orderly end (the child exited or closed its stdout).
+    /// stdout pipe: an empty answer means the child's orderly end (the
+    /// child exited or closed its stdout). The blocking discipline is
+    /// the platform's own ([`pipe_read`]): Linux keeps the one
+    /// blocking read it always answered (its parked twin owns the
+    /// interruptible shape), elsewhere the read polls on the wait
+    /// twin's bounded rounds and the host's stop flag cuts a quiet
+    /// child's wait with the shutdown marker.
     pub(crate) fn read(&mut self, pid: i64, max: usize) -> std::io::Result<Vec<u8>> {
+        let stopped = Arc::clone(&self.stop);
         let entry = self.entry(pid)?;
         let Some(stdout) = entry.stdout.as_mut() else {
             return Err(std::io::Error::other(format!(
                 "process {pid} stdout already closed"
             )));
         };
-        let mut buf = vec![0; max];
-        match stdout.read(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                Ok(buf)
-            },
-            Err(err) => Err(err),
-        }
+        pipe_read(stdout, max, &stopped)
     }
 
     /// Reads at most `max` bytes from handle `pid`'s child on its
-    /// stderr pipe: one blocking read, so an empty answer means the
-    /// child's orderly end (the child exited or closed its stderr).
+    /// stderr pipe: the stdout twin's own shape over the stderr pipe
+    /// ([`pipe_read`]).
     pub(crate) fn read_err(&mut self, pid: i64, max: usize) -> std::io::Result<Vec<u8>> {
+        let stopped = Arc::clone(&self.stop);
         let entry = self.entry(pid)?;
         let Some(stderr) = entry.stderr.as_mut() else {
             return Err(std::io::Error::other(format!(
                 "process {pid} stderr already closed"
             )));
         };
-        let mut buf = vec![0; max];
-        match stderr.read(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                Ok(buf)
-            },
-            Err(err) => Err(err),
-        }
+        pipe_read(stderr, max, &stopped)
     }
 
     /// One non-blocking read of at most `max` bytes from handle
@@ -620,6 +624,151 @@ impl Procs {
     }
 }
 
+/// One read of at most `max` bytes over a child's captured pipe, the
+/// platform's own blocking discipline: Linux answers the one bare
+/// blocking read it always did (a reactor-installing host parks the
+/// rows instead); off-Linux the read is the wait twin's switchable
+/// polling, so a quiet child pins the calling thread no longer than
+/// one poll round and a flipped stop flag cuts the wait with the
+/// `Interrupted` marker the caller maps to the shutdown trap. An
+/// empty answer keeps its meaning on every platform: the pipe's
+/// orderly end.
+#[cfg(target_os = "linux")]
+fn pipe_read<R: Read>(
+    reader: &mut R,
+    max: usize,
+    _stopped: &AtomicBool,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = vec![0; max];
+    match reader.read(&mut buf) {
+        Ok(n) => {
+            buf.truncate(n);
+            Ok(buf)
+        },
+        Err(err) => Err(err),
+    }
+}
+
+/// The unix twin: the pipe flips non-blocking (the flag living on the
+/// open file description, the flip idempotent, the parked twin's own
+/// discipline), a would-block then checking the stop flag and
+/// sleeping one [`PROC_WAIT_POLL`] round — mid-flight data lands
+/// within one round, a quiet child no longer blocks unboundedly.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn pipe_read<R: Read + std::os::fd::AsRawFd>(
+    reader: &mut R,
+    max: usize,
+    stopped: &AtomicBool,
+) -> std::io::Result<Vec<u8>> {
+    raw_proc::set_nonblocking(reader.as_raw_fd())?;
+    let mut buf = vec![0; max];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                return Ok(buf);
+            },
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                if stopped.load(Ordering::Relaxed) {
+                    return Err(std::io::Error::new(ErrorKind::Interrupted, "host shutdown"));
+                }
+                std::thread::sleep(PROC_WAIT_POLL);
+            },
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// The Windows twin: the pipe's buffered byte count peeks without
+/// blocking (a child pipe is a named pipe under the handle), and the
+/// read runs only past a peeked availability or a refused peek —
+/// past the buffered bytes it does not block, and a broken pipe
+/// answers its end or error now.
+#[cfg(windows)]
+fn pipe_read<R: Read + std::os::windows::io::AsRawHandle>(
+    reader: &mut R,
+    max: usize,
+    stopped: &AtomicBool,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = vec![0; max];
+    loop {
+        let mut avail = 0u32;
+        let peeked = raw_pipe::peek(reader.as_raw_handle(), &mut avail);
+        if peeked && avail == 0 {
+            // nothing buffered and the pipe alive: the stop seam and
+            // the poll round, the wait twin's own discipline
+            if stopped.load(Ordering::Relaxed) {
+                return Err(std::io::Error::new(ErrorKind::Interrupted, "host shutdown"));
+            }
+            std::thread::sleep(PROC_WAIT_POLL);
+            continue;
+        }
+        match reader.read(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                return Ok(buf);
+            },
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// The no-primitive fallback (neither unix nor windows): the bare
+/// blocking read, the shape the polled twins replace.
+#[cfg(not(any(unix, windows)))]
+fn pipe_read<R: Read>(
+    reader: &mut R,
+    max: usize,
+    _stopped: &AtomicBool,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = vec![0; max];
+    match reader.read(&mut buf) {
+        Ok(n) => {
+            buf.truncate(n);
+            Ok(buf)
+        },
+        Err(err) => Err(err),
+    }
+}
+
+/// The Windows pipe peek: kernel32's own symbol over no crate, the
+/// raw binding's discipline (`raw_proc`'s fcntl the unix precedent).
+#[cfg(windows)]
+mod raw_pipe {
+    use std::os::windows::io::RawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn PeekNamedPipe(
+            pipe: RawHandle,
+            buffer: *mut u8,
+            buffer_size: u32,
+            bytes_read: *mut u32,
+            bytes_avail: *mut u32,
+            bytes_left: *mut u32,
+        ) -> i32;
+    }
+
+    /// Whether `pipe` holds `*avail` buffered bytes: false names a
+    /// refused peek (a broken pipe among the causes), the caller's
+    /// read attempt the answer either way.
+    pub(super) fn peek(pipe: RawHandle, avail: &mut u32) -> bool {
+        // SAFETY: the plain count probe over an owned handle — no
+        // payload drain (null buffer), only the count writes back
+        // through the caller's slot
+        unsafe {
+            PeekNamedPipe(
+                pipe,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                avail,
+                std::ptr::null_mut(),
+            ) != 0
+        }
+    }
+}
+
 /// The "unknown process" error, shared by every handle lookup and the
 /// close-wake door's exit-wait answer (the blocking twin's post-close
 /// answer).
@@ -776,6 +925,11 @@ fn read_step(
     };
     match bytes {
         Ok(bytes) => read_answer(heaps, op, pid, bytes),
+        // the polling twins' stop-flag marker between rounds: the
+        // shutdown trap exactly the wait twin's own cut (the linux
+        // bare read keeps its shape untouched)
+        #[cfg(not(target_os = "linux"))]
+        Err(err) if err.kind() == ErrorKind::Interrupted => return Err(Trap::Shutdown),
         Err(err) => io_err(heaps, op, &pid.to_string(), &err),
     }
 }

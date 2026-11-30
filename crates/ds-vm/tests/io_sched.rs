@@ -524,6 +524,211 @@ fn a_parked_recv_wakes_at_its_deadline_with_the_timeout_span() {
     drop(peer);
 }
 
+/// The force-close that turns a close into an RST: the zero linger
+/// discards the orderly FIN shutdown, the kernel sending the reset
+/// instead. Linux's own ABI (the parked twins are the linux driver's
+/// own, so the reset shapes ride the same gate), the setsockopt call
+/// over the OS's own symbol, no crate between.
+#[cfg(target_os = "linux")]
+fn force_rst(peer: std::net::TcpStream) {
+    use std::os::fd::AsRawFd as _;
+
+    #[repr(C)]
+    struct Linger {
+        onoff: i32,
+        linger: i32,
+    }
+    const SOL_SOCKET: i32 = 1;
+    const SO_LINGER: i32 = 13;
+    unsafe extern "C" {
+        fn setsockopt(
+            fd: i32,
+            level: i32,
+            name: i32,
+            value: *const std::ffi::c_void,
+            len: u32,
+        ) -> i32;
+    }
+    let option = Linger {
+        onoff: 1,
+        linger: 0,
+    };
+    // SAFETY: the plain option set over the socket's own fd, the value
+    // the stack-local linger pair
+    let ok = unsafe {
+        setsockopt(
+            peer.as_raw_fd(),
+            SOL_SOCKET,
+            SO_LINGER,
+            (&raw const option).cast::<std::ffi::c_void>(),
+            size_of::<Linger>()
+                .try_into()
+                .expect("the option's size fits a u32"),
+        )
+    };
+    assert_eq!(ok, 0, "the zero linger pins");
+    drop(peer);
+}
+
+/// An RST peer wakes a parked recv with the reset span, not a fake
+/// timeout: the peer force-closes (SO_LINGER 0, the close sending RST
+/// instead of the orderly FIN), the dead socket's wake takes the arm
+/// beside the read bit — a reset reports ERR/HUP shapes no read
+/// readiness rides — and the attempt answers the reset class its
+/// blocking twin answers, never a deadline's timeout after a spun
+/// drive.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_rst_peer_wakes_a_parked_recv_with_the_reset_span() {
+    if !parks() {
+        return;
+    }
+    let (listener, addr) = listener();
+    let mut vm = scheduled_vm(vec![connect_def(), recv_child_def()]);
+    vm.set_net_timeout(Duration::from_secs(10));
+    let (conn, peer) = connect(&mut vm, &listener, &addr);
+    let resetter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(120));
+        force_rst(peer);
+    });
+    let started = Instant::now();
+    let answer = vm
+        .run("io", "recv_child", &[Value::I64(conn)])
+        .expect("the parked recv lands");
+    let elapsed = started.elapsed();
+    let text = answer_string(&vm, &answer);
+    assert!(
+        text.contains("reset"),
+        "the reset wake answered the reset span, got: {text}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the wake answered inside the deadline, not at it: {elapsed:?}"
+    );
+    resetter.join().expect("the resetter lands");
+}
+
+/// The same reset discipline over the send arm: a full send buffer
+/// parks the writer, the peer force-closes instead of draining, and
+/// the hup-carrying wake answers the reset class at the parked send —
+/// the level-triggered ERR never spinning the drive to the deadline.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_rst_peer_wakes_a_parked_send_with_the_reset_span() {
+    if !parks() {
+        return;
+    }
+    let (listener, addr) = listener();
+    let mut vm = scheduled_vm(vec![connect_def(), send_probe_def()]);
+    vm.set_net_timeout(Duration::from_secs(10));
+    let (conn, peer) = connect(&mut vm, &listener, &addr);
+    // far past the loopback socket buffers, so the send parks on its
+    // remainder before the reset lands (the full-buffer twin's own
+    // shape, the payload 1 MiB there and the buffers sometimes wider
+    // than that)
+    let total = 32 * 1024 * 1024;
+    let data = "x".repeat(total);
+    let data_arg = vm.intern_str(&data);
+    let resetter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(120));
+        force_rst(peer);
+    });
+    let started = Instant::now();
+    let answer = vm
+        .run("io", "send_probe", &[Value::I64(conn), data_arg])
+        .expect("the parked send lands");
+    let elapsed = started.elapsed();
+    match answer.as_slice().first() {
+        Some(Value::Tag(tag)) if *tag == ds_vm::native::PLATFORM_NET_RESET => {},
+        other => panic!("the reset wake answered the reset tag, got {other:?}"),
+    }
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the wake answered inside the deadline, not at it: {elapsed:?}"
+    );
+    resetter.join().expect("the resetter lands");
+}
+
+/// The hup-only wake: the closest pin to the dropped-event shape, over
+/// a mock reactor whose poll answers the parked recv's interest with
+/// the hangup alone — no read bit, no write bit, the kernel's shape for
+/// a dead peer when no direction readiness rides the report. The arm
+/// takes the hup, the attempt answers the peer's reset, and the drive
+/// never spins the level-triggered wake to the deadline's fake timeout
+/// (a filter reading the direction bits alone would).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hup_only_wake_completes_the_parked_recv() {
+    use ds_vm::reactor::{Direction, IoHandle, Reactor, ReactorError, TokenEvent};
+
+    /// The mock: every poll answers the one registered interest with
+    /// the hangup bit alone.
+    struct HupOnly {
+        token: Option<u64>,
+    }
+    impl Reactor for HupOnly {
+        fn register(
+            &mut self,
+            _handle: IoHandle,
+            _direction: Direction,
+            token: u64,
+        ) -> Result<(), ReactorError> {
+            self.token = Some(token);
+            Ok(())
+        }
+
+        fn deregister(&mut self, _handle: IoHandle) -> Result<(), ReactorError> {
+            Ok(())
+        }
+
+        fn poll(
+            &mut self,
+            _timeout: Option<Duration>,
+            events: &mut Vec<TokenEvent>,
+        ) -> Result<(), ReactorError> {
+            if let Some(token) = self.token {
+                events.push(TokenEvent {
+                    token,
+                    read: false,
+                    write: false,
+                    hup: true,
+                });
+            }
+            Ok(())
+        }
+    }
+
+    if !parks() {
+        return;
+    }
+    let (listener, addr) = listener();
+    let mut vm = scheduled_vm(vec![connect_def(), recv_child_def()]);
+    vm.set_net_timeout(Duration::from_secs(10));
+    let (conn, peer) = connect(&mut vm, &listener, &addr);
+    // the swap rides the injectable seam: the connect landed under the
+    // real driver, the recv parks under the mock's hup
+    vm.install_reactor(Box::new(HupOnly { token: None }));
+    let resetter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        force_rst(peer);
+    });
+    let started = Instant::now();
+    let answer = vm
+        .run("io", "recv_child", &[Value::I64(conn)])
+        .expect("the parked recv lands");
+    let elapsed = started.elapsed();
+    let text = answer_string(&vm, &answer);
+    assert!(
+        text.contains("reset"),
+        "the hup wake performed the recv: {text}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the wake answered inside the deadline, not at it: {elapsed:?}"
+    );
+    resetter.join().expect("the resetter lands");
+}
+
 /// A connection closed while a recv parks on it wakes the waiter now:
 /// the close's wake door deregisters the interest and delivers the
 /// closed handle's own span at the parked call site — the

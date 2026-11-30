@@ -239,6 +239,27 @@ impl OutputSink {
         self.net.tls_accept_wake(accept, &mut self.listeners)
     }
 
+    /// Flushes stdout when it is the process's: the entry duty of every
+    /// input-reading native, so a prompt `print`ed without a trailing
+    /// newline sits in the line buffer no longer than the read's own
+    /// approach — the interactive `print("name: ")` then `read_line()`
+    /// shape reaches the terminal before the read parks the process on
+    /// stdin. The captured sink holds nothing to flush, and print itself
+    /// stays flush-free (a hot print loop pays one line-buffer flush, not
+    /// one per call).
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::OutputWrite`] when the flush fails.
+    pub fn flush_stdout(&mut self) -> Result<(), Trap> {
+        match &mut self.target {
+            SinkTarget::Stdout => std::io::stdout()
+                .flush()
+                .map_err(|e| Trap::OutputWrite { kind: e.kind() }),
+            SinkTarget::Captured(_) => Ok(()),
+        }
+    }
+
     /// Writes `text` with no newline.
     ///
     /// # Errors
@@ -392,9 +413,13 @@ pub(crate) fn eprint_fn(
 #[allow(clippy::unnecessary_wraps)]
 pub(crate) fn read_line_fn(
     heaps: &mut Heaps,
-    _out: &mut OutputSink,
+    out: &mut OutputSink,
     _args: &[Value],
 ) -> Result<NativeResult, Trap> {
+    // the read is the flush point of everything print staged in stdout's
+    // line buffer: the prompt reaches the reader before this parks on
+    // stdin
+    out.flush_stdout()?;
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
     Ok(match read {

@@ -228,7 +228,9 @@ pub(super) struct KstrRowSlot(pub(super) u32);
 /// serve: the per-hit content re-validation is pure waste for it. An
 /// unpinned id belongs to claimant slots that a rebind or a frame pop can
 /// dec away mid-frame — a freed id can even be recycled to different
-/// content — so a hit on it validates its content every time.
+/// content — so only an acquiring hit validates its content and serves
+/// (the acquire owns a count); a borrow hit falls back to the borrow
+/// intern, whose map pin takes the entry over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct KstrId {
     pub(super) id: u32,
@@ -714,12 +716,18 @@ impl Vm {
     /// fiber, index) → object-id mapping from the first load — each heap
     /// interns its own copy of a constant, so a row is only ever served
     /// against the fiber whose store minted it — and a hit serves the id
-    /// with no per-hit work when it is the store's pinned canonical copy,
-    /// or only after validating that it still names a live string with
-    /// the pool constant's exact content when it is not — no claim is
-    /// held, so a program dropping its last reference still frees the
-    /// object at the same moment as without the cache (a dead or
-    /// recycled id simply falls back to the full intern). Every claiming load, first or
+    /// with no per-hit work when it is the store's pinned canonical
+    /// copy. An unpinned hit — the row's first load went through a
+    /// claim, whose own count is the entry's only support — serves an
+    /// acquiring load alone, and only after validating that it still
+    /// names a live string with the pool constant's exact content: the
+    /// acquiring load owns a count, so no cache claim is held and a
+    /// program dropping its last reference still frees the object at
+    /// the same moment as without the cache. A borrow load holds no
+    /// count, so an unpinned entry cannot serve it — the hit falls
+    /// back to the borrow intern, whose map pin takes over the support
+    /// before the word is served (a dead or recycled id simply falls
+    /// back to the full intern). Every claiming load, first or
     /// cached, acquires one count for the destination slot, exactly the
     /// discipline a fresh intern follows; a borrow load (KSTR_BORROW,
     /// the placement pass's proof that the word's count never moves)
@@ -759,13 +767,24 @@ impl Vm {
             .and_then(|row| row.ids.get(idx))
             .copied()
             .flatten();
-        if let Some(entry) = cached
-            && (entry.pinned || self.objects.is_live_str_with(entry.id, text))
-        {
-            if claim {
-                self.objects.inc(entry.id)?;
+        if let Some(entry) = cached {
+            // a pinned entry serves both load shapes: the map's own count
+            // holds the id live and its content fixed for the row fiber's
+            // whole execution. An unpinned entry serves only the acquiring
+            // load, and only while its content still matches — the
+            // acquiring load owns a count of its own, so the claimant's
+            // later dec never strands it. A borrow load holds no count, so
+            // an unpinned entry cannot serve it: the id lives exactly
+            // while some claimant's count does, and that count can dec
+            // away mid-frame, leaving the borrowed word on a freed or
+            // recycled id — the miss path's borrow intern takes the entry
+            // over under the map's pin first.
+            if entry.pinned || (claim && self.objects.is_live_str_with(entry.id, text)) {
+                if claim {
+                    self.objects.inc(entry.id)?;
+                }
+                return Ok(entry.id);
             }
-            return Ok(entry.id);
         }
         let id = if claim { self.objects.intern(text) } else { self.objects.intern_borrow(text) };
         let (at, row) = self.kstr_cache.open(key, pool.len());
