@@ -7,14 +7,14 @@
 //! the ds-diag renderers; the exit code is 0 when nothing fatal was
 //! reported.
 //!
-//! The package is the stdlib ambient plus the files given: the
-//! session composition (ds-stdlib) registers as a package member before
-//! the user's files, so the @std faces resolve bare exactly as an entry
-//! script session of `ds run` resolves them (the implicit-resolution
-//! alignment: no import needed for the migrated faces, the data-shaped
-//! members staying link-bound and unknown bare). `--no-ambient` checks
-//! the files alone — for self-contained packages whose declarations
-//! would collide with the ambient's single namespace.
+//! The package is the stdlib ambient plus the files given: the merged
+//! composition (ds-stdlib) registers as a package member before the
+//! user's files — the one composition every front end serves — so the
+//! @std faces and the migrated members resolve bare exactly as an entry
+//! script session of `ds run` resolves them (no import needed for any
+//! ambient name). `--no-ambient` checks the files alone — for
+//! self-contained packages whose declarations would collide with the
+//! ambient's single namespace.
 //!
 //! Fatality scoping mirrors the conformance gate
 //! ([`ds_check::corpus`]): in a file carrying the corpus `// items:`
@@ -78,12 +78,11 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     if !args.no_ambient {
         // The ambient is the package's first member: one namespace,
         // its declarations before the user's in collection order. The
-        // registration is the session composition — the run path's
-        // implicit-resolution shape — so a bare use of a migrated @std
-        // face checks clean without an import row, matching `ds run`
-        // over the same file, while the data-shaped members stay
-        // link-bound (a declaring graph's import binds them).
-        files.push(db.add_file(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SESSION_SOURCE));
+        // registration is the merged composition — the one shape every
+        // front end serves, the run path's included — so a bare use of
+        // any migrated @std name checks clean without an import row,
+        // matching `ds run` over the same file.
+        files.push(db.add_file(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE));
     }
     for path in &args.files {
         let source =

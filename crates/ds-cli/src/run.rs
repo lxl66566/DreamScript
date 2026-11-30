@@ -161,8 +161,8 @@ pub(crate) fn run_test_entry(
     let name = module.name().to_owned();
     let function_count = module.functions().len();
     // the walk persists no dep `.dsi`: the test fold keys over the
-    // session shape, so the prefix tier's readers (whose probes fold
-    // the package shape) would never serve those files
+    // script session's ambient shape, so the prefix tier's readers
+    // (whose probes fold the package shape) would never serve those files
     let vm = install_package_root(module, graph, cache, None, &name, function_count)?;
     let mut prepared = PreparedRun { vm, name, verdicts };
     prepared.vm.set_argv(Vec::new());
@@ -447,7 +447,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
         let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_else(no_verdicts);
         return run_cached_package(module, verdicts, graph, &cache);
     }
-    // the same dep identities, artifact pins, and session shape key the
+    // the same dep identities, artifact pins, and ambient shape key the
     // prefix tier: a prefix linked against a dep's old content never
     // serves a new resolution
     let prefix = crate::dsi_cache::PrefixCache::discover_linked(

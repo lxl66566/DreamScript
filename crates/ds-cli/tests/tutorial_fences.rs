@@ -10,8 +10,8 @@
 //! ```text
 //! === values-and-bindings/1 run
 //! draws differ true
-//! === control-flow/1 refused
-//! DS2004
+//! === modules-and-script-mode/2 refused
+//! DS4019
 //! ```
 //!
 //! A `run` block is the fence's exact stdout. A `refused` block is the
@@ -21,6 +21,16 @@
 //! does a golden entry without a matching fence, so the tutorial stays
 //! the single source of the snippets rather than a corpus duplicate. A
 //! deliberate change re-pins the blocks the failure report prints.
+//!
+//! The fence info string carries the one marker the gate reads: the
+//! `refuses` token (the fence header spelled as the `ts` language beside
+//! `refuses`) declares the fence's refusal deliberate pedagogy (a
+//! declaration showcase that lowers no `main`, an error the prose walks
+//! through). The marker is asserted, not decorative: an unmarked fence
+//! must run — its refusal is broken content — and a marked fence must
+//! refuse — a deliberate refusal that runs means the pedagogy drifted.
+//! Every refused golden block therefore sits behind a marked fence, so a
+//! reader can tell the fences meant to fail from the fences that broke.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,6 +69,9 @@ struct Fence {
     line: usize,
     /// The fence body, newline-terminated.
     source: String,
+    /// The info string spelled the `refuses` marker: the fence's refusal
+    /// is deliberate pedagogy, never broken content.
+    deliberate: bool,
 }
 
 impl Fence {
@@ -87,7 +100,8 @@ fn fences(tutorial: &str) -> Vec<Fence> {
             heading.trim().clone_into(&mut section);
             slug = slug_of(&section);
             ordinal = 0;
-        } else if lines[i].trim_end() == "```ts" {
+        } else if lines[i].trim_end() == "```ts" || lines[i].trim_end() == "```ts refuses" {
+            let deliberate = lines[i].trim_end() == "```ts refuses";
             let start = i + 1;
             let end = start
                 + lines[start..]
@@ -101,6 +115,7 @@ fn fences(tutorial: &str) -> Vec<Fence> {
                 ordinal,
                 line: start,
                 source: lines[start..end].join("\n") + "\n",
+                deliberate,
             });
             i = end;
         }
@@ -275,6 +290,26 @@ fn every_tutorial_fence_answers_its_pinned_outcome() {
         let key = fence.key();
         covered.insert(key.clone());
         let block = format!("=== {key} {kind}\n{body}");
+        // the marker is the truth gate beside the golden: an unmarked
+        // fence runs, a marked fence refuses — anything else is broken
+        // content or drifted pedagogy, whichever message names
+        let deliberate_holds = if fence.deliberate { kind == "refused" } else { kind == "run" };
+        if !deliberate_holds {
+            drift.push(format!(
+                "{}: {}",
+                fence.at(),
+                if fence.deliberate {
+                    "the fence marked `refuses` ran clean; the pedagogy drifted, so unmark it or \
+                     restore the refusal"
+                        .to_owned()
+                } else {
+                    "the unmarked fence refused, so the content is broken: fix the snippet, or \
+                     mark a deliberate refusal with the ```ts refuses info string"
+                        .to_owned()
+                },
+            ));
+            continue;
+        }
         match pinned.get(&key) {
             Some((pinned_kind, pinned_body)) if pinned_kind == kind && pinned_body == &body => {},
             _ => drift.push(format!(

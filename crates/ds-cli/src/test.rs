@@ -133,7 +133,7 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
 /// One test's run: the root's package graph (a manifest root resolves
 /// exactly like `ds run` beside it, a manifest-free root the implicit
 /// `@std` graph), the composed members, the script-mode caches over the
-/// same keys a package run of the graph composes (the session shape the
+/// same keys a package run of the graph composes (the ambient shape the
 /// test compile registers — its `script` flag rides the ambient and the
 /// fold alike), then the cached artifact or the fresh compile through
 /// the deps-first walk. All output prints live; the exit code is the

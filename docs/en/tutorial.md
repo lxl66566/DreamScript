@@ -46,7 +46,7 @@ Equality is one structural `==` over all data, never overloadable; no `===` exis
 
 Declarations are nominal: every `tag`, `struct`, and `enum` has identity. Types are sets — unions `a | b`, intersections `a & b`, differences `a - b` over nominal atoms — where an intersection keeps the most precise member's layout and a difference erases entirely. `never` is the bottom type: the ambient zero-case enum, the empty set of the algebra, absorbed by every union it joins and the return type of a call that yields no value. Aliases never declare cases; payload cases live only in enum blocks.
 
-```ts
+```ts refuses
 struct bad_port { got: int }
 struct page { url: string, body: string }
 struct user { name: string, age: int }
@@ -59,7 +59,10 @@ The ambient predeclares the fallible-read taxonomy — `io_err` and `net_err` as
 Construction is fixed per declaration: structs brace form only, enum cases call form only, unit tags bare, cross-spellings checker errors, and struct braces support punning.
 
 ```ts
-timeout                                    // unit tag: bare
+struct page { url: string, body: string }
+enum parse_error { bad_number(string), missing_field(string) }
+
+none                                       // unit tag: bare
 bad_number("nan")                          // enum case: call form only
 page { url: "https://ds.dev", body: "" }   // struct: brace form only
 const url = "https://ds.dev"
@@ -70,7 +73,8 @@ const home = page { url, body: "" }        // punning: the field fills from the 
 
 Narrowing is `is`, Kotlin-shaped and never identity comparison, its right side a type expression, so `|` and `&` are legal there; refinement narrows monotonically through `is` tests, none tests, and match arms, resetting at assignment.
 
-```ts
+```ts refuses
+struct bad_port { got: int }
 tag doc_null
 struct doc_num { value: int }
 struct doc_obj { fields: map[string, doc] }
@@ -112,7 +116,7 @@ const c = apply((x: int) => x * k, 4)    // a capturing closure fills the same s
 const raised = [1, 2].map(inc)           // one combinator parameter, every callable
 ```
 
-```ts
+```ts refuses
 var hits = 0
 const counted = {
   const bump = () => { hits = hits + 1 }   // capturing the var moves it into the closure
@@ -145,12 +149,16 @@ const t = twice { k + 11 }        // trailing block: the written trailing lambda
 Every block opens with a visible token; statements are newline-terminated with no semicolons; trailing commas are allowed everywhere; `if` and `match` are expressions.
 
 ```ts
+const a = 3
+const b = 9
 const m = if a >= b { a } else { b }
 ```
 
 `match` is Rust-shaped: arms `pat => expr` separated by commas or newlines, guards `pat if cond`, or-patterns `a | b`, destructuring bindings, and `_`. A struct pattern tests its literal fields in place and binds the rest (`point { x: 1, y }`), an enum case arm tests and binds its payload the same way, and a failed test or guard slides to the next arm, so a can-fail arm needs a settling arm or a catchall. Exhaustiveness is checked by tag identity over the set algebra ("missing: timeout | refused"); a tuple scrutinee carrying a union element refuses at lowering.
 
-```ts
+```ts refuses
+enum parse_error { bad_number(string), missing_field(string) }
+
 fn parse_age(s: string) -> int | parse_error {
   match s.trim().parse_int() {
     parse_err => bad_number(s),
@@ -196,6 +204,8 @@ Precedence is one frozen C-family table, never extended, with no user-defined op
 Expected failures are union members of return types: storable data, one predicted branch in the VM, no exception machinery. `?` propagates, returning early on members outside the ok-type with checked containment (the enclosing return union must contain the propagated member).
 
 ```ts
+enum parse_error { bad_number(string), missing_field(string) }
+
 fn parse_config(text: string) -> config | parse_error { config { host: text, port: none, retries: 3 } }
 fn load_config(path: string) -> config | io_err | parse_error {
   const text = read_file(path)?          // non-members of config return early
@@ -211,6 +221,14 @@ Every path-face spelling answers the union: `read_file(path)` `string | io_err`,
 `.err(h)` and `.ok(h)` are set-difference-typed handlers: the result type is the incoming union minus what the handler covers. An un-annotated handler parameter takes the handled members' type, so a handler that uses its parameter at the handled type needs no annotation and an identity handler may drop it.
 
 ```ts
+enum parse_error { bad_number(string), missing_field(string) }
+
+fn parse_config(text: string) -> config | parse_error { config { host: text, port: none, retries: 3 } }
+fn load_config(path: string) -> config | io_err | parse_error {
+  const text = read_file(path)?
+  parse_config(text)?
+}
+
 const cfg = load_config("app.cfg").err((e) => config { host: "localhost", port: none, retries: 3 })
 // result type: (config | io_err | parse_error) - (io_err | parse_error) == config
 const port = cfg.port.unwrap_or(8080)                       // int? -> int, eager fallback
@@ -276,6 +294,8 @@ Assignment into a place is sugar over that one channel: `p.x = v`, a nested fiel
 Collections are linear-mutable copy-on-write: mutating calls take an exclusive window over the receiver and reuse it in place if and only if it is uniquely owned. Exclusivity is by spelling: a mutating call's receiver is a `var` binding or a fresh value, and a `const` receiver is a compile error. Functional updates (`map`, `filter`, `reduce` and friends) copy only when their source is aliased, a perf note and never an error; persistent structures are ordinary library types, `bytes`/`vec` the unboxed unique members. A record element is one unit: the checked `get` answers `t | none` whole, fields project out, and the copy closes move whole spans.
 
 ```ts
+struct user { name: string, age: int }
+
 var club = list[user]()
 club.push(user { name: "ada", age: 45 })                       // the whole span lands in place
 club.push(user { name: "bob", age: 15 })
@@ -309,7 +329,24 @@ println(csv.split(',').join("|"))      // the list's separator member
 ```
 
 ```ts
-// rows: list[entry]
+struct user { name: string, age: int }
+enum parse_error { bad_number(string), missing_field(string) }
+
+fn parse_user(row: map[string, string]) -> user | parse_error {
+  const name = row.get("name").ok_or(missing_field("name"))?
+  const age_text = row.get("age").ok_or(missing_field("age"))?
+  const parsed = age_text.parse_int()
+  if parsed is parse_err {
+    bad_number(age_text)
+  } else {
+    user { name, age: parsed }
+  }
+}
+
+var ada = map[string, string]()
+ada["name"] = "ada"
+ada["age"] = "45"
+const rows = [ada]                       // rows: the decoded csv rows
 var users = list[user]()
 var errors = list[parse_error]()
 for r in rows.map(parse_user) {
@@ -381,7 +418,7 @@ An impl may carry a name — `impl renderable for report as compact` — and the
 
 Generics carry one clause — `[t: c]` on functions, `[t]` on types — and every generic function exists once in bytecode: call sites pass evidence words (statically resolved instances or runtime slots behind inline caches), and the JIT may specialize lazily. Dispatch comes from types and the set algebra, never declaration order or priority; no HKT, no GATs.
 
-```ts
+```ts refuses
 struct stack[t] { items: list[t] }
 fn push[t: ~Copyable](s: stack[t], x: t) -> stack[t] { stack { items: s.items.cons(x) } }
 ```
@@ -464,7 +501,7 @@ A package's `tests/` directory holds its tests: each `.ds` file is an independen
 
 A line-initial `##` at top level separates blocks (the rest of the line is free text); definitions are order-independent, and a file without separators is one block. `///` is a doc comment attaching to the next definition, member or field included; `//` is the ordinary comment.
 
-```ts
+```ts refuses
 ## state
 
 tag disk_full
@@ -479,7 +516,7 @@ Visibility is private by default; `pub(pkg)` opens package-wide (tests included)
 
 Imports are symbol-selective, aliasable, and conditional per target, unified on the sigil form, and a `pub import` row is a re-export:
 
-```ts
+```ts refuses
 import @std/csv (reader)
 import acme/pipeline/schema (entry, parse_row)
 import acme/pipeline/io as pio
@@ -487,11 +524,11 @@ import acme/pipeline/fs if os == "windows"
 pub import @deep (base, base as origin, step, unit)
 ```
 
-A pub row's bound selections join the package's export surface under the names the row bound (alias included), a dependent binding them like the package's own exports, while a private row's binding stays internal. A condition names the `os` or `arch` key against one lowercase target-triple word and evaluates against the compiler's own target when the import is read: a false condition leaves the import out on that target (no link, no bindings), a condition outside the vocabulary refuses (DS4024). Refusals: a selectionless `pub import` re-exports nothing, `pub(pkg)` names nothing on an import, and `pub import @std` refuses — the merged-ambient reading binds the compile's own names, never import-bound ones.
+A pub row's bound selections join the package's export surface under the names the row bound (alias included), a dependent binding them like the package's own exports, while a private row's binding stays internal. A condition names the `os` or `arch` key against one lowercase target-triple word and evaluates against the compiler's own target when the import is read: a false condition leaves the import out on that target (no link, no bindings), a condition outside the vocabulary refuses (DS4024). Refusals: a selectionless `pub import` re-exports nothing, `pub(pkg)` names nothing on an import, and `pub import @std` refuses — the merged ambient binds the compile's own names, never import-bound ones.
 
 Script mode is zero-config: `ds run script.ds` compiles and runs the entry file, and a `ds.pkg` beside it makes the run a package run over the content-addressed store (`$DS_CACHE/pkg`). `$DS_REGISTRY` names a registry, a local index root or a git remote URL (`https://...`, `file://...`), whose verified fetch fills the store's misses; `ds save <pkg-root>` installs a working-tree package into the store.
 
-```ts
+```ts refuses
 import @std/csv
 
 fn greet(row: entry) -> string {
@@ -507,7 +544,7 @@ for row in rows {
 }
 ```
 
-`ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (the ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, and the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, and a union body among them), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021). `@std` is itself a package split between the shrunk core and the members moved into its own ds source (the json face, the demo residue, and the bodied PRNG and fork-join seams); the collection member tier, the string face, the format family, the zero-copy view, the race triple, and the ordering pair are the core's own member tiers: a graph declaring the dep compiles over the core and binds the linked face (`parse_json`, `urls`, `rand`), while a graph without the dep keeps the merged-ambient reading that `ds check`, the REPL, `ds dev`, and the LSP ride. A manifest-free script takes the declaring-graph discipline implicitly over the run path: `ds run`/`ds build` resolve the default bundle ahead of the compile, so a bare `config` — the extraction example above included — refuses as unknown over the core, and the bare stem form `import @std (...)` is the spelling that runs; the csv row above parses under the merged sessions with its `reader` use unresolved, while a run refuses at the import itself, naming the member the bundle does not carry.
+`ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (the ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, and the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, and a union body among them), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021). `@std` is itself a package split between the shrunk core and the members moved into its own ds source (the json face, the demo residue, and the bodied PRNG and fork-join seams); the collection member tier, the string face, the format family, the zero-copy view, the race triple, and the ordering pair are the core's own member tiers: a package compile whose graph declares the dep registers the shrunk core and binds the linked face through its `@std` imports, while every entry session — `ds run`, `ds check`, `ds dev`, the REPL, and the LSP — composes the merged ambient, the one reading where every migrated name (`config` included, the extraction example above) resolves bare and `import @std (...)` binds the ambient's own defs. `ds run`/`ds build` resolve the default bundle ahead of the compile either way; the csv row above refuses at the import itself in every front end, naming the member the bundle does not carry.
 
 `ds repl` appends declarations as their own blocks and folds statements into a REPL-owned `main`, each submission printing the value, its inferred type, and its effect row. The frame parks between submissions and resumes at the new statement, so prior statements run once; a trapping line rolls back without committing, its deinit-carrying bindings firing once on the drain. `:drop <name>` fires one live binding's deinit, `:reset` clears the session, `:quit` leaves.
 

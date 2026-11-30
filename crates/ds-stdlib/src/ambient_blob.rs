@@ -14,11 +14,10 @@
 //! against the requested shape's source and the decoded tree's file id
 //! before serving it; every caller falls back to a fresh parse on any
 //! error, so the blob is a pure cache, never correctness-load-bearing.
-//! The drift gates (`ambient_blob_matches_a_fresh_expansion` and
-//! `the_session_blob_matches_a_fresh_expansion`) re-serialize a fresh
-//! parse-then-expansion and compare bytes, so any grammar, conversion,
-//! expansion, or format change that alters a tree fails the suite until
-//! the example regenerates the artifacts.
+//! The drift gate (`ambient_blob_matches_a_fresh_expansion`)
+//! re-serializes a fresh parse-then-expansion and compares bytes, so
+//! any grammar, conversion, expansion, or format change that alters a
+//! tree fails the suite until the example regenerates the artifact.
 
 use ds_diag::FileId;
 use ds_mod::Hash128;
@@ -30,15 +29,10 @@ use crate::AmbientShape;
 /// expanded tree.
 static MERGED_BLOB: &[u8] = include_bytes!("ambient.ast");
 
-/// The session artifact: source-hash header plus the postcard-encoded
-/// expanded tree.
-static SESSION_BLOB: &[u8] = include_bytes!("ambient_session.ast");
-
 /// One shape's artifact bytes, or `None` for a shape with no artifact.
 fn blob(shape: AmbientShape) -> Option<&'static [u8]> {
     match shape {
         AmbientShape::Merged => Some(MERGED_BLOB),
-        AmbientShape::Session => Some(SESSION_BLOB),
         AmbientShape::Core => None,
     }
 }
@@ -57,8 +51,6 @@ fn blob(shape: AmbientShape) -> Option<&'static [u8]> {
 /// cell, so a serve of one never decodes another's bytes.
 static MERGED_TREE: std::sync::OnceLock<Result<std::sync::Arc<Ast>, AmbientBlobError>> =
     std::sync::OnceLock::new();
-static SESSION_TREE: std::sync::OnceLock<Result<std::sync::Arc<Ast>, AmbientBlobError>> =
-    std::sync::OnceLock::new();
 
 /// The shape's tree cell, or `None` for a shape with no artifact.
 fn tree_cell(
@@ -66,7 +58,6 @@ fn tree_cell(
 ) -> Option<&'static std::sync::OnceLock<Result<std::sync::Arc<Ast>, AmbientBlobError>>> {
     match shape {
         AmbientShape::Merged => Some(&MERGED_TREE),
-        AmbientShape::Session => Some(&SESSION_TREE),
         AmbientShape::Core => None,
     }
 }
@@ -196,14 +187,6 @@ mod tests {
     #[test]
     fn ambient_blob_matches_a_fresh_expansion() {
         assert_blob_matches_a_fresh_expansion(AmbientShape::Merged, MERGED_BLOB);
-    }
-
-    /// The session artifact must be the session composition's tree: the
-    /// entry-session tiers serve it, and a stale twin silently returns
-    /// every session compile to the fresh parse.
-    #[test]
-    fn the_session_blob_matches_a_fresh_expansion() {
-        assert_blob_matches_a_fresh_expansion(AmbientShape::Session, SESSION_BLOB);
     }
 
     /// A shape with no artifact answers `Unshipped`: the blob tier never

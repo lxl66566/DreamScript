@@ -111,8 +111,8 @@ fn the_bare_spellings_run_through_a_bare_script() {
     fs::remove_dir_all(file.parent().expect("the temp dir")).expect("the temp tree removes");
 }
 
-/// The same session shape builds: `ds build` of the bare script lowers
-/// the session composition's pair into the artifact.
+/// The same ambient shape builds: `ds build` of the bare script lowers
+/// the merged composition's pair into the artifact.
 #[test]
 fn the_bare_spellings_build_through_a_bare_script() {
     let file = script("build", PAIR_MAIN);

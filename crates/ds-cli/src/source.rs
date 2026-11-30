@@ -711,28 +711,24 @@ fn compile_text(
     // after it, in order. The reserved `@std` package's own member
     // compile registers none — the package carries the ambient core as
     // its first member, so the ambient beside it would duplicate every
-    // face. The ambient's shape follows the session before the graph: a
-    // package compile whose graph resolved `@std` registers the shrunk
-    // core (the migrated members bind through the linked surface, so a
-    // selection's name stays free), while an entry script session — the
-    // manifest-free run over the implicit `@std` graph — composes the
-    // @std bodied members back beside the core (the run path's implicit
-    // resolution: the bare load-bearing migrated names resolve and
-    // lower, the data-shaped members staying bound through the link),
-    // and every undeclaring registration serves the merged source as
-    // ever — the un-merge's reading switch, the undeclaring side
-    // byte-stable.
+    // face. One composition everywhere: an entry script session — the
+    // manifest-free run over the implicit `@std` graph — and every
+    // undeclaring registration serve the merged source (the run path's
+    // implicit resolution and `ds check`'s, the REPL's, and the LSP's
+    // registration alike: the bare migrated names resolve and lower,
+    // the linked `@std` selections binding the ambient's own shared
+    // defs), while a package compile whose graph resolved `@std`
+    // registers the shrunk core (the migrated members bind through the
+    // linked surface, so a selection's name stays free).
     let mut ids = Vec::new();
     let std_pkg = inputs.name == ds_stdlib::STD_PACKAGE_NAME;
     let std_declared = graph.is_some_and(crate::package::Graph::declares_std);
     // The one shape pick: every registration and every ambient tier below
     // reads this value, so a tier cannot key on a text it was not handed.
-    let shape = if !std_declared {
-        ds_stdlib::AmbientShape::Merged
-    } else if script {
-        ds_stdlib::AmbientShape::Session
-    } else {
+    let shape = if std_declared && !script {
         ds_stdlib::AmbientShape::Core
+    } else {
+        ds_stdlib::AmbientShape::Merged
     };
     let ambient_source = shape.source();
     let ambient_files = usize::from(!no_ambient && !std_pkg);
@@ -1461,14 +1457,13 @@ mod tests {
         assert_eq!(served_out, fresh_out, "the runs must print identically");
     }
 
-    /// The session shape's blob tier serves a cold script compile: the
-    /// ambient tree arrives pre-expanded from the checked-in session
-    /// artifact (the drift twin pins that artifact to the session text),
-    /// while the `.dsi` prefix tier — keyed on the merged tables — stays
-    /// unserved. A core-shaped registration over the same graph takes no
-    /// blob and parses fresh.
+    /// The merged shape's blob tier serves a cold script compile: the
+    /// ambient tree arrives pre-expanded from the checked-in merged
+    /// artifact, and the `.dsi` prefix tier — keyed on the same merged
+    /// tables — serves beside it. A core-shaped registration over the
+    /// same graph takes no blob and parses fresh.
     #[test]
-    fn a_cold_script_session_serves_the_session_tree() {
+    fn a_cold_script_session_serves_the_merged_tree() {
         let graph = crate::package::implicit_std_graph();
         let identities = crate::package::implicit_std_identities();
         let compile = |script: bool| {
@@ -1491,9 +1486,9 @@ mod tests {
             .expect("the session gate compiles")
         };
         assert_eq!(
-            ds_stdlib::AmbientShape::of(ds_stdlib::AMBIENT_SESSION_SOURCE),
-            Some(ds_stdlib::AmbientShape::Session),
-            "the script session's text names the session shape"
+            ds_stdlib::AmbientShape::of(ds_stdlib::AMBIENT_SOURCE),
+            Some(ds_stdlib::AmbientShape::Merged),
+            "the script session's text names the merged shape"
         );
         let served = compile(true);
         assert!(
@@ -1501,7 +1496,7 @@ mod tests {
             "the cold script session serves the pre-expanded ambient tree"
         );
         assert!(
-            !served.served.prefix,
+            served.served.prefix,
             "the checked-in prefix pins the merged tables"
         );
         let core = compile(false);

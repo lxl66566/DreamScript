@@ -67,7 +67,7 @@ pub fn build(args: &BuildArgs) -> Result<()> {
 }
 
 /// One root compile over a resolved graph: the same dep identities,
-/// artifact pins, and session shape key the prefix tier, and `script`
+/// artifact pins, and ambient shape key the prefix tier, and `script`
 /// picks the root's parse (the manifest-free source folds its top-level
 /// statements, a manifest root keeps the member grammar).
 fn build_root(
@@ -92,7 +92,7 @@ fn build_root(
 /// compile demanded, stored under the graph-free fold a bare built
 /// artifact's walk consumes, so `ds build` then `ds run app.dsmod` is
 /// self-contained under one compiler build. The entry-script build's
-/// session shape writes nothing — no bare walk derives that shape, the
+/// own shape writes nothing — no bare walk derives the script fold, the
 /// artifacts would be dead files.
 fn fill_shared_dep_tier(graph: &package::Graph, no_ambient: bool) {
     let pins = graph.artifact_pins();

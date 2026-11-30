@@ -24,13 +24,8 @@ enum cfg_err {
   bad_port { got: int }
 }
 
-// the config record, file-owned since the demo residue left the
-// ambient (a declaring graph binds the @std member through its link)
-struct config {
-  host: string
-  port: int?
-  retries: int
-}
+// the config record rides the merged ambient's own (host, the optional
+// port, the retry budget)
 
 // the config fallback's seams, file-owned since the ambient shed its dead
 // declarations (no native answers these callees; the uses keep their

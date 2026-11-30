@@ -173,10 +173,10 @@ pub const AMBIENT_FILE: &str = "std/ambient.ds";
 /// member the library-boundary un-merge has not migrated yet. A package
 /// compile whose graph resolved the reserved `@std` package registers
 /// this text as its ambient, so the migrated members bind through the
-/// linked surface alone; an entry session composes the
-/// [`BODIED_SOURCE`] members back ([`AMBIENT_SESSION_SOURCE`] — the
-/// run path, `ds check`, and the LSP alike), and every undeclaring
-/// package registration serves the merged [`AMBIENT_SOURCE`].
+/// linked surface alone; every entry session — the run path, `ds
+/// check`, the REPL, and the LSP alike — composes the merged
+/// [`AMBIENT_SOURCE`], and an undeclaring registration serves the same
+/// merged text.
 pub const AMBIENT_CORE_SOURCE: &str = include_str!("ambient.ds");
 
 /// The migrated `@std` members' file name inside the default package:
@@ -186,8 +186,10 @@ pub const STD_MEMBERS_FILE: &str = "std/std_members.ds";
 
 /// The migrated `@std` members' text: the data-shaped declarations that
 /// left the ambient core and live in the reserved package's own ds
-/// source, bindable through the linked surface alone (no session
-/// composes them back — ambient data values do not lower).
+/// source. A declaring graph's compile binds them through the linked
+/// surface alone; every entry session composes the same text back as
+/// part of the merged ambient (ambient data values never lower, so the
+/// composition stays a declarations-only namespace).
 pub const STD_MEMBERS_SOURCE: &str = include_str!("std_members.ds");
 
 /// The `@std` bodied members' file name inside the default package: the
@@ -198,10 +200,11 @@ pub const STD_MEMBERS_SOURCE: &str = include_str!("std_members.ds");
 /// scarcity audit's first std gap — the later bodied migrations' home.
 pub const BODIED_FILE: &str = "std/bodied.ds";
 
-/// The `@std` bodied members' text: the one shape a linked call surface
-/// binds and the one a session composes back beside the shrunk core
-/// (the bodies lower as ambient bodies, keeping the bare spellings
-/// resolving and running for every entry script session).
+/// The `@std` bodied members' text: the shape a linked call surface
+/// binds and the one every entry session composes back inside the
+/// merged ambient (the bodies lower as ambient bodies, keeping the
+/// bare spellings resolving and running for every entry script
+/// session).
 pub const BODIED_SOURCE: &str = include_str!("bodied.ds");
 
 /// The `@std` json face's file name: the typed value family over the
@@ -214,18 +217,17 @@ pub const BODIED_SOURCE: &str = include_str!("bodied.ds");
 pub const JSON_FILE: &str = "std/json.ds";
 
 /// The `@std` json face's text: the ds source that lived at the ambient
-/// core's tail, now the reserved package's own source. Both composing
-/// readings fold it back (the merged source and the entry script
-/// session's — the bare spellings and the derive walks stay
-/// load-bearing), so the migration is invisible to every undeclaring
-/// registration while a declaring graph binds the face through the
-/// linked surface alone.
+/// core's tail, now the reserved package's own source. The merged
+/// composition folds it back (the bare spellings and the derive walks
+/// stay load-bearing), so the migration is invisible to every
+/// undeclaring and entry-session registration while a declaring graph
+/// binds the face through the linked surface alone.
 pub const JSON_SOURCE: &str = include_str!("json.ds");
 
 /// The @std serialization driver face's file name: the two traits every
 /// format driver implements over its document type, the derive
 /// synthesis's closed target. Rides as the bundle's own member and
-/// composes last in both ambient readings (a tail append — the mint
+/// composes into the merged ambient (a tail append — the mint
 /// order of existing declarations stays untouched).
 pub const CODEC_FILE: &str = "std/codec.ds";
 
@@ -238,12 +240,12 @@ pub const CODEC_SOURCE: &str = include_str!("codec.ds");
 /// — the pure civil-from-days walk over the proleptic Gregorian rules,
 /// the local composition over the ambient's `utc_offset` op, and the
 /// fixed-shape ISO spelling. Rides as the bundle's own member and
-/// composes last in both ambient readings (a tail append — the mint
+/// composes into the merged ambient (a tail append — the mint
 /// order of existing declarations stays untouched).
 pub const DATETIME_FILE: &str = "std/datetime.ds";
 
-/// The @std datetime face's text: the one shape both the linked
-/// surface binds and the session composes back, its only world touch
+/// The @std datetime face's text: the face both the linked surface
+/// binds and the merged ambient composes back, its only world touch
 /// the ambient-declared `utc_offset` extern.
 pub const DATETIME_SOURCE: &str = include_str!("datetime.ds");
 
@@ -268,34 +270,16 @@ pub const ERROR_SOURCE: &str = include_str!("error.ds");
 pub const BUNDLE_CORE_SOURCE: &str =
     concat!(include_str!("ambient.ds"), "\n", include_str!("json.ds"));
 
-/// The session composition's ambient text: the shrunk core with the
-/// @std json face and the bodied members composed after it — the
-/// implicit resolution every entry-session registration serves (`ds
-/// run`/`ds build` over the implicit `@std` graph, the `ds check`
-/// driver, and the LSP session), holding the bare load-bearing migrated
-/// names alive (the json spellings and the derive walks included) while
-/// the data-shaped members stay bound through the linked surface. The merged
-/// [`AMBIENT_SOURCE`] serves every undeclaring package registration.
-pub const AMBIENT_SESSION_SOURCE: &str = concat!(
-    include_str!("ambient.ds"),
-    "\n",
-    include_str!("json.ds"),
-    "\n",
-    include_str!("bodied.ds"),
-    "\n",
-    include_str!("codec.ds"),
-    "\n",
-    include_str!("datetime.ds"),
-    "\n",
-    include_str!("error.ds")
-);
-
-/// The ambient package member's text: the stdlib's checked declarations. The merged reading —
-/// stdlib surface. The merged reading — the core composed with the
-/// migrated @std json face, the members, and the bodied members after
-/// it, so the sources are one namespace and every undeclaring
-/// registration keeps the exact pre-un-merge surface.
-/// Register it as a package member before the user's files.
+/// The ambient package member's text: the stdlib's checked declarations,
+/// the one composition every front end registers — the core composed
+/// with the migrated @std json face, the members, and the bodied
+/// members after it, so the sources are one namespace and every entry
+/// session (the run path, `ds check`, the REPL, the LSP) and every
+/// undeclaring registration keeps the exact pre-un-merge surface. A
+/// declaring graph's package compile registers the shrunk
+/// [`AMBIENT_CORE_SOURCE`] instead, the migrated members binding
+/// through the linked surface. Register it as a package member before
+/// the user's files.
 pub const AMBIENT_SOURCE: &str = concat!(
     include_str!("ambient.ds"),
     "\n",
@@ -312,18 +296,14 @@ pub const AMBIENT_SOURCE: &str = concat!(
     include_str!("error.ds")
 );
 
-/// The three ambient compositions a registration serves: the one table
+/// The two ambient compositions a registration serves: the one table
 /// the shape rule reads. A registration's text names its shape, and
 /// every artifact tier keys on [`Self::source`]'s hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AmbientShape {
-    /// The undeclaring registration's composition, carrying the migrated
-    /// members inline.
+    /// The entry session's and the undeclaring registration's
+    /// composition, carrying the migrated members inline.
     Merged,
-    /// The entry session's composition: the core and the bodied
-    /// members, the data-shaped members bound through the linked
-    /// surface.
-    Session,
     /// A declaring package compile's composition: the shrunk core
     /// alone.
     Core,
@@ -335,16 +315,15 @@ impl AmbientShape {
     pub fn source(self) -> &'static str {
         match self {
             Self::Merged => AMBIENT_SOURCE,
-            Self::Session => AMBIENT_SESSION_SOURCE,
             Self::Core => AMBIENT_CORE_SOURCE,
         }
     }
 
     /// The shape one registered ambient text names: exactly one of the
-    /// three compositions.
+    /// two compositions.
     #[must_use]
     pub fn of(text: &str) -> Option<Self> {
-        [Self::Merged, Self::Session, Self::Core]
+        [Self::Merged, Self::Core]
             .into_iter()
             .find(|shape| shape.source() == text)
     }
@@ -1326,116 +1305,39 @@ mod tests {
         }
     }
 
-    /// The two composing readings keep the load-bearing bare spellings:
-    /// the entry script session's composition (the core with the json
-    /// face and the bodied members back) keeps the bare
-    /// spellings resolving while the data-shaped members stay
-    /// link-bound, and the merged composition keeps the exact
-    /// pre-un-merge surface, the composition order the consts pin.
+    /// The one composition every front end registers keeps the
+    /// load-bearing spellings: the bare migrated names resolve, the
+    /// member tiers register, and the pooled pair stays off the
+    /// surface, the composition order the consts pin.
     #[test]
-    fn the_session_and_merged_readings_compose_the_migrated_names() {
-        // the entry script session's shape: the core with the bodied
-        // members composed back, the load-bearing bare spellings
-        // resolving while the data-shaped members stay link-bound
-        let mut session_files = ds_diag::Files::new();
-        let session = session_files.add_source(AMBIENT_FILE, AMBIENT_SESSION_SOURCE);
-        let session_ast =
-            ds_parse::parse(&session_files, session).expect("the session ambient parses");
-        let (session_package, _, session_diags) = ds_check::resolve_package(&[session_ast]);
+    fn the_merged_reading_composes_the_migrated_names() {
+        let mut files = ds_diag::Files::new();
+        let file = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
+        let ast = ds_parse::parse(&files, file).expect("the merged ambient parses");
+        let (package, _, diags) = ds_check::resolve_package(&[ast]);
         assert!(
-            session_diags.is_empty(),
-            "the session composition resolves clean: {session_diags:?}"
-        );
-        for name in ["enumerate", "take", "drop", "flatten", "sum", "fold", "zip"] {
-            assert!(
-                session_package.lookup_value(name).is_none(),
-                "the session composition retires the flat `{name}` (the member tier owns it)"
-            );
-        }
-        for name in ["max", "min"] {
-            assert!(
-                session_package.lookup_value(name).is_some(),
-                "the session composition resolves the generic `{name}`"
-            );
-        }
-        for name in [
-            "max",
-            "min",
-            "enumerate",
-            "take",
-            "drop",
-            "flatten",
-            "sum",
-            "fold",
-            "zip",
-        ] {
-            assert!(
-                session_package.method_candidates(name).next().is_some(),
-                "the session composition registers the `{name}` members"
-            );
-        }
-        for name in ["par_map", "par_reduce"] {
-            assert!(
-                session_package.lookup_value(name).is_none(),
-                "the session composition keeps the pooled `{name}` off the surface"
-            );
-        }
-        for name in ["rand", "rand_next", "rand_seed"] {
-            assert!(
-                session_package.lookup_value(name).is_some(),
-                "the session composition keeps the bare PRNG `{name}`"
-            );
-        }
-        assert!(
-            session_package.lookup_value("parse_json").is_some(),
-            "the session composition keeps the bare `parse_json` (the face composed back)"
-        );
-        assert!(
-            session_package.lookup_value("json_as_int").is_some(),
-            "the session composition keeps the bare typed readers (the derive walks stay              load-bearing)"
+            diags.is_empty(),
+            "the merged composition resolves clean: {diags:?}"
         );
         for name in ["row", "config", "response"] {
             assert!(
-                session_package.lookup_type(name).is_none(),
-                "`{name}` stays link-bound in the session shape"
-            );
-        }
-        for name in ["trim", "parse_int", "substring", "contains", "join"] {
-            assert!(
-                session_package.method_candidates(name).next().is_some(),
-                "the session composition registers the scalar tiers' `{name}` member"
-            );
-        }
-
-        // the merged reading every undeclaring registration serves: the
-        // composition carries every migrated name back, namespace-identical
-        let mut merged_files = ds_diag::Files::new();
-        let merged = merged_files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
-        let merged_ast = ds_parse::parse(&merged_files, merged).expect("the merged ambient parses");
-        let (merged_package, _, merged_diags) = ds_check::resolve_package(&[merged_ast]);
-        assert!(
-            merged_diags.is_empty(),
-            "the merged composition resolves clean: {merged_diags:?}"
-        );
-        for name in ["row", "config", "response"] {
-            assert!(
-                merged_package.lookup_type(name).is_some(),
-                "the merged reading keeps `{name}` (namespace-identical)"
+                package.lookup_type(name).is_some(),
+                "the merged reading keeps `{name}` (every front end composes it)"
             );
         }
         assert!(
-            merged_package.lookup_value("urls").is_some(),
+            package.lookup_value("urls").is_some(),
             "the merged reading keeps `urls`"
         );
         for name in ["enumerate", "take", "drop", "flatten", "sum"] {
             assert!(
-                merged_package.lookup_value(name).is_none(),
+                package.lookup_value(name).is_none(),
                 "the merged reading retires the flat `{name}` (the member tier owns it)"
             );
         }
         for name in ["max", "min"] {
             assert!(
-                merged_package.lookup_value(name).is_some(),
+                package.lookup_value(name).is_some(),
                 "the merged reading resolves the generic `{name}`"
             );
         }
@@ -1456,42 +1358,42 @@ mod tests {
             "concat",
         ] {
             assert!(
-                merged_package.method_candidates(name).next().is_some(),
+                package.method_candidates(name).next().is_some(),
                 "the merged reading registers the `{name}` members (namespace-identical)"
             );
         }
         for name in ["par_map", "par_reduce"] {
             assert!(
-                merged_package.lookup_value(name).is_none(),
+                package.lookup_value(name).is_none(),
                 "the merged reading keeps the pooled `{name}` off the surface"
             );
         }
         for name in ["rand", "rand_next", "rand_seed"] {
             assert!(
-                merged_package.lookup_value(name).is_some(),
+                package.lookup_value(name).is_some(),
                 "the merged reading keeps the PRNG `{name}` (namespace-identical)"
             );
         }
         for name in ["utc_datetime", "local_datetime", "datetime_str"] {
             assert!(
-                merged_package.lookup_value(name).is_some(),
+                package.lookup_value(name).is_some(),
                 "the merged reading keeps the datetime `{name}` (namespace-identical)"
             );
         }
         assert!(
-            merged_package.lookup_type("any_err").is_some(),
+            package.lookup_type("any_err").is_some(),
             "the merged reading keeps `any_err` (namespace-identical)"
         );
         assert!(
-            merged_package.lookup_type("box_err").is_some(),
+            package.lookup_type("box_err").is_some(),
             "the merged reading keeps `box_err` (namespace-identical)"
         );
         assert!(
-            merged_package.lookup_value("parse_json").is_some(),
+            package.lookup_value("parse_json").is_some(),
             "the merged reading keeps `parse_json` (namespace-identical)"
         );
         assert!(
-            merged_package.lookup_value("json_of_byte").is_some(),
+            package.lookup_value("json_of_byte").is_some(),
             "the merged reading keeps the typed writers (namespace-identical)"
         );
         for name in [
@@ -1505,28 +1407,13 @@ mod tests {
             "join",
         ] {
             assert!(
-                merged_package.method_candidates(name).next().is_some(),
+                package.method_candidates(name).next().is_some(),
                 "the merged reading registers the `{name}` member (namespace-identical)"
             );
         }
-        // the composition rules the consts pin: the session text is
-        // the core, the json face, the bodied file, the codec face,
-        // then the datetime face; the merged text the
-        // same with the members' file before the bodied one
-        let session_parts = [
-            AMBIENT_CORE_SOURCE,
-            JSON_SOURCE,
-            BODIED_SOURCE,
-            CODEC_SOURCE,
-            DATETIME_SOURCE,
-            ERROR_SOURCE,
-        ];
-        assert_eq!(
-            AMBIENT_SESSION_SOURCE,
-            session_parts.join("\n"),
-            "the session source is the core, the json file, the bodied file, then the codec face, \
-             then the error-box face, one newline between neighbors"
-        );
+        // the composition rule the const pins: the merged text is the
+        // core, the json face, the members' file, the bodied file,
+        // then the codec face, then the error-box face
         let merged_parts = [
             AMBIENT_CORE_SOURCE,
             JSON_SOURCE,

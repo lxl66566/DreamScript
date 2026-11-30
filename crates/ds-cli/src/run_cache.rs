@@ -91,20 +91,18 @@ pub(crate) const BUILD_ID: &str =
 /// The ambient identity a cache key folds over one graph's identities:
 /// the shrunk core's hash when the graph resolved the reserved `@std`
 /// package and the compile is package-shaped (the un-merge's ambient
-/// shape — those compiles register the core alone), the session
-/// composition's hash for an entry script session over a std-declaring
-/// graph (the core with the @std bodied members composed back), and the
-/// merged source's hash otherwise — `script` follows the same session
-/// rule the compile's ambient registration picks. The deps map and the
-/// session shape alone decide, so every discover path derives the same
-/// identity.
+/// shape — those compiles register the core alone), and the merged
+/// source's hash otherwise — every entry session composes the merged
+/// source, `script` following the same rule the compile's ambient
+/// registration picks. The deps map and the session shape alone decide,
+/// so every discover path derives the same identity.
 pub(crate) fn ambient_identity(identities: &BTreeMap<String, Hash128>, script: bool) -> Hash128 {
     let std_declared = identities.contains_key(ds_stdlib::STD_PACKAGE_NAME);
     Hash128::compute(
-        match (std_declared, script) {
-            (true, false) => ds_stdlib::AMBIENT_CORE_SOURCE,
-            (true, true) => ds_stdlib::AMBIENT_SESSION_SOURCE,
-            (false, _) => ds_stdlib::AMBIENT_SOURCE,
+        if std_declared && !script {
+            ds_stdlib::AMBIENT_CORE_SOURCE
+        } else {
+            ds_stdlib::AMBIENT_SOURCE
         }
         .as_bytes(),
     )
@@ -763,14 +761,14 @@ mod tests {
         );
     }
 
-    /// The session shape re-keys over a std-declaring graph: an entry
-    /// script session composes the @std members back (the merged
-    /// ambient's bodies lower into its module) while a package compile
-    /// lowers the shrunk core, so two compiles of the same members over
-    /// the same resolution never share a key — an artifact the merged
-    /// reading wrote never serves the core reading.
+    /// The ambient shape re-keys over a std-declaring graph: an entry
+    /// script session composes the merged ambient (its bodies lower
+    /// into its module) while a package compile lowers the shrunk
+    /// core, so two compiles of the same members over the same
+    /// resolution never share a key — an artifact the merged reading
+    /// wrote never serves the core reading.
     #[test]
-    fn the_session_shape_rekeys_over_a_std_declaring_graph() {
+    fn the_ambient_shape_rekeys_over_a_std_declaring_graph() {
         let source = Hash128::compute(b"fn main() -> () { }");
         let identities = BTreeMap::from([("@std".to_owned(), Hash128::compute(b"bundle"))]);
         let session = RunCache::discover_linked(false, false, &identities, &BTreeMap::new(), true);
@@ -778,7 +776,7 @@ mod tests {
         assert_ne!(
             session.key("app", source),
             package.key("app", source),
-            "the session composition is a bytecode input the key folds"
+            "the ambient composition is a bytecode input the key folds"
         );
     }
 

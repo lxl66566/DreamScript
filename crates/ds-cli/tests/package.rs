@@ -6437,19 +6437,19 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
 }
 
 /// The bare-specifier switch: a manifest-free script's implicit
-/// resolution treats `@std` like a declaring graph — the default bundle
-/// resolves ahead of the compile, the ambient the shrunk core, the
-/// script's selections binding through the linked surface — so the
-/// migrated shapes construct and read end to end over a plain script
-/// (the alias annotating a map construction, the optional-field record
-/// constructing and reading through the presence tag, the list const
-/// embedding its elements), the opaque name binds while its value uses
-/// keep the local spelling's lowering refusal, the @std path segments
-/// are real member selectors (a segment the bundle does not carry
-/// refusing), the warm run serves root and dep artifacts from the
-/// cache byte-identically, and the built artifact records `@std` at the
-/// bundle's member identity — the composed fold the declaring-graph
-/// writer records too.
+/// resolution composes the merged ambient — the default bundle resolves
+/// ahead of the compile and the script's selections bind the ambient's
+/// own defs — so the migrated type shapes construct and read end to end
+/// over a plain script (the alias annotating a map construction, the
+/// optional-field record constructing and reading through the presence
+/// tag), the ambient const `urls` keeps the honest value-side boundary
+/// (the name resolves bare, a value use refusing at the M3 contract),
+/// the opaque name binds while its value uses keep the local spelling's
+/// lowering refusal, the @std path segments are real member selectors (a
+/// segment the bundle does not carry refusing), the warm run serves root
+/// and dep artifacts from the cache byte-identically, and the built
+/// artifact records `@std` at the bundle's member identity — the
+/// composed fold the declaring-graph writer records too.
 #[test]
 fn a_plain_script_resolves_std_through_the_implicit_graph() {
     let work = temp_dir("std-script");
@@ -6459,7 +6459,7 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     fs::write(
         &script,
         concat!(
-            "import @std (row, config, response, urls)\n",
+            "import @std (row, config, response)\n",
             "\n",
             "fn main() -> () {\n",
             "  var rows: row = map[string, string]()\n",
@@ -6471,10 +6471,7 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
             "  } else {\n",
             "    println(\"port ${port}\")\n",
             "  }\n",
-            "  for u in urls {\n",
-            "    println(u)\n",
-            "  }\n",
-            "  println(\"${c.host} ${c.retries} ${rows.len()} ${urls.len()}\")\n",
+            "  println(\"${c.host} ${c.retries} ${rows.len()}\")\n",
             "}\n",
         ),
     )
@@ -6482,21 +6479,44 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     let entry = script.to_str().expect("temp path is UTF-8");
     let cache = work.join("cache");
 
-    // the migrated shapes bind through the linked surface over the
+    // the migrated type shapes bind the ambient's own defs over the
     // implicit resolution, answering exactly the declaring-graph bytes
     let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
     assert!(
         ok,
         "the implicit-resolution script run exits 0 (stderr: {err})"
     );
-    let expected = concat!(
-        "port 8080\n",
-        "https://ds.dev\n",
-        "https://example.org\n",
-        "localhost 3 1 2\n",
-        "",
+    let expected = concat!("port 8080\n", "localhost 3 1\n", "");
+    assert_eq!(out, expected, "the migrated shapes answer end to end");
+
+    // the ambient const's honest boundary: the name resolves bare under
+    // the merged ambient, and a value use refuses at the M3 contract
+    // (the ambient's data values never lower)
+    let urls_script = script_dir.join("urls.ds");
+    fs::write(
+        &urls_script,
+        concat!(
+            "import @std (urls)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  for u in urls {\n",
+            "    println(u)\n",
+            "  }\n",
+            "}\n",
+        ),
+    )
+    .expect("the urls script writes");
+    let (ok, urls_out, urls_err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        urls_script.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(!ok, "the ambient const's value use refuses");
+    assert_eq!(urls_out, "");
+    assert!(
+        urls_err.contains("outside the M3 lowering contract"),
+        "the refusal is the lowering contract's own (stderr: {urls_err})"
     );
-    assert_eq!(out, expected, "the four migrated shapes answer end to end");
 
     // the warm run serves the root and the @std dep member from the
     // cached artifacts, answering byte-identically
@@ -6583,12 +6603,9 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
 /// reading exactly as before the un-merge: the demo residue stays bare
 /// (a row-typed binding constructing through the map face, the config
 /// record), and an `@std` import's selections validate against the merged
-/// namespace (the opaque response names a merged declaration) — while
-/// the same source as a manifest-free script takes the implicit
-/// resolution instead (the bare-specifier switch): the ambient is the
-/// shrunk core, so the bare migrated names refuse as unknown types, the
-/// honest merged-reading differential the script-mode e2e pins end to
-/// end.
+/// namespace (the opaque response names a merged declaration) — and the
+/// same source as a manifest-free script answers identically, the one
+/// composition serving both readings.
 #[test]
 fn an_undeclaring_graph_keeps_the_merged_ambient_reading() {
     let work = temp_dir("std-merged");
@@ -6616,9 +6633,8 @@ fn an_undeclaring_graph_keeps_the_merged_ambient_reading() {
     );
 
     // the same source as a plain script (no manifest beside it) takes
-    // the implicit resolution: the ambient is the shrunk core, so the
-    // bare migrated names refuse as unknown types — the merged-reading
-    // differential
+    // the implicit resolution: the one merged composition serves both
+    // readings, so the answers agree byte for byte
     let script_dir = work.join("script");
     fs::create_dir_all(&script_dir).expect("the script dir creates");
     let script = script_dir.join("app.ds");
@@ -6628,15 +6644,13 @@ fn an_undeclaring_graph_keeps_the_merged_ambient_reading() {
         "--print-result",
         script.to_str().expect("UTF-8"),
     ]);
-    assert!(!ok, "the script run refuses the bare migrated names");
-    assert_eq!(script_out, "", "nothing executes");
     assert!(
-        err.contains("unknown struct `config`"),
-        "the refusal names the migrated-out record: {err}"
+        ok,
+        "the script run composes the same merged ambient (stderr: {err})"
     );
-    assert!(
-        err.contains("unknown type `row`"),
-        "the refusal names the migrated-out alias: {err}"
+    assert_eq!(
+        script_out, expected,
+        "the script answers the package's bytes"
     );
 
     fs::remove_dir_all(&work).expect("the temp tree removes");

@@ -1,9 +1,7 @@
-//! Regenerates the precompiled ambient AST artifacts: parses each
-//! shipped composition, runs the ds-check derive expansion over the tree,
-//! and writes `src/ambient.ast` and `src/ambient_session.ast` — the
-//! 16-byte source-hash header followed by the postcard-encoded expanded
-//! tree each `ambient_blob` cell embeds. Both artifacts are written by
-//! one run, so the pair never straddles a source edit. Expansion at
+//! Regenerates the precompiled ambient AST artifact: parses the merged
+//! composition, runs the ds-check derive expansion over the tree, and
+//! writes `src/ambient.ast` — the 16-byte source-hash header followed by
+//! the postcard-encoded expanded tree the `ambient_blob` cell embeds. Expansion at
 //! artifact build time is what lets the run path move the served tree
 //! through the expansion pass untouched. Run it after any change to an
 //! ambient member, the grammar, the AST shape, or the derive expansion;
@@ -16,7 +14,6 @@ use ds_stdlib::{AMBIENT_FILE, AmbientShape};
 
 fn main() {
     write(AmbientShape::Merged, "src/ambient.ast");
-    write(AmbientShape::Session, "src/ambient_session.ast");
 }
 
 /// Writes one shape's artifact under `src`.

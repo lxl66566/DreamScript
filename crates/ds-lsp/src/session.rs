@@ -61,10 +61,10 @@ impl Session {
     /// A session with the stdlib ambient registered as the package's
     /// first member: stdlib names resolve in every document, and
     /// the ambient's file id never gains a client URI. The registration
-    /// is the session composition — the run path's implicit-resolution
-    /// shape — so a bare use of a migrated @std face answers hover and
-    /// completion exactly as `ds run` resolves it, while the
-    /// data-shaped members stay link-bound and unknown bare.
+    /// is the merged composition — the one shape every front end
+    /// serves, the run path's included — so a bare use of any migrated
+    /// @std name answers hover and completion exactly as `ds run`
+    /// resolves it.
     #[cfg(test)]
     pub(super) fn new() -> Self {
         Self::with_linked(crate::no_surface())
@@ -72,7 +72,7 @@ impl Session {
 
     /// [`Session::new`] over the embedder's linked-surface provider.
     pub(super) fn with_linked(linked: SurfaceProvider) -> Self {
-        Self::with_ambient(linked, ds_stdlib::AMBIENT_SESSION_SOURCE)
+        Self::with_ambient(linked, ds_stdlib::AMBIENT_SOURCE)
     }
 
     /// A session over the shrunk ambient core: a declaring graph's
@@ -87,10 +87,10 @@ impl Session {
     }
 
     /// [`Session::with_linked`] over a chosen ambient registration: the
-    /// session composition the production registration serves (the run
-    /// path's implicit-resolution shape — the migrated faces resolve
-    /// bare, the data-shaped members staying link-bound), or the shrunk
-    /// core a declaring graph's registration takes.
+    /// merged composition the production registration serves (the run
+    /// path's implicit-resolution shape — every migrated name resolves
+    /// bare), or the shrunk core a declaring graph's registration
+    /// takes.
     fn with_ambient(linked: SurfaceProvider, ambient_source: &str) -> Self {
         let mut db = Db::with_declared_rows(ds_stdlib::declared_rows().clone())
             .with_world_caps(ds_stdlib::world_caps().clone());

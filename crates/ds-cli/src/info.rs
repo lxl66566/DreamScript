@@ -101,15 +101,12 @@ fn cached_surface(target: &Path) -> Option<String> {
     let mut files = Files::new();
     // the registration mirrors the run's session rule: a package
     // compile over a graph that resolved `@std` registers the shrunk
-    // core, an entry script session (the manifest-free target) the
-    // session composition, and every undeclaring registration the
-    // merged source
-    let ambient_source = if !identities.contains_key(ds_stdlib::STD_PACKAGE_NAME) {
-        ds_stdlib::AMBIENT_SOURCE
-    } else if script {
-        ds_stdlib::AMBIENT_SESSION_SOURCE
-    } else {
+    // core, and every entry session (the manifest-free target included)
+    // and undeclaring registration the merged source
+    let ambient_source = if identities.contains_key(ds_stdlib::STD_PACKAGE_NAME) && !script {
         ds_stdlib::AMBIENT_CORE_SOURCE
+    } else {
+        ds_stdlib::AMBIENT_SOURCE
     };
     let ambient = files.add_source(ds_stdlib::AMBIENT_FILE, ambient_source);
     let member = files.add_source(target.display().to_string(), &source);

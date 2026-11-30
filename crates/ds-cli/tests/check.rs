@@ -412,23 +412,19 @@ fn the_std_faces_resolve_implicitly_without_an_import_row() {
     assert_eq!(out.stdout, [] as [u8; 0]);
 }
 
-/// The data-shaped @std members stay link-bound under the session
-/// registration: a bare use is an unknown name at the check, the same
-/// boundary `ds run` serves over the implicit graph (a declaring
-/// graph's import row binds the member through the linked surface).
+/// The data-shaped @std members answer at the check: the merged
+/// composition every front end serves carries them, so a bare use
+/// resolves exactly as `ds run` resolves it over the implicit graph.
 #[test]
-fn the_std_data_members_stay_link_bound_at_the_check() {
+fn the_std_data_members_resolve_at_the_check() {
     let dir = support::guarded_dir("ds-cli-check-residue-");
     let path = dir.join("residue.ds");
     fs::write(&path, "fn probe(r: row) -> int {\n  1\n}\n").expect("the temp source writes");
     let out = ds_check(&["check", path.to_str().expect("temp path is UTF-8")]);
     let _ = fs::remove_dir_all(&dir);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(0));
     let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
-    assert!(
-        stderr.contains("unknown type `row`"),
-        "the bare residue use stays link-bound: {stderr}"
-    );
+    assert_eq!(stderr, "", "the bare residue use resolves: {stderr}");
 }
 
 /// A local alias naming a label the ambient trait table already holds

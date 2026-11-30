@@ -10,7 +10,6 @@
 // outcome: stage: typecheck
 // brief: stage: run
 // parse_error: stage: typecheck
-// config: stage: typecheck
 // parse_config: stage: typecheck
 // load_config: stage: typecheck
 // eager: stage: typecheck
@@ -58,13 +57,8 @@ fn brief(e: outcome) -> () {
 // the ambient's read_file signature
 tag parse_error
 
-// the config record, file-owned since the demo residue left the
-// ambient (a declaring graph binds the @std member through its link)
-struct config {
-  host: string
-  port: int?
-  retries: int
-}
+// the config record rides the merged ambient's own (host beside the
+// optional port and the retry budget)
 
 extern fn parse_config(text: string) -> config | parse_error
 
