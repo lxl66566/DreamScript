@@ -371,13 +371,13 @@ impl Universe {
         self.product(&solved)
     }
 
-    /// The structural atom of one element-atom list, minting it if absent.
-    /// Hash-consed on the list, so tuple atom identity is structural
-    /// equality: same arity and same atoms position-wise. Elements must
-    /// already be declared atoms (each a single atom by construction, since
-    /// only [`Universe::tuple_solve`] mints tuples).
-    /// The structural atom of one element-atom list (the serve's tuple
-    /// replay mints through this beside [`Universe::apply_atom`]).
+    /// The structural atom of one element-atom list, minting it if
+    /// absent (the serve's tuple replay mints through this beside
+    /// [`Universe::apply_atom`]). Hash-consed on the list, so tuple atom
+    /// identity is structural equality: same arity and same atoms
+    /// position-wise. Elements must already be declared atoms (each a
+    /// single atom by construction, since only the tuple solver below
+    /// mints tuples).
     pub fn tuple_atom(&mut self, elements: &[TypeId]) -> Result<TypeId, Error> {
         if let Some(&id) = self.tuple_index.get(elements) {
             return Ok(id);

@@ -14,8 +14,8 @@
 //! payload carries, for the package's members alone:
 //!
 //! * the resolve half — the package namespace parts and the per-file resolution tables — so a
-//!   served run collects and resolves only the fresh files, continuing the package's [`DefId`] and
-//!   [`MethodId`] spaces exactly as a fresh run mints them (the mint-determinism pin);
+//!   served run collects and resolves only the fresh files, continuing the package's `DefId` and
+//!   `MethodId` spaces exactly as a fresh run mints them (the mint-determinism pin);
 //! * the declaration half's plain tables — the universe's atom and trait mint logs (replayed
 //!   through the declare APIs) plus the atoms/structs/enums/cases tables and the trait memberships
 //!   — so the reserve and shape passes skip the served defs; the shape-phase mint log carries each

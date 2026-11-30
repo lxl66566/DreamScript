@@ -6,7 +6,7 @@
 //! The query database is `!Send` (`Analyzed` bundles hold `Rc` declaration
 //! tables, so engine values never cross threads), so the server is the
 //! REPL's session shape with an editor instead of stdin: one worker
-//! thread owns the [`Db`] for the server's life, with the stdlib ambient
+//! thread owns the query database for the server's life, with the stdlib ambient
 //! registered as the package's first member, and the protocol layer talks
 //! to it through `Send` commands and replies over an mpsc channel with
 //! oneshot answer channels. Editing swaps a document's content in place

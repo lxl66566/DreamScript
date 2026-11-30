@@ -584,7 +584,7 @@ fn the_readme_file_list_names_every_corpus_file() {
     );
 }
 
-/// The real-program corpus slice 1 (todo card corpus-real-programs): the
+/// The real-program corpus, first half: the
 /// five first programs run byte-identically every invocation, the goldens
 /// pinned from live runs. The records (compile pass rates, refusal code
 /// distributions, workaround lines, runtime and memory, platform
@@ -818,7 +818,7 @@ flags:
     );
 }
 
-/// The real-program corpus slice 2 (the same card's follow-up): the
+/// The real-program corpus, remaining half: the
 /// remaining five loads. Three run from staged argv roots (a fresh
 /// guarded temp dir each, the programs printing relative paths only, so
 /// the goldens never depend on where the root sits), the tested library

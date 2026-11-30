@@ -3000,8 +3000,7 @@ fn the_uncarriable_default_bodies_refuse_at_the_producer() {
                 "  }\n",
                 "}\n",
             ),
-            "default body for `b` cannot cross packages this round: the body stages runtime \
-             evidence",
+            "default body for `b` cannot cross packages: the body stages runtime evidence",
         ),
         (
             "effectful-body",
@@ -3018,8 +3017,7 @@ fn the_uncarriable_default_bodies_refuse_at_the_producer() {
                 "  }\n",
                 "}\n",
             ),
-            "default body for `quiet` cannot cross packages this round: the body carries an \
-             effect row",
+            "default body for `quiet` cannot cross packages: the body carries an effect row",
         ),
     ] {
         let (work, pkg_id) = bespoke_pkg_row(tag, member);
@@ -3196,7 +3194,7 @@ fn the_consumer_impl_obligations_check_over_a_linked_trait() {
 /// same trait. No same-named alias ever shadows the linked trait at
 /// the reference: the import row refuses the bind (DS4021), and a
 /// package-declared alias over a trait stays unbindable across
-/// packages this round.
+/// packages.
 #[test]
 fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
     let (work, pkg_id) = bespoke_pkg(
@@ -3286,7 +3284,7 @@ fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
                 "  0\n",
                 "}\n",
             ),
-            "`mixed` cannot bind across packages this round: this package already declares `mixed`",
+            "`mixed` cannot bind across packages: this package already declares `mixed`",
         ),
     ] {
         let (ok, out, err) = bespoke_run(&work, &pkg_id, source);
@@ -3347,7 +3345,7 @@ fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
         fs::remove_dir_all(&work).expect("the temp tree removes");
     }
     // a package-declared alias over a trait stays unbindable across
-    // packages this round: the import row owns the refusal
+    // packages: the import row owns the refusal
     let (work, pkg_id) = bespoke_pkg(
         "linked-declared-alias",
         concat!(
@@ -3380,8 +3378,7 @@ fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
     assert!(!ok, "the lib-declared alias over a trait refuses its bind");
     assert_eq!(out, "");
     assert!(
-        err.contains("DS4021")
-            && err.contains("`lib_alias` cannot bind across packages this round"),
+        err.contains("DS4021") && err.contains("`lib_alias` cannot bind across packages"),
         "the lib-declared alias refusal owns the import row (stderr: {err})"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
@@ -3390,8 +3387,8 @@ fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
 /// A linked trait spelling an associated type keeps its selection
 /// refusal at the consumer's import: an associated type is member
 /// machinery of its own — a per-impl type member the fact format does
-/// not carry — so it is a full round, and the pair refuses typed at the
-/// import row. A supertrait crosses since the local ruling landed; only
+/// not carry — so the pair refuses typed at the
+/// import row. A supertrait crosses; only
 /// the associated type keeps the refusal.
 #[test]
 fn a_linked_traits_associated_type_keeps_its_selection_refusal() {
@@ -3412,8 +3409,7 @@ fn a_linked_traits_associated_type_keeps_its_selection_refusal() {
     assert!(!ok, "the {tag} trait refuses its selection");
     assert_eq!(out, "");
     assert!(
-        err.contains("DS4021")
-            && err.contains(&format!("`{name}` cannot bind across packages this round")),
+        err.contains("DS4021") && err.contains(&format!("`{name}` cannot bind across packages")),
         "the {tag} refusal names the trait at its import row (stderr: {err})"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
@@ -3562,7 +3558,7 @@ fn the_sealed_super_serves_only_where_a_linked_base_impl_stands() {
 
 /// A consumer's impl of a linked derived trait with no base instance
 /// over its head refuses at its own impl item: the obligation the
-/// ruling moves from the call site to the declaration door.
+/// checker moves from the call site to the declaration door.
 #[test]
 fn a_missing_base_impl_refuses_at_the_consumer_impl_door() {
     let (work, pkg_id) = bespoke_pkg(
@@ -4517,7 +4513,7 @@ fn a_trap_deinit_body_keeps_the_producer_refusal() {
     let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
     assert!(!ok, "the trap-body save refuses");
     assert!(
-        err.contains("struct `bad`'s deinit body cannot cross packages this round"),
+        err.contains("struct `bad`'s deinit body cannot cross packages"),
         "the refusal names the struct's gate (stderr: {err})"
     );
     assert!(
@@ -4529,7 +4525,7 @@ fn a_trap_deinit_body_keeps_the_producer_refusal() {
 
 /// A generic deinit-carrying struct keeps its selection refusal: the
 /// declaration's fact refuses whole (the vocabulary spells no generic
-/// shape), so the consumer's import refuses naming the artifact round
+/// shape), so the consumer's import refuses naming the artifact tier
 /// and the CALL_GENERIC seam stays the local generic carrier's own.
 #[test]
 fn the_generic_deinit_struct_keeps_its_selection_refusal() {
@@ -4567,7 +4563,7 @@ fn the_generic_deinit_struct_keeps_its_selection_refusal() {
 /// alone, so a linked producer's hook index cannot ride it — every
 /// entry (the plain send, the deadline send, the box construction,
 /// the box store) refuses at the lowering while the check stays
-/// clean, the per-span deinit claim seam's own round.
+/// clean, the per-span deinit claim seam's own discipline.
 #[test]
 fn the_mint_sites_refuse_a_linked_deinit_payload() {
     let (work, pkg_id) = bespoke_pkg(
@@ -6733,7 +6729,7 @@ fn the_std_linked_surface_tiers_refuse() {
                 "7\n",
                 "}\n",
             ),
-            "cannot bind across packages this round",
+            "cannot bind across packages",
         ),
         (
             "member-segment",

@@ -5,7 +5,7 @@
 //! insertions) and raw grammar-shaped noise — through the formatter's
 //! acceptance gates: the formatted output parses, `fmt(fmt(x)) ==
 //! fmt(x)`, the re-parsed AST keeps its shape (the shared probe), and
-//! the blank-line and comment budgets hold. A mutation that no longer parses is
+//! the blank-line and comment budgets hold. A mutation whose output does not parse is
 //! skipped (the leg feeds the formatter garbage, not new syntax); a
 //! source that parses must hold every gate. The seed is a constant, so a
 //! failure reproduces.

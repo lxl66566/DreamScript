@@ -5,7 +5,7 @@
 //! root's own module, each linked dep member's compiled module, and the
 //! same member's checked prefix — its `.dsi`, written beside the dsmod
 //! under the same key so `ds info` and the LSP hover serve the surface a
-//! run of the same graph cached, and re-landed by a warm walk when the
+//! run of the same graph cached, and re-written by a warm walk when the
 //! prefix beside a served dsmod does not serve — the dep families keyed on the member's
 //! own link name and transitive bundle identity over the same graph fold,
 //! so a warm package run serves the walk's dep demands from disk and
@@ -381,9 +381,9 @@ impl RunCache {
     /// disagree — and decoding the payload here cost one full postcard
     /// decode per dep per warm walk. The write once rode the dsmod-writing
     /// compile alone, so a prefix lost beside a warm dsmod (a deleted
-    /// artifact, a write that failed silently) never re-landed — the warm
+    /// artifact, a write that failed silently) was never re-written — the warm
     /// walk compiled nothing. The check is the observable the walk's
-    /// back-fill reads: `false` names the one compile that re-lands the
+    /// back-fill reads: `false` names the one compile that re-writes the
     /// prefix, after which every warm walk pays this check alone.
     ///
     /// A bit-rotten artifact behind a matching header answers `true` here

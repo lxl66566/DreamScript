@@ -1083,7 +1083,7 @@ pub(super) fn foreign_field_type(
             // put it ahead. The reserved package's ambient-shared
             // records are the one exception: the producer's declaration
             // is this compile's own ambient declaration by construction,
-            // so the record's def answers and no mint exists to force.
+            // so that record's def answers and no mint exists to force.
             let def = ctx
                 .package
                 .foreign()

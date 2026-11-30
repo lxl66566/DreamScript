@@ -512,10 +512,10 @@ fn install_package_root(
         if let Some(served) = cache.lookup_dep(dep, linked) {
             // A warm module serve leaves the dep `.dsi` tier to its own
             // devices: the write once rode the dsmod-writing compile
-            // alone, so a prefix lost beside a serving dsmod never
-            // re-landed and the surface readers (`ds info`, the LSP
+            // alone, so a prefix lost beside a serving dsmod was never
+            // re-written and the surface readers (`ds info`, the LSP
             // hover) missed forever. One compile through the graph
-            // re-lands it here — the member the served dsmod already
+            // re-writes it here — the member the served dsmod already
             // pins, so the compile answers the same bytes — and the
             // next warm walk pays the file check alone. The compile is
             // the walk's own cold fill, every failure inside silent the
@@ -715,8 +715,8 @@ fn resolve_and_drive(
                 ))
             },
             _ => {
-                // The declared verdict's arms: a landed failure member
-                // renders exactly the folded script entry's own report —
+                // The declared verdict's arms: a failure member the
+                // answer selects renders exactly the folded script entry's own report —
                 // the failure line on stdout plus the armed error trace,
                 // exit 1 — and a declared int answer is the exit code.
                 // Everything else falls through to the answer switch's
@@ -724,14 +724,14 @@ fn resolve_and_drive(
                 if let EntryVerdict::Failure { tagged, members } = &verdict {
                     let landed = match (tagged, answer.as_slice().first()) {
                         // a wider return's answer carries its head tag
-                        // word: the landed member is the one it names
+                        // word: the selected member is the one it names
                         (true, Some(Value::Tag(id))) => members
                             .iter()
                             .find(|member| member.id == Some(*id))
                             .cloned(),
                         // a single-member return's answer is the member's
                         // own words (the elided discriminant): the one
-                        // declared member is the landed one
+                        // declared member is the selected one
                         (false, _) => members.first().cloned(),
                         (true, _) => None,
                     };

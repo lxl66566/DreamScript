@@ -465,7 +465,8 @@ pub struct DeclsData {
     pub inherent_impls: Vec<(u32, Span)>,
 }
 
-/// A stored function signature, the artifact's form of [`FnSig`]: the
+/// A stored function signature, the artifact's form of the checker's
+/// written-signature record: the
 /// embedded written types and defaults serialize like the AST blob's
 /// trees (they are ds-parse subtrees).
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -497,7 +498,8 @@ pub struct ParamSigData {
 }
 
 /// One stored instance row: the written and solved halves of a
-/// per-branch instance, the artifact's form of [`ServedInstance`] with
+/// per-branch instance, the artifact's form of the checker's served
+/// instance with
 /// every solved snapshot a raw intern index.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct InstanceRowData {

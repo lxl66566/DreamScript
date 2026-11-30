@@ -958,10 +958,7 @@ where
             diags.push(
                 Diagnostic::error(
                     ErrorCode::ImportMintRefused,
-                    format!(
-                        "`{}` cannot bind across packages this round: {what} [G4]",
-                        entry.name
-                    ),
+                    format!("`{}` cannot bind across packages: {what} [G4]", entry.name),
                 )
                 .with_primary(span, "not bindable across packages")
                 .with_secondary(entry.decl_span, "declared here"),

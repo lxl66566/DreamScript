@@ -331,7 +331,7 @@ fn head_substitution(
     pattern_substitution(universe, env.head(id).ok()?, recv)
 }
 
-/// The shared head-pattern form of [`head_substitution`]: one single-atom
+/// The shared head-pattern form of `head_substitution`: one single-atom
 /// pattern unified against every receiver member under one substitution.
 /// Also serves the inherent side directly: a call site into a generic
 /// inherent impl substitutes the head pattern's variables into the

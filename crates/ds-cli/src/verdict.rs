@@ -13,7 +13,7 @@ use ds_check::{Analyzed, DefId, TypeId};
 use ds_mod::MemberTag;
 use ds_vm::{Value, Vm};
 
-/// How one landed failure member's line renders: exactly the folded
+/// How one failure member's line renders: exactly the folded
 /// script entry's own spelling.
 enum FailureLine {
     /// A string payload rides the span's first payload word:
@@ -436,7 +436,7 @@ pub(crate) fn decode(bytes: &[u8], tags: &[MemberTag]) -> Option<BTreeMap<String
     if rest.is_empty() { Some(map) } else { None }
 }
 
-/// The failure line one landed member renders — exactly the folded
+/// The failure line the answer's failure member renders — exactly the folded
 /// script entry's own spelling, read off the answer's own words.
 /// `tagged` shifts the payload word past the head tag (a single-member
 /// return's answer carries the member's words alone). `None` when the

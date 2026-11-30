@@ -966,7 +966,7 @@ impl Package {
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
                             format!(
-                                "`{}` cannot bind across packages this round: {what} [G4]",
+                                "`{}` cannot bind across packages: {what} [G4]",
                                 sel.name.name
                             ),
                         )
@@ -982,8 +982,8 @@ impl Package {
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
                             format!(
-                                "`{}` cannot bind across packages this round: a generic function \
-                                 whose linked module carries no template row for its body [G4]",
+                                "`{}` cannot bind across packages: a generic function whose \
+                                 linked module carries no template row for its body [G4]",
                                 sel.name.name
                             ),
                         )
@@ -1044,9 +1044,9 @@ impl Package {
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
                             format!(
-                                "`{}` cannot bind across packages this round: its value is no \
-                                 const fact — a `var` binding evaluates in the linked module and \
-                                 no per-target value exists for it [G4]",
+                                "`{}` cannot bind across packages: its value is no const fact — a \
+                                 `var` binding evaluates in the linked module and no per-target \
+                                 value exists for it [G4]",
                                 sel.name.name
                             ),
                         )
@@ -1090,10 +1090,7 @@ impl Package {
                         diags.push(
                             Diagnostic::error(
                                 ErrorCode::ImportUnsupportedShape,
-                                format!(
-                                    "`{}` cannot bind across packages this round: {what}",
-                                    sel.name.name
-                                ),
+                                format!("`{}` cannot bind across packages: {what}", sel.name.name),
                             )
                             .with_primary(sel.span, "not bindable across packages")
                             .with_secondary(entry.decl_span, "declared here"),
@@ -1106,9 +1103,8 @@ impl Package {
                         Diagnostic::error(
                             ErrorCode::ImportUnsupportedShape,
                             format!(
-                                "`{}` cannot bind across packages this round: a cross-package \
-                                 type's layout and tag rows are the artifact round's link facts \
-                                 [G4]",
+                                "`{}` cannot bind across packages: a cross-package type's layout \
+                                 and tag rows are the artifact round's link facts [G4]",
                                 sel.name.name
                             ),
                         )

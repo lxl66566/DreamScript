@@ -10,8 +10,8 @@
 //! equality), and the formatter twin: the generated consumer's source is
 //! formatted, and the twin program — identical members, the consumer
 //! swapped for the formatted text — must answer at its own seams exactly
-//! like the original and run the whole chain (parse, check, lower, round
-//! trip, install, run) to the same oracle stdout. Formatting that turns
+//! like the original and run the whole chain (parse, check, lower,
+//! round-trip, install, run) to the same oracle stdout. Formatting that turns
 //! a run into a refusal, breaks the check, or shifts an answer is the
 //! differential failure. Runs terminate by construction: the
 //! generator's vocabulary is straight-line episodes over bounded loops,

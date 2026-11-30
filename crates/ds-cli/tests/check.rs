@@ -80,43 +80,43 @@ fn assert_corpus_clean(file: &str, noise: usize) {
 #[test]
 fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     assert_corpus_clean("box_surface.ds", 0);
-    // zero noise — the real-program corpus slice 1 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient (every item run-stage, the data carried as locals of
     // main or as a fn answer, top-level value consts being outside the
     // lowering contract)
     assert_corpus_clean("real_json_csv_clean.ds", 0);
-    // zero noise — the real-program corpus slice 1 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient (every item run-stage, the data carried as locals of
     // main or as a fn answer, top-level value consts being outside the
     // lowering contract)
     assert_corpus_clean("real_cli_tool.ds", 0);
-    // zero noise — the real-program corpus slice 1 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient (every item run-stage, the data carried as locals of
     // main or as a fn answer, top-level value consts being outside the
     // lowering contract)
     assert_corpus_clean("real_rest_fetcher.ds", 0);
-    // zero noise — the real-program corpus slice 1 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient (every item run-stage, the data carried as locals of
     // main or as a fn answer, top-level value consts being outside the
     // lowering contract)
     assert_corpus_clean("real_log_analysis.ds", 0);
-    // zero noise — the real-program corpus slice 1 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient (every item run-stage, the data carried as locals of
     // main or as a fn answer, top-level value consts being outside the
     // lowering contract)
     assert_corpus_clean("real_expr_interpreter.ds", 0);
-    // zero noise — the real-program corpus slice 2 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient (the fs programs confine every io leg to the argv
     // root, the binding program's extern declarations checking without
     // the artifact their run installs)
     assert_corpus_clean("real_dir_sync.ds", 0);
-    // zero noise — the real-program corpus slice 2 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient
     assert_corpus_clean("real_format_convert.ds", 0);
-    // zero noise — the real-program corpus slice 2 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient
     assert_corpus_clean("real_build_script.ds", 0);
-    // zero noise — the real-program corpus slice 2 checks clean under
+    // zero noise — the real-program corpus file checks clean under
     // the ambient
     assert_corpus_clean("real_native_binding.ds", 0);
     assert_corpus_clean("types_hybrid.ds", 0);

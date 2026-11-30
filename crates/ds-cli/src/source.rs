@@ -304,7 +304,7 @@ fn default_body_gate(
         Diagnostic::error(
             ErrorCode::LinkedDefaultBodyRefusal,
             format!(
-                "trait `{}`'s default body for `{}` cannot cross packages this round: {}",
+                "trait `{}`'s default body for `{}` cannot cross packages: {}",
                 refusal.trait_name, refusal.member, refusal.seam
             ),
         )
@@ -327,7 +327,7 @@ fn default_body_gate(
             Diagnostic::error(
                 ErrorCode::LinkedDefaultBodyRefusal,
                 format!(
-                    "struct `{}`'s deinit body cannot cross packages this round: {}",
+                    "struct `{}`'s deinit body cannot cross packages: {}",
                     refusal.struct_name, refusal.seam
                 ),
             )

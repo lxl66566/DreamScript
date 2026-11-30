@@ -818,7 +818,7 @@ impl FnLower<'_, '_, '_> {
             // guarded stamp: the payload's tag word names the member
             // at the fire doors, so the error arm fires nothing, while
             // the box keeps the flat-span refusal until its own
-            // guarded round.
+            // guarded seam.
             let hook_payload = !deinit.is_empty()
                 && matches!(element_slot, Some((slot, _)) if slot == index)
                 && matches!(
@@ -885,7 +885,7 @@ impl FnLower<'_, '_, '_> {
             // row: a linked producer's hook index names a body the
             // minting module cannot resolve, so the mint sites refuse
             // the payload whole — the fact carrying its own module is
-            // the per-span deinit claim seam's own round
+            // the per-span deinit claim seam's own discipline
             if let Some((hook, _)) = hook_claim.as_ref()
                 && hook.module != 0
             {

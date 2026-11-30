@@ -498,8 +498,8 @@ fn nested_case_payload_arms_resolve_the_payloads_own_type() {
         .map(String::as_str),
         Some("DS2045 a bare `alien` names no member of `duo | mono` [F9.5]")
     );
-    // a tested payload arm alone closes no outer atom, the same ruling
-    // a literal test follows: it needs a later no-test payload arm or
+    // a tested payload arm alone closes no outer atom, the same
+    // discipline a literal test follows: it needs a later no-test payload arm or
     // catchall, and it never shrinks the remainder the sibling arms
     // resolve against
     assert_eq!(

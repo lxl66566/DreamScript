@@ -1097,7 +1097,7 @@ impl FileResolver<'_> {
                             module_ref.alias, name.name
                         )
                     } else {
-                        "it cannot bind across packages this round".to_owned()
+                        "it cannot bind across packages".to_owned()
                     };
                     self.diags.push(
                         Diagnostic::error(

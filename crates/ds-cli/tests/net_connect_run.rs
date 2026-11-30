@@ -316,7 +316,7 @@ fn a_scheduled_run_parks_its_plain_fetch() {
     panic!("no free loopback port served the fetch");
 }
 
-/// A non-2xx status is data, never a failure: the record answers with
+/// A non-2xx status is data, never a failure: the response answers with
 /// the sent status and the body the close delivered, the program
 /// exiting clean over the branch the caller owns.
 #[test]

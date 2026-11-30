@@ -592,7 +592,7 @@ fn both_writers_record_the_dep_list_a_walk_resolves() {
 }
 
 /// The presence probe reads the dep prefix's header alone, so a bit-rotten
-/// artifact behind a matching header is not re-landed: the warm walk
+/// artifact behind a matching header is not re-written: the warm walk
 /// serves the module from disk, prints the same answer, and leaves the
 /// rotten bytes in place — the surface readers' full decode is what
 /// refuses the payload, costing one compile, never a wrong serve.
@@ -643,11 +643,11 @@ fn a_bit_rotten_dep_prefix_is_not_reclaimed() {
 
 /// The dep `.dsi` write once rode the dsmod-writing compile alone: a
 /// warm walk served the module and compiled nothing, so a prefix lost
-/// beside a serving dsmod never re-landed and the surface readers (`ds
+/// beside a serving dsmod was never re-written and the surface readers (`ds
 /// info`, the LSP hover) missed forever. The warm walk now back-fills:
 /// the run serves the module from disk (the dep hit proving no compile
-/// served the install), one compile re-lands the prefix, and the next
-/// warm run pays the presence check alone — the re-landed artifact
+/// served the install), one compile re-writes the prefix, and the next
+/// warm run pays the presence check alone — the re-written artifact
 /// decodes against the same identity, and the run's output never
 /// moves.
 #[test]

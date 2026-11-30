@@ -680,7 +680,7 @@ impl<'a> Shapes<'a> {
     /// A row whose id another name already owns refuses: two linked
     /// packages disagreeing on one id is a cross-wire no remap can fix
     /// (their code immediates are frozen in their artifacts), the
-    /// shared mapping round's own refusal.
+    /// shared mapping tier's own refusal.
     pub(crate) fn seed_linked(&mut self, rows: &[ds_mod::MemberTag]) -> Result<(), LowerError> {
         for row in rows {
             let name = &row.name;
