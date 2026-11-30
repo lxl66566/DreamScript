@@ -379,6 +379,9 @@ fn norm_kind(k: &mut ItemKind) {
                 }
             }
             norm_ty(&mut i.target);
+            if let Some(name) = &mut i.name {
+                z(&mut name.span);
+            }
             for f in &mut i.fns {
                 norm_fn(f);
             }

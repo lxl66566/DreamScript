@@ -1,0 +1,8 @@
+name = "acme/pipeline"
+version = "0.4.0"
+
+[deps]
+acme/core = { ver = "0.9.0", hash = "blake3:00000000000000000000000000000000" }
+
+[artifacts]
+mymath = { ver = "1.0.0", target = "x86_64-unknown-linux-gnu", hash = "blake3:11111111111111111111111111111111" }

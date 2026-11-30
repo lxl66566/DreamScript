@@ -187,7 +187,7 @@ const ORIGIN_POS: u32 = 2;
 
 /// The draw census over the landed execution vocabulary, for the
 /// mirror's coverage assertions (generation facts, not runtime depth).
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Drawn {
     /// Value-level or-patterns: literal ladders, struct alternatives,
     /// field or-ladders, payload or-ladders.
@@ -305,6 +305,7 @@ pub struct Drawn {
 }
 
 /// One generated program: its source, the oracle stdout, and the census.
+#[derive(Clone)]
 pub struct Program {
     pub source: String,
     pub expected: String,
@@ -2822,8 +2823,66 @@ fn std_chain(program: &Program) -> Option<Module> {
 /// the drawn `response` value-use refusal refuse at their own compile
 /// seams, none ever running.
 /// Returns the draw census for the mirror's coverage asserts.
+/// Drives one input through generation and the whole chain, the entry
+/// the checker-side mirrors and the `fuzz_vm` target share (the run-diff
+/// leg takes [`exercise_program`] directly, so this entry reads unused
+/// in that compilation alone).
+#[allow(dead_code)]
 pub fn exercise(data: &[u8]) -> Drawn {
-    let program = generate(data);
+    exercise_program(generate(data)).drawn
+}
+
+/// The outcome of one compiled program, for the run-diff leg's stage
+/// bookkeeping.
+pub struct ProgramOutcome {
+    /// The draw census.
+    pub drawn: Drawn,
+    /// The program compiled, installed, and ran to its oracle; `false`
+    /// when an honest refusal stopped the input at its own seam. Only
+    /// the run-diff leg reads it, so includers that keep to
+    /// [`exercise`] leave it unread (the shared-module allow).
+    #[allow(dead_code)]
+    pub ran: bool,
+}
+
+/// The drawn past-budget refusal, when one drew: the consumer's parse
+/// must answer the chain fold's or the pre-scan's budget diagnostic, so
+/// the input never runs (parsed over its own registry, since no
+/// cross-file span is involved).
+fn budget_refusal(program: &Program) -> Option<ProgramOutcome> {
+    let (code, refusal) = match program.chain_over {
+        ChainOver::Clean => return None,
+        ChainOver::TypeChain => (
+            ErrorCode::NestingTooDeep,
+            "a past-budget chain refuses at parse",
+        ),
+        ChainOver::ArrowChain => (
+            ErrorCode::ArrowChainTooDeep,
+            "a past-budget arrow run refuses at parse",
+        ),
+    };
+    let mut own = Files::new();
+    let file = own.add_source("gen_exec.ds", &program.source);
+    let diags = parse(&own, file).expect_err(refusal);
+    assert!(
+        diags.iter().any(|diag| diag.code == code),
+        "the budget answers its diagnostic: {}",
+        diags
+            .iter()
+            .map(|diag| human(diag, &own))
+            .collect::<String>()
+    );
+    Some(ProgramOutcome {
+        drawn: program.drawn.clone(),
+        ran: false,
+    })
+}
+
+/// Runs one generated program through the whole chain — parse, check,
+/// lower, round trip, install, run — asserting the oracle and the heap
+/// drain. Split from [`exercise`] so the run-diff leg can re-run a
+/// cloned program whose consumer source is the formatter's.
+pub fn exercise_program(program: Program) -> ProgramOutcome {
     // the library compiles in its own registry — a linked package's
     // member compile is its own unit — and the consumer in a fresh one
     // that registers the library's text after its own source, the
@@ -2862,49 +2921,19 @@ pub fn exercise(data: &[u8]) -> Drawn {
         "the library round trip stays byte-stable"
     );
     // the drawn budget refusal: the consumer's parse answers the chain
-    // or arrow budget diagnostic, so the input never runs (parsed over
-    // its own registry, since no cross-file span is involved)
-    match program.chain_over {
-        ChainOver::Clean => {},
-        ChainOver::TypeChain => {
-            let mut own = Files::new();
-            let file = own.add_source("gen_exec.ds", &program.source);
-            let diags = parse(&own, file).expect_err("a past-budget chain refuses at parse");
-            assert!(
-                diags
-                    .iter()
-                    .any(|diag| diag.code == ErrorCode::NestingTooDeep),
-                "the chain budget answers its diagnostic: {}",
-                diags
-                    .iter()
-                    .map(|diag| human(diag, &own))
-                    .collect::<String>()
-            );
-            return program.drawn;
-        },
-        ChainOver::ArrowChain => {
-            let mut own = Files::new();
-            let file = own.add_source("gen_exec.ds", &program.source);
-            let diags = parse(&own, file).expect_err("a past-budget arrow run refuses at parse");
-            assert!(
-                diags
-                    .iter()
-                    .any(|diag| diag.code == ErrorCode::ArrowChainTooDeep),
-                "the arrow budget answers its diagnostic: {}",
-                diags
-                    .iter()
-                    .map(|diag| human(diag, &own))
-                    .collect::<String>()
-            );
-            return program.drawn;
-        },
+    // or arrow budget diagnostic, so the input never runs
+    if let Some(refused) = budget_refusal(&program) {
+        return refused;
     }
     // the `pub import` chain: the origin and middle members compile as
     // their own units, the drawn middle-side refusals (the selectionless
     // pub row, the merged-ambient @std row) already asserted at their
     // seams — a refusal answers None and the input never runs
     let Some(chain) = pub_chain(&program) else {
-        return program.drawn;
+        return ProgramOutcome {
+            drawn: program.drawn,
+            ran: false,
+        };
     };
     let mut files = Files::new();
     let id = files.add_source("gen_exec.ds", &program.source);
@@ -3015,7 +3044,10 @@ pub fn exercise(data: &[u8]) -> Drawn {
                 .map(|diag| human(diag, &files))
                 .collect::<String>()
         );
-        return program.drawn;
+        return ProgramOutcome {
+            drawn: program.drawn,
+            ran: false,
+        };
     }
     assert!(
         analyzed.checked.diags.is_empty(),
@@ -3037,7 +3069,10 @@ pub fn exercise(data: &[u8]) -> Drawn {
         Ok(lowered) => lowered,
         Err(LowerError::LinkedTagRow { .. }) if program.linked_conflict => {
             // the honest refusal: the seeded id is claimed twice
-            return program.drawn;
+            return ProgramOutcome {
+                drawn: program.drawn,
+                ran: false,
+            };
         },
         Err(other) => panic!("the generated program lowers: {other}"),
     };
@@ -3076,7 +3111,10 @@ pub fn exercise(data: &[u8]) -> Drawn {
         // the drawn opaque refusal already asserted its seam (the
         // `response` value use refusing the consumer's own lowering), so
         // the input never runs
-        return program.drawn;
+        return ProgramOutcome {
+            drawn: program.drawn,
+            ran: false,
+        };
     };
     let mut registry = ModuleRegistry::new();
     registry.install_native(native::BUILTIN_MODULE, native::builtin_module());
@@ -3110,5 +3148,8 @@ pub fn exercise(data: &[u8]) -> Drawn {
         "the heap drains when the runs end ({} live)",
         vm.objects().len()
     );
-    program.drawn
+    ProgramOutcome {
+        drawn: program.drawn,
+        ran: true,
+    }
 }

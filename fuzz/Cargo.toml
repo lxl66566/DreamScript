@@ -4,6 +4,12 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+# Standalone: the workspace root's `exclude` alone loses the walk-up race
+# when the repo is checked out as a nested git worktree (an outer checkout's
+# workspace answers first and refuses the package), so the empty table pins
+# the fuzz crate outside every enclosing workspace.
+[workspace]
+
 [package.metadata]
 cargo-fuzz = true
 
@@ -21,6 +27,27 @@ bench = false
 doc   = false
 name  = "gen_dsmod_seeds"
 path  = "tools/gen_dsmod_seeds.rs"
+test  = false
+
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_fmt"
+path  = "fuzz_targets/fuzz_fmt.rs"
+test  = false
+
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_run_diff"
+path  = "fuzz_targets/fuzz_run_diff.rs"
+test  = false
+
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_pkg"
+path  = "fuzz_targets/fuzz_pkg.rs"
 test  = false
 
 [[bin]]
@@ -62,9 +89,11 @@ test  = false
 ds-abi        = { path = "../crates/ds-abi" }
 ds-check      = { path = "../crates/ds-check" }
 ds-diag       = { path = "../crates/ds-diag", features = ["json"] }
+ds-fmt        = { path = "../crates/ds-fmt" }
 ds-lower      = { path = "../crates/ds-lower" }
 ds-meta       = { path = "../crates/ds-meta" }
 ds-mod        = { path = "../crates/ds-mod" }
+ds-pkg        = { path = "../crates/ds-pkg" }
 ds-parse      = { path = "../crates/ds-parse" }
 ds-query      = { path = "../crates/ds-query" }
 ds-vm         = { path = "../crates/ds-vm" }
