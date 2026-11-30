@@ -68,10 +68,21 @@ pub struct Package {
     /// linked type owns a name across the compile — the universe mints
     /// by name, so a second linked type of the same name refuses its
     /// selection instead of mis-shaping the first's spellings. A local
-    /// declaration of the name never appears here (the registration gate
-    /// refuses it), keeping the shadowing discipline the value namespace
-    /// already follows.
+    /// declaration of the name appears only as the reserved package's
+    /// ambient-shared record (the same declaration by construction), a
+    /// genuinely shadowing local declaration still refusing at the
+    /// registration gate, keeping the shadowing discipline the value
+    /// namespace already follows.
     pub(super) foreign_type_defs: FxHashMap<String, DefId>,
+    /// The ambient-shared records beside [`Package::foreign_type_defs`]:
+    /// a reserved `@std` entry whose declaring text is this compile's
+    /// own ambient declaration (the bundle's core member re-declares the
+    /// ambient's source verbatim) maps to the ambient's own def. No mint
+    /// and no second declaration exist — the map's membership is the
+    /// provenance marker distinguishing the shared record from a minted
+    /// foreign def, and the tag seed reads it to validate the one
+    /// identity both sides compile.
+    pub(super) foreign_type_shared: FxHashMap<String, DefId>,
     /// The selections a `pub import` row bound (a re-export): the
     /// import-bound defs that join this package's export surface, with
     /// the bound name (an alias's spelling included) and the row's own
@@ -747,6 +758,32 @@ impl Package {
                 // selections down with it — the case's row maps back to
                 // the enum's def.
                 ForeignKind::Type if entry.ty.is_some() => {
+                    // The reserved package's ambient-shared declaration:
+                    // the bundle's core member re-declares this compile's
+                    // own ambient text, so the entry and the ambient
+                    // declaration are one declaration by construction.
+                    // The ambient's own def answers every use — recorded
+                    // as the shared identity instead of a mint, the
+                    // selection binding it and no second declaration
+                    // existing. A case records only beside its own
+                    // enum's shared record; a name the ambient does not
+                    // own keeps the mint-or-refuse paths below.
+                    let shared = if entry.std {
+                        match entry.ty.as_deref() {
+                            Some(crate::import::TypeFact::Case(fact)) => self
+                                .foreign_type_shared
+                                .get(&fact.enum_name)
+                                .and_then(|_| self.lookup_case(&entry.name)),
+                            _ => self.lookup_type(&entry.name),
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(def) = shared {
+                        self.foreign_type_shared.insert(entry.name.clone(), def);
+                        self.foreign_type_defs.insert(entry.name.clone(), def);
+                        continue;
+                    }
                     let kind = match entry.ty.as_deref() {
                         Some(
                             crate::import::TypeFact::Struct { .. }

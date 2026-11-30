@@ -164,8 +164,10 @@ fn resolve_def(ctx: &Ctx, index: u32) -> Result<DefId, RecordsError> {
 /// claims no entry of the shared type namespace) when it owns the
 /// name, the link table's foreign mint when the linked package does.
 /// A label two namespaces both answer resolves type-first, the shared
-/// namespace's own precedence; a label two declarations share in ONE
-/// namespace is the ambiguity the refusal names.
+/// namespace's own precedence, and a reserved package's ambient-shared
+/// record names the consumer's own def — the same definition, never an
+/// ambiguity; a label two declarations share in ONE namespace is the
+/// ambiguity the refusal names.
 fn resolve_type_def(ctx: &Ctx, index: u32) -> Result<DefId, RecordsError> {
     let name = ctx.name(index)?;
     let own = ctx.package.lookup_type(name);
@@ -176,6 +178,7 @@ fn resolve_type_def(ctx: &Ctx, index: u32) -> Result<DefId, RecordsError> {
     let foreign = ctx.package.foreign_type_def(name);
     match (own.or(case), foreign) {
         (Some(def), None) | (None, Some(def)) => Ok(def),
+        (Some(def), Some(shared)) if def == shared => Ok(def),
         (None, None) => Err(RecordsError::Unresolved {
             kind: "definition",
             name: name.to_owned(),

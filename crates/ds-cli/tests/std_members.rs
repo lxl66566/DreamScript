@@ -792,9 +792,9 @@ fn a_std_declared_root_serves_the_format_family_members() {
 /// ambient core, so a std-declaring root carries it in the ambient band
 /// with no import: the constructor and the view's own members answer,
 /// while the free spellings refuse with the boundary hint naming
-/// the member form and the linked selection refuses over the shared
-/// ambient declaration (the bundle's core member declares the same name
-/// the registered ambient already carries).
+/// the member form and the linked selection binds the shared ambient
+/// declaration (the bundle's core member declares the same text the
+/// registered ambient carries, one declaration by construction).
 #[test]
 fn a_std_declared_root_serves_the_view_members() {
     let member = write_root("view-member", &std_manifest(), &[(
@@ -851,13 +851,9 @@ fn a_std_declared_root_serves_the_view_members() {
     let out = run(&["run", &entry_of(&linked)]);
     assert_eq!(
         out.status.code(),
-        Some(1),
-        "the linked import refuses the selection"
-    );
-    let err = text(&out.stderr);
-    assert!(
-        err.contains("DS4021") && err.contains("already declares `string_view`"),
-        "the refusal names the shared declaration: {err}"
+        Some(0),
+        "the linked selection binds the shared declaration: {}",
+        text(&out.stderr)
     );
     fs::remove_dir_all(&linked).expect("the temp tree removes");
 }

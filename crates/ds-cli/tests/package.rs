@@ -4001,6 +4001,196 @@ fn the_payloaded_tag_crossing_serves_warm() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The json face binds at a std-declaring root: the reserved package's
+/// entry and the root's own ambient declaration are one declaration by
+/// construction, so the selection records the shared identity instead
+/// of refusing (the shadowing DS4021 the gate kept for genuinely
+/// different local declarations), the linked `parse_json` signature
+/// spells the shared heads in the union position (`json | parse_err`),
+/// the case labels and the qualified case spelling resolve over the
+/// ambient's own case defs, and a warm run serves the cold bytes.
+#[test]
+fn the_json_face_binds_at_the_std_declaring_root() {
+    let work = temp_dir("std-json-face");
+    let cache = test_cache();
+    let file = work.join("app.ds");
+    fs::write(
+        &file,
+        concat!(
+            "import @std (json, parse_json, to_json, json_as_string)\n",
+            "\n",
+            "fn dig(v: json | parse_err) -> string {\n",
+            "  match v {\n",
+            "    json_int { value } => \"i${value}\",\n",
+            "    json_string { value } => value,\n",
+            "    parse_err { pos } => \"e${pos}\",\n",
+            "    json_null => \"null\",\n",
+            "    _ => \"other\",\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn qual(v: json | parse_err) -> int {\n",
+            "  match v {\n",
+            "    json::json_int { value } => value,\n",
+            "    _ => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(dig(parse_json(\"42\")))\n",
+            "  println(dig(parse_json(\"[ oops\")))\n",
+            "  println(dig(json_int(value: 3)))\n",
+            "  println(json_null.to_json())\n",
+            "  println(str(qual(parse_json(\"7\"))))\n",
+            "  println(str(parse_json(\"{}\") is json))\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the script writes");
+    let entry = file.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(ok, "the json face run exits 0 (stderr: {err})");
+    assert!(
+        !err.contains("DS4021") && !err.contains("shadows"),
+        "the shared face binds without the shadowing refusal or warning: {err}"
+    );
+    // the linked parser's own signature crossing the shared union (42
+    // the int case, 2 the parse position), the root's own construction
+    // and serializer answering over the ambient's members, the
+    // qualified case arm, and the `is json` narrowing
+    assert_eq!(out, "i42\ne2\ni3\nnull\n7\ntrue\n", "the json face answers");
+    let (warm_ok, warm_out, warm_err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(warm_ok, "the warm run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the warm run serves the cold artifact (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, out, "the served run answers the fresh bytes");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The derive pair reaches the json driver's synthesis at a
+/// std-declaring root: `#[derive(to_json, from_json, show)]` over the
+/// root's own struct synthesizes over the shared `json` head and the
+/// ambient driver traits, the encode/decode round trip answers through
+/// the type-keyed seam, and the ambient's own inherent json member
+/// (the driver seed) serves the static call the linked row lost to.
+#[test]
+fn the_json_derive_synthesizes_at_the_std_declaring_root() {
+    let work = temp_dir("std-json-derive");
+    let file = work.join("app.ds");
+    fs::write(
+        &file,
+        concat!(
+            "import @std (json, parse_json, to_json)\n",
+            "\n",
+            "#[derive(to_json, from_json, show)]\n",
+            "struct point {\n",
+            "  x: int,\n",
+            "  label: string,\n",
+            "}\n",
+            "\n",
+            "fn roundtrip(text: string) -> string | parse_err {\n",
+            "  const doc = parse_json(text)\n",
+            "  match doc {\n",
+            "    parse_err { pos } => parse_err(pos: pos),\n",
+            "    j => {\n",
+            "      const back = point.from_json(j)\n",
+            "      match back {\n",
+            "        parse_err { pos } => parse_err(pos: pos),\n",
+            "        b => point.to_json(b).to_json(),\n",
+            "      }\n",
+            "    },\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const p = point { x: 3, label: \"hi\" }\n",
+            "  println(point.to_json(p).to_json())\n",
+            "  match roundtrip(\"{\\\"x\\\":7,\\\"label\\\":\\\"yo\\\"}\") {\n",
+            "    parse_err { pos } => println(\"err ${pos}\"),\n",
+            "    s => println(s),\n",
+            "  }\n",
+            "  println(json.default().to_json())\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the script writes");
+    let entry = file.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds(&["run", "--print-result", entry]);
+    assert!(ok, "the derive run exits 0 (stderr: {err})");
+    // the derive's own encode, the round trip's re-encode, and the
+    // driver seed the ambient's own impl carries (json_null)
+    assert_eq!(
+        out, "{\"x\":3,\"label\":\"hi\"}\n{\"x\":7,\"label\":\"yo\"}\nnull\n",
+        "the derive pair answers over the shared face"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A root's own inherent impl over a linked type wins each member name
+/// it spells with the DS2052 shadowing warning (the root-over-deps
+/// layering, untouched by the reserved package's shared records): the
+/// linked member loses its row, the call sites keep the root's body,
+/// and the linked producer's own bodies serve beside it.
+#[test]
+fn the_root_impl_member_shadows_the_linked_one_with_the_warning() {
+    let member = concat!(
+        "pub tag perr { pos: int }\n",
+        "impl perr {\n",
+        "  fn of(n: int) -> perr { perr(pos: n) }\n",
+        "}\n",
+        "pub fn mk(n: int) -> int | perr {\n",
+        "  if n < 0 {\n",
+        "    perr(pos: 0 - n)\n",
+        "  } else {\n",
+        "    n\n",
+        "  }\n",
+        "}\n",
+    );
+    let (work, pkg_id) = bespoke_pkg("shadow-of", member);
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+         \"blake3:{pkg_id}\" }}\n"
+    );
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io\n",
+            "import @lib (perr, mk)\n",
+            "\n",
+            "impl perr {\n",
+            "  fn of(n: int) -> perr { perr(pos: 0 - n) }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const p = perr.of(5)\n",
+            "  println(str(p.pos))\n",
+            "  match mk(-2) {\n",
+            "    perr { pos } => println(\"e${pos}\"),\n",
+            "    n => println(\"${n}\"),\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds(&["run", "--print-result", entry]);
+    assert!(ok, "the shadowing run exits 0 (stderr: {err})");
+    assert!(
+        err.contains("DS2052") && err.contains("shadows") && err.contains("`of`"),
+        "the warning names the winner and the loser: {err}"
+    );
+    // the root's own `of` answers (the negated position), the linked
+    // producer's own `mk` body serving beside it
+    assert_eq!(out, "-5\ne2\n", "the root's member wins the name");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// An empty linked enum binds its name and now solves it like the
 /// local spelling (the empty case rows ride the fact, so the
 /// name-solved head the local empty enum gained holds on the consumer
@@ -5729,12 +5919,14 @@ fn a_std_demand_above_the_tree_s_offering_refuses() {
 }
 
 /// The @std linked surface keeps its tier refusals at the same walk as
-/// every linked package: a generic member, a signature unioning over a
-/// tag-bearing @std type (the cross-module tag seam), a signature naming
-/// a @std-owned non-word type bare, and a member segment the bundle's
-/// member set does not carry. The migrated demo residue binds through
-/// the widened vocabulary now (the shrunk-core test's residue leg), so
-/// no residue row refuses here anymore.
+/// every linked package: a generic member, a signature naming the
+/// ambient's own `file_handle` bare (the handle carries no crossing
+/// fact, its layout staying the artifact round's), and a member segment
+/// the bundle's member set does not carry. The ambient-shared faces
+/// keep no refusal: a signature unioning over the shared
+/// `json | parse_err` binds through the shared identity (the same
+/// declaration by construction), and the migrated demo residue binds
+/// through the widened vocabulary (the shrunk-core test's residue leg).
 #[test]
 fn the_std_linked_surface_tiers_refuse() {
     let work = temp_dir("std-tiers");
@@ -5751,17 +5943,6 @@ fn the_std_linked_surface_tiers_refuse() {
                 "}\n",
             ),
             "cannot bind across packages this round",
-        ),
-        (
-            "tag-union",
-            concat!(
-                "import @std (parse_json)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "7\n",
-                "}\n",
-            ),
-            "a linked type whose name this package or another linked package already owns",
         ),
         (
             "handle-head",
@@ -5801,6 +5982,31 @@ fn the_std_linked_surface_tiers_refuse() {
         );
         fs::remove_dir_all(&root).expect("the temp tree removes");
     }
+    // the ambient-shared face binds: a linked signature unioning over
+    // `json | parse_err` records the shared identity at the
+    // registration gate, so the selection passes the sig walk
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std (parse_json)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "7\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let (ok, _, err) = ds(&[
+        "run",
+        "--print-result",
+        entry.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the tag-union selection binds the shared face (stderr: {err})"
+    );
+    fs::remove_dir_all(&root).expect("the temp tree removes");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 

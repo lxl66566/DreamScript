@@ -694,6 +694,45 @@ impl<'a> Shapes<'a> {
                     "the id reaches the platform's reserved range".to_owned(),
                 ));
             }
+            // the ambient-shared declaration's own atom: the reserved
+            // package's core member re-declares this compile's own
+            // ambient text, so the row names an atom the reserve walk
+            // minted under the shared record's def. One declaration
+            // mints one id — a disagreement refuses loud, an unkeyed
+            // atom takes the producer's id as its reservation, and no
+            // second row rides.
+            if let Some(def) = self.analyzed.package.shared_foreign_type_def(name) {
+                let Some(atom) = self
+                    .analyzed
+                    .decls
+                    .atoms
+                    .get(&def)
+                    .copied()
+                    .filter(|&atom| self.universe.atom_by_name(name) == Some(atom))
+                else {
+                    continue;
+                };
+                match self.tags.get(&atom) {
+                    Some(&held) if held == id => {},
+                    Some(&held) => {
+                        return Err(refuse(format!(
+                            "the ambient's own mint holds id {held} — the linked module re-keyed \
+                             its own row"
+                        )));
+                    },
+                    None => {
+                        if let Some(held) = self.id_owner(id) {
+                            return Err(refuse(format!(
+                                "`{held}` already owns the id — two linked modules disagree on \
+                                 the id space, and their code immediates are frozen in their \
+                                 artifacts"
+                            )));
+                        }
+                        self.tags.insert(atom, id);
+                    },
+                }
+                continue;
+            }
             // the linked-fact mint this name answers, when it is one
             let Some(atom) = self
                 .analyzed
@@ -2843,6 +2882,194 @@ mod tests {
         assert!(
             err.to_string().contains("reserved"),
             "the refusal names the range: {err}"
+        );
+    }
+
+    /// The reserved package's ambient-shared rows validate the one
+    /// identity both sides compile: the registration gate records the
+    /// consumer's own ambient def (a std entry naming a locally
+    /// declared type), and the seed keys the rows against the ambient's
+    /// own atoms — an unkeyed atom takes the producer's id as its
+    /// reservation, an exact repeat is a no-op, and a row whose id the
+    /// ambient's own mint already holds differently refuses loud.
+    #[test]
+    fn the_shared_rows_validate_the_ambient_mint() {
+        /// One linked row: the label under the producer's own declaring
+        /// declaration name (the test's spellings share both).
+        fn row(label: &str, id: u8) -> ds_mod::MemberTag {
+            ds_mod::MemberTag {
+                decl: label.to_owned(),
+                name: label.to_owned(),
+                id,
+            }
+        }
+        let mut files = Files::new();
+        let source = concat!(
+            "pub tag int
+",
+            "pub enum tone {
+",
+            "  quiet
+",
+            "  loud
+",
+            "}
+",
+            "import @lib (tone, quiet, loud)
+",
+            "fn probe(t: tone) -> int {
+",
+            "  match t {
+",
+            "    quiet => 1,
+",
+            "    loud => 2,
+",
+            "  }
+",
+            "}
+",
+            "fn main() -> int {
+",
+            "7
+",
+            "}
+",
+        );
+        let id = files.add_source("shared.ds", source);
+        let ast = parse(&files, id).expect("the probe parses");
+        let at = ds_diag::Span::new(id, 1, 1);
+        let entry = |name: &str, fact: Option<ds_check::TypeFact>| ds_check::ForeignEntry {
+            name: name.to_owned(),
+            vis: ds_check::Vis::Pub,
+            kind: ds_check::ForeignKind::Type,
+            generic: false,
+            defaulted: false,
+            decl_span: at,
+            sig: None,
+            row: ds_check::EffectRow::default(),
+            caps: 0,
+            value: None,
+            ty: fact.map(std::sync::Arc::new),
+            link: 0,
+            origin: None,
+            func: None,
+            std: true,
+        };
+        let unit = || ds_check::import::CasePayload::Unit;
+        let surface = ds_check::MemberSurface {
+            templates: Vec::new(),
+            tags: Vec::new(),
+            impls: Vec::new(),
+            inherent: Vec::new(),
+            entries: vec![
+                entry(
+                    "tone",
+                    Some(ds_check::TypeFact::Enum {
+                        cases: vec![
+                            ds_check::import::TypeCase {
+                                name: "quiet".to_owned(),
+                                payload: unit(),
+                            },
+                            ds_check::import::TypeCase {
+                                name: "loud".to_owned(),
+                                payload: unit(),
+                            },
+                        ],
+                        linear: false,
+                    }),
+                ),
+                entry(
+                    "quiet",
+                    Some(ds_check::TypeFact::Case(ds_check::import::CaseFact {
+                        enum_name: "tone".to_owned(),
+                        payload: unit(),
+                    })),
+                ),
+                entry(
+                    "loud",
+                    Some(ds_check::TypeFact::Case(ds_check::import::CaseFact {
+                        enum_name: "tone".to_owned(),
+                        payload: unit(),
+                    })),
+                ),
+            ],
+        };
+        let mut imports = ds_check::ImportGraph::new();
+        for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+            if let ds_parse::ItemKind::Import(import) = &item.kind {
+                imports.add(
+                    import.span,
+                    ds_check::ImportSurface::Linked(surface.clone()),
+                );
+            }
+        }
+        let (package, resolutions, diags) = ds_check::resolve_package_linked(&[&ast], &imports);
+        assert!(diags.is_empty(), "the shared probe checks clean: {diags:?}");
+        // the registration gate recorded the ambient-shared identity:
+        // every selection binds the ambient's own def, no mint exists
+        for name in ["tone", "quiet", "loud"] {
+            let shared = package
+                .shared_foreign_type_def(name)
+                .unwrap_or_else(|| panic!("{name} recorded shared"));
+            assert!(
+                package.foreign().get(&shared).is_none(),
+                "the shared record carries no mint"
+            );
+        }
+        let analyzed = ds_check::type_of::analyze_resolved(
+            &files,
+            vec![std::sync::Arc::new(ast)].into(),
+            package.into(),
+            resolutions.into(),
+            Vec::new(),
+            std::sync::Arc::default(),
+        );
+        assert!(
+            analyzed.checked.diags.is_empty(),
+            "the probe checks clean: {:?}",
+            analyzed.checked.diags
+        );
+        let quiet = analyzed
+            .decls
+            .universe
+            .atom_by_name("quiet")
+            .expect("the ambient's own quiet atom mints");
+        let loud = analyzed
+            .decls
+            .universe
+            .atom_by_name("loud")
+            .expect("the ambient's own loud atom mints");
+
+        // the unkeyed ambient atoms take the producer's ids as their
+        // reservations, and an exact repeat is a no-op
+        let empty_apply = HashMap::new();
+        let empty_enum_apply = HashMap::new();
+        let types =
+            crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
+        let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
+        shapes
+            .seed_linked(&[row("quiet", 4), row("loud", 5)])
+            .expect("the shared rows seed");
+        shapes
+            .seed_linked(&[row("quiet", 4), row("loud", 5)])
+            .expect("the exact repeat is a no-op");
+        assert_eq!(shapes.tag_id(quiet), Ok(4));
+        assert_eq!(shapes.tag_id(loud), Ok(5));
+
+        // the ambient's own mint keyed first: a row carrying another id
+        // refuses loud, naming the row and the held id
+        let types =
+            crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
+        let mut keyed = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
+        assert_eq!(keyed.tag_id(quiet), Ok(0));
+        assert_eq!(keyed.tag_id(loud), Ok(1));
+        let err = keyed
+            .seed_linked(&[row("quiet", 5)])
+            .expect_err("the ambient's own mint cannot re-key");
+        assert!(
+            err.to_string().contains("quiet") && err.to_string().contains("holds id 0"),
+            "the refusal names the row and the held id: {err}"
         );
     }
 }

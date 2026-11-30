@@ -78,10 +78,21 @@ impl Package {
 
     /// One linked type name's def: the link table's row, which the
     /// local `type_names` walk never holds — a name resolves through
-    /// both before a local declaration's own row wins.
+    /// both before a local declaration's own row wins. A reserved
+    /// package's ambient-shared record answers the ambient's own def.
     #[must_use]
     pub fn foreign_type_def(&self, name: &str) -> Option<DefId> {
         self.foreign_type_defs.get(name).copied()
+    }
+
+    /// The ambient-shared record one name carries: a reserved `@std`
+    /// entry the registration gate proved to be this compile's own
+    /// ambient declaration, keyed to the ambient's def. `None` for a
+    /// minted foreign def — the shared identity the tag seed validates
+    /// against, never a second declaration.
+    #[must_use]
+    pub fn shared_foreign_type_def(&self, name: &str) -> Option<DefId> {
+        self.foreign_type_shared.get(name).copied()
     }
 
     /// The import-bound functions, keyed by their def.
