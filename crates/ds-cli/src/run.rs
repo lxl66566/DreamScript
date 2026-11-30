@@ -29,7 +29,8 @@ use ds_diag::{Files, human};
 use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
     ArenaMisuse, ArenaPackError, FIBER_ROOT, FramePc, LoadError as VmLoadError, ModuleBuildError,
-    ModuleRegistry, ReplEntry, StagedSite, StaleReferenceCause, Trap, Value, Vm,
+    ModuleRegistry, ReentrancyDoor, ReplEntry, StagedSite, StaleReferenceCause, Trap, Value, Vm,
+    abi::SlideError,
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
     platform::Platform,
 };
@@ -1204,7 +1205,22 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::SlotOutOfRange { slot, frame_slots } => {
             format!("uop addresses slot {slot} outside the {frame_slots}-slot frame")
         },
-        Trap::CallLayout(error) => format!("call-site layout rejected by the ABI: {error:?}"),
+        Trap::CallLayout(error) => match error {
+            SlideError::StagingTooSmall { available, needed } => format!(
+                "the call's outgoing-argument area holds {available} word(s), the callee's layout \
+                 stages {needed}"
+            ),
+            SlideError::TypeMismatch {
+                index,
+                staged,
+                expected,
+            } => {
+                format!("argument {index} is {staged:?}, the callee's layout requires {expected:?}")
+            },
+            SlideError::LengthMismatch { src_len, dst_len } => {
+                format!("the call-site slide moves {src_len} word(s) into a {dst_len}-word range")
+            },
+        },
         Trap::UnknownInstance { evidence } => {
             format!("generic evidence word {evidence} names no builtin instance")
         },
@@ -1279,9 +1295,43 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::MetaWordCorrupt { fp } => {
             format!("frame metadata word corrupt at stack index {fp}")
         },
-        Trap::ReentrancyRefused => "a native container call's lambda ended its fiber (HALT, fiber \
-                                    switch, or yield under nesting) instead of returning"
-            .to_owned(),
+        Trap::ReentrancyRefused { door } => match door {
+            ReentrancyDoor::LambdaEnded => "the lambda of a hosted native call (a container body, \
+                                            a channel fire's hook, a teardown hook) ended its \
+                                            fiber (a halt, a fiber switch whose resumer never \
+                                            came back, or a nursery cancel) instead of returning"
+                .to_owned(),
+            ReentrancyDoor::LambdaHostPark => "the lambda of a hosted native call parked its \
+                                               fiber at the host (a yield with no in-language \
+                                               resumer); a Rust-side drive cannot suspend"
+                .to_owned(),
+            ReentrancyDoor::LambdaWorldPark => "the lambda of a hosted native call parked its \
+                                                fiber on a world op (a net wait or a sleep opened \
+                                                mid-native); a Rust-side drive cannot suspend"
+                .to_owned(),
+            ReentrancyDoor::HostedRace => "a timer race cannot start under a hosted native call: \
+                                           the race parks its caller, which the Rust-side drive \
+                                           behind the call cannot answer"
+                .to_owned(),
+            ReentrancyDoor::TeardownCancel => "a teardown hook's drive observed a cancel request \
+                                               aimed at its own fiber; teardown never cuts the \
+                                               fiber whose death walk drives the hook"
+                .to_owned(),
+            ReentrancyDoor::TeardownForkJoin => "a teardown hook called a fork-join combinator; \
+                                                 it parks its call site, and a parked hook would \
+                                                 strand the teardown pass"
+                .to_owned(),
+            ReentrancyDoor::TeardownNurserySeam => {
+                "a teardown hook called a nursery control seam (a join, an open, a spawn, a \
+                 boundary, a cancel); teardown never re-enters the nursery, and a spawn would \
+                 strand its child outside every standing drive's child snapshot"
+                    .to_owned()
+            },
+            ReentrancyDoor::InterceptedBody => "an intercepted native's placeholder body ran: \
+                                                hand-assembled code bypassed the dispatcher's \
+                                                interception"
+                .to_owned(),
+        },
         Trap::NurseryCancelled { .. } => "a fiber cancelled its nursery and never resumed; the \
                                           payload unions out at the boundary, or the trap escaped \
                                           one"
@@ -1334,7 +1384,10 @@ fn describe_trap(trap: &Trap) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ds_vm::{ReplEntry, StaleReferenceCause, Trap};
+    use ds_vm::{
+        ReentrancyDoor, ReplEntry, StaleReferenceCause, Trap,
+        abi::{SlideError, SlotType},
+    };
 
     use super::describe_trap;
 
@@ -1400,6 +1453,107 @@ mod tests {
             }),
             "a reference to arena 3 slot 7 remembers generation 4 but was minted against another \
              arena object (identity 11): the arena id was reused"
+        );
+    }
+
+    /// The hosted-lambda doors render the outcome the drive answered:
+    /// a fiber that ended, a park at the host, a park on a world op,
+    /// and the race seam that cannot start — never one story for all.
+    #[test]
+    fn hosted_refusals_render_their_own_outcome() {
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::LambdaEnded
+            }),
+            "the lambda of a hosted native call (a container body, a channel fire's hook, a \
+             teardown hook) ended its fiber (a halt, a fiber switch whose resumer never came \
+             back, or a nursery cancel) instead of returning"
+        );
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::LambdaHostPark
+            }),
+            "the lambda of a hosted native call parked its fiber at the host (a yield with no \
+             in-language resumer); a Rust-side drive cannot suspend"
+        );
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::LambdaWorldPark
+            }),
+            "the lambda of a hosted native call parked its fiber on a world op (a net wait or a \
+             sleep opened mid-native); a Rust-side drive cannot suspend"
+        );
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::HostedRace
+            }),
+            "a timer race cannot start under a hosted native call: the race parks its caller, \
+             which the Rust-side drive behind the call cannot answer"
+        );
+    }
+
+    /// The teardown pass's refusals name the seam the hook reached: the
+    /// cancel observation, the fork-join's parked site, and the nursery
+    /// control seams.
+    #[test]
+    fn teardown_refusals_render_their_seam() {
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::TeardownCancel
+            }),
+            "a teardown hook's drive observed a cancel request aimed at its own fiber; teardown \
+             never cuts the fiber whose death walk drives the hook"
+        );
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::TeardownForkJoin
+            }),
+            "a teardown hook called a fork-join combinator; it parks its call site, and a parked \
+             hook would strand the teardown pass"
+        );
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::TeardownNurserySeam
+            }),
+            "a teardown hook called a nursery control seam (a join, an open, a spawn, a boundary, \
+             a cancel); teardown never re-enters the nursery, and a spawn would strand its child \
+             outside every standing drive's child snapshot"
+        );
+    }
+
+    /// The intercepted body's tripwire names the bypass, and the
+    /// call-layout refusal renders the mismatch in words instead of the
+    /// SlideError debug.
+    #[test]
+    fn the_intercepted_body_and_call_layout_render_plain_words() {
+        assert_eq!(
+            describe_trap(&Trap::ReentrancyRefused {
+                door: ReentrancyDoor::InterceptedBody
+            }),
+            "an intercepted native's placeholder body ran: hand-assembled code bypassed the \
+             dispatcher's interception"
+        );
+        assert_eq!(
+            describe_trap(&Trap::CallLayout(SlideError::StagingTooSmall {
+                available: 4,
+                needed: 6
+            })),
+            "the call's outgoing-argument area holds 4 word(s), the callee's layout stages 6"
+        );
+        assert_eq!(
+            describe_trap(&Trap::CallLayout(SlideError::TypeMismatch {
+                index: 1,
+                staged: SlotType::I64,
+                expected: SlotType::Ref,
+            })),
+            "argument 1 is I64, the callee's layout requires Ref"
+        );
+        assert_eq!(
+            describe_trap(&Trap::CallLayout(SlideError::LengthMismatch {
+                src_len: 3,
+                dst_len: 4
+            })),
+            "the call-site slide moves 3 word(s) into a 4-word range"
         );
     }
 }

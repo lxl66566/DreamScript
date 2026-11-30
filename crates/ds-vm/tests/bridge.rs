@@ -34,7 +34,7 @@ use ds_vm::{
         uop::Uop,
     },
     assemble,
-    native::PLATFORM_IO_OK,
+    native::{PLATFORM_IO_OK, PLATFORM_NET_OTHER},
     platform::{
         Capability, OP_HTTP_GET, OP_NET_ACCEPT, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_LISTEN,
         OP_NET_LISTENER_CLOSE, OP_NET_LOCAL_ADDR, OP_NET_RECV, OP_NET_SEND, OP_PRINTLN, Platform,
@@ -159,6 +159,21 @@ fn recv_child_def() -> FunctionDef {
             nargs: 2,
         },
         Uop::Ret { src: 2 },
+    ])
+}
+
+/// `(conn: int) -> word`: one recv, returning the answer span's tag word — the `net_err`
+/// member the failure answers (the overlay's tag rides the call's first arg slot).
+fn recv_tag_def() -> FunctionDef {
+    def("recv_tag", &[I64, Raw, Raw], 1, 2, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::Kimm { dst: 2, kidx: k(8) },
+        Uop::Call {
+            callee: k(3),
+            nargs: 2,
+        },
+        Uop::Ret { src: 1 },
     ])
 }
 
@@ -1008,4 +1023,53 @@ fn the_driver_takes_the_door_over_the_ask() {
         started.elapsed()
     );
     assert_eq!(dialer.join().expect("the dialer lands"), b"late".to_vec());
+}
+
+/// An unknown handle answers the same `net_err` member with the bridge
+/// on and off: the offload twin's refusal (the subject that cannot leave
+/// its table) floors on `net_other`, the class the reactor path's own
+/// unknown-connection failure answers — never `refused`, which names a
+/// peer's connection refusal. Both paths answer the same message, too:
+/// the unknown-handle floor's own words.
+#[test]
+fn an_unknown_handle_answers_the_other_floor_on_both_paths() {
+    let tag = |bridge: bool| -> u8 {
+        let mut vm = if bridge {
+            bridged_vm(vec![recv_tag_def()], Duration::from_millis(400))
+        } else {
+            blocking_vm(vec![recv_tag_def()])
+        };
+        let staged = vm
+            .run("bridge", "recv_tag", &[Value::I64(4242)])
+            .expect("the unknown handle answers, never traps");
+        let [Value::Tag(tag)] = staged.as_slice() else {
+            panic!("the answer is the overlay's tag word, got {staged:?}");
+        };
+        *tag
+    };
+    let message = |bridge: bool| -> String {
+        let mut vm = if bridge {
+            bridged_vm(vec![recv_child_def()], Duration::from_millis(400))
+        } else {
+            blocking_vm(vec![recv_child_def()])
+        };
+        let staged = vm
+            .run("bridge", "recv_child", &[Value::I64(4242)])
+            .expect("the unknown handle answers, never traps");
+        answer_string(&vm, &staged)
+    };
+    let (blocking_tag, blocking_message) = (tag(false), message(false));
+    let (bridged_tag, bridged_message) = (tag(true), message(true));
+    assert_eq!(
+        blocking_tag, PLATFORM_NET_OTHER,
+        "the blocking path floors on net_other: {blocking_message}"
+    );
+    assert_eq!(
+        bridged_tag, PLATFORM_NET_OTHER,
+        "the bridged path floors on the same member: {bridged_message}"
+    );
+    assert_eq!(
+        bridged_message, blocking_message,
+        "both paths name the same floor"
+    );
 }

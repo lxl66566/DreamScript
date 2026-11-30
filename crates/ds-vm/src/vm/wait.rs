@@ -498,7 +498,12 @@ impl Vm {
                 format!("timed out after {bound:?}"),
             )
         } else {
-            (crate::net::NetClass::Refused, refusal.to_owned())
+            // the refusal floors on net_other, the same member the
+            // reactor path answers for the condition (an unknown handle
+            // reads the unknown-connection error's own class):
+            // `refused` names a peer's connection refusal, which a
+            // bridge or registration refusal is not
+            (crate::net::NetClass::Other, refusal.to_owned())
         };
         self.complete_in_store(fiber, |heaps| {
             crate::net::net_err(heaps, class, op, &target, &detail)

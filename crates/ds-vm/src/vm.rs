@@ -122,7 +122,7 @@ use proto::*;
 pub(crate) use proto::{DriveOutcome, DriveSeam, ExecutorStep, ParkKind};
 use site::*;
 use stack::*;
-pub use trap::{StaleReferenceCause, Trap};
+pub use trap::{ReentrancyDoor, StaleReferenceCause, Trap};
 use value::*;
 
 /// The deadline poll's quanta in taken backward branches: one poll per
@@ -1225,7 +1225,12 @@ impl Vm {
         };
         if boundary != usize::MAX && self.callinfo.len() == boundary && meta.return_pc.0 == u32::MAX
         {
-            return Err((Trap::ReentrancyRefused, pc));
+            return Err((
+                Trap::ReentrancyRefused {
+                    door: ReentrancyDoor::LambdaWorldPark,
+                },
+                pc,
+            ));
         }
         self.arena_frame_close(fp);
         if self.callinfo.len() == 1 {

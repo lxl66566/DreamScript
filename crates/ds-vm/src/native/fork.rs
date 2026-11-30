@@ -57,7 +57,7 @@ use crate::{
     fiber::FiberId,
     nursery::NurseryId,
     value::{FuncRef, RefId},
-    vm::Vm,
+    vm::{ReentrancyDoor, Vm},
 };
 
 /// The shared body of the control natives: a `CALL` site never reaches it
@@ -337,5 +337,7 @@ pub(super) fn chan_refuse_fn(
     _out: &mut OutputSink,
     _args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    Err(Trap::ReentrancyRefused)
+    Err(Trap::ReentrancyRefused {
+        door: ReentrancyDoor::InterceptedBody,
+    })
 }

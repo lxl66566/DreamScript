@@ -3,6 +3,47 @@
 
 use super::*;
 
+/// The reentrancy-sensitive door a [`Trap::ReentrancyRefused`] came
+/// through: every door names its own cause, so the report reads the
+/// real refusal, never one gate's story for all of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReentrancyDoor {
+    /// The lambda of a hosted native call (a container combinator's
+    /// body, a channel fire's hook, a teardown hook) ended its fiber
+    /// instead of returning to the drive: a halt, a fiber switch whose
+    /// resumer chain never came back, or a nursery cancel.
+    LambdaEnded,
+    /// The hosted call's lambda parked its fiber at the host (a yield
+    /// with no in-language resumer): a Rust-side drive cannot suspend.
+    LambdaHostPark,
+    /// The hosted call's lambda parked its fiber on a world op (a net
+    /// wait, a sleep opened mid-native): a Rust-side drive cannot
+    /// suspend, so the park refuses instead of stranding the drive.
+    LambdaWorldPark,
+    /// A timer race refused to start under a hosted drive: the race
+    /// parks its caller on the deadline wheel, which the Rust-side
+    /// drive standing behind the call cannot answer.
+    HostedRace,
+    /// A teardown hook's drive observed a cancel request aimed at its
+    /// own fiber: the cut would kill the fiber whose death walk is
+    /// driving the hook, so the observation refuses instead.
+    TeardownCancel,
+    /// A teardown hook's drive called a fork-join combinator: the
+    /// combinator parks its call site, and a parked hook would strand
+    /// the teardown pass.
+    TeardownForkJoin,
+    /// A teardown hook's drive called a nursery control seam (a join,
+    /// an open, a spawn, a boundary, a cancel): the pass must not
+    /// drive another nursery's children to death inside its own walk,
+    /// and a spawn would strand its child outside every standing
+    /// drive's child snapshot.
+    TeardownNurserySeam,
+    /// An intercepted native's placeholder body ran: the dispatcher
+    /// intercepts every call site ahead of the body, so only
+    /// hand-assembled code that bypassed the interception reaches it.
+    InterceptedBody,
+}
+
 /// Which half of the checked reference's O(1) check refused the deref.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StaleReferenceCause {
@@ -319,14 +360,16 @@ pub enum Trap {
         /// The class of the underlying io failure.
         kind: std::io::ErrorKind,
     },
-    /// A reentrant native drive (a generic container body invoking its
-    /// user lambda) could not return: the lambda's execution ended the
-    /// fiber — HALT under nesting, a fiber switch whose resumer chain
-    /// never came back, a nursery cancel — or parked at the host (a
-    /// yield with no in-language resumer). A Rust-side loop cannot
-    /// suspend, so the drive refuses instead of corrupting the frame
-    /// chain; the frames stay for [`Vm::backtrace`].
-    ReentrancyRefused,
+    /// A reentrancy-sensitive door refused: a Rust-side drive loop (a
+    /// hosted native call's lambda, a teardown hook's pass) cannot
+    /// suspend, and the door's outcome would leave the frame chain it
+    /// stands on parked or dead. The [`ReentrancyDoor`] payload names
+    /// the door, so the report reads the real cause, never one gate's
+    /// story for all of them; the frames stay for [`Vm::backtrace`].
+    ReentrancyRefused {
+        /// The door whose refusal this is.
+        door: ReentrancyDoor,
+    },
     /// The IO scheduler found nothing runnable and nothing waiting: every fiber is parked
     /// on a wait that no reactor interest and no deadline can answer.
     /// A net wait always registers one or the other, so for those this

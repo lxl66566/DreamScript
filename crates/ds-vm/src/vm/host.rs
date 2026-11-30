@@ -23,9 +23,10 @@ impl Vm {
     /// return span). A drive that ends any other way —
     /// the lambda HALTs under nesting, a fiber switch's resumer chain
     /// never returns, a nursery cancel kills the fiber, a yield parks
-    /// at the host — refuses with [`Trap::ReentrancyRefused`]: a
-    /// Rust-side loop cannot suspend, and the chain is already lost or
-    /// parked. On every non-returning outcome the fiber that hosted the
+    /// at the host — refuses with [`Trap::ReentrancyRefused`], the
+    /// door payload naming which outcome: a Rust-side loop cannot
+    /// suspend, and the chain is already lost or parked. On every
+    /// non-returning outcome the fiber that hosted the
     /// reentry frame is interrupted (never resumable again — a parked
     /// resume would run its lambda into the sentinel return pc). A
     /// trapped lambda propagates its trap with the frames kept for
@@ -286,9 +287,15 @@ impl Vm {
         };
         let driven = match self.execute_host_step::<false>(active, CodePc(0), boundary) {
             Ok(DriveOutcome::Frame(value)) => Ok(value),
-            Ok(DriveOutcome::Died(_) | DriveOutcome::Yielded(_) | DriveOutcome::WorldPark(_)) => {
-                Err(Trap::ReentrancyRefused)
-            },
+            Ok(DriveOutcome::Died(_)) => Err(Trap::ReentrancyRefused {
+                door: ReentrancyDoor::LambdaEnded,
+            }),
+            Ok(DriveOutcome::Yielded(_)) => Err(Trap::ReentrancyRefused {
+                door: ReentrancyDoor::LambdaHostPark,
+            }),
+            Ok(DriveOutcome::WorldPark(_)) => Err(Trap::ReentrancyRefused {
+                door: ReentrancyDoor::LambdaWorldPark,
+            }),
             Ok(DriveOutcome::Interlock(_)) => {
                 unreachable!("the step drains every interlock before returning")
             },

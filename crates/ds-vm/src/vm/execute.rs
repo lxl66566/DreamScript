@@ -155,7 +155,12 @@ impl Vm {
                         }
                         if t <= pc.0 && self.cancel_requested() {
                             if self.teardown_drive {
-                                return Err((Trap::ReentrancyRefused, pc));
+                                return Err((
+                                    Trap::ReentrancyRefused {
+                                        door: ReentrancyDoor::TeardownCancel,
+                                    },
+                                    pc,
+                                ));
                             }
                             match self.cancel_current() {
                                 Some((a, at)) => {
@@ -226,7 +231,12 @@ impl Vm {
                         }
                         if self.cancel_requested() {
                             if self.teardown_drive {
-                                return Err((Trap::ReentrancyRefused, pc));
+                                return Err((
+                                    Trap::ReentrancyRefused {
+                                        door: ReentrancyDoor::TeardownCancel,
+                                    },
+                                    pc,
+                                ));
                             }
                             match self.cancel_current() {
                                 Some((a, at)) => {
@@ -2379,7 +2389,12 @@ impl Vm {
                         // so the fork refuses before its spawn phase runs
                         // (a parked hook would strand the pass)
                         if self.teardown_drive && crate::native::is_fork_join(module, func) {
-                            return Err((Trap::ReentrancyRefused, pc));
+                            return Err((
+                                Trap::ReentrancyRefused {
+                                    door: ReentrancyDoor::TeardownForkJoin,
+                                },
+                                pc,
+                            ));
                         }
                         let needed = generic_staged_check(g, nargs).map_err(|e| (e, pc))?;
                         // the evidence words share the overlay with the staged
@@ -3029,7 +3044,12 @@ impl Vm {
                         // frames — refuse instead of dying mid-native (the
                         // frames stay for backtrace)
                         if self.reentry_live(boundary) {
-                            return Err((Trap::ReentrancyRefused, pc));
+                            return Err((
+                                Trap::ReentrancyRefused {
+                                    door: ReentrancyDoor::LambdaEnded,
+                                },
+                                pc,
+                            ));
                         }
                         // the fires' boundary beside the call's: a queued
                         // hook fires before the program ends (never inside

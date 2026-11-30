@@ -30,7 +30,9 @@ impl Vm {
         // a hosted reentry frame cannot park: refusing here leaves no
         // racer behind the refused call
         if self.reentry_live(boundary) {
-            return Err(Trap::ReentrancyRefused);
+            return Err(Trap::ReentrancyRefused {
+                door: ReentrancyDoor::HostedRace,
+            });
         }
         let nanos = control_i64(&self.stack, fp, caller, 0)?;
         if nanos <= 0 {

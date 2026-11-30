@@ -926,7 +926,9 @@ impl Vm {
                     | ControlNative::NurseryCancel
             )
         {
-            return Err(Trap::ReentrancyRefused);
+            return Err(Trap::ReentrancyRefused {
+                door: ReentrancyDoor::TeardownNurserySeam,
+            });
         }
         match control {
             ControlNative::Resume => {
