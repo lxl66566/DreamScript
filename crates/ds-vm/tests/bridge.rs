@@ -327,14 +327,14 @@ fn accept_send_child_def() -> FunctionDef {
 
 /// `(url: string) -> string`: the owned `http_get` exchange's probe.
 fn fetch_def() -> FunctionDef {
-    def("fetch", &[Ref, Raw, Raw, Raw], 1, 2, &[
-        Uop::Funcf { frame_slots: 4 },
+    def("fetch", &[Ref, Raw, Raw, Raw, Raw, Raw], 1, 4, &[
+        Uop::Funcf { frame_slots: 6 },
         Uop::Mov { dst: 2, src: 0 },
         Uop::Call {
             callee: k(9),
             nargs: 1,
         },
-        Uop::Ret { src: 3 },
+        Uop::Ret { src: 5 },
     ])
 }
 
@@ -438,7 +438,7 @@ fn accept_session(lid: i64) -> Module {
 fn fetch_session(url: &str) -> Module {
     let main = Function::new(
         "main".to_owned(),
-        FrameLayout::new(vec![Raw, Raw, Raw], 0, 2).expect("layout"),
+        FrameLayout::new(vec![Raw, Raw, Raw, Raw, Raw], 0, 4).expect("layout"),
         vec![
             Constant::Str(url.to_owned()), // k0: the URL
             Constant::FuncRef {
@@ -447,7 +447,7 @@ fn fetch_session(url: &str) -> Module {
             }, // k1: the exchange
         ],
         vec![
-            Uop::Funcf { frame_slots: 3 },
+            Uop::Funcf { frame_slots: 5 },
             Uop::Kstr {
                 dst: 1,
                 kidx: ConstIdx(0),
@@ -456,7 +456,7 @@ fn fetch_session(url: &str) -> Module {
                 callee: ConstIdx(1),
                 nargs: 1,
             },
-            Uop::Ret { src: 2 },
+            Uop::Ret { src: 4 },
         ],
     )
     .expect("valid");

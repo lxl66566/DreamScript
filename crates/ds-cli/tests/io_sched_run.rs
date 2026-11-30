@@ -36,7 +36,7 @@ fn source(port: u16) -> String {
     println("connect failed")
     return 2
   }}
-  const back = recv(h, 256).err((_: net_err) => "no wake")
+  const back = recv(h, 256).err((_: net_err | utf8_err) => "no wake")
   println(back)
   0
 }}

@@ -36,7 +36,8 @@ fn test_cache() -> PathBuf {
 /// spells (a bare fallible call cannot stand as a block's own answer).
 const ERR_ARMS: &str = "    timeout => println(\"timeout\")\n    refused => \
                         println(\"refused\")\n    addr_in_use => println(\"addr in use\")\n    \
-                        reset => println(\"reset\")\n    net_other { msg } => println(\"other\")\n";
+                        reset => println(\"reset\")\n    net_other { msg } => \
+                        println(\"other\")\n    utf8_err => println(\"utf8\")\n";
 
 /// A port with nothing bound on it: bind, note, drop.
 fn free_port() -> u16 {
@@ -200,6 +201,7 @@ fn the_race_composes_over_the_connects_union_answer() {
         addr_in_use => println("recv addr in use")
         reset => println("recv reset")
         net_other {{ msg }} => println("recv other: ${{msg}}")
+        utf8_err => println("recv utf8")
         text => println("got: ${{text}}")
       }}
     }}
@@ -274,8 +276,194 @@ fn a_scheduled_run_parks_its_plain_fetch() {
         fs::write(
             &file,
             format!(
-                "fn main() -> int {{\n  const body = \
-                 http_get(\"http://127.0.0.1:{port}/hello\")\n  println(body)\n  0\n}}\n"
+                "fn main() -> int {{\n  const r = http_get(\"http://127.0.0.1:{port}/hello\")\n  \
+                 if r is net_err {{\n    println(\"failed\")\n    return 1\n  }}\n  \
+                 println(\"status ${{r.status}}\")\n  \
+                 println(r.headers.get(\"content-type\").unwrap_or(\"none\"))\n  \
+                 println(r.body)\n  0\n}}\n"
+            ),
+        )
+        .expect("source writes");
+        let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if stdout.contains(&format!("http_get http://127.0.0.1:{port}")) {
+            server.join().expect("server lands");
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "status {:?} stdout {stdout} stderr {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert!(
+            lines.contains(&"status 200"),
+            "the status line parses into the record: stdout {stdout:?}"
+        );
+        assert!(
+            lines.contains(&"text/plain"),
+            "the header map answers its name: stdout {stdout:?}"
+        );
+        assert!(
+            lines.contains(&"hello from the parked fetch"),
+            "stdout {stdout:?}"
+        );
+        server.join().expect("server lands");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    panic!("no free loopback port served the fetch");
+}
+
+/// A non-2xx status is data, never a failure: the record answers with
+/// the sent status and the body the close delivered, the program
+/// exiting clean over the branch the caller owns.
+#[test]
+fn a_non_2xx_status_answers_as_data() {
+    let dir = support::guarded_dir("ds-cli-net-fetch-404-");
+    let file = dir.join("fetch_404.ds");
+    for _ in 0..8 {
+        let port = free_port();
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the server rebinds");
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("the server accepts");
+            sock.set_read_timeout(Some(Duration::from_secs(30)))
+                .expect("timeout");
+            let mut seen = vec![0; 1024];
+            let mut got = 0;
+            while got < seen.len() {
+                match sock.read(&mut seen[got..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        got += n;
+                        if seen[..got].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    },
+                }
+            }
+            sock.write_all(b"HTTP/1.0 404 Not Found\r\nContent-Length: 6\r\n\r\nmissed!!")
+                .expect("the server writes");
+        });
+        fs::write(
+            &file,
+            format!(
+                "fn main() -> int {{\n  const r = http_get(\"http://127.0.0.1:{port}/gone\")\n  \
+                 if r is net_err {{\n    println(\"failed\")\n    return 1\n  }}\n  \
+                 println(\"status ${{r.status}}\")\n  println(r.body)\n  0\n}}\n"
+            ),
+        )
+        .expect("source writes");
+        let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if stdout.contains(&format!("http_get http://127.0.0.1:{port}")) {
+            server.join().expect("server lands");
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "status {:?} stdout {stdout} stderr {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert!(
+            lines.contains(&"status 404"),
+            "the sent status is the payload: stdout {stdout:?}"
+        );
+        assert!(
+            lines.contains(&"missed"),
+            "the length frames the body over the close tail: stdout {stdout:?}"
+        );
+        server.join().expect("server lands");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    panic!("no free loopback port served the 404");
+}
+
+/// A transport failure rides the err union member: a dead port's
+/// connect refusal answers the `refused` class, the program exiting
+/// clean through its own handling.
+#[test]
+fn a_dead_port_answers_the_refused_class() {
+    let dir = support::guarded_dir("ds-cli-net-fetch-dead-");
+    let file = dir.join("fetch_dead.ds");
+    for _ in 0..8 {
+        let port = free_port();
+        fs::write(
+            &file,
+            format!(
+                "fn main() -> int {{\n  const r = http_get(\"http://127.0.0.1:{port}/x\")\n  if r \
+                 is net_err {{\n    println(\"failed\")\n    return 0\n  }}\n  println(\"got \
+                 ${{r.status}}\")\n  1\n}}\n"
+            ),
+        )
+        .expect("source writes");
+        let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if stdout.contains(&format!("http_get http://127.0.0.1:{port}")) {
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "status {:?} stdout {stdout} stderr {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.lines().any(|line| line == "failed"),
+            "the refusal is the err member: stdout {stdout:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    panic!("no free loopback port stayed dead for the refusal");
+}
+
+/// A response past the 1 MiB cap refuses on the `net_other` floor with
+/// its documented message, the program exiting clean through its own
+/// handling.
+#[test]
+fn an_over_cap_response_answers_the_other_floor() {
+    let dir = support::guarded_dir("ds-cli-net-fetch-cap-");
+    let file = dir.join("fetch_cap.ds");
+    for _ in 0..8 {
+        let port = free_port();
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the server rebinds");
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("the server accepts");
+            sock.set_read_timeout(Some(Duration::from_secs(30)))
+                .expect("timeout");
+            let mut seen = vec![0; 1024];
+            let mut got = 0;
+            while got < seen.len() {
+                match sock.read(&mut seen[got..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        got += n;
+                        if seen[..got].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    },
+                }
+            }
+            let head = b"HTTP/1.0 200 OK\r\n\r\n";
+            let _ = sock.write_all(head);
+            let chunk = vec![b'x'; 64 * 1024];
+            for _ in 0..20 {
+                if sock.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        fs::write(
+            &file,
+            format!(
+                "fn main() -> int {{\n  const r = http_get(\"http://127.0.0.1:{port}/big\")\n  if \
+                 r is net_err {{\n    println(\"failed\")\n    return 0\n  }}\n  println(\"got \
+                 ${{r.status}}\")\n  1\n}}\n"
             ),
         )
         .expect("source writes");
@@ -292,16 +480,142 @@ fn a_scheduled_run_parks_its_plain_fetch() {
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            stdout
-                .lines()
-                .any(|line| line == "hello from the parked fetch"),
-            "stdout {stdout:?}"
+            stdout.lines().any(|line| line == "failed"),
+            "the cap is a refusal the caller handles: stdout {stdout:?}"
         );
         server.join().expect("server lands");
         let _ = fs::remove_dir_all(&dir);
         return;
     }
-    panic!("no free loopback port served the fetch");
+    panic!("no free loopback port served the over-cap body");
+}
+
+/// The binary face moves bytes as they stand: `send_bytes` stages the
+/// payload (the 0xFF/0xFE tail invalid as text), `recv_bytes` answers
+/// the echoed block whole, the string face unchanged beside them.
+#[test]
+fn the_binary_faces_round_trip_the_bytes_as_they_stand() {
+    let dir = support::guarded_dir("ds-cli-net-binary-");
+    let file = dir.join("binary.ds");
+    for _ in 0..8 {
+        let port = free_port();
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the peer rebinds");
+        let peer = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("the peer accepts");
+            sock.set_read_timeout(Some(Duration::from_secs(30)))
+                .expect("timeout");
+            let mut buf = [0; 4];
+            let mut got = 0;
+            while got < buf.len() {
+                match sock.read(&mut buf[got..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            sock.write_all(&buf[..got]).expect("the peer echoes");
+            buf[..got].to_vec()
+        });
+        fs::write(
+            &file,
+            format!(
+                "fn main() -> int {{\n  const c = net_connect(\"127.0.0.1\", {port})\n  if c \
+                 is net_err {{\n    println(\"connect failed\")\n    return 2\n  }}\n  const \
+                 payload = bytes_of([b'H', b'i', b'\\u{{ff}}', b'\\u{{fe}}'])\n  const sent = \
+                 send_bytes(c, payload)\n  if sent is net_err {{\n    println(\"send \
+                 failed\")\n    return 2\n  }}\n  const r = recv_bytes(c, 64)\n  if r is \
+                 net_err {{\n    println(\"recv failed\")\n    return 2\n  }}\n  \
+                 println(\"len ${{r.len()}}\")\n  println(\"${{r}}\")\n  0\n}}\n"
+            ),
+        )
+        .expect("source writes");
+        let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if stdout.contains("connect failed") {
+            peer.join().expect("peer lands");
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "status {:?} stdout {stdout} stderr {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert!(
+            lines.contains(&"len 4"),
+            "the echoed block answers whole: stdout {stdout:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("255, 254")),
+            "the bytes render as they stand: stdout {stdout:?}"
+        );
+        assert_eq!(peer.join().expect("peer lands"), b"Hi\xff\xfe");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    panic!("no free loopback port served the binary round trip");
+}
+
+/// The string recv on an invalid-UTF-8 payload answers the taxonomy's
+/// own `utf8_err` tag — never a net class, never mangled text — the
+/// match naming the class beside the net set.
+#[test]
+fn the_string_recv_answers_an_invalid_payload_the_utf8_class() {
+    let dir = support::guarded_dir("ds-cli-net-utf8-");
+    let file = dir.join("utf8.ds");
+    for _ in 0..8 {
+        let port = free_port();
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the peer rebinds");
+        let peer = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("the peer accepts");
+            sock.set_read_timeout(Some(Duration::from_secs(30)))
+                .expect("timeout");
+            let mut buf = [0; 4];
+            let mut got = 0;
+            while got < buf.len() {
+                match sock.read(&mut buf[got..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            sock.write_all(b"\xff\xfe\x00ok")
+                .expect("the peer answers binary");
+        });
+        fs::write(
+            &file,
+            format!(
+                "fn main() -> int {{\n  const c = net_connect(\"127.0.0.1\", {port})\n  if c is \
+                 net_err {{\n    println(\"connect failed\")\n    return 2\n  }}\n  const s = \
+                 send(c, \"ping\")\n  if s is net_err {{\n    println(\"send failed\")\n    \
+                 return 2\n  }}\n  const r = recv(c, 64)\n  match r {{\n    timeout => \
+                 println(\"timeout\")\n    refused => println(\"refused\")\n    addr_in_use => \
+                 println(\"addr in use\")\n    reset => println(\"reset\")\n    net_other {{ msg \
+                 }} => println(\"other\")\n    utf8_err => println(\"utf8\")\n    text => \
+                 println(\"got: ${{text}}\")\n  }}\n  0\n}}\n"
+            ),
+        )
+        .expect("source writes");
+        let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        if stdout.contains("connect failed") {
+            peer.join().expect("peer lands");
+            continue;
+        }
+        assert!(
+            out.status.success(),
+            "status {:?} stdout {stdout} stderr {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.lines().any(|line| line == "utf8"),
+            "the invalid payload names the utf8 class: stdout {stdout:?}"
+        );
+        peer.join().expect("peer lands");
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
+    panic!("no free loopback port served the binary payload");
 }
 
 /// The port-0 bind's report: `local_addr` answers the bound address on

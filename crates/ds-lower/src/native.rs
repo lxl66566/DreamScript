@@ -49,6 +49,17 @@ const UTF8_CLASSES: &[(u8, &str)] = &[(ds_abi::native::PLATFORM_UTF8_ERR, "utf8_
 /// The deadline alone: the io taxonomy's `timed_out` member, which io-handling callers absorb by
 /// set containment.
 const TIMED_OUT_CLASSES: &[(u8, &str)] = &[(ds_abi::native::PLATFORM_IO_TIMED_OUT, "timed_out")];
+/// The net classes beside the utf8 tag: the string recv's set, an
+/// invalid-UTF-8 payload answering the taxonomy's own `utf8_err` tag,
+/// never a net class.
+const NET_UTF8_CLASSES: &[(u8, &str)] = &[
+    (ds_abi::native::PLATFORM_NET_TIMEOUT, "timeout"),
+    (ds_abi::native::PLATFORM_NET_REFUSED, "refused"),
+    (ds_abi::native::PLATFORM_NET_ADDR_IN_USE, "addr_in_use"),
+    (ds_abi::native::PLATFORM_NET_RESET, "reset"),
+    (ds_abi::native::PLATFORM_NET_OTHER, "net_other"),
+    (ds_abi::native::PLATFORM_UTF8_ERR, "utf8_err"),
+];
 
 /// The ambient spelling of the family a fallible row answers. A [`FailureClasses::TimedOut`] span
 /// always re-spans into the call's own union, so its prefix never prints.
@@ -73,6 +84,10 @@ pub(crate) const fn failure_spelling(family: FailureClasses) -> FailureSpelling 
         FailureClasses::TimedOut => FailureSpelling {
             err_prefix: "io error: ",
             classes: TIMED_OUT_CLASSES,
+        },
+        FailureClasses::NetUtf8 => FailureSpelling {
+            err_prefix: "net error: ",
+            classes: NET_UTF8_CLASSES,
         },
     }
 }

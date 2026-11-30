@@ -110,6 +110,25 @@ The linear file handle; the deinit closes it.
 pub struct file_handle: ~Copyable { fd: int }
 ```
 
+#### `http_resp`
+
+One fetched response: the status code, the header map (names
+lowercased), and the body text.
+
+```ds
+pub struct http_resp {
+  status: int
+  headers: map[string, string]
+  body: string
+}
+```
+
+- `status`: The status code as sent (200, 404, ...).
+
+- `headers`: The response headers, names lowercased; a repeated name keeps its last value.
+
+- `body`: The body text, close-delimited (a Content-Length truncating to its count).
+
 #### `list`
 
 The growable ordered list, one heap-backed word per value.
@@ -583,6 +602,22 @@ The float's content hash, -0.0 and NaN normalized.
 pub extern fn float_hash(f: float) -> int
 ```
 
+#### `flush`
+
+Drains the writer's buffers, or its io failure.
+
+```ds
+pub fn flush(f: file_handle) -> () | io_err
+```
+
+#### `flush_raw`
+
+Drains the raw descriptor's buffers, or its io failure.
+
+```ds
+pub extern fn flush_raw(fd: int) -> () | io_err
+```
+
 #### `fs_list`
 
 The directory's entry names, sorted, or its io failure.
@@ -601,11 +636,11 @@ pub extern fn fs_size(path: string) -> int | io_err
 
 #### `http_get`
 
-Fetches the URL over HTTP, answering the body text; a failure
-halts.
+Fetches the URL over HTTP, answering the response record or its
+net failure (the status itself is data, never a failure).
 
 ```ds
-pub extern fn http_get(url: string) -> string
+pub extern fn http_get(url: string) -> http_resp | net_err
 ```
 
 #### `int_of_byte`
@@ -737,10 +772,19 @@ pub extern fn net_local_addr(lid: int) -> string
 #### `net_recv`
 
 Reads up to the byte count from the connection, or its net
-failure.
+failure; an invalid-UTF-8 payload answers the utf8_err tag.
 
 ```ds
-pub extern fn net_recv(conn: int, max_bytes: int) -> string | net_err
+pub extern fn net_recv(conn: int, max_bytes: int) -> string | net_err | utf8_err
+```
+
+#### `net_recv_raw`
+
+Reads up to the byte count from the connection as bytes, or its
+net failure.
+
+```ds
+pub extern fn net_recv_raw(conn: int, max_bytes: int) -> bytes | net_err
 ```
 
 #### `net_send`
@@ -749,6 +793,14 @@ Sends the text over the connection, or its net failure.
 
 ```ds
 pub extern fn net_send(conn: int, data: string) -> () | net_err
+```
+
+#### `net_send_raw`
+
+Sends the bytes over the connection, or its net failure.
+
+```ds
+pub extern fn net_send_raw(conn: int, data: bytes) -> () | net_err
 ```
 
 #### `ok_or`
@@ -766,6 +818,16 @@ failure.
 
 ```ds
 pub extern fn open_file(path: string) -> file_handle | io_err
+```
+
+#### `open_write`
+
+Opens the path's file for writing (create or truncate), answering
+the linear handle or its io failure; the handle writes and seeks,
+reading riding the read open.
+
+```ds
+pub extern fn open_write(path: string) -> file_handle | io_err
 ```
 
 #### `panic`
@@ -925,10 +987,19 @@ pub extern fn read_raw(fd: int, n: int) -> bytes | io_err
 #### `recv`
 
 Reads up to the byte count from the connection, or its net
-failure.
+failure; an invalid-UTF-8 payload answers the utf8_err tag.
 
 ```ds
-pub fn recv(h: net_handle, max_bytes: int) -> string | net_err
+pub fn recv(h: net_handle, max_bytes: int) -> string | net_err | utf8_err
+```
+
+#### `recv_bytes`
+
+Reads up to the byte count from the connection as bytes, or its
+net failure.
+
+```ds
+pub fn recv_bytes(h: net_handle, max_bytes: int) -> bytes | net_err
 ```
 
 #### `remove`
@@ -940,12 +1011,38 @@ or the io failure.
 pub extern fn remove(path: string) -> () | io_err
 ```
 
+#### `seek`
+
+Seeks to the absolute byte offset from the start, answering the new
+offset, or its io failure.
+
+```ds
+pub fn seek(f: file_handle, pos: int) -> int | io_err
+```
+
+#### `seek_raw`
+
+Seeks the raw descriptor to the absolute offset from the start,
+answering the new offset, or its io failure.
+
+```ds
+pub extern fn seek_raw(fd: int, pos: int) -> int | io_err
+```
+
 #### `send`
 
 Sends the text over the connection, or its net failure.
 
 ```ds
 pub fn send(h: net_handle, data: string) -> () | net_err
+```
+
+#### `send_bytes`
+
+Sends the bytes over the connection, or its net failure.
+
+```ds
+pub fn send_bytes(h: net_handle, data: bytes) -> () | net_err
 ```
 
 #### `sleep`
@@ -1090,6 +1187,14 @@ Hands the child the text on its stdin, or the io failure.
 pub fn write(p: proc_handle, data: string) -> () | io_err
 ```
 
+#### `write_exact`
+
+Writes the bytes to the file at its position, or its io failure.
+
+```ds
+pub fn write_exact(f: file_handle, data: bytes) -> () | io_err
+```
+
 #### `write_file`
 
 Writes the text to the path, replacing what is there;
@@ -1097,6 +1202,15 @@ answers unit or the io failure.
 
 ```ds
 pub extern fn write_file(path: string, contents: string) -> () | io_err
+```
+
+#### `write_raw`
+
+Writes the bytes to the raw descriptor at its position, or its io
+failure.
+
+```ds
+pub extern fn write_raw(fd: int, data: bytes) -> () | io_err
 ```
 
 ### Impls

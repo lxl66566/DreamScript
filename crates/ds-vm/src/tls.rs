@@ -80,10 +80,10 @@ pub(crate) fn webpki_client() -> Arc<ClientConfig> {
     Arc::clone(&WEBPKI_CLIENT)
 }
 
-/// `http_get(url: string) -> string | net_err` on a tls-providing host:
-/// the routing body — an `http://` URL takes the plain exchange, an
-/// `https://` URL the rustls one. Installed at the `http_get` slot only
-/// where the platform provides the tls capability.
+/// `http_get(url: string) -> http_resp | net_err` on a tls-providing
+/// host: the routing body — an `http://` URL takes the plain exchange,
+/// an `https://` URL the rustls one. Installed at the `http_get` slot
+/// only where the platform provides the tls capability.
 pub(crate) fn http_get_tls_fn(
     heaps: &mut Heaps,
     out: &mut OutputSink,
@@ -111,7 +111,7 @@ pub(crate) fn http_get_tls_fn(
         }
     }
     match fetch(out, &url, false) {
-        Ok(body) => Ok(net::ok(heaps.new_str(body))),
+        Ok(resp) => Ok(net::resp_answer(heaps, resp)),
         Err(err) => Ok(net::net_err(
             heaps,
             net::NetClass::of(&err),
@@ -122,11 +122,12 @@ pub(crate) fn http_get_tls_fn(
     }
 }
 
-/// `https_get(url: string) -> string | net_err`: the tls capability's
-/// own op, https only — the explicit seam a hand-assembled call site or
-/// a package-declared extern addresses. No ambient spelling declares it
-/// (the net face's `http_get` routes https URLs onto the tier), the
-/// nursery-seam precedent for table slots without a surface name.
+/// `https_get(url: string) -> http_resp | net_err`: the tls
+/// capability's own op, https only — the explicit seam a hand-assembled
+/// call site or a package-declared extern addresses. No ambient
+/// spelling declares it (the net face's `http_get` routes https URLs
+/// onto the tier), the nursery-seam precedent for table slots without a
+/// surface name.
 pub(crate) fn https_get_fn(
     heaps: &mut Heaps,
     out: &mut OutputSink,
@@ -149,7 +150,7 @@ pub(crate) fn https_get_fn(
         }
     }
     match fetch(out, &url, true) {
-        Ok(body) => Ok(net::ok(heaps.new_str(body))),
+        Ok(resp) => Ok(net::resp_answer(heaps, resp)),
         Err(err) => Ok(net::net_err(
             heaps,
             net::NetClass::of(&err),
@@ -161,10 +162,14 @@ pub(crate) fn https_get_fn(
 }
 
 /// The fetch body both ops share: split the URL, take the plain or the
-/// rustls exchange by scheme, answer the response body or the failure
+/// rustls exchange by scheme, answer the parsed response or the failure
 /// the class mapping reads its class off. `https_only` is the
 /// `https_get` op's scheme discipline.
-fn fetch(out: &mut OutputSink, url: &str, https_only: bool) -> Result<String, io::Error> {
+fn fetch(
+    out: &mut OutputSink,
+    url: &str,
+    https_only: bool,
+) -> Result<net::HttpResponse, io::Error> {
     fetch_owned(url, https_only, out.net().timeout(), out.net().tls_config())
 }
 
@@ -175,7 +180,7 @@ pub(crate) fn fetch_owned(
     https_only: bool,
     timeout: Duration,
     config: Arc<ClientConfig>,
-) -> Result<String, io::Error> {
+) -> Result<net::HttpResponse, io::Error> {
     let (scheme, rest) = net::scheme_of(url);
     let tls = match scheme {
         Scheme::Https => true,
@@ -371,7 +376,7 @@ pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchW
                 // the clean close: the session received close_notify
                 // and its plaintext is drained
                 Ok(0) => {
-                    return net::FetchWake::Done(net::finish_response(&machine.seen));
+                    return net::FetchWake::Done(net::parse_response(&machine.seen));
                 },
                 Ok(n) => {
                     machine.seen.extend_from_slice(&chunk[..n]);
@@ -385,7 +390,7 @@ pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchW
                 // the peer's close without close_notify: the blocking
                 // twin's CloseTolerant mapping, the orderly finish
                 Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                    return net::FetchWake::Done(net::finish_response(&machine.seen));
+                    return net::FetchWake::Done(net::parse_response(&machine.seen));
                 },
                 Err(err) => return net::FetchWake::Done(Err(err)),
             }
@@ -407,7 +412,7 @@ fn read_once(machine: &mut TlsFetch, net: &mut Connections) -> Option<net::Fetch
         Err(err) => return Some(net::FetchWake::Done(Err(err))),
     };
     match machine.session.read_tls(sock) {
-        Ok(0) => Some(net::FetchWake::Done(net::finish_response(&machine.seen))),
+        Ok(0) => Some(net::FetchWake::Done(net::parse_response(&machine.seen))),
         Ok(_) => match machine.session.process_new_packets() {
             Err(err) => Some(net::FetchWake::Done(Err(io::Error::new(
                 io::ErrorKind::InvalidData,

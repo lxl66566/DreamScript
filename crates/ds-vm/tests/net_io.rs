@@ -33,7 +33,7 @@ use ds_vm::{
         uop::Uop,
     },
     assemble,
-    native::{PLATFORM_NET_OTHER, PLATFORM_NET_REFUSED, PLATFORM_NET_TIMEOUT},
+    native::{PLATFORM_IO_OK, PLATFORM_NET_OTHER, PLATFORM_NET_REFUSED, PLATFORM_NET_TIMEOUT},
     platform::{
         Capability, OP_HTTP_GET, OP_NET_CLOSE, OP_NET_CONNECT, OP_NET_RECV, OP_NET_SEND, Platform,
         STD_NAME,
@@ -163,17 +163,28 @@ fn echo() -> FunctionDef {
     ])
 }
 
-/// `(url: string) -> string`: the http_get payload word either way — the
-/// response body on success, the `net_err` message on failure.
+/// `(url: string) -> string`: the http_get record's word either way —
+/// the failure message under the err span, the body word of the success
+/// record (the status and headers words left in the overlay).
+///
+/// Slots: [url, spare, tag-test cond | overlay tag/status/headers/body].
 fn fetch() -> FunctionDef {
-    def("fetch", &[Ref, Ref, Raw, Raw], 1, 2, &[
-        Uop::Funcf { frame_slots: 4 },
-        Uop::Mov { dst: 2, src: 0 },
+    def("fetch", &[Ref, Ref, Bool, Raw, Raw, Raw, Raw], 1, 4, &[
+        Uop::Funcf { frame_slots: 7 },
+        Uop::Mov { dst: 3, src: 0 },
         Uop::Call {
             callee: k(4),
             nargs: 1,
         },
-        Uop::Mov { dst: 1, src: 3 },
+        Uop::TagTest {
+            dst: 2,
+            src: 3,
+            tag: PLATFORM_IO_OK,
+        },
+        Uop::Jmpif { cond: 2, target: 7 },
+        Uop::Mov { dst: 1, src: 4 },
+        Uop::Ret { src: 1 },
+        Uop::Mov { dst: 1, src: 6 },
         Uop::Ret { src: 1 },
     ])
 }

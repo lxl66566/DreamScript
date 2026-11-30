@@ -6,11 +6,21 @@
 
 tag string
 
+// the https op's spelling rides the response union the net face's own
+// fetch answers: the result-type-keyed span has no total spelling
+enum net_err {
+  timeout
+  refused
+  addr_in_use
+  reset
+  net_other { msg: string }
+}
+
 platform "std" provides <net>
 
-extern fn https_get (url: string) -> string
+extern fn https_get (url: string) -> string | net_err
 
-fn fetch (url: string) -> string {
+fn fetch (url: string) -> string | net_err {
   const body = https_get(url)
   body
 }

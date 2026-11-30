@@ -1,9 +1,9 @@
 //! The pc-to-span section's faces end to end through the `ds` binary:
 //! a trap's backtrace renders each kept frame's file, line, and
-//! column through the module's span table, and the boundary's
-//! unhandled-error report prints the `?` legs' recorded chain beside
-//! the message. The run path arms the VM's error-trace switch; the
-//! section is the one source channel every report names.
+//! column through the module's span table, and the folded entry's
+//! unhandled-failure report prints the `?` legs' recorded chain
+//! beside the message. The run path arms the VM's error-trace switch;
+//! the section is the one source channel every report names.
 
 use std::{
     env, fs,
@@ -64,23 +64,23 @@ fn a_trap_backtrace_renders_positions() {
 }
 
 /// The boundary's chain: the caught `?` leg recorded the failing frame,
-/// and the total spelling's halt prints the chain beside the report —
-/// the hop named through the span table. The refused http_get keeps the
-/// run network-free (the connection refuses locally).
+/// and the folded entry's unhandled failure report prints the chain
+/// beside the message — the hop named through the span table. The
+/// refused read keeps the run network-free (the path fails locally).
 #[test]
 fn the_boundary_prints_the_recorded_chain() {
     let file = script(
         "chain",
-        "fn probe() -> int | io_err {\n    const text = read_file(\"/nonexistent\")?\n    5\n}\n\n\
-         fn main() -> string {\n    const a = probe().err((_: io_err) => 0)\n    const page = \
-         http_get(\"http://127.0.0.1:1/x\")\n    page\n}\n",
+        "fn probe() -> int | io_err {\n    const text = read_file(\"/nonexistent\")?\n    \
+         5\n}\n\nconst a = probe().err((_: io_err) => 0)\nconst text = \
+         read_file(\"/nonexistent\")?\nconst n = text.len()\n",
     );
     let path = file.to_str().expect("the path is UTF-8");
     let output = run(&["run", path]);
     let out = text(&output.stdout);
     let err = text(&output.stderr);
     assert!(!output.status.success(), "the halt exits nonzero");
-    assert!(out.contains("net error:"), "the message on stdout: {out}");
+    assert!(out.contains("io error:"), "the message on stdout: {out}");
     assert!(
         err.contains("error trace (innermost first):"),
         "the chain beside the report: {err}"
@@ -90,7 +90,11 @@ fn the_boundary_prints_the_recorded_chain() {
         "the hop names the `?` site: {err}"
     );
     assert!(
-        err.contains("the run halted on an unhandled net failure"),
+        err.contains(&format!("at {path}:7:14 in app::main")),
+        "the entry hop names its own `?` site: {err}"
+    );
+    assert!(
+        err.contains("the run halted on an unhandled io failure"),
         "the boundary line: {err}"
     );
 }

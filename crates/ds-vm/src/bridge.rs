@@ -45,8 +45,8 @@ pub(crate) enum Completion {
     Send(io::Result<()>),
     /// `net_accept`: the accepted stream, or the bound's expiry.
     Accept(io::Result<TcpStream>),
-    /// The owned http(s) exchange: the response body, or the normalized failure.
-    Fetch(io::Result<String>),
+    /// The owned http(s) exchange: the parsed response, or the normalized failure.
+    Fetch(io::Result<net::HttpResponse>),
     /// The host's stop flag cut the twin before the op answered: the parked fiber
     /// dies with the shutdown trap (the blocking twin's own mapping).
     Shutdown,

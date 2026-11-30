@@ -89,7 +89,10 @@
 //! One `net_recv` reads at most `max_bytes` bytes, clamped to the 1 MiB
 //! [`NET_CAP`] per call (a larger request streams across calls), and
 //! `http_get` reads at most 1 MiB of response, answering `net_err` past
-//! the cap.
+//! the cap. The string recv validates UTF-8, an invalid payload the
+//! taxonomy's own `utf8_err` tag (never a net class, never mangled
+//! text); the binary twins `net_send_raw`/`net_recv_raw` move the
+//! bytes as they stand, so a binary protocol is expressible.
 //!
 //! # The TLS tier
 //!
@@ -99,10 +102,14 @@
 //! slot carries the routing body of [`crate::tls`] (an `https://` URL
 //! rides rustls) and the capability's own `https_get` op is served;
 //! where the host omits it, the plain body below stays and an `https://`
-//! URL answers `net_err` naming the unprovided capability. The response
-//! body (after the `\r\n\r\n` header terminator) is the success payload;
-//! the status line is not inspected, and only close-delimited HTTP/1.0
-//! responses decode (no chunked transfer).
+//! URL answers `net_err` naming the unprovided capability. The answer is
+//! the response record the status line and the header section parse into
+//! — the status the payload (a non-2xx answer is data, never a
+//! failure), header names lowercased with a repeated name keeping its
+//! last value, the body close-delimited (a `Content-Length` truncating
+//! to its count) — and a transport failure (no terminator, a status
+//! line that does not parse, a body past the cap or invalid UTF-8) is
+//! the `net_err` the class mapping names. No chunked transfer decodes.
 //!
 //! The server half rides the same capability: the
 //! host or test pins the rustls server identity
@@ -126,7 +133,8 @@ use std::{
 use crate::{
     native::{
         NativeResult, OutputSink, PLATFORM_IO_OK, PLATFORM_NET_ADDR_IN_USE, PLATFORM_NET_OTHER,
-        PLATFORM_NET_REFUSED, PLATFORM_NET_RESET, PLATFORM_NET_TIMEOUT, i64_arg, ref_arg,
+        PLATFORM_NET_REFUSED, PLATFORM_NET_RESET, PLATFORM_NET_TIMEOUT, PLATFORM_UTF8_ERR, i64_arg,
+        ref_arg,
     },
     object::Heaps,
     value::Value,
@@ -198,16 +206,16 @@ pub(crate) enum ConnectWake {
 
 /// One parked plain-http exchange's wake outcome: the direction the
 /// next step watches (the wait stands, its interest re-aimed and its
-/// bound re-armed), or the finished exchange — the body, or the
-/// failure the class mapping reads its class off.
+/// bound re-armed), or the finished exchange — the parsed response, or
+/// the failure the class mapping reads its class off.
 #[derive(Debug)]
 pub(crate) enum FetchWake {
     /// The machine advanced as far as the readiness took it; `watch`
     /// names the direction the next step waits on.
     Pending { watch: crate::reactor::Direction },
-    /// The exchange answered: the body after the header terminator, or
-    /// the failure (the transport closed either way).
-    Done(Result<String, io::Error>),
+    /// The exchange answered: the parsed response, or the failure (the
+    /// transport closed either way).
+    Done(Result<HttpResponse, io::Error>),
 }
 
 /// One parked accept-tls machine's wake outcome: the direction the
@@ -610,17 +618,31 @@ pub(crate) fn request(authority: &str, path: &str) -> String {
     format!("GET {path} HTTP/1.0\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
 }
 
+/// One fetched HTTP response: the status line's code, the header
+/// section (names lowercased, a repeated name keeping its last value),
+/// and the body text.
+#[derive(Debug, PartialEq)]
+pub(crate) struct HttpResponse {
+    /// The status code as sent (200, 404, ...).
+    pub(crate) status: i64,
+    /// The headers, names lowercased, in arrival order.
+    pub(crate) headers: Vec<(String, String)>,
+    /// The body text, close-delimited (a `Content-Length` truncating
+    /// to its count).
+    pub(crate) body: String,
+}
+
 /// The shared request/response exchange: write the request, read to the
-/// server's close-delimited end or past the cap, answer the body after
-/// the header terminator. Generic over the stream so the TLS tier rides
-/// the same discipline (its rustls stream honors the socket timeouts
-/// the connection table installs). The failure channel keeps the
+/// server's close-delimited end or past the cap, parse the response
+/// record. Generic over the stream so the TLS tier rides the same
+/// discipline (its rustls stream honors the socket timeouts the
+/// connection table installs). The failure channel keeps the
 /// `io::Error` whole, so the caller reads the error class off it.
 pub(crate) fn exchange<S>(
     stream: &mut S,
     request: &str,
     timeout: Duration,
-) -> Result<String, io::Error>
+) -> Result<HttpResponse, io::Error>
 where
     S: Read + Write,
 {
@@ -642,18 +664,93 @@ where
             Err(err) => return Err(normalize(err, timeout)),
         }
     }
-    finish_response(&response)
+    parse_response(&response)
 }
 
 /// The response's decode, the blocking exchange's and the parked
-/// machine's shared finish: the body after the header terminator,
-/// refused without the terminator or past the cap.
-pub(crate) fn finish_response(seen: &[u8]) -> Result<String, io::Error> {
+/// machine's shared finish: the status line and the header section
+/// parse into the record, the body the bytes after the header
+/// terminator (a `Content-Length` truncating to its count), refused
+/// without the terminator, past the cap, over a status line that does
+/// not parse, or over a body that is not UTF-8.
+pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
     let Some(at) = seen.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(io::Error::other("malformed response: no header terminator"));
     };
-    String::from_utf8(seen[at + 4..].to_owned())
-        .map_err(|_| io::Error::other("invalid UTF-8 in the response body"))
+    let head = &seen[..at];
+    let text = |bytes: &[u8]| {
+        String::from_utf8(bytes.to_owned())
+            .map_err(|_| io::Error::other("malformed response: headers are not UTF-8"))
+    };
+    let (line, header_lines) = match head.windows(2).position(|w| w == b"\r\n") {
+        Some(end) => (&head[..end], &head[end + 2..]),
+        None => (head, &[][..]),
+    };
+    let line = text(line)?;
+    let status = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<i64>().ok())
+        .filter(|code| (100..600).contains(code))
+        .ok_or_else(|| io::Error::other(format!("malformed response: status line {line:?}")))?;
+    let mut headers = Vec::new();
+    for line in text(header_lines)?.lines() {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(io::Error::other(format!(
+                "malformed response: header line {line:?}"
+            )));
+        };
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+    }
+    let mut body = &seen[at + 4..];
+    if let Some((_, len)) = headers
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "content-length")
+    {
+        let len: usize = len
+            .parse()
+            .map_err(|_| io::Error::other("malformed response: Content-Length"))?;
+        body = &body[..body.len().min(len)];
+    }
+    let body = String::from_utf8(body.to_owned())
+        .map_err(|_| io::Error::other("invalid UTF-8 in the response body"))?;
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// The fetch's success answer: the response record as the union's
+/// success member — the status word, the header map, the body `Ref` —
+/// under the ok discriminant. The map's rows take their own counts, so
+/// each staged key and value releases its construction claim to the
+/// map's edge.
+pub(crate) fn resp_answer(heaps: &mut Heaps, resp: HttpResponse) -> NativeResult {
+    let headers = heaps.new_map();
+    let Value::Ref(map) = headers else {
+        unreachable!("a fresh map is its reference word")
+    };
+    for (name, value) in resp.headers {
+        let key = heaps.new_str(name);
+        let Value::Ref(key_word) = key else {
+            unreachable!("a fresh string is its reference word")
+        };
+        let val = heaps.new_str(value);
+        let Value::Ref(val_word) = val else {
+            unreachable!("a fresh string is its reference word")
+        };
+        heaps
+            .set_map(map, key, &[val])
+            .expect("a fresh map stores every row");
+        heaps.release_claim(key_word);
+        heaps.release_claim(val_word);
+    }
+    NativeResult::Span {
+        tag: PLATFORM_IO_OK,
+        payload: vec![Value::I64(resp.status), headers, heaps.new_str(resp.body)],
+    }
 }
 
 /// `net_connect(host: string, port: int) -> int | net_err`: opens a
@@ -724,13 +821,37 @@ pub(crate) fn net_send_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let conn = i64_arg(args, 0)?;
-    let data = heaps.str_at(ref_arg(args, 1)?)?.to_owned();
+    let data = heaps.str_at(ref_arg(args, 1)?)?.as_bytes().to_vec();
+    send_impl(heaps, out, conn, "net_send", data)
+}
+
+/// `net_send_raw(conn: int, data: bytes) -> unit | net_err`: the binary
+/// twin, the payload the bytes as they stand.
+pub(crate) fn net_send_raw_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let conn = i64_arg(args, 0)?;
+    let data = heaps.bytes_at(ref_arg(args, 1)?)?.to_vec();
+    send_impl(heaps, out, conn, "net_send_raw", data)
+}
+
+/// The send's shared body: the bridge's offloaded drain, the parking
+/// attempt, or the blocking twin, over the staged bytes.
+fn send_impl(
+    _heaps: &mut Heaps,
+    out: &mut OutputSink,
+    conn: i64,
+    op: &'static str,
+    data: Vec<u8>,
+) -> Result<NativeResult, Trap> {
     if out.bridge_active() && !out.net().is_tls_row(conn) {
         // the threadpool bridge: the full drain on the socket's clone runs on a side
         // thread (the staged bytes copied once, the frame's own word keeping its count)
         return Ok(NativeResult::Park(crate::sched::WorldWait::send(
             conn,
-            data.into_bytes(),
+            data,
             std::time::Instant::now() + out.net().timeout(),
         )));
     }
@@ -738,13 +859,13 @@ pub(crate) fn net_send_fn(
         // the parking discipline: drain what the buffer takes now, park
         // on the remainder (the staged bytes copied once; the frame's
         // own word keeps its count where it stood)
-        let mut pending = data.into_bytes();
+        let mut pending = data;
         return match out.net().try_send(conn, &mut pending) {
             NetAttempt::Done(Ok(())) => Ok(ok(Value::I64(0))),
             NetAttempt::Done(Err(err)) => Ok(net_err(
-                heaps,
+                _heaps,
                 NetClass::of(&err),
-                "net_send",
+                op,
                 &conn.to_string(),
                 &err.to_string(),
             )),
@@ -756,13 +877,13 @@ pub(crate) fn net_send_fn(
             },
         };
     }
-    match out.net().send(conn, data.as_bytes()) {
+    match out.net().send(conn, &data) {
         // the payload word is the inert unit word, like write_file's
         Ok(()) => Ok(ok(Value::I64(0))),
         Err(err) => Ok(net_err(
-            heaps,
+            _heaps,
             NetClass::of(&err),
-            "net_send",
+            op,
             &conn.to_string(),
             &err.to_string(),
         )),
@@ -771,11 +892,35 @@ pub(crate) fn net_send_fn(
 
 /// `net_recv(conn: int, max_bytes: int) -> string | net_err`: one read of
 /// at most `max_bytes` bytes (clamped to [`NET_CAP`]); the empty string
-/// is an orderly close.
+/// is an orderly close, an invalid-UTF-8 payload the `utf8_err` tag.
 pub(crate) fn net_recv_fn(
     heaps: &mut Heaps,
     out: &mut OutputSink,
     args: &[Value],
+) -> Result<NativeResult, Trap> {
+    recv_impl(heaps, out, args, "net_recv", false)
+}
+
+/// `net_recv_raw(conn: int, max_bytes: int) -> bytes | net_err`: the
+/// binary twin, one read of at most `max_bytes` bytes answering the
+/// payload as it arrived.
+pub(crate) fn net_recv_raw_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    recv_impl(heaps, out, args, "net_recv_raw", true)
+}
+
+/// The read's shared body: the bridge's offloaded read, the parking
+/// attempt, or the blocking twin, the answer the string or the bytes
+/// face.
+fn recv_impl(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+    op: &'static str,
+    raw: bool,
 ) -> Result<NativeResult, Trap> {
     let conn = i64_arg(args, 0)?;
     let max = i64_arg(args, 1)?;
@@ -783,7 +928,7 @@ pub(crate) fn net_recv_fn(
         return Ok(net_err(
             heaps,
             NetClass::Refused,
-            "net_recv",
+            op,
             &conn.to_string(),
             "max_bytes must be positive",
         ));
@@ -793,30 +938,35 @@ pub(crate) fn net_recv_fn(
         // the threadpool bridge: one blocking read on the socket's clone runs on a side
         // thread, its answer staged at this call site; a session-backed row keeps the
         // blocking twin below (no thread-side completion twin exists for a rustls session)
-        return Ok(NativeResult::Park(crate::sched::WorldWait::recv(
-            conn,
-            max,
-            std::time::Instant::now() + out.net().timeout(),
-        )));
+        let deadline = std::time::Instant::now() + out.net().timeout();
+        let wait = if raw {
+            crate::sched::WorldWait::recv_raw(conn, max, deadline)
+        } else {
+            crate::sched::WorldWait::recv(conn, max, deadline)
+        };
+        return Ok(NativeResult::Park(wait));
     }
     if out.net().parking() {
         // the parking discipline: one non-blocking attempt, the
         // would-block answered as the park request (the scheduler owns
         // the wait, the deadline the same configured bound)
         return match out.net().try_recv(conn, max) {
-            NetAttempt::Done(Ok(bytes)) => Ok(recv_answer(heaps, conn, bytes)),
+            NetAttempt::Done(Ok(bytes)) => Ok(recv_answer(heaps, raw, bytes)),
             NetAttempt::Done(Err(err)) => Ok(net_err(
                 heaps,
                 NetClass::of(&err),
-                "net_recv",
+                op,
                 &conn.to_string(),
                 &err.to_string(),
             )),
             NetAttempt::Park => {
                 let deadline = std::time::Instant::now() + out.net().timeout();
-                Ok(NativeResult::Park(crate::sched::WorldWait::recv(
-                    conn, max, deadline,
-                )))
+                let wait = if raw {
+                    crate::sched::WorldWait::recv_raw(conn, max, deadline)
+                } else {
+                    crate::sched::WorldWait::recv(conn, max, deadline)
+                };
+                Ok(NativeResult::Park(wait))
             },
         };
     }
@@ -826,29 +976,30 @@ pub(crate) fn net_recv_fn(
             return Ok(net_err(
                 heaps,
                 NetClass::of(&err),
-                "net_recv",
+                op,
                 &conn.to_string(),
                 &err.to_string(),
             ))
         },
     };
-    Ok(recv_answer(heaps, conn, bytes))
+    Ok(recv_answer(heaps, raw, bytes))
 }
 
-/// `net_recv`'s answer shape, shared by the blocking path and the
-/// parked wake's completion: a string native answers a string, so
-/// mid-code-point truncation and binary protocols surface as errors,
-/// not as silently mangled text.
-pub(crate) fn recv_answer(heaps: &mut Heaps, conn: i64, bytes: Vec<u8>) -> NativeResult {
+/// The recv's answer shape, shared by the blocking path, the parked
+/// wake, and the bridge's completion: the raw face answers the bytes as
+/// they arrived; the string face validates UTF-8, an invalid payload
+/// the taxonomy's own `utf8_err` tag — never a net class, never
+/// silently mangled text.
+pub(crate) fn recv_answer(heaps: &mut Heaps, raw: bool, bytes: Vec<u8>) -> NativeResult {
+    if raw {
+        return ok(heaps.new_bytes(bytes.into_boxed_slice()));
+    }
     match String::from_utf8(bytes) {
         Ok(text) => ok(heaps.new_str(text)),
-        Err(_) => net_err(
-            heaps,
-            NetClass::Refused,
-            "net_recv",
-            &conn.to_string(),
-            "invalid UTF-8 in the received bytes",
-        ),
+        Err(_) => NativeResult::Tag {
+            tag: PLATFORM_UTF8_ERR,
+            payload: heaps.new_str("net_recv: invalid UTF-8 in the received bytes".to_owned()),
+        },
     }
 }
 
@@ -988,11 +1139,13 @@ pub(crate) fn net_local_addr_fn(
     Ok(NativeResult::Word(heaps.new_str(addr)))
 }
 
-/// `http_get(url: string) -> string | net_err`: the plain body a
+/// `http_get(url: string) -> http_resp | net_err`: the plain body a
 /// tls-omitting host serves — HTTP/1.0 over TCP only, an `https://` URL
-/// answered by the unprovided-capability `net_err`. See the module docs
-/// for the tier decision (body-only payload, close-delimited responses)
-/// and [`crate::tls`] for the routing body a tls-providing host serves.
+/// answered by the unprovided-capability `net_err`. The answer is the
+/// response record (status, headers, body), a non-2xx status data the
+/// caller branches on, a transport failure the class mapping names. See
+/// the module docs for the tier decision and [`crate::tls`] for the
+/// routing body a tls-providing host serves.
 pub(crate) fn http_get_fn(
     heaps: &mut Heaps,
     out: &mut OutputSink,
@@ -1027,7 +1180,7 @@ pub(crate) fn http_get_fn(
         Scheme::Other => Err(io::Error::other("unsupported URL scheme (http:// only)")),
     };
     match fetched {
-        Ok(body) => Ok(ok(heaps.new_str(body))),
+        Ok(resp) => Ok(resp_answer(heaps, resp)),
         Err(err) => Ok(net_err(
             heaps,
             NetClass::of(&err),
@@ -1039,8 +1192,9 @@ pub(crate) fn http_get_fn(
 }
 
 /// The plain exchange a scheme-split URL rest names: open the bounded
-/// TCP connection, run the one request/response round, answer the body.
-fn plain_fetch(out: &mut OutputSink, rest: &str) -> Result<String, io::Error> {
+/// TCP connection, run the one request/response round, answer the
+/// parsed record.
+fn plain_fetch(out: &mut OutputSink, rest: &str) -> Result<HttpResponse, io::Error> {
     let (host, port, authority, path) = split_target(rest).map_err(io::Error::other)?;
     let net = out.net();
     let timeout = net.timeout();
@@ -1530,5 +1684,139 @@ mod tests {
             other => panic!("an unknown handle answers its own error: {other:?}"),
         }
         listeners.close(7);
+    }
+
+    /// The response's decode: the status line's code, the header
+    /// section lowercased per name with a repeat keeping its last
+    /// value, a Content-Length truncating the body to its count.
+    #[test]
+    fn the_response_parses_status_headers_and_body() {
+        let seen = b"HTTP/1.0 404 Not Found\r\nContent-Type: text/plain\r\n\r\nmissed";
+        let resp = parse_response(seen).expect("the response parses");
+        assert_eq!(resp.status, 404);
+        assert_eq!(resp.headers, vec![(
+            "content-type".to_owned(),
+            "text/plain".to_owned()
+        )]);
+        assert_eq!(resp.body, "missed");
+
+        let repeated = b"HTTP/1.0 200 OK\r\nSet-Cookie: a\r\nSet-Cookie: b\r\n\r\n";
+        let resp = parse_response(repeated).expect("the repeated header parses");
+        assert_eq!(resp.headers, vec![
+            ("set-cookie".to_owned(), "a".to_owned()),
+            ("set-cookie".to_owned(), "b".to_owned())
+        ]);
+
+        let framed = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nkept-out";
+        let resp = parse_response(framed).expect("the framed response parses");
+        assert_eq!(resp.body, "kept-", "the length truncates the close tail");
+    }
+
+    /// The decode's refusals: no header terminator, a status line that
+    /// does not parse, a garbage Content-Length, a non-UTF-8 body —
+    /// every one the `net_other` floor's message.
+    #[test]
+    fn the_response_refuses_malformed_shapes() {
+        let missing = parse_response(b"HTTP/1.0 200 OK\r\nno terminator");
+        assert_eq!(
+            missing.expect_err("no terminator refuses").to_string(),
+            "malformed response: no header terminator"
+        );
+        let status = parse_response(b"HTTP/1.0 not-a-code\r\n\r\n");
+        assert_eq!(
+            status.expect_err("a garbage status refuses").to_string(),
+            "malformed response: status line \"HTTP/1.0 not-a-code\""
+        );
+        let framed = parse_response(b"HTTP/1.0 200 OK\r\nContent-Length: wide\r\n\r\n");
+        assert_eq!(
+            framed.expect_err("a garbage length refuses").to_string(),
+            "malformed response: Content-Length"
+        );
+        let binary = parse_response(b"HTTP/1.0 200 OK\r\n\r\n\xff\xfe");
+        assert_eq!(
+            binary.expect_err("a non-UTF-8 body refuses").to_string(),
+            "invalid UTF-8 in the response body"
+        );
+    }
+
+    /// The success answer: the record's three words under the ok
+    /// discriminant, the header map's rows readable back by name.
+    #[test]
+    fn the_answer_spans_the_response_record() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<crate::fiber::Fiber> = Vec::new();
+        let mut claims: Vec<crate::claims::ClaimTable> = vec![crate::claims::ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let resp = HttpResponse {
+            status: 201,
+            headers: vec![("server".to_owned(), "probe".to_owned())],
+            body: "made".to_owned(),
+        };
+        let answer = resp_answer(&mut heaps, resp);
+        let NativeResult::Span { tag, payload } = answer else {
+            panic!("the answer is the span channel: {answer:?}");
+        };
+        assert_eq!(tag, PLATFORM_IO_OK);
+        assert_eq!(payload.len(), 3);
+        assert_eq!(payload[0], Value::I64(201));
+        let Value::Ref(map) = payload[1] else {
+            panic!("word 1 is the header map");
+        };
+        let name = heaps.new_str("server".to_owned());
+        let hit = heaps
+            .map_at(map, name)
+            .expect("the map reads")
+            .unwrap_or_default();
+        let [Value::Ref(word)] = hit.as_slice() else {
+            panic!("the row stores the value word: {hit:?}");
+        };
+        let value = heaps.str_at(*word).expect("the value reads").to_owned();
+        assert_eq!(value, "probe");
+        let Value::Ref(body) = payload[2] else {
+            panic!("word 2 is the body string");
+        };
+        assert_eq!(heaps.str_at(body).expect("the body reads"), "made");
+    }
+
+    /// The recv's answer shapes: the raw face hands the bytes out as
+    /// they arrived, and the string face answers an invalid-UTF-8
+    /// payload the taxonomy's own `utf8_err` tag, never a net class.
+    #[test]
+    fn the_recv_faces_answer_their_own_shapes() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<crate::fiber::Fiber> = Vec::new();
+        let mut claims: Vec<crate::claims::ClaimTable> = vec![crate::claims::ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let binary = recv_answer(&mut heaps, true, vec![0xff, 0xfe, 0x00]);
+        let NativeResult::Tag { tag, payload } = binary else {
+            panic!("the raw answer is a span: {binary:?}");
+        };
+        assert_eq!(tag, PLATFORM_IO_OK);
+        let Value::Ref(bytes) = payload else {
+            panic!("the raw answer carries the bytes word: {payload:?}");
+        };
+        assert_eq!(heaps.bytes_at(bytes).expect("the bytes read"), &[
+            0xff, 0xfe, 0x00
+        ]);
+        let invalid = recv_answer(&mut heaps, false, vec![0xff, 0xfe]);
+        let NativeResult::Tag { tag, .. } = invalid else {
+            panic!("the string answer is a span: {invalid:?}");
+        };
+        assert_eq!(
+            tag, PLATFORM_UTF8_ERR,
+            "an invalid payload names the utf8_err class, never a net class"
+        );
+        let text = recv_answer(&mut heaps, false, b"hello".to_vec());
+        let NativeResult::Tag {
+            tag,
+            payload: Value::Ref(word),
+        } = text
+        else {
+            panic!("the string answer is a span: {text:?}");
+        };
+        assert_eq!(
+            (tag, heaps.str_at(word).expect("the text reads")),
+            (PLATFORM_IO_OK, "hello")
+        );
     }
 }

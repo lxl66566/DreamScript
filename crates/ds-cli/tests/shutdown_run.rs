@@ -157,8 +157,8 @@ fn the_parked_accept_holds_past_the_default_bound_for_a_late_peer() {
              return 2\n\x20 }}\n\x20 const r = recv(c, 64)\n\x20 match r {{\n\x20   timeout => \
              println(\"timeout\")\n\x20   refused => println(\"refused\")\n\x20   addr_in_use => \
              println(\"addr in use\")\n\x20   reset => println(\"reset\")\n\x20   net_other {{ \
-             msg }} => println(\"other\")\n\x20   text => println(\"server got: \
-             ${{text}}\")\n\x20 }}\n\x20 0\n}}\n"
+             msg }} => println(\"other\")\n\x20   utf8_err => println(\"utf8\")\n\x20   text => \
+             println(\"server got: ${{text}}\")\n\x20 }}\n\x20 0\n}}\n"
         ),
     )
     .expect("source writes");

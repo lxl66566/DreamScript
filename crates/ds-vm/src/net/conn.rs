@@ -668,7 +668,7 @@ impl Connections {
                     // the peer's close ends the exchange
                     NetAttempt::Done(Ok(bytes)) if bytes.is_empty() => {
                         self.close(machine.conn);
-                        return FetchWake::Done(finish_response(&machine.seen));
+                        return FetchWake::Done(parse_response(&machine.seen));
                     },
                     NetAttempt::Done(Ok(bytes)) => {
                         machine.seen.extend_from_slice(&bytes);

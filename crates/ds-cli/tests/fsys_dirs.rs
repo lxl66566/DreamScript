@@ -39,6 +39,27 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
     out
 }
 
+/// The write face through the ambient: open_write answers the linear
+/// handle, the incremental writes drain at the position, flush and the
+/// absolute seek answer their words, the seeked write lands at its
+/// offset, the closing deinit after the explicit close stays clean (the
+/// run exits 0 over the scope end), and the fresh read handle reads the
+/// drained bytes back whole.
+#[test]
+fn the_file_write_face_runs_through_the_ambient() {
+    let dir = workdir("write");
+    let out = run(
+        ds_in(&dir).arg("run").arg(fixture("file_write_face.ds")),
+        &dir,
+    );
+    assert!(out.status.success(), "the run failed: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        concat!("at 5\n", "size 18\n", "text true\n", "",),
+        "the golden stdout drifted"
+    );
+}
+
 /// The acceptance: the byte count over the written probe, the create
 /// and its already_exists branch, the non-empty directory's io_other
 /// floor, the file's removal, the missing path's not_found answers,

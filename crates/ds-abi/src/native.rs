@@ -545,9 +545,26 @@ pub const OP_MKDIR: u32 = 39;
 pub const OP_REMOVE: u32 = 40;
 pub const OP_FS_SIZE: u32 = 41;
 pub const OP_UTC_OFFSET: u32 = 42;
+/// `net_send_raw(conn: int, data: bytes) -> () | net_err` — the binary
+/// send, the payload the bytes as they stand.
+pub const OP_NET_SEND_RAW: u32 = 43;
+/// `net_recv_raw(conn: int, max_bytes: int) -> bytes | net_err` — the
+/// binary read, one read of at most `max_bytes` bytes.
+pub const OP_NET_RECV_RAW: u32 = 44;
+/// `open_write(path: string) -> file_handle | io_err` — the write-mode
+/// open (create or truncate) over the handle face's own table.
+pub const OP_OPEN_WRITE: u32 = 45;
+/// `write_raw(fd: int, data: bytes) -> () | io_err` — the write drain,
+/// the bytes whole at the handle's position.
+pub const OP_WRITE_RAW: u32 = 46;
+/// `flush_raw(fd: int) -> () | io_err` — the writer's buffer seam.
+pub const OP_FLUSH_RAW: u32 = 47;
+/// `seek_raw(fd: int, pos: int) -> int | io_err` — the absolute seek,
+/// answering the new offset.
+pub const OP_SEEK_RAW: u32 = 48;
 
 /// The platform world-call ABI's width: the fixed op table's length.
-pub const OP_COUNT: u32 = 43;
+pub const OP_COUNT: u32 = 49;
 
 /// Which surface a row belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -586,6 +603,9 @@ pub enum FailureClasses {
     /// The deadline alone: the io taxonomy's `timed_out` class, which io-handling callers absorb by
     /// set containment.
     TimedOut,
+    /// The net classes beside the `utf8_err` tag: the string recv's set, an invalid-UTF-8 payload
+    /// answering the taxonomy's own tag, never a net class.
+    NetUtf8,
 }
 
 /// A native's result shape on the caller's overlay words.
@@ -1711,7 +1731,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Fallible {
             payload: SlotType::Ref,
             fail_payload: SlotType::Ref,
-            family: FailureClasses::Net,
+            family: FailureClasses::NetUtf8,
         },
     },
     Native {
@@ -1730,8 +1750,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_HTTP_GET,
         params: &[SlotType::Ref],
         variadic: false,
-        shape: NativeShape::Fallible {
-            payload: SlotType::Ref,
+        shape: NativeShape::FallibleByResultType {
             fail_payload: SlotType::Ref,
             family: FailureClasses::Net,
         },
@@ -1787,8 +1806,7 @@ pub const NATIVES: &[Native] = &[
         index: OP_HTTPS_GET,
         params: &[SlotType::Ref],
         variadic: false,
-        shape: NativeShape::Fallible {
-            payload: SlotType::Ref,
+        shape: NativeShape::FallibleByResultType {
             fail_payload: SlotType::Ref,
             family: FailureClasses::Net,
         },
@@ -2115,6 +2133,91 @@ pub const NATIVES: &[Native] = &[
         params: &[SlotType::I64],
         variadic: false,
         shape: NativeShape::Total(SlotType::I64),
+    },
+    // the binary twins: the send stages the bytes' one `Ref` word (the
+    // payload as it stands), the read answers the bytes it took, the
+    // string faces unchanged beside them
+    Native {
+        name: "net_send_raw",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_NET_SEND_RAW,
+        params: &[SlotType::I64, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Net,
+        },
+    },
+    Native {
+        name: "net_recv_raw",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_NET_RECV_RAW,
+        params: &[SlotType::I64, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::Ref,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Net,
+        },
+    },
+    // the write-mode file face: the open stages create-or-truncate over
+    // the handle table the read open owns, the write drains the bytes
+    // whole at the handle's position, the flush is the face's buffer
+    // seam, the seek answers the new absolute offset
+    Native {
+        name: "open_write",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_OPEN_WRITE,
+        params: &[SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Io,
+        },
+    },
+    Native {
+        name: "write_raw",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_WRITE_RAW,
+        params: &[SlotType::I64, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Io,
+        },
+    },
+    Native {
+        name: "flush_raw",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_FLUSH_RAW,
+        params: &[SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Io,
+        },
+    },
+    Native {
+        name: "seek_raw",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Platform,
+        index: OP_SEEK_RAW,
+        params: &[SlotType::I64, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Fallible {
+            payload: SlotType::I64,
+            fail_payload: SlotType::Ref,
+            family: FailureClasses::Io,
+        },
     },
     // the owning container's seams: the constructor adopts the value's whole word span into one
     // fresh object (acquiring one count per `Ref` word, the staged words' own counts dying at the

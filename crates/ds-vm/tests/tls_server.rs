@@ -429,16 +429,25 @@ fn accept_tls_payload() -> FunctionDef {
 fn fetch(name: &str) -> FunctionDef {
     FunctionDef {
         name: name.into(),
-        layout: FrameLayout::new(vec![Ref, Ref, Raw, Raw], 1, 2).expect("valid fixture layout"),
+        layout: FrameLayout::new(vec![Ref, Ref, Bool, Raw, Raw, Raw, Raw], 1, 4)
+            .expect("valid fixture layout"),
         pool: vec![platform(OP_HTTPS_GET)],
         code: assemble(&[
-            Uop::Funcf { frame_slots: 4 },
-            Uop::Mov { dst: 2, src: 0 },
+            Uop::Funcf { frame_slots: 7 },
+            Uop::Mov { dst: 3, src: 0 },
             Uop::Call {
                 callee: k(0),
                 nargs: 1,
             },
-            Uop::Mov { dst: 1, src: 3 },
+            Uop::TagTest {
+                dst: 2,
+                src: 3,
+                tag: PLATFORM_IO_OK,
+            },
+            Uop::Jmpif { cond: 2, target: 7 },
+            Uop::Mov { dst: 1, src: 4 },
+            Uop::Ret { src: 1 },
+            Uop::Mov { dst: 1, src: 6 },
             Uop::Ret { src: 1 },
         ])
         .expect("fixture body encodes"),

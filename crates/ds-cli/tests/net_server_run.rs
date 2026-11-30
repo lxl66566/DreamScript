@@ -60,6 +60,7 @@ fn source(port: u16) -> String {
     addr_in_use => println("addr in use")
     reset => println("reset")
     net_other {{ msg }} => println("other")
+    utf8_err => println("utf8")
     text => {{
       send(c, "echo: ${{text}}")
       println("server got: ${{text}}")

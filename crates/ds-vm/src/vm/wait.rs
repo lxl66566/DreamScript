@@ -189,10 +189,10 @@ impl Vm {
             };
             match completion {
                 crate::bridge::Completion::Recv(result) => {
-                    let conn = entry.wait.conn().unwrap_or_default();
+                    let raw = entry.wait.recv_raw_face();
                     let answer = match result {
                         Ok(bytes) => self.complete_in_store(fiber, |heaps| {
-                            crate::net::recv_answer(heaps, conn, bytes)
+                            crate::net::recv_answer(heaps, raw, bytes)
                         }),
                         Err(err) => net_err(self, crate::net::NetClass::of(&err), &err.to_string()),
                     };
@@ -216,8 +216,8 @@ impl Vm {
                 },
                 crate::bridge::Completion::Fetch(result) => {
                     let answer = match result {
-                        Ok(body) => self
-                            .complete_in_store(fiber, |heaps| crate::net::ok(heaps.new_str(body))),
+                        Ok(resp) => self
+                            .complete_in_store(fiber, |heaps| crate::net::resp_answer(heaps, resp)),
                         Err(err) => net_err(self, crate::net::NetClass::of(&err), &err.to_string()),
                     };
                     self.finish_wait(token, answer);
@@ -621,7 +621,9 @@ impl Vm {
                 | WorldWait::ChanDeadline { .. } => {
                     unreachable!("the timer-only waits completed at their own arms")
                 },
-                WorldWait::Recv { conn: id, max, .. } => {
+                WorldWait::Recv {
+                    conn: id, max, raw, ..
+                } => {
                     let Some(event) = ready.filter(|event| event.read) else {
                         return;
                     };
@@ -629,7 +631,7 @@ impl Vm {
                     match self.out.net().try_recv(id, max) {
                         crate::net::NetAttempt::Done(Ok(bytes)) => self
                             .complete_in_store(fiber, |heaps| {
-                                crate::net::recv_answer(heaps, id, bytes)
+                                crate::net::recv_answer(heaps, raw, bytes)
                             }),
                         crate::net::NetAttempt::Done(Err(err)) => {
                             let class = crate::net::NetClass::of(&err);
@@ -735,8 +737,8 @@ impl Vm {
                 WorldWait::Fetch { fetch, .. } => {
                     let _ = ready;
                     match self.out.net().fetch_wake(fetch) {
-                        crate::net::FetchWake::Done(Ok(body)) => self
-                            .complete_in_store(fiber, |heaps| crate::net::ok(heaps.new_str(body))),
+                        crate::net::FetchWake::Done(Ok(resp)) => self
+                            .complete_in_store(fiber, |heaps| crate::net::resp_answer(heaps, resp)),
                         crate::net::FetchWake::Done(Err(err)) => {
                             let class = crate::net::NetClass::of(&err);
                             let detail = err.to_string();
@@ -762,8 +764,8 @@ impl Vm {
                 WorldWait::TlsFetch { fetch, .. } => {
                     let _ = ready;
                     match self.out.net().tls_fetch_wake(fetch) {
-                        crate::net::FetchWake::Done(Ok(body)) => self
-                            .complete_in_store(fiber, |heaps| crate::net::ok(heaps.new_str(body))),
+                        crate::net::FetchWake::Done(Ok(resp)) => self
+                            .complete_in_store(fiber, |heaps| crate::net::resp_answer(heaps, resp)),
                         crate::net::FetchWake::Done(Err(err)) => {
                             let class = crate::net::NetClass::of(&err);
                             let detail = err.to_string();

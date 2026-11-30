@@ -110,10 +110,16 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
         .with("net_connect", "net")
         .with("net_send", "net")
         .with("net_recv", "net")
+        .with("net_send_raw", "net")
+        .with("net_recv_raw", "net")
         .with("net_close", "net")
         .with("http_get", "net")
         .with("open_file", "fsys")
+        .with("open_write", "fsys")
         .with("read_raw", "fsys")
+        .with("write_raw", "fsys")
+        .with("flush_raw", "fsys")
+        .with("seek_raw", "fsys")
         .with("close_raw", "fsys")
         .with("time", "time")
         .with("mono", "time")
@@ -386,6 +392,8 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
         .with("net_connect", error | world)
         .with("net_send", error | world)
         .with("net_recv", error | world)
+        .with("net_send_raw", error | world)
+        .with("net_recv_raw", error | world)
         .with("net_close", world)
         .with("net_listen", error | world)
         .with("net_accept", error | world)
@@ -402,7 +410,11 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
         .with("proc_try_wait", world)
         .with("http_get", error | world)
         .with("open_file", error | world)
+        .with("open_write", error | world)
         .with("read_raw", error | world)
+        .with("write_raw", error | world)
+        .with("flush_raw", error | world)
+        .with("seek_raw", error | world)
         .with("close_raw", world)
         .with("time", world)
         .with("utc_offset", world)
@@ -579,7 +591,14 @@ mod tests {
                 "the path round answers the io_err union"
             );
         }
-        for name in ["net_connect", "net_send", "net_recv", "http_get"] {
+        for name in [
+            "net_connect",
+            "net_send",
+            "net_recv",
+            "net_send_raw",
+            "net_recv_raw",
+            "http_get",
+        ] {
             assert_eq!(rows.row(name).render(), "error | world");
         }
         assert_eq!(
@@ -589,7 +608,11 @@ mod tests {
         );
         assert_eq!(rows.row("file_exists").render(), "world");
         assert_eq!(rows.row("open_file").render(), "error | world");
+        assert_eq!(rows.row("open_write").render(), "error | world");
         assert_eq!(rows.row("read_raw").render(), "error | world");
+        for name in ["write_raw", "flush_raw", "seek_raw"] {
+            assert_eq!(rows.row(name).render(), "error | world");
+        }
         assert_eq!(rows.row("close_raw").render(), "world");
         assert_eq!(rows.row("time").render(), "world");
         assert_eq!(rows.row("println").render(), "world");

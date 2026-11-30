@@ -23,13 +23,15 @@ pub enum net_err {
   net_other { msg: string }
 }
 
+pub tag utf8_err
+
 pub struct net_handle: ~Copyable {
   conn: int
   deinit { net_close(self.conn) }
 }
 extern fn net_connect (host: string, port: int) -> net_handle | net_err
 extern fn net_send (conn: int, data: string) -> () | net_err
-extern fn net_recv (conn: int, max_bytes: int) -> string | net_err
+extern fn net_recv (conn: int, max_bytes: int) -> string | net_err | utf8_err
 extern fn net_close (conn: int) -> ()
 
 pub fn send (h: net_handle, data: string) -> () | net_err {
@@ -37,7 +39,7 @@ pub fn send (h: net_handle, data: string) -> () | net_err {
   sent
 }
 
-pub fn recv (h: net_handle, max_bytes: int) -> string | net_err {
+pub fn recv (h: net_handle, max_bytes: int) -> string | net_err | utf8_err {
   const reply = net_recv(h.conn, max_bytes)
   reply
 }
@@ -58,6 +60,7 @@ fn main(host: string, port: int) -> string {
     addr_in_use => "addr in use",
     reset => "reset",
     net_other { msg } => "other",
+    utf8_err => "utf8",
     text => text
   }
 }
@@ -106,13 +109,14 @@ fn recv_report(h: net_handle, max_bytes: int) -> string {
     addr_in_use => "addr in use",
     reset => "reset",
     net_other { msg } => "other",
+    utf8_err => "utf8",
     text => text
   }
 }
 
 // `?` propagation: the recv's whole union rides the return, the failure
 // arm re-spanning onto the same cases at the caller.
-fn recv_pass(h: net_handle, max_bytes: int) -> string | net_err {
+fn recv_pass(h: net_handle, max_bytes: int) -> string | net_err | utf8_err {
   recv(h, max_bytes)?
 }
 
@@ -162,7 +166,7 @@ fn send_after_close(host: string, port: int, data: string) -> string {
   report
 }
 
-fn pass_recv(host: string, port: int) -> string | net_err {
+fn pass_recv(host: string, port: int) -> string | net_err | utf8_err {
   const conn = net_connect(host, port)
   if conn is net_err { return "connect failed" }
   const reply = recv_pass(conn, 64)

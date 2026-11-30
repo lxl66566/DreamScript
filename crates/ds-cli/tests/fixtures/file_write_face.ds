@@ -1,0 +1,60 @@
+// purpose: the file face's write mode end to end — open_write answering
+// the linear handle (create-or-truncate), write_exact draining two
+// incremental lines at the position, flush answering unit, seek
+// repositioning absolutely and answering the new offset, the second
+// write landing at the seeked position, the closing deinit after the
+// explicit close staying clean, and the fresh read handle reading the
+// drained bytes back over fs_size's count.
+
+fn main() -> int {
+  const w = open_write("probe.log")
+  if w is io_err {
+    println("open failed")
+    return 2
+  }
+  const a = write_exact(w, utf8_encode("line one\n"))
+  if a is io_err {
+    println("write failed")
+    return 2
+  }
+  const b = write_exact(w, utf8_encode("line two\n"))
+  if b is io_err {
+    println("write failed")
+    return 2
+  }
+  const f = flush(w)
+  if f is io_err {
+    println("flush failed")
+    return 2
+  }
+  const s = seek(w, 5)
+  if s is io_err {
+    println("seek failed")
+    return 2
+  }
+  println("at ${s}")
+  const o = write_exact(w, utf8_encode("L"))
+  if o is io_err {
+    println("overwrite failed")
+    return 2
+  }
+  close_file(w)
+  const size = fs_size("probe.log")
+  if size is io_err {
+    println("size failed")
+    return 2
+  }
+  println("size ${size}")
+  const r = open_file("probe.log")
+  if r is io_err {
+    println("reopen failed")
+    return 2
+  }
+  const head = read_exact(r, 18)
+  if head is io_err {
+    println("read failed")
+    return 2
+  }
+  println("text ${utf8_decode(head) is string}")
+  0
+}

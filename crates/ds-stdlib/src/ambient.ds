@@ -1081,9 +1081,10 @@ pub tag utf8_err
 
 // The file face: the package-owned linear handle over the fsys
 // capability. `open_file` answers `file_handle | io_err` (the handle's
-// one inline word on the success arm), while `read_exact` and
-// `close_file` are ds-source handlers over the raw `read_raw`/
-// `close_raw` externs — a native call cannot borrow a deinit-carrying
+// one inline word on the success arm), `open_write` its write-mode twin
+// (create or truncate, the same table and lifetime), while the members
+// are ds-source handlers over the raw `read_raw`/`write_raw`/
+// `flush_raw`/`seek_raw`/`close_raw` externs — a native call cannot borrow a deinit-carrying
 // argument, so the handlers read the fd word out and hand the raw seam
 // an int. The deinit closes the handle (a file binding dropped without
 // an explicit close_file still ends clean), and `close_raw` is
@@ -1101,10 +1102,12 @@ pub struct file_handle: ~Copyable {
 // package-owned linear handle whose one inline word is the connection
 // table's key. `net_connect` answers `net_handle | net_err` directly,
 // while `send`, `recv`, and `close_conn` are ds-source handlers over
-// the raw `net_send`/`net_recv`/`net_close` externs — a native call
-// cannot borrow a deinit-carrying argument, so the handlers read the
-// id word out and hand the raw seams an int, the fallible reads
-// answering the `net_err` union. The deinit closes the connection
+// the raw `net_send`/`net_recv`/`net_send_raw`/`net_recv_raw`/
+// `net_close` externs — a native call cannot borrow a deinit-carrying
+// argument, so the handlers read the id word out and hand the raw
+// seams an int, the fallible reads answering the `net_err` union (the
+// string recv an invalid-UTF-8 payload the `utf8_err` tag), the binary
+// twins moving the bytes as they stand. The deinit closes the connection
 // (a binding dropped without an explicit close_conn still ends clean),
 // and `net_close` is idempotent because the deinit may fire on a
 // handle the owner already closed. The handle word is an opaque table
@@ -1530,8 +1533,20 @@ pub extern fn fs_size (path: string) -> int | io_err
 /// Opens the path's file, answering the linear handle or its io
 /// failure.
 pub extern fn open_file (path: string) -> file_handle | io_err
+/// Opens the path's file for writing (create or truncate), answering
+/// the linear handle or its io failure; the handle writes and seeks,
+/// reading riding the read open.
+pub extern fn open_write (path: string) -> file_handle | io_err
 /// Reads up to n bytes from the raw descriptor, or its io failure.
 pub extern fn read_raw (fd: int, n: int) -> bytes | io_err
+/// Writes the bytes to the raw descriptor at its position, or its io
+/// failure.
+pub extern fn write_raw (fd: int, data: bytes) -> () | io_err
+/// Drains the raw descriptor's buffers, or its io failure.
+pub extern fn flush_raw (fd: int) -> () | io_err
+/// Seeks the raw descriptor to the absolute offset from the start,
+/// answering the new offset, or its io failure.
+pub extern fn seek_raw (fd: int, pos: int) -> int | io_err
 /// Closes the raw descriptor, idempotently.
 pub extern fn close_raw (fd: int) -> ()
 // The clock pair: `time` answers epoch nanoseconds (the wall clock —
@@ -1600,13 +1615,38 @@ pub extern fn net_connect (host: string, port: int) -> net_handle | net_err
 /// Sends the text over the connection, or its net failure.
 pub extern fn net_send (conn: int, data: string) -> () | net_err
 /// Reads up to the byte count from the connection, or its net
-/// failure.
-pub extern fn net_recv (conn: int, max_bytes: int) -> string | net_err
+/// failure; an invalid-UTF-8 payload answers the utf8_err tag.
+pub extern fn net_recv (conn: int, max_bytes: int) -> string | net_err | utf8_err
+/// Sends the bytes over the connection, or its net failure.
+pub extern fn net_send_raw (conn: int, data: bytes) -> () | net_err
+/// Reads up to the byte count from the connection as bytes, or its
+/// net failure.
+pub extern fn net_recv_raw (conn: int, max_bytes: int) -> bytes | net_err
 /// Closes the connection id, idempotently.
 pub extern fn net_close (conn: int) -> ()
-/// Fetches the URL over HTTP, answering the body text; a failure
-/// halts.
-pub extern fn http_get (url: string) -> string
+// The http face: the one-shot fetch answering a response record, not a
+// bare body. The status is the payload — a non-2xx answer is data the
+// caller branches on, never a failure — while a transport failure
+// (resolve, connect, timeout, reset, the malformed or over-cap
+// response) rides the net_err union's classes. The fetch speaks
+// HTTP/1.0 close-delimited: the body ends at the peer's close, a
+// Content-Length header truncating the body to its count. Header names
+// answer lowercased, a repeated name keeping its last value.
+/// One fetched response: the status code, the header map (names
+/// lowercased), and the body text.
+pub struct http_resp {
+  /// The status code as sent (200, 404, ...).
+  status: int
+  /// The response headers, names lowercased; a repeated name keeps
+  /// its last value.
+  headers: map[string, string]
+  /// The body text, close-delimited (a Content-Length truncating to
+  /// its count).
+  body: string
+}
+/// Fetches the URL over HTTP, answering the response record or its
+/// net failure (the status itself is data, never a failure).
+pub extern fn http_get (url: string) -> http_resp | net_err
 // The json face (`json`, `parse_json`, `to_json`, the typed readers)
 // is the @std package's own member, std/json.ds beside this core.
 /// Aborts the enclosing nursery scope with the error value; the
@@ -1637,6 +1677,22 @@ pub fn read_exact (f: file_handle, n: int) -> bytes | io_err {
   const b = read_raw(f.fd, n)
   b
 }
+/// Writes the bytes to the file at its position, or its io failure.
+pub fn write_exact (f: file_handle, data: bytes) -> () | io_err {
+  const w = write_raw(f.fd, data)
+  w
+}
+/// Drains the writer's buffers, or its io failure.
+pub fn flush (f: file_handle) -> () | io_err {
+  const x = flush_raw(f.fd)
+  x
+}
+/// Seeks to the absolute byte offset from the start, answering the new
+/// offset, or its io failure.
+pub fn seek (f: file_handle, pos: int) -> int | io_err {
+  const s = seek_raw(f.fd, pos)
+  s
+}
 /// Closes the file; the deinit closes what it already closed.
 pub fn close_file (f: file_handle) -> () {
   close_raw(f.fd)
@@ -1661,9 +1717,20 @@ pub fn send (h: net_handle, data: string) -> () | net_err {
   sent
 }
 /// Reads up to the byte count from the connection, or its net
-/// failure.
-pub fn recv (h: net_handle, max_bytes: int) -> string | net_err {
+/// failure; an invalid-UTF-8 payload answers the utf8_err tag.
+pub fn recv (h: net_handle, max_bytes: int) -> string | net_err | utf8_err {
   const reply = net_recv(h.conn, max_bytes)
+  reply
+}
+/// Sends the bytes over the connection, or its net failure.
+pub fn send_bytes (h: net_handle, data: bytes) -> () | net_err {
+  const sent = net_send_raw(h.conn, data)
+  sent
+}
+/// Reads up to the byte count from the connection as bytes, or its
+/// net failure.
+pub fn recv_bytes (h: net_handle, max_bytes: int) -> bytes | net_err {
+  const reply = net_recv_raw(h.conn, max_bytes)
   reply
 }
 /// Closes the connection; the deinit closes what it already

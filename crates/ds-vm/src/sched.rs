@@ -35,13 +35,15 @@ use crate::{
 /// so the deadline wheel, not a blocked thread, draws the line.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorldWait {
-    /// `net_recv(conn, max)`: the readable wake performs the read (one
-    /// read, at most `max` bytes) and answers its string span; the
-    /// empty string is the orderly close.
+    /// `net_recv(conn, max)` / `net_recv_raw(conn, max)`: the readable
+    /// wake performs the read (one read, at most `max` bytes) and
+    /// answers the string span or, `raw`, the bytes as they arrived;
+    /// the empty answer is the orderly close.
     Recv {
         conn: i64,
         max: usize,
         deadline: Instant,
+        raw: bool,
     },
     /// `net_send(conn, data)`: the writable wake writes as much of
     /// `data` as the buffer takes; a partial write re-waits on the
@@ -204,6 +206,26 @@ impl WorldWait {
             conn,
             max,
             deadline,
+            raw: false,
+        }
+    }
+
+    /// The binary read's wait: the same row, the answer the bytes.
+    pub fn recv_raw(conn: i64, max: usize, deadline: Instant) -> Self {
+        Self::Recv {
+            conn,
+            max,
+            deadline,
+            raw: true,
+        }
+    }
+
+    /// Whether this recv wait answers the raw bytes face.
+    #[must_use]
+    pub fn recv_raw_face(&self) -> bool {
+        match self {
+            Self::Recv { raw, .. } => *raw,
+            _ => false,
         }
     }
 
@@ -440,7 +462,13 @@ impl WorldWait {
     #[must_use]
     pub fn op_name(&self) -> &'static str {
         match self {
-            Self::Recv { .. } => "net_recv",
+            Self::Recv { raw, .. } => {
+                if *raw {
+                    "net_recv_raw"
+                } else {
+                    "net_recv"
+                }
+            },
             Self::Send { .. } => "net_send",
             Self::Accept { .. } => "net_accept",
             Self::Connect { .. } => "net_connect",

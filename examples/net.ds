@@ -37,6 +37,7 @@ fn main() -> () {
             addr_in_use => println("recv addr in use")
             reset => println("recv reset")
             net_other { msg } => println("recv other: ${msg}")
+            utf8_err => println("recv utf8")
             reply => println("server replied: ${reply}")
           }
           const closed = close_conn(h)

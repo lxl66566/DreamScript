@@ -267,22 +267,22 @@ fn close_conn_def() -> FunctionDef {
 
 /// `(url: string) -> string`: one plain `http_get` — the parked
 /// exchange probe (the staged connect, the request drain, the response
-/// reads to the close).
+/// reads to the close), returning the success record's body word.
 fn fetch_child_def() -> FunctionDef {
     def_pool(
         "fetch_child",
-        &[Ref, Raw, Raw],
+        &[Ref, Raw, Raw, Raw, Raw],
         1,
-        2,
+        4,
         vec![platform(OP_HTTP_GET)],
         &[
-            Uop::Funcf { frame_slots: 3 },
+            Uop::Funcf { frame_slots: 5 },
             Uop::Mov { dst: 1, src: 0 },
             Uop::Call {
                 callee: k(0),
                 nargs: 1,
             },
-            Uop::Ret { src: 2 },
+            Uop::Ret { src: 4 },
         ],
     )
 }

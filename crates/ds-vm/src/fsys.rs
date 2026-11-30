@@ -32,6 +32,18 @@
 //! calls, and a cap-sized refusal is the honest answer over a silent
 //! clamp (the name promises exactness).
 //!
+//! # The write contract
+//!
+//! `open_write` is the read open's write-mode twin: create or truncate,
+//! the handle entering the same table (one entry, one lifetime, the
+//! closing deinit pairing with the idempotent `close_raw`). `write_raw`
+//! drains the bytes whole at the handle's position, `flush_raw` is the
+//! face's buffer seam (the unbuffered file's no-op, kept for the face's
+//! shape), and `seek_raw` positions absolutely from the start, answering
+//! the new offset — incremental log and data file writing composes from
+//! these over the linear-handle discipline. Each failure lands on its
+//! `io_err` class like every fsys native.
+//!
 //! # The path round
 //!
 //! `mkdir` creates one directory, a single level (a missing parent is
@@ -89,6 +101,44 @@ impl Files {
             io::Error::new(io::ErrorKind::NotFound, format!("unknown handle {handle}"))
         })?;
         file.read_exact(buf)
+    }
+
+    /// Opens `path` create-or-truncate for writing (the read open's
+    /// write-mode twin, cross-platform over the std open options).
+    fn open_write(path: &str) -> io::Result<File> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)
+    }
+
+    /// Drains `bytes` whole into `handle`'s file at its position.
+    fn write_exact(&mut self, handle: i64, bytes: &[u8]) -> io::Result<()> {
+        use std::io::Write as _;
+        let (_, file, _) = self.entry(handle).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("unknown handle {handle}"))
+        })?;
+        file.write_all(bytes)
+    }
+
+    /// Drains `handle`'s writer buffers.
+    fn flush(&mut self, handle: i64) -> io::Result<()> {
+        use std::io::Write as _;
+        let (_, file, _) = self.entry(handle).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("unknown handle {handle}"))
+        })?;
+        file.flush()
+    }
+
+    /// Positions `handle`'s file absolutely from the start, answering
+    /// the new offset.
+    fn seek(&mut self, handle: i64, pos: u64) -> io::Result<u64> {
+        use std::io::Seek as _;
+        let (_, file, _) = self.entry(handle).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("unknown handle {handle}"))
+        })?;
+        file.seek(io::SeekFrom::Start(pos))
     }
 
     /// Removes `handle`'s entry, closing the file; an unknown handle is
@@ -174,6 +224,118 @@ pub(crate) fn close_raw_fn(
     }
     // the inert unit word
     Ok(NativeResult::Word(Value::I64(0)))
+}
+
+/// `open_write(path: string) -> file_handle | io_err`: opens `path`
+/// create-or-truncate for writing and answers the fresh handle's one
+/// inline word (the table key) as the fallible span's success payload,
+/// the span's failure side its io class — the write-mode twin of the
+/// read open, the same table and lifetime.
+pub(crate) fn open_write_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let path = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
+    Ok(match Files::open_write(&path) {
+        Ok(file) => {
+            let handle = out.files().register(file, path.clone());
+            NativeResult::Tag {
+                tag: PLATFORM_IO_OK,
+                payload: Value::I64(handle),
+            }
+        },
+        Err(err) => io_err(heaps, "open_write", &path, &err),
+    })
+}
+
+/// `write_raw(fd: int, data: bytes) -> () | io_err`: the raw write seam
+/// the stdlib's ds-source `write_exact` handler wraps — drains the
+/// bytes whole at the handle's position.
+pub(crate) fn write_raw_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let handle = i64_arg(args, 0)?;
+    let data = heaps.bytes_at(ref_arg(args, 1)?)?.to_vec();
+    let entry_path = out.files().entry(handle).map(|(_, _, path)| path.clone());
+    let Some(path) = entry_path else {
+        return Ok(io_err_text(
+            heaps,
+            "write_raw",
+            "unknown handle",
+            &format!("handle {handle}"),
+        ));
+    };
+    match out.files().write_exact(handle, &data) {
+        // the payload word is the inert unit word, like mkdir's
+        Ok(()) => Ok(NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: Value::I64(0),
+        }),
+        Err(err) => Ok(io_err(heaps, "write_raw", &path, &err)),
+    }
+}
+
+/// `flush_raw(fd: int) -> () | io_err`: the face's buffer seam over the
+/// unbuffered file — a no-op drain the discipline keeps.
+pub(crate) fn flush_raw_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let handle = i64_arg(args, 0)?;
+    let entry_path = out.files().entry(handle).map(|(_, _, path)| path.clone());
+    let Some(path) = entry_path else {
+        return Ok(io_err_text(
+            heaps,
+            "flush_raw",
+            "unknown handle",
+            &format!("handle {handle}"),
+        ));
+    };
+    match out.files().flush(handle) {
+        Ok(()) => Ok(NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: Value::I64(0),
+        }),
+        Err(err) => Ok(io_err(heaps, "flush_raw", &path, &err)),
+    }
+}
+
+/// `seek_raw(fd: int, pos: int) -> int | io_err`: positions the handle
+/// absolutely from the start and answers the new offset; a negative
+/// position refuses over the `io_other` floor (no offset exists left of
+/// the start).
+pub(crate) fn seek_raw_fn(
+    heaps: &mut Heaps,
+    out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let handle = i64_arg(args, 0)?;
+    let pos = i64_arg(args, 1)?;
+    let entry_path = out.files().entry(handle).map(|(_, _, path)| path.clone());
+    let Some(path) = entry_path else {
+        return Ok(io_err_text(
+            heaps,
+            "seek_raw",
+            "unknown handle",
+            &format!("handle {handle}"),
+        ));
+    };
+    if pos < 0 {
+        return Ok(io_err_text(heaps, "seek_raw", &path, "negative offset"));
+    }
+    let pos = u64::try_from(pos).expect("the non-negative offset fits u64");
+    match out.files().seek(handle, pos) {
+        // no filesystem carries an offset past i64::MAX
+        Ok(at) => Ok(NativeResult::Tag {
+            tag: PLATFORM_IO_OK,
+            payload: Value::I64(i64::try_from(at).expect("the offset fits i64")),
+        }),
+        Err(err) => Ok(io_err(heaps, "seek_raw", &path, &err)),
+    }
 }
 
 /// A `read_exact` failure whose text is not an OS error (the guards and
@@ -424,6 +586,82 @@ mod tests {
                 unreachable!("fs_size answers a span");
             };
             assert_eq!(tag, PLATFORM_IO_NOT_FOUND);
+        });
+    }
+
+    /// The write face end to end: open_write truncates a stale probe
+    /// (create-or-truncate), write_exact drains whole at the position,
+    /// seek_raw answers the new absolute offset, flush answers unit, a
+    /// negative offset and a closed handle refuse on the floors, and
+    /// the idempotent close keeps a second close clean.
+    #[test]
+    fn the_write_face_writes_seeks_flushes_and_refuses() {
+        with_store(|heaps, out| {
+            let path = probe_path("ds_vm_fsys_write");
+            std::fs::write(&path, b"stale-bytes").expect("the fixture writes");
+            let word = heaps.new_str(path.to_str().expect("a UTF-8 temp path").to_owned());
+            let NativeResult::Tag {
+                tag,
+                payload: Value::I64(handle),
+            } = open_write_fn(heaps, out, &[word]).expect("the call traps nothing")
+            else {
+                panic!("open_write answers a handle word");
+            };
+            assert_eq!(tag, PLATFORM_IO_OK);
+            let write = |heaps: &mut Heaps, out: &mut OutputSink, bytes: &[u8]| {
+                let data = heaps.new_bytes(bytes.to_vec().into_boxed_slice());
+                match write_raw_fn(heaps, out, &[Value::I64(handle), data]) {
+                    Ok(NativeResult::Tag { tag, .. }) => assert_eq!(tag, PLATFORM_IO_OK),
+                    other => panic!("the write answers a span: {other:?}"),
+                }
+            };
+            write(heaps, out, b"line one\n");
+            write(heaps, out, b"line two\n");
+            let NativeResult::Tag {
+                tag,
+                payload: Value::I64(at),
+            } = seek_raw_fn(heaps, out, &[Value::I64(handle), Value::I64(9)])
+                .expect("the call traps nothing")
+            else {
+                panic!("seek answers a span");
+            };
+            assert_eq!(
+                (tag, at),
+                (PLATFORM_IO_OK, 9),
+                "the offset answers absolute"
+            );
+            let NativeResult::Tag { tag, .. } =
+                flush_raw_fn(heaps, out, &[Value::I64(handle)]).expect("the call traps nothing")
+            else {
+                panic!("flush answers a span");
+            };
+            assert_eq!(tag, PLATFORM_IO_OK);
+            let NativeResult::Tag { tag, .. } =
+                seek_raw_fn(heaps, out, &[Value::I64(handle), Value::I64(-1)])
+                    .expect("the call traps nothing")
+            else {
+                panic!("seek answers a span");
+            };
+            assert_eq!(
+                tag, PLATFORM_IO_OTHER,
+                "a negative offset folds into the floor"
+            );
+            close_raw_fn(heaps, out, &[Value::I64(handle)]).expect("close is total");
+            close_raw_fn(heaps, out, &[Value::I64(handle)]).expect("the second close is clean");
+            let data = heaps.new_bytes(b"x".to_vec().into_boxed_slice());
+            let NativeResult::Tag { tag, .. } =
+                write_raw_fn(heaps, out, &[Value::I64(handle), data])
+                    .expect("the call traps nothing")
+            else {
+                panic!("the write answers a span");
+            };
+            assert_eq!(tag, PLATFORM_IO_OTHER, "a closed handle names the floor");
+            assert_eq!(
+                std::fs::read(&path).expect("the file reads"),
+                b"line one\nline two\n",
+                "the writes landed at their positions"
+            );
+            let _ = std::fs::remove_file(&path);
         });
     }
 
