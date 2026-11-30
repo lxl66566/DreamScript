@@ -234,3 +234,54 @@ fn the_tag_mint_ceiling_refuses_past_the_platforms_reserved_top() {
          uop set does not cover it yet"
     );
 }
+
+/// The shape walk's field-graph depth budget as typed refusals: a
+/// parameter whose inline span nests past the budget through tuples
+/// refuses naming the budget (a cyclic field type has no finite span),
+/// the same spelling a few levels deep lowers, and a chain threading
+/// generic enum applications refuses the same way — the budget counts
+/// across shape kinds instead of restarting per kind.
+#[test]
+fn a_span_nesting_past_the_budget_refuses_tuples_and_enum_applications() {
+    lower_clean("tuple_shallow", &tuple_chain_source(3)).expect("the shallow chain lowers");
+    let Err(err) = lower_clean("tuple_deep", &tuple_chain_source(36)) else {
+        panic!("a span nesting past the depth budget must refuse")
+    };
+    assert!(
+        matches!(err, LowerError::Unsupported { .. }),
+        "the depth budget is a typed refusal: {err}"
+    );
+    assert!(
+        err.to_string().contains("nests past the depth budget"),
+        "the refusal names the depth budget: {err}"
+    );
+    let Err(err) = lower_clean("enum_deep", &enum_chain_source(36)) else {
+        panic!("a chain threading enum applications past the budget must refuse")
+    };
+    assert!(
+        err.to_string().contains("nests past the depth budget"),
+        "the enum-application chain names the depth budget: {err}"
+    );
+}
+
+/// One parameter type nesting `depth` two-element tuples around `int`.
+fn tuple_chain_source(depth: usize) -> String {
+    let mut ty = "int".to_string();
+    for _ in 0..depth {
+        ty = format!("({ty}, int)");
+    }
+    format!("tag int\nfn deep(v: {ty}) -> int {{ 0 }}\nfn main() -> int {{ 0 }}\n")
+}
+
+/// One parameter type nesting `depth` applications of a one-case generic
+/// enum around `int`.
+fn enum_chain_source(depth: usize) -> String {
+    let mut ty = "int".to_string();
+    for _ in 0..depth {
+        ty = format!("nest[{ty}]");
+    }
+    format!(
+        "tag int\nenum nest[t] {{\n  wrap(t)\n}}\nfn deep(v: {ty}) -> int {{ 0 }}\nfn main() -> \
+         int {{ 0 }}\n"
+    )
+}

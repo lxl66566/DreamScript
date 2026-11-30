@@ -353,17 +353,18 @@ pub(crate) struct Shapes<'a> {
     /// positions a deinit value cannot inhabit (a union payload)
     /// refuse against it.
     declared_deinits: std::collections::HashSet<ds_check::DefId>,
-    cache: HashMap<Ty, Rc<Shape>>,
-    word_cache: HashMap<Ty, SpanWords>,
-    /// Shapes of single atoms, cached for this `Shapes` lifetime: `atom_shape`
-    /// reads only `analyzed` and `declared_deinits`, both fixed at
+    cache: HashMap<(Option<u32>, Ty), Rc<Shape>>,
+    word_cache: HashMap<(Option<u32>, Ty), SpanWords>,
+    /// Shapes of single atoms, cached for this `Shapes` lifetime: the
+    /// walk reads only `analyzed` and `declared_deinits`, both fixed at
     /// construction, and mints no tag id, so an entry never goes stale
-    /// (unlike `Universe::atom_ty`, which a mint clears).
-    atom_cache: FxHashMap<TypeId, Rc<Shape>>,
+    /// (unlike `Universe::atom_ty`, which a mint clears). Keyed by the
+    /// instantiation beside the atom, like every other cache here.
+    atom_cache: FxHashMap<(Option<u32>, TypeId), Rc<Shape>>,
     /// Word spans of the member lists the runtime-evidence chain
     /// substitutes per link: those lists key no `Ty`, so the cache is
-    /// keyed by the list itself.
-    member_cache: HashMap<Box<[TypeId]>, SpanWords>,
+    /// keyed by the instantiation and the list itself.
+    member_cache: HashMap<(Option<u32>, Box<[TypeId]>), SpanWords>,
     tags: FxHashMap<TypeId, u8>,
     /// The served splice's rows whose labels resolve to no atom of this
     /// package: the ambient's own bodies mint those rows in a fresh walk
@@ -481,6 +482,7 @@ impl<'a> Shapes<'a> {
     fn solved_struct_fields(
         &mut self,
         fields: &[ds_check::decls::SolvedField],
+        depth: usize,
     ) -> Result<Vec<MemberField>, LowerError> {
         if fields.is_empty() {
             return Ok(vec![MemberField {
@@ -492,7 +494,7 @@ impl<'a> Shapes<'a> {
         let mut laid = Vec::with_capacity(fields.len());
         let mut cursor = 0usize;
         for field in fields {
-            let Some(slots) = self.ty_field_span(field.ty, 0, false)? else {
+            let Some(slots) = self.ty_field_span(field.ty, depth, false)? else {
                 return Err(unsupported(
                     "an application value's field",
                     "the field's shape stays outside the inline-span vocabulary",
@@ -805,6 +807,16 @@ impl<'a> Shapes<'a> {
         self.active = subst;
     }
 
+    /// The instantiation identity every cache keys by: the active
+    /// substitution's id while a body lowers under one, `None` under the
+    /// generic view. A shape walked in one scope never serves another —
+    /// a variable-carrying type is the generic view's own Raw word, and
+    /// an instance body reading the same type must take its own walk,
+    /// whose variable arm refuses, rather than the generic entry.
+    fn cache_scope(&self) -> Option<u32> {
+        self.active.as_ref().map(|subst| subst.id)
+    }
+
     /// The type one recorded type reads as under the active instantiation:
     /// itself outside one; under one, the type the discovery substituted
     /// it to. A type naming a substituted variable that the discovery
@@ -844,7 +856,7 @@ impl<'a> Shapes<'a> {
         match self.universe.members(ty) {
             // the empty type never flows; it keys as its one inert word
             [] => return Ok(ShapeKey::Word(WordKey::Slot(SlotType::I64))),
-            [only] => return self.atom_key(*only),
+            [only] => return self.atom_key(*only, 0),
             _ => {},
         }
         let Shape::Union(union) = &*self.shape(ty)? else {
@@ -974,14 +986,15 @@ impl<'a> Shapes<'a> {
     }
 
     /// The key one atom takes, recursively including every tuple element
-    /// whose span or nested tags affect the instantiated body.
-    fn atom_key(&mut self, atom: TypeId) -> Result<ShapeKey, LowerError> {
+    /// whose span or nested tags affect the instantiated body. `depth`
+    /// rides the same field-graph budget the shape walks take.
+    fn atom_key(&mut self, atom: TypeId, depth: usize) -> Result<ShapeKey, LowerError> {
         // A deinit-carrying atom keys by its own identity: the hook each
         // body claims is the struct's own, including through an application.
         if self.atom_declares_deinit(atom) {
             return Ok(ShapeKey::DeinitStruct(atom));
         }
-        let shape = self.atom_shape(atom)?;
+        let shape = self.atom_shape_at(atom, depth)?;
         match &*shape {
             Shape::Word(slot) => self.word_key(atom, *slot).map(ShapeKey::Word),
             Shape::Struct(s) => Ok(ShapeKey::Struct(
@@ -997,13 +1010,13 @@ impl<'a> Shapes<'a> {
                     .iter()
                     .zip(s.fields.iter())
                     .map(|(&element, field)| {
-                        let element_shape = self.atom_shape(element)?;
+                        let element_shape = self.atom_shape_at(element, depth + 1)?;
                         if matches!(&*element_shape, Shape::Word(_)) {
                             // Keep the established one-word erasures,
                             // including a fn element's heap Ref slot.
                             self.word_key(element, field.slot()).map(ShapeKey::Word)
                         } else {
-                            self.atom_key(element)
+                            self.atom_key(element, depth + 1)
                         }
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -1126,9 +1139,10 @@ impl<'a> Shapes<'a> {
         write!(out, "a:{name}").expect("a String write");
     }
 
-    /// The shape of one solved type, memoized.
+    /// The shape of one solved type, memoized per instantiation.
     pub(crate) fn shape(&mut self, ty: Ty) -> Result<Rc<Shape>, LowerError> {
-        if let Some(shape) = self.cache.get(&ty) {
+        let key = (self.cache_scope(), ty);
+        if let Some(shape) = self.cache.get(&key) {
             return Ok(shape.clone());
         }
         // The member set is the analysis's own: reading it through the
@@ -1136,17 +1150,19 @@ impl<'a> Shapes<'a> {
         let members = self.universe.members(ty);
         let shape = self.members_shape(members, 0)?;
         let shape = Rc::new(shape);
-        self.cache.insert(ty, shape.clone());
+        self.cache.insert(key, shape.clone());
         Ok(shape)
     }
 
-    /// The word types of one solved type's span, cached per type.
+    /// The word types of one solved type's span, cached per
+    /// instantiation.
     pub(crate) fn words(&mut self, ty: Ty) -> Result<SpanWords, LowerError> {
-        if let Some(words) = self.word_cache.get(&ty) {
+        let key = (self.cache_scope(), ty);
+        if let Some(words) = self.word_cache.get(&key) {
             return Ok(words.clone());
         }
         let words: SpanWords = shape_words(&*self.shape(ty)?).into();
-        self.word_cache.insert(ty, words.clone());
+        self.word_cache.insert(key, words.clone());
         Ok(words)
     }
 
@@ -1157,12 +1173,13 @@ impl<'a> Shapes<'a> {
     /// list: a chain re-substitutes the same lists at every link, and the
     /// shape walk allocates per member.
     pub(crate) fn member_words(&mut self, members: &[TypeId]) -> Result<SpanWords, LowerError> {
-        if let Some(words) = self.member_cache.get(members) {
+        let key = (self.cache_scope(), members.into());
+        if let Some(words) = self.member_cache.get(&key) {
             return Ok(words.clone());
         }
         let shape = self.members_shape(members, 0)?;
         let words: SpanWords = shape_words(&shape).into();
-        self.member_cache.insert(members.into(), words.clone());
+        self.member_cache.insert(key, words.clone());
         Ok(words)
     }
 
@@ -1179,7 +1196,7 @@ impl<'a> Shapes<'a> {
     ) -> Result<Shape, LowerError> {
         Ok(match members {
             [] => Shape::Word(SlotType::I64), // the empty type; never flows
-            [only] => (*self.atom_shape(*only)?).clone(),
+            [only] => (*self.atom_shape_at(*only, depth)?).clone(),
             _ => self.union_shape(members, depth)?,
         })
     }
@@ -1236,15 +1253,32 @@ impl<'a> Shapes<'a> {
     /// way `shape` and `words` share theirs, so a walk reading one atom
     /// per element never copies the shape.
     pub(crate) fn atom_shape(&mut self, atom: TypeId) -> Result<Rc<Shape>, LowerError> {
-        if let Some(shape) = self.atom_cache.get(&atom) {
+        self.atom_shape_at(atom, 0)
+    }
+
+    /// The atom walk at one field-graph depth: every shape-kind
+    /// transition into a nested atom's payload pays a level, so a value
+    /// nesting through tuples or applications trips the same budget the
+    /// field-span walks take instead of restarting it per shape kind.
+    fn atom_shape_at(&mut self, atom: TypeId, depth: usize) -> Result<Rc<Shape>, LowerError> {
+        const SPAN_DEPTH_LIMIT: usize = 32;
+        if depth >= SPAN_DEPTH_LIMIT {
+            return Err(unsupported(
+                "a value",
+                "its inline span nests past the depth budget; a cyclic field type has no finite \
+                 span",
+            ));
+        }
+        let key = (self.cache_scope(), atom);
+        if let Some(shape) = self.atom_cache.get(&key) {
             return Ok(shape.clone());
         }
-        let shape = Rc::new(self.atom_shape_uncached(atom)?);
-        self.atom_cache.insert(atom, shape.clone());
+        let shape = Rc::new(self.atom_shape_uncached(atom, depth)?);
+        self.atom_cache.insert(key, shape.clone());
         Ok(shape)
     }
 
-    fn atom_shape_uncached(&mut self, atom: TypeId) -> Result<Shape, LowerError> {
+    fn atom_shape_uncached(&mut self, atom: TypeId, depth: usize) -> Result<Shape, LowerError> {
         let universe = &self.universe;
         let Ok(decl) = universe.atom_decl(atom) else {
             return Err(unsupported("a value", "its atom has no declaration"));
@@ -1268,7 +1302,7 @@ impl<'a> Shapes<'a> {
                 primitive_slot(&decl.name).unwrap_or(SlotType::Tag),
             )),
             ds_check::AtomKind::Struct(_) => {
-                let payload = self.payload_fields(atom, 0)?;
+                let payload = self.payload_fields(atom, depth)?;
                 let mut fields = Vec::with_capacity(payload.len());
                 // a bare struct places its field spans at consecutive
                 // words; no sharing, so a cursor suffices
@@ -1295,7 +1329,7 @@ impl<'a> Shapes<'a> {
                         self.universe.atom_decl(*element).map(|decl| &decl.kind),
                         Ok(ds_check::AtomKind::FnSig(..))
                     );
-                    let shape = self.atom_shape(*element)?;
+                    let shape = self.atom_shape_at(*element, depth + 1)?;
                     let mut slots = shape_words(&shape);
                     // A fn-typed element holds the closure Ref word: the
                     // heap position the span's count traffic covers.
@@ -1321,8 +1355,8 @@ impl<'a> Shapes<'a> {
             // field signature over the application's arguments, laid out
             // as a bare struct — the value shape the sites construct,
             // read, and stage. A field nesting through the application
-            // itself has no finite span; the depth budget refuses it
-            // typed.
+            // itself has no finite span; the depth budget rides the
+            // field walk here the same way it rides a nominal struct's.
             ds_check::AtomKind::Apply(ctor, _) if !self.is_enum_application(atom) => {
                 let Some(fields) = self.apply_fields_of(atom) else {
                     return Err(unsupported(
@@ -1331,7 +1365,7 @@ impl<'a> Shapes<'a> {
                          body's own variable or an unsolved field type carries no value shape here",
                     ));
                 };
-                let fields = self.solved_struct_fields(&fields)?;
+                let fields = self.solved_struct_fields(&fields, depth)?;
                 Ok(Shape::Struct(StructShape { fields }))
             },
             // A user-declared generic enum's application: a tagged union
@@ -1339,10 +1373,12 @@ impl<'a> Shapes<'a> {
             // atoms and the per-application payloaded case atoms, each
             // claiming the shared payload region. A single-case
             // application lays out as its case's own shape, exactly the
-            // singleton union the non-generic spelling names.
+            // singleton union the non-generic spelling names. The depth
+            // rides into the case walk: an application nested inside a
+            // payload keeps the enclosing budget.
             ds_check::AtomKind::Apply(..) => {
                 let members = self.enum_case_atoms(atom)?;
-                let shape = self.members_shape(&members, 0)?;
+                let shape = self.members_shape(&members, depth)?;
                 Ok(shape)
             },
             // A fn value is one Fn word:
@@ -1424,7 +1460,7 @@ impl<'a> Shapes<'a> {
                         self.universe.atom_decl(*element).map(|decl| &decl.kind),
                         Ok(ds_check::AtomKind::FnSig(..))
                     );
-                    let shape = self.atom_shape(*element)?;
+                    let shape = self.atom_shape_at(*element, depth + 1)?;
                     let mut slots = shape_words(&shape);
                     // A fn-typed element holds the closure Ref word: the
                     // heap position the span's count traffic covers, the
@@ -3071,6 +3107,74 @@ mod tests {
         assert!(
             err.to_string().contains("quiet") && err.to_string().contains("holds id 0"),
             "the refusal names the row and the held id: {err}"
+        );
+    }
+
+    /// The caches key by the instantiation beside the type: the generic
+    /// view's walk of a variable type caches its Raw word in the generic
+    /// scope alone, and the same type read under an instance's
+    /// substitution takes its own walk — whose variable arm refuses —
+    /// instead of serving the generic entry.
+    #[test]
+    fn an_instance_scope_never_serves_the_generic_variable_word() {
+        let src = concat!(
+            "tag int\n",
+            "fn echo[t] (x: t) -> t { x }\n",
+            "fn main() -> int { echo(1) }\n",
+        );
+        let mut files = Files::new();
+        let id = files.add_source("probe.ds", src);
+        let asts = [parse(&files, id).expect("the probe parses")];
+        let analyzed = ds_check::analyze(&files, &asts);
+        assert!(
+            analyzed.checked.diags.is_empty(),
+            "{}",
+            analyzed
+                .checked
+                .diags
+                .iter()
+                .map(|diag| human(diag, &files))
+                .collect::<String>()
+        );
+        let universe = &analyzed.decls.universe;
+        // the variable's own type and one concrete atom type, as the
+        // bodies' expressions solved them
+        let mut var_ty = None;
+        let mut var_atom = None;
+        let mut point_ty = None;
+        for val in analyzed.checked.expr_types.values() {
+            match universe.members(val.ty) {
+                [only] if is_var_atom(universe, *only) => {
+                    var_ty = Some(val.ty);
+                    var_atom = Some(*only);
+                },
+                [only] if !is_var_atom(universe, *only) => point_ty = Some(val.ty),
+                _ => {},
+            }
+        }
+        let var_ty = var_ty.expect("the generic body records the variable's type");
+        let var_atom = var_atom.expect("the variable is one atom");
+        let point_ty = point_ty.expect("the probe records one concrete atom type");
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
+        let mut types = crate::types::Types::new(universe, &empty_apply, &empty_enum_apply);
+        let subst = types.subst(HashMap::from([(var_atom, point_ty)]));
+        let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
+        // the generic view walks the variable to its Raw word
+        let generic = shapes
+            .shape(var_ty)
+            .expect("the generic view walks the variable type");
+        assert_eq!(&*generic, &Shape::Word(SlotType::Raw));
+        // under the instance's substitution the same type refuses: the
+        // lens never minted it, and the walk owns the refusal now the
+        // generic entry cannot serve it
+        shapes.enter(Some(subst));
+        let err = shapes
+            .shape(var_ty)
+            .expect_err("the instance scope refuses the variable's type");
+        assert!(
+            err.to_string().contains("still names a type variable"),
+            "the refusal names the unsubstituted variable: {err}"
         );
     }
 }
