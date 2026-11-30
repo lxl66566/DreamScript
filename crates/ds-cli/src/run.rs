@@ -848,8 +848,9 @@ fn render_read_error(path: &Path, error: &ReadError) -> String {
 
 /// Why a structurally valid module still cannot be installed: the module
 /// itself is consumed by the install, so its name and function count are
-/// read beforehand and passed in.
-fn install_error(name: &str, function_count: usize, error: &VmLoadError) -> Error {
+/// read beforehand and passed in. The REPL's install failures render
+/// through this seam too, so no user face prints the internal Debug.
+pub(crate) fn install_error(name: &str, function_count: usize, error: &VmLoadError) -> Error {
     match error {
         VmLoadError::UnresolvedCallee {
             func,

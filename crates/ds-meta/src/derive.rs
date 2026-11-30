@@ -46,6 +46,7 @@ use default::{UnionDefaults, default_impl};
 use encode::driver_encode;
 use hash::hash_impl;
 use mint::Mint;
+pub use mint::written_use_spans;
 use ord::ord_impl;
 use show::show_impl;
 

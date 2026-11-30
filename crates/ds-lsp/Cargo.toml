@@ -15,6 +15,7 @@ anyhow.workspace     = true
 ds-check             = { path = "../ds-check" }
 ds-diag              = { path = "../ds-diag" }
 ds-fmt               = { path = "../ds-fmt" }
+ds-meta              = { path = "../ds-meta" }
 ds-parse             = { path = "../ds-parse" }
 ds-query.workspace   = true
 ds-stdlib.workspace  = true

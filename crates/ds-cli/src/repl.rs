@@ -4,11 +4,23 @@
 //! # Session model
 //!
 //! The session is one growing module. Declaration submissions (`fn`,
-//! `struct`, ...) append verbatim as their own `##` blocks; statement and
-//! expression submissions append verbatim as statements of one REPL-owned
-//! `fn main` block — the only scope where a later line both sees an
-//! earlier line's bindings and the block's tail returns the last
-//! submission's value. An expression submission lowers as the initializer
+//! `struct`, ...) append verbatim as their own `##` blocks ahead of the
+//! REPL-owned `fn main` block; statement and expression submissions
+//! append verbatim as `main`'s statements — the only scope where a later
+//! line both sees an earlier line's bindings and the block's tail
+//! returns the last submission's value. The layout keeps the plan's
+//! function table append-stable for statement runs: a statement's
+//! synthesized functions mint inside `main`, after every entry the
+//! parked frame already holds, so a live direct-call site's keyed index
+//! keeps naming its function. A declaration submission still inserts
+//! ahead of `main`, and a synthesized lambda's name embeds its table
+//! index — so a session-live lambda word plus a later declaration can
+//! leave the swap's staged-word re-check without a provable identity;
+//! the install then refuses naming the moved function in prose (never
+//! the internal payload) and the line is discarded, the previous module
+//! staying live. Lifting that residual needs a synthesized name that
+//! does not embed its table index. An expression submission lowers as
+//! the initializer
 //! of one synthesized answer binding (`const __repl_ans = (<it>)`)
 //! followed by the binding's name as the tail: the wrapper keeps every
 //! component stock, gives `main` a single exit (the answer's `RET`), and
@@ -133,6 +145,10 @@ pub fn repl(args: &ReplArgs) -> Result<ExitCode> {
         "DreamScript repl {} (:quit, :drop <name>, :reset)",
         env!("CARGO_PKG_VERSION")
     );
+    println!(
+        "each answer ends with its effect row: `~ pure` ran only pure code, `~ trap` may halt on \
+         failed arithmetic or an out-of-range index, `~ world` touched the outside"
+    );
     if io::stdin().is_terminal() {
         let mut reader = EditorInput::new()?;
         drive(&mut session, &mut reader)
@@ -231,11 +247,14 @@ struct InFlight {
 }
 
 impl Session {
-    /// The growing module text: declaration blocks, then the REPL-owned
-    /// `main` carrying every statement submission in order — the last
-    /// expression submission wrapped as one answer binding whose name is
-    /// the tail, so `main` returns its value (a binding submission is its
-    /// own tail and returns unit).
+    /// The growing module text: the declaration blocks, then the
+    /// REPL-owned `main` carrying every statement submission in order —
+    /// the last expression submission wrapped as one answer binding whose
+    /// name is the tail, so `main` returns its value (a binding
+    /// submission is its own tail and returns unit). The layout keeps
+    /// statement runs append-stable: a statement's synthesized functions
+    /// mint inside `main`, behind every declaration, so no live
+    /// direct-call site's keyed index ever moves under them.
     fn text(decls: &[String], stmts: &[String]) -> String {
         let mut text = String::new();
         for (index, decl) in decls.iter().enumerate() {
@@ -506,9 +525,10 @@ impl Session {
         let binders = lowered.registered("main").cloned().unwrap_or_default();
         let spliced =
             splice_park(lowered.into_module(), "main", boundary).map_err(Failure::splice)?;
+        let function_count = spliced.functions().len();
         self.vm
             .install_dsmod(spliced)
-            .map_err(|error| Failure::install(&error))?;
+            .map_err(|error| Failure::install(&error, function_count))?;
         // The resume begins the new submission's code at the previous
         // statement's value end — the record's entry `stmts.len() - 1`
         // (the leading body start stands for the zeroth statement, and
@@ -879,9 +899,14 @@ impl Failure {
     }
 
     /// An install failure; a clean check makes this a should-not-happen,
-    /// so one self-describing line is enough.
-    fn install(error: &LoadError) -> Self {
-        println!("installing the session module failed: {error:?}");
+    /// so one self-describing line is enough — the run path's own
+    /// renderer, whose prose names the refused identity, never the
+    /// internal Debug payload.
+    fn install(error: &LoadError, function_count: usize) -> Self {
+        println!(
+            "installing the session module failed: {}",
+            run::install_error(MODULE, function_count, error)
+        );
         Self::Install
     }
 }

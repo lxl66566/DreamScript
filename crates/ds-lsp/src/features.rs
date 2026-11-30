@@ -172,6 +172,20 @@ impl CrossSet {
     }
 }
 
+/// One attributed declaration's minted range: the derive families mint
+/// their synthesized trees' nodes inside the attributed declaration's
+/// own byte range, and every minted span avoids exactly the
+/// declaration's written identifier and type spans (the mint's skip
+/// list, read back through `ds_meta::derive::written_use_spans`).
+struct MintedRange {
+    file: FileId,
+    start: u32,
+    end: u32,
+    /// The written spans inside the range that no minted span ever
+    /// equals.
+    written: std::collections::HashSet<Span>,
+}
+
 impl Session {
     /// The hover answer at the position: the checked type of the covering
     /// expression, rendered through the analysis universe, with its
@@ -690,7 +704,8 @@ impl Session {
         file: FileId,
         offset: u32,
     ) -> Result<Option<(String, Vec<String>, lsp::Range)>, QueryError> {
-        let Some((name_span, target)) = self.target_at(file, offset)? else {
+        let ranges = self.minted_ranges()?;
+        let Some((name_span, target)) = self.target_at(file, offset, &ranges)? else {
             return Ok(None);
         };
         let answer = match target {
@@ -941,12 +956,16 @@ impl Session {
         &mut self,
         file: FileId,
         offset: u32,
+        ranges: &[MintedRange],
     ) -> Result<Option<(Span, Target)>, QueryError> {
         let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
         let package = &resolved.package;
-        let covering = package.file_position(file).and_then(|index| {
-            resolved.resolutions[index].covering(Span::new(file, offset, offset))
-        });
+        let covering = package
+            .file_position(file)
+            .and_then(|index| resolved.resolutions[index].covering(Span::new(file, offset, offset)))
+            // a use recorded inside a synthesized item's range is minted
+            // source: the position names nothing written
+            .filter(|&(use_span, _)| !Self::minted_hit(ranges, use_span));
         if let Some((use_span, res)) = covering {
             return Ok(match res {
                 Res::Def(id) => Some((use_span, Target::Def(*id))),
@@ -979,7 +998,11 @@ impl Session {
             let def = package.def(PackageDef::from_raw(
                 u32::try_from(raw).expect("def count fits u32"),
             ));
-            if def.span.file == file && def.span.start <= offset && offset < def.span.end {
+            if def.span.file == file
+                && !Self::minted_hit(ranges, def.span)
+                && def.span.start <= offset
+                && offset < def.span.end
+            {
                 return Ok(Some((
                     def.span,
                     Target::Def(PackageDef::from_raw(
@@ -989,7 +1012,11 @@ impl Session {
             }
         }
         for (raw, method) in package.methods().enumerate() {
-            if method.span.file == file && method.span.start <= offset && offset < method.span.end {
+            if method.span.file == file
+                && !Self::minted_hit(ranges, method.span)
+                && method.span.start <= offset
+                && offset < method.span.end
+            {
                 return Ok(Some((
                     method.span,
                     Target::Method(MethodId::from_raw(
@@ -1009,6 +1036,7 @@ impl Session {
         Ok(frames
             .iter()
             .flat_map(|frame| frame.bindings.iter())
+            .filter(|binding| !Self::minted_hit(ranges, binding.span))
             .find(|binding| binding.span.start <= offset && offset < binding.span.end)
             .map(|binding| (binding.span, Target::Local(binding.span))))
     }
@@ -1063,6 +1091,9 @@ impl Session {
                 .blocks
                 .iter()
                 .flat_map(|block| block.items.iter())
+                // a derive-synthesized impl carries no written member
+                // occurrence: its member names are minted source
+                .filter(|item| !item.synthesized)
                 .filter_map(|item| match &item.kind {
                     ds_parse::ItemKind::Impl(imp) => Some(imp),
                     _ => None,
@@ -1138,6 +1169,69 @@ impl Session {
         self.db.files().source(span.file)[span.start as usize..span.end as usize].to_owned()
     }
 
+    /// The attributed declarations' minted ranges across the package's
+    /// files. A resolution record inside one of these ranges names
+    /// synthesized source unless it carries a written span — the same
+    /// synthesis boundary the semantic-token walk applies when it skips
+    /// the `synthesized`-marked trees.
+    fn minted_ranges(&mut self) -> Result<Vec<MintedRange>, QueryError> {
+        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let mut files: Vec<FileId> = resolved.package.files().collect();
+        files.sort_unstable_by_key(|file| file.as_u32());
+        let mut out = Vec::new();
+        for file in files {
+            let parse = self.db.get::<ParseFile>(file)?;
+            let Some(ast) = &parse.ast else {
+                continue;
+            };
+            for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+                if item.synthesized || item.attrs.is_empty() {
+                    continue;
+                }
+                out.push(MintedRange {
+                    file,
+                    start: item.span.start,
+                    end: item.span.end,
+                    written: ds_meta::derive::written_use_spans(item),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether `span` records a minted occurrence: the span lies inside
+    /// an attributed declaration's range and carries none of its written
+    /// spans.
+    fn minted_hit(ranges: &[MintedRange], span: Span) -> bool {
+        ranges.iter().any(|range| {
+            range.file == span.file
+                && range.start <= span.start
+                && span.end <= range.end
+                && !range.written.contains(&span)
+        })
+    }
+
+    /// Whether the source spells `name` as a whole word exactly at
+    /// `span`: the slice matches and the bytes on both sides sit outside
+    /// an identifier run. A minted span over the declaration's
+    /// unattributed bytes can coincide with the name's spelling only
+    /// inside a longer written run, which this check refuses.
+    fn spells_whole_name(&self, span: Span, name: &str) -> bool {
+        let source = self.db.files().source(span.file);
+        let Some(got) = source.get(span.start as usize..span.end as usize) else {
+            return false;
+        };
+        let edge = |byte: Option<u8>| {
+            byte.is_none_or(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80))
+        };
+        let before = if span.start == 0 {
+            None
+        } else {
+            source.as_bytes().get(span.start as usize - 1).copied()
+        };
+        got == name && edge(before) && edge(source.as_bytes().get(span.end as usize).copied())
+    }
+
     /// Whether the definition at `span` declares an `extern` function:
     /// the surface fact at its own file's parse tree (extern names are
     /// platform link spellings, not fresh names).
@@ -1164,7 +1258,8 @@ impl Session {
         include_declaration: bool,
     ) -> Result<Vec<lsp::Location>, QueryError> {
         let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
-        let Some((_, target)) = self.target_at(file, offset)? else {
+        let ranges = self.minted_ranges()?;
+        let Some((_, target)) = self.target_at(file, offset, &ranges)? else {
             return Ok(Vec::new());
         };
         let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
@@ -1211,6 +1306,10 @@ impl Session {
         }
         spans.sort_unstable_by_key(|span| (span.file.as_u32(), span.start));
         spans.dedup();
+        // A recorded span inside an attributed declaration's range names
+        // minted source unless it carries one of the declaration's
+        // written spans, so the derive's own occurrences never answer.
+        spans.retain(|span| !Self::minted_hit(&ranges, *span));
         let files = self.db.files();
         Ok(spans
             .into_iter()
@@ -1232,7 +1331,8 @@ impl Session {
         character: u32,
     ) -> Result<RenameAnswer, QueryError> {
         let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
-        let Some((name_span, target)) = self.target_at(file, offset)? else {
+        let ranges = self.minted_ranges()?;
+        let Some((name_span, target)) = self.target_at(file, offset, &ranges)? else {
             return self.unnamed_position_answer(file, offset, None);
         };
         match target {
@@ -1305,7 +1405,8 @@ impl Session {
         new_name: &str,
     ) -> Result<RenameAnswer, QueryError> {
         let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
-        let Some((_, target)) = self.target_at(file, offset)? else {
+        let ranges = self.minted_ranges()?;
+        let Some((_, target)) = self.target_at(file, offset, &ranges)? else {
             return self.unnamed_position_answer(file, offset, Some(new_name));
         };
         if !fresh_name(new_name) {
@@ -1368,6 +1469,39 @@ impl Session {
         };
         spans.sort_unstable_by_key(|span| (span.file.as_u32(), span.start));
         spans.dedup();
+        // A derive-synthesized occurrence rides no written bytes: the
+        // mint allocates its spans inside the attributed declaration's
+        // own range, so every recorded position inside one of those
+        // ranges that carries no written span is minted source and drops
+        // here — the same criterion the semantic-token walk applies to
+        // the synthesized trees.
+        spans.retain(|span| !Self::minted_hit(&ranges, *span));
+        if spans.is_empty() {
+            return Ok(RenameAnswer::Refused(
+                "the position names a derive-synthesized declaration, which carries no written \
+                 occurrence to rename"
+                    .to_owned(),
+            ));
+        }
+        // The old name is the spelling every survivor must carry: the
+        // declaration side from the tables, the local side from its own
+        // bytes.
+        let old_name = match target {
+            Target::Def(id) => resolved.package.def(id).name.clone(),
+            Target::Local(bind) => self.source_name(bind),
+            Target::Method(id) => resolved.package.method(id).name.clone(),
+            Target::Methods(_) => unreachable!("the ambiguous dot-call refused above"),
+        };
+        // Every emitted edit replaces a whole-word occurrence of the old
+        // name: an edit slicing anything else would corrupt the source,
+        // so the request fails loudly instead of emitting one.
+        for span in &spans {
+            assert!(
+                self.spells_whole_name(*span, &old_name),
+                "a rename edit would slice {:?}, not the whole name {old_name:?}",
+                self.source_name(*span),
+            );
+        }
         // An edit reaching a file with no open document (the ambient)
         // has nowhere to land: the rename refuses.
         if spans.iter().any(|span| self.uri(span.file).is_none()) {

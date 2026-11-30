@@ -98,23 +98,28 @@
 //!   data-shaped member's row keeps its validation in the graph's compile.
 //! * Rename is a plain identifier substitution over the target's declaration and the uses the
 //!   resolution table recorded — no formatting, and no comment or string awareness (comments and
-//!   strings sit outside every recorded span by construction). A member's edit set covers its own
-//!   declaration, each of its trait's impl members, its qualified `Trait::f` uses, and every
-//!   dot-call whose checker-recorded type-directed selection names it (a receiverless member
-//!   through the type-keyed tier included); a dot-call whose selection is not recorded failed its
-//!   own check — an ambiguous candidate set even type-direction cannot settle, a receiver no member
-//!   accepts — and refuses, as does renaming the member it would need. Extern names refuse (they
-//!   are platform link spellings), and so does any edit reaching the ambient stdlib (no open
-//!   document carries it — including a trait member an ambient impl implements); references of an
-//!   ambient name answer only the open documents' uses. A name a dependency package exports renames
-//!   through the linked surface's served declaring facts: the declaring declaration and the
-//!   declaring package's own uses under their member file paths, the import rows' selections, and
-//!   the import-bound uses the checker's link pass records over the session's own trees (one served
-//!   entry per binding row), every served span verified against the very text it edits. The tiers
-//!   the analysis does not record (a re-export's dependents, a module alias's qualified uses, the
-//!   type and binding tiers), a second package binding the same spelling, and any drifted or
-//!   unaddressable member keep the refusal naming the declaring package — the rendered names alone
-//!   (the hover's tier) still refuse, as does any edit reaching the ambient stdlib.
+//!   strings sit outside every recorded span by construction). A derive's synthesized occurrences
+//!   never edit: the mint allocates its spans inside the attributed declaration's own bytes, and a
+//!   recorded position inside that range carrying none of the declaration's written identifier and
+//!   type spans is minted source (the contract `written_use_spans` exposes), dropped from rename
+//!   and references alike; every emitted rename edit is asserted to slice the old name whole. A
+//!   member's edit set covers its own declaration, each of its trait's impl members, its qualified
+//!   `Trait::f` uses, and every dot-call whose checker-recorded type-directed selection names it (a
+//!   receiverless member through the type-keyed tier included); a dot-call whose selection is not
+//!   recorded failed its own check — an ambiguous candidate set even type-direction cannot settle,
+//!   a receiver no member accepts — and refuses, as does renaming the member it would need. Extern
+//!   names refuse (they are platform link spellings), and so does any edit reaching the ambient
+//!   stdlib (no open document carries it — including a trait member an ambient impl implements);
+//!   references of an ambient name answer only the open documents' uses. A name a dependency
+//!   package exports renames through the linked surface's served declaring facts: the declaring
+//!   declaration and the declaring package's own uses under their member file paths, the import
+//!   rows' selections, and the import-bound uses the checker's link pass records over the session's
+//!   own trees (one served entry per binding row), every served span verified against the very text
+//!   it edits. The tiers the analysis does not record (a re-export's dependents, a module alias's
+//!   qualified uses, the type and binding tiers), a second package binding the same spelling, and
+//!   any drifted or unaddressable member keep the refusal naming the declaring package — the
+//!   rendered names alone (the hover's tier) still refuse, as does any edit reaching the ambient
+//!   stdlib.
 //! * On-type formatting reformats the tightest declaration region the trigger names — the
 //!   declaration enclosing a typed newline or the one a typed `}` just closed — through `ds-fmt`'s
 //!   zero-option canonical form: the client's tab-size and insert-spaces options are unaccepted, a
@@ -2339,6 +2344,101 @@ mod tests {
                 },
                 other => panic!("the receiverless member renames: {other:?}"),
             }
+        }
+    }
+
+    /// Rename over a `#[derive(show)]` type edits only the written
+    /// occurrences: the derive's synthesized impl mints its name uses
+    /// inside the attributed declaration's own bytes, and every recorded
+    /// position carrying none of the declaration's written spans drops —
+    /// the attribute's bytes stay, and every emitted edit slices the old
+    /// name whole.
+    #[test]
+    fn rename_over_a_derived_type_never_edits_the_attribute() {
+        let mut session = Session::new();
+        let src = concat!(
+            "#[derive(show)]\n",
+            "struct pt { v: int }\n",
+            "\n",
+            "fn main() -> string {\n",
+            "  const p: pt = pt { v: 1 }\n",
+            "  p.show()\n",
+            "}\n",
+        );
+        let (a, uri_a) = open_uri(&mut session, "a.ds", src);
+        match session.rename(a, 1, 8, "point").expect("the pass runs") {
+            RenameAnswer::Edit(edit) => {
+                let edits = &edit.changes.expect("the edit carries changes")[&uri_a];
+                assert_eq!(edits.len(), 3, "{edits:?}");
+                let starts: Vec<lsp::Position> =
+                    edits.iter().map(|edit| edit.range.start).collect();
+                assert_eq!(
+                    starts,
+                    vec![
+                        lsp::Position::new(1, 7),
+                        lsp::Position::new(4, 11),
+                        lsp::Position::new(4, 16),
+                    ],
+                    "the declaration and the two written uses edit, the attribute's bytes never"
+                );
+                // every edit slices the old name out of the very source
+                // the client applies it to
+                let lines: Vec<&str> = src.split('\n').collect();
+                for edit in edits {
+                    assert_eq!(edit.range.start.line, edit.range.end.line, "{edits:?}");
+                    let line = lines[edit.range.start.line as usize];
+                    assert_eq!(
+                        &line[edit.range.start.character as usize
+                            ..edit.range.end.character as usize],
+                        "pt",
+                        "{edits:?}"
+                    );
+                }
+                // applying the set bottom-up renames the written
+                // occurrences and leaves `#[derive(show)]` alone
+                let line_start = |text: &str, line: u32| -> usize {
+                    text.split('\n')
+                        .take(line as usize)
+                        .map(|l| l.len() + 1)
+                        .sum()
+                };
+                let mut applied = src.to_owned();
+                for edit in edits.iter().rev() {
+                    let start = line_start(&applied, edit.range.start.line)
+                        + edit.range.start.character as usize;
+                    let end = line_start(&applied, edit.range.end.line)
+                        + edit.range.end.character as usize;
+                    applied.replace_range(start..end, &edit.new_text);
+                }
+                assert_eq!(
+                    applied,
+                    concat!(
+                        "#[derive(show)]\n",
+                        "struct point { v: int }\n",
+                        "\n",
+                        "fn main() -> string {\n",
+                        "  const p: point = point { v: 1 }\n",
+                        "  p.show()\n",
+                        "}\n",
+                    )
+                );
+            },
+            other => panic!("the derived type renames: {other:?}"),
+        }
+        // references answer the same written set, and a cursor inside the
+        // attribute names nothing: the minted use at those bytes is
+        // synthesized source
+        let locations = session.references(a, 1, 8, true).expect("the pass runs");
+        assert_eq!(locations.len(), 3, "{locations:?}");
+        assert!(
+            locations
+                .iter()
+                .all(|location| location.range.start.line != 0),
+            "no reference lands in the attribute: {locations:?}"
+        );
+        match session.prepare_rename(a, 0, 7).expect("the pass runs") {
+            RenameAnswer::Refused(_) => {},
+            other => panic!("the attribute's bytes name nothing: {other:?}"),
         }
     }
 

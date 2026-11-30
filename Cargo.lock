@@ -626,6 +626,7 @@ dependencies = [
  "ds-check",
  "ds-diag",
  "ds-fmt",
+ "ds-meta",
  "ds-parse",
  "ds-query",
  "ds-stdlib",

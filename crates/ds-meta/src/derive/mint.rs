@@ -416,6 +416,20 @@ pub(super) fn key_literal(mint: &mut Mint, key: &str) -> Expr {
     str_expr(mint.span(), vec![text(mint.span(), key)])
 }
 
+/// The written spans of one attributed declaration that the resolver
+/// records name uses at: the declaration's identifiers and its types'
+/// own nodes. The mint never allocates a synthesized span equal to one
+/// of these — the skip list the span allocator searches against — so a
+/// resolution record inside the declaration's range is written source
+/// exactly when it carries one of these spans. The editor position
+/// answers read this contract to tell a written occurrence from a
+/// minted one.
+pub fn written_use_spans(item: &Item) -> std::collections::HashSet<Span> {
+    let mut out = std::collections::HashSet::new();
+    written_spans(item, &mut out);
+    out
+}
+
 /// The written spans of one attributed declaration: every identifier it
 /// names and every type node it spells, the spans the resolver records
 /// uses at (a field type's head and arguments, a supers bound, a
