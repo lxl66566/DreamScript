@@ -146,12 +146,12 @@ impl Bodies<'_> {
             };
             // A linked trait's def rides no type-namespace row, so the
             // reference resolves through the link table the same way the
-            // instance declaration does — the member obligations
-            // (name agreement, signature agreement, completeness) run
-            // over a linked trait's rows exactly like a local one's.
-            self.package
-                .lookup_type(&only.name)
-                .or_else(|| self.package.foreign_type_def(&only.name))
+            // instance declaration does — and a type alias def follows
+            // to the trait it names, an alias carrying no member rows of
+            // its own. The member obligations (name agreement, signature
+            // agreement, completeness) run over a linked trait's rows
+            // exactly like a local one's.
+            decls::resolve_trait_def(self.package, self.decls, &only.name)
         });
         let member_names: Option<Vec<String>> =
             trait_def.and_then(|def| self.decls.trait_members.get(&def).cloned());

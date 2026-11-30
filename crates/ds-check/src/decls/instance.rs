@@ -56,6 +56,37 @@ pub(super) fn declare_inherent_bounds(
         .insert(item.span, InherentBounds { head, conditions });
 }
 
+/// Resolves an impl's trait reference to the underlying trait's def:
+/// the name answers through the type namespace, then the link table,
+/// and a type alias def follows the def its body names — an alias
+/// carries no member rows of its own, so both the obligations walk and
+/// the instance declaration read the trait the chain ends at. A body
+/// that names no single path head misses, and a chain that cycles
+/// answers none.
+pub(crate) fn resolve_trait_def(package: &Package, decls: &Decls, name: &str) -> Option<DefId> {
+    let def_for = |name: &str| {
+        package
+            .lookup_type(name)
+            .or_else(|| package.foreign_type_def(name))
+    };
+    let mut def = def_for(name)?;
+    let mut visited = rustc_hash::FxHashSet::default();
+    while package.def(def).kind == DefKind::TypeAlias {
+        let (_, body) = decls.aliases.get(&def)?;
+        let Type::Path { path, .. } = body else {
+            return None;
+        };
+        let [only] = path.segments.as_slice() else {
+            return None;
+        };
+        if !visited.insert(def) {
+            return None;
+        }
+        def = def_for(&only.name)?;
+    }
+    Some(def)
+}
+
 /// Declares one impl's instances into the environment: mints variable
 /// atoms for the generic parameters, converts the head (written unions
 /// decompose inside `declare`), attaches trait bounds as conditions, and
@@ -78,14 +109,12 @@ pub(super) fn declare_instance(
     };
     // The trait reference resolves through the local type namespace
     // first, then the link table — a linked def rides no type_names
-    // row. A local impl of a linked trait may shape ahead of the
-    // trait's late mint loop, so the missing id forces the mint
-    // forward here — the same pull a written field naming a linked
-    // type takes
-    let Some(owner) = package
-        .lookup_type(&trait_only.name)
-        .or_else(|| package.foreign_type_def(&trait_only.name))
-    else {
+    // row — and a local alias follows to the trait it names, the same
+    // route the obligations walk takes. A local impl of a linked trait
+    // may shape ahead of the trait's late mint loop, so the missing id
+    // forces the mint forward here — the same pull a written field
+    // naming a linked type takes
+    let Some(owner) = resolve_trait_def(package, decls, &trait_only.name) else {
         return;
     };
     let trait_id = match decls.traits.get(&owner) {

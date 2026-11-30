@@ -566,3 +566,68 @@ fn both_writers_record_the_dep_list_a_walk_resolves() {
 
     let _ = fs::remove_dir_all(&cache);
 }
+
+/// The dep `.dsi` write once rode the dsmod-writing compile alone: a
+/// warm walk served the module and compiled nothing, so a prefix lost
+/// beside a serving dsmod never re-landed and the surface readers (`ds
+/// info`, the LSP hover) missed forever. The warm walk now back-fills:
+/// the run serves the module from disk (the dep hit proving no compile
+/// served the install), one compile re-lands the prefix, and the next
+/// warm run pays the presence check alone — the re-landed artifact
+/// decodes against the same identity, and the run's output never
+/// moves.
+#[test]
+fn a_warm_walk_backfills_a_lost_dep_prefix() {
+    const IMPORT_MAIN: &str =
+        "import @std (println)\nimport @std (urls)\n\nfn main() -> int {\n  7\n}\n";
+    let cache = cache_dir("dsi-refill");
+    let source = source_file("refill", IMPORT_MAIN);
+
+    let (ok, out, err) = ds_run(&cache, &["run", "--print-result", &run_path(&source)]);
+    assert!(ok, "the cold run succeeds (stderr: {err})");
+    assert_eq!(out, "7\n");
+    let dep_dsi = artifacts(&cache)
+        .into_iter()
+        .map(|path| path.with_extension("dsi"))
+        .find(|path| path.is_file())
+        .expect("the cold compile writes the @std dep member's prefix");
+    let written = fs::read(&dep_dsi).expect("the dep prefix reads");
+    fs::remove_file(&dep_dsi).expect("the dep prefix removes for the probe");
+
+    // the warm walk serves the module from disk — the dep hit proves no
+    // compile served the install — and the back-fill re-lands the prefix
+    let (ok, warm_out, warm_err) = ds_run(&cache, &["run", "--print-result", &run_path(&source)]);
+    assert!(ok, "the warm run succeeds (stderr: {warm_err})");
+    assert_eq!(warm_out, out, "the warm run prints the cold output");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the root artifact serves warm: {warm_err}"
+    );
+    assert!(
+        warm_err.contains("ds dep cache: hit"),
+        "the @std dep member serves warm: {warm_err}"
+    );
+    let relanded = fs::read(&dep_dsi).expect("the warm walk re-lands the prefix");
+    assert!(
+        ds_dsi::decode_prefix(&relanded, ds_stdlib::std_member_identity()).is_ok(),
+        "the re-landed prefix decodes against the member's identity"
+    );
+    assert_eq!(
+        relanded, written,
+        "the back-fill writes the same bytes the cold compile wrote"
+    );
+
+    // the next warm walk pays the presence check alone: nothing
+    // recompiles (the hit markers) and the prefix stays served
+    let (ok, again_out, again_err) = ds_run(&cache, &["run", "--print-result", &run_path(&source)]);
+    assert!(ok, "the second warm run succeeds (stderr: {again_err})");
+    assert_eq!(again_out, out, "the second warm run prints the cold output");
+    assert_eq!(
+        fs::read(&dep_dsi).expect("the prefix still reads"),
+        relanded,
+        "the served prefix stays byte-identical"
+    );
+
+    let _ = fs::remove_dir_all(&cache);
+    let _ = fs::remove_dir_all(source.parent().expect("the source dir"));
+}

@@ -3131,6 +3131,206 @@ fn the_consumer_impl_obligations_check_over_a_linked_trait() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// An impl spelling its trait through a local type alias follows the
+/// alias to the linked trait underneath: every obligation door the
+/// direct spelling runs refuses at the impl's own door (a bogus member,
+/// a divergent signature, a bodiless omission), and the spelled impl
+/// declares its instance and dispatches, the linked default body
+/// answering the omitted member's call — an alias chain ends at the
+/// same trait. No same-named alias ever shadows the linked trait at
+/// the reference: the import row refuses the bind (DS4021), and a
+/// package-declared alias over a trait stays unbindable across
+/// packages this round.
+#[test]
+fn the_alias_spelled_impl_obligations_and_dispatch_over_a_linked_trait() {
+    let (work, pkg_id) = bespoke_pkg(
+        "linked-impl-alias",
+        concat!(
+            "pub trait mixed {\n",
+            "  fn need(self) -> int\n",
+            "  fn give(self) -> int {\n",
+            "    7\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    for (tag, source, refusal) in [
+        (
+            "bogus-member",
+            concat!(
+                "import @lib (mixed)\n",
+                "\n",
+                "type my_mixed = mixed\n",
+                "\n",
+                "impl my_mixed for float {\n",
+                "  fn bogus(self) -> int {\n",
+                "    1\n",
+                "  }\n",
+                "}\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  0\n",
+                "}\n",
+            ),
+            "the implemented trait has no member `bogus`",
+        ),
+        (
+            "wrong-signature",
+            concat!(
+                "import @lib (mixed)\n",
+                "\n",
+                "type my_mixed = mixed\n",
+                "\n",
+                "impl my_mixed for float {\n",
+                "  fn need(self) -> string {\n",
+                "    \"x\"\n",
+                "  }\n",
+                "}\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  0\n",
+                "}\n",
+            ),
+            "impl member `need` returns `string`, the trait member declares `int`",
+        ),
+        (
+            "bodiless-omission",
+            concat!(
+                "import @lib (mixed)\n",
+                "\n",
+                "type my_mixed = mixed\n",
+                "\n",
+                "impl my_mixed for float {\n",
+                "}\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  0\n",
+                "}\n",
+            ),
+            "implements no `need` member, and the trait member declares no default body",
+        ),
+        (
+            "same-named-alias-shadow",
+            concat!(
+                "import @lib (mixed)\n",
+                "\n",
+                "trait local_gauge {\n",
+                "  fn gauge(self) -> int\n",
+                "}\n",
+                "\n",
+                "type mixed = local_gauge\n",
+                "\n",
+                "impl mixed for float {\n",
+                "  fn gauge(self) -> int {\n",
+                "    3\n",
+                "  }\n",
+                "}\n",
+                "\n",
+                "fn main() -> int {\n",
+                "  0\n",
+                "}\n",
+            ),
+            "`mixed` cannot bind across packages this round: this package already declares `mixed`",
+        ),
+    ] {
+        let (ok, out, err) = bespoke_run(&work, &pkg_id, source);
+        assert!(!ok, "the {tag} alias-spelled impl refuses");
+        assert_eq!(out, "");
+        assert!(
+            err.contains(refusal),
+            "the {tag} refusal names the seam (stderr: {err})"
+        );
+        fs::remove_dir_all(&work).expect("the temp tree removes");
+    }
+    // the spelled impl through the alias declares its instance and
+    // dispatches, the linked default body answering the omitted member
+    for (tag, alias_rows, spelled, need, echoed) in [
+        (
+            "one-link",
+            "type my_mixed = mixed\n",
+            "my_mixed",
+            3,
+            "10\n10\n",
+        ),
+        (
+            "alias-chain",
+            concat!("type one = mixed\n", "type two = one\n",),
+            "two",
+            4,
+            "11\n11\n",
+        ),
+    ] {
+        let (ok, out, err) = bespoke_run(
+            &work,
+            &pkg_id,
+            &format!(
+                concat!(
+                    "import @std/io\n",
+                    "import @lib (mixed)\n",
+                    "\n",
+                    "{alias_rows}\n",
+                    "impl {spelled} for float {{\n",
+                    "  fn need(self) -> int {{\n",
+                    "    {need}\n",
+                    "  }}\n",
+                    "}}\n",
+                    "\n",
+                    "fn main() -> int {{\n",
+                    "  const f: float = 1.5\n",
+                    "  println(\"${{f.need() + f.give()}}\")\n",
+                    "  f.need() + f.give()\n",
+                    "}}\n",
+                ),
+                alias_rows = alias_rows,
+                spelled = spelled,
+                need = need,
+            ),
+        );
+        assert!(ok, "the {tag} alias-spelled impl runs (stderr: {err})");
+        assert_eq!(out, echoed, "the {tag} dispatch answers through the alias");
+        fs::remove_dir_all(&work).expect("the temp tree removes");
+    }
+    // a package-declared alias over a trait stays unbindable across
+    // packages this round: the import row owns the refusal
+    let (work, pkg_id) = bespoke_pkg(
+        "linked-declared-alias",
+        concat!(
+            "pub trait mixed {\n",
+            "  fn need(self) -> int\n",
+            "}\n",
+            "pub type lib_alias = mixed\n",
+        ),
+    );
+    let (ok, out, err) = bespoke_run(
+        &work,
+        &pkg_id,
+        concat!(
+            "import @std/io\n",
+            "import @lib (lib_alias)\n",
+            "\n",
+            "impl lib_alias for float {\n",
+            "  fn need(self) -> int {\n",
+            "    3\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const f: float = 1.5\n",
+            "  println(\"${{f.need()}}\")\n",
+            "  f.need()\n",
+            "}\n",
+        ),
+    );
+    assert!(!ok, "the lib-declared alias over a trait refuses its bind");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS4021")
+            && err.contains("`lib_alias` cannot bind across packages this round"),
+        "the lib-declared alias refusal owns the import row (stderr: {err})"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// A linked trait spelling a supertrait or an associated type keeps its
 /// selection refusal at the consumer's import: the member rows a plain
 /// trait crosses answer no obligation or evidence question the

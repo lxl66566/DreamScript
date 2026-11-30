@@ -55,8 +55,8 @@ pub(crate) use conv::{
     applications_of_head, applied_enum_cases, check_application, record_applications,
 };
 use foreign::*;
-pub(crate) use instance::trait_member_sig;
 use instance::*;
+pub(crate) use instance::{resolve_trait_def, trait_member_sig};
 pub use reserve::consts_base;
 use reserve::*;
 pub(crate) use shape::linear_marker;

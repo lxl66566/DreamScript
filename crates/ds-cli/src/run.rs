@@ -471,9 +471,10 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
 /// it pins. The walk's dep demands consult the dep-member cache first,
 /// so a warm run installs the linked members' own artifacts without
 /// compiling them; `dep_dsi` is the checked-prefix tier a cold dep
-/// compile persists beside its dsmod (`Some` from the run paths, whose
-/// probes fold the same shape; `None` from a caller whose fold keys no
-/// prefix reader would serve).
+/// compile persists beside its dsmod, which a warm serve back-fills
+/// when the prefix beside the served dsmod does not serve (`Some`
+/// from the run paths, whose probes fold the same shape; `None` from
+/// a caller whose fold keys no prefix reader would serve).
 fn install_package_root(
     module: Module,
     graph: &package::Graph,
@@ -496,6 +497,19 @@ fn install_package_root(
     let failed = std::cell::RefCell::new(None);
     let walk = vm.load(module, |dep, linked| {
         if let Some(served) = cache.lookup_dep(dep, linked) {
+            // A warm module serve leaves the dep `.dsi` tier to its own
+            // devices: the write once rode the dsmod-writing compile
+            // alone, so a prefix lost beside a serving dsmod never
+            // re-landed and the surface readers (`ds info`, the LSP
+            // hover) missed forever. One compile through the graph
+            // re-lands it here — the member the served dsmod already
+            // pins, so the compile answers the same bytes — and the
+            // next warm walk pays the file check alone. The compile is
+            // the walk's own cold fill, every failure inside silent the
+            // cache discipline's way: the run already serves the module.
+            if dep_dsi.is_some_and(|tier| !tier.dep_dsi_serves(dep, linked)) {
+                let _ = graph.serve(dep, dep_dsi);
+            }
             return Some(served);
         }
         match graph.serve(dep, dep_dsi) {

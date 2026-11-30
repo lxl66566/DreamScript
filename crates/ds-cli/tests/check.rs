@@ -429,6 +429,35 @@ fn the_std_data_members_stay_link_bound_at_the_check() {
     );
 }
 
+/// A local alias naming a label the ambient trait table already holds
+/// refuses its own declaration (DS2005): the one-label rule keeps a
+/// same-named alias from ever shadowing the ambient trait at an impl's
+/// trait reference, so the alias-following resolution never faces a
+/// local alias and a same-named trait at once.
+#[test]
+fn a_same_named_alias_over_an_ambient_trait_refuses_its_declaration() {
+    let dir = support::guarded_dir("ds-cli-check-alias-shadow-");
+    let path = dir.join("alias_shadow.ds");
+    fs::write(
+        &path,
+        concat!(
+            "trait marks {\n",
+            "  fn mark(self) -> string\n",
+            "}\n",
+            "type show = marks\n",
+        ),
+    )
+    .expect("the temp source writes");
+    let out = ds_check(&["check", path.to_str().expect("temp path is UTF-8")]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+    assert!(
+        stderr.contains("DS2005") && stderr.contains("`show` is already defined"),
+        "the same-named alias refuses at its declaration: {stderr}"
+    );
+}
+
 /// A file past the DefId block budget reports a spanned diagnostic per
 /// overflowing block instead of aborting: blocks 0..=255 still check (an
 /// early block's real error prints beside the packing diagnostics, never

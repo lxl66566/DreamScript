@@ -5,7 +5,8 @@
 //! root's own module, each linked dep member's compiled module, and the
 //! same member's checked prefix — its `.dsi`, written beside the dsmod
 //! under the same key so `ds info` and the LSP hover serve the surface a
-//! run of the same graph cached — the dep families keyed on the member's
+//! run of the same graph cached, and re-landed by a warm walk when the
+//! prefix beside a served dsmod does not serve — the dep families keyed on the member's
 //! own link name and transitive bundle identity over the same graph fold,
 //! so a warm package run serves the walk's dep demands from disk and
 //! compiles nothing in-process; and the shared dep tier over the graph-free fold, the compiled
@@ -360,6 +361,26 @@ impl RunCache {
     pub(crate) fn dep_dsi_path(&self, name: &str, linked: Hash128) -> Option<PathBuf> {
         let root = self.root.as_ref()?;
         Some(cache_path(root, TARGET_SEGMENT, self.dep_key(name, linked)).with_extension("dsi"))
+    }
+
+    /// The dep `.dsi` tier's presence check for one linked member: the
+    /// artifact beside its cached dsmod exists and decodes against the
+    /// demand's identity — the same predicate `store_dep_dsi`'s skip
+    /// and every reader apply, so the three agree on what serves. The
+    /// write once rode the dsmod-writing compile alone, so a prefix
+    /// lost beside a warm dsmod (a deleted or corrupt artifact, a write
+    /// that failed silently) never re-landed — the warm walk compiled
+    /// nothing. The check is the observable the walk's back-fill reads:
+    /// `false` names the one compile that re-lands the prefix, after
+    /// which every warm walk pays this check alone.
+    pub(crate) fn dep_dsi_serves(&self, name: &str, linked: Hash128) -> bool {
+        if self.deps.get(name) != Some(&linked) {
+            return false;
+        }
+        self.dep_dsi_path(name, linked).is_some_and(|artifact| {
+            std::fs::read(&artifact)
+                .is_ok_and(|bytes| ds_dsi::decode_prefix(&bytes, linked).is_ok())
+        })
     }
 
     /// Persists one linked dep member's checked prefix beside its cached
