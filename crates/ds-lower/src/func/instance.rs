@@ -119,10 +119,9 @@ pub(super) fn walk_entry(
     at: u32,
 ) -> Result<(), LowerError> {
     let analyzed = found.analyzed;
-    let (name, bounds, subst, file, body, comptime_instance, comptime_path, comptime_stack, replay) = {
+    let (bounds, subst, file, body, comptime_instance, comptime_path, comptime_stack, replay) = {
         let entry = &plan.functions[at as usize];
         (
-            entry.name.clone(),
             entry.bounds.clone(),
             entry.subst.clone(),
             entry.lambda.span().file,
@@ -147,7 +146,6 @@ pub(super) fn walk_entry(
     found.comptime_instance = comptime_instance;
     let ctx = MintCtx {
         enclosing: at,
-        enclosing_name: name,
         bounds,
         subst,
         replay: replay.as_deref(),
@@ -699,6 +697,7 @@ impl Plan {
                 comptime_path: Vec::new(),
                 comptime_stack: Vec::new(),
                 replay: generic.replay.clone(),
+                next_synthetic: 0,
             });
             self.instances.insert((generic.def, key), index);
             planned = true;

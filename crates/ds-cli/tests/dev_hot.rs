@@ -5,9 +5,11 @@
 //! slot, so the dev run's stdout stays byte-identical to a fresh `ds
 //! run` of the updated source; a refused reload keeps the installed
 //! version running; a completed entry restarts on the next change. A
-//! staged lambda whose reorder preserves its content (body plus capture
-//! set hashing equal) re-keys onto the moved index — the drive keeps
-//! running the same behavior — while an edit riding the move refuses.
+//! staged lambda's name keys by its mint ordinal inside `main`, so a
+//! reorder re-keys the staged word by name plus layout — a
+//! content-preserving move and an edit riding the move alike install
+//! and the drive runs the moved function's body — while a reload that
+//! drops the function still refuses.
 
 use std::{
     io::{BufRead, BufReader},
@@ -300,11 +302,12 @@ fn an_atomic_replace_hot_swaps_like_an_edit() {
 
 /// The dev-loop program staging a callable word across parks: `inc` is a
 /// fn-typed value held in the parked frame, so every reload round runs
-/// the re-check over its staged word. The lambda's table name embeds its
-/// table index (`main$N`), so a reload that reorders the table renames
-/// it — the name alone never survives a move, and the content judge
-/// decides: an identical body and capture set re-keys onto the moved
-/// index, an edit riding the move refuses.
+/// the re-check over its staged word. The lambda's table name keys by
+/// its mint ordinal inside `main` (`main$0` for the first synthesized
+/// child), so a reload that reorders the table keeps the name and the
+/// name-plus-layout judge re-keys the word onto the moved function —
+/// an edit riding the move rides the re-key; a dropped function
+/// refuses.
 fn staged_program(body: &str, bound: usize) -> String {
     let mut text = String::new();
     text.push_str("fn main() {\n");
@@ -322,55 +325,38 @@ fn staged_program(body: &str, bound: usize) -> String {
     text
 }
 
-/// The reordering prefix every staged-lambda fixture prepends: a fresh
+/// The reordering prefix the staged-lambda fixtures prepend: a fresh
 /// `pad` ahead of the entry shifts the whole table, so the staged
-/// lambda's position-derived name moves with it.
+/// lambda's keyed position moves while its mint-ordinal name stays.
 const PAD: &str = "fn pad(n: int) -> int {\n  return 999\n}\n";
 
-/// A reload whose reorder carries a body edit refuses: the fresh `pad`
-/// ahead of the entry shifts the table so the staged lambda's
-/// position-derived name moves, and the body changes in the same reload
-/// (`x * 2` to `x * 10`) — neither the name nor the content identity
-/// survived, so the structured diagnostic names the staged value and the
-/// vanished function, the installed version keeps running, and the next
-/// change that restores the table's order installs again — a refused
-/// swap over a silent misroute.
+/// A reload whose reorder carries a body edit re-keys and runs the new
+/// body: the fresh `pad` ahead of the entry shifts the table, but the
+/// staged lambda's mint-ordinal name replays, so the name-plus-layout
+/// judge finds the moved function and the staged word re-keys onto its
+/// edited body (`x * 2` to `x * 10`) — the ordinary body edit a kept
+/// named fn takes, the interrupted round continuing on the new body. A
+/// reload that drops the staged function still refuses (the pin two
+/// fixtures down).
 #[test]
-fn a_reordering_reload_refuses_over_the_staged_word_and_recovers() {
+fn a_reordering_reload_rekeys_the_staged_word_and_runs_the_edited_body() {
     let dir = tempfile::tempdir().expect("a temp dir");
     let prog = dir.path().join("prog.ds");
     let v1 = staged_program("x * 2", 4);
     // the reordering source: a fresh `pad` ahead of the entry shifts the
-    // whole table AND the body edit rides the move (a content-preserving
-    // shift re-keys instead)
+    // whole table AND the body edit rides the move
     let v2 = format!("{PAD}{}", staged_program("x * 10", 4));
-    let v3 = staged_program("x * 10", 4);
     swap_source(&prog, &v1).expect("the source writes");
     let mut dev = Dev::spawn(&prog, 500);
     assert_eq!(dev.line(), "0", "the first round runs v1's inc");
     swap_source(&prog, &v2).expect("the reordering swap writes");
     assert_eq!(
         dev.line(),
-        "2",
-        "the refused reordering keeps the installed version running (1 * 2)"
+        "10",
+        "the re-keyed staged word runs the moved function's edited body mid-loop (1 * 10)"
     );
-    let diagnostic = dev.err();
-    assert!(
-        diagnostic.contains("StagedFnMisroute"),
-        "the refused swap reports the structured refusal: {diagnostic}"
-    );
-    assert!(
-        diagnostic.contains("FrameSlot"),
-        "the refusal names the staged value's site: {diagnostic}"
-    );
-    swap_source(&prog, &v3).expect("the order-restoring swap writes");
-    assert_eq!(
-        dev.line(),
-        "20",
-        "the next change restores the table's order, the swap installs, and the staged word runs \
-         the new body mid-loop (2 * 10)"
-    );
-    assert_eq!(dev.line(), "30", "the loop finishes on v3's body (3 * 10)");
+    assert_eq!(dev.line(), "20", "the loop continues on v2's body (2 * 10)");
+    assert_eq!(dev.line(), "30", "the loop finishes on v2's body (3 * 10)");
     assert_eq!(dev.line(), "0", "the completed entry answers the unit word");
     dev.kill();
 }
@@ -409,12 +395,11 @@ fn a_reload_dropping_the_staged_function_refuses_and_keeps_running() {
 }
 
 /// A reorder that preserves the staged lambda's content re-keys and the
-/// drive keeps running byte-identical: the fresh `pad` shifts the table
-/// so the lambda's position-derived name moves, but its body and capture
-/// set are unchanged — the content identity survived the move, the swap
-/// installs with no refusal, and the whole dev session's stdout is
-/// byte-identical to a fresh `ds run` of the reordered source (identical
-/// content means identical behavior; the re-key only preserves identity).
+/// drive keeps running byte-identical: the fresh `pad` shifts the table,
+/// the lambda's mint-ordinal name replays, and the name-plus-layout
+/// judge re-keys the word onto the moved function — the swap installs
+/// with no refusal, and the whole dev session's stdout is byte-identical
+/// to a fresh `ds run` of the reordered source.
 #[test]
 fn a_content_preserving_reorder_rekeys_the_staged_lambda() {
     let dir = tempfile::tempdir().expect("a temp dir");
@@ -472,10 +457,10 @@ fn a_rekeyed_reorder_takes_so_the_follow_up_edit_lands() {
     assert_eq!(dev.line(), "2");
     assert_eq!(dev.line(), "4");
     assert_eq!(dev.line(), "6");
-    // the follow-up keeps the lambda at its moved position (main$2) and
-    // edits the body: it installs only over the reordered version, and
-    // the next round answers 4 * 10 — 8 (4 * 2 on the kept v1) is the
-    // refusal world the re-key rules out
+    // the follow-up edits the lambda's body at its moved position: it
+    // installs only over the reordered version, and the next round
+    // answers 4 * 10 — 8 (4 * 2 on the kept v1) is the refused-swap
+    // world the re-key rules out
     swap_source(&prog, &v3).expect("the follow-up edit writes");
     assert_eq!(
         dev.line(),

@@ -90,6 +90,12 @@ pub(crate) struct PlannedFn {
     /// the walk read its bundle where an own-package entry reads the
     /// analyzed tables.
     pub(crate) replay: Option<Rc<ReplayBody>>,
+    /// The count of synthesized children (lambdas and spawned children)
+    /// minted inside this body so far: the mint ordinal a child's
+    /// stable name keys by. The ordinal follows the body's own mint
+    /// order, so it replays identically on every plan of the same
+    /// source and a child's name never moves with the table.
+    pub(crate) next_synthetic: u32,
 }
 
 impl PlannedFn {
@@ -485,6 +491,7 @@ impl Plan {
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             replay: None,
+            next_synthetic: 0,
         });
     }
 
@@ -511,7 +518,23 @@ impl Plan {
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             replay: None,
+            next_synthetic: 0,
         });
+    }
+
+    /// One synthesized child's stable name: the enclosing entry's own
+    /// name plus the mint ordinal — the count of synthesized children
+    /// (lambdas and spawned children) minted inside it so far, shared
+    /// across the `for comptime` copy paths, each mint taking the next
+    /// number in walk order. The ordinal replays identically on every
+    /// plan of the same body, so a declaration planned ahead of the
+    /// enclosing entry shifts the child's table index while the name —
+    /// the identity a module swap re-keys a staged word by — stays put.
+    fn mint_name(&mut self, enclosing: u32) -> String {
+        let slot = &mut self.functions[enclosing as usize];
+        let ordinal = slot.next_synthetic;
+        slot.next_synthetic = ordinal + 1;
+        format!("{}${ordinal}", slot.name)
     }
 
     /// Registers one value-position lambda as a synthesized function
@@ -519,8 +542,10 @@ impl Plan {
     /// captures list was collected by the caller: the discovery and the
     /// body share the one list, so the staged block and the frame layout
     /// cannot drift. The minted name keys off the enclosing function's
-    /// name and the table index — `$` is outside the identifier charset,
-    /// so the name never shadows a user-declared one.
+    /// name and the mint ordinal — never the table index, which a
+    /// declaration planned ahead of the entry shifts — and `$` is
+    /// outside the identifier charset, so the name never shadows a
+    /// user-declared one.
     pub(crate) fn push_lambda(
         &mut self,
         scope: MintScope,
@@ -530,7 +555,7 @@ impl Plan {
     ) -> u32 {
         let enclosing = scope.enclosing;
         let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-        let name = format!("{}${index}", self.functions[enclosing as usize].name);
+        let name = self.mint_name(enclosing);
         let comptime_instance = self.functions[enclosing as usize].comptime_instance.clone();
         self.functions.push(PlannedFn {
             name,
@@ -552,6 +577,7 @@ impl Plan {
             // a lambda value minted inside a replayed body inherits the
             // body's bundle, its reads routing the same tables
             replay: self.functions[enclosing as usize].replay.clone(),
+            next_synthetic: 0,
         });
         let Expr::Lambda { span, .. } = lambda else {
             unreachable!("push_lambda receives a lambda");
@@ -596,7 +622,7 @@ impl Plan {
             arrow: false,
             body: Box::new(Expr::Block(body.clone())),
         };
-        let name = format!("{}${index}", self.functions[enclosing as usize].name);
+        let name = self.mint_name(enclosing);
         let comptime_instance = self.functions[enclosing as usize].comptime_instance.clone();
         self.functions.push(PlannedFn {
             name,
@@ -616,6 +642,7 @@ impl Plan {
             comptime_path: scope.comptime_path.clone(),
             comptime_stack: scope.comptime_stack,
             replay: None,
+            next_synthetic: 0,
         });
         self.mints
             .insert((*span, enclosing, scope.comptime_path), Minted {
@@ -679,6 +706,7 @@ impl Plan {
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             replay: generic.replay.clone(),
+            next_synthetic: 0,
         });
         index
     }
@@ -719,6 +747,7 @@ impl Plan {
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             replay: None,
+            next_synthetic: 0,
         });
         index
     }
@@ -769,6 +798,7 @@ impl Plan {
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             replay: None,
+            next_synthetic: 0,
         });
         index
     }
@@ -837,6 +867,7 @@ impl Plan {
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             replay: None,
+            next_synthetic: 0,
         });
     }
 
@@ -1426,12 +1457,11 @@ pub(crate) struct Discovery<'a, 't> {
 }
 
 /// The discovery walk's threaded context: the enclosing entry's table
-/// index and name, its declared bounds, and the instantiation it lowers
-/// under — the facts a nested record's own sites inherit, exactly as the
+/// index, its declared bounds, and the instantiation it lowers under —
+/// the facts a nested record's own sites inherit, exactly as the
 /// walking frame's state once fed the mint.
 pub(super) struct MintCtx<'a> {
     pub(super) enclosing: u32,
-    pub(super) enclosing_name: String,
     pub(super) bounds: Rc<HashMap<String, HashSet<TraitId>>>,
     pub(super) subst: Option<Rc<Subst>>,
     pub(super) res: &'a Resolutions,
@@ -1851,7 +1881,6 @@ pub(super) fn discover_expr(
             let index = plan.push_lambda(ctx.scope(found), e, Rc::new(captures), evidence);
             let nested = MintCtx {
                 enclosing: index,
-                enclosing_name: format!("{}${index}", ctx.enclosing_name),
                 bounds: ctx.bounds.clone(),
                 subst: ctx.subst.clone(),
                 res: ctx.res,
@@ -1885,7 +1914,6 @@ pub(super) fn discover_expr(
             let index = plan.push_spawn(ctx.scope(found), e, Rc::new(captures), ret, evidence);
             let nested = MintCtx {
                 enclosing: index,
-                enclosing_name: format!("{}${index}", ctx.enclosing_name),
                 bounds: ctx.bounds.clone(),
                 subst: ctx.subst.clone(),
                 res: ctx.res,
@@ -2129,7 +2157,6 @@ pub(super) fn discover_stmt(
             let index = plan.push_lambda(ctx.scope(found), &synth, Rc::new(captures), evidence);
             let nested = MintCtx {
                 enclosing: index,
-                enclosing_name: format!("{}${index}", ctx.enclosing_name),
                 bounds: ctx.bounds.clone(),
                 subst: ctx.subst.clone(),
                 res: ctx.res,

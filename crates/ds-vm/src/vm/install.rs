@@ -117,7 +117,7 @@ impl Vm {
     /// every staged word into whatever function now holds the index. The
     /// identity judge is what the table already records — the function's
     /// name plus its frame layout, extended by the content identity a
-    /// moved index-embedded name judges by (body plus capture set hashing
+    /// dropped synthesized name judges by (body plus capture set hashing
     /// equal against exactly one incoming candidate, never a guess).
     /// Phase one (here, read-only, before any install): build the
     /// retiring table's re-key map against the incoming rows and refuse on
@@ -185,13 +185,16 @@ impl Vm {
     /// executable CODE. The site's identity is the name alone: a kept
     /// name with a changed frame layout is the ordinary body edit (the
     /// inline cache re-derives the site's layout facts at its stamp
-    /// miss). A moved name refuses — with one carve-out: the swapped
-    /// module's OWN retiring rows carry sites whose index reads that
-    /// row's index space, and the dispatch translates those through the
-    /// identity the row records, so a moved index-embedded name (a
-    /// synthesized lambda, renamed by the reorder itself) passes exactly
-    /// when its content identity survives the move — body plus capture
-    /// set hashing equal against exactly one incoming candidate. A
+    /// miss), and a name that kept its spelling at a moved position
+    /// passes — the synthesized names key by the mint ordinal and
+    /// survive a table reorder, the dispatch translating the site to
+    /// the named position. A dropped name refuses — with one carve-out:
+    /// the swapped module's OWN retiring rows carry sites whose index
+    /// reads that row's index space, and the dispatch translates those
+    /// through the identity the row records, so a synthesized spelling
+    /// that a rename or an edit displaced passes exactly when its
+    /// content identity survives — body plus capture set hashing equal
+    /// against exactly one incoming candidate. A
     /// dependent module's sites keep the strict name judge: their rows
     /// record no linked version of the swapped module, so the
     /// cross-module redirect stays the verbatim current-slot rule. The
@@ -297,26 +300,34 @@ impl Vm {
                     // signature traps at the call exactly like a fresh
                     // run's would, so layout never gates the swap here
                     // (unlike a staged callable WORD, whose re-check judges
-                    // name plus layout). The one moved name that passes is
-                    // the swapped module's own retiring row's index-
-                    // embedded callee whose content identity survived —
-                    // the dispatch translates the site through the row's
-                    // recorded identity, so the install keeps its
-                    // byte-identical redirect (never a guess: zero or
-                    // several content matches refuse)
+                    // name plus layout). The one dropped name that passes
+                    // is the swapped module's own retiring row's
+                    // displaced synthesized spelling whose content
+                    // identity survived — the dispatch translates the
+                    // site through the row's recorded identity, so the
+                    // install keeps its byte-identical redirect (never a
+                    // guess: zero or several content matches refuse)
                     let kept = usize::try_from(index)
                         .ok()
                         .and_then(|at| incoming.functions().get(at))
                         .is_some_and(|f| f.name == func_name);
-                    let translated = !kept
+                    // the kept name at a moved position: the synthesized
+                    // lambda's name keys by its mint ordinal, so a
+                    // declaration planned ahead of the enclosing entry
+                    // shifts the index while the name replays — the
+                    // dispatch's translation arm finds it by name
+                    let named = kept
+                        || (version.name() == name
+                            && incoming.functions().iter().any(|f| f.name == func_name));
+                    let translated = !named
                         && version.name() == name
                         && usize::try_from(index)
                             .ok()
                             .and_then(|at| current.functions().get(at))
-                            .filter(|f| f.embeds_table_index())
+                            .filter(|f| f.embeds_mint_ordinal())
                             .and_then(|f| incoming.content_unique(f.content_hash()))
                             .is_some();
-                    if !kept && !translated {
+                    if !named && !translated {
                         return Err(LoadError::PoolRefMisroute {
                             module: name.to_owned(),
                             pool: version.name().to_owned(),

@@ -86,7 +86,7 @@ impl StackState<'_> {
     /// when the minting frame's row does not hold the module's current
     /// slot the mint translates the index through the identity the row
     /// records — name plus frame layout, the staged re-check's judge,
-    /// extended by the content identity a moved index-embedded name
+    /// extended by the content identity a dropped synthesized name
     /// judges by (body plus capture set hashing equal against exactly
     /// one current candidate) — into the current table. The minted value
     /// enters current-index-valid exactly like a re-keyed staged word,
@@ -130,7 +130,7 @@ impl StackState<'_> {
             .position(|f| f.name == old.name && f.layout == old.layout)
             .and_then(|at| u32::try_from(at).ok())
             .or_else(|| {
-                old.embeds_table_index()
+                old.embeds_mint_ordinal()
                     .then(|| current_version.content_unique(old.content_hash()))
                     .flatten()
             });

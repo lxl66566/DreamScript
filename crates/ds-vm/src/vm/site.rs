@@ -389,11 +389,11 @@ impl Vm {
     /// a caller running `caller_row`: the verbatim index unless the caller
     /// runs one of the target module's retiring rows and names its own
     /// module — then the site's index reads the caller row's own index
-    /// space, so a kept name keeps the index (the ordinary redirect the
-    /// re-check's name judge pins) and a moved index-embedded name (a
-    /// synthesized lambda, renamed by the reorder itself) translates
-    /// through the content judge: body plus capture set hashing equal
-    /// against exactly one current candidate. `None` names an identity
+    /// space, so a kept name translates to the named position (the
+    /// synthesized names key by the mint ordinal and survive a table
+    /// reorder) and a name the table dropped judges by content: body
+    /// plus capture set hashing equal against exactly one current
+    /// candidate. `None` names an identity
     /// that did not survive the swap — the call refuses rather than
     /// routing the verbatim index into whatever function now holds it.
     /// Sites crossing modules keep the verbatim rule outright: the
@@ -425,9 +425,24 @@ impl Vm {
         {
             return Some(index);
         }
-        // the moved index-embedded name: the content judge, exactly one
-        // match — zero or several answer None (the never-guessing refusal)
-        if !old.embeds_table_index() {
+        // the kept name at a moved position: the synthesized names key
+        // by the mint ordinal inside the enclosing entry, so a
+        // declaration planned ahead of the entry shifts the position
+        // while the name replays — the site translates to the named
+        // position, the same judge the staged-word re-check runs (the
+        // name is unique)
+        if let Some(moved) = current
+            .functions()
+            .iter()
+            .position(|f| f.name == old.name)
+            .and_then(|at| u32::try_from(at).ok())
+        {
+            return Some(moved);
+        }
+        // the dropped synthesized spelling: the content judge, exactly
+        // one match — zero or several answer None (the never-guessing
+        // refusal)
+        if !old.embeds_mint_ordinal() {
             return None;
         }
         current.content_unique(old.content_hash())

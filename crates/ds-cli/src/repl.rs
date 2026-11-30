@@ -13,13 +13,12 @@
 //! synthesized functions mint inside `main`, after every entry the
 //! parked frame already holds, so a live direct-call site's keyed index
 //! keeps naming its function. A declaration submission still inserts
-//! ahead of `main`, and a synthesized lambda's name embeds its table
-//! index — so a session-live lambda word plus a later declaration can
-//! leave the swap's staged-word re-check without a provable identity;
-//! the install then refuses naming the moved function in prose (never
-//! the internal payload) and the line is discarded, the previous module
-//! staying live. Lifting that residual needs a synthesized name that
-//! does not embed its table index. An expression submission lowers as
+//! ahead of `main` and shifts the table, but a synthesized lambda's
+//! name keys by its mint ordinal inside the enclosing body — the plan
+//! replays the ordinal on every round — so the swap's staged-word
+//! re-check finds the same name plus layout at the moved index and
+//! re-keys in place, and a declaration round installs exactly like a
+//! statement round. An expression submission lowers as
 //! the initializer
 //! of one synthesized answer binding (`const __repl_ans = (<it>)`)
 //! followed by the binding's name as the tail: the wrapper keeps every

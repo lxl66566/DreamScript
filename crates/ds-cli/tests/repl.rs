@@ -14,10 +14,10 @@
 //! pins the rollback's line-scoped nursery teardown (a trapping line's
 //! abandoned nursery dies with the rollback, so its never-entered
 //! child never runs and the next install clears the recycled
-//! slots); one session pins the lambda-then-declaration order (the
-//! install refuses in prose, never the internal payload, and the session
-//! stays answerable; the reverse order installs) and the banner's
-//! effect-row note.
+//! slots); one session pins the lambda-then-declaration order (both
+//! orders install: the synthesized lambda's name keys by its mint
+//! ordinal, so a declaration shifting the table no longer renames the
+//! staged word's function) and the banner's effect-row note.
 
 use std::{env, process::Command};
 
@@ -64,29 +64,27 @@ fn in_order(output: &str, fragments: &[&str]) {
 }
 
 #[test]
-fn a_declaration_after_a_lambda_refuses_honestly_and_the_session_survives() {
+fn a_declaration_after_a_lambda_installs_and_the_reverse_order_does_too() {
     // The order pin: a statement lambda's staged word keys a synthesized
-    // function whose name embeds its table index, and a declaration block
-    // inserted ahead of `main` renames it — the swap's staged-word
-    // re-check refuses rather than guess. The refusal prints the run
-    // path's prose (never the internal Debug payload), the line is
-    // discarded, and the previous module stays live and answerable. The
-    // reverse order installs: the declaration precedes the lambda, so
-    // nothing the parked frame holds ever moves.
+    // function whose name keys by its mint ordinal inside `main`, and a
+    // declaration block inserted ahead of `main` shifts the table index
+    // while the ordinal replays — the swap's staged-word re-check finds
+    // the same name plus layout at the moved index and re-keys in place,
+    // so both orders install and every later line answers on the parked
+    // word.
     let (out, ok) =
         session("const add = (a: int, b: int) => a+b\nfn f() -> int { 5 }\nadd(1, 2)\n1 + 1\n");
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
         "its effect row",
         "add: fn(int, int) -> int",
-        "installing the session module failed:",
-        "would misroute a staged callable word",
+        "f: fn() -> int",
         "3\n: int",
         "2\n: int",
     ]);
     assert!(
-        !out.contains("StagedFnMisroute"),
-        "no internal Debug payload reaches the user: {out}"
+        !out.contains("installing the session module failed"),
+        "the declaration round installs over the parked lambda word: {out}"
     );
     let (out, ok) =
         session("fn f() -> int { 5 }\nconst add = (a: int, b: int) => a+b\nf()\nadd(1, 2)\n");

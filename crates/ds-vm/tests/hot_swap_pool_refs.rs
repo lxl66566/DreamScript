@@ -4,13 +4,13 @@
 //! follows the module's current slot — so a reordering swap that moves or
 //! drops the identity the index holds would silently route every live
 //! frame's next direct call into whatever function now holds the index.
-//! The swap's re-check refuses those reorders (a staged callable VALUE
-//! re-keys or refuses at the swap; executable CODE can only refuse),
-//! while an index-stable swap keeps installing and the parked frame's
-//! next call picks up the new code — the dev loop's byte-identical
-//! redirect. A retiring frame's post-swap KCONST mint translates its
-//! own pool's index into the current table, and a dying frame's teardown
-//! hook drives through its own version row.
+//! The swap's re-check judges the name: a kept name translates to its
+//! moved position (a staged callable VALUE re-keys by name plus layout
+//! the same way) and the parked frame's next call picks up the moved
+//! function's code, while a dropped name refuses — executable CODE never
+//! calls a vanished identity. A retiring frame's post-swap KCONST mint
+//! translates its own pool's index into the current table, and a dying
+//! frame's teardown hook drives through its own version row.
 
 use ds_vm::{
     Const, ConstFuncRef, FiberId, FrameAnswer, FunctionDef, LoadError, ModuleRegistry,
@@ -316,66 +316,41 @@ fn park(vm: &mut Vm, n: i64) -> FiberId {
     fiber
 }
 
-/// A reordering swap refuses over a live frame's direct call: the parked
-/// v1 frame's CALL names `scaled` at index 1, the incoming table moves
-/// `scaled` to index 0, and installing would route the resumed call into
-/// the `pad` holding the old index — so the swap refuses, naming the
-/// pool, the index, and the moved function, and the installed version
-/// keeps running.
+/// A reordering swap translates a live frame's direct call by name: the
+/// parked v1 frame's CALL names `scaled` at index 1, the incoming table
+/// moves it to index 0 (and edits its body), and the kept name
+/// translates the site — the resumed call lands in the moved `scaled`,
+/// never the `pad` now holding the old index.
 #[test]
-fn a_reordering_swap_refuses_over_a_live_frames_direct_call() {
+fn a_reordering_swap_translates_a_live_frames_direct_call_by_name() {
     let mut vm = swap_vm(v1_with(drive_call()));
     let fiber = park(&mut vm, 21);
-    assert_eq!(
-        vm.install_module(reorder_v2()),
-        Err(LoadError::PoolRefMisroute {
-            module: "m".into(),
-            pool: "m".into(),
-            index: 1,
-            func: Some("scaled".into()),
-        }),
-        "the reorder that moves the direct-called identity refuses"
-    );
+    vm.install_module(reorder_v2())
+        .expect("the kept name translates the moved direct call");
     assert_eq!(
         vm.resume_fiber(fiber, Value::I64(0)),
-        Ok(FrameAnswer::one(Value::I64(42))),
-        "the refused swap left the installed version running: the frame's call still lands"
-    );
-    // the identity-preserving swap installs over a freshly parked frame,
-    // and the parked frame's next call picks up the new code
-    let fiber = park(&mut vm, 21);
-    vm.install_module(stable_v2(5))
-        .expect("the index-stable swap installs");
-    assert_eq!(
-        vm.resume_fiber(fiber, Value::I64(0)),
-        Ok(FrameAnswer::one(Value::I64(105))),
-        "the redirect lands the parked frame's call in the new scaled (21 * 5)"
+        Ok(FrameAnswer::one(Value::I64(63))),
+        "the resumed call lands in the moved scaled's edited body (21 * 3), never pad's 999"
     );
 }
 
-/// Every direct-call spelling refuses the same reorder: the tail call
-/// (CALLT), the trait dispatch (CALLG), and the dispatch tail (CALLTG)
-/// name the same moved identity through their pool operands, so one
-/// reorder refuses all three while their frames stay parked.
+/// Every direct-call spelling translates the same reorder: the tail
+/// call (CALLT), the trait dispatch (CALLG), and the dispatch tail
+/// (CALLTG) name the same moved identity through their pool operands,
+/// so one reorder translates all three by the kept name while their
+/// frames stay parked — each resumed call landing in the moved
+/// function's edited body.
 #[test]
-fn tail_and_dispatch_sites_refuse_the_same_reorder() {
+fn tail_and_dispatch_sites_translate_the_same_reorder() {
     for drive in [drive_callt(), drive_callg(), drive_calltg()] {
         let mut vm = swap_vm(v1_with(drive));
         let fiber = park(&mut vm, 21);
-        assert_eq!(
-            vm.install_module(reorder_v2()),
-            Err(LoadError::PoolRefMisroute {
-                module: "m".into(),
-                pool: "m".into(),
-                index: 1,
-                func: Some("scaled".into()),
-            }),
-            "the reorder refuses over the parked frame's call site"
-        );
+        vm.install_module(reorder_v2())
+            .expect("the kept name translates the parked frame's call site");
         assert_eq!(
             vm.resume_fiber(fiber, Value::I64(0)),
-            Ok(FrameAnswer::one(Value::I64(42))),
-            "the installed version keeps running after the refusal"
+            Ok(FrameAnswer::one(Value::I64(63))),
+            "the installed swap runs the moved function's edited body"
         );
     }
 }
@@ -383,7 +358,7 @@ fn tail_and_dispatch_sites_refuse_the_same_reorder() {
 /// The install-resolved id spelling of an own-module ref (the dsmod
 /// loader's Dep(0) mapping) sits under the same valve: the parked
 /// frame's pool carries `Uop { module: <m's id>, func: 1 }`, and the
-/// reorder refuses instead of routing it into `pad`.
+/// kept name translates the reorder instead of routing it into `pad`.
 #[test]
 fn an_id_spelled_call_refuses_the_same_reorder() {
     let drive = {
@@ -419,20 +394,12 @@ fn an_id_spelled_call_refuses_the_same_reorder() {
         "m is the first uop module"
     );
     let fiber = park(&mut vm, 21);
-    assert_eq!(
-        vm.install_module(reorder_v2()),
-        Err(LoadError::PoolRefMisroute {
-            module: "m".into(),
-            pool: "m".into(),
-            index: 1,
-            func: Some("scaled".into()),
-        }),
-        "the id-spelled call site refuses the reorder"
-    );
+    vm.install_module(reorder_v2())
+        .expect("the id-spelled call site translates by the kept name");
     assert_eq!(
         vm.resume_fiber(fiber, Value::I64(0)),
-        Ok(FrameAnswer::one(Value::I64(42))),
-        "the installed version keeps running after the refusal"
+        Ok(FrameAnswer::one(Value::I64(63))),
+        "the resumed call lands in the moved scaled's edited body (21 * 3)"
     );
 }
 
@@ -446,10 +413,7 @@ fn an_id_spelled_call_refuses_the_same_reorder() {
 fn an_identity_preserving_reorder_installs_and_redirects() {
     let mut vm = swap_vm(v1_with(drive_call()));
     let fiber = park(&mut vm, 21);
-    vm.install_module(reorder_v2())
-        .expect_err("the reorder moving scaled refuses");
-    let inserted = ModuleVersion::new("m", vec![pad(), scaled(3)]).expect("valid insert module");
-    vm.install_module(inserted)
+    vm.install_module(stable_v2(3))
         .expect("the insert ahead of the called identity installs");
     assert_eq!(
         vm.resume_fiber(fiber, Value::I64(0)),
@@ -737,7 +701,7 @@ fn a_kept_frames_teardown_hook_fires_through_the_owning_frames_row() {
 }
 
 /// A synthesized-lambda callee (`m$N`, the value-position spelling whose
-/// name embeds its table index): `lam(n) = n * scale`, the same shape as
+/// `$` tail parses as a number, the synthesized spelling): `lam(n) = n * scale`, the same shape as
 /// `scaled` — so a reorder that moves it renames it, and its identity
 /// question falls to the content judge.
 fn lam(name: &str, scale: i64) -> FunctionDef {
@@ -807,6 +771,46 @@ fn a_content_surviving_move_rekeys_a_direct_call_site() {
         vm.resume_fiber(fiber, Value::I64(0)),
         Ok(FrameAnswer::one(Value::I64(42))),
         "the retired frame's site calls the moved lambda (21 * 2), never pad's 999"
+    );
+}
+
+/// The plan's own naming pin: the lambda keeps its mint-ordinal name
+/// across the reorder (`m$0` at index 0, behind the pad still `m$0`),
+/// so the site translates by name — the content judge never runs, and
+/// the identical body is beside the point.
+#[test]
+fn a_kept_name_at_a_moved_position_translates_by_name() {
+    let mut vm = swap_vm(lam_v1());
+    let fiber = park(&mut vm, 21);
+    vm.install_module(
+        ModuleVersion::new("m", vec![pad(), lam("m$0", 2), lam_drive_call()])
+            .expect("valid reorder module"),
+    )
+    .expect("the kept name translates the moved site by name");
+    assert_eq!(
+        vm.resume_fiber(fiber, Value::I64(0)),
+        Ok(FrameAnswer::one(Value::I64(42))),
+        "the retired frame's site calls the moved lambda by name (21 * 2), never pad's 999"
+    );
+}
+
+/// A kept name whose body edits in the same reorder installs: the name
+/// judge owns the identity (the ordinary body edit a kept named fn
+/// takes), so the resumed call runs the moved function's edited body —
+/// 21 * 3.
+#[test]
+fn a_kept_name_with_an_edited_body_installs_and_runs_the_new_body() {
+    let mut vm = swap_vm(lam_v1());
+    let fiber = park(&mut vm, 21);
+    vm.install_module(
+        ModuleVersion::new("m", vec![pad(), lam("m$0", 3), lam_drive_call()])
+            .expect("valid reorder module"),
+    )
+    .expect("the kept name judges the identity, the body edit rides it");
+    assert_eq!(
+        vm.resume_fiber(fiber, Value::I64(0)),
+        Ok(FrameAnswer::one(Value::I64(63))),
+        "the retired frame's site calls the moved lambda's edited body (21 * 3)"
     );
 }
 

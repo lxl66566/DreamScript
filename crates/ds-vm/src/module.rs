@@ -111,9 +111,10 @@ pub struct Function {
     /// constants) plus the frame layout, whose parameter words carry a
     /// lambda's capture set — hashed on the first identity demand, never
     /// at table build. The name is excluded on purpose: a synthesized
-    /// lambda's name embeds its table index, so hashing it would turn
-    /// every table-order move into a content change. Session-internal
-    /// identity (two tables of one VM compare); never serialized.
+    /// lambda's name changes when its enclosing declaration renames, so
+    /// hashing it would turn a pure rename into a content change and
+    /// close the content rescue. Session-internal identity (two tables
+    /// of one VM compare); never serialized.
     content: OnceLock<u64>,
     /// The two-word entry descriptor; word 0 is this function's table index.
     pub entry: EntryDescriptor,
@@ -132,15 +133,18 @@ impl Function {
             .get_or_init(|| content_hash(&self.layout, &self.code, &self.pool))
     }
 
-    /// Whether the name embeds a table index: the synthesized spelling
-    /// `{enclosing}${index}` (a value-position lambda or a spawn child),
-    /// minted with `$` outside the identifier charset so a user-declared
-    /// name never carries it. Such a name moves with the table's order, so
-    /// identity questions about it fall to the content judge; every other
-    /// name (`{name}$deinit`, the `#`-mangled impl members, declared
-    /// names) is position-stable and owns its identity outright.
+    /// Whether the name keys by the plan's mint ordinal: the synthesized
+    /// spelling `{enclosing}${ordinal}` (a value-position lambda or a
+    /// spawn child), minted with `$` outside the identifier charset so a
+    /// user-declared name never carries it. The ordinal replays with the
+    /// enclosing body's mint order, so the name survives a table reorder
+    /// and the name judge owns the identity; the content judge stays
+    /// this name class's fallback for what the name judge misses (a
+    /// renamed spelling, an edited capture set). Every other name
+    /// (`{name}$deinit`, the `#`-mangled impl members, declared names)
+    /// owns its identity outright.
     #[must_use]
-    pub fn embeds_table_index(&self) -> bool {
+    pub fn embeds_mint_ordinal(&self) -> bool {
         self.name
             .rsplit_once('$')
             .is_some_and(|(_, tail)| tail.parse::<u32>().is_ok())
@@ -366,10 +370,11 @@ impl ModuleVersion {
     /// The position in `incoming` whose function is the surviving identity
     /// of this table's function `at`: the name-plus-layout judge first (the
     /// ordinary redirect, at whatever position the name landed), then — for
-    /// a name that embeds its table index (a synthesized lambda, renamed by
-    /// any reorder that moves it) — the content judge: body plus capture
-    /// set hashing equal against exactly one incoming candidate. Zero or
-    /// multiple content matches answer `None`: the re-key never guesses.
+    /// a synthesized `$`-ordinal name the judge missed (a renamed
+    /// spelling, an edited capture set) — the content judge: body plus
+    /// capture set hashing equal against exactly one incoming candidate.
+    /// Zero or multiple content matches answer `None`: the re-key never
+    /// guesses.
     #[must_use]
     pub(crate) fn surviving_index(&self, at: u32, incoming: &Self) -> Option<u32> {
         let old = self.functions.get(usize::try_from(at).ok()?)?;
@@ -379,7 +384,7 @@ impl ModuleVersion {
             .position(|f| f.name == old.name && f.layout == old.layout)
             .and_then(|at| u32::try_from(at).ok());
         by_identity.or_else(|| {
-            old.embeds_table_index()
+            old.embeds_mint_ordinal()
                 .then(|| incoming.content_unique(old.content_hash()))
                 .flatten()
         })

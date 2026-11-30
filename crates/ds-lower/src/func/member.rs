@@ -537,6 +537,7 @@ impl Plan {
             comptime_path: Vec::new(),
             comptime_stack: Vec::new(),
             replay: None,
+            next_synthetic: 0,
         });
         index
     }
@@ -664,6 +665,7 @@ impl Plan {
                 comptime_path: Vec::new(),
                 comptime_stack: Vec::new(),
                 replay: None,
+                next_synthetic: 0,
             });
             self.member_instances
                 .insert((generic.impl_site, generic.member.clone(), key), index);

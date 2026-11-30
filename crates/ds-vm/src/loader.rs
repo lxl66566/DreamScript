@@ -104,7 +104,7 @@ pub enum LoadError {
     /// The swap's staged-word re-check refused: a staged callable word
     /// keys on a function-table index whose function identity (name plus
     /// frame layout, extended by the content identity — body plus capture
-    /// set — a moved index-embedded name judges by) the incoming table
+    /// set — a dropped synthesized name judges by) the incoming table
     /// drops, so installing would silently misroute the word into
     /// whatever function now holds the index. The refusal keeps the
     /// installed version running — a refused swap over a silent
@@ -124,10 +124,11 @@ pub enum LoadError {
     /// The swap's direct-call re-check refused: a live code row's
     /// CALL/CALLT/CALLG/CALLTG site names the swapped module through
     /// its constant pool by an index whose named identity the incoming
-    /// table moves or drops — a moved index-embedded name passing only
-    /// when its content identity survives against exactly one incoming
-    /// candidate, since the site's code is immutable and a retiring
-    /// row's site translates at dispatch — so installing would silently
+    /// table drops (a kept name translates to its moved position, a
+    /// dropped synthesized name passing only when its content identity
+    /// survives against exactly one incoming candidate), since the
+    /// site's code is immutable and a retiring row's site translates at
+    /// dispatch — so installing would silently
     /// route every live frame's next direct call into whatever function
     /// now holds the index. The refusal keeps the installed version
     /// running, the same contract the staged-word refusal answers.

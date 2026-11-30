@@ -3,12 +3,14 @@
 //! current slot, so a swap whose incoming table moves or drops the
 //! indexed function must re-key the staged word (the transparent path)
 //! or refuse the swap (a dropped identity), never silently misroute. A
-//! moved index-embedded name (a synthesized lambda, renamed by the
-//! reorder itself) re-keys exactly when its content identity survives
-//! the move — the body plus the capture set hashing equal against
-//! exactly one incoming candidate — while a body edit riding the move,
-//! a capture-set difference, or an ambiguous content match keeps the
-//! structured refusal.
+//! synthesized `$`-ordinal name the judge missed (a renamed spelling,
+//! an edited capture set) re-keys exactly when its content identity
+//! finds one incoming candidate — the body plus the capture set hashing
+//! equal against exactly one — while a capture-set difference or an
+//! ambiguous content match keeps the structured refusal. (The fixtures'
+//! `lib$0`-style names spell the renamed-synthesis shape the content
+//! judge serves; the plan's own names survive a reorder by their mint
+//! ordinal, the name judge's ordinary redirect.)
 
 use ds_vm::{
     Const, ConstFuncRef, FrameAnswer, FuncRef, FunctionDef, LoadError, ModuleRegistry,
@@ -268,7 +270,7 @@ fn a_retyped_function_refuses_the_staged_words_swap() {
 }
 
 /// A synthesized-lambda fixture (`lib$0`, the value-position spelling
-/// whose name embeds its table index): `lam(n) = n * scale`, with the
+/// whose `$` tail parses as a number, the synthesized spelling): `lam(n) = n * scale`, with the
 /// capture variant binding one extra parameter word — the incoming
 /// capture slot the reordered spelling would stage — over an otherwise
 /// identical body, so the two differ in nothing but the capture set.
@@ -286,10 +288,11 @@ fn lam(name: &str, scale: i64, capture: bool) -> FunctionDef {
     ])
 }
 
-/// A reorder that preserves the lambda's content re-keys: the staged
-/// word keys `lib$0` (the index-embedded name), the incoming table moves
-/// it behind a fresh `pad` as `lib$1` with an identical body and capture
-/// set, and the content identity survived the move — so the swap
+/// A reorder that preserves the lambda's content re-keys through the
+/// content judge: the staged word keys `lib$0`, the incoming table
+/// renames it `lib$1` behind a fresh `pad` with an identical body and
+/// capture set (the renamed spelling the name judge misses), and the
+/// content identity survived — so the swap
 /// installs, the staged header re-keys onto the moved index, and the
 /// resumed CALLS reaches the moved body, never the `pad` holding the old
 /// index.
