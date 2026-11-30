@@ -1,0 +1,388 @@
+// source: the real-program corpus slice 1 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: structured log analysis over an embedded service log: lines tokenize into timestamp, level, service, and message, malformed lines are counted with their reasons, the report aggregates levels, per-minute traffic and errors, per-service error and latency stats sorted by error count, and the first and last error line
+// items:
+// log_entry: stage: run
+// parse_result: stage: run
+// digits_at: stage: run
+// extract_latency: stage: run
+// valid_stamp: stage: run
+// parse_line: stage: run
+// parse_log: stage: run
+// minute_stat: stage: run
+// by_minute: stage: run
+// service_stat: stage: run
+// by_errors: stage: run
+// service_stats: stage: run
+// parsed_log: stage: run
+// split_results: stage: run
+// level_counts: stage: run
+// print_minutes: stage: run
+// print_services: stage: run
+// print_errors: stage: run
+// print_bad: stage: run
+// report: stage: run
+// raw_log: stage: run
+// main: stage: run
+
+## the parsed entry
+
+struct log_entry {
+  minute: string
+  level: string
+  service: string
+  message: string
+  latency: int?
+}
+
+// one line's parse verdict: the entry, or the line number beside the
+// reason it dropped
+enum parse_result {
+  entry { parsed: log_entry }
+  bad { line_no: int, why: string }
+}
+
+## the latency marker
+
+// the digits at the offset, or none where a non-digit opens the run;
+// the count rides beside the value so the marker's tail can be checked
+fn digits_at(text: string, start: int) -> int | none {
+  var n = 0
+  var i = start
+  while i < text.len() {
+    const c = text.char_at(i)
+    match c {
+      none => { i = text.len() }
+      ch => {
+        const code = code_of(ch)
+        if code >= 48 && code <= 57 {
+          n = n * 10 + (code - 48)
+          i += 1
+        } else {
+          i = text.len()
+        }
+      }
+    }
+  }
+  if start < text.len() {
+    const opener = text.char_at(start)
+    if opener is none { return none }
+    const code = code_of(opener)
+    if code < 48 || code > 57 { return none }
+  } else {
+    return none
+  }
+  n
+}
+
+// the "in <n>ms" marker of the message: the digits after the marker
+// word with "ms" behind them, none otherwise
+fn extract_latency(msg: string) -> int? {
+  const at = msg.index_of("in ")
+  if at is none { return none }
+  const start = at + 3
+  const n = digits_at(msg, start)
+  if n is none { return none }
+  const tail = msg.substring(start, msg.len())
+  if tail is none { return none }
+  const after = msg.index_of("ms")
+  if after is none { return none }
+  if after >= start { n } else { none }
+}
+
+## the line grammar
+
+// the ISO-like stamp: 19 characters, the date and time parts digits
+// over their ranges, the separator a literal T
+fn valid_stamp(ts: string) -> bool {
+  if ts.len() != 19 { return false }
+  const sep = ts.char_at(10)
+  if sep is none { return false }
+  if sep != 'T' { return false }
+  const hour = ts.substring(11, 13)
+  const minute = ts.substring(14, 16)
+  const second = ts.substring(17, 19)
+  if hour is none { return false }
+  if minute is none { return false }
+  if second is none { return false }
+  const h = hour.parse_int()
+  const m = minute.parse_int()
+  const s = second.parse_int()
+  if h is parse_err { return false }
+  if m is parse_err { return false }
+  if s is parse_err { return false }
+  h >= 0 && h <= 23 && m >= 0 && m <= 59 && s >= 0 && s <= 59
+}
+
+// one line: four tokens minimum, the stamp validated, the level from the
+// vocabulary, the service non-empty; the message is the tokens past the
+// third joined back with spaces
+fn parse_line(tokens: list[string], line_no: int) -> parse_result {
+  if tokens.len() < 4 { return bad(line_no, "too few fields") }
+  const ts = tokens.get(0).ok((v: string) => v).err((_: none) => "")
+  if !(valid_stamp(ts)) { return bad(line_no, "bad timestamp") }
+  const level = tokens.get(1).ok((v: string) => v).err((_: none) => "")
+  if !["INFO", "WARN", "ERROR", "DEBUG"].contains(level) { return bad(line_no, "unknown level") }
+  const service = tokens.get(2).ok((v: string) => v).err((_: none) => "")
+  if service == "" { return bad(line_no, "empty service") }
+  const message = tokens.drop(3).join(' ')
+  const minute = ts.substring(11, 16)
+  if minute is none { return bad(line_no, "bad timestamp") }
+  entry(log_entry { minute: minute, level: level, service: service, message: message, latency: extract_latency(message) })
+}
+
+fn parse_log(text: string) -> list[parse_result] {
+  var out = list[parse_result]()
+  for pair in text.split('\n').enumerate() {
+    const (i, line) = pair
+    var tokens = list[string]()
+    for token in line.split(' ') {
+      if token != "" { tokens.push(token) } else {}
+    }
+    if tokens.len() > 0 {
+      out.push(parse_line(tokens, i + 1))
+    } else {}
+  }
+  out
+}
+
+## the aggregates
+
+struct minute_stat {
+  requests: int
+  errors: int
+}
+
+// the traffic histogram keyed by the stamp's minute, the entry order
+// stable at first sight
+fn by_minute(entries: list[log_entry]) -> map[string, minute_stat] {
+  var m = map[string, minute_stat]()
+  for e in entries {
+    const seen = m.get(e.minute)
+    if seen is none {
+      if e.level == "ERROR" {
+        m.set(e.minute, minute_stat { requests: 1, errors: 1 })
+      } else {
+        m.set(e.minute, minute_stat { requests: 1, errors: 0 })
+      }
+    } else {
+      if e.level == "ERROR" {
+        m.set(e.minute, minute_stat { requests: seen.requests + 1, errors: seen.errors + 1 })
+      } else {
+        m.set(e.minute, minute_stat { requests: seen.requests + 1, errors: seen.errors })
+      }
+    }
+  }
+  m
+}
+
+struct service_stat {
+  service: string
+  requests: int
+  errors: int
+  latency_sum: int
+  latency_n: int
+}
+
+// errors descending, the service name breaking ties
+fn by_errors(a: service_stat, b: service_stat) -> int {
+  if a.errors < b.errors {
+    1
+  } else {
+    if b.errors < a.errors { -1 } else { str_compare(a.service, b.service) }
+  }
+}
+
+fn service_stats(entries: list[log_entry]) -> list[service_stat] {
+  var m = map[string, service_stat]()
+  for e in entries {
+    const seen = m.get(e.service)
+    const latency = e.latency
+    const add_latency = if latency is none { (0, 0) } else { (latency, 1) }
+    const (sum, n) = add_latency
+    if seen is none {
+      if e.level == "ERROR" {
+        m.set(e.service, service_stat { service: e.service, requests: 1, errors: 1, latency_sum: sum, latency_n: n })
+      } else {
+        m.set(e.service, service_stat { service: e.service, requests: 1, errors: 0, latency_sum: sum, latency_n: n })
+      }
+    } else {
+      if e.level == "ERROR" {
+        m.set(e.service, service_stat { service: e.service, requests: seen.requests + 1, errors: seen.errors + 1, latency_sum: seen.latency_sum + sum, latency_n: seen.latency_n + n })
+      } else {
+        m.set(e.service, service_stat { service: e.service, requests: seen.requests + 1, errors: seen.errors, latency_sum: seen.latency_sum + sum, latency_n: seen.latency_n + n })
+      }
+    }
+  }
+  var out = list[service_stat]()
+  for k in m.keys() {
+    const seen = m.get(k)
+    out.push(seen.ok((v: service_stat) => v).err((_: none) => service_stat { service: k, requests: 0, errors: 0, latency_sum: 0, latency_n: 0 }))
+  }
+  out.sort_by(by_errors)
+}
+
+## the report
+
+// the parsed half of the results beside the malformed half's count and
+// reason histogram (the report frame stays under the 256-slot cap: one
+// helper per section)
+struct parsed_log {
+  entries: list[log_entry]
+  bad_count: int
+  reasons: map[string, int]
+}
+
+fn split_results(results: list[parse_result]) -> parsed_log {
+  var entries = list[log_entry]()
+  var bad_count = 0
+  var reasons = map[string, int]()
+  for r in results {
+    match r {
+      entry(e) => entries.push(e)
+      bad(line_no, why) => {
+        bad_count += 1
+        const n = reasons.get(why).ok((v: int) => v).err((_: none) => 0)
+        reasons.set(why, n + 1)
+      }
+    }
+  }
+  parsed_log { entries: entries, bad_count: bad_count, reasons: reasons }
+}
+
+fn level_counts(entries: list[log_entry]) -> string {
+  var info = 0
+  var warn = 0
+  var error = 0
+  var debug = 0
+  for e in entries {
+    match e.level {
+      "INFO" => info += 1
+      "WARN" => warn += 1
+      "ERROR" => error += 1
+      "DEBUG" => debug += 1
+      _ => {}
+    }
+  }
+  "levels: INFO ${info} WARN ${warn} ERROR ${error} DEBUG ${debug}"
+}
+
+fn print_minutes(entries: list[log_entry]) -> () {
+  println("traffic by minute:")
+  const minutes = by_minute(entries)
+  var busiest = ""
+  var busiest_n = 0
+  for k in minutes.keys() {
+    const s = minutes.get(k)
+    const stat = s.ok((v: minute_stat) => v).err((_: none) => minute_stat { requests: 0, errors: 0 })
+    println("  ${k} requests ${stat.requests} errors ${stat.errors}")
+    if stat.requests > busiest_n {
+      busiest = k
+      busiest_n = stat.requests
+    } else {}
+  }
+  println("busiest minute ${busiest} requests ${busiest_n}")
+}
+
+fn print_services(entries: list[log_entry]) -> () {
+  println("services (errors desc):")
+  for s in service_stats(entries) {
+    const avg = if s.latency_n > 0 { s.latency_sum / s.latency_n } else { 0 }
+    const lat = if s.latency_n > 0 { " avg ${avg}ms over ${s.latency_n}" } else { " no latency marks" }
+    println("  ${s.service.pad_right(8, ' ')}requests ${s.requests} errors ${s.errors}${lat}")
+  }
+}
+
+fn print_errors(entries: list[log_entry]) -> () {
+  var first_error: log_entry | none = none
+  var last_error: log_entry | none = none
+  for e in entries {
+    match e.level == "ERROR" {
+      true => {
+        if first_error is none { first_error = e } else {}
+        last_error = e
+      }
+      _ => {}
+    }
+  }
+  match first_error {
+    none => println("errors: none")
+    e => println("first error: ${e.minute} ${e.service} ${e.message}")
+  }
+  match last_error {
+    none => {}
+    e => println("last error: ${e.minute} ${e.service} ${e.message}")
+  }
+}
+
+fn print_bad(log: parsed_log) -> () {
+  if log.bad_count > 0 {
+    println("malformed lines:")
+    for k in log.reasons.keys() {
+      const n = log.reasons.get(k)
+      println("  ${k} x${n.ok((v: int) => v).err((_: none) => 0)}")
+    }
+  } else {}
+}
+
+fn report(results: list[parse_result]) -> () {
+  const log = split_results(results)
+  println("lines ${results.len()} parsed ${log.entries.len()} malformed ${log.bad_count}")
+  println(level_counts(log.entries))
+  print_minutes(log.entries)
+  print_services(log.entries)
+  print_errors(log.entries)
+  print_bad(log)
+}
+
+## the embedded log
+
+// the fixed service log: requests with latency marks, warnings, errors,
+// a heartbeat, and four malformed lines
+fn raw_log() -> string {
+  r"2026-11-29T12:00:01 INFO  api     served /orders in 12ms
+2026-11-29T12:00:02 INFO  api     served /users in 8ms
+2026-11-29T12:00:03 INFO  db      query users ok
+2026-11-29T12:00:04 WARN  db      slow query in 120ms
+2026-11-29T12:00:05 INFO  api     served /report in 31ms
+2026-11-29T12:00:06 ERROR api     upstream refused (retry 1)
+2026-11-29T12:01:01 INFO  api     served /orders in 15ms
+2026-11-29T12:01:02 INFO  worker  job 411 done in 45ms
+2026-11-29T12:01:03 ERROR db      lock timeout on write
+2026-11-29T12:01:04 INFO  db      query orders ok
+2026-11-29T12:01:05 WARN  api     retrying upstream (attempt 2)
+2026-11-29T12:01:06 INFO  api     served /report in 29ms
+2026-11-29T12:02:01 INFO  api     served /users in 9ms
+2026-11-29T12:02:02 DEBUG worker  heartbeat seq 4400
+2026-11-29T12:02:03 INFO  worker  job 412 done in 61ms
+2026-11-29T12:02:04 ERROR worker  job 412 failed after 3 tries
+2026-11-29T12:02:05 INFO  db      query sessions ok
+2026-11-29T12:02:06 INFO  api     served /orders in 11ms
+2026-11-29T12:03:01 INFO  api     served /cart in 17ms
+2026-11-29T12:03:02 ERROR api     upstream refused (retry 1)
+2026-11-29T12:03:03 INFO  db      query cart ok
+2026-11-29T12:03:04 INFO  worker  job 413 done in 52ms
+2026-11-29T12:04:01 WARN  db      slow query in 133ms
+2026-11-29T12:04:02 INFO  api     served /report in 30ms
+2026-11-29T12:04:03 INFO  api     served /users in 7ms
+2026-11-29T12:04:04 ERROR db      disk near capacity (88%)
+2026-11-29T12:05:01 INFO  api     served /orders in 13ms
+2026-11-29T12:05:02 INFO  worker  job 414 done in 49ms
+2026-11-29T12:05:03 WARN  api     upstream latency high in 210ms
+2026-11-29T12:05:04 INFO  db      query users ok
+2026-11-29T12:06:01 INFO  api     served /report in 28ms
+2026-11-29T12:06:02 ERROR worker  job 415 failed after 3 tries
+2026-11-29T12:06:03 INFO  api     served /users in 8ms
+2026-11-29T12:06:04 INFO  db      query orders ok
+2026-11-29T12:07:01 INFO  api     served /cart in 16ms
+2026-11-29T12:07:02 INFO  worker  job 416 done in 58ms
+2026-11-29T12:07:03 WARN  db      slow query in 141ms
+2026-11-29T12:07:04 INFO  api     served /orders in 14ms
+2026-11-29T25:61:01 INFO  api     bad clock
+2026-11-29T12:01:00 FATAL api     unknown level
+2026-11-29T12:01:00 INFO
+not-a-timestamp INFO api served /x in 5ms"
+}
+
+fn main() -> () {
+  report(parse_log(raw_log()))
+}

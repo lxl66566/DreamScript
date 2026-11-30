@@ -1,0 +1,285 @@
+// source: the real-program corpus slice 1 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: JSON/CSV order cleaning and aggregation: messy CSV rows and a JSON document clean into one order set (trim, casing, type checks, dedup by id), the per-region aggregates fold over the kept rows, and the report sorts the regions by revenue
+// items:
+// order: stage: run
+// cleaned: stage: run
+// canonical_region: stage: run
+// clean_field: stage: run
+// clean_csv_row: stage: run
+// clean_csv: stage: run
+// json_amount: stage: run
+// clean_json_entry: stage: run
+// clean_json: stage: run
+// region_stat: stage: run
+// merge: stage: run
+// tally_rejections: stage: run
+// aggregate: stage: run
+// by_revenue: stage: run
+// report: stage: run
+// main: stage: run
+
+## the cleaned order set
+
+struct order {
+  id: string
+  region: string
+  amount: float
+  units: int
+}
+
+// the cleaning verdict per raw row: a kept order or the reason it dropped
+enum cleaned {
+  kept { row: order }
+  rejected { reason: string }
+}
+
+// the region vocabulary: free-case regions normalize onto one spelling,
+// anything else is rejected as an unknown region
+fn canonical_region(raw: string) -> string | none {
+  const low = raw.trim().to_lower()
+  if ["west", "east", "north", "south"].contains(low) { low } else { none }
+}
+
+fn clean_field(cells: list[string], i: int) -> string | none {
+  const cell = cells.get(i)
+  match cell {
+    none => none
+    c => c.trim()
+  }
+}
+
+// one CSV row: four cells, every one trimmed, the region canonicalized,
+// the amount and units parsed; any miss answers the reason
+fn clean_csv_row(cells: list[string]) -> cleaned {
+  const id = clean_field(cells, 0)
+  const region_cell = clean_field(cells, 1)
+  const amount_cell = clean_field(cells, 2)
+  const units_cell = clean_field(cells, 3)
+  if id is none { return rejected("missing id") }
+  if id == "" { return rejected("missing id") }
+  if region_cell is none { return rejected("missing region") }
+  if amount_cell is none { return rejected("missing amount") }
+  if units_cell is none { return rejected("missing units") }
+  const region = canonical_region(region_cell)
+  if region is none { return rejected("unknown region ${region_cell}") }
+  const amount = amount_cell.parse_float()
+  if amount is parse_err { return rejected("bad amount ${amount_cell}") }
+  if amount < 0.0 { return rejected("negative amount") }
+  const units = units_cell.parse_int()
+  if units is parse_err { return rejected("bad units ${units_cell}") }
+  if units < 0 { return rejected("negative units") }
+  kept(order { id: id, region: region, amount: amount, units: units })
+}
+
+// the CSV source: the header row skipped (the blank counter the skip's
+// else leg keeps), blank lines dropped, every other row cleaned
+fn clean_csv(text: string) -> list[cleaned] {
+  var out = list[cleaned]()
+  var blanks = 0
+  for line in text.split('\n').drop(1) {
+    if line.trim() != "" {
+      out.push(clean_csv_row(line.split(',')))
+    } else {
+      blanks += 1
+    }
+  }
+  if blanks > 0 { println("blank rows ${blanks}") }
+  out
+}
+
+## the JSON leg
+
+// the amount member takes both json spellings: json_float directly,
+// json_int through the string round trip (the subset carries no direct
+// int-to-float bridge)
+fn json_amount(v: json) -> float | none {
+  if v is json_float { v.value } else {
+    if v is json_int {
+      const parsed = str(v.value).parse_float()
+      match parsed {
+        parse_err => none
+        f => f
+      }
+    } else {
+      none
+    }
+  }
+}
+
+// one array entry of the JSON document: an object with the four members,
+// every reader answering its shape or the row rejected with the reason
+fn clean_json_entry(v: json) -> cleaned {
+  if !(v is json_object) { return rejected("json: not an object") }
+  const id_member = json_member(v, "id")
+  if id_member is none { return rejected("json: missing id") }
+  const id = json_as_string(id_member)
+  if id is parse_err { return rejected("json: bad id") }
+  const region_member = json_member(v, "region")
+  if region_member is none { return rejected("json: missing region") }
+  const region_text = json_as_string(region_member)
+  if region_text is parse_err { return rejected("json: bad region") }
+  const region = canonical_region(region_text)
+  if region is none { return rejected("json: unknown region") }
+  const amount_member = json_member(v, "amount")
+  if amount_member is none { return rejected("json: missing amount") }
+  const amount = json_amount(amount_member)
+  if amount is none { return rejected("json: bad amount") }
+  const units_member = json_member(v, "units")
+  if units_member is none { return rejected("json: missing units") }
+  const units = json_as_int(units_member)
+  if units is parse_err { return rejected("json: bad units") }
+  kept(order { id: id, region: region, amount: amount, units: units })
+}
+
+fn clean_json(text: string) -> list[cleaned] {
+  const doc = parse_json(text)
+  if doc is parse_err { return [rejected("json: malformed document")] }
+  const items_member = json_member(doc, "orders")
+  if items_member is none { return [rejected("json: no orders member")] }
+  const items = json_as_array(items_member)
+  if items is parse_err { return [rejected("json: not an array")] }
+  var out = list[cleaned]()
+  for entry in items {
+    out.push(clean_json_entry(entry))
+  }
+  out
+}
+
+## the merge, the aggregates, the report
+
+struct region_stat {
+  region: string
+  revenue: float
+  orders: float
+  units: int
+}
+
+// both legs dedup by id over one map: the first row with an id wins,
+// later duplicates dropped and counted beside the answer
+fn merge(legs: list[list[cleaned]]) -> (list[order], int) {
+  var seen = map[string, order]()
+  var out = list[order]()
+  var dups = 0
+  for leg in legs {
+    for row in leg {
+      match row {
+        kept(k) => {
+          if seen.contains(k.id) {
+            dups += 1
+          } else {
+            seen.set(k.id, k)
+            out.push(k)
+          }
+        }
+        rejected => {}
+      }
+    }
+  }
+  (out, dups)
+}
+
+// the rejection histogram over both legs, the reasons in first-seen order
+fn tally_rejections(legs: list[list[cleaned]]) -> map[string, int] {
+  var histogram = map[string, int]()
+  for leg in legs {
+    for row in leg {
+      match row {
+        kept => {}
+        rejected(r) => {
+          const n = histogram.get(r).ok((v: int) => v).err((_: none) => 0)
+          histogram.set(r, n + 1)
+        }
+      }
+    }
+  }
+  histogram
+}
+
+fn aggregate(orders: list[order]) -> list[region_stat] {
+  var by_region = map[string, region_stat]()
+  for o in orders {
+    const stat = by_region.get(o.region)
+    if stat is none {
+      by_region.set(o.region, region_stat { region: o.region, revenue: o.amount, orders: 1.0, units: o.units })
+    } else {
+      by_region.set(o.region, region_stat { region: o.region, revenue: stat.revenue + o.amount, orders: stat.orders + 1.0, units: stat.units + o.units })
+    }
+  }
+  var out = list[region_stat]()
+  for region in by_region.keys() {
+    const stat = by_region.get(region)
+    out.push(stat.ok((v: region_stat) => v).err((_: none) => region_stat { region: region, revenue: 0.0, orders: 0.0, units: 0 }))
+  }
+  out
+}
+
+// revenue descending, the region name breaking ties so the report order
+// is one answer whatever the input order was
+fn by_revenue(a: region_stat, b: region_stat) -> int {
+  const c = total_compare(b.revenue, a.revenue)
+  if c != 0 { c } else { str_compare(a.region, b.region) }
+}
+
+fn report(orders: list[order], histogram: map[string, int], dups: int) -> () {
+  const stats = aggregate(orders).sort_by(by_revenue)
+  var rejected_count = 0
+  for reason in histogram.keys() {
+    const n = histogram.get(reason)
+    rejected_count += n.ok((v: int) => v).err((_: none) => 0)
+  }
+  println("kept ${orders.len()} rejected ${rejected_count} duplicates ${dups}")
+  println("region revenue orders units avg_order")
+  var total = 0.0
+  var total_units = 0
+  for s in stats {
+    const avg = s.revenue / s.orders
+    println("${s.region.pad_right(8, ' ')}${s.revenue.str_fixed(2).pad_left(10, ' ')} ${s.orders.str_fixed(0).pad_left(3, ' ')} ${s.units} ${avg.str_fixed(2)}")
+    total += s.revenue
+    total_units += s.units
+  }
+  println("total revenue ${total.str_fixed(2)} units ${total_units}")
+  println("rejections:")
+  for reason in histogram.keys() {
+    const n = histogram.get(reason)
+    println("  ${reason} x${n.ok((v: int) => v).err((_: none) => 0)}")
+  }
+}
+
+## the workload
+
+fn main() -> () {
+  // the raw CSV: duplicate ids, unknown regions, bad numbers, empty cells
+  const raw_csv = r"id,region,amount,units
+ORD-001, West , 199.50 , 3
+ORD-002,west,20.00,1
+ORD-003, EAST ,45.00,2
+ORD-001,west,199.50,3
+ORD-004,east,130.00,1
+ORD-005,,12.00,1
+ORD-006,west,not-a-number,1
+ORD-007,east,88.00,
+ORD-008,North,220.00,4
+ORD-009,north,60.00,1
+ORD-010, west,75.25 ,2
+,west,10.00,1
+ORD-011,east,-5.00,1
+ORD-012,east,0.00,0
+ORD-013,SOUTH,31.50,2"
+  // the JSON document: one order already in the CSV (the duplicate), one
+  // int amount, one missing member, one wrong-typed member, one unknown
+  // region
+  const raw_json = r#"{"orders":[
+{"id":"ORD-101","region":"west","amount":315.00,"units":5},
+{"id":"ORD-102","region":"south","amount":75.00,"units":1},
+{"id":"ORD-008","region":"north","amount":220.00,"units":4},
+{"id":"ORD-103","region":"west","amount":40,"units":1},
+{"id":"ORD-104","region":"east","amount":55.50,"units":2},
+{"id":"ORD-105","region":"east","amount":12.50},
+{"id":"ORD-106","region":"east","amount":5.00,"units":"two"},
+{"id":"ORD-107","region":"moon","amount":9.00,"units":1}]}"#
+  const csv_leg = clean_csv(raw_csv)
+  const json_leg = clean_json(raw_json)
+  const (orders, dups) = merge([csv_leg, json_leg])
+  const histogram = tally_rejections([csv_leg, json_leg])
+  report(orders, histogram, dups)
+}

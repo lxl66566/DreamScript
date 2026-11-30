@@ -583,3 +583,237 @@ fn the_readme_file_list_names_every_corpus_file() {
          {orphaned:?}"
     );
 }
+
+/// The real-program corpus slice 1 (todo card corpus-real-programs): the
+/// five first programs run byte-identically every invocation, the goldens
+/// pinned from live runs. The records (compile pass rates, refusal code
+/// distributions, workaround lines, runtime and memory, platform
+/// identity) live in conformance/records-real-programs.md.
+/// the CSV leg cleans (trim, casing, type checks) beside the JSON leg,
+// dedup by id over both, per-region aggregates sorted by revenue, and
+// the rejection histogram
+#[test]
+fn the_json_csv_cleaning_program_merges_and_aggregates() {
+    run_golden(
+        "real_json_csv_clean.ds",
+        r"kept 13 rejected 8 duplicates 2
+region revenue orders units avg_order
+west        649.75   5 12 129.95
+north       280.00   2 5 140.00
+east        230.50   4 5 57.62
+south       106.50   2 3 53.25
+total revenue 1266.75 units 25
+rejections:
+  unknown region  x1
+  bad amount not-a-number x1
+  bad units  x1
+  missing id x1
+  negative amount x1
+  json: missing units x1
+  json: bad units x1
+  json: unknown region x1
+",
+    );
+}
+
+/// the recorded transport under the real timer race, the transient-class
+// retry policy with growing backoff, and the nursery probe joining the
+// answers in spawn order
+#[test]
+fn the_rest_fetcher_program_races_deadlines_and_retries() {
+    run_golden(
+        "real_rest_fetcher.ds",
+        r"GET https://api.ds.dev/orders (budget 4, deadline 50000000)
+  attempt 1 connection refused (transient)
+  attempt 2 connection refused (transient)
+  attempt 3 delivered 24 bytes
+  -> 200 OK 24 bytes, json object [orders]
+GET https://api.ds.dev/users (budget 4, deadline 50000000)
+  attempt 1 server timed out (transient)
+  attempt 2 delivered 23 bytes
+  -> 200 OK 23 bytes, json object [users]
+GET https://api.ds.dev/report (budget 4, deadline 50000000)
+  attempt 1 delivered 11 bytes
+  -> 200 OK 11 bytes, json object [ok]
+GET https://api.ds.dev/metrics (budget 3, deadline 50000000)
+  attempt 1 connection reset (transient)
+  attempt 2 connection reset (transient)
+  attempt 3 connection reset (transient)
+  -> gave up (connection reset)
+GET https://api.ds.dev/health (budget 2, deadline 0)
+  attempt 1 cut by the client deadline
+  attempt 2 cut by the client deadline
+  -> gave up (request deadline cut)
+GET https://api.ds.dev/legacy (budget 3, deadline 50000000)
+  attempt 1 net failure: no route to host (fatal)
+  -> gave up (net failure: no route to host)
+summary: fetched 3 gave_up 3 attempts 12 bytes 58
+concurrent probe (spawn order):
+  https://api.ds.dev/orders: 200 OK 24 bytes json object [orders]
+  https://api.ds.dev/users: 200 OK 23 bytes json object [users]
+  https://api.ds.dev/report: 200 OK 11 bytes json object [ok]
+  https://api.ds.dev/metrics: gave up (connection reset)
+  https://api.ds.dev/health: gave up (request deadline cut)
+  https://api.ds.dev/legacy: gave up (net failure: no route to host)
+",
+    );
+}
+
+/// the line grammar's levels, the per-minute traffic, the per-service
+// error and latency stats sorted by error count, the first and last
+// error, and the malformed-line reasons
+#[test]
+fn the_log_analysis_program_buckets_traffic_and_services() {
+    run_golden(
+        "real_log_analysis.ds",
+        r"lines 42 parsed 38 malformed 4
+levels: INFO 26 WARN 5 ERROR 6 DEBUG 1
+traffic by minute:
+  12:00 requests 6 errors 1
+  12:01 requests 6 errors 1
+  12:02 requests 6 errors 1
+  12:03 requests 4 errors 1
+  12:04 requests 4 errors 1
+  12:05 requests 4 errors 0
+  12:06 requests 4 errors 1
+  12:07 requests 4 errors 0
+busiest minute 12:00 requests 6
+services (errors desc):
+  api     requests 19 errors 2 avg 28ms over 16
+  db      requests 11 errors 2 avg 131ms over 3
+  worker  requests 8 errors 2 avg 53ms over 5
+first error: 12:00 api upstream refused (retry 1)
+last error: 12:06 worker job 415 failed after 3 tries
+malformed lines:
+  bad timestamp x2
+  unknown level x1
+  too few fields x1
+",
+    );
+}
+
+/// the lexer's positioned tokens, the box-spelled expression tree, the
+// statement grammar with mandatory else, checked division, and one
+// fault case per error class
+#[test]
+fn the_expr_interpreter_program_lexes_parses_evaluates() {
+    run_golden(
+        "real_expr_interpreter.ds",
+        r"== squares
+out: 385
+out: -385
+out: 1
+out: 3
+out: 0
+== countdown
+out: 5
+out: 4
+out: 3
+out: 2
+out: 1
+out: 0
+out: 1
+out: 0
+== divide
+error: division by zero at 7
+== unknown
+error: unknown name 'y' at 17
+== typo
+error: unexpected token at 12: wanted an expression, saw ';'
+== badchar
+error: bad character '#' at 10
+",
+    );
+}
+
+/// The subcommand CLI over the process face: the no-args run prints the
+/// usage, the freq subcommand parses its value flags and folds case, the
+/// find subcommand numbers its matches, and the unknown command answers
+/// the usage on stderr with exit 2 — the staged argv driving every leg.
+#[test]
+fn the_cli_tool_program_dispatches_subcommands_over_staged_args() {
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the no-args run exits clean");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        r"wordtool: text analysis over the embedded corpus
+usage: wordtool <command> [flags] [args]
+commands:
+  help                      this text
+  freq   [--min N] [--limit N] [--ignore-case]   word frequency
+  find   <needle> [--ignore-case]               matching lines, numbered
+  len                                          word length distribution
+flags:
+  --min N          words below N occurrences drop (freq)
+  --limit N        only the first N rows print (freq)
+  --ignore-case    fold the corpus to lower case first
+"
+    );
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
+        .args([
+            "--args=freq",
+            "--args=--ignore-case",
+            "--args=--min",
+            "--args=3",
+        ])
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the freq run exits clean");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        r"words 104 distinct 5 min 3
+is            12
+the           10
+a             8
+are           5
+that          3
+"
+    );
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
+        .args(["--args=find", "--args=immutable"])
+        .output()
+        .expect("the binary runs");
+    assert!(out.status.success(), "the find run exits clean");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        r"matches for 'immutable':
+3: Strings are immutable; bindings are immutable by default; mutation is one visible window.
+"
+    );
+    let out = ds()
+        .arg("run")
+        .arg(corpus("real_cli_tool.ds"))
+        .args(["--args=bogus"])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(2), "the unknown command answers 2");
+    assert_eq!(
+        out.stdout,
+        [] as [u8; 0],
+        "the error leg keeps stdout empty"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        r"wordtool: unknown command 'bogus'
+wordtool: text analysis over the embedded corpus
+usage: wordtool <command> [flags] [args]
+commands:
+  help                      this text
+  freq   [--min N] [--limit N] [--ignore-case]   word frequency
+  find   <needle> [--ignore-case]               matching lines, numbered
+  len                                          word length distribution
+flags:
+  --min N          words below N occurrences drop (freq)
+  --limit N        only the first N rows print (freq)
+  --ignore-case    fold the corpus to lower case first
+"
+    );
+}

@@ -1,0 +1,229 @@
+// source: the real-program corpus slice 1 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: a REST fetch client with per-attempt deadline races and transient-class retry: the transport is a recorded per-URL fixture (the net face cannot be driven deterministically from a corpus run), the deadline rides the real timer race, the retry policy distinguishes transient net members from fatal ones, and a nursery probe fetches the plan concurrently with the answers joined in spawn order
+// items:
+// deliver: stage: run
+// scripted_transport: stage: run
+// describe_net: stage: run
+// is_transient: stage: run
+// fetch_once: stage: run
+// fetch_with_retry: stage: run
+// describe_body: stage: run
+// fetch_plan: stage: run
+// status_line: stage: run
+// run_plan: stage: run
+// concurrent_probe: stage: run
+// main: stage: run
+
+## the fetch outcome
+
+enum deliver {
+  fetched { body: string }
+  gave_up { reason: string }
+}
+
+// the exchange's whole answer: the outcome beside its attempt trace (a
+// struct, not a tuple: a union element inside a tuple distributes into a
+// union of tuples the destructuring refuses, a struct field keeps the
+// union whole)
+struct fetch_outcome {
+  d: deliver
+  trace: list[string]
+}
+
+## the recorded transport
+
+// one recorded exchange per (url, attempt): the first attempts answer
+// their failure classes, later ones the recorded body; the real net
+// face is nondeterministic, so the fixture is the transport and the
+// client over it is the real code
+fn scripted_transport(url: string, attempt: int) -> string | net_err {
+  if url == "https://api.ds.dev/orders" {
+    if attempt <= 2 { net_err::refused } else { "{\"orders\":[101,102,103]}" }
+  } else {
+    if url == "https://api.ds.dev/users" {
+      if attempt == 1 { net_err::timeout } else { "{\"users\":[\"ada\",\"bob\"]}" }
+    } else {
+      if url == "https://api.ds.dev/report" {
+        "{\"ok\":true}"
+      } else {
+        if url == "https://api.ds.dev/metrics" {
+          net_err::reset
+        } else {
+          if url == "https://api.ds.dev/health" {
+            "{\"status\":\"ok\"}"
+          } else {
+            net_err::net_other(msg: "no route to host")
+          }
+        }
+      }
+    }
+  }
+}
+
+fn describe_net(e: net_err) -> string {
+  match e {
+    timeout => "server timed out"
+    refused => "connection refused"
+    addr_in_use => "address in use"
+    reset => "connection reset"
+    net_other { msg } => "net failure: ${msg}"
+  }
+}
+
+// the retry policy: the three transient classes retry, the rest fail the
+// fetch at once
+fn is_transient(e: net_err) -> bool {
+  match e {
+    timeout => true
+    refused => true
+    reset => true
+    addr_in_use => false
+    net_other { msg } => false
+  }
+}
+
+## the exchange and the retry
+
+// one exchange: the recorded transport under the real timer race, so a
+// past deadline answers io_err::timed_out at once and a server-side
+// failure answers its own class
+fn fetch_once(url: string, attempt: int, deadline: int) -> string | net_err | io_err::timed_out {
+  // not a bare tail call: the race's re-spanning needs the call's own
+  // position, so the answer binds first and returns second
+  const got = timeout(deadline, () => scripted_transport(url, attempt))
+  got
+}
+
+// the retry loop: transient members and deadline cuts back off (the
+// step growing with the attempt), fatal members give up at once, the
+// budget exhausted gives up with the last reason; the trace keeps one
+// line per attempt so the report shows the policy working
+fn fetch_with_retry(url: string, budget: int, deadline: int, backoff: int) -> fetch_outcome {
+  var trace = list[string]()
+  var attempt = 0
+  var answer: deliver = gave_up("never tried")
+  while attempt < budget {
+    attempt += 1
+    const got = fetch_once(url, attempt, deadline)
+    if got is string {
+      trace.push("attempt ${attempt} delivered ${got.len()} bytes")
+      answer = fetched(got)
+      break
+    } else {
+      if got is timed_out {
+        trace.push("attempt ${attempt} cut by the client deadline")
+        answer = gave_up("request deadline cut")
+        if attempt < budget {
+          sleep(backoff * attempt)
+        } else {}
+      } else {
+        const why = describe_net(got)
+        if is_transient(got) {
+          trace.push("attempt ${attempt} ${why} (transient)")
+          answer = gave_up(why)
+          if attempt < budget {
+            sleep(backoff * attempt)
+          } else {}
+        } else {
+          trace.push("attempt ${attempt} ${why} (fatal)")
+          answer = gave_up(why)
+          break
+        }
+      }
+    }
+  }
+  fetch_outcome { d: answer, trace: trace }
+}
+
+## the report
+
+// the delivered body described at the document level: an object's key
+// face, an array's length, the scalar otherwise
+fn describe_body(body: string) -> string {
+  const doc = parse_json(body)
+  if doc is parse_err { return "unparseable body" }
+  if doc is json_object {
+    const fields = json_as_object(doc)
+    if fields is parse_err { return "unreadable object" }
+    const first = fields.keys().get(0)
+    const head = first.ok((k: string) => k).err((_: none) => "")
+    "json object [${head}]"
+  } else {
+    if doc is json_array {
+      const items = json_as_array(doc)
+      if items is parse_err { return "unreadable array" }
+      "json array of ${items.len()}"
+    } else {
+      "scalar document"
+    }
+  }
+}
+
+// one plan row: the url, the attempt budget, the per-attempt deadline,
+// the backoff step the retry multiplies by the attempt number
+struct fetch_plan {
+  url: string
+  budget: int
+  deadline: int
+  backoff: int
+}
+
+fn status_line(url: string, d: deliver, trace: list[string]) -> string {
+  match d {
+    fetched(b) => "${url}: 200 OK ${b.len()} bytes ${describe_body(b)}"
+    gave_up(r) => "${url}: gave up (${r})"
+  }
+}
+
+fn run_plan(plan: list[fetch_plan]) -> () {
+  var fetched_count = 0
+  var gave_up_count = 0
+  var total_attempts = 0
+  var total_bytes = 0
+  for item in plan {
+    const outcome = fetch_with_retry(item.url, item.budget, item.deadline, item.backoff)
+    println("GET ${item.url} (budget ${item.budget}, deadline ${item.deadline})")
+    for line in outcome.trace {
+      println("  ${line}")
+    }
+    match outcome.d {
+      fetched(b) => {
+        println("  -> 200 OK ${b.len()} bytes, ${describe_body(b)}")
+        fetched_count += 1
+        total_bytes += b.len()
+      }
+      gave_up(r) => {
+        println("  -> gave up (${r})")
+        gave_up_count += 1
+      }
+    }
+    total_attempts += outcome.trace.len()
+  }
+  println("summary: fetched ${fetched_count} gave_up ${gave_up_count} attempts ${total_attempts} bytes ${total_bytes}")
+}
+
+// the same plan fetched concurrently: each child runs its own retry
+// loop and answers its status line, the nursery joining the children in
+// spawn order whatever their completion order was
+fn concurrent_probe(plan: list[fetch_plan]) -> () {
+  const reports = nursery {
+    for item in plan {
+      spawn {
+        const outcome = fetch_with_retry(item.url, item.budget, item.deadline, item.backoff)
+        status_line(item.url, outcome.d, outcome.trace)
+      }
+    }
+  }
+  println("concurrent probe (spawn order):")
+  for r in reports {
+    println("  ${r}")
+  }
+}
+
+## the workload
+
+fn main() -> () {
+  const plan = [fetch_plan { url: "https://api.ds.dev/orders", budget: 4, deadline: 50000000, backoff: 1000000 }, fetch_plan { url: "https://api.ds.dev/users", budget: 4, deadline: 50000000, backoff: 1000000 }, fetch_plan { url: "https://api.ds.dev/report", budget: 4, deadline: 50000000, backoff: 1000000 }, fetch_plan { url: "https://api.ds.dev/metrics", budget: 3, deadline: 50000000, backoff: 1000000 }, fetch_plan { url: "https://api.ds.dev/health", budget: 2, deadline: 0, backoff: 1000000 }, fetch_plan { url: "https://api.ds.dev/legacy", budget: 3, deadline: 50000000, backoff: 1000000 }]
+  run_plan(plan)
+  concurrent_probe(plan)
+}

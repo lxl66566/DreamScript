@@ -1,0 +1,252 @@
+// source: the real-program corpus slice 1 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: a subcommand CLI over the process face: wordtool dispatches its subcommands through args(), parses value flags and boolean flags into one options record, reports word frequency, line search, and length distribution over an embedded corpus, and answers unknown usage with exit(2) on stderr
+// items:
+// opts: stage: run
+// default_opts: stage: run
+// usage: stage: run
+// parse_opts: stage: run
+// is_word_char: stage: run
+// word_chars: stage: run
+// words: stage: run
+// word_count: stage: run
+// count_words: stage: run
+// by_count: stage: run
+// freq_report: stage: run
+// find_report: stage: run
+// len_report: stage: run
+// main: stage: run
+
+## the command line surface
+
+// one invocation's parsed flags: the value flags and the boolean beside
+// the positional rest
+struct opts {
+  min_count: int
+  limit: int
+  ignore_case: bool
+  rest: list[string]
+}
+
+fn default_opts() -> opts {
+  opts { min_count: 1, limit: 0, ignore_case: false, rest: list[string]() }
+}
+
+fn usage() -> string {
+  r"wordtool: text analysis over the embedded corpus
+usage: wordtool <command> [flags] [args]
+commands:
+  help                      this text
+  freq   [--min N] [--limit N] [--ignore-case]   word frequency
+  find   <needle> [--ignore-case]               matching lines, numbered
+  len                                          word length distribution
+flags:
+  --min N          words below N occurrences drop (freq)
+  --limit N        only the first N rows print (freq)
+  --ignore-case    fold the corpus to lower case first"
+}
+
+// the flags after the subcommand, one while pass: the two value flags
+// take the next argv slot, a stray leading dash is a usage error, every
+// other slot is positional; a malformed answer exits 2 on stderr
+fn parse_opts(argv: list[string]) -> opts {
+  var o = default_opts()
+  var i = 0
+  while i < argv.len() {
+    const a = argv.get(i).ok((v: string) => v).err((_: none) => "")
+    if a == "--ignore-case" {
+      o.ignore_case = true
+    } else {
+      if a == "--min" || a == "--limit" {
+        const value = argv.get(i + 1).ok((v: string) => v).err((_: none) => "")
+        const parsed = value.parse_int()
+        if parsed is parse_err {
+          eprintln("wordtool: flag ${a} needs a number, saw '${value}'")
+          exit(2)
+        }
+        if a == "--min" {
+          o.min_count = parsed
+        } else {
+          o.limit = parsed
+        }
+        i += 1
+      } else {
+        if a.len() >= 2 && a.char_at(0).ok((c: char) => c).err((_: none) => '-') == '-' {
+          eprintln("wordtool: unknown flag ${a}")
+          eprintln(usage())
+          exit(2)
+        } else {
+          o.rest.push(a)
+        }
+      }
+    }
+    i += 1
+  }
+  o
+}
+
+## the corpus walk
+
+// letters and the inner hyphen carry words; punctuation, digits, and
+// whitespace drop
+fn is_word_char(c: char) -> bool {
+  const code = code_of(c)
+  (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || c == '-'
+}
+
+fn word_chars(token: string) -> string {
+  var out = ""
+  var i = 0
+  while i < token.len() {
+    const c = token.char_at(i)
+    match c {
+      none => { i = token.len() }
+      ch => {
+        if is_word_char(ch) { out = "${out}${ch}" } else {}
+      }
+    }
+    i += 1
+  }
+  out
+}
+
+// the corpus tokenizes on spaces, every token reduces to its word
+// characters, and the empty results drop
+fn words(text: string) -> list[string] {
+  var out = list[string]()
+  for token in text.split(' ') {
+    out.push(word_chars(token))
+  }
+  out.filter((w) => w != "")
+}
+
+## the reports
+
+struct word_count {
+  word: string
+  count: int
+}
+
+fn count_words(ws: list[string], o: opts) -> list[word_count] {
+  var m = map[string, int]()
+  for w in ws {
+    const n = m.get(w).ok((v: int) => v).err((_: none) => 0)
+    m.set(w, n + 1)
+  }
+  var out = list[word_count]()
+  for k in m.keys() {
+    const n = m.get(k).ok((v: int) => v).err((_: none) => 0)
+    out.push(word_count { word: k, count: n })
+  }
+  out.filter((c) => c.count >= o.min_count)
+}
+
+// count descending, the word breaking ties: one answer whatever the
+// map's entry order was
+fn by_count(a: word_count, b: word_count) -> int {
+  if a.count < b.count {
+    1
+  } else {
+    if b.count < a.count { -1 } else { str_compare(a.word, b.word) }
+  }
+}
+
+fn freq_report(o: opts) -> string {
+  const folded = if o.ignore_case { words(corpus_text()).map((w) => w.to_lower()) } else { words(corpus_text()) }
+  const sorted = count_words(folded, o).sort_by(by_count)
+  const shown = if o.limit > 0 { sorted.take(o.limit) } else { sorted }
+  const header = if o.min_count > 1 {
+    "words ${folded.len()} distinct ${count_words(folded, o).len()} min ${o.min_count}"
+  } else {
+    "words ${folded.len()} distinct ${count_words(folded, o).len()}"
+  }
+  var out = "${header}\n"
+  for c in shown {
+    out = "${out}${c.word.pad_right(14, ' ')}${c.count}\n"
+  }
+  out
+}
+
+fn find_report(needle: string, o: opts) -> string {
+  const want = if o.ignore_case { needle.to_lower() } else { needle }
+  var out = "matches for '${needle}':\n"
+  var hits = 0
+  for pair in corpus_text().split('\n').enumerate() {
+    const (i, line) = pair
+    const hay = if o.ignore_case { line.to_lower() } else { line }
+    match hay.contains(want) {
+      true => {
+        out = "${out}${i + 1}: ${line}\n"
+        hits += 1
+      }
+      _ => {}
+    }
+  }
+  if hits == 0 {
+    out = "${out}(no matches)\n"
+  } else {}
+  out
+}
+
+fn len_report(ws: list[string]) -> string {
+  const ls = ws.map((w) => w.len())
+  if ls.len() == 0 { return "no words" }
+  const total = ls.reduce(0, (a, b) => a + b)
+  const short = ls.filter((l) => l <= 3).len()
+  const mid = ls.filter((l) => l >= 4 && l <= 6).len()
+  const long = ls.filter((l) => l >= 7 && l <= 9).len()
+  const huge = ls.filter((l) => l >= 10).len()
+  "words ${ls.len()} avg ${total / ls.len()} lengths: <=3 ${short} 4-6 ${mid} 7-9 ${long} >=10 ${huge}"
+}
+
+## the embedded corpus
+
+// a fixed passage: the deterministic workload every subcommand reads
+fn corpus_text() -> string {
+  r#"The interpreter runs the program, not the program's shadow.
+A type is a set; a value is a member; a check is set algebra, not ritual.
+Strings are immutable; bindings are immutable by default; mutation is one visible window.
+Errors are values; failure is a union member, never a hidden jump.
+Fibers are cheap, stacks are bounded, and tail calls never grow the stack.
+The tutorial is the contract; the checker is the referee; the VM is the floor.
+Parse, check, lower, run: the pipeline is one pass, and every pass is honest.
+A binding that moves is gone; a value that dies is freed; a claim that fires fires once."#
+}
+
+## the dispatch
+
+fn main() -> () {
+  const argv = args()
+  if argv.len() == 0 {
+    println(usage())
+    return
+  }
+  const cmd = argv.get(0).ok((v: string) => v).err((_: none) => "")
+  if cmd == "help" {
+    println(usage())
+  } else {
+    if cmd == "freq" {
+      const o = parse_opts(argv.drop(1))
+      print(freq_report(o))
+    } else {
+      if cmd == "find" {
+        const o = parse_opts(argv.drop(1))
+        const needle = o.rest.get(0)
+        if needle is none {
+          eprintln("wordtool: find needs a needle")
+          eprintln(usage())
+          exit(2)
+        }
+        print(find_report(needle, o))
+      } else {
+        if cmd == "len" {
+          const o = parse_opts(argv.drop(1))
+          println(len_report(words(corpus_text())))
+        } else {
+          eprintln("wordtool: unknown command '${cmd}'")
+          eprintln(usage())
+          exit(2)
+        }
+      }
+    }
+  }
+}

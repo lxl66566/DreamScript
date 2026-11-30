@@ -79,6 +79,31 @@ fn assert_corpus_clean(file: &str, noise: usize) {
 #[test]
 fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     assert_corpus_clean("box_surface.ds", 0);
+    // zero noise — the real-program corpus slice 1 checks clean under
+    // the ambient (every item run-stage, the data carried as locals of
+    // main or as a fn answer, top-level value consts being outside the
+    // lowering contract)
+    assert_corpus_clean("real_json_csv_clean.ds", 0);
+    // zero noise — the real-program corpus slice 1 checks clean under
+    // the ambient (every item run-stage, the data carried as locals of
+    // main or as a fn answer, top-level value consts being outside the
+    // lowering contract)
+    assert_corpus_clean("real_cli_tool.ds", 0);
+    // zero noise — the real-program corpus slice 1 checks clean under
+    // the ambient (every item run-stage, the data carried as locals of
+    // main or as a fn answer, top-level value consts being outside the
+    // lowering contract)
+    assert_corpus_clean("real_rest_fetcher.ds", 0);
+    // zero noise — the real-program corpus slice 1 checks clean under
+    // the ambient (every item run-stage, the data carried as locals of
+    // main or as a fn answer, top-level value consts being outside the
+    // lowering contract)
+    assert_corpus_clean("real_log_analysis.ds", 0);
+    // zero noise — the real-program corpus slice 1 checks clean under
+    // the ambient (every item run-stage, the data carried as locals of
+    // main or as a fn answer, top-level value consts being outside the
+    // lowering contract)
+    assert_corpus_clean("real_expr_interpreter.ds", 0);
     assert_corpus_clean("types_hybrid.ds", 0);
     assert_corpus_clean("generics_coherent_traits.ds", 2);
     assert_corpus_clean("syntax_ts_heart.ds", 12);

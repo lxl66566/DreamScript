@@ -1,0 +1,662 @@
+// source: the real-program corpus slice 1 (todo card corpus-real-programs, the 2026-11-27 review 5.3)
+// purpose: a small imperative language interpreted end to end: the lexer walks the text char by char into positioned tokens (the two-character operators included), the recursive-descent parser builds statements and expressions with the binary nodes spelled through box (the ruled indirection for recursive payloads), and the evaluator threads an environment map functionally with checked division and located faults (bad character, unexpected token, unknown name, divide by zero)
+// items:
+// bin_op: stage: run
+// expr: stage: run
+// stmt: stage: run
+// fault: stage: run
+// tok: stage: run
+// is_dec_digit: stage: run
+// is_alpha: stage: run
+// read_number: stage: run
+// read_word: stage: run
+// lex: stage: run
+// describe_fault: stage: run
+// node_step: stage: run
+// stmt_step: stage: run
+// block_step: stage: run
+// sym_step: stage: run
+// peek_sym: stage: run
+// mul_op: stage: run
+// add_op: stage: run
+// cmp_op: stage: run
+// parse_paren: stage: run
+// parse_neg: stage: run
+// parse_primary: stage: run
+// parse_level: stage: run
+// parse_mul: stage: run
+// parse_add: stage: run
+// parse_cmp: stage: run
+// expect_sym: stage: run
+// expect_word: stage: run
+// name_step: stage: run
+// expect_name: stage: run
+// parse_block: stage: run
+// expr_semi: stage: run
+// parse_let: stage: run
+// parse_print: stage: run
+// parse_if: stage: run
+// parse_if_tail: stage: run
+// parse_while: stage: run
+// parse_assign: stage: run
+// parse_stmt: stage: run
+// parse_program: stage: run
+// eval_bin: stage: run
+// eval: stage: run
+// exec_stmt: stage: run
+// exec_block: stage: run
+// run_program: stage: run
+// programs: stage: run
+// main: stage: run
+
+## the language
+
+// the grammar's arithmetic and comparison operators
+enum bin_op {
+  op_add
+  op_sub
+  op_mul
+  op_div
+  op_mod
+  op_eq
+  op_ne
+  op_lt
+  op_le
+  op_gt
+  op_ge
+}
+
+// the expression tree: the binary nodes hold their children through box,
+// the recursive payload's ruled indirection; the name node keeps its
+// position for located faults
+enum expr {
+  num { n: int }
+  name { id: string, at: int }
+  bin { op: bin_op, at: int, left: box[expr], right: box[expr] }
+}
+
+// the statement tree: blocks are lists of statements, the recursion
+// riding the list's own indirection
+enum stmt {
+  bind_s { id: string, value: expr }
+  assign_s { id: string, value: expr }
+  print_s { value: expr }
+  if_s { cond: expr, then_b: block, else_b: block }
+  while_s { cond: expr, body: block }
+}
+
+type block = list[stmt]
+
+// the located faults the interpreter answers instead of trapping: a bad
+// character, an unexpected token, an unbound name, a zero divisor
+enum fault {
+  bad_char { at: int, what: char }
+  unexpected { at: int, why: string }
+  unknown_name { at: int, id: string }
+  divide_zero { at: int }
+}
+
+## the lexer
+
+enum tok {
+  tk_num { n: int, at: int }
+  tk_word { w: string, at: int }
+  tk_sym { s: string, at: int }
+}
+
+fn is_dec_digit(c: char) -> bool {
+  const code = code_of(c)
+  code >= 48 && code <= 57
+}
+
+fn is_alpha(c: char) -> bool {
+  const code = code_of(c)
+  (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
+}
+
+// the digits from the offset as one number, the end position beside the
+// value so the caller steps its cursor
+fn read_number(text: string, start: int) -> (int, int) {
+  var n = 0
+  var i = start
+  while true {
+    if i >= text.len() { break }
+    const c = text.char_at(i)
+    if c is none { break }
+    if !(is_dec_digit(c)) { break }
+    n = n * 10 + (code_of(c) - 48)
+    i += 1
+  }
+  (n, i)
+}
+
+// the identifier from the offset: letters open it, letters and digits
+// carry it, the end position riding the answer
+fn read_word(text: string, start: int) -> (string, int) {
+  var w = ""
+  var i = start
+  while true {
+    if i >= text.len() { break }
+    const c = text.char_at(i)
+    if c is none { break }
+    if is_alpha(c) || (i > start && is_dec_digit(c)) {
+      w = "${w}${c}"
+      i += 1
+    } else {
+      break
+    }
+  }
+  (w, i)
+}
+
+// the whole text into positioned tokens: whitespace skipped, numbers
+// and words read whole, the two-character operators first, any other
+// character the located bad_char fault
+fn lex(text: string) -> list[tok] | fault {
+  var out = list[tok]()
+  var i = 0
+  while i < text.len() {
+    const c = text.char_at(i)
+    match c {
+      none => { i = text.len() }
+      ch => {
+        if ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r' {
+          i += 1
+        } else {
+          if is_dec_digit(ch) {
+            const (n, end) = read_number(text, i)
+            out.push(tk_num(n, i))
+            i = end
+          } else {
+            if is_alpha(ch) {
+              const (w, end) = read_word(text, i)
+              out.push(tk_word(w, i))
+              i = end
+            } else {
+              const pair = text.substring(i, i + 2)
+              const two = pair.ok((v: string) => v).err((_: none) => "")
+              if two == "==" || two == "!=" || two == "<=" || two == ">=" {
+                out.push(tk_sym(two, i))
+                i += 2
+              } else {
+                if ch == '+' || ch == '-' || ch == '*' || ch == '/' || ch == '%' || ch == '(' || ch == ')' || ch == '{' || ch == '}' || ch == '=' || ch == '<' || ch == '>' || ch == ';' {
+                  out.push(tk_sym("${ch}", i))
+                  i += 1
+                } else {
+                  return bad_char(i, ch)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+fn describe_fault(f: fault) -> string {
+  match f {
+    bad_char(at, what) => "bad character '${what}' at ${at}"
+    unexpected(at, why) => "unexpected token at ${at}: ${why}"
+    unknown_name(at, id) => "unknown name '${id}' at ${at}"
+    divide_zero(at) => "division by zero at ${at}"
+  }
+}
+
+## the parser
+
+// the parser's threaded answers: the node beside the position past it
+struct node_step {
+  node: expr
+  next: int
+}
+
+struct stmt_step {
+  node: stmt
+  next: int
+}
+
+struct block_step {
+  body: block
+  next: int
+}
+
+struct sym_step {
+  at: int
+  next: int
+}
+
+// the symbol at the position, none over any other token or the end
+fn peek_sym(toks: list[tok], i: int) -> string | none {
+  const t = toks.get(i)
+  match t {
+    none => none
+    tk_num(n, at) => none
+    tk_word(w, at) => none
+    tk_sym(s, at) => s
+  }
+}
+
+// the operator tables the three precedence levels read
+fn mul_op(s: string) -> bin_op | none {
+  if s == "*" { op_mul } else {
+    if s == "/" { op_div } else {
+      if s == "%" { op_mod } else { none }
+    }
+  }
+}
+
+fn add_op(s: string) -> bin_op | none {
+  if s == "+" { op_add } else {
+    if s == "-" { op_sub } else { none }
+  }
+}
+
+fn cmp_op(s: string) -> bin_op | none {
+  var m = map[string, bin_op]()
+  m.set("==", op_eq)
+  m.set("!=", op_ne)
+  m.set("<=", op_le)
+  m.set(">=", op_ge)
+  m.set("<", op_lt)
+  m.set(">", op_gt)
+  m.get(s)
+}
+
+// the parenthesized expression, the parens themselves discarded
+fn parse_paren(toks: list[tok], i: int) -> node_step | fault {
+  const inner = parse_cmp(toks, i + 1)
+  if inner is fault { return inner }
+  const close = expect_sym(toks, inner.next, ")")
+  if close is fault { return close }
+  node_step { node: inner.node, next: close.next }
+}
+
+// unary minus desugars onto the binary node: -e is 0 - e
+fn parse_neg(toks: list[tok], i: int, at: int) -> node_step | fault {
+  const inner = parse_primary(toks, i + 1)
+  if inner is fault { return inner }
+  node_step { node: bin(op: op_sub, at: at, left: box[expr](num(0)), right: box[expr](inner.node)), next: inner.next }
+}
+
+// one primary: a number, a non-keyword name, a parenthesized
+// expression, or a unary minus
+fn parse_primary(toks: list[tok], i: int) -> node_step | fault {
+  const t = toks.get(i)
+  match t {
+    none => unexpected(i, "wanted an expression, saw the end")
+    tk_num(n, at) => node_step { node: num(n), next: i + 1 }
+    tk_word(w, at) => {
+      if w == "let" || w == "print" || w == "if" || w == "else" || w == "while" {
+        unexpected(at, "wanted an expression, saw the keyword '${w}'")
+      } else {
+        node_step { node: name(w, at), next: i + 1 }
+      }
+    }
+    tk_sym(s, at) => {
+      if s == "(" {
+        parse_paren(toks, i)
+      } else {
+        if s == "-" {
+          parse_neg(toks, i, at)
+        } else {
+          unexpected(at, "wanted an expression, saw '${s}'")
+        }
+      }
+    }
+  }
+}
+
+// one precedence level: the level's operator repeated zero or more
+// times over the operand one level tighter, left-associatively (the
+// operand arrives as a captured-lambda value over the position, the
+// tokens riding the closure)
+fn parse_level(toks: list[tok], i: int, ops: fn(string) -> (bin_op | none), operand: fn(int) -> (node_step | fault)) -> node_step | fault {
+  const first = operand(i)
+  if first is fault { return first }
+  var cur = first
+  while true {
+    const sym = peek_sym(toks, cur.next)
+    const op = if sym is none { none } else { ops(sym) }
+    if op is none {
+      break
+    } else {
+      const rhs = operand(cur.next + 1)
+      if rhs is fault { return rhs }
+      cur = node_step { node: bin(op: op, at: cur.next, left: box[expr](cur.node), right: box[expr](rhs.node)), next: rhs.next }
+    }
+  }
+  cur
+}
+
+fn parse_mul(toks: list[tok], i: int) -> node_step | fault {
+  const first = parse_level(toks, i, mul_op, (at) => parse_primary(toks, at))
+  first
+}
+
+fn parse_add(toks: list[tok], i: int) -> node_step | fault {
+  const first = parse_level(toks, i, add_op, (at) => parse_mul(toks, at))
+  first
+}
+
+fn parse_cmp(toks: list[tok], i: int) -> node_step | fault {
+  const first = parse_level(toks, i, cmp_op, (at) => parse_add(toks, at))
+  first
+}
+
+// the wanted symbol at the position, or the located fault
+fn expect_sym(toks: list[tok], i: int, want: string) -> sym_step | fault {
+  const t = toks.get(i)
+  match t {
+    none => unexpected(i, "wanted '${want}', saw the end")
+    tk_num(n, at) => unexpected(at, "wanted '${want}', saw a number")
+    tk_word(w, at) => unexpected(at, "wanted '${want}', saw '${w}'")
+    tk_sym(s, at) => {
+      if s == want {
+        sym_step { at: at, next: i + 1 }
+      } else {
+        unexpected(at, "wanted '${want}', saw '${s}'")
+      }
+    }
+  }
+}
+
+// the wanted word at the position, or the located fault
+fn expect_word(toks: list[tok], i: int, want: string) -> sym_step | fault {
+  const t = toks.get(i)
+  match t {
+    none => unexpected(i, "wanted '${want}', saw the end")
+    tk_num(n, at) => unexpected(at, "wanted '${want}', saw a number")
+    tk_sym(s, at) => unexpected(at, "wanted '${want}', saw '${s}'")
+    tk_word(w, at) => {
+      if w == want {
+        sym_step { at: at, next: i + 1 }
+      } else {
+        unexpected(at, "wanted '${want}', saw '${w}'")
+      }
+    }
+  }
+}
+
+// the name at the position, or the located fault (the let arm's own
+// narrowing over the token union, factored so the frames stay under the
+// 256-slot cap)
+struct name_step {
+  id: string
+  next: int
+}
+
+fn expect_name(toks: list[tok], i: int) -> name_step | fault {
+  const t = toks.get(i)
+  match t {
+    none => unexpected(i, "wanted a name, saw the end")
+    tk_num(n, at) => unexpected(at, "wanted a name, saw a number")
+    tk_sym(s, at) => unexpected(at, "wanted a name, saw '${s}'")
+    tk_word(w, at) => name_step { id: w, next: i + 1 }
+  }
+}
+
+// a brace-delimited block: statements until the closing brace, the
+// statement parser owning the fault
+fn parse_block(toks: list[tok], i: int) -> block_step | fault {
+  const open = expect_sym(toks, i, "{")
+  if open is fault { return open }
+  var body = list[stmt]()
+  var at = open.next
+  while true {
+    const t = toks.get(at)
+    match t {
+      none => { break }
+      tk_sym(s, pos) => {
+        if s == "}" {
+          break
+        } else {
+          const one = parse_stmt(toks, at)
+          if one is fault { return one }
+          body.push(one.node)
+          at = one.next
+        }
+      }
+      _ => {
+        const one = parse_stmt(toks, at)
+        if one is fault { return one }
+        body.push(one.node)
+        at = one.next
+      }
+    }
+  }
+  const close = expect_sym(toks, at, "}")
+  if close is fault { return close }
+  block_step { body: body, next: close.next }
+}
+
+// the expression-then-semicolon tail three statement forms share
+fn expr_semi(toks: list[tok], i: int) -> node_step | fault {
+  const value = parse_cmp(toks, i)
+  if value is fault { return value }
+  const semi = expect_sym(toks, value.next, ";")
+  if semi is fault { return semi }
+  node_step { node: value.node, next: semi.next }
+}
+
+// the let arm: the name slot, the initializer expression, the closing
+// semicolon
+fn parse_let(toks: list[tok], i: int) -> stmt_step | fault {
+  const named = expect_name(toks, i + 1)
+  if named is fault { return named }
+  const eq = expect_sym(toks, named.next, "=")
+  if eq is fault { return eq }
+  const value = expr_semi(toks, eq.next)
+  if value is fault { return value }
+  stmt_step { node: bind_s(id: named.id, value: value.node), next: value.next }
+}
+
+fn parse_print(toks: list[tok], i: int) -> stmt_step | fault {
+  const value = expr_semi(toks, i + 1)
+  if value is fault { return value }
+  stmt_step { node: print_s(value: value.node), next: value.next }
+}
+
+// the if statement: both blocks mandatory, the else word demanded
+// between them (the tail split so the frame stays under the 256-slot
+// cap)
+fn parse_if(toks: list[tok], i: int) -> stmt_step | fault {
+  const cond = parse_cmp(toks, i + 1)
+  if cond is fault { return cond }
+  const then_b = parse_block(toks, cond.next)
+  if then_b is fault { return then_b }
+  parse_if_tail(toks, cond.node, then_b)
+}
+
+fn parse_if_tail(toks: list[tok], cond: expr, then_b: block_step) -> stmt_step | fault {
+  const els = expect_word(toks, then_b.next, "else")
+  if els is fault { return els }
+  const else_b = parse_block(toks, els.next)
+  if else_b is fault { return else_b }
+  stmt_step { node: if_s(cond: cond, then_b: then_b.body, else_b: else_b.body), next: else_b.next }
+}
+
+fn parse_while(toks: list[tok], i: int) -> stmt_step | fault {
+  const cond = parse_cmp(toks, i + 1)
+  if cond is fault { return cond }
+  const body = parse_block(toks, cond.next)
+  if body is fault { return body }
+  stmt_step { node: while_s(cond: cond.node, body: body.body), next: body.next }
+}
+
+fn parse_assign(toks: list[tok], i: int, id: string) -> stmt_step | fault {
+  const eq = expect_sym(toks, i + 1, "=")
+  if eq is fault { return eq }
+  const value = expr_semi(toks, eq.next)
+  if value is fault { return value }
+  stmt_step { node: assign_s(id: id, value: value.node), next: value.next }
+}
+
+// one statement: the dispatch over the opening word
+fn parse_stmt(toks: list[tok], i: int) -> stmt_step | fault {
+  const t = toks.get(i)
+  match t {
+    none => unexpected(i, "wanted a statement, saw the end")
+    tk_num(n, at) => unexpected(at, "wanted a statement, saw a number")
+    tk_sym(s, at) => unexpected(at, "wanted a statement, saw '${s}'")
+    tk_word(w, at) => {
+      match w {
+        "let" => parse_let(toks, i)
+        "print" => parse_print(toks, i)
+        "if" => parse_if(toks, i)
+        "while" => parse_while(toks, i)
+        _ => parse_assign(toks, i, w)
+      }
+    }
+  }
+}
+
+// the whole program: statements to the token stream's end
+fn parse_program(toks: list[tok]) -> block | fault {
+  var body = list[stmt]()
+  var at = 0
+  while true {
+    const t = toks.get(at)
+    if t is none { break }
+    const one = parse_stmt(toks, at)
+    if one is fault { return one }
+    body.push(one.node)
+    at = one.next
+  }
+  body
+}
+
+## the evaluator
+
+// one operator application: the comparisons answer 0 or 1 (the
+// language's condition domain is the ints), the divisor checked so a
+// zero divides as a located fault instead of a VM trap
+fn eval_bin(op: bin_op, at: int, a: int, b: int) -> int | fault {
+  match op {
+    op_add => a + b
+    op_sub => a - b
+    op_mul => a * b
+    op_div => if b == 0 { divide_zero(at) } else { a / b }
+    op_mod => if b == 0 { divide_zero(at) } else { a % b }
+    op_eq => if a == b { 1 } else { 0 }
+    op_ne => if a != b { 1 } else { 0 }
+    op_lt => if a < b { 1 } else { 0 }
+    op_le => if a <= b { 1 } else { 0 }
+    op_gt => if a > b { 1 } else { 0 }
+    op_ge => if a >= b { 1 } else { 0 }
+  }
+}
+
+fn eval(e: expr, env: map[string, int]) -> int | fault {
+  match e {
+    num(n) => n
+    name(id, at) => {
+      const v = env.get(id)
+      match v {
+        none => unknown_name(at, id)
+        n => n
+      }
+    }
+    bin(op, at, left, right) => {
+      const a = eval(left.unbox(), env)
+      if a is fault { return a }
+      const b = eval(right.unbox(), env)
+      if b is fault { return b }
+      eval_bin(op, at, a, b)
+    }
+  }
+}
+
+// one statement: the environment threads through every answer, a fault
+// short-circuits the whole run
+fn exec_stmt(s: stmt, mut env: map[string, int]) -> map[string, int] | fault {
+  match s {
+    bind_s(id, value) => {
+      const v = eval(value, env)
+      if v is fault { return v }
+      env.set(id, v)
+    }
+    assign_s(id, value) => {
+      const v = eval(value, env)
+      if v is fault { return v }
+      env.set(id, v)
+    }
+    print_s(value) => {
+      const v = eval(value, env)
+      if v is fault { return v }
+      println("out: ${v}")
+      env
+    }
+    if_s(cond, then_b, else_b) => {
+      const c = eval(cond, env)
+      if c is fault { return c }
+      if c != 0 {
+        exec_block(then_b, env)
+      } else {
+        exec_block(else_b, env)
+      }
+    }
+    while_s(cond, body) => {
+      var cur = env
+      var go = true
+      while go {
+        const c = eval(cond, cur)
+        if c is fault { return c }
+        if c == 0 {
+          go = false
+        } else {
+          const stepped = exec_block(body, cur)
+          if stepped is fault { return stepped }
+          cur = stepped
+        }
+      }
+      cur
+    }
+  }
+}
+
+fn exec_block(b: block, env: map[string, int]) -> map[string, int] | fault {
+  var cur = env
+  for s in b {
+    const next = exec_stmt(s, cur)
+    if next is fault { return next }
+    cur = next
+  }
+  cur
+}
+
+## the runner
+
+// one program from text to output: lex, parse, execute, and either the
+// program's prints or its located fault
+fn run_program(name: string, text: string) -> () {
+  println("== ${name}")
+  const toks = lex(text)
+  if toks is fault {
+    println("error: ${describe_fault(toks)}")
+    return
+  }
+  const prog = parse_program(toks)
+  if prog is fault {
+    println("error: ${describe_fault(prog)}")
+    return
+  }
+  const final = exec_block(prog, map[string, int]())
+  if final is fault {
+    println("error: ${describe_fault(final)}")
+  } else {}
+}
+
+// the fixed program set: one arithmetic workload and one fault case per
+// error class
+fn programs() -> list[(string, string)] {
+  [("squares", "let total = 0;\nlet i = 1;\nwhile i <= 10 {\n  total = total + i * i;\n  i = i + 1;\n}\nprint total;\nprint -total;\nif total % 2 == 1 {\n  print 1;\n} else {\n  print 0;\n}\nlet a = 3;\nlet b = a * (a + 7) % 5;\nprint a;\nprint b;"), ("countdown", "let n = 5;\nwhile n > 0 {\n  print n;\n  n = n - 1;\n}\nprint n;\nlet ok = 2 < 3;\nprint ok;\nlet miss = 4 >= 9;\nprint miss;"), ("divide", "let x = 10;\nprint x / (x - 10);"), ("unknown", "let x = 1;\nprint y + 1;"), ("typo", "let x = 3 + ;\nprint x;"), ("badchar", "let x = 3 # 4;\nprint x;")]
+}
+
+fn main() -> () {
+  for pair in programs() {
+    const (name, text) = pair
+    run_program(name, text)
+  }
+}
