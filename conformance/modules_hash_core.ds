@@ -1,15 +1,15 @@
 // source: frozen archive catalog 06-modules-tooling (seed corpus)
 // purpose: ds.pkg manifest as the lock, selective and conditional imports, linear sqlite handle binding
 // items:
-// ds-pkg-manifest: stage: unresolved: ds.pkg is manifest syntax parsed by ds-pkg (M7), never ds-parse [H6]
+// ds-pkg-manifest: stage: unresolved: ds.pkg is manifest syntax parsed by ds-pkg (M7), never ds-parse
 // import-std-csv: stage: reject @std exports no name reader
 // import-schema: stage: m7
 // import-fs-conditional: stage: m7
 // sqlite3-open: stage: m7
 // sqlite3-close: stage: m7
-// double-close: stage: reject linear handle consumed by the first close; the second close is use-after-move (checking binds at m7) [C1, C5, H5]
+// double-close: stage: reject linear handle consumed by the first close; the second close is use-after-move (checking binds at m7)
 
-// ds.pkg preserved as the record's reference text: the manifest is the lock, no lockfile anywhere [H6].
+// ds.pkg preserved as the record's reference text: the manifest is the lock, no lockfile anywhere.
 // ds.pkg is manifest syntax, not .ds syntax; it is parsed by ds-pkg (M7), never by ds-parse.
 //   name = "pipeline"
 //   version = "0.4.0"

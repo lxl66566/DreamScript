@@ -8,7 +8,7 @@
 // impl-json-text-int: stage: typecheck
 // impl-json-text-bool: stage: typecheck
 // impl-json-text-list: stage: typecheck
-// impl-json-text-int-bool: stage: reject instance head int | bool intersects the int and bool heads; witness int [B6]
+// impl-json-text-int-bool: stage: reject instance head int | bool intersects the int and bool heads; witness int
 // point: stage: m6
 // schema: stage: m6
 // p1: stage: m6
@@ -16,7 +16,7 @@
 // p: stage: m6
 // js: stage: m6
 
-// 1. polymorphic container API over affine elements [C1, D2]
+// 1. polymorphic container API over affine elements
 struct stack[t] { items: list[t] }
 fn push[t: ~Copyable](s: stack[t], x: t) -> stack[t] {
   stack { items: s.items.cons(x) }
@@ -25,7 +25,7 @@ fn pop[t: ~Copyable](s: stack[t]) -> (stack[t], t?) {
   (stack { items: s.items.tail() }, s.items.first())
 }
 
-// 2. traits with disjoint instance heads [B6]
+// 2. traits with disjoint instance heads
 trait json_text {
   fn spell(self) -> string
 }
@@ -42,7 +42,7 @@ impl json_text for int | bool {
   fn spell(self) -> string { str(self) }
 }
 
-// 3. derive + comptime reflection [G1, G2]
+// 3. derive + comptime reflection
 #[derive(hash, show, to_json, ord)]
 struct point { x: int, y: int }
 fn schema(comptime t: type) -> string {
@@ -53,7 +53,7 @@ fn schema(comptime t: type) -> string {
   s + "}"
 }
 
-// 4. execution: one body per generic fn + evidence words [H3]
+// 4. execution: one body per generic fn + evidence words
 const p1 = point { x: 1, y: 2 }
 const p2 = point { x: 3, y: 4 }
 const p = point { x: p1.x.max(p2.x), y: p1.y.max(p2.y) }

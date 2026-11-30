@@ -126,7 +126,7 @@ fn an_incompatible_union_binding_stays_rejected_at_the_checker() {
         rendered.first().map(String::as_str),
         Some(
             "DS2001 `annotated binding` has type `parse_error | config`, not contained in \
-             `io_error | parse_error` [B2]"
+             `io_error | parse_error`"
         )
     );
 }

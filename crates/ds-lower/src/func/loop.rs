@@ -26,14 +26,14 @@ impl FnLower<'_, '_, '_> {
             return Err(LowerError::unsupported(
                 left.span(),
                 "an assignment place",
-                "places are plain name bindings; field assignment is undecided surface [D2]",
+                "places are plain name bindings; field assignment is undecided surface",
             ));
         };
         let [only] = path.segments.as_slice() else {
             return Err(LowerError::unsupported(
                 left.span(),
                 "an assignment place",
-                "qualified places resolve through modules [G4, M7]",
+                "qualified places resolve through modules",
             ));
         };
         let binder = match self.res().get(only.span) {
@@ -42,7 +42,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     only.span,
                     "an assignment to a top-level binding",
-                    "module-level storage arrives with cross-module state [G4, M7]",
+                    "module-level storage arrives with cross-module state",
                 ))
             },
             _ => {
@@ -571,7 +571,7 @@ impl FnLower<'_, '_, '_> {
             return Err(LowerError::unsupported(
                 span,
                 "a range over non-`int` widths",
-                "only the ambient `int` width lowers this round; conversions are explicit [B7]",
+                "only the ambient `int` width lowers this round; conversions are explicit",
             ));
         }
         let ind = self.temp_word(SlotType::I64)?;

@@ -12,7 +12,7 @@
 // csv_line: stage: run
 // cons_records: stage: run (the stride-aware copy closes, heap-list slice 2026-11-12)
 // record_iteration: stage: run (for-in and contains membership over wider elements, heap-list slice 2026-11-12)
-// reject-mixed: stage: reject the mixed-element literal names the offending item's type (DS2001) [B3]
+// reject-mixed: stage: reject the mixed-element literal names the offending item's type (DS2001)
 // reject-in-membership: stage: reject the `x in xs` spelling refuses range-only (DS2017), `xs.contains(x)` the member spelling
 
 struct page { url: string }

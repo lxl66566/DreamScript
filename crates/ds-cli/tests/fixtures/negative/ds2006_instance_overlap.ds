@@ -1,4 +1,4 @@
-// Two instances of one trait whose heads intersect [B6].
+// Two instances of one trait whose heads intersect.
 
 tag int
 tag bool

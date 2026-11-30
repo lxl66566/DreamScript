@@ -1,4 +1,4 @@
-// The reference's fiber domain [C4b]: a spawned child may neither
+// The reference's fiber domain: a spawned child may neither
 // capture a reference-carrying value nor carry one to another fiber on
 // a channel payload, on the join's answer, or on the nursery's failure
 // payload.

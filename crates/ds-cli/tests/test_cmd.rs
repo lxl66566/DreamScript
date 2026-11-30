@@ -2,8 +2,9 @@
 //! order, `--list` without running, the pinned per-test lines and the
 //! trailing summary, the failing tests' captured output under its
 //! fence (a passing test's output stays swallowed), the exit
-//! discipline (0 all-pass, 1 any failure), and the bare `no tests`
-//! answer on a root without the directory. The script-mode caches ride
+//! discipline (0 all-pass, 1 any failure), the bare `no tests`
+//! answer on a root without the directory, and the required root — a
+//! rootless invocation refuses at the usage gate. The script-mode caches ride
 //! the re-entry: a warm run answers the cold summaries verbatim, the
 //! root and dep-member artifacts serve a package's tests from disk
 //! (the debug observable proves which path each run took), an edit to
@@ -169,6 +170,19 @@ fn a_root_without_tests_answers_bare_no_tests_clean() {
         "no tests\n",
         "one line, nothing else"
     );
+}
+
+#[test]
+fn a_rootless_invocation_refuses_at_the_usage_gate() {
+    let mut command = ds();
+    command.arg("test");
+    let produced = command.output().expect("the binary runs");
+    assert!(
+        !produced.status.success(),
+        "the verb names no target and refuses, never an implicit cwd"
+    );
+    let stderr = String::from_utf8_lossy(&produced.stderr);
+    assert!(stderr.contains("required arguments"), "{stderr}");
 }
 
 #[test]

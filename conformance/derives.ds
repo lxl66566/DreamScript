@@ -9,15 +9,15 @@
 // tone: stage: run
 // render: stage: run
 // main: stage: run
-// eq-cell: stage: reject `==` is universal structural equality and is never derived [B9]
-// mystery-cell: stage: reject a name outside the ruled set names the ruled set [G1]
+// eq-cell: stage: reject `==` is universal structural equality and is never derived
+// mystery-cell: stage: reject a name outside the ruled set names the ruled set
 // hash-cell: stage: run
 // clone-cell: stage: run
 // blank-cell: stage: run
-// cb-cell: stage: reject a function-typed part refuses structural derivation, naming the part [G1, B9]
+// cb-cell: stage: reject a function-typed part refuses structural derivation, naming the part
 // res: stage: typecheck
-// holder: stage: reject a ~Copyable-headed part refuses structural derivation, naming the part [G1, B9]
-// not-data: stage: reject a derive applies only to a struct, enum, or tag declaration [G1]
+// holder: stage: reject a ~Copyable-headed part refuses structural derivation, naming the part
+// not-data: stage: reject a derive applies only to a struct, enum, or tag declaration
 // gen-cell: stage: typecheck a generic struct carries several families in one attribute, every synthesized impl resolving its own uses over the per-family minted spans (the span-dedup fix), staged typecheck with its lowering-door refusal pinned in the ds-lower derive_refusal suite
 // never: stage: typecheck a zero-case enum hosts the trait families' derives over its name-solved empty head, a vacuous instance disjoint from every head (the item 98 hosting round), staged typecheck with its check and lowering doors pinned in the ds-lower derive_refusal suite
 // flip: stage: typecheck a unit-only generic enum carries several families in one attribute, the arms resolving their case atoms over the applied head through per-family minted spans (the item 6 gate narrowing), staged typecheck with its lowering-door refusal pinned in the ds-lower derive_refusal suite
@@ -27,8 +27,8 @@
 // fj-holder: stage: run
 // fj-soft: stage: run
 // fj-turn: stage: run
-// fj-tag: stage: reject a tag declares no members, so no json shape names it [G1]
-// fj-pair: stage: reject a tuple field spells no json read, naming the field [G1]
+// fj-tag: stage: reject a tag declares no members, so no json shape names it
+// fj-pair: stage: reject a tuple field spells no json read, naming the field
 // fj-plain: stage: typecheck
 // fj-plain-holder: stage: reject a nested field whose type carries no from_json member fails at the synthesized call with the standard missing-member diagnostic
 // fj-scalars: stage: run
@@ -37,8 +37,8 @@
 // tj-holder: stage: run
 // tj-soft: stage: run
 // tj-turn: stage: run
-// tj-tag: stage: reject a tag declares no members, so no json shape answers it [G1]
-// tj-pair: stage: reject a tuple field spells no json write, naming the field [G1]
+// tj-tag: stage: reject a tag declares no members, so no json shape answers it
+// tj-pair: stage: reject a tuple field spells no json write, naming the field
 // tj-plain: stage: typecheck
 // tj-plain-holder: stage: reject a nested field whose type carries no to_json member fails at the synthesized call with the standard missing-member diagnostic
 // tj-scalars: stage: run

@@ -13,7 +13,7 @@ The `ds` binary (from the DreamScript repository) on `PATH`, or the `dreamscript
 - `DreamScript: Run File` — `ds run <active .ds file>` in a shared terminal.
 - `DreamScript: Dev File` — `ds dev <active .ds file>` (watch, recompile, swap).
 - `DreamScript: Start REPL` — `ds repl` in the first workspace folder.
-- `DreamScript: Run Package Tests` — `ds test` in the first workspace folder.
+- `DreamScript: Run Package Tests` — `ds test .` in the first workspace folder.
 
 ## Development
 

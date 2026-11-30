@@ -1,4 +1,4 @@
-// An `as` selection naming no impl the trait carries [B6]: the named
+// An `as` selection naming no impl the trait carries: the named
 // impl answers only its own slot, and no impl carries `slow`.
 
 tag int

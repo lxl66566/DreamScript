@@ -23,7 +23,7 @@ impl counter {
 impl timer { fn peek(self) -> int { 2 } }
 
 // the two owners share the method name; each dot-call selects its own
-// owner's signature [F3]
+// owner's signature
 fn use_both(c: counter, t: timer) -> int {
   c.peek() + t.peek()
 }

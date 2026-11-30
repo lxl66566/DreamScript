@@ -8,15 +8,15 @@
 // open-handle: stage: typecheck
 // drop-handle: stage: typecheck
 // close-handle: stage: typecheck
-// moved-then-used: stage: reject `h` was moved by the first close_handle and used again by the second (DS3001) [C1]
-// moved-across-arms: stage: reject the `ready` arm moves `h` and the tail expression uses it after the match (DS3001) [C1]
-// moved-in-loop: stage: reject `h` is moved again on every iteration of the while loop (DS3001) [C1]
-// plain: stage: reject deinit on a struct without the `~Copyable` marker (DS3004) [C5]
+// moved-then-used: stage: reject `h` was moved by the first close_handle and used again by the second (DS3001)
+// moved-across-arms: stage: reject the `ready` arm moves `h` and the tail expression uses it after the match (DS3001)
+// moved-in-loop: stage: reject `h` is moved again on every iteration of the while loop (DS3001)
+// plain: stage: reject deinit on a struct without the `~Copyable` marker (DS3004)
 // slot: stage: typecheck
 // open-slot: stage: typecheck
-// param-moved-then-used: stage: reject a `move`-mode parameter is consumed by the first close_handle and used again by the second (DS3001) [C1, C2]
-// projection-moved-then-used: stage: reject the first `s.inner` projection consumes `s` and the second uses it again (DS3001) [C1]
-// captured-var-then-used: stage: reject the lambda moved `n` into its capture block and the tail reads it after the construction (DS3001) [C1, the 2026-11-25 affine-closure ruling]
+// param-moved-then-used: stage: reject a `move`-mode parameter is consumed by the first close_handle and used again by the second (DS3001)
+// projection-moved-then-used: stage: reject the first `s.inner` projection consumes `s` and the second uses it again (DS3001)
+// captured-var-then-used: stage: reject the lambda moved `n` into its capture block and the tail reads it after the construction (DS3001, the 2026-11-25 affine-closure ruling)
 
 tag bool
 

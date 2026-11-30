@@ -10,7 +10,7 @@
 // unit_box: stage: typecheck
 // unit_word: stage: typecheck
 // unit_alias: stage: typecheck
-// reject-union-destructure: stage: reject a destructuring declaration over a union binds unproven members (DS2001) [B3, F4]
+// reject-union-destructure: stage: reject a destructuring declaration over a union binds unproven members (DS2001)
 
 fn pair_of(host: string, port: int) -> (string, int) {
   const t = (host, port)

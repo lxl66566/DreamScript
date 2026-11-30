@@ -2,7 +2,7 @@
 // set algebra (a generic head is one opaque atom), but the instantiation
 // probe grounds `list[t]` at `int` and both impls serve `list[int]`: the
 // overlap is rejected at the later declaration with the shared
-// instantiation as the witness [B6].
+// instantiation as the witness.
 
 tag int
 tag string

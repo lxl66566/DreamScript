@@ -228,7 +228,7 @@ impl FnLower<'_, '_, '_> {
                         return Err(LowerError::unsupported(
                             name.span,
                             "a dot-call past a capability parameter",
-                            "only the first data parameter feeds the dot position [F3]",
+                            "only the first data parameter feeds the dot position",
                         ));
                     }
                     // The receiver fallback: a free fn

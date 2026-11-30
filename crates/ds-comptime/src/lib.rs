@@ -1702,7 +1702,7 @@ fn fence_diagnostic(error: &LoadError, fns: &[ComptimeFn], sites: &[CallSite]) -
                 ErrorCode::ComptimeFenceRefusal,
                 format!(
                     "this comptime function calls the world surface (`{capability}`); the \
-                     comptime fence refuses world-touching calls as compile errors [G1]"
+                     comptime fence refuses world-touching calls as compile errors"
                 ),
             )
             .with_primary(primary, "the comptime function")
@@ -1723,7 +1723,7 @@ fn fence_diagnostic(error: &LoadError, fns: &[ComptimeFn], sites: &[CallSite]) -
                 format!(
                     "this comptime function calls the world surface (`{row}`: the call parks the \
                      calling fiber against the clock); the comptime fence refuses world-touching \
-                     calls as compile errors [G1]"
+                     calls as compile errors"
                 ),
             )
             .with_primary(

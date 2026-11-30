@@ -1,4 +1,4 @@
-// A call-form name present in both namespaces [F9]: the struct and the
+// A call-form name present in both namespaces: the struct and the
 // function share `page`; the call is an ambiguity error, never a
 // priority search. A tag beside the fn coexists since F9.5 — the call
 // form always means the fn — so the residual class is the constructor

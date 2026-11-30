@@ -1,4 +1,4 @@
-// The read-only reference place [C4b]: an assignment, a store
+// The read-only reference place: an assignment, a store
 // descending into the element, and a `mut`-receiving member call each
 // root their write at the reference's own deref, behind the read-side
 // grant.

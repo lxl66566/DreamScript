@@ -1,4 +1,4 @@
-// `?` propagates a member the written return union does not contain [E4].
+// `?` propagates a member the written return union does not contain.
 
 tag string
 tag wire_err

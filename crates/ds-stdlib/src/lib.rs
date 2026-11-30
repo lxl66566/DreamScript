@@ -589,7 +589,7 @@ mod tests {
         );
         assert!(
             package.lookup_value("map").is_some(),
-            "the value namespace holds the map transform [F9]"
+            "the value namespace holds the map transform"
         );
     }
 

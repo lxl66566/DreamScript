@@ -113,7 +113,7 @@ function registerTerminalCommands(
       send(['repl']);
     }),
     vscode.commands.registerCommand('dreamscript.test', () => {
-      send(['test']);
+      send(['test', '.']);
     }),
   );
 }

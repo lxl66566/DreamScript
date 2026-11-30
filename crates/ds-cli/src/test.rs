@@ -6,7 +6,11 @@
 //! deliberate nonzero `exit(code)` fails it with its output shown under
 //! a fence — the trailing summary line closes the run, and the exit is
 //! 0 when all passed and 1 otherwise. A root without `tests/` answers a
-//! bare `no tests`, exit 0. Each re-entry consults the script-mode
+//! bare `no tests`, exit 0. The root argument is required — a verb that
+//! names no target has nothing to test, and it refuses with the usage
+//! diagnostic rather than answering over an implicit cwd (the convention
+//! every target-taking subcommand serves; `ds check`'s files and `ds
+//! info`'s target the same). Each re-entry consults the script-mode
 //! caches under the same keys a `ds run` of the same graph composes —
 //! the root artifact keyed on the composed member identity beside the
 //! graph's dep identities and artifact pins, the walk's dep-member
@@ -34,8 +38,8 @@ use crate::{package, run, run_cache::RunCache};
 /// re-entry.
 #[derive(Debug, Args)]
 pub struct TestArgs {
-    /// Package root directory holding the `tests/` scripts
-    #[arg(default_value = ".")]
+    /// Package root directory holding the `tests/` scripts (required:
+    /// the verb tests the root it is given, never an implicit cwd)
     root: PathBuf,
     /// Print the discovered tests, run nothing
     #[arg(long)]

@@ -636,7 +636,7 @@ impl<'a> FnLower<'a, '_, '_> {
             return Err(LowerError::unsupported(
                 span,
                 "a type-application constructor",
-                "only the collection types construct by type application [B3]",
+                "only the collection types construct by type application",
             ));
         }
         if !args.is_empty() {

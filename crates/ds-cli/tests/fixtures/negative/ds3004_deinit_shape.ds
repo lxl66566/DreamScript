@@ -1,4 +1,4 @@
-// Deinit shape rules [C5]: a `deinit` outside a `~Copyable`
+// Deinit shape rules: a `deinit` outside a `~Copyable`
 // declaration, and a second `deinit` on one struct.
 
 tag int

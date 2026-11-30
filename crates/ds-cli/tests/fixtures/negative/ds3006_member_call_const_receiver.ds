@@ -1,4 +1,4 @@
-// One const-receiver rejection through the member tier [D2, C3]: a
+// One const-receiver rejection through the member tier: a
 // `mut self` trait member passes the same exclusivity gate as the
 // free-function spelling of the window.
 

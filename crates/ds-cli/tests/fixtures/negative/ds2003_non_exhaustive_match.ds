@@ -1,4 +1,4 @@
-// A match whose arms cover only part of the scrutinee union [F4].
+// A match whose arms cover only part of the scrutinee union.
 
 tag a
 tag b

@@ -1,4 +1,4 @@
-// Two traits, both satisfied: the dot-call is truly ambiguous [F3].
+// Two traits, both satisfied: the dot-call is truly ambiguous.
 
 tag int
 trait show {

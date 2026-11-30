@@ -1,4 +1,4 @@
-// A dot-call with no instance for the receiver [B6].
+// A dot-call with no instance for the receiver.
 
 tag int
 trait show {

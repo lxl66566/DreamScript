@@ -10,7 +10,7 @@
 // fetch_all: stage: typecheck
 // with_retry: stage: typecheck
 // main: stage: typecheck
-// v2-handler: stage: unresolved: user-defined handlers are a v2 additive escape hatch [E1], not parsed in v1
+// v2-handler: stage: unresolved: user-defined handlers are a v2 additive escape hatch, not parsed in v1
 
 type url = string
 struct page { url: url, body: string }
@@ -95,5 +95,5 @@ fn main() -> () | net_err {
   print("total: ${str(pages.map((p) => p.body.len()).reduce(0, (a, b) => a + b))}")
 }
 
-// v2, additive with no migration, user handlers for final/tail-resumptive effects only [E1]:
+// v2, additive with no migration, user handlers for final/tail-resumptive effects only:
 // with handler { op ask() => resume(42) }

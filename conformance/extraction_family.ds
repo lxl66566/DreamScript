@@ -13,7 +13,7 @@
 // matched_missing: stage: run
 // reworded: stage: run
 // main: stage: run
-// plain_receiver: stage: reject unwrap_or over a receiver without the none member names the receiver type [E4]
+// plain_receiver: stage: reject unwrap_or over a receiver without the none member names the receiver type
 
 enum parse_error { missing_field(string) }
 

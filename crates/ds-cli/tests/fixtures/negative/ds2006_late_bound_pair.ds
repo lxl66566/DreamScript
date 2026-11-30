@@ -2,7 +2,7 @@
 // bounds, so no declaration-time probe can reject the pair; the later
 // `shows for int` then makes both serve `list[int]`. The package-level
 // coherence pass re-solves the closed instance environment after every
-// impl declares and reports the overlap at the later declaration [B6].
+// impl declares and reports the overlap at the later declaration.
 
 tag int
 tag string

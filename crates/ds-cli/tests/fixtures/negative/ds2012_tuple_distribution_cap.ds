@@ -1,4 +1,4 @@
-// The tuple distribution cap [B3]: both surface routes into the tuple
+// The tuple distribution cap: both surface routes into the tuple
 // solver render DS2012, not silent inference fallbacks.
 
 tag a

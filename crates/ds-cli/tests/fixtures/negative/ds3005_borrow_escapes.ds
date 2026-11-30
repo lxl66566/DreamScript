@@ -1,4 +1,4 @@
-// One borrowed-parameter escape [C2]: a `~Copyable` window's value
+// One borrowed-parameter escape: a `~Copyable` window's value
 // returns out of its call, which would hand the caller a second
 // ownership of one value — the escape rejects at the return.
 

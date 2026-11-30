@@ -352,7 +352,7 @@ impl FnLower<'_, '_, '_> {
             lhs,
             span,
             "a float wrapping operand",
-            "wrapping operators are integer-only; floats are IEEE [B7]",
+            "wrapping operators are integer-only; floats are IEEE",
         )
     }
 
@@ -369,7 +369,7 @@ impl FnLower<'_, '_, '_> {
             lhs,
             span,
             "a float shift or bitwise operand",
-            "shift and bitwise operators are integer-only [B7]",
+            "shift and bitwise operators are integer-only",
         )
     }
 
@@ -568,7 +568,7 @@ impl FnLower<'_, '_, '_> {
             return Err(LowerError::unsupported(
                 span,
                 "a range membership over non-`int` widths",
-                "only the ambient `int` width lowers this round; conversions are explicit [B7]",
+                "only the ambient `int` width lowers this round; conversions are explicit",
             ));
         }
         let miss = self.label();
@@ -1294,7 +1294,7 @@ impl FnLower<'_, '_, '_> {
                 return Err(LowerError::unsupported(
                     span,
                     "a wrapping negation",
-                    "wrapping operators are integer-only; floats are IEEE [B7]",
+                    "wrapping operators are integer-only; floats are IEEE",
                 ))
             },
         };

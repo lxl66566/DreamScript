@@ -1,6 +1,6 @@
 // A trait impl member whose return is inferred diverges from the trait
 // member's declared return: the body's checked tail type must agree with
-// the registered signature, exactly as a written return would [B6].
+// the registered signature, exactly as a written return would.
 
 tag int
 tag string

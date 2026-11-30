@@ -1,4 +1,4 @@
-// One const-receiver rejection [D2, C3]: a `mut` window's exclusivity
+// One const-receiver rejection: a `mut` window's exclusivity
 // is by spelling, so the const binding feeding it rejects.
 
 tag int

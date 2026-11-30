@@ -11,8 +11,8 @@
 // kv: stage: run
 // same: stage: run
 
-// the json value family: the ambient's own enum [B3] (payloaded cases
-// minted by one enum), whose parse_json names it [G4]
+// the json value family: the ambient's own enum (payloaded cases
+// minted by one enum), whose parse_json names it
 
 // the config error family: one bare case and one payload case; case
 // names enter the tag namespace, so `int | missing | bad_port` is a set
