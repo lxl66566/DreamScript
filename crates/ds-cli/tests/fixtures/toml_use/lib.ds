@@ -1,0 +1,76 @@
+// The toml derive producer fixture: declarations deriving the
+// to_toml/from_toml pair over the toml driver's document type — the
+// flat struct, the nested struct with an optional field and a list,
+// the enum with unit and payloaded cases, and the struct carrying the
+// enum so the enum round trips through TOML text (a lone unit case
+// encodes as a bare string, and TOML's top level is a table alone).
+// The two round fns spell the enum legs inside this package: a linked
+// enum's payloaded cases are neither constructible nor matchable at a
+// consumer, so the payloaded leg's assertions live here while the
+// consumer drives them.
+
+import @toml (toml, parse_toml, to_toml)
+
+#[derive(to_toml, from_toml)]
+pub struct thing {
+  n: int
+  label: string
+}
+
+#[derive(to_toml, from_toml)]
+pub struct shell {
+  inner: thing
+  xs: list[int]
+  f: float
+  on: bool
+  extra: string?
+}
+
+#[derive(to_toml, from_toml)]
+pub enum turn {
+  left
+  right
+  spin { times: int }
+}
+
+#[derive(to_toml, from_toml)]
+pub struct run {
+  pick: turn
+  note: string
+}
+
+fn run_round(r: run) -> string {
+  const w = to_toml(run.to_toml(r))
+  match w {
+    parse_err { pos } => "w_err${pos}"
+    text => {
+      const back = parse_toml(text)
+      match back {
+        parse_err { pos } => "r_err${pos}"
+        d => {
+          const dec = run.from_toml(d)
+          match dec {
+            parse_err { pos } => "d_err${pos}"
+            back2 => {
+              match back2.pick {
+                left => "left${back2.note}"
+                right => "right${back2.note}"
+                spin { times } => "spin${times}${back2.note}"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+/// The unit case's full round trip through the writer and reader.
+pub fn enum_unit_round() -> string {
+  run_round(run { pick: left, note: "u" })
+}
+
+/// The payloaded case's full round trip through the writer and reader.
+pub fn enum_spin_round() -> string {
+  run_round(run { pick: spin(times: 3), note: "s" })
+}
