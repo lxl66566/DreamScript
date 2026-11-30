@@ -94,6 +94,9 @@ pub use ambient_dsi::{ambient_dsi, ambient_effect_names, ambient_linearity};
 #[cfg(feature = "ast-serde")]
 pub use ds_dsi::{PrefixDsiError, ServedPrefix};
 
+mod std_identity;
+pub use std_identity::{STD_MEMBER_IDENTITY, STD_PACKAGE_VERSION};
+
 /// The world-capability attribution, built once per process.
 static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
     WorldCaps::new()
@@ -395,16 +398,14 @@ pub fn std_package() -> ds_pkg::Package {
 }
 
 /// The default @std bundle's member identity — the dep hash a dep list
-/// records for the reserved package, answered through the one fold the
-/// load walk itself uses, over [`std_package`]'s own members so a new
-/// bundle member re-keys this pin in the same edit that adds it. A test
-/// seam, not library API.
+/// records for the reserved package, the generated constant the drift
+/// gate pins against [`std_package`]'s own fold so a new bundle member
+/// re-keys it in the same edit that adds it. A test seam, not library
+/// API.
 #[doc(hidden)]
 #[must_use]
 pub fn std_member_identity() -> Hash128 {
-    std_package()
-        .member_identity()
-        .expect("the default bundle's members fold")
+    STD_MEMBER_IDENTITY
 }
 
 /// The checked-in ambient dsmod artifact: a 16-byte build-identity
@@ -761,6 +762,34 @@ mod tests {
                 .iter()
                 .any(|diag| diag.message.contains("`trap` is already defined")),
             "the redeclaration collides with the ambient's name: {diags:?}"
+        );
+    }
+
+    /// The generated default-bundle facts must match a fresh fold of the
+    /// bundle: a member's text edit, a member list change, or a version
+    /// bump fails here until `cargo run -p ds-stdlib --example
+    /// gen-std-identity` regenerates them. A drifted identity re-keys
+    /// every dep row and every cache key that folds one.
+    #[test]
+    fn the_identity_matches_a_fresh_fold() {
+        let package = std_package();
+        assert_eq!(
+            STD_MEMBER_IDENTITY,
+            package
+                .member_identity()
+                .expect("the default bundle's members fold"),
+            "the bundle's member identity drifted; regenerate with `cargo run -p ds-stdlib \
+             --example gen-std-identity`"
+        );
+        let version = package
+            .manifest(ds_diag::FileId::new(0))
+            .expect("the default bundle's manifest parses")
+            .version;
+        assert_eq!(
+            STD_PACKAGE_VERSION,
+            version.to_string(),
+            "the bundle's version drifted; regenerate with `cargo run -p ds-stdlib --example \
+             gen-std-identity`"
         );
     }
 

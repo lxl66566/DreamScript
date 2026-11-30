@@ -17,10 +17,47 @@ impl Objects {
 
     /// Allocates a fresh list over `elems` at an explicit element stride
     /// (the copy natives carrying a source list's stride; `elems` empty
-    /// keeps stride 0 whatever the caller passes).
+    /// keeps stride 0 whatever the caller passes). The payload's
+    /// holds-a-`Ref` fact is derived here, on the one walk the general
+    /// door pays; a copy door that already knows it from its source names
+    /// it through [`Objects::alloc_list_strided_holding`].
     pub fn alloc_list_strided(&mut self, elems: Vec<Value>, stride: usize) -> u32 {
+        let holds_ref = span_holds_ref(&elems);
+        self.alloc_list_strided_holding(elems, stride, holds_ref)
+    }
+
+    /// Allocates a fresh list over `elems` at an explicit element stride
+    /// with the caller's holds-a-`Ref` fact: the copy doors inherit it
+    /// from the span they copied, so a copy never scans for what its
+    /// source already recorded. `holds_ref` must be `true` whenever
+    /// `elems` holds a `Ref` word — a `false` there leaves the stored
+    /// counts unreleased.
+    pub fn alloc_list_strided_holding(
+        &mut self,
+        elems: Vec<Value>,
+        stride: usize,
+        holds_ref: bool,
+    ) -> u32 {
         let stride = if elems.is_empty() { 0 } else { stride };
-        self.alloc(Object::List(ListData { elems, stride }))
+        self.alloc(Object::List(ListData {
+            elems,
+            stride,
+            holds_ref,
+        }))
+    }
+
+    /// Whether list object `obj`'s element span holds at least one `Ref`
+    /// word: the copy doors read it to inherit the fact instead of
+    /// scanning the span they are about to copy.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live list object.
+    pub fn list_holds_ref(&self, obj: u32) -> Result<bool, Trap> {
+        match self.payload_of(obj) {
+            Some(Object::List(data)) => Ok(data.holds_ref),
+            _ => Err(Trap::UnknownObject { obj }),
+        }
     }
 
     /// Appends one element — its whole inline word span — onto a list
@@ -58,12 +95,15 @@ impl Objects {
         // the acquire happens before the store: a bogus element reference
         // leaves the list untouched (a foreign element word queues, so
         // the owning heap takes the list's count)
-        for value in words {
-            if let Value::Ref(word) = value {
-                if word.fiber() == self.owner {
-                    self.inc(word.id())?;
-                } else {
-                    self.pending.push_back(ForeignOp::Inc(*word));
+        let incoming = span_holds_ref(words);
+        if incoming {
+            for value in words {
+                if let Value::Ref(word) = value {
+                    if word.fiber() == self.owner {
+                        self.inc(word.id())?;
+                    } else {
+                        self.pending.push_back(ForeignOp::Inc(*word));
+                    }
                 }
             }
         }
@@ -72,6 +112,7 @@ impl Objects {
                 if data.elems.is_empty() {
                     data.stride = words.len();
                 }
+                data.holds_ref |= incoming;
                 data.elems.extend_from_slice(words);
             },
             _ => return Err(Trap::UnknownObject { obj }),
@@ -119,18 +160,22 @@ impl Objects {
                 given: words.len(),
             });
         }
-        for value in words {
-            if let Value::Ref(word) = value {
-                if word.fiber() == self.owner {
-                    self.inc(word.id())?;
-                } else {
-                    self.pending.push_back(ForeignOp::Inc(*word));
+        let incoming = span_holds_ref(words);
+        if incoming {
+            for value in words {
+                if let Value::Ref(word) = value {
+                    if word.fiber() == self.owner {
+                        self.inc(word.id())?;
+                    } else {
+                        self.pending.push_back(ForeignOp::Inc(*word));
+                    }
                 }
             }
         }
         let old = match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
                 let at = at * stride;
+                data.holds_ref |= incoming;
                 let old = data.elems[at..at + stride].to_vec();
                 data.elems[at..at + stride].copy_from_slice(words);
                 old
@@ -234,12 +279,15 @@ impl Objects {
                 given: words.len(),
             });
         }
-        for value in words {
-            if let Value::Ref(word) = value {
-                if word.fiber() == self.owner {
-                    self.inc(word.id())?;
-                } else {
-                    self.pending.push_back(ForeignOp::Inc(*word));
+        let incoming = span_holds_ref(words);
+        if incoming {
+            for value in words {
+                if let Value::Ref(word) = value {
+                    if word.fiber() == self.owner {
+                        self.inc(word.id())?;
+                    } else {
+                        self.pending.push_back(ForeignOp::Inc(*word));
+                    }
                 }
             }
         }
@@ -248,6 +296,7 @@ impl Objects {
                 if data.elems.is_empty() {
                     data.stride = words.len();
                 }
+                data.holds_ref |= incoming;
                 let start = at * data.stride;
                 data.elems.splice(start..start, words.iter().copied());
             },
@@ -294,6 +343,9 @@ impl Objects {
     /// [`Trap::ElementStride`] when two non-empty operands' strides
     /// disagree.
     pub fn concat_lists(&mut self, lhs: u32, rhs: u32) -> Result<u32, Trap> {
+        // both operands' facts are already recorded: the join inherits them
+        // instead of scanning the buffer it just built
+        let holds_ref = self.list_holds_ref(lhs)? || self.list_holds_ref(rhs)?;
         let ((front, front_s), (back, back_s)) = (self.list_parts(lhs)?, self.list_parts(rhs)?);
         let stride = match (front_s, back_s) {
             (0, s) | (s, 0) => s,
@@ -313,12 +365,14 @@ impl Objects {
         elems.extend_from_slice(back);
         // the acquires run over the joined buffer before it moves into the
         // payload: both operands stay owned by their own lists
-        for value in &elems {
-            if let Value::Ref(word) = *value {
-                self.acquire_stored(word);
+        if holds_ref {
+            for value in &elems {
+                if let Value::Ref(word) = *value {
+                    self.acquire_stored(word);
+                }
             }
         }
-        Ok(self.alloc_list_strided(elems, stride))
+        Ok(self.alloc_list_strided_holding(elems, stride, holds_ref))
     }
 
     /// The element words of list object `obj` and its per-element stride:

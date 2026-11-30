@@ -323,6 +323,8 @@ fn the_entry_boundary_checks_host_arguments_in_both_profiles() {
 #[cfg(not(feature = "relaxed-slots"))]
 #[test]
 fn the_checked_profile_traps_hand_assembled_slot_abuse() {
+    use ds_vm::abi::{Inst, RcOp};
+
     // a read past the layout's last slot
     let abused = def("abuse_read", &[I64, I64], 1, 0, vec![], &[
         Uop::Funcf { frame_slots: 2 },
@@ -375,5 +377,32 @@ fn the_checked_profile_traps_hand_assembled_slot_abuse() {
             })
         ),
         "the checked profile traps the wrong-type write: {got:?}"
+    );
+
+    // a counted read past the layout's last slot: install admits every RC
+    // operand byte, so the dispatcher's bounds check is the trap
+    let rc_abuse = FunctionDef {
+        name: "abuse_rc".into(),
+        layout: FrameLayout::new(vec![I64, I64], 1, 0).expect("valid fixture layout"),
+        pool: vec![],
+        code: assemble(&[
+            Inst::Uop(Uop::Funcf { frame_slots: 2 }),
+            Inst::Rc(RcOp::Dec { src: 5 }), // slot 5 is out of range
+            Inst::Uop(Uop::Ret { src: 0 }),
+        ])
+        .expect("fixture body encodes"),
+    };
+    let mut reg = ModuleRegistry::new();
+    reg.install(
+        ModuleVersion::new("abuse_rc", vec![rc_abuse]).expect("validate_body admits the body"),
+    );
+    let mut vm = Vm::new(reg);
+    assert_eq!(
+        vm.run("abuse_rc", "abuse_rc", &[Value::I64(1)]),
+        Err(Trap::SlotOutOfRange {
+            slot: 5,
+            frame_slots: 2
+        }),
+        "the checked profile traps the out-of-range counted read"
     );
 }

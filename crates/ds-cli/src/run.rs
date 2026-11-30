@@ -152,20 +152,12 @@ pub(crate) fn run_test_entry(
 ) -> Result<ExitCode> {
     let signals = ShutdownWatch::install()?;
     let name = module.name().to_owned();
-    let functions: Vec<String> = module
-        .functions()
-        .iter()
-        .map(|function| function.name().to_owned())
-        .collect();
+    let function_count = module.functions().len();
     // the walk persists no dep `.dsi`: the test fold keys over the
     // session shape, so the prefix tier's readers (whose probes fold
     // the package shape) would never serve those files
-    let vm = install_package_root(module, graph, cache, None, &name, functions.len())?;
-    let mut prepared = PreparedRun {
-        vm,
-        name,
-        functions,
-    };
+    let vm = install_package_root(module, graph, cache, None, &name, function_count)?;
+    let mut prepared = PreparedRun { vm, name };
     prepared.vm.set_argv(Vec::new());
     // the test host asks for no bridge: the driver where one answers,
     // the blocking natives where none does
@@ -202,11 +194,12 @@ fn source_or_module(path: &Path) -> Result<FileKind> {
 }
 
 /// One run prepared for execution: the VM holding the installed module
-/// and the module's name and function names.
+/// and the module's name. The installed registry is the function table's
+/// one home, so a run that must name the entry's alternatives reads them
+/// there instead of cloning every name up front.
 struct PreparedRun {
     vm: Vm,
     name: String,
-    functions: Vec<String>,
 }
 
 /// The existing dsmod path: validated read and install. The file is the
@@ -272,11 +265,7 @@ fn run_linked_artifact(args: &RunArgs, module: Module) -> Result<PreparedRun> {
         .collect();
     let cache = RunCache::discover_shared(!args.no_cache, bare_ambient_identity(&deps));
     let name = module.name().to_owned();
-    let functions: Vec<String> = module
-        .functions()
-        .iter()
-        .map(|function| function.name().to_owned())
-        .collect();
+    let function_count = module.functions().len();
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
@@ -302,12 +291,8 @@ fn run_linked_artifact(args: &RunArgs, module: Module) -> Result<PreparedRun> {
     if let Some(error) = failed.into_inner() {
         return Err(error);
     }
-    walk.map_err(|error| install_error(&name, functions.len(), &error))?;
-    Ok(PreparedRun {
-        vm,
-        name,
-        functions,
-    })
+    walk.map_err(|error| install_error(&name, function_count, &error))?;
+    Ok(PreparedRun { vm, name })
 }
 
 /// One bare artifact walk demand beyond the shared tier: the checked-in
@@ -358,21 +343,13 @@ fn unserved_dep_error(name: &str, cache: &RunCache, dep: &str, linked: Hash128) 
 /// platform — the dsmod path's rule, and the cache hit path's.
 fn install_module(module: Module) -> Result<PreparedRun> {
     let name = module.name().to_owned();
-    let functions: Vec<String> = module
-        .functions()
-        .iter()
-        .map(|function| function.name().to_owned())
-        .collect();
+    let function_count = module.functions().len();
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
     vm.install_dsmod(module)
-        .map_err(|error| install_error(&name, functions.len(), &error))?;
-    Ok(PreparedRun {
-        vm,
-        name,
-        functions,
-    })
+        .map_err(|error| install_error(&name, function_count, &error))?;
+    Ok(PreparedRun { vm, name })
 }
 
 /// The source path: a package-shaped root (a `ds.pkg` beside the source)
@@ -452,7 +429,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     );
     let compiled = package::compile_root(&args.file, graph, script, Some(&prefix), Some(&cache))?;
     let name = compiled.name.clone();
-    let functions = compiled.lowered.functions().to_vec();
+    let function_count = compiled.lowered.functions().len();
     cache.store(compiled.lowered.module());
     let vm = install_package_root(
         compiled.lowered.into_module(),
@@ -460,13 +437,9 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
         &cache,
         Some(&cache),
         &name,
-        functions.len(),
+        function_count,
     )?;
-    Ok(PreparedRun {
-        vm,
-        name,
-        functions,
-    })
+    Ok(PreparedRun { vm, name })
 }
 
 /// Installs one package root — compiled or served from the script cache
@@ -569,17 +542,9 @@ fn run_cached_package(
     cache: &RunCache,
 ) -> Result<PreparedRun> {
     let name = module.name().to_owned();
-    let functions: Vec<String> = module
-        .functions()
-        .iter()
-        .map(|function| function.name().to_owned())
-        .collect();
-    let vm = install_package_root(module, graph, cache, Some(cache), &name, functions.len())?;
-    Ok(PreparedRun {
-        vm,
-        name,
-        functions,
-    })
+    let function_count = module.functions().len();
+    let vm = install_package_root(module, graph, cache, Some(cache), &name, function_count)?;
+    Ok(PreparedRun { vm, name })
 }
 
 /// The hit path: install the cached module.
@@ -590,17 +555,13 @@ fn run_cached(module: Module) -> Result<PreparedRun> {
 /// Installs one compiled source.
 fn compile_source(compiled: source::CompiledSource) -> Result<PreparedRun> {
     let name = compiled.name.clone();
-    let functions = compiled.lowered.functions().to_vec();
+    let function_count = compiled.lowered.functions().len();
     let mut registry = ModuleRegistry::new();
     provide_platform(&mut registry);
     let mut vm = Vm::new(registry);
     vm.install_dsmod(compiled.lowered.into_module())
-        .map_err(|error| install_error(&name, functions.len(), &error))?;
-    Ok(PreparedRun {
-        vm,
-        name,
-        functions,
-    })
+        .map_err(|error| install_error(&name, function_count, &error))?;
+    Ok(PreparedRun { vm, name })
 }
 
 /// Resolves the entry, runs it, and answers the run's outcome — with
@@ -657,10 +618,22 @@ fn resolve_and_drive(
         .resolve(&prepared.name, entry)
         .is_none()
     {
+        let available = prepared
+            .vm
+            .registry()
+            .current_version(&prepared.name)
+            .map(|version| {
+                let names: Vec<&str> = version
+                    .functions()
+                    .iter()
+                    .map(|function| function.name.as_str())
+                    .collect();
+                names.join(", ")
+            })
+            .unwrap_or_default();
         return Err(anyhow!(
-            "module `{}` has no function `{entry}` (available: {})",
-            prepared.name,
-            prepared.functions.join(", ")
+            "module `{}` has no function `{entry}` (available: {available})",
+            prepared.name
         ));
     }
     match prepared.vm.run(&prepared.name, entry, &[]) {

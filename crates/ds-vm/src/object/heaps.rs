@@ -186,6 +186,22 @@ impl<'a> Heaps<'a> {
         self.claimed_alloc(id)
     }
 
+    /// A fresh list over `elems` at an explicit element stride with the
+    /// caller's holds-a-`Ref` fact (a copy door inheriting it from the
+    /// source it copied), as its word — the caller's frame claim, the
+    /// edge-count contract of [`Heaps::new_list`].
+    pub(crate) fn new_list_strided_holding(
+        &mut self,
+        elems: Vec<Value>,
+        stride: usize,
+        holds_ref: bool,
+    ) -> Value {
+        let id = self
+            .current
+            .alloc_list_strided_holding(elems, stride, holds_ref);
+        self.claimed_alloc(id)
+    }
+
     /// A fresh list object over `elems`, as the raw word (the combinators'
     /// per-element accumulation list, carried across hosted calls).
     pub(crate) fn new_list_id(&mut self, elems: Vec<Value>) -> RefId {
@@ -401,6 +417,14 @@ impl<'a> Heaps<'a> {
         store.list_parts(word.id())
     }
 
+    /// Whether list object `word`'s element span holds at least one `Ref`
+    /// word, routed: the copy doors inherit the fact from here instead of
+    /// scanning the span they are about to copy.
+    pub(crate) fn list_holds_ref(&mut self, word: RefId) -> Result<bool, Trap> {
+        let store = self.store(word)?;
+        store.list_holds_ref(word.id())
+    }
+
     /// Concatenates two lists into a fresh object on the running fiber's
     /// store: a same-store pair runs in place, a cross-store pair copies
     /// the element words out and acquires one count per `Ref` element on
@@ -412,13 +436,15 @@ impl<'a> Heaps<'a> {
             self.settle(x.fiber())?;
             return Ok(self.claim_result(id));
         }
-        let (front, front_s) = {
+        let (front, front_s, front_refs) = {
+            let holds_ref = self.list_holds_ref(x)?;
             let (elems, stride) = self.list_at(x)?;
-            (elems.to_vec(), stride)
+            (elems.to_vec(), stride, holds_ref)
         };
-        let (back, back_s) = {
+        let (back, back_s, back_refs) = {
+            let holds_ref = self.list_holds_ref(y)?;
             let (elems, stride) = self.list_at(y)?;
-            (elems.to_vec(), stride)
+            (elems.to_vec(), stride, holds_ref)
         };
         let stride = match (front_s, back_s) {
             (0, s) | (s, 0) => s,
@@ -434,13 +460,21 @@ impl<'a> Heaps<'a> {
             },
         };
         let mut elems = Vec::with_capacity(front.len() + back.len());
-        for value in front.into_iter().chain(back) {
-            if let Value::Ref(word) = value {
-                self.inc_edge(word)?;
+        // both operands' facts carry into the join, so the acquire walk
+        // only runs for a span that owes one
+        let holds_ref = front_refs || back_refs;
+        if holds_ref {
+            for value in front.iter().chain(&back) {
+                if let Value::Ref(word) = value {
+                    self.inc_edge(*word)?;
+                }
             }
-            elems.push(value);
         }
-        let id = self.current.alloc_list_strided(elems, stride);
+        elems.extend_from_slice(&front);
+        elems.extend_from_slice(&back);
+        let id = self
+            .current
+            .alloc_list_strided_holding(elems, stride, holds_ref);
         Ok(self.claim_result(id))
     }
 
@@ -514,14 +548,18 @@ impl<'a> Heaps<'a> {
     /// own heap, the source keeping its own. The stride carries; the
     /// birth count is the caller's claim.
     fn copy_list(&mut self, list: RefId) -> Result<Value, Trap> {
+        // the source's fact carries with the copy
+        let holds_ref = self.list_holds_ref(list)?;
         let (elems, stride) = self.list_at(list)?;
         let elems = elems.to_vec();
-        for value in &elems {
-            if let Value::Ref(word) = *value {
-                self.inc_edge(word)?;
+        if holds_ref {
+            for value in &elems {
+                if let Value::Ref(word) = *value {
+                    self.inc_edge(word)?;
+                }
             }
         }
-        Ok(self.new_list_strided(elems, stride))
+        Ok(self.new_list_strided_holding(elems, stride, holds_ref))
     }
 
     /// A fresh map over `map`'s rows on the map's own store: the rows'
@@ -550,7 +588,7 @@ impl<'a> Heaps<'a> {
     /// the caller's claim.
     fn copy_cell(&mut self, cell: RefId) -> Result<Value, Trap> {
         let words = self.store(cell)?.cell_words(cell.id())?;
-        self.alloc_cell(&words, None)
+        self.alloc_cell(words.as_slice(), None)
     }
 
     /// Allocates a fresh bounded channel of capacity `cap` on the
@@ -594,15 +632,14 @@ impl<'a> Heaps<'a> {
     /// The held word span of owning container `cell`, borrowed: no count
     /// moves and no claim registers — the claimed held value's read seam
     /// (`box_read`), the container's hook fact owning the value's death.
-    pub(crate) fn cell_read(&mut self, cell: RefId) -> Result<Vec<Value>, Trap> {
-        let words = self.store(cell)?.cell_words(cell.id())?;
-        Ok(words)
+    pub(crate) fn cell_read(&mut self, cell: RefId) -> Result<ElementSpan, Trap> {
+        self.store(cell)?.cell_words(cell.id())
     }
 
     /// The held word span of owning container `cell`, one fresh count
     /// per `Ref` word retained for the reading frame (the container
     /// keeps its own) — the checked list read-out's contract.
-    pub(crate) fn cell_get(&mut self, cell: RefId) -> Result<Vec<Value>, Trap> {
+    pub(crate) fn cell_get(&mut self, cell: RefId) -> Result<ElementSpan, Trap> {
         // a claimed held value cannot copy out: the read hands the span
         // out under fresh counts with no claim to carry, the hook
         // staying behind — the holder would read a value whose death it
@@ -611,7 +648,7 @@ impl<'a> Heaps<'a> {
             return Err(Trap::ClaimCopy { obj: cell.id() });
         }
         let words = self.store(cell)?.cell_words(cell.id())?;
-        for value in &words {
+        for value in words.as_slice() {
             if let Value::Ref(word) = value {
                 self.inc(*word)?;
             }
@@ -626,7 +663,7 @@ impl<'a> Heaps<'a> {
     /// window flush's dec) — and at a shared one the value copies out
     /// under fresh counts (the value door; every holder keeps the
     /// container whole).
-    pub(crate) fn cell_take(&mut self, cell: RefId) -> Result<Vec<Value>, Trap> {
+    pub(crate) fn cell_take(&mut self, cell: RefId) -> Result<ElementSpan, Trap> {
         if self.count_is_unique(cell)? {
             let (words, hook) = self.store(cell)?.cell_take_words(cell.id())?;
             // the fact dies with the emptied container: the answer's own
@@ -637,7 +674,7 @@ impl<'a> Heaps<'a> {
                     self.adopt_claim(self.owner, *word);
                 }
             }
-            Ok(words)
+            Ok(ElementSpan::adopted(words))
         } else {
             self.cell_get(cell)
         }
@@ -671,9 +708,9 @@ impl<'a> Heaps<'a> {
     /// each `Ref` element word answers as one retained count for the
     /// reading frame (the arena keeps its own), exactly a checked list
     /// read-out.
-    pub(crate) fn arena_at(&mut self, arena: RefId, handle: i64) -> Result<Vec<Value>, Trap> {
+    pub(crate) fn arena_at(&mut self, arena: RefId, handle: i64) -> Result<ElementSpan, Trap> {
         let words = self.store(arena)?.arena_words(arena.id(), handle)?;
-        for word in &words {
+        for word in words.as_slice() {
             if let Value::Ref(word) = *word {
                 self.inc(word)?;
             }
@@ -699,7 +736,7 @@ impl<'a> Heaps<'a> {
     /// The element a reference names, read through the O(1) check. A
     /// reference's domain is the running fiber's own store (the type never
     /// crosses a fiber), so the read routes there and moves no count.
-    pub(crate) fn arena_deref(&mut self, reference: Reference) -> Result<Vec<Value>, Trap> {
+    pub(crate) fn arena_deref(&mut self, reference: Reference) -> Result<ElementSpan, Trap> {
         let arena = RefId::new(self.owner, reference.arena());
         self.store(arena)?.arena_deref(reference)
     }
@@ -1235,10 +1272,16 @@ impl<'a> Heaps<'a> {
                     // their owning stores before the walk routes on.
                     let front = self.store(a)?.cell_words(a.id())?;
                     let back = self.store(b)?.cell_words(b.id())?;
-                    if front.len() != back.len() {
+                    if front.as_slice().len() != back.as_slice().len() {
                         return Ok(false);
                     }
-                    pending.extend(front.into_iter().zip(back));
+                    pending.extend(
+                        front
+                            .as_slice()
+                            .iter()
+                            .copied()
+                            .zip(back.as_slice().iter().copied()),
+                    );
                 },
                 // mixed kinds, or a faceless kind against anything: no
                 // content face, never equal

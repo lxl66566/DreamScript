@@ -1,7 +1,11 @@
 //! The two-slot module table: versioned module slots and
 //! fully-qualified function resolution.
 
-use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
 
 use ds_abi::{BoundRet, EntryDescriptor, Inst, InstDecodeError, Uop, uop::MAX_FRAME_SLOTS};
 
@@ -105,12 +109,12 @@ pub struct Function {
     pub code: Vec<u32>,
     /// The function's content identity — the body (code words and pool
     /// constants) plus the frame layout, whose parameter words carry a
-    /// lambda's capture set — hashed once at table build. The name is
-    /// excluded on purpose: a synthesized lambda's name embeds its table
-    /// index, so hashing it would turn every table-order move into a
-    /// content change. Session-internal identity (two tables of one VM
-    /// compare); never serialized.
-    content: u64,
+    /// lambda's capture set — hashed on the first identity demand, never
+    /// at table build. The name is excluded on purpose: a synthesized
+    /// lambda's name embeds its table index, so hashing it would turn
+    /// every table-order move into a content change. Session-internal
+    /// identity (two tables of one VM compare); never serialized.
+    content: OnceLock<u64>,
     /// The two-word entry descriptor; word 0 is this function's table index.
     pub entry: EntryDescriptor,
 }
@@ -119,9 +123,13 @@ impl Function {
     /// The function's content identity: body plus capture set, the value a
     /// moved lambda's re-key judges (two functions hashing equal are
     /// behaviorally identical, so the re-key only preserves identity).
+    /// Hashed here on first read: only a module swap's re-key judges it, so
+    /// a load pays nothing for it.
     #[must_use]
-    pub const fn content_hash(&self) -> u64 {
-        self.content
+    pub fn content_hash(&self) -> u64 {
+        *self
+            .content
+            .get_or_init(|| content_hash(&self.layout, &self.code, &self.pool))
     }
 
     /// Whether the name embeds a table index: the synthesized spelling
@@ -145,16 +153,16 @@ impl Function {
 /// hash by their resolved spelling, which is stable across a module's own
 /// swaps (module ids never move), so a reordered table and its retiring
 /// predecessor compare like for like.
-fn content_hash(def: &FunctionDef) -> u64 {
+fn content_hash(layout: &ds_abi::FrameLayout, code: &[u32], pool: &[Const]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    def.layout.slots().hash(&mut hasher);
-    def.layout.params_len().hash(&mut hasher);
-    def.layout.arg_area_len().hash(&mut hasher);
-    for word in &def.code {
+    layout.slots().hash(&mut hasher);
+    layout.params_len().hash(&mut hasher);
+    layout.arg_area_len().hash(&mut hasher);
+    for word in code {
         hasher.write_u32(*word);
     }
-    for entry in &def.pool {
+    for entry in pool {
         std::mem::discriminant(entry).hash(&mut hasher);
         match entry {
             Const::I64(v) => hasher.write_i64(*v),
@@ -236,7 +244,7 @@ impl ModuleVersion {
             validate_body(&def)?;
             functions.push(Function {
                 entry: EntryDescriptor::new_interpreted(position),
-                content: content_hash(&def),
+                content: OnceLock::new(),
                 name: def.name,
                 layout: def.layout,
                 pool: def.pool,
@@ -386,7 +394,7 @@ impl ModuleVersion {
             .functions
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.content == content);
+            .filter(|(_, f)| f.content_hash() == content);
         let (at, _) = matches.next()?;
         matches
             .next()
@@ -1045,6 +1053,59 @@ mod tests {
             assert_eq!(f.entry.resolve(), position);
         }
         assert_eq!(version.function("b").map(|f| f.entry.resolve()), Some(1));
+    }
+
+    /// The content identity fills on its first read, never at table build:
+    /// the load leaves every cell empty, the first identity read hashes the
+    /// body into it, and every later read answers that value — the cost a
+    /// module swap's re-key pays, not every install.
+    #[test]
+    fn the_content_identity_fills_on_first_demand() {
+        let mut moved = empty_def("m$0");
+        moved.layout = ds_abi::FrameLayout::new(vec![SlotType::I64], 0, 0).expect("valid layout");
+        moved.pool = vec![Const::I64(7)];
+        moved.code = assemble(&[
+            Uop::Funcf { frame_slots: 1 },
+            Uop::Kimm {
+                dst: 0,
+                kidx: ds_abi::ConstIdx(0),
+            },
+            Uop::Ret { src: 0 },
+        ])
+        .expect("the words encode");
+        let version = ModuleVersion::new("m", vec![empty_def("a"), moved]).expect("valid module");
+        assert!(
+            version
+                .functions()
+                .iter()
+                .all(|f| f.content.get().is_none()),
+            "the load hashes no body"
+        );
+        let row = version.function("m$0").expect("the row resolves");
+        let content = row.content_hash();
+        assert_eq!(
+            row.content_hash(),
+            content,
+            "the filled cell answers its one value on every later read"
+        );
+        assert_ne!(
+            version
+                .function("a")
+                .expect("the row resolves")
+                .content_hash(),
+            content,
+            "another body hashes another identity"
+        );
+        assert_eq!(
+            version.content_unique(content),
+            Some(1),
+            "the content judge finds the one matching row"
+        );
+        assert_eq!(
+            version.content_unique(u64::MAX),
+            None,
+            "an absent content matches no row"
+        );
     }
 
     #[test]

@@ -19,6 +19,8 @@
 //! free one (the other holders keep the value), a unique one moves in
 //! place.
 
+use crate::object::ElementSpan;
+
 use super::{sink::ref_arg, *};
 
 /// The hooked seams' refusal stub: the dispatcher's cell step owns the
@@ -47,11 +49,9 @@ pub(super) fn box_get_fn(
     // seam's retain. The answer lands plain: the call's own result type's
     // words with no discriminant (the total-by-result-type row's kind)
     let words = heaps.cell_get(cell)?;
-    Ok(match words.as_slice() {
-        [only] => NativeResult::Word(*only),
-        words => NativeResult::Total {
-            words: words.to_vec(),
-        },
+    Ok(match words {
+        ElementSpan::One(word) => NativeResult::Word(word),
+        ElementSpan::Span(words) => NativeResult::Total { words },
     })
 }
 
@@ -69,11 +69,9 @@ pub(super) fn box_read_fn(
 ) -> Result<NativeResult, Trap> {
     let cell = ref_arg(args, 0)?;
     let words = heaps.cell_read(cell)?;
-    Ok(match words.as_slice() {
-        [only] => NativeResult::Word(*only),
-        words => NativeResult::Total {
-            words: words.to_vec(),
-        },
+    Ok(match words {
+        ElementSpan::One(word) => NativeResult::Word(word),
+        ElementSpan::Span(words) => NativeResult::Total { words },
     })
 }
 
@@ -90,11 +88,9 @@ pub(super) fn box_take_fn(
     // call's window flush, freeing the emptied container on the take's
     // unique path.
     let words = heaps.cell_take(cell)?;
-    Ok(match words.as_slice() {
-        [only] => NativeResult::Word(*only),
-        words => NativeResult::Total {
-            words: words.to_vec(),
-        },
+    Ok(match words {
+        ElementSpan::One(word) => NativeResult::Word(word),
+        ElementSpan::Span(words) => NativeResult::Total { words },
     })
 }
 

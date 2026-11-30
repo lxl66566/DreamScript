@@ -364,22 +364,28 @@ impl RunCache {
     }
 
     /// The dep `.dsi` tier's presence check for one linked member: the
-    /// artifact beside its cached dsmod exists and decodes against the
-    /// demand's identity — the same predicate `store_dep_dsi`'s skip
-    /// and every reader apply, so the three agree on what serves. The
-    /// write once rode the dsmod-writing compile alone, so a prefix
-    /// lost beside a warm dsmod (a deleted or corrupt artifact, a write
-    /// that failed silently) never re-landed — the warm walk compiled
-    /// nothing. The check is the observable the walk's back-fill reads:
-    /// `false` names the one compile that re-lands the prefix, after
-    /// which every warm walk pays this check alone.
+    /// artifact beside its cached dsmod exists and its 16-byte source-hash
+    /// header names the demand's identity. The header alone is the
+    /// question — the prefix is content-addressed, so only the framing can
+    /// disagree — and decoding the payload here cost one full postcard
+    /// decode per dep per warm walk. The write once rode the dsmod-writing
+    /// compile alone, so a prefix lost beside a warm dsmod (a deleted
+    /// artifact, a write that failed silently) never re-landed — the warm
+    /// walk compiled nothing. The check is the observable the walk's
+    /// back-fill reads: `false` names the one compile that re-lands the
+    /// prefix, after which every warm walk pays this check alone.
+    ///
+    /// A bit-rotten artifact behind a matching header answers `true` here
+    /// and is a miss at every reader, which falls back to the fresh
+    /// compute — one extra compile of that dep, never a wrong serve. The
+    /// store's own skip keeps the full decode, so the next compile of that
+    /// dep replaces the rotten bytes.
     pub(crate) fn dep_dsi_serves(&self, name: &str, linked: Hash128) -> bool {
         if self.deps.get(name) != Some(&linked) {
             return false;
         }
         self.dep_dsi_path(name, linked).is_some_and(|artifact| {
-            std::fs::read(&artifact)
-                .is_ok_and(|bytes| ds_dsi::decode_prefix(&bytes, linked).is_ok())
+            std::fs::read(&artifact).is_ok_and(|bytes| ds_dsi::header_serves(&bytes, linked))
         })
     }
 
@@ -412,7 +418,11 @@ impl RunCache {
         };
         // content addressing makes an artifact that already decodes
         // against this identity the exact bytes this write would
-        // produce, so an existing one skips the extraction entirely
+        // produce, so an existing one skips the extraction entirely; the
+        // full decode is deliberate here — it is the repair seam the
+        // presence probe's header-only answer cannot be, so a bit-rotten
+        // artifact behind a matching header is replaced by the first
+        // compile of its dep
         if std::fs::read(&artifact)
             .is_ok_and(|bytes| ds_dsi::decode_prefix(&bytes, identity).is_ok())
         {

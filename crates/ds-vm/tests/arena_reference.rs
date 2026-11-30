@@ -6,7 +6,10 @@
 //! a freed-and-reused arena id answers a reused cause, and the one-word
 //! element policy stays unchanged.
 
-use ds_vm::{FIBER_ROOT, RefId, StaleReferenceCause, Trap, Value, object::Objects};
+use ds_vm::{
+    FIBER_ROOT, RefId, StaleReferenceCause, Trap, Value,
+    object::{ElementSpan, Objects},
+};
 
 #[test]
 fn a_mint_reads_back_and_the_deref_moves_no_count() {
@@ -39,7 +42,7 @@ fn a_mint_reads_back_and_the_deref_moves_no_count() {
     // the deref reads the element and moves no count: the arena's edge stands
     assert_eq!(
         objects.arena_deref(reference),
-        Ok(vec![Value::Ref(RefId::new(FIBER_ROOT, text))])
+        Ok(ElementSpan::One(Value::Ref(RefId::new(FIBER_ROOT, text))))
     );
     assert_eq!(
         objects.rc_at(text),
@@ -63,7 +66,10 @@ fn a_removal_retires_the_reference_and_names_the_new_generation() {
     let reference = objects
         .arena_ref(arena, handle)
         .expect("the live handle mints");
-    assert_eq!(objects.arena_deref(reference), Ok(vec![Value::I64(11)]));
+    assert_eq!(
+        objects.arena_deref(reference),
+        Ok(ElementSpan::One(Value::I64(11)))
+    );
     objects
         .arena_remove(arena, handle)
         .expect("the live handle retires the slot");
@@ -92,7 +98,10 @@ fn a_removal_retires_the_reference_and_names_the_new_generation() {
         (0, 1),
         "the fresh reference remembers the bumped generation"
     );
-    assert_eq!(objects.arena_deref(fresh), Ok(vec![Value::I64(12)]));
+    assert_eq!(
+        objects.arena_deref(fresh),
+        Ok(ElementSpan::One(Value::I64(12)))
+    );
 }
 
 #[test]
@@ -146,7 +155,10 @@ fn a_freed_and_reused_arena_id_answers_reused() {
             cause: StaleReferenceCause::Reused,
         })
     );
-    assert_eq!(objects.arena_deref(fresh), Ok(vec![Value::I64(2)]));
+    assert_eq!(
+        objects.arena_deref(fresh),
+        Ok(ElementSpan::One(Value::I64(2)))
+    );
 }
 
 #[test]
@@ -169,12 +181,12 @@ fn the_one_word_element_policy_stands() {
             .expect("the live handle mints");
         assert_eq!(
             objects.arena_deref(reference),
-            Ok(vec![span]),
+            Ok(ElementSpan::One(span)),
             "one element word, read through the check"
         );
         assert_eq!(
             objects.arena_words(arena, handle),
-            Ok(vec![span]),
+            Ok(ElementSpan::One(span)),
             "the plain read answers the same one-word span"
         );
     }

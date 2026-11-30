@@ -567,6 +567,56 @@ fn both_writers_record_the_dep_list_a_walk_resolves() {
     let _ = fs::remove_dir_all(&cache);
 }
 
+/// The presence probe reads the dep prefix's header alone, so a bit-rotten
+/// artifact behind a matching header is not re-landed: the warm walk
+/// serves the module from disk, prints the same answer, and leaves the
+/// rotten bytes in place — the surface readers' full decode is what
+/// refuses the payload, costing one compile, never a wrong serve.
+#[test]
+fn a_bit_rotten_dep_prefix_is_not_reclaimed() {
+    const IMPORT_MAIN: &str =
+        "import @std (println)\nimport @std (urls)\n\nfn main() -> int {\n  7\n}\n";
+    let cache = cache_dir("dsi-rot");
+    let source = source_file("rot", IMPORT_MAIN);
+
+    let (ok, out, err) = ds_run(&cache, &["run", "--print-result", &run_path(&source)]);
+    assert!(ok, "the cold run succeeds (stderr: {err})");
+    assert_eq!(out, "7\n");
+    let dep_dsi = artifacts(&cache)
+        .into_iter()
+        .map(|path| path.with_extension("dsi"))
+        .find(|path| path.is_file())
+        .expect("the cold compile writes the @std dep member's prefix");
+    let mut rotten = fs::read(&dep_dsi).expect("the dep prefix reads");
+    let last = rotten.len() - 1;
+    rotten[last] ^= 0xff;
+    fs::write(&dep_dsi, &rotten).expect("the bit-rotten prefix writes back");
+
+    let (ok, warm_out, warm_err) = ds_run(&cache, &["run", "--print-result", &run_path(&source)]);
+    assert!(ok, "the warm run succeeds (stderr: {warm_err})");
+    assert_eq!(warm_out, out, "the warm run prints the cold output");
+    assert!(
+        warm_err.contains("ds dep cache: hit"),
+        "the @std dep member serves warm: {warm_err}"
+    );
+    assert!(
+        ds_dsi::header_serves(&rotten, ds_stdlib::std_member_identity()),
+        "the probe answers for the header"
+    );
+    assert!(
+        ds_dsi::decode_prefix(&rotten, ds_stdlib::std_member_identity()).is_err(),
+        "the readers' full decode refuses the payload"
+    );
+    assert_eq!(
+        fs::read(&dep_dsi).expect("the prefix still reads"),
+        rotten,
+        "the walk's back-fill leaves the header-matching artifact in place"
+    );
+
+    let _ = fs::remove_dir_all(&cache);
+    let _ = fs::remove_dir_all(source.parent().expect("the source dir"));
+}
+
 /// The dep `.dsi` write once rode the dsmod-writing compile alone: a
 /// warm walk served the module and compiled nothing, so a prefix lost
 /// beside a serving dsmod never re-landed and the surface readers (`ds

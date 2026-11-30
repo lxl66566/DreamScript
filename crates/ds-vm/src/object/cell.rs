@@ -12,16 +12,16 @@ impl Objects {
     }
 
     /// The held word span of owning container `obj`, as a borrowed
-    /// copy — the routed read acquires its own counts.
+    /// answer — the routed read acquires its own counts.
     ///
     /// # Errors
     ///
     /// [`Trap::UnknownObject`] when the reference names no live owning
     /// container.
-    pub fn cell_words(&mut self, obj: u32) -> Result<Vec<Value>, Trap> {
+    pub fn cell_words(&mut self, obj: u32) -> Result<ElementSpan, Trap> {
         let header = self.header_of(obj)?;
         match self.heap.payload::<Object>(header) {
-            Object::Cell(data) => Ok(data.words.clone()),
+            Object::Cell(data) => Ok(ElementSpan::copied(&data.words)),
             _ => Err(Trap::UnknownObject { obj }),
         }
     }
@@ -300,7 +300,7 @@ mod tests {
         );
         assert_eq!(
             heaps.cell_read(word).expect("the borrowed read serves"),
-            vec![Value::I64(5)]
+            ElementSpan::One(Value::I64(5))
         );
         heaps.inc(word).expect("the share counts");
         assert!(

@@ -80,7 +80,7 @@ use crate::{
     },
     fiber::{ERR_RING_CAP, ErrHop, FIBER_ROOT, Fiber, FiberId, FiberState, ResumePoint, Segment},
     loader::{LoadError, StagedSite},
-    module::{ModuleRegistry, ModuleVersion, VersionIdx},
+    module::{Function, ModuleRegistry, ModuleVersion, VersionIdx},
     native::{
         CellNative, ChannelNative, ControlNative, NURSERY_BOUNDARY_ERR, NURSERY_BOUNDARY_OK,
         NativeFunction, NativeResult, OutputSink, PLATFORM_CANCELLED, PLATFORM_IO_OK,
@@ -994,6 +994,7 @@ impl Vm {
     /// deadline door and the back-edge deadline poll raise the same
     /// flag, so the racer observes its deadline exactly a user cancel's
     /// flag.
+    #[inline]
     fn cancel_requested(&self) -> bool {
         self.shutdown
             || self.pool[self.current.index()]

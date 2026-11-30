@@ -431,6 +431,52 @@ pub enum MapHit {
     Span(Vec<Value>),
 }
 
+/// One element read's answer: the one-word element answers as a plain
+/// word, a wider element as its owned word span, so neither arm copies a
+/// span the reader never needed. The arena and owning-container reads
+/// share it: the answer outlives the store borrow, so a wider span is the
+/// copy that lets the caller move its counts once the read is done.
+#[derive(Debug, PartialEq)]
+pub enum ElementSpan {
+    /// A one-word element.
+    One(Value),
+    /// A wider element's whole word span.
+    Span(Vec<Value>),
+}
+
+impl ElementSpan {
+    /// The answer over a span still in its payload: the one-word case
+    /// copies its word and allocates nothing.
+    #[must_use]
+    pub fn copied(words: &[Value]) -> Self {
+        match words {
+            [only] => Self::One(*only),
+            wider => Self::Span(wider.to_vec()),
+        }
+    }
+
+    /// The answer over a span already moved out of a payload: a one-word
+    /// span folds into [`ElementSpan::One`], so every reader matches one
+    /// shape.
+    #[must_use]
+    pub fn adopted(mut words: Vec<Value>) -> Self {
+        if words.len() == 1 {
+            Self::One(words.pop().expect("the one-word span holds its word"))
+        } else {
+            Self::Span(words)
+        }
+    }
+
+    /// The answer's words: the one-word arm as a one-word slice.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Value] {
+        match self {
+            Self::One(word) => std::slice::from_ref(word),
+            Self::Span(words) => words,
+        }
+    }
+}
+
 /// A map's payload: the keys, the flattened value words at a per-map
 /// value stride, and the row index over the per-row filter hashes. The
 /// stride is the list element stride's exact sibling — the per-map
@@ -471,6 +517,19 @@ struct MapData {
 struct ListData {
     elems: Vec<Value>,
     stride: usize,
+    /// Whether `elems` holds at least one `Ref` word: the fact a copy or a
+    /// death reads instead of re-deriving it per word. Only ever set — a
+    /// birth that scans, a copy that inherits it from its source, a store
+    /// that ORs the incoming span in — so a wrong `false` is impossible:
+    /// removals and takes leave it standing, over-reporting at worst.
+    holds_ref: bool,
+}
+
+/// Whether `words` holds at least one `Ref` word: the list payloads' one
+/// derivation of the fact, spent once per general birth and once per
+/// staged store span.
+pub(crate) fn span_holds_ref(words: &[Value]) -> bool {
+    words.iter().any(|word| matches!(word, Value::Ref(_)))
 }
 
 /// The free-slot marker of a map's row index: `u32::MAX` is past every
@@ -1321,6 +1380,89 @@ mod tests {
         );
     }
 
+    /// The payload's holds-a-`Ref` fact: the general door derives it, the
+    /// store doors OR the incoming span in, and no door ever clears it — a
+    /// stale `false` there would leave a stored count unreleased.
+    #[test]
+    fn a_lists_holds_ref_fact_is_derived_at_birth_and_only_ever_set() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let held = objects.alloc_str("held".to_owned());
+        let held_word = RefId::new(FIBER_ROOT, held);
+        let scalars = objects.alloc_list(vec![Value::I64(1)]);
+        assert_eq!(objects.list_holds_ref(scalars), Ok(false), "a scalar span");
+        let strings = objects.alloc_list(vec![Value::Ref(held_word)]);
+        assert_eq!(objects.list_holds_ref(strings), Ok(true), "a held span");
+        // a scalar append never flips the fact, a held one always does
+        objects.push_list(scalars, &[Value::I64(2)]).expect("a scalar appends");
+        assert_eq!(objects.list_holds_ref(scalars), Ok(false));
+        objects
+            .push_list(scalars, &[Value::Ref(held_word)])
+            .expect("a held element appends");
+        assert_eq!(objects.list_holds_ref(scalars), Ok(true));
+        assert_eq!(objects.rc_at(held), Ok(2), "the append acquired the edge");
+        // the in-place span doors OR their incoming span in as well
+        let replaced = objects.alloc_list(vec![Value::I64(9)]);
+        objects
+            .set_list(replaced, 0, &[Value::Ref(held_word)])
+            .expect("the stored span replaces");
+        assert_eq!(objects.list_holds_ref(replaced), Ok(true));
+        let spliced = objects.alloc_list(vec![Value::I64(9)]);
+        objects
+            .insert_list(spliced, 0, &[Value::Ref(held_word)])
+            .expect("a held element splices");
+        assert_eq!(objects.list_holds_ref(spliced), Ok(true));
+        // a removal releases the edge it stored but leaves the fact
+        // standing: over-reporting costs one walk, a cleared fact a count
+        objects
+            .remove_list(spliced, 0)
+            .expect("the held element leaves");
+        assert_eq!(objects.list_holds_ref(spliced), Ok(true), "never cleared");
+    }
+
+    /// A list death walks its span only when the payload says it holds a
+    /// `Ref` word: a scalar span owes no walk, a held word releases exactly
+    /// the one edge the list owned, and a held container's death cascades
+    /// through the edge of its own.
+    #[test]
+    fn a_list_death_releases_one_edge_per_held_word_and_none_over_a_scalar_span() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let scalars = objects.alloc_list(vec![Value::I64(1), Value::Bool(true)]);
+        assert_eq!(objects.list_holds_ref(scalars), Ok(false));
+        objects.dec(scalars).expect("the scalar list's owner drops");
+        assert!(
+            objects.is_empty(),
+            "a ref-free span leaves no count behind"
+        );
+        // the held shape: one count per `Ref` element word (the adopting
+        // list's edge, acquired here), the container's own word inside it
+        let a = objects.alloc_str("a".to_owned());
+        let b = objects.alloc_str("b".to_owned());
+        let a_word = RefId::new(FIBER_ROOT, a);
+        let b_word = RefId::new(FIBER_ROOT, b);
+        objects.inc(a).expect("the list's edge on a");
+        objects.inc(b).expect("the list's edge on b");
+        let held = objects.alloc_str("held".to_owned());
+        let cell = objects.alloc_cell(vec![Value::Ref(RefId::new(FIBER_ROOT, held))], None);
+        objects.inc(cell).expect("the list's edge on the container");
+        let held_list = objects.alloc_list(vec![
+            Value::Ref(a_word),
+            Value::Ref(RefId::new(FIBER_ROOT, cell)),
+            Value::Ref(b_word),
+        ]);
+        assert_eq!(objects.list_holds_ref(held_list), Ok(true));
+        assert_eq!(objects.rc_at(a), Ok(2), "the caller's count and the edge");
+        objects.dec(held_list).expect("the held list's owner drops");
+        assert_eq!(objects.rc_at(a), Ok(1), "each held word released its edge");
+        assert_eq!(objects.rc_at(b), Ok(1), "each held word released its edge");
+        assert_eq!(objects.rc_at(cell), Ok(1), "the container kept its own count");
+        objects.dec(cell).expect("the container's owner drops");
+        assert_eq!(
+            objects.len(),
+            2,
+            "the held container's death cascaded into its own held word"
+        );
+    }
+
     /// The borrow intern's pin: KSTR_BORROW claims no count, so the map
     /// owns the canonical one — an acquiring claimant's dec-to-zero churn
     /// never frees the object, the intern row never unbinds, and both
@@ -1737,7 +1879,7 @@ mod tests {
         assert_eq!(objects.arena_len(arena), Ok(1), "one live element");
         assert_eq!(
             objects.arena_words(arena, first),
-            Ok(vec![Value::Ref(RefId::new(FIBER_ROOT, text))])
+            Ok(ElementSpan::One(Value::Ref(RefId::new(FIBER_ROOT, text))))
         );
         // a second insert takes a fresh slot, the index packing one past
         let second = objects
@@ -1778,7 +1920,18 @@ mod tests {
             .arena_insert(arena, &[Value::I64(11)])
             .expect("the reuse stores");
         assert_eq!(third, 1 << 32, "slot 0, generation 1");
-        assert_eq!(objects.arena_words(arena, third), Ok(vec![Value::I64(11)]));
+        assert_eq!(
+            objects.arena_words(arena, third),
+            Ok(ElementSpan::One(Value::I64(11)))
+        );
+        // a wider element answers its whole span
+        let wide = objects
+            .arena_insert(arena, &[Value::I64(1), Value::I64(2)])
+            .expect("the two-word element stores");
+        assert_eq!(
+            objects.arena_words(arena, wide),
+            Ok(ElementSpan::Span(vec![Value::I64(1), Value::I64(2)]))
+        );
         // the death cascade drops one count per live element word, the
         // retired slot holding nothing
         objects.dec(arena).expect("the arena's owner drops");

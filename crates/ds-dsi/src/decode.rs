@@ -50,6 +50,25 @@ pub fn decode_prefix(bytes: &[u8], source_hash: Hash128) -> Result<PrefixDsi, Pr
     postcard::from_bytes(payload).map_err(|_| PrefixDsiError::Decode("postcard refused"))
 }
 
+/// Whether the artifact's header names the source text the caller
+/// registered, read without decoding the payload: the 16-byte source hash
+/// [`decode_prefix`] opens with, behind the same 32-byte framing. The
+/// presence probe over one linked dep's `.dsi` asks here, because it only
+/// needs to know whether the artifact belongs to the demanded identity.
+/// The load paths keep the full decode, so a corrupt artifact whose header
+/// still matches is a miss there — it costs one extra compile of that dep,
+/// never a wrong serve.
+#[must_use]
+pub fn header_serves(bytes: &[u8], source_hash: Hash128) -> bool {
+    let Some((header, _body)) = bytes.split_first_chunk::<HEADER>() else {
+        return false;
+    };
+    let Some((source, _digest)) = header.split_first_chunk::<16>() else {
+        return false;
+    };
+    source == source_hash.as_bytes()
+}
+
 /// The verified artifact's native serve over its bytes: the source-hash
 /// header must match the source text the caller registered, the payload
 /// must decode, and the decoded tables must address exactly the file ids

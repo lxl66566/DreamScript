@@ -369,9 +369,10 @@ mod tests {
     use ds_diag::FileId;
 
     use super::{
-        AtomRef, DeclsData, FileRecord, InstanceRowData, MintData, MintEntry, PAYLOAD_VERSION,
-        PackageData, PrefixDsi, PrefixDsiError, ServedRows, TraitRef, TypeExprData, UniverseLog,
-        artifact_bytes, decode_dsi, decode_prefix, resolve_rows,
+        AtomRef, DeclsData, FileRecord, HEADER, InstanceRowData, MintData, MintEntry,
+        PAYLOAD_VERSION, PackageData, PrefixDsi, PrefixDsiError, ServedRows, TraitRef,
+        TypeExprData, UniverseLog, artifact_bytes, decode_dsi, decode_prefix, header_serves,
+        resolve_rows,
     };
 
     /// A one-file, otherwise-empty artifact with `instances`/`mints` the
@@ -509,6 +510,38 @@ mod tests {
         assert!(
             why == "an unsupported payload version" || why == "postcard refused",
             "{why}"
+        );
+    }
+
+    /// The presence probe reads the header alone: the artifact's own
+    /// source hash serves, every other identity and every truncated
+    /// artifact refuses. It never answers for the payload, so a
+    /// bit-rotten body behind a matching header still serves the probe —
+    /// the load paths' full decode is what refuses it.
+    #[test]
+    fn the_header_answers_the_presence_probe() {
+        let hash = ds_mod::Hash128::compute(b"probe source");
+        let bytes = artifact_bytes(hash, &artifact());
+        assert!(header_serves(&bytes, hash));
+        assert!(
+            !header_serves(&bytes, ds_mod::Hash128::compute(b"another source")),
+            "a foreign identity refuses"
+        );
+        assert!(
+            !header_serves(&bytes[..HEADER - 1], hash),
+            "a truncated header refuses"
+        );
+
+        let mut rotten = bytes;
+        let last = rotten.len() - 1;
+        rotten[last] ^= 0xff;
+        assert!(
+            header_serves(&rotten, hash),
+            "the probe answers for the header, never the payload"
+        );
+        assert!(
+            decode_prefix(&rotten, hash).is_err(),
+            "the load path's full decode still refuses a bit-rotten body"
         );
     }
 

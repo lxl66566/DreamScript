@@ -28,6 +28,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::OnceLock,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -95,8 +96,41 @@ struct LinkedPackage {
 /// and enumerate, beside each load that refused with its rendered reason.
 type BoundLoads = (Vec<(String, ds_vm::BoundModule)>, Vec<(String, String)>);
 
+/// One graph's member sets by link name. A resolved graph read every dep's
+/// bundle up front (the resolution walk decoded them); the implicit `@std`
+/// graph defers its one embedded bundle to the first linked-name demand, so
+/// a session that imports no linked name never copies or validates the
+/// member texts, and every later reader shares the one built set.
+enum MemberSets {
+    /// Every resolved dep's member set, link-name keyed.
+    Resolved(Members),
+    /// The implicit `@std` graph's member set: the default bundle's member
+    /// texts, copied and validated on first demand.
+    ImplicitStd(OnceLock<Rc<[Member]>>),
+}
+
+impl MemberSets {
+    /// The member set of one link name.
+    fn of(&self, name: &str) -> Option<&Rc<[Member]>> {
+        match self {
+            Self::Resolved(members) => members.get(name),
+            Self::ImplicitStd(members) => (name == ds_stdlib::STD_PACKAGE_NAME)
+                .then(|| members.get_or_init(default_std_members)),
+        }
+    }
+
+    /// Whether the reserved `@std` package resolves on this graph,
+    /// answered without building a deferred member set.
+    fn declares_std(&self) -> bool {
+        match self {
+            Self::Resolved(members) => members.contains_key(ds_stdlib::STD_PACKAGE_NAME),
+            Self::ImplicitStd(_) => true,
+        }
+    }
+}
+
 pub(crate) struct Graph {
-    members: BTreeMap<String, Rc<[Member]>>,
+    members: MemberSets,
     identities: BTreeMap<String, Hash128>,
     /// Each resolved dep's version by link name: the `name@version`
     /// strings the impl rows' identity stamps carry.
@@ -458,7 +492,7 @@ pub(crate) fn open(entry: &Path, no_ambient: bool) -> Result<Option<Graph>> {
     let all_artifacts = front.resolved.all_artifacts().clone();
     let path_dirs = front.resolved.path_dirs();
     Ok(Some(Graph {
-        members,
+        members: MemberSets::Resolved(members),
         identities,
         versions,
         artifacts,
@@ -536,7 +570,7 @@ pub(crate) fn compile_for_save(
         return Ok(());
     };
     let graph = Graph {
-        members: dep_members(&front.store, &front.resolved)?,
+        members: MemberSets::Resolved(dep_members(&front.store, &front.resolved)?),
         identities: identities_of(&front.resolved),
         versions: versions_of(&front.resolved),
         artifacts: front.resolved.artifacts().clone(),
@@ -563,14 +597,16 @@ pub(crate) fn compile_for_save(
     validate_links(name, compiled.lowered.module().deps(), graph.identities())
 }
 
-/// The default `@std` bundle's source members, in-process: the tree's
-/// own package bytes — the same members the default install serves
-/// into the content-addressed store when package resolution demands
-/// the name — so a manifest-free resolution needs no store row to
-/// serve the same content.
-fn default_std_members() -> Vec<Member> {
+/// The default `@std` bundle's source members, built on the first
+/// linked-name demand: the tree's own package bytes — the same members
+/// the default install serves into the content-addressed store when
+/// package resolution demands the name — so a manifest-free resolution
+/// needs no store row to serve the same content, and a run that imports
+/// no linked name never copies or validates them.
+fn default_std_members() -> Rc<[Member]> {
     members_of(ds_stdlib::STD_PACKAGE_NAME, &ds_stdlib::std_package())
         .expect("the default @std bundle frames its source members")
+        .into()
 }
 
 /// The manifest-free run's implicit `@std` identity (the bare-specifier
@@ -580,10 +616,10 @@ fn default_std_members() -> Vec<Member> {
 /// `[deps]` row folds and an artifact the merged reading wrote never
 /// serves.
 pub(crate) fn implicit_std_identities() -> BTreeMap<String, Hash128> {
-    let identity = ds_stdlib::std_package()
-        .member_identity()
-        .expect("the default @std bundle folds its member identity");
-    BTreeMap::from([(ds_stdlib::STD_PACKAGE_NAME.to_owned(), identity)])
+    BTreeMap::from([(
+        ds_stdlib::STD_PACKAGE_NAME.to_owned(),
+        ds_stdlib::STD_MEMBER_IDENTITY,
+    )])
 }
 
 /// The bare script's implicit graph (the bare-specifier switch): a
@@ -594,21 +630,20 @@ pub(crate) fn implicit_std_identities() -> BTreeMap<String, Hash128> {
 /// names keep resolving and lowering) while its `@std` imports bind
 /// members through the linked surface; a package compile over the same
 /// graph registers the shrunk core, where a bare use of a migrated name
-/// stays unknown. The bundle's members ride in-process at the composed
-/// member identity; a store root never enters (a script runs with no
-/// cache at all).
+/// stays unknown. The bundle's members ride in-process at the generated
+/// member identity, built on the first linked-name demand; a store root
+/// never enters (a script runs with no cache at all).
 pub(crate) fn implicit_std_graph() -> Graph {
-    let members = default_std_members();
-    let identity = member_identity(&members);
-    let std_version = ds_stdlib::std_package()
-        .manifest(FileId::new(0))
-        .expect("the std package's manifest parses")
-        .version
-        .to_string();
     Graph {
-        members: BTreeMap::from([(ds_stdlib::STD_PACKAGE_NAME.to_owned(), members.into())]),
-        identities: BTreeMap::from([(ds_stdlib::STD_PACKAGE_NAME.to_owned(), identity)]),
-        versions: BTreeMap::from([(ds_stdlib::STD_PACKAGE_NAME.to_owned(), std_version)]),
+        members: MemberSets::ImplicitStd(OnceLock::new()),
+        identities: BTreeMap::from([(
+            ds_stdlib::STD_PACKAGE_NAME.to_owned(),
+            ds_stdlib::STD_MEMBER_IDENTITY,
+        )]),
+        versions: BTreeMap::from([(
+            ds_stdlib::STD_PACKAGE_NAME.to_owned(),
+            ds_stdlib::STD_PACKAGE_VERSION.to_owned(),
+        )]),
         artifacts: BTreeMap::new(),
         all_artifacts: BTreeMap::new(),
         path_dirs: Vec::new(),
@@ -1031,7 +1066,7 @@ impl Graph {
     /// bind through the linked surface), every other registration the
     /// merged ambient.
     pub(crate) fn declares_std(&self) -> bool {
-        self.members.contains_key(ds_stdlib::STD_PACKAGE_NAME)
+        self.members.declares_std()
     }
 
     /// One linked package's compiled module and exports, memoized by
@@ -1055,7 +1090,7 @@ impl Graph {
         if let Some(package) = self.linked.borrow().get(name) {
             return Ok(Some(Rc::clone(package)));
         }
-        let Some(members) = self.members.get(name) else {
+        let Some(members) = self.members.of(name) else {
             return Ok(None);
         };
         // The in-progress guard: compiling this package walks its own
@@ -1144,7 +1179,7 @@ impl Graph {
         name: &str,
         dep_dsi: Option<&crate::run_cache::RunCache>,
     ) -> Result<Option<Module>> {
-        if name == crate::ambient_dsmod::AMBIENT_MODULE_NAME && !self.members.contains_key(name) {
+        if name == crate::ambient_dsmod::AMBIENT_MODULE_NAME && !self.declares_std() {
             // The walk serves the same once-per-process park the splice
             // serves (the identity-validated resident), cloning its own
             // module out — a drifted artifact refuses here with the same
@@ -1287,7 +1322,7 @@ impl Graph {
         dep_dsi: Option<&crate::run_cache::RunCache>,
     ) -> Result<ImportSurface> {
         let name = source::import_link_name(import);
-        if name == ds_stdlib::STD_PACKAGE_NAME && !self.members.contains_key(&name) {
+        if name == ds_stdlib::STD_PACKAGE_NAME && !self.declares_std() {
             if ambient_files == 0 {
                 return Ok(ImportSurface::NoSuchMember {
                     member: "std".into(),

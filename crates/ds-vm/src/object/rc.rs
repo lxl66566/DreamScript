@@ -426,7 +426,13 @@ impl Objects {
             // interleaved pairs drain into the spill buffer
             spill.clear();
             let owned = match self.heap.payload_mut::<Object>(header) {
-                Object::List(data) => std::mem::take(&mut data.elems),
+                // a span with no `Ref` word owes no dec walk, and the flag
+                // spares the per-word scan that would find nothing: the
+                // buffer drops whole either way
+                Object::List(data) => {
+                    let elems = std::mem::take(&mut data.elems);
+                    if data.holds_ref { elems } else { Vec::new() }
+                },
                 Object::Closure(closure) => std::mem::take(&mut closure.captures),
                 Object::Cell(data) => {
                     // a fact-carrying container holds its words back from

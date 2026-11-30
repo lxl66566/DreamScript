@@ -121,16 +121,16 @@ impl Objects {
     /// [`Trap::DanglingArenaHandle`] when the handle names a dead
     /// slot, a slot the arena never held, or an old generation of a
     /// reused one.
-    pub fn arena_words(&mut self, obj: u32, handle: i64) -> Result<Vec<Value>, Trap> {
+    pub fn arena_words(&mut self, obj: u32, handle: i64) -> Result<ElementSpan, Trap> {
         let (header, index, _) = self.arena_live_slot(obj, handle)?;
         let words = match self.heap.payload::<Object>(header) {
-            Object::Arena(data) => data.slots[index as usize]
+            Object::Arena(data) => &data.slots[index as usize]
                 .words
-                .clone()
+                .as_deref()
                 .expect("the slot check proves the span stands"),
             _ => unreachable!("the slot check proves the arena"),
         };
-        Ok(words)
+        Ok(ElementSpan::copied(words))
     }
 
     /// The reference a live handle stands for: the element's slot path
@@ -165,7 +165,7 @@ impl Objects {
     /// remembered generation; [`Trap::DanglingArenaHandle`] when the
     /// remembered slot index sits past the arena's slot array (hand-built
     /// words alone, a minted reference names a live slot).
-    pub fn arena_deref(&mut self, reference: Reference) -> Result<Vec<Value>, Trap> {
+    pub fn arena_deref(&mut self, reference: Reference) -> Result<ElementSpan, Trap> {
         let (arena, slot, generation) =
             (reference.arena(), reference.slot(), reference.generation());
         let stale = |cause: StaleReferenceCause| Trap::StaleReference {
@@ -182,7 +182,7 @@ impl Objects {
                     Some(ArenaSlot {
                         generation: live,
                         words: Some(words),
-                    }) if *live == generation => words.clone(),
+                    }) if *live == generation => ElementSpan::copied(words),
                     Some(ArenaSlot {
                         generation: live, ..
                     }) => {

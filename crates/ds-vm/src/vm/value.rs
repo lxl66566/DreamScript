@@ -10,6 +10,7 @@ pub(super) enum RetHit {
         version: VersionIdx,
         func: u32,
         pc: CodePc,
+        row: &'static Function,
     },
     General,
 }
@@ -178,6 +179,7 @@ pub(super) fn ret_hit(
         version: caller_module,
         func: caller_func,
         pc: return_pc,
+        row: caller_def,
     }
 }
 
@@ -481,7 +483,9 @@ pub(super) fn read_ref(
 /// The reference one RC op moves, when the word holds one: a `Raw` slot's
 /// kind is a runtime fact (a type-variable value), so its inc/dec apply
 /// only when the word is a reference at runtime and no-op on scalars;
-/// every other slot classification keeps the strict typed read.
+/// every other slot classification keeps the strict typed read. The slot
+/// index is bounds-checked like every other operand: a trap in the
+/// checked profile, a debug assertion under `relaxed-slots`.
 pub(super) fn read_counted(
     stack: &Segment,
     fp: usize,
@@ -489,7 +493,17 @@ pub(super) fn read_counted(
     slots: &[SlotType],
     body_len: usize,
 ) -> Result<Option<RefId>, Trap> {
-    if slots[usize::from(slot)] == SlotType::Raw {
+    let i = usize::from(slot);
+    #[cfg(not(feature = "relaxed-slots"))]
+    if i >= slots.len() {
+        return Err(Trap::SlotOutOfRange {
+            slot,
+            frame_slots: slots.len(),
+        });
+    }
+    #[cfg(feature = "relaxed-slots")]
+    debug_assert!(i < slots.len(), "a placed slot operand sits in the layout");
+    if slots[i] == SlotType::Raw {
         return match read_value(stack, fp, slot, slots, body_len)? {
             Value::Ref(word) => Ok(Some(word)),
             Value::Arena(_) => Err(Trap::ArenaHandoff { slot }),
@@ -575,6 +589,18 @@ pub(super) fn concat_text(xb: &[u8], yb: &[u8]) -> Result<String, Trap> {
     String::from_utf8(joined).map_err(|_| Trap::Utf8Content)
 }
 
+/// Whether a word of static type `actual` may inhabit a slot declared
+/// `declared`: a `Raw` slot accepts every write, and a `Fn` slot is
+/// callable-defaulted — its classification stays `Fn` while a capturing
+/// argument arrives as a `Ref` word. The pairing stays one-directional: a
+/// `Ref` slot never takes a scalar `Fn` word.
+#[inline]
+pub(super) fn write_admits(declared: SlotType, actual: SlotType) -> bool {
+    declared == actual
+        || declared == SlotType::Raw
+        || (declared == SlotType::Fn && actual == SlotType::Ref)
+}
+
 /// Writes a value into a slot, checking it against the slot's static type:
 /// hand-assembled code that mis-stages a value traps here.
 /// The dispatch-arm slot writer. Under `relaxed-slots` the bounds check
@@ -599,9 +625,7 @@ pub(super) fn write_slot(
         let i = usize::from(slot);
         debug_assert!(i < slots.len(), "a placed slot operand sits in the layout");
         debug_assert!(
-            slots[i] == value.slot_type()
-                || slots[i] == SlotType::Raw
-                || (slots[i] == SlotType::Fn && value.slot_type() == SlotType::Ref),
+            write_admits(slots[i], value.slot_type()),
             "a placed write matches its slot's static type"
         );
         let at = word_of(fp, i, body_len);
@@ -630,18 +654,8 @@ pub(super) fn write_slot_staged(
             frame_slots: slots.len(),
         });
     }
-    // a Fn slot is callable-defaulted: a closure object's Ref word
-    // may inhabit it at every read (the entry check, the generic
-    // dispatch, the callable-word call), so the write admits the same
-    // pairing — a bodied wrapper's pass-through stages its callable
-    // parameter through a Fn-typed temp, and a capturing argument
-    // arrives as a Ref. The pairing stays one-directional: a Ref slot
-    // (a value site) never takes a scalar Fn word.
     let actual = value.slot_type();
-    if slots[i] != actual
-        && slots[i] != SlotType::Raw
-        && !(slots[i] == SlotType::Fn && actual == SlotType::Ref)
-    {
+    if !write_admits(slots[i], actual) {
         return Err(Trap::SlotTypeMismatch {
             slot,
             expected: slots[i],
@@ -651,6 +665,67 @@ pub(super) fn write_slot_staged(
     let at = word_of(fp, i, body_len);
     debug_assert!(at < stack.len(), "slot inside the frame span");
     stack[at] = Word::Slot(value);
+    Ok(())
+}
+
+/// MOV's whole word copy: the source word's tag is the one test, both slot
+/// indices resolve once, and the destination's write check is
+/// [`write_admits`] under the same profile split [`write_slot`] takes. A
+/// metadata source word still traps.
+#[allow(clippy::unnecessary_wraps)] // the checked profile takes the Err arms
+pub(super) fn copy_word(
+    stack: &mut Segment,
+    fp: usize,
+    dst: u8,
+    src: u8,
+    slots: &[SlotType],
+    body_len: usize,
+) -> Result<(), Trap> {
+    let src_i = usize::from(src);
+    #[cfg(not(feature = "relaxed-slots"))]
+    if src_i >= slots.len() {
+        return Err(Trap::SlotOutOfRange {
+            slot: src,
+            frame_slots: slots.len(),
+        });
+    }
+    #[cfg(feature = "relaxed-slots")]
+    debug_assert!(
+        src_i < slots.len(),
+        "a placed slot operand sits in the layout"
+    );
+    let value = match stack[word_of(fp, src_i, body_len)] {
+        Word::Slot(value) => value,
+        Word::Meta(_) => return Err(Trap::MetaWordCorrupt { fp }),
+    };
+    let dst_i = usize::from(dst);
+    #[cfg(not(feature = "relaxed-slots"))]
+    if dst_i >= slots.len() {
+        return Err(Trap::SlotOutOfRange {
+            slot: dst,
+            frame_slots: slots.len(),
+        });
+    }
+    #[cfg(feature = "relaxed-slots")]
+    debug_assert!(
+        dst_i < slots.len(),
+        "a placed slot operand sits in the layout"
+    );
+    let actual = value.slot_type();
+    #[cfg(not(feature = "relaxed-slots"))]
+    if !write_admits(slots[dst_i], actual) {
+        return Err(Trap::SlotTypeMismatch {
+            slot: dst,
+            expected: slots[dst_i],
+            actual,
+        });
+    }
+    #[cfg(feature = "relaxed-slots")]
+    debug_assert!(
+        write_admits(slots[dst_i], actual),
+        "a placed write matches its slot's static type"
+    );
+    stack[word_of(fp, dst_i, body_len)] = Word::Slot(value);
     Ok(())
 }
 

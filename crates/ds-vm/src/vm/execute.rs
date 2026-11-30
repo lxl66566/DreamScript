@@ -32,6 +32,15 @@ impl Vm {
         mut pc: CodePc,
         boundary: usize,
     ) -> Result<DriveOutcome, (Trap, CodePc)> {
+        // The debugger's disarm state is fixed for the whole drive:
+        // arming needs `&mut Vm`, which this call holds, and the only
+        // teardown excursions wrap a nested drive of their own. Hoisted so
+        // the per-instruction guard tests one register.
+        let stop_armed = self.breakpoints.is_some() && !self.teardown_drive;
+        // A fast return resolved the caller's row to check its code
+        // length; it hands the row across so the transfer head does not
+        // walk the version table a second time.
+        let mut carried: Option<&'static Function> = None;
         // The frame context (body, code, slots, pool, fp) is derived once
         // per frame transfer, not per instruction: the executing frame and
         // its fp change only at the transfer arms (CALL/CALLT/CALLS, the
@@ -44,7 +53,9 @@ impl Vm {
             // the frame context reads the version table through the
             // address-stable pointer its row pins, so the borrows below
             // hold nothing on the VM while the arms call into it whole
-            let f = &self.registry.pinned(active.version).functions()[active.func as usize];
+            let f = carried.take().unwrap_or_else(|| {
+                &self.registry.pinned(active.version).functions()[active.func as usize]
+            });
             let code = &f.code;
             let slots = f.layout.slots();
             let frame_slots = slots.len();
@@ -78,11 +89,10 @@ impl Vm {
                 // a pc the armed set names parks the fiber there before
                 // the word executes, and the resumed drive's re-take of
                 // the parked pc is the resume itself, skipped once. Never
-                // under a teardown drive, whose walk must finish. The
-                // span table is read at arm time only; the per-instruction
-                // cost when disarmed is one branch on the Option.
-                if self.breakpoints.is_some()
-                    && !self.teardown_drive
+                // under a teardown drive, whose walk must finish. The span
+                // table is read at arm time only; the disarmed path costs
+                // one test of the hoisted flag.
+                if stop_armed
                     && self
                         .breakpoints
                         .as_ref()
@@ -1363,11 +1373,7 @@ impl Vm {
                         if fc != 0 {
                             reserved!();
                         }
-                        let dst = fa;
-                        let src = fb;
-                        let v = read_value(&self.stack, fp, src, slots, body_len)
-                            .map_err(|e| (e, pc))?;
-                        write_slot(&mut self.stack, fp, dst, slots, body_len, v)
+                        copy_word(&mut self.stack, fp, fa, fb, slots, body_len)
                             .map_err(|e| (e, pc))?;
                         pc.0 += 1;
                     },
@@ -2770,6 +2776,7 @@ impl Vm {
                                 version,
                                 func,
                                 pc: at,
+                                row,
                             } = ret_hit(
                                 &mut self.stack,
                                 &mut self.callinfo,
@@ -2784,6 +2791,7 @@ impl Vm {
                         {
                             active = Active { version, func };
                             pc = at;
+                            carried = Some(row);
                             continue 'transfer;
                         }
                         let value = read_value(&self.stack, fp, src, slots, body_len)

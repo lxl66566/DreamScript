@@ -28,6 +28,8 @@
 
 use ds_rt::Reference;
 
+use crate::object::{ElementSpan, span_holds_ref};
+
 use super::{
     sink::{i64_arg, ref_arg},
     *,
@@ -230,18 +232,24 @@ pub(super) fn list_clear_fn(
 /// count per `Ref` word of `elems` (taken on the one walk the copy
 /// already pays), the sources keep their own, and the vec moves
 /// into the adopting list with no second pass. The fresh list carries
-/// the source's stride (an empty copy keeps stride 0).
+/// the source's stride (an empty copy keeps stride 0) and the source's
+/// holds-a-`Ref` fact, so a span that cannot hold a count skips the walk.
 pub(super) fn copy_into_fresh_list(
     heaps: &mut Heaps,
     elems: Vec<Value>,
     stride: usize,
+    holds_ref: bool,
 ) -> Result<NativeResult, Trap> {
-    for value in &elems {
-        if let Value::Ref(word) = *value {
-            heaps.inc_edge(word)?;
+    if holds_ref {
+        for value in &elems {
+            if let Value::Ref(word) = *value {
+                heaps.inc_edge(word)?;
+            }
         }
     }
-    Ok(NativeResult::Word(heaps.new_list_strided(elems, stride)))
+    Ok(NativeResult::Word(
+        heaps.new_list_strided_holding(elems, stride, holds_ref),
+    ))
 }
 
 pub(super) fn cons_fn(
@@ -272,6 +280,10 @@ pub(super) fn cons_fn(
             })
         },
     };
+    // the head's staged span is the one part of the fresh element buffer
+    // that is not the source's, so the join's fact is the source's OR the
+    // head's (read before the source's span borrows the router)
+    let holds_ref = heaps.list_holds_ref(list)? || span_holds_ref(head);
     let (rest, stride) = heaps.list_at(list)?;
     // an empty rest list is stride-polymorphic, so the head's width fixes
     // the fresh stride; a non-empty one must repeat it exactly
@@ -289,7 +301,7 @@ pub(super) fn cons_fn(
     let mut elems = Vec::with_capacity(rest.len() + head.len());
     elems.extend_from_slice(head);
     elems.extend_from_slice(rest);
-    copy_into_fresh_list(heaps, elems, stride)
+    copy_into_fresh_list(heaps, elems, stride, holds_ref)
 }
 
 pub(super) fn tail_fn(
@@ -298,9 +310,10 @@ pub(super) fn tail_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     // an empty list skips nothing and answers the empty list
+    let holds_ref = heaps.list_holds_ref(ref_arg(args, 0)?)?;
     let (elems, stride) = heaps.list_at(ref_arg(args, 0)?)?;
     let skipped = elems.get(stride..).unwrap_or(&[]).to_vec();
-    copy_into_fresh_list(heaps, skipped, stride)
+    copy_into_fresh_list(heaps, skipped, stride, holds_ref)
 }
 
 pub(super) fn collect_fn(
@@ -308,9 +321,10 @@ pub(super) fn collect_fn(
     _out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
+    let holds_ref = heaps.list_holds_ref(ref_arg(args, 0)?)?;
     let (elems, stride) = heaps.list_at(ref_arg(args, 0)?)?;
     let elems = elems.to_vec();
-    copy_into_fresh_list(heaps, elems, stride)
+    copy_into_fresh_list(heaps, elems, stride, holds_ref)
 }
 
 /// `first`'s one body: the checked first element in
@@ -395,11 +409,9 @@ pub(super) fn arena_at_fn(
     // keeps its own), a scalar word verbatim; a dangling handle traps
     // here. A wider element answers the total-by-result-type span
     let words = heaps.arena_at(arena, handle)?;
-    Ok(match words.as_slice() {
-        [only] => NativeResult::Word(*only),
-        words => NativeResult::Total {
-            words: words.to_vec(),
-        },
+    Ok(match words {
+        ElementSpan::One(word) => NativeResult::Word(word),
+        ElementSpan::Span(words) => NativeResult::Total { words },
     })
 }
 
@@ -428,8 +440,10 @@ pub(super) fn ref_deref_fn(
 ) -> Result<NativeResult, Trap> {
     // the reference is two slots, no `Ref` word and no count of its own
     let reference = Reference::from_words([i64_arg(args, 0)?, i64_arg(args, 1)?]);
-    let words = heaps.arena_deref(reference)?;
     // the borrowed staging: the element's whole span crosses with no count
     // moved, its arena's edge keeping it alive for the answer's reach
-    Ok(NativeResult::Total { words })
+    Ok(match heaps.arena_deref(reference)? {
+        ElementSpan::One(word) => NativeResult::Word(word),
+        ElementSpan::Span(words) => NativeResult::Total { words },
+    })
 }
