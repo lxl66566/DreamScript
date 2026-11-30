@@ -145,6 +145,7 @@ mod conn;
 mod raw;
 
 pub(crate) use conn::Connections;
+#[cfg(target_os = "linux")]
 pub(crate) use raw::stream_handle;
 
 /// The default bound on every blocking net wait.
@@ -178,6 +179,7 @@ pub(crate) enum NetAttempt<T> {
 /// One started connect's outcome: the attempt that ran to an immediate
 /// completion (loopback often connects at once), or the row that stands
 /// in progress — the park's registration key.
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(crate) enum NetConnectStart {
     /// The connect ran: the registered handle on success, the failure
@@ -240,6 +242,7 @@ pub(crate) enum AcceptWake {
 /// is the machine's own — a connection id no binding owns, closed when
 /// the exchange answers and closed by the table's drop if the VM goes
 /// away first.
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 struct Fetch {
     /// The transport: the pending connect's row first, the registered
@@ -669,7 +672,7 @@ where
 
 /// The response's decode, the blocking exchange's and the parked
 /// machine's shared finish: the status line and the header section
-/// parse into the record, the body the bytes after the header
+/// parse into the response record, the body the bytes after the header
 /// terminator (a `Content-Length` truncating to its count), refused
 /// without the terminator, past the cap, over a status line that does
 /// not parse, or over a body that is not UTF-8.
@@ -1244,6 +1247,7 @@ pub(crate) fn parked_plain_fetch(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::net::SocketAddr;
 
     use ds_abi::SlotType;
@@ -1746,7 +1750,7 @@ mod tests {
         );
     }
 
-    /// The success answer: the record's three words under the ok
+    /// The success answer: the response record's three words under the ok
     /// discriminant, the header map's rows readable back by name.
     #[test]
     fn the_answer_spans_the_response_record() {

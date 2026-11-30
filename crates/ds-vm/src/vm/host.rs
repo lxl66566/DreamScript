@@ -341,8 +341,8 @@ impl Vm {
     /// verdict lines). The word's owner names the store holding it —
     /// the running context's under a live drive, its pool slot's once
     /// the drive parked — and `None` for any other word shape, an
-    /// object that is not a string, or an owner the pool no longer
-    /// holds.
+    /// object that is not a string, or an owner the pool does not
+    /// hold.
     pub fn delivered_str(&self, word: RefId) -> Option<&str> {
         let objects = if self.ctx_live && word.fiber() == self.current {
             &self.objects

@@ -318,8 +318,8 @@ fn the_entry_boundary_checks_host_arguments_in_both_profiles() {
 /// here. Under `relaxed-slots` these become debug assertions, so this
 /// fixture compiles out of the elided build (a debug-profile run would
 /// panic in the assertion, and a release-profile run is unspecified
-/// within memory safety — the elision boundary's documented residual
-/// risk).
+/// within memory safety — the accepted risk at the elision
+/// boundary).
 #[cfg(not(feature = "relaxed-slots"))]
 #[test]
 fn the_checked_profile_traps_hand_assembled_slot_abuse() {

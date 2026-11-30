@@ -1141,17 +1141,25 @@ mod tests {
         let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
         let mut out = OutputSink::captured();
         let pid = spawn_listed_child(&mut heaps, &mut out);
-        // the listed child reads no stdin, so the write parks in the
-        // pipe buffer and answers the unit span
+        // the listed child never reads its stdin, so the write either
+        // parks in the pipe buffer (answering the unit span) or meets
+        // the read end the exiting child already closed (answering the
+        // io-error span) — a scheduling race between the two doors,
+        // both within the write's contract
         let data = heaps.new_str("ignored".to_owned());
-        assert_eq!(
-            proc_write_fn(&mut heaps, &mut out, &[Value::I64(pid), data]),
-            Ok(NativeResult::Tag {
+        let written = proc_write_fn(&mut heaps, &mut out, &[Value::I64(pid), data])
+            .expect("the write is total");
+        match written {
+            NativeResult::Tag {
                 tag: PLATFORM_IO_OK,
-                payload: Value::I64(0)
-            }),
-            "the write answers the unit span"
-        );
+                payload: Value::I64(0),
+            }
+            | NativeResult::Tag {
+                tag: crate::native::PLATFORM_IO_OTHER,
+                ..
+            } => {},
+            other => panic!("the write answers a span it owns: {other:?}"),
+        }
         // The read loop bounds the captured bytes, never the chunk
         // count: a pipe read under parallel-suite load answers short
         // chunks whenever the child writes slower than the parent

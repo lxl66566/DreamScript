@@ -365,6 +365,7 @@ impl Drop for Epoll {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests {
     use std::{
         io::{Read, Write},
@@ -626,7 +627,6 @@ mod tests {
     /// The platform default exists on Linux (the tier-1 host) and is
     /// the epoll driver.
     #[test]
-    #[cfg(target_os = "linux")]
     fn the_platform_default_is_epoll_on_linux() {
         let mut reactor = platform_default().expect("linux has a driver");
         // a registration round trip proves the box is live

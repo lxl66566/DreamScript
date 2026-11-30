@@ -247,7 +247,9 @@ impl Write for CloseTolerant {
 /// plaintext drains through the reader between the ciphertext reads,
 /// and the peer's TCP close ends the exchange the blocking twin's
 /// close-tolerant way — the finish reading the body after the header
-/// terminator, never an error.
+/// terminator, never an error. The linux driver's own machine; no
+/// other host mints the wait.
+#[cfg(target_os = "linux")]
 #[derive(Debug)]
 pub(crate) struct TlsFetch {
     /// The transport: the pending connect's row first, the registered
@@ -263,6 +265,7 @@ pub(crate) struct TlsFetch {
     seen: Vec<u8>,
 }
 
+#[cfg(target_os = "linux")]
 impl TlsFetch {
     /// The machine's construction (the row's storage the connection
     /// table owns, `net::start_tls_fetch`).
@@ -282,7 +285,9 @@ impl TlsFetch {
 /// what the session owes the socket, feed what it awaits, stage the
 /// request, drain the plaintext — until the OS answers would-block
 /// (the interest named) or the exchange answers. Every terminal runs
-/// the same finish the plain machine and the blocking twin share.
+/// the same finish the plain machine and the blocking twin share. The
+/// linux driver's own machine; no other host mints the wait.
+#[cfg(target_os = "linux")]
 pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchWake {
     use crate::reactor::Direction;
     // the connect stage: the plain machine's own probe (the resolve
@@ -404,7 +409,9 @@ pub(crate) fn step(machine: &mut TlsFetch, net: &mut Connections) -> net::FetchW
 /// session's UnexpectedEof to the orderly close, and the parked twin
 /// reads the socket's own EOF the same way; a TLS protocol failure
 /// carries the InvalidData wrap rustls's own `complete_io` gives it
-/// (the net class mapping folds it into the `net_other` floor).
+/// (the net class mapping folds it into the `net_other` floor). The
+/// parked machine's own; the blocking twin never calls it.
+#[cfg(target_os = "linux")]
 fn read_once(machine: &mut TlsFetch, net: &mut Connections) -> Option<net::FetchWake> {
     use crate::reactor::Direction;
     let sock = match net.stream(machine.conn) {

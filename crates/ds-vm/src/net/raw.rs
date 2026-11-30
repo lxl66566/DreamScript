@@ -164,7 +164,9 @@ pub(super) fn fd_into_stream(fd: std::os::fd::OwnedFd) -> TcpStream {
 
 /// The OS-level registration key of one stream not yet owned by a
 /// table (the accept-tls machine's accepted stream) — the raw_handle
-/// twins' own rendering.
+/// twins' own rendering. The linux driver's machine is the only
+/// caller.
+#[cfg(target_os = "linux")]
 pub(crate) fn stream_handle(stream: &TcpStream) -> Option<crate::reactor::IoHandle> {
     #[cfg(unix)]
     {

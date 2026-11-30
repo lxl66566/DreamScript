@@ -418,75 +418,84 @@ impl Connections {
     /// thread's answer and starting the connect stage over the
     /// resolved addresses — then the completion probe, a second
     /// connect reading the attempt's own state. `Pending` answers the
-    /// direction the row's current stage still watches.
-    #[cfg(target_os = "linux")]
+    /// direction the row's current stage still watches. The linux
+    /// driver's own machine; a non-linux host never mints the wait, so
+    /// its branch answers the same refusal the unknown row would.
     pub(crate) fn connect_wake(&mut self, conn: i64) -> ConnectWake {
-        // the resolve stage: the eventfd's readable wake
-        // takes the worker's answer, a failed lookup answering its
-        // own error, the resolved addresses feeding the connect stage
-        // under the very id the parked caller saw
-        if let Some(at) = self.resolving.iter().position(|(id, _)| *id == conn) {
-            let (_, cell) = self.resolving.remove(at);
-            let Some(answer) = cell.take() else {
-                // the worker has not posted yet (a spurious wake): the
-                // row stands, the eventfd still its interest
-                self.resolving.push((conn, cell));
-                return ConnectWake::Pending {
-                    watch: crate::reactor::Direction::Read,
+        #[cfg(target_os = "linux")]
+        {
+            // the resolve stage: the eventfd's readable wake
+            // takes the worker's answer, a failed lookup answering its
+            // own error, the resolved addresses feeding the connect stage
+            // under the very id the parked caller saw
+            if let Some(at) = self.resolving.iter().position(|(id, _)| *id == conn) {
+                let (_, cell) = self.resolving.remove(at);
+                let Some(answer) = cell.take() else {
+                    // the worker has not posted yet (a spurious wake): the
+                    // row stands, the eventfd still its interest
+                    self.resolving.push((conn, cell));
+                    return ConnectWake::Pending {
+                        watch: crate::reactor::Direction::Read,
+                    };
                 };
-            };
-            let addrs = match answer {
-                Ok(addrs) => addrs,
-                Err(detail) => {
-                    return ConnectWake::Done(Err(io::Error::other(detail)));
-                },
-            };
-            return match self.connect_stage(addrs, conn) {
-                NetConnectStart::Done(Ok(registered)) => ConnectWake::Done(Ok(registered)),
-                NetConnectStart::Done(Err(err)) => ConnectWake::Done(Err(err)),
-                // the connect stage stands in progress under the same
-                // id: the row's interest moves to the raw fd's
-                // writability
-                NetConnectStart::Pending(_) => ConnectWake::Pending {
+                let addrs = match answer {
+                    Ok(addrs) => addrs,
+                    Err(detail) => {
+                        return ConnectWake::Done(Err(io::Error::other(detail)));
+                    },
+                };
+                return match self.connect_stage(addrs, conn) {
+                    NetConnectStart::Done(Ok(registered)) => ConnectWake::Done(Ok(registered)),
+                    NetConnectStart::Done(Err(err)) => ConnectWake::Done(Err(err)),
+                    // the connect stage stands in progress under the same
+                    // id: the row's interest moves to the raw fd's
+                    // writability
+                    NetConnectStart::Pending(_) => ConnectWake::Pending {
+                        watch: crate::reactor::Direction::Write,
+                    },
+                };
+            }
+            // the connect stage: the completion probe reads the attempt's
+            // own state — 0 or EISCONN connected, EALREADY still pending,
+            // any other errno the failure the attempt met
+            let done = self
+                .connecting
+                .iter()
+                .position(|(id, ..)| *id == conn)
+                .map(|at| raw_sock::connect_done(&self.connecting[at].1, &self.connecting[at].2));
+            match done {
+                // still pending: a spurious wake, the wait standing
+                Some(Ok(true)) => ConnectWake::Pending {
                     watch: crate::reactor::Direction::Write,
                 },
-            };
+                Some(Ok(false)) => {
+                    let at = self
+                        .connecting
+                        .iter()
+                        .position(|(id, ..)| *id == conn)
+                        .expect("the row the probe just read");
+                    let (row, fd, _) = self.connecting.remove(at);
+                    let stream = fd_into_stream(fd);
+                    self.adopt(row, stream);
+                    ConnectWake::Done(Ok(row))
+                },
+                Some(Err(err)) => {
+                    self.connecting.retain(|(id, ..)| *id != conn);
+                    ConnectWake::Done(Err(err))
+                },
+                None => ConnectWake::Done(Err(unknown(conn))),
+            }
         }
-        // the connect stage: the completion probe reads the attempt's
-        // own state — 0 or EISCONN connected, EALREADY still pending,
-        // any other errno the failure the attempt met
-        let done = self
-            .connecting
-            .iter()
-            .position(|(id, ..)| *id == conn)
-            .map(|at| raw_sock::connect_done(&self.connecting[at].1, &self.connecting[at].2));
-        match done {
-            // still pending: a spurious wake, the wait standing
-            Some(Ok(true)) => ConnectWake::Pending {
-                watch: crate::reactor::Direction::Write,
-            },
-            Some(Ok(false)) => {
-                let at = self
-                    .connecting
-                    .iter()
-                    .position(|(id, ..)| *id == conn)
-                    .expect("the row the probe just read");
-                let (row, fd, _) = self.connecting.remove(at);
-                let stream = fd_into_stream(fd);
-                self.adopt(row, stream);
-                ConnectWake::Done(Ok(row))
-            },
-            Some(Err(err)) => {
-                self.connecting.retain(|(id, ..)| *id != conn);
-                ConnectWake::Done(Err(err))
-            },
-            None => ConnectWake::Done(Err(unknown(conn))),
+        #[cfg(not(target_os = "linux"))]
+        {
+            ConnectWake::Done(Err(unknown(conn)))
         }
     }
 
     /// Registers `stream` under the pre-minted id the pending connect
     /// parked with (the mint advanced past the id at park time, so the
     /// slot is fresh by construction).
+    #[cfg(target_os = "linux")]
     fn adopt(&mut self, conn: i64, stream: TcpStream) {
         if self.parking {
             let _ = stream.set_nonblocking(true);
