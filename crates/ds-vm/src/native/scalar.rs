@@ -228,6 +228,46 @@ float_unary!(cos_fn, f64::cos);
 float_unary!(floor_fn, f64::floor);
 float_unary!(ceil_fn, f64::ceil);
 float_unary!(abs_fn, f64::abs);
+
+/// The 2^63 boundary f64: the smallest float magnitude that cannot be an
+/// i64, the checked read's range edge.
+const F64_I64_EDGE: f64 = 9_223_372_036_854_775_808.0;
+
+/// `to_float(n: int) -> float` — the int width's float read: the nearest f64 word, the
+/// conversion's own rounding carrying magnitudes past 2^53.
+pub(super) fn to_float_fn(
+    _heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let n = i64_arg(args, 0)?;
+    // precision loss beyond 2^53 is the semantics of the i64-to-f64
+    // conversion itself
+    #[allow(clippy::cast_precision_loss)]
+    Ok(NativeResult::Word(Value::F64(n as f64)))
+}
+
+/// `to_int(x: float) -> int | none` — the float width's int read: the value truncated toward
+/// zero under the ok discriminant, none for NaN and for magnitudes at or past the 2^63 edge.
+pub(super) fn to_int_fn(
+    _heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let x = f64_arg(args, 0)?;
+    if x.is_nan() || x >= F64_I64_EDGE || x < -F64_I64_EDGE {
+        return Ok(NativeResult::Tag {
+            tag: PLATFORM_NONE,
+            payload: Value::F64(x),
+        });
+    }
+    // in range by the check above, so the cast is exact
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(NativeResult::Tag {
+        tag: PLATFORM_IO_OK,
+        payload: Value::I64(x as i64),
+    })
+}
 float_unary!(round_fn, f64::round);
 float_unary!(trunc_fn, f64::trunc);
 float_unary!(log_fn, f64::ln);

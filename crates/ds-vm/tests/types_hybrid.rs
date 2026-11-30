@@ -1191,9 +1191,19 @@ fn both_native_modules_are_installed_and_resolvable() {
         reg.resolve_native("builtin", 121).is_some(),
         "the owning container's borrowed read (121)"
     );
+    // the numeric width bridges (122, 123): the int's float read total,
+    // the float's int read checked
     assert!(
-        reg.resolve_native("builtin", 122).is_none(),
-        "122 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 122).is_some(),
+        "the int width's float read (122)"
+    );
+    assert!(
+        reg.resolve_native("builtin", 123).is_some(),
+        "the float width's int read (123)"
+    );
+    assert!(
+        reg.resolve_native("builtin", 124).is_none(),
+        "124 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the
@@ -1208,7 +1218,7 @@ fn both_native_modules_are_installed_and_resolvable() {
  deadline twin seams, the list membership read, the char conversion's str_char seat,
  the owning container's construct/read/store/take/compare quintet, the comparator sort's
  sort_by seat, the generic minimum's reserved seat, the checked reference's mint and
- borrowed deref, the owning container's claimed-read seam"
+ borrowed deref, the owning container's claimed-read seam, the numeric width bridges"
     );
     // the installed platform handler: the dense world-call ABI, every op
     // served by the default platform

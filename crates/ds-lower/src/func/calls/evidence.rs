@@ -360,6 +360,10 @@ impl FnLower<'_, '_, '_> {
             ("float", "pow") => ("pow", false, false),
             ("float", "str_fixed") => ("str_fixed", false, false),
             ("float" | "int", "abs") => ("abs", false, false),
+            // the numeric width bridges: the int read's none member
+            // rides the checked span, the float read total
+            ("float", "to_int") => ("to_int", false, false),
+            ("int", "to_float") => ("to_float", false, false),
             ("string", "trim") => ("trim", false, false),
             ("string", "parse_int") => ("parse_int", false, false),
             ("string", "parse_float") => ("parse_float", false, false),

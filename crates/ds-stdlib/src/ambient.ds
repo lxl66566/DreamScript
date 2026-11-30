@@ -1280,6 +1280,17 @@ extern fn ln (x: float) -> float
 extern fn exp (x: float) -> float
 extern fn tan (x: float) -> float
 
+// The numeric width bridges' member tier: the int read rides the
+// float's own `trunc` toward zero before the range test, so a fraction
+// never manufactures an out-of-range answer the whole value would
+// have escaped. `to_float` never fails (the conversion's own rounding
+// carries magnitudes past 2^53); `to_int` answers none for NaN and for
+// magnitudes at or past the int's edge, the checked-read convention.
+/// The int width's float read.
+extern fn to_float (n: int) -> float
+/// The float width's int read.
+extern fn to_int (x: float) -> int | none
+
 // The float math family's member tier, beside the ordering pair above:
 // the bodiless spellings route their natives by name, the receiver
 // feeding the first argument each free spelling took.
@@ -1314,12 +1325,18 @@ impl float {
   /// The fixed-point spelling: exactly the digit count of fraction
   /// digits, half-to-even at the cut.
   fn str_fixed (self, digits: int) -> string
+  /// The int the value truncates toward zero, none for NaN and for
+  /// magnitudes at or past the int's edge.
+  fn to_int (self) -> int | none
 }
 /// The int type's absolute value; the `i64::MIN` magnitude traps
 /// like the arithmetic family's overflow.
 impl int {
   /// The absolute value.
   fn abs (self) -> int
+  /// The value as a float; the conversion's own rounding carries
+  /// magnitudes past 2^53.
+  fn to_float (self) -> float
 }
 
 // The ordering pairs on the primitives' own member tiers, one

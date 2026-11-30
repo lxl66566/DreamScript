@@ -153,7 +153,7 @@ use scalar::{
     atan2_fn, byte_compare_fn, byte_of_fn, ceil_fn, char_compare_fn, char_hash_fn, cos_fn, exp_fn,
     float_hash_fn, floor_fn, int_of_byte_fn, int_of_u32_fn, log_fn, pow_fn, round_fn, sin_fn,
     sqrt_fn, str_bool_fn, str_char_fn, str_compare_fn, str_fixed_fn, str_float_fn, str_hash_fn,
-    str_int_fn, tan_fn, total_compare_fn, trunc_fn, u32_of_fn,
+    str_int_fn, tan_fn, to_float_fn, to_int_fn, total_compare_fn, trunc_fn, u32_of_fn,
 };
 use sink::trap_fn;
 use text::{
@@ -566,6 +566,7 @@ const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     chan_refuse_fn, chan_refuse_fn, list_contains_fn, str_char_fn, box_seam_fn,
     box_get_fn, box_seam_fn, builtin_reserved_115, builtin_reserved_116,
     box_take_fn, box_eq_fn, arena_ref_fn, ref_deref_fn, box_read_fn,
+    to_float_fn, to_int_fn,
 ];
 
 /// How the dispatcher intercepts a slot ahead of its body.

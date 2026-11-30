@@ -490,8 +490,16 @@ pub const BUILTIN_REF_DEREF: u32 = 120;
 /// reroutes here whenever the held type carries a deinit claim, where the copy-out read would
 /// hand a claimed value's words out with no claim to carry.
 pub const BUILTIN_BOX_READ: u32 = 121;
+/// `to_float(n: int) -> float` — the int width's float read: the f64 word the conversion itself
+/// picks (the nearest double; magnitudes past 2^53 round, the semantics of the i64-to-f64
+/// conversion), never failing.
+pub const BUILTIN_TO_FLOAT: u32 = 122;
+/// `to_int(x: float) -> int | none` — the float width's int read: the value truncated toward
+/// zero under the ok discriminant, none for NaN and for magnitudes at or past the 2^63 edge
+/// (the checked-read convention, no trapping twin).
+pub const BUILTIN_TO_INT: u32 = 123;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_BOX_READ + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_TO_INT + 1;
 
 // The comptime reflection module's rows.
 
@@ -2298,6 +2306,28 @@ pub const NATIVES: &[Native] = &[
         params: &[SlotType::Ref],
         variadic: false,
         shape: NativeShape::Borrowed,
+    },
+    // the int width's float read: the conversion's own rounding is the semantics, no failure
+    // member riding beside it
+    Native {
+        name: "to_float",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_TO_FLOAT,
+        params: &[SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::F64),
+    },
+    // the float width's int read: the truncated value under the ok discriminant, none for NaN
+    // and for magnitudes at or past the 2^63 edge
+    Native {
+        name: "to_int",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_TO_INT,
+        params: &[SlotType::F64],
+        variadic: false,
+        shape: NativeShape::Checked,
     },
 ];
 
