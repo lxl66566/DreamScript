@@ -2,7 +2,6 @@
 // purpose: config parser exercising enum-minted cases, set-typed errors, is-narrowing, bare return, ?, .err, structural ==
 // items:
 // cfg_err: stage: typecheck
-// config: stage: typecheck
 // log: stage: typecheck
 // default_config: stage: typecheck
 // get: stage: typecheck

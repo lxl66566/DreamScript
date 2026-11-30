@@ -13,8 +13,8 @@ const SOURCE: &str = include_str!("../../../conformance/types_hybrid.ds");
 /// Ambient stdlib stubs for the corpus file, mirroring the shared
 /// ambient's ownership of the failure taxonomy plus the types_hybrid list
 /// (`read_file`, `parse_json`, the `map`/`list` types); the stdlib owns
-/// their real spellings. The config type and the
-/// `log`/`default_config`/`get` externs are the corpus file's own.
+/// their real spellings. The config record rides the merged ambient's
+/// own, and the `log`/`default_config`/`get` externs are the corpus file's own.
 const AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag float\n",
@@ -33,6 +33,7 @@ const AMBIENT: &str = concat!(
     "}\n",
     "pub struct list[t]\n",
     "pub struct map[k, v]\n",
+    "pub struct config { host: string, port: int?, retries: int }\n",
     "pub fn read_file(path: string) -> string { \"\" }\n",
     "pub fn parse_json(text: string) -> json { json_null }\n",
 );
