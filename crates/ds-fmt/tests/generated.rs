@@ -57,6 +57,10 @@ const DECLS: &[&str] = &[
     // while its print has no site for them: the sweep covers the case's
     // recovered placement through every gate.
     "enum shape {\n/// Center and radius.\npoint { x: int, y: int }\nnone\n}",
+    // A multi-line payload case's doc run is held by no field slot (the
+    // payload opens on the case's line): the sweep covers the case's
+    // recovered placement beside the field's own slot through every gate.
+    "enum shape {\n/// Center and radius.\npoint {\n/// x\nx: int,\ny: int\n}\nnone\n}",
     "trait animal {\n  fn speak(self) -> string\n  type food\n}",
     "impl json_val for int {\n  fn to_json(self) -> string { \"\" }\n}",
     "impl[t: json_val] json_val for list<t> {\n  fn to_json(self) -> string { \"\" }\n}",

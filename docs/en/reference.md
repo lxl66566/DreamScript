@@ -192,13 +192,17 @@ pub enum io_err {
 }
 ```
 
-- `not_found.path`: The io class for a missing path.
+- `not_found`: The io class for a missing path.
 
-- `permission_denied.path`: The io class for an access denial.
+- `permission_denied`: The io class for an access denial.
 
-- `already_exists.path`: The io class for an existing entry.
+- `already_exists`: The io class for an existing entry.
 
-- `io_other.msg`: The io floor: a failure no class discriminates, carrying the OS message.
+- `timed_out`: The io class for an expired deadline.
+
+- `unexpected_eof`: The io class for input ending early.
+
+- `io_other`: The io floor: a failure no class discriminates, carrying the OS message.
 
 #### `json`
 
@@ -217,17 +221,17 @@ pub enum json {
 }
 ```
 
-- `json_bool.value`: The `true`/`false` literal: the bool it spells.
+- `json_bool`: The `true`/`false` literal: the bool it spells.
 
-- `json_int.value`: The integer literal: the int it spells, exact.
+- `json_int`: The integer literal: the int it spells, exact.
 
-- `json_float.value`: The number literal: the float it spells.
+- `json_float`: The number literal: the float it spells.
 
-- `json_string.value`: The string literal: the decoded text.
+- `json_string`: The string literal: the decoded text.
 
-- `json_array.items`: The array: the decoded elements, in document order.
+- `json_array`: The array: the decoded elements, in document order.
 
-- `json_object.fields`: The object: the decoded members, in document order.
+- `json_object`: The object: the decoded members, in document order.
 
 #### `net_err`
 
@@ -244,7 +248,15 @@ pub enum net_err {
 }
 ```
 
-- `net_other.msg`: The net floor: a failure no class discriminates, carrying the OS message.
+- `timeout`: The net class for a timed-out operation.
+
+- `refused`: The net class for a refused connection.
+
+- `addr_in_use`: The net class for a bound address.
+
+- `reset`: The net class for a reset connection.
+
+- `net_other`: The net floor: a failure no class discriminates, carrying the OS message.
 
 #### `never`
 

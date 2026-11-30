@@ -193,6 +193,9 @@ pub const POSITIVE: &[&str] = &[
     // a one-line payload case's doc run (the field slots claim it, the
     // one-line print has no site: the case recovers it at its own line)
     "enum shape {\n/// Center and radius.\npoint { x: int, y: int }\nnone\n}\n",
+    // a multi-line payload case's doc run (no field slot holds it: the
+    // case recovers it at its own line, the field's slot prints inside)
+    "enum shape {\n/// Center and radius.\npoint {\n/// x\nx: int,\ny: int\n}\nnone\n}\n",
 ];
 
 // ===== AST shape (the AST-preservation comparison) =====

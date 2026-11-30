@@ -239,8 +239,9 @@ fn one_line_payload_case_docs_print_on_their_cases() {
         "enum shape {\n  /// Center and radius.\n  point { x: int, y: int }\n}\n"
     );
     // The multi-line form keeps its field-grain placement: a doc directly
-    // above a payload field prints at that field inside the case, and the
-    // doc above a multi-line payload case is not the case's to claim.
+    // above a payload field prints at that field inside the case, while
+    // a doc above the case's own line is the case's to recover (no field
+    // slot holds it: the payload opens on the case's line).
     assert_eq!(
         fmt_once("t.ds", "enum shape {\npoint {\n/// radius\nr: int\n}\n}\n"),
         "enum shape {\n  point {\n    /// radius\n    r: int\n  }\n}\n"
@@ -248,9 +249,9 @@ fn one_line_payload_case_docs_print_on_their_cases() {
     assert_eq!(
         fmt_once(
             "t.ds",
-            "enum shape {\n/// not the case's\npoint {\nr: int\n}\n}\n"
+            "enum shape {\n/// the case's\npoint {\nr: int\n}\n}\n"
         ),
-        "enum shape {\n  point {\n    r: int\n  }\n} /// not the case's\n"
+        "enum shape {\n  /// the case's\n  point {\n    r: int\n  }\n}\n"
     );
     // The in-place placement round-trips idempotently.
     let once = fmt_once(
@@ -261,6 +262,52 @@ fn one_line_payload_case_docs_print_on_their_cases() {
     assert_eq!(
         once,
         "enum shape {\n  /// one\n  /// two\n  point { x: int }\n  none\n}\n"
+    );
+}
+
+#[test]
+fn multi_line_payload_case_docs_print_on_their_cases() {
+    // A multi-line struct-payload case opens its payload on the case's
+    // line, so no payload field's slot holds the run above the case (a
+    // field's run sits directly above the field's own line, below the
+    // case's): the case's own recovery prints that run above the case,
+    // the field's run above its field inside the payload.
+    let src = concat!(
+        "enum shape {\n",
+        "  square\n",
+        "  /// The point case doc.\n",
+        "  point {\n",
+        "    /// The x axis.\n",
+        "    x: int,\n",
+        "    y: int\n",
+        "  }\n",
+        "  /// A one-line payload case.\n",
+        "  pixel { w: int, h: int }\n",
+        "  /// A tuple case.\n",
+        "  pair(int, int)\n",
+        "  /// A bare case.\n",
+        "  none\n",
+        "}\n",
+    );
+    assert_eq!(fmt_once("t.ds", src), src);
+    // An odd-indent source recovers the same canonical placement, both
+    // the case-level run and the field-level run.
+    let once = fmt_once(
+        "t.ds",
+        "enum shape {\n/// case doc\npoint {\n/// field doc\nx: int,\n}\n}\n",
+    );
+    assert_eq!(fmt_once("t.ds", &once), once);
+    assert_eq!(
+        once,
+        concat!(
+            "enum shape {\n",
+            "  /// case doc\n",
+            "  point {\n",
+            "    /// field doc\n",
+            "    x: int\n",
+            "  }\n",
+            "}\n",
+        )
     );
 }
 

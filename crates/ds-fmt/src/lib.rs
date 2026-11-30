@@ -46,9 +46,10 @@
 //! attached doc run (the parse layer's `doc` slot) prints immediately above
 //! its member at the member's indent. A bare or tuple enum case carries no parse-layer slot, so
 //! the formatter recovers its `///` run from the item's deep trivia by the same rule and prints
-//! it above its case line; a one-line struct payload's field slots claim the run but its print
-//! has no field-doc site, so its case recovers the run the same way. Blank-line runs between
-//! elements collapse to at most one blank line. `##` separators are recovered verbatim
+//! it above its case line; a struct payload's field slots never hold the run above the case (a
+//! one-line payload claims it in every slot while its print has no field-doc site, and a
+//! multi-line payload opens on the case's line), so the case recovers the run the same way.
+//! Blank-line runs between elements collapse to at most one blank line. `##` separators are recovered verbatim
 //! from the source (text and column preserved) and a blank line around a
 //! separator is preserved; in a script entry they keep their place too — a
 //! `##`-carrying entry renders in its script shape with the separators between

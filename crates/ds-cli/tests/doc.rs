@@ -60,6 +60,93 @@ fn two_runs_answer_identical_bytes() {
     );
 }
 
+/// A fixture enum pins the case doc slots: a bare and a tuple case's
+/// `///` run renders under the case name alone (the parse layer gives
+/// case names no slot, so the dumper recovers the run itself), a
+/// one-line payloaded case's run renders under its case — not under
+/// its first payload field, where the parse layer's member rule parks
+/// it — and a multi-line payload keeps the field grain for the runs
+/// that sit on the fields' own lines.
+#[test]
+fn a_fixture_pins_the_case_doc_slots() {
+    let dir = support::guarded_dir("ds-cli-doc-fixture-");
+    let path = dir.join("fixture.ds");
+    fs::write(
+        &path,
+        concat!(
+            "pub enum shape {\n",
+            "  /// The unit square.\n",
+            "  square\n",
+            "  /// A pair of shapes.\n",
+            "  pair (shape, shape)\n",
+            "  /// The circle.\n",
+            "  circle { r: float }\n",
+            "  /// The point, over lines.\n",
+            "  point {\n",
+            "    /// The x axis.\n",
+            "    x: int,\n",
+            "    y: int,\n",
+            "  }\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds_doc(&[&path.to_string_lossy()]);
+    // The bare and tuple cases: the run renders under the case name,
+    // where it never rendered before the recovery.
+    assert!(
+        out.contains("- `square`: The unit square.\n"),
+        "a bare case's doc run renders under its case: {out}"
+    );
+    assert!(
+        out.contains("- `pair`: A pair of shapes.\n"),
+        "a tuple case's doc run renders under its case: {out}"
+    );
+    // The one-line payloaded case: the run sits on the case's line
+    // adjacency, so the parse layer's member rule parks it on every
+    // payload field's slot; it renders once, at the case level.
+    assert!(
+        out.contains("- `circle`: The circle.\n"),
+        "a payloaded case's run renders under its case: {out}"
+    );
+    assert!(
+        !out.contains("circle.r"),
+        "the case-level run leaves no first-payload-field entry: {out}"
+    );
+    // The multi-line payload: the case's own run renders at the case
+    // level, the field's own run keeps the `case.field` spelling.
+    assert!(
+        out.contains("- `point`: The point, over lines.\n"),
+        "a multi-line payloaded case's run renders under its case: {out}"
+    );
+    assert!(
+        out.contains("- `point.x`: The x axis.\n"),
+        "a payload field's own run keeps its `case.field` slot: {out}"
+    );
+    // A plain `//` run above a bare case never renders, maintainer notes
+    // staying out of the dump.
+    let plain = dir.join("plain.ds");
+    fs::write(
+        &plain,
+        concat!(
+            "pub enum mark {\n",
+            "  // maintainer prose, never a doc\n",
+            "  m_bare\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds_doc(&[&plain.to_string_lossy()]);
+    assert!(
+        !out.contains("- `m_bare`"),
+        "a bare case with no doc run renders no member line: {out}"
+    );
+    assert!(
+        !out.contains("maintainer prose"),
+        "ordinary comments stay out of the dump: {out}"
+    );
+}
+
 /// A fixture file pins the dump's shape: the fixed family order over
 /// source order, entries sorted inside a family, the `///` doc run
 /// attached to the entry, and the private declarations out.
