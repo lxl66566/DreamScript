@@ -1063,13 +1063,33 @@ pub(super) fn foreign_field_type(
             // the producer's declaration — never this compile's ambient
             // or local names — resolved onto the def the registration
             // minted, that def's install forced forward when def order
-            // put it ahead.
+            // put it ahead. The reserved package's ambient-shared
+            // records are the one exception: the producer's declaration
+            // is this compile's own ambient declaration by construction,
+            // so the record's def answers and no mint exists to force.
             let def = ctx
                 .package
                 .foreign()
                 .iter()
                 .find(|(_, entry)| entry.name == name && entry.ty.is_some())
-                .map(|(def, _)| *def)?;
+                .map(|(def, _)| *def);
+            let Some(def) = def.or_else(|| ctx.package.shared_foreign_type_def(&name)) else {
+                return None;
+            };
+            let shared = ctx.package.foreign().get(&def).is_none();
+            if shared {
+                if let Some(atom) = decls.atoms.get(&def).copied() {
+                    return Some((TypeExpr::Atom(atom), named(&name, Vec::new())));
+                }
+                // a shared enum: the union its own case atoms spell,
+                // the ambient's rows already in the tables
+                if let Some(shape) = decls.enums.get(&def) {
+                    let cases = shape.cases.clone();
+                    let solved = enum_case_union(ctx.package, &cases, decls)?;
+                    return Some((solved, named(&name, Vec::new())));
+                }
+                return None;
+            }
             force_minted(ctx, def, decls)?;
             if let Some(&atom) = decls.atoms.get(&def) {
                 return Some((TypeExpr::Atom(atom), named(&name, Vec::new())));

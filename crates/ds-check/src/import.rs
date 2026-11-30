@@ -254,15 +254,17 @@ pub enum TypeFact {
     /// type namespace, naming its enum so the consuming compile's case
     /// row maps back. Registers only beside its enum's registration.
     Case(CaseFact),
-    /// A non-generic alias whose body spells in the member's own
+    /// A non-generic alias whose body spells in the package's own
     /// linkable vocabulary — the same words a struct field spells, an
     /// alias chain expanding transparently, a union body carrying one
-    /// word per member: the resolved word rides, and the consuming
-    /// compile's mint rewrites it as the written type a local alias of
-    /// the same body would carry — the name expands in that compile's
-    /// own universe exactly like a local spelling. A generic alias and
-    /// a body the vocabulary cannot spell (a tuple, an applied alias)
-    /// carry no fact.
+    /// word per member (the members a sibling member declares included,
+    /// each riding its own fact): the resolved word rides, and the
+    /// consuming compile's mint rewrites it as the written type a local
+    /// alias of the same body would carry — the name expands in that
+    /// compile's own universe exactly like a local spelling, the
+    /// member names resolving through the linked surface. A generic
+    /// alias and a body the vocabulary cannot spell (a tuple, an
+    /// applied alias) carry no fact.
     Alias(Box<TypeWord>),
     /// A bodiless, non-generic, non-linear struct declaration: the
     /// opaque handle a local `struct x` with no body reserves — identity
@@ -459,15 +461,17 @@ pub struct TypeField {
 impl TypeFact {
     /// The link facts for every type declaration one package compile
     /// exports, as one co-derivation fixpoint: a field may name another
-    /// declared type of the same member, and that reference's
-    /// eligibility is the referenced declaration's own fact, so the
-    /// per-def facts derive together over an eligible set that starts
-    /// at every candidate and shrinks until stable — a pair of structs
-    /// naming each other through container words co-derives in one
-    /// round, while an inline cycle never stabilizes and keeps its
-    /// refusal. A Named reference may also name a type a `pub import`
-    /// row re-exports, whose fact the origin package already derived —
-    /// no co-derivation, only the row's same-member gate. The
+    /// declared type of the same compile (a sibling member's own
+    /// declaration included — each eligible declaration exports its own
+    /// fact row, the consumer resolving the name against them), and
+    /// that reference's eligibility is the referenced declaration's own
+    /// fact, so the per-def facts derive together over an eligible set
+    /// that starts at every candidate and shrinks until stable — a pair
+    /// of structs naming each other through container words co-derives
+    /// in one round, while an inline cycle never stabilizes and keeps
+    /// its refusal. A Named reference may also name a type a `pub
+    /// import` row re-exports, whose fact the origin package already
+    /// derived — no co-derivation, only the row's same-member gate. The
     /// candidates are the compile's own type defs (the
     /// `ambient_files` leading trees are the ambient members, whose
     /// definitions never export; an import-bound def is another
@@ -790,12 +794,12 @@ impl TypeFact {
     }
 
     /// The fact one declared alias carries, when its body spells in
-    /// the member's own linkable vocabulary: non-generic (an alias with
+    /// the package's own linkable vocabulary: non-generic (an alias with
     /// parameters resolves through use-site args and is no single
     /// word), its written body resolving through the same word solver
     /// a struct field's type does — the ambient spellings, an alias
     /// chain (transparently expanded, visit-stack-guarded), a declared
-    /// type of the same member as the Named word, and a union body over
+    /// type of any member as the Named word, and a union body over
     /// words. A tuple body and a generic alias keep their refusals.
     fn alias_fact(
         package: &crate::resolve::Package,

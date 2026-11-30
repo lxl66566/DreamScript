@@ -4454,6 +4454,166 @@ fn the_json_derive_synthesizes_at_the_std_declaring_root() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The error-box face's source the std-declaring roots run: the
+/// `any_err` alias in annotation and signature positions, the entering
+/// `box_err.of` call, the box tag carrying the union in its payload
+/// field (construction, the field match reading the class, the
+/// is-narrow), and `?` routing the box member out to the boundary fn's
+/// return union.
+const BOX_FACE_APP: &str = concat!(
+    "import @std (any_err, box_err, parse_json, to_json)\n",
+    "\n",
+    "fn render(e: any_err) -> string {\n",
+    "  match e {\n",
+    "    parse_err { pos } => \"parse ${pos}\",\n",
+    "    io_other { msg } => \"io ${msg}\",\n",
+    "    utf8_err => \"utf8\",\n",
+    "    _ => \"other\",\n",
+    "  }\n",
+    "}\n",
+    "\n",
+    "fn boundary(text: string) -> string | box_err {\n",
+    "  const doc = parse_json(text).map_err((e: parse_err) => box_err.of(e, \"bad doc\"))?\n",
+    "  to_json(doc)\n",
+    "}\n",
+    "\n",
+    "fn main() -> int {\n",
+    "  match boundary(\"{ \\\"a\\\": 1 }\") {\n",
+    "    box_err { payload, msg } => println(\"boxed ${msg}\"),\n",
+    "    s => println(s),\n",
+    "  }\n",
+    "  println(render(parse_err(pos: 7)))\n",
+    "  match boundary(\"{ broken\") {\n",
+    "    box_err { payload, msg } => println(\"boxed ${msg} ${render(payload)}\"),\n",
+    "    s => println(s),\n",
+    "  }\n",
+    "  const boxed = box_err(payload: parse_err(pos: 3), msg: \"deep\")\n",
+    "  if boxed.payload is parse_err {\n",
+    "    println(\"is parse\")\n",
+    "  }\n",
+    "  const aliased: any_err = parse_err(pos: 0)\n",
+    "  println(render(aliased))\n",
+    "  0\n",
+    "}\n",
+);
+
+/// The error box face binds at a std-declaring root: the surface
+/// entries carry the facts at last (the alias composing over the
+/// payloaded floor tags' own rows, the box tag's payload spelling the
+/// union over them), the shared records answer the session ambient's
+/// own declarations, the box's static inherent member enters the
+/// boundary's box site, and the payload extracts per member. No
+/// DS4021, no shadowing warning.
+#[test]
+fn the_error_box_face_binds_at_the_std_declaring_root() {
+    let work = temp_dir("std-box-face");
+    let cache = test_cache();
+    let file = work.join("app.ds");
+    fs::write(&file, BOX_FACE_APP).expect("the script writes");
+    let entry = file.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(ok, "the box face run exits 0 (stderr: {err})");
+    assert!(
+        !err.contains("DS4021") && !err.contains("shadows"),
+        "the face binds without the refusal or warning: {err}"
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "{\"a\":1}\n",
+            "parse 7\n",
+            "boxed bad doc parse 2\n",
+            "is parse\n",
+            "parse 0\n",
+        ),
+        "the box face answers"
+    );
+    let (warm_ok, warm_out, warm_err) = ds_debug(&cache, &["run", "--print-result", entry]);
+    assert!(warm_ok, "the warm run exits 0 (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("ds run cache: hit"),
+        "the warm run serves the cold artifact (stderr: {warm_err})"
+    );
+    assert_eq!(warm_out, out, "the served run answers the fresh bytes");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The same face at a package root over the shrunk ambient core: the
+/// floor tags the ambient owns bind as shared records while the face's
+/// own declarations mint through the link, the Named words in their
+/// facts resolving against the shared records' defs — and the linked
+/// inherent row serves the entering call the minted owner's registry
+/// keys.
+#[test]
+fn the_error_box_face_binds_at_the_std_declaring_package_root() {
+    let work = temp_dir("std-box-pkg");
+    let (_package, std_id, ver) = std_package_facts();
+    let root = write_root(
+        &work,
+        &std_root_manifest(&ver, &std_id.to_string()),
+        BOX_FACE_APP,
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&work.join("cache"), None, &["run", "--print-result", entry]);
+    assert!(ok, "the package-root box face run exits 0 (stderr: {err})");
+    assert!(
+        !err.contains("DS4021") && !err.contains("shadows"),
+        "the face mints without the refusal or warning: {err}"
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "{\"a\":1}\n",
+            "parse 7\n",
+            "boxed bad doc parse 2\n",
+            "is parse\n",
+            "parse 0\n",
+        ),
+        "the minted face answers"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The datetime face binds at a std-declaring root: the struct's own
+/// selection joins the fns' (the shared record answering the session
+/// ambient's own declaration), the constructor answers, and the field
+/// reads spell the parts.
+#[test]
+fn the_datetime_face_binds_at_the_std_declaring_root() {
+    let work = temp_dir("std-datetime-face");
+    let cache = test_cache();
+    let file = work.join("app.ds");
+    fs::write(
+        &file,
+        concat!(
+            "import @std (datetime, utc_datetime, datetime_str)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const t = utc_datetime(0)\n",
+            "  println(datetime_str(t))\n",
+            "  println(\"${t.year}-${t.month}-${t.day} wd ${t.weekday}\")\n",
+            "  const zero: datetime = utc_datetime(0)\n",
+            "  println(str(zero.weekday))\n",
+            "  0\n",
+            "}\n",
+        ),
+    )
+    .expect("the script writes");
+    let entry = file.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(ok, "the datetime face run exits 0 (stderr: {err})");
+    assert!(
+        !err.contains("DS4021") && !err.contains("shadows"),
+        "the face binds without the refusal or warning: {err}"
+    );
+    assert_eq!(
+        out, "1970-01-01T00:00:00\n1970-1-1 wd 4\n4\n",
+        "the datetime face answers"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// A root's own inherent impl over a linked type wins each member name
 /// it spells with the DS2052 shadowing warning (the root-over-deps
 /// layering, untouched by the reserved package's shared records): the

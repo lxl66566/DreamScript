@@ -12,14 +12,16 @@ use super::*;
 /// an optional over any word (the word's union with `none`: one
 /// presence tag word over the word's own payload region, exactly `t?`'s
 /// local lowering) — and the Named word, an in-word reference to
-/// another declared type the same producer member serves — one it
-/// declares or one its own `pub import` row re-exports (a nested struct
-/// field, a container over a declared member, an enum-typed field), so
-/// every spelling the containers can build from the ambient atoms, the
-/// member's own linkable declarations, and its re-export rows carries.
-/// The consuming compile resolves a Named word through the linked
-/// surface onto its own minted entity for that same declaration —
-/// identity, not name lookup, never its ambient or local names. A tuple
+/// another declared type the same producer package serves — one a
+/// member of it declares or one its own `pub import` row re-exports (a
+/// nested struct field, a container over a declared member, an
+/// enum-typed field), so every spelling the containers can build from
+/// the ambient atoms, the package's own linkable declarations, and its
+/// re-export rows carries. The consuming compile resolves a Named word
+/// through the linked surface onto its own entity for that same
+/// declaration — the def its registration minted, or the ambient-shared
+/// record's own def — identity, not name lookup, never its ambient or
+/// local names. A tuple
 /// crosses as one word per positional member — no ambient constructor
 /// atom rides it, the mint re-spelling the written product the consuming
 /// universe solves — while the empty tuple `()` and a type the member
@@ -41,12 +43,13 @@ pub enum TypeWord {
     /// over the word's own payload word(s), the same span a local
     /// optional field lowers to.
     Optional(Box<Self>),
-    /// Another declared type of the same producer member: the name its
-    /// own declaration owns, which the consuming compile resolves
-    /// through the link table onto the def its registration minted — a
-    /// flat struct (or the shape-pending opaque), an enum (the union of
-    /// its minted case atoms), a minted case, or a tag. The containers
-    /// wrap it like any word.
+    /// Another declared type the same producer package serves: the name
+    /// its own declaration owns, which the consuming compile resolves
+    /// through the link table onto the def its registration minted — or,
+    /// for a reserved package's ambient-shared record, onto the ambient's
+    /// own def — a flat struct (or the shape-pending opaque), an enum
+    /// (the union of its minted case atoms), a minted case, or a tag.
+    /// The containers wrap it like any word.
     Named(String),
     /// A union over other words: the member set the optional and the
     /// one-enum complete-case spellings do not cover — a partial
@@ -282,9 +285,8 @@ pub(super) struct WordSolver<'a> {
     /// reference may name.
     pub(super) eligible: &'a FxHashSet<crate::DefId>,
     /// The file of the declaration whose fact is being built: the
-    /// same-member gate every Named reference passes (the surface
-    /// serves one member's own definitions and its own `pub import`
-    /// rows, so a cross-member reference would name no row).
+    /// member a `pub import` re-export row belongs to, the one gate the
+    /// re-export route still passes.
     pub(super) file: ds_diag::FileId,
 }
 
@@ -500,14 +502,17 @@ impl WordSolver<'_> {
     }
 
     /// The name a Named reference to one def carries, when the
-    /// consuming surface serves that name: a same-member eligible
-    /// declaration under its own declared name, and an import-bound
+    /// consuming surface serves that name: an eligible declaration of
+    /// this package under its own declared name (a sibling member's
+    /// declaration included — its own fact rides the link beside this
+    /// one, the name-keyed resolution reaching it), and an import-bound
     /// def under the name a `pub import` row of this member re-exports
     /// it by (the re-exported fact rode the origin package's own
     /// derivation, so the reference needs no co-derivation here). A
-    /// privately imported def names no surface row of any dependent,
-    /// so it carries no word and keeps its refusal; the same-member
-    /// gate keeps a cross-member declaration out the same way.
+    /// declaration outside the eligible set — the ambient's own, a
+    /// privately imported def, a shape the facts refused — names no
+    /// row any consumer resolves, so it carries no word and keeps its
+    /// refusal.
     fn named_name(&self, def: crate::DefId) -> Option<String> {
         if let Some(entry) = self.package.foreign().get(&def) {
             entry.ty.as_ref()?;
@@ -518,7 +523,8 @@ impl WordSolver<'_> {
                 .find(|&&(row_def, _, span)| row_def == def && span.file == self.file)
                 .map(|(_, name, _)| name.clone());
         }
-        (self.package.def(def).span.file == self.file && self.eligible.contains(&def))
+        self.eligible
+            .contains(&def)
             .then(|| self.package.def(def).name.clone())
     }
 
@@ -625,9 +631,8 @@ impl WordSolver<'_> {
     /// own body (the visit stack breaking an inline cycle), and a
     /// struct or an enum carries the Named word — a minted case or a
     /// tag only inside a union, where the union's tag word carries
-    /// their values. The [`Self::named_name`] gates (the same-member
-    /// rule, the re-export row, the fixpoint's eligibility) own every
-    /// Named reference here.
+    /// their values. The [`Self::named_name`] gates (the eligible set,
+    /// the re-export row) own every Named reference here.
     fn written_named(
         &self,
         name: &str,
