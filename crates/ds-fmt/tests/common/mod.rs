@@ -187,6 +187,9 @@ pub const POSITIVE: &[&str] = &[
     "//// helpers\n/// the trait\ntrait animal {\n/// speaks\nfn speak(self) -> string\n}\nenum \
      shape {\npoint {\n/// radius\nr: int\n}\n}\nstruct spot {\n/// x\nx: int\n}\nimpl animal for \
      spot {\n/// the impl\nfn speak(self) -> string { \"\" }\n}\n",
+    // a bare case's doc run (no parse-layer slot: the formatter recovers
+    // it at its own case line)
+    "enum kind {\n/// A string.\nstring\n/// A table.\ntable\n}\n",
 ];
 
 // ===== AST shape (the AST-preservation comparison) =====

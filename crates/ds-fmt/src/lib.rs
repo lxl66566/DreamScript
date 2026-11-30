@@ -44,15 +44,17 @@
 //! and change the format on a second pass. `///` doc-comments on items are
 //! ordinary leading trivia and travel with their item; a member's or field's
 //! attached doc run (the parse layer's `doc` slot) prints immediately above
-//! its member at the member's indent. Blank-line runs between elements
+//! its member at the member's indent. A bare or tuple enum case carries no parse-layer slot, so
+//! the formatter recovers its `///` run from the item's deep trivia by the same rule and prints
+//! it above its case line. Blank-line runs between elements
 //! collapse to at most one blank line. `##` separators are recovered verbatim
 //! from the source (text and column preserved) and a blank line around a
 //! separator is preserved; in a script entry they keep their place too — a
 //! `##`-carrying entry renders in its script shape with the separators between
 //! its statement groups, and only an unseparated entry folds to the written
 //! `fn main`. Comments interior to a declaration that no member or field doc
-//! slot owns (deep trivia) ride the declaration's own tail line — a v1 limit:
-//! the exact interior position is not preserved, but content never disappears
+//! slot and no recovered case run owns (deep trivia) ride the declaration's own tail line — a v1
+//! limit: the exact interior position is not preserved, but content never disappears
 //! and the declaration keeps its comments. Block comments print first there,
 //! then at most one line comment (it ends its line), so a block comment behind
 //! a line comment moves ahead of it; the line comments that cannot share the
@@ -426,17 +428,27 @@ fn render_item(
         push_comment(ctx, out, stream, 0, t);
     }
     // An attached member/field doc run prints at its member inside the
-    // rendered body, so the tail run skips those trivia. What is left is the
-    // item's deep trivia and any same-line tail comment: both ride the item's
-    // last line, so the declaration keeps its comments.
+    // rendered body, and an enum's bare or tuple case recovers its doc run
+    // from the deep trivia at its case line, so the tail run skips those
+    // trivia. The body print and this filter share one recovery, so the
+    // two can never disagree about which trivia the body claims. What is
+    // left is the item's deep trivia and any same-line tail comment: both
+    // ride the item's last line, so the declaration keeps its comments.
+    let case_docs = match &item.kind {
+        ItemKind::Enum(e) => decl::enum_case_docs(ctx, e, &item.trailing_trivia),
+        _ => Vec::new(),
+    };
     stream.begin(ctx, out, item.span.start);
     let at = out.len();
-    decl::write_item(ctx, out, 0, item);
+    decl::write_item(ctx, out, 0, item, &case_docs);
     let tail = tail_run(
         ctx,
         item.trailing_trivia
             .iter()
-            .filter(|t| !decl::is_member_doc(&item.kind, t.span))
+            .filter(|t| {
+                !decl::is_member_doc(&item.kind, t.span)
+                    && !case_docs.iter().flatten().any(|d| d.span == t.span)
+            })
             .chain(extra.iter().copied()),
     );
     for t in &tail.inline {

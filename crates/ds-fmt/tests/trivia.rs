@@ -133,7 +133,7 @@ fn member_and_field_docs_print_where_they_stood() {
 fn only_attached_member_docs_print_in_place() {
     // The placement input is the attached run alone: a plain interior
     // comment, a doc a blank line cut loose, and the comments no slot
-    // owns (associated types, deinit members, case names) keep the v1
+    // owns (associated types, deinit members) keep the v1
     // interior-comment migration to the item's trailing line.
     assert_eq!(
         fmt_once(
@@ -156,6 +156,60 @@ fn only_attached_member_docs_print_in_place() {
     assert_eq!(
         fmt_once("t.ds", "struct s {\n/// no slot\ndeinit { 0\n}\n}\n"),
         "struct s {\n  deinit {\n    0\n  }\n} /// no slot\n"
+    );
+}
+
+#[test]
+fn bare_case_docs_print_on_their_cases() {
+    // A bare case carries no parse-layer doc slot, so the formatter
+    // recovers its run from the item's deep trivia and prints it above
+    // its own case line: no stacking under the enum's head doc, nothing
+    // left detached behind the closing brace. The trailing case's run is
+    // the one the tail migration used to detach after the brace.
+    let src = concat!(
+        "/// The document value's grammar shape.\n",
+        "pub enum toml_kind {\n",
+        "  /// A string.\n",
+        "  t_string\n",
+        "  /// An integer literal,\n",
+        "  /// spelled in source order.\n",
+        "  t_int\n",
+        "  t_float\n",
+        "  /// A table.\n",
+        "  t_table\n",
+        "}\n",
+    );
+    assert_eq!(fmt_once("t.ds", src), src);
+    // A tuple-payload case recovers the same way: no payload field holds
+    // a slot for it either.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "enum e {\n/// A pair.\npair(int, string)\nnone\n}\n"
+        ),
+        "enum e {\n  /// A pair.\n  pair(int, string)\n  none\n}\n"
+    );
+    // A case list with no docs keeps its bare rendering.
+    assert_eq!(
+        fmt_once("t.ds", "enum plain {\na\nb\n}\n"),
+        "enum plain {\n  a\n  b\n}\n"
+    );
+    // The run rules are the parse layer's: a doc a blank line cut loose
+    // and a plain interior comment keep the interior-comment migration.
+    assert_eq!(
+        fmt_once("t.ds", "enum e {\n/// loose\n\na\n}\n"),
+        "enum e {\n  a\n} /// loose\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "enum e {\n// note\na\n}\n"),
+        "enum e {\n  a\n} // note\n"
+    );
+    // The in-place placement round-trips idempotently.
+    let once = fmt_once("t.ds", "enum e {\n/// two\n/// lines\na\n/// b\nb\n}\n");
+    assert_eq!(fmt_once("t.ds", &once), once);
+    assert_eq!(
+        once,
+        "enum e {\n  /// two\n  /// lines\n  a\n  /// b\n  b\n}\n"
     );
 }
 

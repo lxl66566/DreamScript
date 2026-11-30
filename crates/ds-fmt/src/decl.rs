@@ -11,14 +11,15 @@
 //!   multiline; match arms drop commas only where the grammar's newline separation allows
 //!   (block-bodied followers).
 //! - an attached member/field `///` doc run renders immediately above its member at the member's
-//!   indent (member-grain placement, the parse layer's doc slots as the placement input); every
-//!   other interior comment keeps the item-trailing migration.
+//!   indent, and an enum's bare or tuple case recovers its run from the item's deep trivia by the
+//!   same rule (those payloads carry no parse-layer slot); every other interior comment keeps the
+//!   item-trailing migration.
 
 use ds_diag::Span;
 use ds_parse::{
     Attribute, EnumCase, EnumDecl, EnumPayload, Expr, FieldDecl, FnDecl, ImplDecl, ImportDecl,
     Item, ItemKind, LocalDecl, Pattern, PlatformDecl, StructDecl, StructMember, TagDecl, TraitDecl,
-    TraitMember, Trivia, TypeAliasDecl, Vis,
+    TraitMember, Trivia, TriviaKind, TypeAliasDecl, Vis,
 };
 
 use crate::{
@@ -29,7 +30,13 @@ use crate::{
 
 /// Renders one top-level item as one or more lines (no trailing newline);
 /// attributes render as their own lines above the declaration.
-pub(crate) fn write_item(ctx: &Ctx, out: &mut String, base: usize, item: &Item) {
+pub(crate) fn write_item(
+    ctx: &Ctx,
+    out: &mut String,
+    base: usize,
+    item: &Item,
+    case_docs: &[Vec<Trivia>],
+) {
     for a in &item.attrs {
         push_indent(out, base);
         write_attr(out, a);
@@ -57,7 +64,7 @@ pub(crate) fn write_item(ctx: &Ctx, out: &mut String, base: usize, item: &Item) 
             write_fn(ctx, out, base, f);
         },
         ItemKind::Struct(s) => write_struct(ctx, out, base, s),
-        ItemKind::Enum(e) => write_enum(ctx, out, base, e),
+        ItemKind::Enum(e) => write_enum(ctx, out, base, e, case_docs),
         ItemKind::Tag(t) => write_tag(ctx, out, t),
         ItemKind::TypeAlias(t) => write_type_alias(ctx, out, t),
         ItemKind::Trait(t) => write_trait(ctx, out, base, t),
@@ -264,6 +271,60 @@ pub(crate) fn is_member_doc(kind: &ItemKind, span: Span) -> bool {
     }
 }
 
+/// The recovered `///` doc runs for an enum's bare and tuple cases: those
+/// payloads carry no parse-layer doc slot, so the run that prints
+/// immediately above its case is recovered from the item's deep trivia by
+/// the parse layer's own member rule — the contiguous own-line `///` lines
+/// ending directly above the case. A struct payload's fields hold the
+/// slots, so its case claims nothing here. One entry per case, in case
+/// order; the tail migration skips exactly these trivia.
+pub(crate) fn enum_case_docs(ctx: &Ctx, e: &EnumDecl, deep: &[Trivia]) -> Vec<Vec<Trivia>> {
+    let mut docs = Vec::with_capacity(e.cases.len());
+    for c in &e.cases {
+        if matches!(&c.payload, EnumPayload::Struct(_)) {
+            docs.push(Vec::new());
+            continue;
+        }
+        // The pool holds only the trivia ending before the case; comments
+        // below it own nothing below them.
+        let above = deep.partition_point(|t| t.span.end <= c.span.start);
+        let mut below = ctx.line_of(c.span.start);
+        let mut run = Vec::new();
+        for t in deep[..above].iter().rev() {
+            if !is_doc_line(ctx, t)
+                || !starts_own_line(ctx, t)
+                || ctx.line_of(t.span.end) + 1 != below
+            {
+                break;
+            }
+            run.push(*t);
+            below = ctx.line_of(t.span.end);
+        }
+        run.reverse();
+        docs.push(run);
+    }
+    docs
+}
+
+/// Whether a trivia is a doc line: `///` followed by the line's end or a
+/// non-slash, the parse layer's spelling, so the recovery claims exactly
+/// the runs the parse layer's slots would.
+fn is_doc_line(ctx: &Ctx, t: &Trivia) -> bool {
+    t.kind == TriviaKind::Line && {
+        let text = &ctx.src()[t.span.start as usize..];
+        text.starts_with("///") && !text[3..].starts_with('/')
+    }
+}
+
+/// Whether a trivia is the first non-whitespace text of its source line.
+fn starts_own_line(ctx: &Ctx, t: &Trivia) -> bool {
+    let src = ctx.src();
+    let line_start = src[..t.span.start as usize]
+        .rfind('\n')
+        .map_or(0, |i| i + 1);
+    src[line_start..t.span.start as usize].trim().is_empty()
+}
+
 fn write_struct_member(ctx: &Ctx, out: &mut String, base: usize, m: &StructMember) {
     match m {
         StructMember::Field(f) => write_field(ctx, out, f),
@@ -293,7 +354,7 @@ fn write_supers(ctx: &Ctx, out: &mut String, supers: &[ds_parse::Type]) {
     }
 }
 
-fn write_enum(ctx: &Ctx, out: &mut String, base: usize, e: &EnumDecl) {
+fn write_enum(ctx: &Ctx, out: &mut String, base: usize, e: &EnumDecl, case_docs: &[Vec<Trivia>]) {
     out.push_str("enum ");
     out.push_str(&e.name.name);
     write_generics(ctx, out, &e.generics);
@@ -313,7 +374,8 @@ fn write_enum(ctx: &Ctx, out: &mut String, base: usize, e: &EnumDecl) {
         out.push_str(" }");
     } else {
         out.push_str(" {\n");
-        for c in &e.cases {
+        for (c, doc) in e.cases.iter().zip(case_docs) {
+            push_doc(ctx, out, base + 1, doc);
             push_indent(out, base + 1);
             write_enum_case(ctx, out, base + 1, c);
             out.push('\n');

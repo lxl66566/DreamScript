@@ -318,6 +318,8 @@ error_codes! {
     ReplayComptimeExpansion => "DS4026", Module,
     /// A linked generic body's records bundle names an atom — a type, one of the producer's minted variables — this compile's universe cannot resolve. The message names the linked generic and the refused name.
     ReplayAtomUnresolved => "DS4027", Module,
+    /// An import selects a linked definition whose mint never completes: a selected type whose structural fact names a word this compile's universe cannot resolve, or a selected fn whose signature names such a type — the def binds no shape, so the selection refuses at its own import row.
+    ImportMintRefused => "DS4028", Module,
 }
 
 #[cfg(test)]
@@ -448,6 +450,7 @@ mod tests {
             ("ReplayDeclarationUnbound", "DS4025", ErrorClass::Module),
             ("ReplayComptimeExpansion", "DS4026", ErrorClass::Module),
             ("ReplayAtomUnresolved", "DS4027", ErrorClass::Module),
+            ("ImportMintRefused", "DS4028", ErrorClass::Module),
         ];
         assert_eq!(
             ErrorCode::ALL.len(),
@@ -464,7 +467,7 @@ mod tests {
     /// Machine checks the snapshot cannot express alone: every code string is
     /// a well-formed `DSnnnn`, its number sits inside its class's thousands
     /// range, strings are unique, `ALL` is strictly ascending, and the table
-    /// is terminal at DS4027.
+    /// is terminal at DS4028.
     #[test]
     fn all_codes_well_formed_in_range_unique_and_ascending() {
         let mut prev = 0;
@@ -485,6 +488,6 @@ mod tests {
             assert!(n > prev, "{code} ({n}) breaks ascending order after {prev}");
             prev = n;
         }
-        assert_eq!(prev, 4027, "the table's highest code is DS4027");
+        assert_eq!(prev, 4028, "the table's highest code is DS4028");
     }
 }

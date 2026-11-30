@@ -867,6 +867,48 @@ where
             );
         }
     }
+    // The silent-skip seal: a selection whose linked def minted no
+    // shape refuses at its own import row. The installs above skip a
+    // def whose payload words resolve to nothing in this universe, and
+    // the skip used to surface only at the consumer's own sites (an
+    // unsolved annotation, a linked fn's runtime trap over the
+    // never-laid-out return), never at the row that selected the name.
+    for (def, span) in package.import_selections() {
+        let Some(entry) = package.foreign().get(&def) else {
+            continue;
+        };
+        let what = match entry.kind {
+            crate::import::ForeignKind::Type if entry.ty.is_some() => {
+                (!mint_completed(package, &decls, def)).then(|| {
+                    "its structural fact names a word this compile's universe cannot resolve"
+                        .to_owned()
+                })
+            },
+            crate::import::ForeignKind::Fn => {
+                let sig = entry.sig.as_deref();
+                sig.and_then(|sig| unminted_sig_head(package, &decls, sig))
+                    .map(|bad| {
+                        format!(
+                            "its signature names `{bad}`, a linked type whose mint refused here"
+                        )
+                    })
+            },
+            crate::import::ForeignKind::Type | crate::import::ForeignKind::Binding => None,
+        };
+        if let Some(what) = what {
+            diags.push(
+                Diagnostic::error(
+                    ErrorCode::ImportMintRefused,
+                    format!(
+                        "`{}` cannot bind across packages this round: {what} [G4]",
+                        entry.name
+                    ),
+                )
+                .with_primary(span, "not bindable across packages")
+                .with_secondary(entry.decl_span, "declared here"),
+            );
+        }
+    }
     // The linked trait impls declare after every foreign type and trait
     // minted: each row's head resolves through the minted atoms and its
     // trait through the minted trait id, so the instance the row

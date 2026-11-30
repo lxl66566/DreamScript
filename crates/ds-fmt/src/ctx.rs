@@ -122,4 +122,14 @@ impl<'s> Ctx<'s> {
     pub(crate) fn newline_between(&self, prev_end: u32, next_start: u32) -> bool {
         self.src[prev_end as usize..next_start as usize].contains('\n')
     }
+
+    /// The 1-based source line an offset sits on: the enum's recovered case
+    /// doc runs count line adjacency the way the parse layer's line-start
+    /// table does.
+    pub(crate) fn line_of(&self, off: u32) -> u32 {
+        // Offsets are u32 by the Files contract.
+        #[allow(clippy::cast_possible_truncation)]
+        let line = memchr::memchr_iter(b'\n', &self.src.as_bytes()[..off as usize]).count() as u32;
+        line + 1
+    }
 }

@@ -98,6 +98,25 @@ impl Package {
         &self.reexports
     }
 
+    /// Every import-bound selection, in a deterministic order: the
+    /// bound def and its import row's span, one row per file in file
+    /// order and span-sorted inside a file — the site an unbindable
+    /// selection's refusal names. A `pub import` row's bindings ride
+    /// here like a private row's.
+    #[must_use]
+    pub fn import_selections(&self) -> Vec<(DefId, Span)> {
+        let mut out = Vec::new();
+        for file in self.files() {
+            let Some(imports) = self.imports.get(&file) else {
+                continue;
+            };
+            let mut rows: Vec<(DefId, Span)> = imports.names.values().copied().collect();
+            rows.sort_by_key(|(_, span)| (span.start, span.end));
+            out.extend(rows);
+        }
+        out
+    }
+
     /// The module reference an id names.
     #[must_use]
     pub fn module_ref(&self, id: ModuleId) -> &ModuleRef {

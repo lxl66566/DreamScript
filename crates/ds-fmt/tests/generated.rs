@@ -50,6 +50,9 @@ const DECLS: &[&str] = &[
     "struct file: ~Copyable {\n  fd: rawfd,\n  deinit { close(self.fd) }\n}",
     "enum color { red, green(int), blue { shade: int } }",
     "enum shape {\n  point {\n    r: int\n  },\n  none\n}",
+    // A bare or tuple case's doc run has no parse-layer slot: the sweep
+    // covers the formatter's recovered placement through every gate.
+    "enum kind {\n/// A string.\nstring\n/// A pair.\npair(int, string)\n/// A table.\ntable\n}",
     "trait animal {\n  fn speak(self) -> string\n  type food\n}",
     "impl json_val for int {\n  fn to_json(self) -> string { \"\" }\n}",
     "impl[t: json_val] json_val for list<t> {\n  fn to_json(self) -> string { \"\" }\n}",

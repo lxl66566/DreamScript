@@ -1,54 +1,32 @@
 // The toml serialization driver package: the document type, the
 // reader, and the encoder/decoder face impls over the shared codec
 // face — the second driver arriving as an ordinary package, so the
-// derive pair routes to it by name alone. The document type is a
-// tagged struct rather than the json face's enum: the linked-import
-// mint cannot carry an enum whose case payload references the enum
-// itself (the enum's union atom mints after its cases, so the
-// self-reference cycles and the install skips), while a
-// self-referencing struct crosses (its atom mints before its fields),
-// so the tag plus payload fields is the one document shape a consumer
-// package can name today; once the mint learns the self-referencing
-// cycle the payload fields fold back into cases with no face change.
-// The number split keeps the json face's discipline (an in-range
-// integer literal answers an int, every other numeric literal a
-// float, the two never narrowing into each other). This cut carries
-// datetime text as a string and spells its first-cut limits here:
-// basic and literal strings stay single-line, hex/octal/binary
-// integer prefixes, `inf`/`nan` words, multiline strings, `[[a]]`
-// table-array headers, duplicate-key strictness, and the
-// space-separated legacy datetime form are refused; a reopened header
-// or a repeated key overwrites.
+// derive pair routes to it by name alone. The document type is an
+// enum mirroring the json face's shape: one case per grammar shape,
+// the shape's payload beside it, and the array and table cases
+// carrying the document type itself (the linked-import mint serves
+// the self-referencing case payload through the enum's own early
+// row). The number split keeps the json face's discipline (an
+// in-range integer literal answers an int, every other numeric
+// literal a float, the two never narrowing into each other). This
+// cut carries datetime text as a string and spells its first-cut
+// limits here: basic and literal strings stay single-line,
+// hex/octal/binary integer prefixes, `inf`/`nan` words, multiline
+// strings, `[[a]]` table-array headers, duplicate-key strictness,
+// and the space-separated legacy datetime form are refused; a
+// reopened header or a repeated key overwrites.
 
-/// The document value's grammar shape, one bare case per shape: a
-/// string (a datetime literal's text included), an integer literal, a
-/// number literal, a `true`/`false` literal, an array, a table.
-pub enum toml_kind {
-  t_string
-  t_int
-  t_float
-  t_bool
-  t_array
-  t_table
-}
-
-/// The TOML document value: one tag plus the payload fields, the
-/// unused fields at their defaults.
-pub struct toml {
-  /// The grammar shape.
-  kind: toml_kind
-  /// The string payload.
-  text: string
-  /// The integer payload.
-  ival: int
-  /// The float payload.
-  fval: float
-  /// The bool payload.
-  flag: bool
-  /// The array payload.
-  items: list[toml]
-  /// The table payload.
-  fields: map[string, toml]
+// The TOML document value: one case per grammar shape, the shape's
+// payload beside it — a string (a datetime literal's text included),
+// an integer literal, a number literal, a `true`/`false` literal, an
+// array, a table.
+pub enum toml {
+  t_string { text: string }
+  t_int { ival: int }
+  t_float { fval: float }
+  t_bool { flag: bool }
+  t_array { items: list[toml] }
+  t_table { fields: map[string, toml] }
 }
 
 // One parsed member with the position past it — a struct, because a
@@ -61,30 +39,30 @@ struct toml_text { value: string, next: int }
 
 struct toml_path { path: list[string], next: int }
 
-// The construction helpers: one per grammar shape, the unused payload
-// fields at their defaults.
+// The construction helpers: one per grammar shape, the qualified case
+// construction spelling each payload.
 fn t_str(v: string) -> toml {
-  toml { kind: toml_kind::t_string, text: v, ival: 0, fval: 0.0, flag: false, items: list[toml](), fields: map[string, toml]() }
+  toml::t_string(text: v)
 }
 
 fn t_int(v: int) -> toml {
-  toml { kind: toml_kind::t_int, text: "", ival: v, fval: 0.0, flag: false, items: list[toml](), fields: map[string, toml]() }
+  toml::t_int(ival: v)
 }
 
 fn t_float(v: float) -> toml {
-  toml { kind: toml_kind::t_float, text: "", ival: 0, fval: v, flag: false, items: list[toml](), fields: map[string, toml]() }
+  toml::t_float(fval: v)
 }
 
 fn t_bool(v: bool) -> toml {
-  toml { kind: toml_kind::t_bool, text: "", ival: 0, fval: 0.0, flag: v, items: list[toml](), fields: map[string, toml]() }
+  toml::t_bool(flag: v)
 }
 
 fn t_arr(v: list[toml]) -> toml {
-  toml { kind: toml_kind::t_array, text: "", ival: 0, fval: 0.0, flag: false, items: v, fields: map[string, toml]() }
+  toml::t_array(items: v)
 }
 
 fn t_tab(v: map[string, toml]) -> toml {
-  toml { kind: toml_kind::t_table, text: "", ival: 0, fval: 0.0, flag: false, items: list[toml](), fields: v }
+  toml::t_table(fields: v)
 }
 
 fn toml_is_digit(c: char | none) -> bool {
@@ -304,7 +282,7 @@ fn toml_descend(at: map[string, toml], seg: string, pos: int) -> map[string, tom
   match existing {
     none => map[string, toml]()
     other => {
-      if other.kind is toml_kind::t_table {
+      if other is t_table {
         other.fields
       } else {
         parse_err(pos: pos)
@@ -728,30 +706,30 @@ fn toml_float_text(v: float) -> string {
 // one line.
 fn toml_emit(v: toml, acc: list[string]) -> list[string] {
   var a = acc
-  match v.kind {
-    toml_kind::t_string => {
+  match v {
+    t_string { text } => {
       a.push("\"")
-      toml_escape(v.text, a)
+      toml_escape(text, a)
     }
-    toml_kind::t_int => {
-      a.push(str(v.ival))
+    t_int { ival } => {
+      a.push(str(ival))
       a
     }
-    toml_kind::t_float => {
-      a.push(toml_float_text(v.fval))
+    t_float { fval } => {
+      a.push(toml_float_text(fval))
       a
     }
-    toml_kind::t_bool => {
-      a.push(str(v.flag))
+    t_bool { flag } => {
+      a.push(str(flag))
       a
     }
-    toml_kind::t_array => {
+    t_array { items } => {
       a.push("[")
-      toml_emit_array(v.items, 0, a)
+      toml_emit_array(items, 0, a)
     }
-    toml_kind::t_table => {
+    t_table { fields } => {
       a.push("{")
-      toml_emit_members(v.fields, 0, a)
+      toml_emit_members(fields, 0, a)
     }
   }
 }
@@ -802,7 +780,7 @@ fn toml_sections(path: list[string], members: map[string, toml], acc: list[strin
   while i < keys.len() {
     const k = keys.get(i).unwrap_or("")
     const v = members.get(k).unwrap_or(t_str(""))
-    if v.kind is toml_kind::t_table {
+    if v is t_table {
       ()
     } else {
       a.push(toml_key_text(k))
@@ -817,7 +795,7 @@ fn toml_sections(path: list[string], members: map[string, toml], acc: list[strin
   while i < keys.len() {
     const k = keys.get(i).unwrap_or("")
     const v = members.get(k).unwrap_or(t_str(""))
-    if v.kind is toml_kind::t_table {
+    if v is t_table {
       a.push("[" + toml_path_text(path.concat([k])) + "]\n")
       a = toml_sections(path.concat([k]), v.fields, a)
       ()
@@ -832,10 +810,9 @@ fn toml_sections(path: list[string], members: map[string, toml], acc: list[strin
 /// The value's sectioned TOML text, or parse_err over a non-table
 /// root.
 pub fn to_toml(v: toml) -> string | parse_err {
-  if v.kind is toml_kind::t_table {
-    toml_join(toml_sections(list[string](), v.fields, list[string]()))
-  } else {
-    parse_err(pos: 0)
+  match v {
+    t_table { fields } => toml_join(toml_sections(list[string](), fields, list[string]())),
+    _ => parse_err(pos: 0),
   }
 }
 
@@ -847,11 +824,11 @@ pub fn to_toml(v: toml) -> string | parse_err {
 // only the number shape.
 
 fn toml_as_table(v: toml) -> map[string, toml] | parse_err {
-  match v.kind { toml_kind::t_table => v.fields, _ => parse_err(pos: 0) }
+  match v { t_table { fields } => fields, _ => parse_err(pos: 0) }
 }
 
 fn toml_as_array(v: toml) -> list[toml] | parse_err {
-  match v.kind { toml_kind::t_array => v.items, _ => parse_err(pos: 0) }
+  match v { t_array { items } => items, _ => parse_err(pos: 0) }
 }
 
 // The width-bridging readers: a toml number reads as a byte (0-255) or
@@ -862,9 +839,9 @@ fn toml_as_array(v: toml) -> list[toml] | parse_err {
 // byte.
 
 fn toml_as_byte(v: toml) -> byte | parse_err {
-  match v.kind {
-    toml_kind::t_int => {
-      const b = byte_of(v.ival)
+  match v {
+    t_int { ival } => {
+      const b = byte_of(ival)
       if b is none { parse_err(pos: 0) } else { b }
     }
     _ => parse_err(pos: 0)
@@ -898,35 +875,34 @@ impl decoder for toml {
   fn dec_array(self) -> list[toml] | parse_err { toml_as_array(self) }
   /// Reads the member behind the key, none over a missing one.
   fn dec_member(self, key: string) -> toml | none {
-    if self.kind is toml_kind::t_table {
-      self.fields.get(key)
-    } else {
-      none
+    match self {
+      t_table { fields } => fields.get(key),
+      _ => none,
     }
   }
   /// Reads the document as a string, or parse_err.
   fn dec_string(self) -> string | parse_err {
-    match self.kind { toml_kind::t_string => self.text, _ => parse_err(pos: 0) }
+    match self { t_string { text } => text, _ => parse_err(pos: 0) }
   }
   /// Reads the document as an int, or parse_err.
   fn dec_int(self) -> int | parse_err {
-    match self.kind { toml_kind::t_int => self.ival, _ => parse_err(pos: 0) }
+    match self { t_int { ival } => ival, _ => parse_err(pos: 0) }
   }
   /// Reads the document as a float, or parse_err.
   fn dec_float(self) -> float | parse_err {
-    match self.kind { toml_kind::t_float => self.fval, _ => parse_err(pos: 0) }
+    match self { t_float { fval } => fval, _ => parse_err(pos: 0) }
   }
   /// Reads the document as a bool, or parse_err.
   fn dec_bool(self) -> bool | parse_err {
-    match self.kind { toml_kind::t_bool => self.flag, _ => parse_err(pos: 0) }
+    match self { t_bool { flag } => flag, _ => parse_err(pos: 0) }
   }
   /// Reads the document as a byte, or parse_err.
   fn dec_byte(self) -> byte | parse_err { toml_as_byte(self) }
   /// Reads the document as a u32, or parse_err.
   fn dec_u32(self) -> u32 | parse_err {
-    match self.kind {
-      toml_kind::t_int => {
-        const u = u32_of(self.ival)
+    match self {
+      t_int { ival } => {
+        const u = u32_of(ival)
         if u is none { parse_err(pos: 0) } else { u }
       }
       _ => parse_err(pos: 0)
@@ -934,10 +910,10 @@ impl decoder for toml {
   }
   /// Reads the document as a char, or parse_err.
   fn dec_char(self) -> char | parse_err {
-    match self.kind {
-      toml_kind::t_string => {
-        if self.text.len() == 1 {
-          const c = self.text.char_at(0)
+    match self {
+      t_string { text } => {
+        if text.len() == 1 {
+          const c = text.char_at(0)
           if c is none { parse_err(pos: 0) } else { c }
         } else { parse_err(pos: 0) }
       }

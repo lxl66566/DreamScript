@@ -2200,6 +2200,259 @@ fn a_linked_enum_registers_its_cases_beside_it() {
     );
 }
 
+/// The linked surface the recursive-enum pins share: a self-referencing
+/// enum (`tree { leaf, node { kids: list[tree] } }` by default), its two
+/// case entries, and a linked fn over the type. The `node_word` swaps
+/// the payload's element word per pin.
+fn tree_surface(node_word: ds_check::import::TypeWord) -> ds_check::MemberSurface {
+    let span = Span::new(FileId::new(1), 0, 0);
+    let name_type = |name: &str| ds_parse::Type::Path {
+        span,
+        path: ds_parse::Path {
+            span,
+            segments: vec![ds_parse::Ident {
+                span,
+                name: name.to_owned(),
+            }],
+        },
+        args: Vec::new(),
+        delim: ds_parse::Delim::Bracket,
+    };
+    let ty_entry = |name: &str, fact: Option<ds_check::TypeFact>| ds_check::ForeignEntry {
+        name: name.to_owned(),
+        vis: ds_check::Vis::Pub,
+        kind: ds_check::ForeignKind::Type,
+        generic: false,
+        defaulted: false,
+        decl_span: span,
+        sig: None,
+        row: ds_check::EffectRow::default(),
+        caps: 0,
+        value: None,
+        ty: fact.map(std::sync::Arc::new),
+        link: 0,
+        origin: None,
+        func: None,
+        std: false,
+    };
+    let node_payload = ds_check::import::CasePayload::Struct(vec![ds_check::import::TypeField {
+        name: "kids".to_owned(),
+        word: node_word,
+    }]);
+    ds_check::MemberSurface {
+        templates: Vec::new(),
+        tags: Vec::new(),
+        impls: Vec::new(),
+        inherent: Vec::new(),
+        entries: vec![
+            ty_entry(
+                "tree",
+                Some(ds_check::TypeFact::Enum {
+                    cases: vec![
+                        ds_check::import::TypeCase {
+                            name: "leaf".to_owned(),
+                            payload: ds_check::import::CasePayload::Unit,
+                        },
+                        ds_check::import::TypeCase {
+                            name: "node".to_owned(),
+                            payload: node_payload.clone(),
+                        },
+                    ],
+                    linear: false,
+                }),
+            ),
+            ty_entry(
+                "leaf",
+                Some(ds_check::TypeFact::Case(ds_check::import::CaseFact {
+                    enum_name: "tree".to_owned(),
+                    payload: ds_check::import::CasePayload::Unit,
+                })),
+            ),
+            ty_entry(
+                "node",
+                Some(ds_check::TypeFact::Case(ds_check::import::CaseFact {
+                    enum_name: "tree".to_owned(),
+                    payload: node_payload,
+                })),
+            ),
+            ds_check::ForeignEntry {
+                name: "depth".to_owned(),
+                vis: ds_check::Vis::Pub,
+                kind: ds_check::ForeignKind::Fn,
+                generic: false,
+                defaulted: false,
+                decl_span: span,
+                sig: Some(std::sync::Arc::new(ds_check::FnSig {
+                    generics: Vec::new(),
+                    params: vec![ds_check::decls::ParamSig {
+                        name: "t".to_owned(),
+                        span,
+                        mode: ds_parse::ParamMode::Borrow,
+                        ty: Some(name_type("tree")),
+                        default: None,
+                    }],
+                    ret: Some(name_type("int")),
+                    bind: None,
+                })),
+                row: ds_check::EffectRow::default(),
+                caps: 0,
+                value: None,
+                ty: None,
+                link: 0,
+                origin: None,
+                func: Some(0),
+                std: false,
+            },
+        ],
+    }
+}
+
+/// Analyzes the ambient stub plus one member whose import binds the
+/// tree surface, answering the analyzed bundle for row-level asserts.
+fn analyze_over_linked_tree(
+    node_word: ds_check::import::TypeWord,
+    source: &str,
+) -> ds_check::type_of::Analyzed {
+    let mut files = Files::new();
+    let ambient = files.add_source("ambient.ds", AMBIENT);
+    let member = files.add_source("t.ds", source);
+    let ambient = parse(&files, ambient).expect("the ambient parses");
+    let member = parse(&files, member).expect("the member parses");
+    let surface = tree_surface(node_word);
+    let mut imports = ds_check::ImportGraph::new();
+    for item in member.blocks.iter().flat_map(|block| block.items.iter()) {
+        if let ds_parse::ItemKind::Import(import) = &item.kind {
+            imports.add(
+                import.span,
+                ds_check::ImportSurface::Linked(surface.clone()),
+            );
+        }
+    }
+    let (package, resolutions, _) =
+        ds_check::resolve_package_linked(&[&ambient, &member], &imports);
+    ds_check::type_of::analyze_resolved(
+        &files,
+        vec![std::sync::Arc::new(ambient), std::sync::Arc::new(member)].into(),
+        package.into(),
+        resolutions.into(),
+        Vec::new(),
+        std::sync::Arc::default(),
+    )
+}
+
+/// A self-referencing linked enum mints through its own early row: the
+/// enum's install declares each case's atom and its own row ahead of
+/// the payload resolution, so a case payload naming the enum resolves
+/// to the union of the pre-minted case atoms while the install is
+/// still in flight — the struct mint's ordering, which the local mint
+/// already gives a self-referencing enum. The consumer's annotation
+/// over the type solves, the linked fn's call checks, and every
+/// minted row the local spelling carries is present.
+#[test]
+fn a_self_referencing_linked_enum_mints_its_own_union() {
+    let analyzed = analyze_over_linked_tree(
+        ds_check::import::TypeWord::List(Box::new(ds_check::import::TypeWord::Named(
+            "tree".to_owned(),
+        ))),
+        concat!(
+            "import @lib (tree, leaf, node, depth)\n",
+            "\n",
+            "fn probe(t: tree) -> int {\n",
+            "  depth(t)\n",
+            "}\n",
+        ),
+    );
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the recursive enum binds and checks: {:?}",
+        analyzed.checked.diags
+    );
+    let defs: std::collections::HashMap<String, ds_check::DefId> = analyzed
+        .package
+        .foreign()
+        .iter()
+        .map(|(def, entry)| (entry.name.clone(), *def))
+        .collect();
+    let enum_def = defs["tree"];
+    let shape = analyzed
+        .decls
+        .enums
+        .get(&enum_def)
+        .expect("the enum's own row mints");
+    assert_eq!(
+        shape
+            .cases
+            .iter()
+            .map(|(name, ..)| name.clone())
+            .collect::<Vec<_>>(),
+        vec!["leaf".to_owned(), "node".to_owned()]
+    );
+    for name in ["leaf", "node"] {
+        assert!(
+            analyzed.decls.cases.get(&defs[name]).is_some(),
+            "{name} carries its case row"
+        );
+    }
+    let node = analyzed
+        .decls
+        .structs
+        .get(&defs["node"])
+        .expect("the payloaded case's struct row mints");
+    assert_eq!(
+        node.fields
+            .iter()
+            .map(|field| field.name.name.clone())
+            .collect::<Vec<_>>(),
+        vec!["kids".to_owned()],
+        "the self-referencing payload keeps its field"
+    );
+}
+
+/// A linked selection whose def mints no shape refuses loudly at its
+/// own import: the enum's payload names a type no surface row carries,
+/// so the mint skips the def, and both refusals name the import rows —
+/// the enum's own selection and the linked fn whose signature names
+/// the enum — instead of leaving the consumer to solve against nothing.
+#[test]
+fn an_unmintable_linked_selection_refuses_at_its_own_import() {
+    let analyzed = analyze_over_linked_tree(
+        ds_check::import::TypeWord::Named("bogus".to_owned()),
+        concat!(
+            "import @lib (tree, depth)\n",
+            "\n",
+            "fn probe(t: tree) -> int {\n",
+            "  depth(t)\n",
+            "}\n",
+        ),
+    );
+    let refusals: Vec<&Diagnostic> = analyzed
+        .checked
+        .diags
+        .iter()
+        .filter(|diag| diag.code == ErrorCode::ImportMintRefused)
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        2,
+        "both selections refuse: {:?}",
+        analyzed.checked.diags
+    );
+    let spelled: Vec<String> = refusals.iter().map(|diag| format!("{diag:?}")).collect();
+    assert!(
+        spelled
+            .iter()
+            .any(|text| text.contains("`tree` cannot bind across packages")),
+        "the enum's own selection refuses: {spelled:?}"
+    );
+    assert!(
+        spelled
+            .iter()
+            .any(|text| text.contains("`depth` cannot bind across packages")
+                && text.contains("its signature names `tree`")),
+        "the linked fn's selection refuses naming the unminted type: {spelled:?}"
+    );
+}
+
 /// One source over a linked surface carrying a callable, a literal
 /// const, and a second callable, resolving with the package returned:
 /// the fixture the `pub import` re-export rows share.

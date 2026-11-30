@@ -53,7 +53,105 @@ pub(super) fn install_foreign_type(
     }
 }
 
-/// The trait fact's mint: the trait id, the member rows keyed by their
+/// Whether one registered linked type's mint completed: the row each
+/// install writes last, so a payload word that refused leaves the def
+/// without its shape while the mint's early products — the enum's own
+/// row and pre-minted case atoms, a payloaded case's shape-pending
+/// atom — already sit in the tables.
+pub(super) fn mint_completed(package: &Package, decls: &Decls, def: DefId) -> bool {
+    let Some(entry) = package.foreign().get(&def) else {
+        return true;
+    };
+    let Some(fact) = entry.ty.as_deref() else {
+        return true;
+    };
+    match fact {
+        crate::import::TypeFact::Struct { .. } | crate::import::TypeFact::Opaque => {
+            decls.atoms.contains_key(&def) && decls.structs.contains_key(&def)
+        },
+        // the row is the case-def walk the enum's own union and every
+        // match door read, so every case of the fact must carry its
+        // minted row — a case whose entry never registered included
+        crate::import::TypeFact::Enum { cases, .. } => {
+            decls.enums.contains_key(&def)
+                && cases.iter().all(|case| {
+                    enum_case_def(package, &entry.name, &case.name)
+                        .is_some_and(|case_def| decls.cases.contains_key(&case_def))
+                })
+        },
+        crate::import::TypeFact::Case(_) => decls.cases.contains_key(&def),
+        crate::import::TypeFact::Alias(..) => decls.aliases.contains_key(&def),
+        crate::import::TypeFact::Tag => decls.atoms.contains_key(&def),
+        crate::import::TypeFact::Trait(..) => decls.traits.contains_key(&def),
+    }
+}
+
+/// The first type head one linked fn's written signature spells naming
+/// a registered linked type whose mint refused: the fn's linked body
+/// would shape over a type this compile never laid out, so its
+/// selection refuses at its own row instead of trapping at runtime.
+pub(super) fn unminted_sig_head(package: &Package, decls: &Decls, sig: &FnSig) -> Option<String> {
+    let own: Vec<&str> = sig
+        .generics
+        .iter()
+        .map(|param| param.name.as_str())
+        .collect();
+    let mut found = None;
+    for param in &sig.params {
+        if let Some(ty) = &param.ty {
+            visit_sig_head(package, decls, &own, &mut found, ty);
+        }
+    }
+    if let Some(ret) = &sig.ret {
+        visit_sig_head(package, decls, &own, &mut found, ret);
+    }
+    found
+}
+
+/// Recurses through one written type tree, testing each single-segment
+/// path head against the registered foreign types' mint state.
+fn visit_sig_head(
+    package: &Package,
+    decls: &Decls,
+    own: &[&str],
+    found: &mut Option<String>,
+    ty: &Type,
+) {
+    if found.is_some() {
+        return;
+    }
+    match ty {
+        Type::Path { path, args, .. } => {
+            for arg in args {
+                visit_sig_head(package, decls, own, found, arg);
+            }
+            if let [only] = path.segments.as_slice()
+                && !own.contains(&only.name.as_str())
+                && let Some(def) = package.foreign_type_def(&only.name)
+                && !mint_completed(package, decls, def)
+            {
+                *found = Some(only.name.clone());
+            }
+        },
+        Type::Optional { inner, .. } | Type::Negation { inner, .. } | Type::Paren { inner, .. } => {
+            visit_sig_head(package, decls, own, found, inner);
+        },
+        Type::Union { left, right, .. }
+        | Type::Intersect { left, right, .. }
+        | Type::Difference { left, right, .. } => {
+            visit_sig_head(package, decls, own, found, left);
+            visit_sig_head(package, decls, own, found, right);
+        },
+        Type::Tuple { items, .. } => {
+            for item in items {
+                visit_sig_head(package, decls, own, found, item);
+            }
+        },
+        _ => {},
+    }
+}
+
+/// The linked trait fact's mint: the trait id, the member rows keyed by their
 /// registered method ids, and the member-name table an impl checks
 /// against — exactly the products a local trait declaration carries.
 /// A member whose default body crossed is omittable by an impl and
@@ -476,10 +574,97 @@ pub(super) fn install_foreign_struct(
     decls.foreign_type_names.insert(name.to_owned(), def);
 }
 
-/// The enum fact's mint: the AST-shaped case rows the enum's own union
-/// solving and match coverage read, plus the name index — the case rows
-/// themselves mint at each case's own def (a non-generic enum carries
-/// no atom of its own; its type is the union of its case atoms).
+/// One linked word's written spelling alone: the pure syntax translation
+/// of the word vocabulary — the same `Type` the resolving half of
+/// [`foreign_field_type`] re-derives over a resolved word, with no
+/// resolution of its own. The enum's own row installs ahead of its
+/// payloads' validation, and the early row's spellings stay correct
+/// even when the validation later refuses.
+fn foreign_written_type(word: &crate::import::TypeWord, span: Span) -> Type {
+    let named = |name: &str, args: Vec<Type>| Type::Path {
+        span,
+        path: ds_parse::Path {
+            span,
+            segments: vec![Ident {
+                span,
+                name: name.to_owned(),
+            }],
+        },
+        args,
+        delim: Delim::Bracket,
+    };
+    match word {
+        crate::import::TypeWord::Scalar(word) => named(word.atom_name(), Vec::new()),
+        crate::import::TypeWord::Bytes => named("bytes", Vec::new()),
+        crate::import::TypeWord::List(inner) => {
+            named("list", vec![foreign_written_type(inner, span)])
+        },
+        crate::import::TypeWord::Map(key, value) => named("map", vec![
+            foreign_written_type(key, span),
+            foreign_written_type(value, span),
+        ]),
+        crate::import::TypeWord::Optional(inner) => Type::Optional {
+            span,
+            inner: Box::new(foreign_written_type(inner, span)),
+        },
+        crate::import::TypeWord::Named(name) => named(name, Vec::new()),
+        crate::import::TypeWord::Union(members) => {
+            // an empty union rides no fact (the producer's flattening
+            // refuses it), so the empty spelling stays the canonical
+            // uninhabited one and the validation pass refuses the word
+            let [first, rest @ ..] = &members[..] else {
+                return Type::Tuple {
+                    span,
+                    items: Vec::new(),
+                };
+            };
+            let mut written = foreign_written_type(first, span);
+            for member in rest {
+                written = Type::Union {
+                    span,
+                    left: Box::new(written),
+                    right: Box::new(foreign_written_type(member, span)),
+                };
+            }
+            written
+        },
+        crate::import::TypeWord::Tuple(members) => Type::Tuple {
+            span,
+            items: members
+                .iter()
+                .map(|member| foreign_written_type(member, span))
+                .collect(),
+        },
+    }
+}
+
+/// One linked enum fact's case def, keyed by the case's declared name:
+/// the case entries register beside their enum (the entries declare the
+/// enum first), and a case whose entry never registered answers `None`.
+fn enum_case_def(package: &Package, enum_name: &str, case_name: &str) -> Option<DefId> {
+    package
+        .foreign()
+        .iter()
+        .find(|(_, entry)| {
+            entry.name == case_name
+                && matches!(
+                    entry.ty.as_deref(),
+                    Some(crate::import::TypeFact::Case(fact)) if fact.enum_name == enum_name
+                )
+        })
+        .map(|(def, _)| *def)
+}
+
+/// The enum fact's mint, in the struct mint's own ordering: the enum's
+/// entity declares AHEAD of its cases' payload resolution — each case's
+/// atom mints first (a bare case's tag, a payloaded case's shape-pending
+/// struct atom, both keyed by the case's own def), and the enum's own
+/// row installs beside them, so a case payload naming the enum itself
+/// resolves through the row while the install is still in flight: the
+/// union the name spells reads the pre-minted case atoms, the same
+/// early-declared answer a self-referencing struct's atom gives. The
+/// resolution pass below then validates every payload word against this
+/// universe, its own ast rows replacing the early row's spellings.
 pub(super) fn install_foreign_enum(
     ctx: &mut MintCtx,
     def: DefId,
@@ -489,6 +674,68 @@ pub(super) fn install_foreign_enum(
     linear: bool,
     decls: &mut Decls,
 ) {
+    for case in cases {
+        let Some(case_def) = enum_case_def(ctx.package, name, &case.name) else {
+            continue; // the case's entry never registered; the union
+            // below refuses the whole def at the import
+        };
+        let atom = match &case.payload {
+            crate::import::CasePayload::Unit => declare_foreign_unit_name(decls, &case.name)
+                .or_else(|| decls.atoms.get(&case_def).copied()),
+            // a served prefix's replay already declared it; take the
+            // replayed atom and let the case's own install set its rows
+            crate::import::CasePayload::Tuple(_) | crate::import::CasePayload::Struct(_) => {
+                match decls.universe.declare_struct(&case.name) {
+                    Ok(atom) => Some(atom),
+                    Err(_) => decls.atoms.get(&case_def).copied(),
+                }
+            },
+        };
+        let Some(atom) = atom else {
+            continue;
+        };
+        decls.atoms.insert(case_def, atom);
+        decls.defs_of_atoms.insert(atom, case_def);
+        // the case's name index row rides the pre-mint too: the union
+        // the enum's own name spells resolves each case by name, and
+        // during the flight the case's own install (the row's usual
+        // writer) has not run yet
+        decls.foreign_type_names.insert(case.name.clone(), case_def);
+    }
+    let early_cases: Vec<(String, Span, EnumPayload)> = cases
+        .iter()
+        .map(|case| {
+            (case.name.clone(), span, match &case.payload {
+                crate::import::CasePayload::Unit => EnumPayload::None,
+                crate::import::CasePayload::Tuple(words) => EnumPayload::Tuple(
+                    words
+                        .iter()
+                        .map(|word| foreign_written_type(word, span))
+                        .collect(),
+                ),
+                crate::import::CasePayload::Struct(fields) => EnumPayload::Struct(
+                    fields
+                        .iter()
+                        .map(|field| FieldDecl {
+                            span,
+                            name: Ident {
+                                span,
+                                name: field.name.clone(),
+                            },
+                            ty: foreign_written_type(&field.word, span),
+                            doc: Vec::new(),
+                        })
+                        .collect(),
+                ),
+            })
+        })
+        .collect();
+    decls.enums.insert(def, EnumShape {
+        params: Vec::new(),
+        cases: early_cases,
+        linear,
+    });
+    decls.foreign_type_names.insert(name.to_owned(), def);
     let mut ast_cases = Vec::with_capacity(cases.len());
     for case in cases {
         let payload = match &case.payload {
