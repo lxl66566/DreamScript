@@ -1,0 +1,13 @@
+// `?` inside a body whose declared return is `()` has nowhere to
+// propagate: the whole operand union stays in the value and every
+// failure member swallows silently. The checker refuses at the operator,
+// naming the narrowings and extractions out of the swallow.
+
+tag string
+tag wire_err
+extern fn fetch_text (path: string) -> string | wire_err
+extern fn emit (s: string) -> ()
+fn load(path: string) -> () {
+  const text = fetch_text(path)?
+  emit(text)
+}

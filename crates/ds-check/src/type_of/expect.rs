@@ -3,6 +3,22 @@
 
 use super::*;
 
+/// The scalar atoms carrying a show impl, the members the `str(...)` wrap
+/// answers on at a string boundary.
+const SHOWABLE_TABLE: &[&str] = &["int", "float", "bool", "byte", "char", "bytes"];
+
+/// Whether the type is exactly one show-carrying scalar atom.
+fn showable_scalar(universe: &crate::universe::Universe, ty: Ty) -> bool {
+    let members = universe.members(ty);
+    let [only] = members else {
+        return false;
+    };
+    match universe.atom_decl(*only) {
+        Ok(decl) => SHOWABLE_TABLE.contains(&decl.name.as_str()),
+        Err(_) => false,
+    }
+}
+
 impl Bodies<'_> {
     pub(super) fn error(&mut self, code: ErrorCode, message: String, span: Span, label: &str) {
         self.diags
@@ -21,18 +37,32 @@ impl Bodies<'_> {
         if val.diverges || val.poisoned || self.decls.universe.contains(expected, val.ty) {
             true
         } else {
-            self.diags.push(
-                Diagnostic::error(
-                    ErrorCode::TypeMismatch,
-                    format!(
-                        "`{}` has type `{}`, not contained in `{}` [B2]",
-                        what,
-                        self.decls.universe.render(val.ty),
-                        self.decls.universe.render(expected)
-                    ),
-                )
-                .with_primary(span, "not contained"),
-            );
+            let mut diagnostic = Diagnostic::error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "`{}` has type `{}`, not contained in `{}` [B2]",
+                    what,
+                    self.decls.universe.render(val.ty),
+                    self.decls.universe.render(expected)
+                ),
+            )
+            .with_primary(span, "not contained");
+            // A string-boundary mismatch over one show-carrying scalar
+            // carries the `str(...)` wrap, the same conversion the mixed
+            // `+` complaint names.
+            if self.is_string_ty(expected) && showable_scalar(&self.decls.universe, val.ty) {
+                let source = self.span_text(span);
+                diagnostic = diagnostic
+                    .with_suggestion(ds_diag::Suggestion::Replace {
+                        span,
+                        with: format!("str({source})"),
+                    })
+                    .with_note(format!(
+                        "the `{}` converts with `str(...)`",
+                        self.decls.universe.render(val.ty)
+                    ));
+            }
+            self.diags.push(diagnostic);
             false
         }
     }

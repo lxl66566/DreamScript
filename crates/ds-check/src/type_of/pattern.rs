@@ -956,17 +956,18 @@ impl Bodies<'_> {
             return None;
         }
         let shape = self.decls.enums.get(&def)?.clone();
-        let decl_file = self.file;
-        self.file = Some(self.package.def(def).span.file);
-        let mut atoms = Vec::with_capacity(shape.cases.len());
-        for (case_name, ..) in &shape.cases {
-            let case_def = self
-                .case_def_of(case_name)
-                .or_else(|| self.decls.foreign_type(case_name))?;
-            atoms.push(self.decls.atoms.get(&case_def).copied()?);
-        }
-        self.file = decl_file;
-        Some(atoms)
+        let decl_file = self.package.def(def).span.file;
+        let atoms = self.with_file(decl_file, |this| {
+            let mut atoms = Vec::with_capacity(shape.cases.len());
+            for (case_name, ..) in &shape.cases {
+                let case_def = this
+                    .case_def_of(case_name)
+                    .or_else(|| this.decls.foreign_type(case_name))?;
+                atoms.push(this.decls.atoms.get(&case_def).copied()?);
+            }
+            Some(atoms)
+        });
+        atoms
     }
 
     /// The directed pattern label: the remaining scrutinee's

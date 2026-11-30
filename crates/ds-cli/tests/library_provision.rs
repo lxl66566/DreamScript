@@ -109,6 +109,34 @@ fn the_fsys_path_round_reaches_a_library_package() {
     fs::remove_dir_all(&work).ok();
 }
 
+/// The uppercase radix literal crosses the link seam: the library
+/// member's `pub const` rides its const fact to the consumer, the
+/// uppercase prefixes answering the same words the lowercase spellings
+/// do.
+#[test]
+fn an_uppercase_radix_const_binds_across_packages() {
+    let (work, root) = tree("radix", "pub const mask = 0XFF\n");
+    fs::write(
+        root.join("app.ds"),
+        concat!(
+            "import @lib/helper (mask)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(str(mask))\n",
+            "}\n",
+        ),
+    )
+    .expect("the root member writes");
+    let out = run(&root, &["run", "app.ds"]);
+    assert!(out.status.success(), "the run failed: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "255\n",
+        "the linked const answers its uppercase radix fact"
+    );
+    fs::remove_dir_all(&work).ok();
+}
+
 /// The ambient `panic` spelling reaches the library member: the dep
 /// compiles against the ambient with no entry session, the deliberate
 /// bug halts the run through the trap report naming the library frame,

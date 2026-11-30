@@ -1829,7 +1829,7 @@ fn name_type(name: &str) -> Type {
 /// the parser) must fit the two's-complement range at that sign, so a
 /// leading `-` widens the bound to `9223372036854775808` while the bare
 /// magnitude refuses. `None` when the digits are out of range.
-fn int_literal_value(text: &str, neg: bool) -> Option<i64> {
+pub(crate) fn int_literal_value(text: &str, neg: bool) -> Option<i64> {
     let (radix, digits) = match text.as_bytes() {
         [b'0', b'x' | b'X', ..] => (16, &text[2..]),
         [b'0', b'b' | b'B', ..] => (2, &text[2..]),

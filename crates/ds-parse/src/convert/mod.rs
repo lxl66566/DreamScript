@@ -1744,15 +1744,16 @@ fn is_type_rule(p: &Pair<'_, Rule>) -> bool {
 /// grammar's greedy digit matching (suffixes start at the first character
 /// that cannot belong to the radix's digit set).
 fn split_int_suffix(text: &str) -> (&str, &str) {
-    let (radix, prefix_len) = if let Some(rest) = text.strip_prefix("0x") {
-        (16, text.len() - rest.len())
-    } else if let Some(rest) = text.strip_prefix("0o") {
-        (8, text.len() - rest.len())
-    } else if let Some(rest) = text.strip_prefix("0b") {
-        (2, text.len() - rest.len())
-    } else {
-        (10, 0)
-    };
+    let (radix, prefix_len) =
+        if let Some(rest) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+            (16, text.len() - rest.len())
+        } else if let Some(rest) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
+            (8, text.len() - rest.len())
+        } else if let Some(rest) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+            (2, text.len() - rest.len())
+        } else {
+            (10, 0)
+        };
     let is_digit = |c: char| match radix {
         16 => c.is_ascii_hexdigit(),
         8 => ('0'..='7').contains(&c),

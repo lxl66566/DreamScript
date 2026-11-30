@@ -2015,6 +2015,46 @@ fn expected_phrases_dedup_preserving_report_order() {
     );
 }
 
+/// The refused map-literal shape names the constructor spelling: the
+/// `:` inside a brace that already carries an expression routes the
+/// note, a `:` failure outside one stays bare.
+#[test]
+fn a_brace_map_colon_names_the_constructor_spelling() {
+    let mut files = Files::new();
+    let f = files.add_source("t.ds", "const m = {\"a\": 1}\n");
+    let diags = parse(&files, f).expect_err("the map literal refuses");
+    assert_eq!(diags[0].code, ErrorCode::UnexpectedToken);
+    assert!(
+        diags[0]
+            .notes
+            .iter()
+            .any(|note| note.contains("map[k, v]()")),
+        "{:?}",
+        diags[0].notes
+    );
+
+    let mut files = Files::new();
+    let f = files.add_source("t.ds", "const x = 1 :\n");
+    let diags = parse(&files, f).expect_err("the stray colon refuses");
+    assert!(
+        diags[0]
+            .notes
+            .iter()
+            .all(|note| !note.contains("map[k, v]()")),
+        "{:?}",
+        diags[0].notes
+    );
+}
+
+/// The radix prefixes accept both cases, the digit text reaching the
+/// checker's walkers verbatim.
+#[test]
+fn radix_int_prefixes_accept_both_cases() {
+    for text in ["0xff", "0Xff", "0b101", "0B101", "0o17", "0O17"] {
+        ok(&format!("const a = {text}\n"));
+    }
+}
+
 /// Grammar-internal rule names never reach the message: the fallback is a
 /// natural phrase, never a variant name like `postfix_op`. (A raw-string
 /// hash-mismatch shape never reaches the grammar: the pre-scan ends the

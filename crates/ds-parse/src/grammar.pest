@@ -105,7 +105,7 @@ fsuffix = { "f64" | "f32" }
 exp_part = @{ ("e" | "E") ~ ("+" | "-")? ~ digits }
 
 // Separators between digits, radix prefixes, width/float suffixes.
-radix_int = @{ ("0x" ~ hex_digits | "0o" ~ oct_digits | "0b" ~ bin_digits) ~ int_suffix? }
+radix_int = @{ (("0x" | "0X") ~ hex_digits | ("0o" | "0O") ~ oct_digits | ("0b" | "0B") ~ bin_digits) ~ int_suffix? }
 dec_int = @{ digits ~ int_suffix? }
 int_lit = @{ radix_int | dec_int }
 

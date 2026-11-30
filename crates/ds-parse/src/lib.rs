@@ -242,7 +242,55 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
     // Offsets are u32 by the Files contract.
     #[allow(clippy::cast_possible_truncation)]
     let span = Span::new(file, pos as u32, end as u32);
-    Diagnostic::error(code, message).with_primary(span, label)
+    let mut diagnostic = Diagnostic::error(code, message).with_primary(span, label);
+    if brace_map_colon(src, pos) {
+        diagnostic = diagnostic.with_note(
+            "the brace spells no map literal: build with `map[k, v]()` and fill pairs through "
+                .to_owned()
+                + "its `set` member",
+        );
+    }
+    diagnostic
+}
+
+/// Whether a `:` failure sits inside a brace that carries an expression
+/// ahead of it: the written shape of the refused map literal, the note
+/// naming the constructor spelling that builds one. String quotes are
+/// skipped so a `{` or `:` inside a text literal never routes the hint.
+fn brace_map_colon(src: &str, pos: usize) -> bool {
+    if src.as_bytes().get(pos) != Some(&b':') {
+        return false;
+    }
+    let mut openers: Vec<usize> = Vec::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, ch) in src.char_indices() {
+        if i >= pos {
+            break;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => openers.push(i),
+            '}' => {
+                openers.pop();
+            },
+            _ => {},
+        }
+    }
+    let Some(brace) = openers.last().copied() else {
+        return false;
+    };
+    src[brace + 1..pos].chars().any(|ch| !ch.is_whitespace())
 }
 
 /// Human phrasing of one grammar rule for parse-error messages: every

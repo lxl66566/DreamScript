@@ -226,24 +226,26 @@ impl Bodies<'_> {
                         // the case labels are the enum's own written
                         // members: they resolve under the enum's
                         // declaring file, never the use site's shadow
-                        // map — the file restores after the whole loop,
-                        // so every case reads the declaring file's map
-                        let decl_file = self.file;
-                        self.file = Some(self.package.def(def).span.file);
-                        let mut union: Option<Ty> = None;
-                        for (name, ..) in &shape.cases {
-                            let case_def = self
-                                .case_def_of(name)
-                                .or_else(|| self.decls.foreign_type(name));
-                            let case_def = case_def?;
-                            let atom = self.decls.atoms.get(&case_def).copied()?;
-                            let ty = self.decls.universe.atom_ty(atom).ok()?;
-                            union = Some(match union {
-                                Some(acc) => self.decls.universe.union(acc, ty),
-                                None => ty,
-                            });
-                        }
-                        self.file = decl_file;
+                        // map — the guard restores the file on every
+                        // exit, so every case reads the declaring
+                        // file's map and a refusal inside the loop
+                        // never strands it
+                        let decl_file = self.package.def(def).span.file;
+                        let union = self.with_file(decl_file, |this| {
+                            let mut union: Option<Ty> = None;
+                            for (name, ..) in &shape.cases {
+                                let case_def = this
+                                    .case_def_of(name)
+                                    .or_else(|| this.decls.foreign_type(name))?;
+                                let atom = this.decls.atoms.get(&case_def).copied()?;
+                                let ty = this.decls.universe.atom_ty(atom).ok()?;
+                                union = Some(match union {
+                                    Some(acc) => this.decls.universe.union(acc, ty),
+                                    None => ty,
+                                });
+                            }
+                            union
+                        });
                         // A zero-case enum names the empty set.
                         Some(union.unwrap_or_else(|| self.empty()))
                     },
@@ -254,11 +256,10 @@ impl Bodies<'_> {
                             // text: its tag labels resolve under the
                             // alias's declaring file, never the
                             // use site's shadow map
-                            let decl_file = self.file;
-                            self.file = Some(self.package.def(def).span.file);
-                            let solved = self.solve_with(&body, subst, generics);
-                            self.file = decl_file;
-                            solved
+                            let decl_file = self.package.def(def).span.file;
+                            self.with_file(decl_file, |this| {
+                                this.solve_with(&body, subst, generics)
+                            })
                         } else {
                             None // generic aliases resolve through use-site args
                         }

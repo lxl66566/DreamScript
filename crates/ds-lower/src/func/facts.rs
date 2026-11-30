@@ -53,6 +53,13 @@ impl<'a> FnLower<'a, '_, '_> {
     /// innermost enclosing copy that declared it (a binder bound in the
     /// enclosing copy reads its fact at the deeper path).
     pub(super) fn copy_record(&self, span: Span) -> Option<&ds_check::type_of::CopyRecords> {
+        // Outside a written `for comptime` loop no per-copy table answers,
+        // replayed or analyzed: the lookups below read the copy path and
+        // its proper prefixes, and an empty path carries neither, so the
+        // early-out must sit ahead of them.
+        if self.comptime_path.is_empty() {
+            return None;
+        }
         if let Some(replay) = self.replay()
             && !replay.comptime_records.is_empty()
         {
@@ -93,9 +100,6 @@ impl<'a> FnLower<'a, '_, '_> {
                     return Some(rec);
                 }
             }
-        }
-        if self.comptime_path.is_empty() {
-            return None;
         }
         if let Some(scope) = &self.comptime_instance {
             if let Some(rec) = self.analyzed.checked.comptime_instance_records.get(&(

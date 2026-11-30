@@ -92,7 +92,7 @@ impl ConstFact {
                         (ds_parse::UnaryOp::Neg, ds_parse::Literal::Int { suffix, text })
                             if suffix.is_empty() =>
                         {
-                            parse_int(text).and_then(i64::checked_neg).map(Self::Int)
+                            crate::type_of::int_literal_value(text, true).map(Self::Int)
                         },
                         (ds_parse::UnaryOp::Neg, ds_parse::Literal::Float { suffix, text })
                             if suffix.is_empty() =>
@@ -126,7 +126,7 @@ impl ConstFact {
     fn of_literal(lit: &ds_parse::Literal) -> Option<Self> {
         match lit {
             ds_parse::Literal::Int { suffix, text } if suffix.is_empty() => {
-                parse_int(text).map(Self::Int)
+                crate::type_of::int_literal_value(text, false).map(Self::Int)
             },
             ds_parse::Literal::Float { suffix, text } if suffix.is_empty() => {
                 text.parse::<f64>().ok().map(Self::Float)
@@ -176,18 +176,6 @@ impl ConstFact {
 fn scalar_ty(universe: &mut crate::Universe, word: ScalarWord) -> Option<crate::Ty> {
     let atom = universe.atom_by_name(word.atom_name())?;
     universe.atom_ty(atom).ok()
-}
-
-/// One integer literal's digit text (radix prefix kept, separators already
-/// stripped by the parser) to its word.
-fn parse_int(text: &str) -> Option<i64> {
-    let (radix, digits) = match text.as_bytes() {
-        [b'0', b'x', ..] => (16, &text[2..]),
-        [b'0', b'b', ..] => (2, &text[2..]),
-        [b'0', b'o', ..] => (8, &text[2..]),
-        _ => (10, text),
-    };
-    i64::from_str_radix(digits, radix).ok()
 }
 
 /// The per-target link fact a linked data type carries: its structural
@@ -1434,17 +1422,26 @@ mod tests {
     }
 
     /// The literal vocabulary carries: every scalar atom's plain literal,
-    /// parenthesized or unary-negated numerics, radix-prefixed ints, and
-    /// the two string spellings; everything computed, interpolated,
-    /// suffixed, or list-shaped carries nothing — and the int-min literal
-    /// (whose operand alone overflows the word) is not spellable, matching
-    /// the owning module's own literal lowering.
+    /// parenthesized or unary-negated numerics, radix-prefixed ints in
+    /// either prefix case, and the two string spellings; everything
+    /// computed, interpolated, suffixed, or list-shaped carries nothing.
+    /// The negated int-min magnitude folds to the word's minimum, the
+    /// same fold the type checker's own literal walk answers, so a
+    /// linked binding over it and a local one carry identical words.
     #[test]
     fn the_fact_is_the_plain_literal() {
         assert_eq!(literal("const a = 100"), Some(ConstFact::Int(100)));
         assert_eq!(literal("const a = 0xff"), Some(ConstFact::Int(255)));
+        assert_eq!(literal("const a = 0XFF"), Some(ConstFact::Int(255)));
+        assert_eq!(literal("const a = 0B101"), Some(ConstFact::Int(5)));
+        assert_eq!(literal("const a = 0O17"), Some(ConstFact::Int(15)));
         assert_eq!(literal("const a = (7)"), Some(ConstFact::Int(7)));
         assert_eq!(literal("const a = -5"), Some(ConstFact::Int(-5)));
+        assert_eq!(literal("const a = -0X10"), Some(ConstFact::Int(-16)));
+        assert_eq!(
+            literal("const a = -9223372036854775808"),
+            Some(ConstFact::Int(i64::MIN))
+        );
         assert_eq!(literal("const a = 1.5"), Some(ConstFact::Float(1.5)));
         assert_eq!(literal("const a = -0.25"), Some(ConstFact::Float(-0.25)));
         assert_eq!(literal("const a = true"), Some(ConstFact::Bool(true)));
@@ -1472,9 +1469,8 @@ mod tests {
             ]))
         );
         // the refusals: computed, interpolated, suffixed, an empty or
-        // nested or mixed list, the wrapping negation (a different
-        // operation than the literal's own), and the unspellable int-min
-        // operand
+        // nested or mixed list, and the wrapping negation (a different
+        // operation than the literal's own)
         assert_eq!(literal("const a = 2 * 3"), None);
         assert_eq!(literal("const a = \"n = ${n}\""), None);
         assert_eq!(literal("const a = 1i64"), None);
@@ -1483,7 +1479,6 @@ mod tests {
         assert_eq!(literal("const a = [[1]]"), None);
         assert_eq!(literal("const a = -%5"), None);
         assert_eq!(literal("const a = -other"), None);
-        assert_eq!(literal("const a = -9223372036854775808"), None);
     }
 
     /// The structural vocabulary carries: a flat struct's named fields

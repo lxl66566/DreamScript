@@ -1,0 +1,5 @@
+error[DS2008]: `?` on `string | wire_err` has nowhere to propagate: the return type `()` carries no member a failure can ride, so the failure swallows; narrow with `is`, extract with the unwrap family, or declare a failing return type
+ --> tests/fixtures/negative/ds2008_unit_return_swallow.ds:11:16
+   |
+11 |   const text = fetch_text(path)?
+   |                ^^^^^^^^^^^^^^^^^ the failure swallows

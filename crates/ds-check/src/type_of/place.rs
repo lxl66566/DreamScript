@@ -216,6 +216,35 @@ impl Bodies<'_> {
                 (ok, propagated)
             },
             (None, Some(ret)) => {
+                // A unit return is the one destination no failure can
+                // ride: the operand's whole union stays in the value and
+                // every failure member swallows silently. The refusal
+                // names the operand and the explicit spellings out of
+                // the swallow.
+                let split = self.decls.universe.inter(total, ret);
+                let nowhere = !val.poisoned
+                    && !self.decls.universe.is_empty(total)
+                    && ret == self.unit()
+                    && self.decls.universe.is_empty(split);
+                if nowhere {
+                    self.error(
+                        ErrorCode::PropagationNotContained,
+                        format!(
+                            "`?` on `{}` has nowhere to propagate: the return type `()` carries \
+                             no member a failure can ride, so the failure swallows; narrow with \
+                             `is`, extract with the unwrap family, or declare a failing return \
+                             type",
+                            self.decls.universe.render(total)
+                        ),
+                        span,
+                        "the failure swallows",
+                    );
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: true,
+                    };
+                }
                 let ok = self.decls.universe.diff(total, ret);
                 let propagated = self.decls.universe.inter(total, ret);
                 // The split reads R-members as the propagated failures. A

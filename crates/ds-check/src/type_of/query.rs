@@ -169,6 +169,20 @@ impl Bodies<'_> {
         self.ret = saved.ret;
     }
 
+    /// Runs the closure under one file's shadow tables: the file is set
+    /// for the closure's whole run and restored on every exit from it,
+    /// early returns included. The hand-written save/set/restore pairs
+    /// this replaces leaked the declaring file across a `?` inside the
+    /// walked loop, and every later type/tag read then answered through
+    /// the wrong file's tables.
+    pub(super) fn with_file<R>(&mut self, file: FileId, f: impl FnOnce(&mut Self) -> R) -> R {
+        let home = self.file;
+        self.file = Some(file);
+        let answer = f(self);
+        self.file = home;
+        answer
+    }
+
     pub(super) fn local_ty(&self, bind: Span) -> Option<Ty> {
         self.refined
             .get(bind)
@@ -322,24 +336,25 @@ impl Bodies<'_> {
                 None => Some((only, Vec::new(), true)),
             };
         }
-        let mut atoms = Vec::with_capacity(shape.cases.len());
-        let mut unminted = false;
         // the case labels are the enum's own written members: they
         // resolve under the enum's declaring file through the case
         // namespace, never the use site's shadow map
-        let decl_file = self.file;
-        self.file = Some(self.package.def(enum_def).span.file);
-        for (name, ..) in &shape.cases {
-            match self
-                .case_def_of(name)
-                .or_else(|| self.decls.foreign_type(name))
-                .and_then(|def| self.decls.atoms.get(&def).copied())
-            {
-                Some(atom) => atoms.push(atom),
-                None => unminted = true,
+        let decl_file = self.package.def(enum_def).span.file;
+        let (atoms, unminted) = self.with_file(decl_file, |this| {
+            let mut atoms = Vec::with_capacity(shape.cases.len());
+            let mut unminted = false;
+            for (name, ..) in &shape.cases {
+                match this
+                    .case_def_of(name)
+                    .or_else(|| this.decls.foreign_type(name))
+                    .and_then(|def| this.decls.atoms.get(&def).copied())
+                {
+                    Some(atom) => atoms.push(atom),
+                    None => unminted = true,
+                }
             }
-        }
-        self.file = decl_file;
+            (atoms, unminted)
+        });
         Some((only, atoms, unminted))
     }
 
