@@ -153,7 +153,7 @@ pub fn ambient_dsi(file: ds_diag::FileId) -> Result<ServedPrefix, PrefixDsiError
     let tables = TABLES.get_or_init(|| ds_dsi::convert_tables(artifact));
     let tables = tables.as_ref().map_err(Clone::clone)?;
     let mut served = ds_dsi::serve_prefix_tables(artifact, &[file], tables)?;
-    if let Ok(tree) = crate::ambient_ast(file) {
+    if let Ok(tree) = crate::ambient_ast(file, crate::AmbientShape::Merged) {
         let consts = CONSTS.get_or_init(|| ds_check::decls::consts_base(&tree, &served.package));
         served.decls.decls.consts.install_base(Arc::clone(consts));
     }
@@ -225,7 +225,8 @@ mod tests {
 
         // The served path: the blob tree first (pre-expanded), the
         // artifact's tables beside it.
-        let served_tree = crate::ambient_ast(ambient).expect("the AST blob verifies");
+        let served_tree = crate::ambient_ast(ambient, crate::AmbientShape::Merged)
+            .expect("the AST blob verifies");
         let served = super::ambient_dsi(ambient).expect("the artifact verifies");
         let served_run = ds_meta::analyze_served(
             &files,
@@ -471,7 +472,8 @@ mod tests {
         let user = files.add_source("collide.ds", COLLIDE);
         let user_ast = ds_parse::parse_script(&files, user).expect("the user source parses");
 
-        let served_tree = crate::ambient_ast(ambient).expect("the AST blob verifies");
+        let served_tree = crate::ambient_ast(ambient, crate::AmbientShape::Merged)
+            .expect("the AST blob verifies");
         let served = super::ambient_dsi(ambient).expect("the artifact verifies");
         let served_run = ds_meta::analyze_served(
             &files,

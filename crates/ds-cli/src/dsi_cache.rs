@@ -485,7 +485,8 @@ mod tests {
         let ambient = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
         let user = files.add_source("gate.ds", GATE);
         let host = files.add_source(crate::source::HOST_FILE, crate::source::HOST_SOURCE);
-        let served_tree = ds_stdlib::ambient_ast(ambient).expect("the AST blob verifies");
+        let served_tree = ds_stdlib::ambient_ast(ambient, ds_stdlib::AmbientShape::Merged)
+            .expect("the AST blob verifies");
         let user_ast = ds_parse::parse_script(&files, user).expect("the gate parses");
         let host_ast = ds_parse::parse(&files, host).expect("the host member parses");
         let served_run = ds_meta::analyze_served(

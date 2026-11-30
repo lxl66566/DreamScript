@@ -9,6 +9,6 @@ fn main() -> () {
   const xs = [1, 2, 3, 4, 5, 6]
   var m = map[string, int]()
   m.set("answer", 42)
-  const sum = reduce(xs, 0, (a: int, b: int) => a + b)
+  const sum = xs.reduce(0, (a: int, b: int) => a + b)
   println("result: ${sum} ${m.len()}")
 }

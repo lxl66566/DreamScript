@@ -418,6 +418,19 @@ pub enum ChanPop {
     Span(Vec<Value>),
 }
 
+/// One map read's answer: the one-word value answers as a plain word, a
+/// wider value as its owned word span, so neither arm copies a span the
+/// store never needed. The read moves no count (the map keeps every count
+/// it owns); the checked-read native acquires the reader's one per `Ref`
+/// word.
+#[derive(Debug, PartialEq)]
+pub enum MapHit {
+    /// A one-word value.
+    One(Value),
+    /// A wider value's whole word span.
+    Span(Vec<Value>),
+}
+
 /// A map's payload: the keys, the flattened value words at a per-map
 /// value stride, and the row index over the per-row filter hashes. The
 /// stride is the list element stride's exact sibling — the per-map
@@ -1011,7 +1024,7 @@ mod tests {
         // map's equal-content row
         assert_eq!(
             heaps.map_at(a, Value::Ref(RefId::new(other, foreign_key))),
-            Ok(Some(vec![Value::I64(3)]))
+            Ok(Some(MapHit::One(Value::I64(3))))
         );
         assert_eq!(
             current.queued() + pool[other.index()].objects.queued(),
@@ -1107,7 +1120,7 @@ mod tests {
             .expect("the content-equal foreign probe overwrites");
         assert_eq!(
             heaps.map_at(map_word, Value::Ref(local_word)),
-            Ok(Some(vec![Value::I64(9)]))
+            Ok(Some(MapHit::One(Value::I64(9))))
         );
         assert_eq!(
             heaps.map_keys(map_word),
@@ -1124,7 +1137,7 @@ mod tests {
         // the read funnel keeps serving the foreign probe by content
         assert_eq!(
             heaps.map_at(map_word, Value::Ref(RefId::new(other, foreign_eq))),
-            Ok(Some(vec![Value::I64(9)]))
+            Ok(Some(MapHit::One(Value::I64(9))))
         );
         // a local identity key's own word finds its row
         heaps
@@ -1132,13 +1145,68 @@ mod tests {
             .expect("the local identity key stores");
         assert_eq!(
             heaps.map_at(map_word, Value::Ref(identity_word)),
-            Ok(Some(vec![Value::Bool(true)]))
+            Ok(Some(MapHit::One(Value::Bool(true))))
         );
         assert_eq!(heaps.map_len(map_word), Ok(3));
         assert_eq!(
             pool[other.index()].objects.rc_at(foreign_val),
             Ok(2),
             "the stored foreign value gained the map's count"
+        );
+    }
+
+    /// A checked map read answers by the stored value's width: a one-word
+    /// value rides the plain-word arm, a wider one its owned span, and the
+    /// read moves no count — the map keeps its own and the checked-read
+    /// native mints the reader's one per `Ref` word, exactly a list read's
+    /// shape.
+    #[test]
+    fn a_map_read_answers_one_word_and_wider_values_by_their_own_arms() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let held = objects.intern("h");
+        let held_word = RefId::new(FIBER_ROOT, held);
+        let key = objects.alloc_str("held".to_owned());
+        let key_word = RefId::new(FIBER_ROOT, key);
+        let one = objects.alloc_map();
+        objects
+            .set_map(one, Value::Ref(key_word), &ResolvedKey::Word, &[
+                Value::Ref(held_word),
+            ])
+            .expect("the one-word row stores");
+        let pair = objects.alloc_map();
+        let pair_key = objects.alloc_str("pair".to_owned());
+        objects
+            .set_map(pair, Value::Ref(RefId::new(FIBER_ROOT, pair_key)), &ResolvedKey::Word, &[
+                Value::I64(7),
+                Value::Bool(true),
+            ])
+            .expect("the two-word row stores");
+        let mut pool = vec![Fiber::empty(FIBER_ROOT)];
+        let mut claims = vec![ClaimTable::new(FIBER_ROOT)];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut pool, &mut claims, true);
+        // the hit answers the stored word itself, owned, with the map's
+        // edge still standing
+        assert_eq!(
+            heaps.map_at(RefId::new(FIBER_ROOT, one), Value::Ref(key_word)),
+            Ok(Some(MapHit::One(Value::Ref(held_word))))
+        );
+        assert_eq!(
+            heaps.str_at(held_word),
+            Ok("h"),
+            "the answer names the stored object"
+        );
+        // a wider value's whole span answers as one owned buffer
+        assert_eq!(
+            heaps.map_at(
+                RefId::new(FIBER_ROOT, pair),
+                Value::Ref(RefId::new(FIBER_ROOT, pair_key)),
+            ),
+            Ok(Some(MapHit::Span(vec![Value::I64(7), Value::Bool(true)])))
+        );
+        assert_eq!(
+            objects.rc_at(held),
+            Ok(2),
+            "the read moves no count: the map keeps its edge"
         );
     }
 

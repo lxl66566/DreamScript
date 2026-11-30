@@ -937,13 +937,15 @@ impl<'a> Heaps<'a> {
         })
     }
 
-    /// The value span stored under `key` in map object `map`, routed and
-    /// copied out: the slice leaves the owning store as owned words, so
-    /// the caller may route count mutations while holding it.
-    pub(crate) fn map_at(&mut self, map: RefId, key: Value) -> Result<Option<Vec<Value>>, Trap> {
+    /// The value stored under `key` in map object `map`, routed and copied
+    /// out: the one-word value answers as a plain word, a wider one as its
+    /// owned span, so the caller may route count mutations while holding
+    /// it. The map keeps every count it owns.
+    pub(crate) fn map_at(&mut self, map: RefId, key: Value) -> Result<Option<MapHit>, Trap> {
         let res = self.resolve_key_shared(map.fiber(), key)?;
         match self.store_shared(map)?.map_at(map.id(), key, &res)? {
-            Some(span) => Ok(Some(span.to_vec())),
+            Some([only]) => Ok(Some(MapHit::One(*only))),
+            Some(span) => Ok(Some(MapHit::Span(span.to_vec()))),
             None => Ok(None),
         }
     }

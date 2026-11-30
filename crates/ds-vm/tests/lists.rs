@@ -261,16 +261,28 @@ fn concat_joins_into_a_fresh_object_sharing_elements() {
     let a = run_value(&mut vm, "parts", &[ab, space]);
     let b = run_value(&mut vm, "parts", &[cd, space]);
     let glued = run_value(&mut vm, "glue", &[a, b]);
-    assert_eq!(count_of(&mut vm, glued), 4);
-    assert_eq!(at_string(&mut vm, glued, 3), "d");
     let (Value::Ref(glued_id), Value::Ref(a_id), Value::Ref(b_id)) = (glued, a, b) else {
         unreachable!("list results are refs");
     };
     assert_ne!(glued_id, a_id);
     assert_ne!(glued_id, b_id, "the join is a fresh object");
     // element words are copied, not the objects they name: the glued
-    // list shares the operand elements by identity
+    // list shares the operand elements by identity, and every shared word
+    // gained the join's own count — one per operand edge, one per joined
+    // edge
     let shared = vm.objects().list_at(glued_id.id()).expect("glued").to_vec();
     let front = vm.objects().list_at(a_id.id()).expect("a").to_vec();
     assert_eq!(shared[..front.len()], front[..], "elements shared");
+    for word in &shared {
+        let Value::Ref(word) = word else {
+            panic!("string elements are refs: {word:?}");
+        };
+        assert_eq!(
+            vm.objects().rc_at(word.id()),
+            Ok(2),
+            "one count per operand edge, one per joined edge"
+        );
+    }
+    assert_eq!(count_of(&mut vm, glued), 4);
+    assert_eq!(at_string(&mut vm, glued, 3), "d");
 }

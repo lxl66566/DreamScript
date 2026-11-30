@@ -309,6 +309,44 @@ pub const AMBIENT_SOURCE: &str = concat!(
     include_str!("error.ds")
 );
 
+/// The three ambient compositions a registration serves: the one table
+/// the shape rule reads. A registration's text names its shape, and
+/// every artifact tier keys on [`Self::source`]'s hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AmbientShape {
+    /// The undeclaring registration's composition, carrying the migrated
+    /// members inline.
+    Merged,
+    /// The entry session's composition: the core and the bodied
+    /// members, the data-shaped members bound through the linked
+    /// surface.
+    Session,
+    /// A declaring package compile's composition: the shrunk core
+    /// alone.
+    Core,
+}
+
+impl AmbientShape {
+    /// The composition's source text.
+    #[must_use]
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::Merged => AMBIENT_SOURCE,
+            Self::Session => AMBIENT_SESSION_SOURCE,
+            Self::Core => AMBIENT_CORE_SOURCE,
+        }
+    }
+
+    /// The shape one registered ambient text names: exactly one of the
+    /// three compositions.
+    #[must_use]
+    pub fn of(text: &str) -> Option<Self> {
+        [Self::Merged, Self::Session, Self::Core]
+            .into_iter()
+            .find(|shape| shape.source() == text)
+    }
+}
+
 /// The reserved `@std` package's name in the package namespace: the
 /// ds-source package the toolchain installs beside the ambient, never a
 /// user package's name (a manifest under it refuses, and the default

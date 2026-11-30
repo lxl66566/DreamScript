@@ -43,15 +43,10 @@ pub(super) fn box_get_fn(
 ) -> Result<NativeResult, Trap> {
     let cell = ref_arg(args, 0)?;
     // the held span hands out under one fresh count per `Ref` word, the
-    // container keeping its own — the checked read-out's contract. The
-    // answer lands plain: the call's own result type's words with no
-    // discriminant (the total-by-result-type row's kind)
+    // container keeping its own — the checked read-out's contract, the
+    // seam's retain. The answer lands plain: the call's own result type's
+    // words with no discriminant (the total-by-result-type row's kind)
     let words = heaps.cell_get(cell)?;
-    for value in &words {
-        if let Value::Ref(word) = value {
-            heaps.inc(*word)?;
-        }
-    }
     Ok(match words.as_slice() {
         [only] => NativeResult::Word(*only),
         words => NativeResult::Total {

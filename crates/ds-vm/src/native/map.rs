@@ -29,7 +29,12 @@
 //! caller the `t | none` extraction, so the span is the one shape both
 //! the caller and the checker can see.
 
-use super::{list::native_result_span, sink::ref_arg, *};
+use super::{
+    list::{native_result_span, native_result_word},
+    sink::ref_arg,
+    *,
+};
+use crate::object::MapHit;
 
 /// `list_eq(a, b: list) -> bool` — the list collection's structural
 /// content compare: the content walk over both objects' element
@@ -105,24 +110,12 @@ pub(super) fn map_get_fn(
 ) -> Result<NativeResult, Trap> {
     let map = ref_arg(args, 0)?;
     let hit = heaps.map_at(map, args[1])?;
-    Ok(match hit.as_deref() {
-        Some([only]) => {
-            // the one-word stride reads through the `Tag` shape: no span
-            // buffer, and the slice dies before the count goes on
-            if let Value::Ref(word) = *only {
-                heaps.inc(word)?;
-            }
-            NativeResult::Tag {
-                tag: PLATFORM_IO_OK,
-                payload: *only,
-            }
-        },
-        Some(words) => {
-            // the read hands the value span out: a Ref word gains a count
-            // for the reader per word, the map keeps its own — the
-            // list checked read's own span shape
-            native_result_span(heaps, words.to_vec())?
-        },
+    Ok(match hit {
+        // the one-word stride reads through the allocation-free `Tag`
+        // shape; the wider value's span the seam already owns moves into
+        // the answer
+        Some(MapHit::One(only)) => native_result_word(heaps, only)?,
+        Some(MapHit::Span(words)) => native_result_span(heaps, words)?,
         // a miss answers the `none` span member with the probe key, the
         // same checked-read shape `list_get` answers with the index
         None => NativeResult::Tag {

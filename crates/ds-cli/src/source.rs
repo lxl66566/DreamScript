@@ -432,6 +432,18 @@ pub(crate) fn rebase_span(
     }
 }
 
+/// The ambient tiers one compile served: the marker the drift gates read
+/// in place of a timer. A serve's absence is a pure cache miss the fresh
+/// compute covered, never an error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CompileServed {
+    /// The pre-expanded ambient tree arrived from its checked-in blob.
+    pub tree: bool,
+    /// The checked ambient prefix (the `.dsi` tables) arrived from its
+    /// checked-in artifact.
+    pub prefix: bool,
+}
+
 /// One compiled source: the lowered module plus what the run entry path
 /// needs — the module's name and the export surface a dependent's
 /// imports bind through.
@@ -439,6 +451,12 @@ pub struct CompiledSource {
     /// The lowered module, its name derived from the file's stem, with
     /// the tag table recorded.
     pub lowered: Lowered,
+    /// Which ambient tiers served this compile.
+    #[allow(
+        dead_code,
+        reason = "the serve gates read the marker; the bin path has no reader"
+    )]
+    pub served: CompileServed,
     /// The module name.
     pub name: String,
     /// Every member file's exported top-level definitions, in
@@ -703,13 +721,16 @@ fn compile_text(
     let mut ids = Vec::new();
     let std_pkg = inputs.name == ds_stdlib::STD_PACKAGE_NAME;
     let std_declared = graph.is_some_and(crate::package::Graph::declares_std);
-    let ambient_source = if !std_declared {
-        ds_stdlib::AMBIENT_SOURCE
+    // The one shape pick: every registration and every ambient tier below
+    // reads this value, so a tier cannot key on a text it was not handed.
+    let shape = if !std_declared {
+        ds_stdlib::AmbientShape::Merged
     } else if script {
-        ds_stdlib::AMBIENT_SESSION_SOURCE
+        ds_stdlib::AmbientShape::Session
     } else {
-        ds_stdlib::AMBIENT_CORE_SOURCE
+        ds_stdlib::AmbientShape::Core
     };
+    let ambient_source = shape.source();
     let ambient_files = usize::from(!no_ambient && !std_pkg);
     // The die provision: an entry session carries
     // the host member as its last registered source — a plain member, so
@@ -721,9 +742,11 @@ fn compile_text(
     // rides), and the package is not `@std` itself (its member is the
     // ambient verbatim).
     let host_member = usize::from(inputs.main_required && !no_ambient && !std_pkg);
+    let mut tree_served = false;
     if ambient_files > 0 {
         let id = files.add_source(ds_stdlib::AMBIENT_FILE, ambient_source);
-        let (ast, expanded) = ambient_tree(&files, id, !std_declared);
+        let (ast, expanded) = ambient_tree(&files, id, shape);
+        tree_served = expanded;
         asts.push(ast);
         preexpanded.push(expanded);
         ids.push(id);
@@ -782,12 +805,12 @@ fn compile_text(
     // composed user prefix serves a different (per-source) file set and
     // keeps the plain full walk. The `@std` package's own member compile
     // takes the fresh analyze — its member parsed and expanded here, not
-    // the blob-served ambient tree the prefix assumes — and a core-shaped
-    // registration (a graph that resolved `@std`) takes it too: the
-    // checked-in `.dsi` carries the merged ambient's tables, a pure cache
-    // whose miss falls to this fresh analyze.
+    // the blob-served ambient tree the prefix assumes — and every other
+    // shape takes it too: the checked-in `.dsi` carries the merged
+    // ambient's tables alone, a pure cache whose miss falls to this fresh
+    // analyze.
     let mut ambient_served = false;
-    if served.is_none() && ambient_files > 0 && !std_declared {
+    if served.is_none() && ambient_files > 0 && shape == ds_stdlib::AmbientShape::Merged {
         served = ds_stdlib::ambient_dsi(ids[0]).ok();
         ambient_served = served.is_some();
     }
@@ -971,15 +994,16 @@ fn compile_text(
     // name, source hash, splice boundary, plan disagreement) falls back
     // to lowering them here, whose answer is the canonical one. The
     // `@std` package's own member compile never splices: its items ARE
-    // the ambient's, planned in this module's own table. A core-shaped
-    // registration never splices either — the artifact is keyed on the
-    // merged source, and the fresh lowering is the canonical fallback a
-    // core-keyed splice artifact would later serve.
-    let served = if !no_ambient && !std_pkg && allow_serve && !std_declared {
-        crate::ambient_dsmod::serve()
-    } else {
-        None
-    };
+    // the ambient's, planned in this module's own table. Every other
+    // shape never splices either — the artifact is keyed on the merged
+    // source, and the fresh lowering is the canonical fallback a
+    // shape-keyed splice artifact would later serve.
+    let served =
+        if !no_ambient && !std_pkg && allow_serve && shape == ds_stdlib::AmbientShape::Merged {
+            crate::ambient_dsmod::serve()
+        } else {
+            None
+        };
     let lowered = lower_via_serve(
         inputs.main_required,
         &name,
@@ -1066,6 +1090,10 @@ fn compile_text(
     }
     Ok(CompiledSource {
         lowered: lowered.with_deps(deps),
+        served: CompileServed {
+            tree: tree_served,
+            prefix: ambient_served,
+        },
         name,
         exports,
         impls,
@@ -1074,21 +1102,17 @@ fn compile_text(
 }
 
 /// The ambient member's tree and whether it arrived pre-expanded: the
-/// embedded blob when it verifies against this registration (its trees
-/// carry the derive expansion from artifact build time), a fresh parse
-/// otherwise — the blob is a pure cache, never correctness-load-bearing.
-/// The blob serves the merged ambient alone: a core-shaped registration
-/// (a graph that resolved `@std`) parses fresh, since the artifact's tree
-/// carries the migrated members' declarations back.
+/// shape's embedded blob when it verifies against this registration (its
+/// trees carry the derive expansion from artifact build time), a fresh
+/// parse otherwise — the blob is a pure cache, never
+/// correctness-load-bearing. A shape with no artifact answers
+/// `Unshipped` and parses fresh, exactly like a drifted one.
 fn ambient_tree(
     files: &Files,
     id: ds_diag::FileId,
-    merged: bool,
+    shape: ds_stdlib::AmbientShape,
 ) -> (std::sync::Arc<ds_parse::Ast>, bool) {
-    let served = merged
-        .then(|| ds_stdlib::ambient_ast(id))
-        .and_then(Result::ok);
-    match served {
+    match ds_stdlib::ambient_ast(id, shape).ok() {
         Some(ast) => (ast, true),
         None => (
             std::sync::Arc::new(parse(files, id).expect("the ambient parses")),
@@ -1425,6 +1449,56 @@ mod tests {
         );
         assert_eq!(served_bytes, fresh_bytes, "the modules must be identical");
         assert_eq!(served_out, fresh_out, "the runs must print identically");
+    }
+
+    /// The session shape's blob tier serves a cold script compile: the
+    /// ambient tree arrives pre-expanded from the checked-in session
+    /// artifact (the drift twin pins that artifact to the session text),
+    /// while the `.dsi` prefix tier — keyed on the merged tables — stays
+    /// unserved. A core-shaped registration over the same graph takes no
+    /// blob and parses fresh.
+    #[test]
+    fn a_cold_script_session_serves_the_session_tree() {
+        let graph = crate::package::implicit_std_graph();
+        let identities = crate::package::implicit_std_identities();
+        let compile = |script: bool| {
+            compile_linked(
+                "session_gate",
+                &[(
+                    "session_gate.ds".to_owned(),
+                    "fn main() -> () {\n  println(\"session\")\n}\n".to_owned(),
+                )],
+                ds_mod::Hash128::compute(b"session_gate"),
+                script,
+                true,
+                false,
+                &identities,
+                Some(&graph),
+                None,
+                None,
+                BundleAfter::Drop,
+            )
+            .expect("the session gate compiles")
+        };
+        assert_eq!(
+            ds_stdlib::AmbientShape::of(ds_stdlib::AMBIENT_SESSION_SOURCE),
+            Some(ds_stdlib::AmbientShape::Session),
+            "the script session's text names the session shape"
+        );
+        let served = compile(true);
+        assert!(
+            served.served.tree,
+            "the cold script session serves the pre-expanded ambient tree"
+        );
+        assert!(
+            !served.served.prefix,
+            "the checked-in prefix pins the merged tables"
+        );
+        let core = compile(false);
+        assert!(
+            !core.served.tree,
+            "a core-shaped registration takes no blob"
+        );
     }
 
     /// The splice really serves: the compile with the artifact enabled

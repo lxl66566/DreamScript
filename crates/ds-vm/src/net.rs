@@ -1246,7 +1246,7 @@ mod tests {
     use ds_abi::SlotType;
 
     use super::*;
-    use crate::{fiber::FIBER_ROOT, object::Objects, value::RefId};
+    use crate::{fiber::FIBER_ROOT, object::{MapHit, Objects}, value::RefId};
 
     /// The timeout discipline: a never-answering socket yields the
     /// timeout detail, not the OS's EAGAIN rendering, and the class
@@ -1763,14 +1763,11 @@ mod tests {
             panic!("word 1 is the header map");
         };
         let name = heaps.new_str("server".to_owned());
-        let hit = heaps
-            .map_at(map, name)
-            .expect("the map reads")
-            .unwrap_or_default();
-        let [Value::Ref(word)] = hit.as_slice() else {
+        let hit = heaps.map_at(map, name).expect("the map reads");
+        let Some(MapHit::One(Value::Ref(word))) = hit else {
             panic!("the row stores the value word: {hit:?}");
         };
-        let value = heaps.str_at(*word).expect("the value reads").to_owned();
+        let value = heaps.str_at(word).expect("the value reads").to_owned();
         assert_eq!(value, "probe");
         let Value::Ref(body) = payload[2] else {
             panic!("word 2 is the body string");

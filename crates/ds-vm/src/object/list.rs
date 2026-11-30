@@ -309,12 +309,14 @@ impl Objects {
             },
         };
         let mut elems = Vec::with_capacity(front.len() + back.len());
-        let words: Vec<Value> = front.iter().chain(back.iter()).copied().collect();
-        for value in words {
-            if let Value::Ref(word) = value {
+        elems.extend_from_slice(front);
+        elems.extend_from_slice(back);
+        // the acquires run over the joined buffer before it moves into the
+        // payload: both operands stay owned by their own lists
+        for value in &elems {
+            if let Value::Ref(word) = *value {
                 self.acquire_stored(word);
             }
-            elems.push(value);
         }
         Ok(self.alloc_list_strided(elems, stride))
     }

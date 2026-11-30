@@ -115,7 +115,7 @@ pub(crate) fn expanded(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
         return Err(QueryError::KindMismatch(key));
     };
     let asts = package_asts(ctx)?;
-    let (asts, diags) = ds_meta::expand_derives(&asts);
+    let (asts, diags) = ds_meta::expand_owned(asts, &[]);
     Ok(QueryValue::Expanded(ExpandedOutput {
         asts: asts.into(),
         diags: diags.into(),
@@ -332,8 +332,8 @@ pub(crate) fn package_linearity(
     ctx.get::<crate::query::Expanded>(package)?;
     let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
     let bundle = &analyzed.analyzed;
-    // The ambient prefix parks behind the process cell the ambient serve
-    // owns whenever the first tree is the standard first-registered
+    // The ambient prefix parks behind the process cell the merged ambient
+    // serve owns whenever the first tree is the standard first-registered
     // member: the first query's own walk fills the park at the file
     // boundary, and every later walk in the process (this session's next
     // edit, another session's, a run-path compile) installs it and walks
@@ -341,13 +341,15 @@ pub(crate) fn package_linearity(
     // ids key a namespace every fresh analyze mints identically (the
     // serve-vs-fresh equivalence gates pin it), so the query host and the
     // run path share one park without either serving the other. A
-    // package whose first tree is not the ambient keeps the plain walk —
-    // the park must never fill over a boundary it did not walk.
+    // package whose first tree is not the merged ambient keeps the plain
+    // walk — the park must never fill over a boundary it did not walk,
+    // nor install rows a different composition minted.
     let ambient_files = usize::from(bundle.asts.first().is_some_and(|ast| {
         ast.file == FileId::new(0)
-            && ctx
-                .file_content(ast.file)
-                .is_ok_and(|source| source.as_ref() == ds_stdlib::AMBIENT_SOURCE)
+            && ctx.file_content(ast.file).is_ok_and(|source| {
+                ds_stdlib::AmbientShape::of(source.as_ref())
+                    == Some(ds_stdlib::AmbientShape::Merged)
+            })
     }));
     let lin = if ambient_files > 0 {
         ds_check::linearity_check_served(
@@ -474,13 +476,12 @@ pub(crate) fn parse(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Quer
         return Err(QueryError::KindMismatch(key));
     };
     let source = ctx.file_content(file)?;
-    let (ast, diagnostics) = if source.as_ref() == ds_stdlib::AMBIENT_SOURCE {
-        match ds_stdlib::ambient_ast(file) {
+    let (ast, diagnostics) = match ds_stdlib::AmbientShape::of(source.as_ref()) {
+        Some(shape) => match ds_stdlib::ambient_ast(file, shape) {
             Ok(ast) => (Some(ast), Vec::new()),
             Err(_) => parse_fresh(ctx, file),
-        }
-    } else {
-        parse_fresh(ctx, file)
+        },
+        None => parse_fresh(ctx, file),
     };
     Ok(QueryValue::ParseFile(ParseOutput {
         ast,

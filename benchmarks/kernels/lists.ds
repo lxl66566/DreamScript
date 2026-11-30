@@ -28,7 +28,7 @@ fn main() -> () {
   }
   const n: int = 20000
   s = s.substring(0, n * 4 - 1).ok((x: string) => x).err((_: none) => "")
-  const parts = split(s, ';')
+  const parts = s.split(';')
   var sum: int = 0
   var p: int = 0
   while p < 120 {
