@@ -403,12 +403,15 @@ impl Ctx {
 
     /// Appends the synthesized `main` binding carrying every collected
     /// top-level statement, in source order, as the file's last item — the
-    /// same shape a written `fn main() -> () { ... }` converts to, so every
-    /// later pass sees one uniform entry function. A written `main`
-    /// colliding with the synthesis is a diagnostic; nothing is appended
-    /// then. The synthesized name carries an empty span at the first
-    /// statement's start: no other node owns an empty span, so the span-
-    /// keyed tables of later passes cannot alias it.
+    /// same shape a written `fn main { ... }` converts to, so every later
+    /// pass sees one uniform entry function. The entry carries no written
+    /// return annotation; the checker gives the empty-span entry its
+    /// boundary return (`()` plus the ambient failure taxonomy), the union
+    /// a top-level `?` splits against. A written `main` colliding with
+    /// the synthesis is a diagnostic; nothing is appended then. The
+    /// synthesized name carries an empty span at the first statement's
+    /// start: no other node owns an empty span, so the span-keyed tables
+    /// of later passes cannot alias it.
     fn fold_script_main(&mut self, blocks: &mut [Block]) {
         let Some(first) = self.script_stmts.first().map(|s| s.span) else {
             return;
@@ -452,7 +455,7 @@ impl Ctx {
                     span: head,
                     generics: Vec::new(),
                     params: Vec::new(),
-                    ret: Some(Type::Unit(span)),
+                    ret: None,
                     arrow: false,
                     body: Box::new(Expr::Block(BlockExpr {
                         span: tail,

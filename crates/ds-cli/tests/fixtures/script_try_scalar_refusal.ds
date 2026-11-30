@@ -1,0 +1,4 @@
+// purpose: the operand must carry a success member for `?` to split:
+// a bare scalar at the script's tail names no success part, so the
+// existing propagation refusals answer and the script never runs.
+5?

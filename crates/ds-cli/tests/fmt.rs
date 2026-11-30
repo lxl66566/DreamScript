@@ -113,7 +113,7 @@ fn a_script_entry_folds_to_written_main_and_round_trips() {
     );
     assert_eq!(
         fs::read_to_string(&path).expect("the file rewrote"),
-        "fn main() -> () {\n  const a = 1\n  println(a + 1)\n}\n"
+        "fn main() {\n  const a = 1\n  println(a + 1)\n}\n"
     );
     // The written form is fixed point: library-mode parse, no rewrite.
     let out = ds_fmt(&["fmt", path.to_str().expect("temp path is UTF-8")]);

@@ -1,0 +1,5 @@
+// purpose: the parse family across the script boundary: the position
+// payload renders through the int renderer, and the halt answers the
+// platform discriminant the host classifies.
+const j = parse_json("{ broken")?
+println("reached past the failed parse")

@@ -1,0 +1,6 @@
+// purpose: the script boundary's `?` on the failure side: the failing
+// read's io member propagates out of the synthesized entry, which
+// renders the failure line and halts — the later statements never run
+// and the exit is nonzero.
+const text = read_file("script_try_absent.cfg")?
+println("reached past the failed read")

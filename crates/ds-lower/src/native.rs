@@ -77,6 +77,27 @@ pub(crate) const fn failure_spelling(family: FailureClasses) -> FailureSpelling 
     }
 }
 
+/// The failure family one ambient taxonomy member name lands on: the
+/// unhandled-failure prefix, the platform discriminant, and the member
+/// label. The script boundary's failure exits consult it; `None` for a
+/// name outside the taxonomy — a shadowed member set has no class
+/// mapping, and such an exit falls back to the ordinary propagated
+/// return.
+pub(crate) fn boundary_failure(name: &str) -> Option<(&'static str, u8, &'static str)> {
+    const FAMILIES: &[(&str, &[(u8, &str)])] = &[
+        ("io error: ", IO_CLASSES),
+        ("net error: ", NET_CLASSES),
+        ("parse error: at position ", PARSE_CLASSES),
+        ("utf8 error: ", UTF8_CLASSES),
+    ];
+    FAMILIES.iter().find_map(|(prefix, classes)| {
+        classes
+            .iter()
+            .find(|(_, label)| *label == name)
+            .map(|(tag, label)| (*prefix, *tag, *label))
+    })
+}
+
 pub(crate) use ds_abi::native::PLATFORM_NONE as NONE_TAG;
 
 #[cfg(test)]

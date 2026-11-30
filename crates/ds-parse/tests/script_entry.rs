@@ -122,9 +122,7 @@ fn the_fold_collects_statements_in_source_order() {
     assert_eq!(items, ["println", "main"], "declarations plus the fold");
     let (params, ret, stmts) = synth_main(&ast);
     assert!(params.is_empty(), "the entry takes no parameters");
-    let Type::Unit(_) = ret.expect("the synthesized return is unit") else {
-        panic!("the return annotation is unit");
-    };
+    assert!(ret.is_none(), "the synthesized return is unwritten");
     let kinds: Vec<&str> = stmts
         .iter()
         .map(|stmt| match stmt.kind {

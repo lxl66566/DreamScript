@@ -2158,7 +2158,10 @@ fn a_none_headed_application_refuses_like_a_tags() {
 #[test]
 fn script_entry_value_tail_names_the_script_main_body() {
     let mut files = Files::new();
-    let file = files.add_source("t.ds", &format!("{PRELUDE}1\n\"tail\"\n"));
+    // The boundary return resolves the ambient failure taxonomy by name;
+    // the stub declares the four names the fold's entry unions.
+    let source = format!("{PRELUDE}tag net_err\ntag parse_err\ntag utf8_err\n1\n\"tail\"\n");
+    let file = files.add_source("t.ds", &source);
     let ast = ds_parse::parse_script(&files, file)
         .unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
     let diags = type_check(&files, &[ast])
@@ -2166,9 +2169,12 @@ fn script_entry_value_tail_names_the_script_main_body() {
         .iter()
         .map(|d| format!("{} {}", d.code.as_str(), d.message))
         .collect::<Vec<_>>();
-    assert_eq!(diags, [
-        "DS2001 `script main body` has type `string`, not contained in `()` [B2]"
-    ]);
+    assert_eq!(diags.len(), 1, "the value tail refuses once: {diags:?}");
+    assert!(
+        diags[0].starts_with("DS2001 `script main body` has type `string`, not contained in ")
+            && diags[0].ends_with(" [B2]"),
+        "the boundary label names the script entry: {diags:?}"
+    );
 }
 
 /// The loop depth is frame-scoped: a lambda or spawned body inherits no

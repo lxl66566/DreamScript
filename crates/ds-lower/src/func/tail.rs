@@ -435,6 +435,16 @@ impl FnLower<'_, '_, '_> {
                     let base = self.rc.save();
                     for (index, (member, exit)) in src_members.iter().zip(exits).enumerate() {
                         self.bind_label(exit);
+                        if self.script_failure_halt(place, *member, src_ty)? {
+                            // every member's exit drops from the same fork
+                            // of the ownership map; the divergence marker
+                            // stays set, so the frame reads exited on every
+                            // path
+                            if index + 1 < src_members.len() {
+                                self.rc.rewind(base.clone());
+                            }
+                            continue;
+                        }
                         self.respan_exit(place, *member)?;
                         // every member's exit drops from the same fork of
                         // the ownership map; the divergence marker stays
@@ -449,6 +459,9 @@ impl FnLower<'_, '_, '_> {
                 let member = u
                     .member(atom)
                     .ok_or_else(|| mismatch("a union member return"))?;
+                if self.script_failure_halt(place, atom, src_ty)? {
+                    return Ok(());
+                }
                 // the return union's fn-typed payload slot keeps the
                 // same provenance rule; the caller-side respan lifts the
                 // refusal onto the returned expression's own span

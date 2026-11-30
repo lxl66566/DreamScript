@@ -758,3 +758,130 @@ fn main() -> () {
         "the spinning child never ran on: {stdout}"
     );
 }
+
+#[test]
+fn the_deadline_cuts_a_generic_dispatch_tail_loop() {
+    // a trait member whose loop edge is the CALLTG dispatch itself (a
+    // member self-call through the trait site): the same transfer
+    // observation the plain tail call answers, deadline included
+    let (status, stdout, stderr) = run_source(
+        r#"trait goer { fn go(self, n: int) -> int }
+
+struct m {}
+
+impl goer for m {
+  fn go(self, n: int) -> int {
+    self.go(n + 1)
+  }
+}
+
+fn main() -> () {
+  const r = timeout(200000000) {
+    const v = m {}.go(0)
+    v
+  }.err((e) => -1)
+  println("raced ${r}")
+}
+"#,
+    );
+    assert!(
+        status.success(),
+        "the handled deadline exits clean: {stderr}"
+    );
+    assert!(
+        stdout.contains("raced -1"),
+        "the deadline answered: {stdout}"
+    );
+}
+
+#[test]
+fn the_deadline_cuts_a_generic_impl_one_body_tail_loop() {
+    // the generic impl's ONE body re-enters through the dispatch per
+    // iteration — the loop edge is still the CALLTG transfer, the same
+    // observation cutting it
+    let (status, stdout, stderr) = run_source(
+        r#"trait goer { fn go(self, n: int) -> int }
+
+struct cell { v: int }
+
+impl goer for cell {
+  fn go(self, n: int) -> int {
+    if n <= 0 { 0 } else { self.go(n - 1) }
+  }
+}
+
+struct wrap[t: goer] { inner: t }
+
+impl[t: goer] goer for wrap[t] {
+  fn go(self, n: int) -> int {
+    self.go(n + 1)
+  }
+}
+
+fn main() -> () {
+  const r = timeout(200000000) {
+    const w: wrap[wrap[cell]] = wrap { inner: wrap { inner: cell { v: 0 } } }
+    const v = w.go(0)
+    v
+  }.err((e) => -1)
+  println("raced ${r}")
+}
+"#,
+    );
+    assert!(
+        status.success(),
+        "the handled deadline exits clean: {stderr}"
+    );
+    assert!(
+        stdout.contains("raced -1"),
+        "the deadline answered: {stdout}"
+    );
+}
+
+#[test]
+fn the_nursery_cancel_cuts_a_generic_dispatch_tail_loop() {
+    // the cancelling child runs first, so the flag stands before the
+    // tail-recursive child's drive starts: the cut lands at the
+    // child's CALLTG transfer, the block answers the payload
+    let (status, stdout, stderr) = run_source(
+        r#"tag bail
+
+trait goer { fn go(self, n: int) -> int }
+
+struct m {}
+
+impl goer for m {
+  fn go(self, n: int) -> int {
+    self.go(n + 1)
+  }
+}
+
+fn raced() -> bail | int {
+  const ys = nursery {
+    spawn { cancel(bail) }
+    spawn {
+      const v = m {}.go(0)
+      println("child done ${v}")
+    }
+  }
+  ys.len()
+}
+
+fn main() -> () {
+  match raced() {
+    bail => println("cancelled: generic tail loop was cut")
+    n => println("won ${n}")
+  }
+}
+"#,
+    );
+    assert!(status.success(), "the cancel cut exits clean: {stderr}");
+    assert!(
+        stdout.contains("cancelled: generic tail loop was cut"),
+        "the block answered the payload: {stdout}"
+    );
+    assert!(
+        !stdout.contains("child done"),
+        "the spinning child never ran on: {stdout}"
+    );
+}

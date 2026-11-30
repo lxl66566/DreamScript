@@ -581,6 +581,12 @@ pub(crate) struct FnLower<'a, 'p, 's> {
     /// dies whole; every other frame returns into a live program and
     /// flushes the counts it owes before the exit.
     root: bool,
+    /// Whether this frame is the script fold's synthesized entry: the
+    /// run root whose lambda the parser folded (its span is empty — no
+    /// written node owns one). A failure exit here renders the failure
+    /// and halts instead of returning a member whose module-owned tag
+    /// the host's answer classification cannot read.
+    script_entry: bool,
     /// Which run this body lowers for: the runtime module or the
     /// evaluator's comptime slice.
     comptime: ComptimeRun<'a>,
@@ -861,6 +867,9 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             platform: run.platform,
             synth: planned.def.is_none() && planned.decl.is_none(),
             root: planned.name == "main",
+            script_entry: planned.name == "main"
+                && planned.decl.is_none()
+                && planned.lambda.span().start == planned.lambda.span().end,
             comptime: run.comptime,
             ret_ty: ret,
             params_len: 0,

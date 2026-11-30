@@ -4,6 +4,38 @@
 use super::{item::collect_type_names, *};
 
 impl Bodies<'_> {
+    /// The script boundary's return union: `()` plus the ambient failure
+    /// taxonomy (`io_err`, `net_err`, `parse_err`, `utf8_err`), resolved
+    /// through the ordinary type-name path — a script's own shadowing of
+    /// a taxonomy name reads exactly as a written annotation would. The
+    /// fold's synthesized entry carries no written return annotation, so
+    /// this is the union a top-level `?` splits against: the success
+    /// members stay in the binding, the failure members propagate to the
+    /// script boundary. A name outside the script's scope names no
+    /// boundary — a script without the ambient package has no failure
+    /// surface — and leaves the entry un-annotated.
+    fn script_boundary_return(&mut self, span: Span) -> Option<Ty> {
+        let named = |name: &str| Type::Path {
+            span,
+            path: Path {
+                span,
+                segments: vec![Ident {
+                    span,
+                    name: name.to_owned(),
+                }],
+            },
+            args: Vec::new(),
+            delim: Delim::Paren,
+        };
+        let empty = FxHashMap::default();
+        let mut ty = self.decls.universe.unit_ty();
+        for name in ["io_err", "net_err", "parse_err", "utf8_err"] {
+            let member = self.solve_with(&named(name), &empty, &[])?;
+            ty = self.decls.universe.union(ty, member);
+        }
+        Some(ty)
+    }
+
     /// `self_name` binds the block-local `fn` form: the declaration's
     /// own name inside its body alone, typed by the written signature.
     pub(super) fn lambda(
@@ -199,7 +231,17 @@ impl Bodies<'_> {
                 mutable: param_is_mut(param),
             });
         }
-        let declared_ret = ret.as_ref().and_then(|r| self.solve_here(r));
+        let mut declared_ret = ret.as_ref().and_then(|r| self.solve_here(r));
+        // The script fold's synthesized entry carries no written return
+        // (its lambda's span is empty — no written node owns one): its
+        // boundary return is `()` plus the ambient failure taxonomy, the
+        // union a top-level `?` splits against. The success members stay
+        // in the binding; the failure members propagate to the script
+        // boundary, which renders them and ends the run nonzero. Without
+        // the ambient package the entry stays un-annotated.
+        if declared_ret.is_none() && ret.is_none() && span.start == span.end {
+            declared_ret = self.script_boundary_return(*span);
+        }
         // The retired wildcard return: a generic whose return type names
         // a variable no parameter mentions never solves from a call's
         // arguments — the escape made every diverging ambient spell a

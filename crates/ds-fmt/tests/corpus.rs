@@ -118,7 +118,7 @@ fn script_entry_files_round_trip() {
     let out = format_source(&files, file, &ast);
     assert_eq!(
         out,
-        "fn main() -> () {\n  const a = 1\n  const b = 2\n  println(a + b)\n}\n"
+        "fn main() {\n  const a = 1\n  const b = 2\n  println(a + b)\n}\n"
     );
 }
 

@@ -453,6 +453,12 @@ impl FnLower<'_, '_, '_> {
         let base = self.rc.save();
         for (member, exit) in propagated.iter().zip(exits) {
             self.bind_label(exit);
+            if self.script_failure_halt(&src.place, *member, src_ty)? {
+                // the exit dropped from its own fork of the post-call
+                // state; the next exit forks from the same place
+                self.rc.restore(base.clone());
+                continue;
+            }
             self.emit(Op::ErrMark);
             self.respan_exit(&src.place, *member)?;
             // the exit dropped from its own fork of the post-call state;
@@ -477,7 +483,12 @@ impl FnLower<'_, '_, '_> {
         let members = self.members(src_ty);
         match members {
             [] => Err(mismatch("a `?` over an empty operand union")),
-            [_] => self.emit_return(&src.place, src_ty, operand.span()),
+            [only] => {
+                if self.script_failure_halt(&src.place, *only, src_ty)? {
+                    return Ok(());
+                }
+                self.emit_return(&src.place, src_ty, operand.span())
+            },
             _ => {
                 let mut exits = Vec::with_capacity(members.len());
                 for member in members {
@@ -499,6 +510,14 @@ impl FnLower<'_, '_, '_> {
                 let base = self.rc.save();
                 for (index, (member, exit)) in members.iter().zip(exits).enumerate() {
                     self.bind_label(exit);
+                    if self.script_failure_halt(&src.place, *member, src_ty)? {
+                        // the divergence marker stays set, so the frame
+                        // reads exited on every member's path
+                        if index + 1 < members.len() {
+                            self.rc.rewind(base.clone());
+                        }
+                        continue;
+                    }
                     self.emit(Op::ErrMark);
                     self.respan_exit(&src.place, *member)?;
                     // every member's exit drops from the same fork of the
@@ -511,6 +530,126 @@ impl FnLower<'_, '_, '_> {
                 Ok(())
             },
         }
+    }
+
+    /// One failure member's exit at the script boundary: render the
+    /// failure line the same way an unhandled fallible native does, then
+    /// halt with the family's platform discriminant — the host reads a
+    /// class tag it knows and reports the failed run nonzero. The script
+    /// entry has no caller to return the member into; a returned
+    /// module-owned tag rides the answer word unread. `Ok(true)` when the
+    /// halt lowered; `Ok(false)` when this frame is not the script entry
+    /// or the member names no failure family (a shadowed member set has
+    /// no class mapping) — the caller falls back to the ordinary
+    /// propagated return.
+    pub(super) fn script_failure_halt(
+        &mut self,
+        src: &Place,
+        member: TypeId,
+        src_ty: Ty,
+    ) -> Result<bool, LowerError> {
+        if !self.script_entry {
+            return Ok(false);
+        }
+        let name = self
+            .universe()
+            .atom_decl(member)
+            .ok()
+            .map(|d| d.name.clone());
+        let Some((prefix, class, label)) = name.and_then(|n| crate::native::boundary_failure(&n))
+        else {
+            return Ok(false);
+        };
+        let fields = match &*self.shapes.shape(src_ty)? {
+            Shape::Union(u) => u.member(member).map(|m| m.fields.clone()),
+            _ => None,
+        }
+        .unwrap_or_default();
+        self.emit(Op::ErrMark);
+        let prefix_word = self.temp_word(SlotType::Ref)?;
+        let prefix_kidx = self.pool_str(prefix);
+        self.kstr(prefix_word, prefix_kidx);
+        let text = self.temp_word(SlotType::Ref)?;
+        match fields.as_slice() {
+            // the payload Ref (the io/net message) renders itself
+            [field] if field.slot() == SlotType::Ref => {
+                let payload = src.base + field.word;
+                self.emit(Op::Data {
+                    op: DataOp::StrCat,
+                    dst: Slot::body(text),
+                    lhs: Slot::body(prefix_word),
+                    rhs: Slot::body(payload),
+                });
+                self.rc.read(&mut self.code, &[prefix_word, payload]);
+                self.rc.produced_strcat(text);
+            },
+            // the parse position renders through the int renderer
+            [field] => {
+                self.emit(Op::Mov {
+                    dst: Slot::overlay(0),
+                    src: Slot::body(src.base + field.word),
+                });
+                let render = crate::native::lookup("str_int").expect("the int renderer is covered");
+                let kidx = self.pool(self.funcref_const(Callee::Builtin(render)));
+                self.rc.native_open();
+                self.emit(Op::Call {
+                    callee: kidx,
+                    nargs: 1,
+                });
+                self.rc.native_done(&mut self.code);
+                let message = self.temp_word(SlotType::Ref)?;
+                self.emit(Op::Mov {
+                    dst: Slot::body(message),
+                    src: Slot::overlay(0),
+                });
+                self.rc.produced(message);
+                self.emit(Op::Data {
+                    op: DataOp::StrCat,
+                    dst: Slot::body(text),
+                    lhs: Slot::body(prefix_word),
+                    rhs: Slot::body(message),
+                });
+                self.rc.read(&mut self.code, &[prefix_word, message]);
+                self.rc.produced_strcat(text);
+            },
+            // a bare member renders its own name
+            _ => {
+                let label_word = self.temp_word(SlotType::Ref)?;
+                let label_kidx = self.pool_str(label);
+                self.kstr(label_word, label_kidx);
+                self.emit(Op::Data {
+                    op: DataOp::StrCat,
+                    dst: Slot::body(text),
+                    lhs: Slot::body(prefix_word),
+                    rhs: Slot::body(label_word),
+                });
+                self.rc.read(&mut self.code, &[prefix_word, label_word]);
+                self.rc.produced_strcat(text);
+            },
+        }
+        self.emit(Op::Mov {
+            dst: Slot::overlay(0),
+            src: Slot::body(text),
+        });
+        self.rc.native_open();
+        self.rc.staged_native(text, false);
+        let println = crate::native::lookup("println").expect("the console native is covered");
+        let kidx = self.pool(self.funcref_const(Callee::Builtin(println)));
+        self.emit(Op::Call {
+            callee: kidx,
+            nargs: 1,
+        });
+        self.rc.native_done(&mut self.code);
+        let discriminant = self.temp_word(SlotType::Tag)?;
+        self.emit(Op::TagNew {
+            dst: Slot::body(discriminant),
+            tag: class,
+        });
+        // program end: HALT keeps its references — the heap dies whole
+        self.emit(Op::Halt {
+            slot: Slot::body(discriminant),
+        });
+        Ok(true)
     }
 
     /// The kept set of a `?` extraction: one word member addresses its

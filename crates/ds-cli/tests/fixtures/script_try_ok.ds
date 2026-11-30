@@ -1,0 +1,9 @@
+// purpose: the script boundary's `?` on the success side: the read's
+// failure union narrows to the success members alone (the binding
+// takes the text, the parse the int), and every later statement runs —
+// the script continues clean with exit 0.
+write_file("script_try_probe.cfg", "key=value")
+const text = read_file("script_try_probe.cfg")?
+println("read ${text}")
+const n = "7".parse_int()?
+println("n is ${n}")
