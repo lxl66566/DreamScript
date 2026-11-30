@@ -190,6 +190,9 @@ pub const POSITIVE: &[&str] = &[
     // a bare case's doc run (no parse-layer slot: the formatter recovers
     // it at its own case line)
     "enum kind {\n/// A string.\nstring\n/// A table.\ntable\n}\n",
+    // a one-line payload case's doc run (the field slots claim it, the
+    // one-line print has no site: the case recovers it at its own line)
+    "enum shape {\n/// Center and radius.\npoint { x: int, y: int }\nnone\n}\n",
 ];
 
 // ===== AST shape (the AST-preservation comparison) =====

@@ -535,15 +535,25 @@ impl<'a> Shapes<'a> {
         Ok(cases.iter().map(|case| case.atom).collect())
     }
 
-    /// The module-wide tag id of one atom, assigned in first-use order
-    /// while functions lower in declaration order — except the
-    /// predeclared `none`, whose discriminant is the platform's own
-    /// (never a module-local id, never a table row): an optional word
-    /// crossing a module boundary carries the same immediate on both
-    /// sides with nothing to seed. The counter is
-    /// checked against the platform's reserved top: a module with more
-    /// distinct tag atoms than the space below it leaves refuses with a
-    /// typed error instead of wrapping into the reserved range.
+    /// The module-wide tag id of one atom, minted at first use while
+    /// functions lower in declaration order: the smallest id at or past
+    /// the counter that no row owns, where the owners are the keyed
+    /// atoms, the unkeyed served rows, and the linked modules'
+    /// reservations (the shared tag mapping). The skip past the
+    /// reservations is what keeps an unserved splice honest: the
+    /// reservations are the ids frozen inside the linked artifacts'
+    /// code immediates, and they sit above the ambient's own id space
+    /// (the producer minted them after its ambient walk), so a fresh
+    /// ambient-first walk takes the ambient's ids from zero below them
+    /// — the same id space the splice seeds, so a union word crossing
+    /// from a linked module compares against the same id either way.
+    /// Except the predeclared `none`, whose discriminant is the
+    /// platform's own (never a module-local id, never a table row): an
+    /// optional word crossing a module boundary carries the same
+    /// immediate on both sides with nothing to seed. The allocated id
+    /// is checked against the platform's reserved top: a module with
+    /// more distinct tag atoms than the space below it leaves refuses
+    /// with a typed error instead of wrapping into the reserved range.
     pub(crate) fn tag_id(&mut self, atom: TypeId) -> Result<u8, LowerError> {
         if let Some(tag) = self.tags.get(&atom) {
             return Ok(*tag);
@@ -551,17 +561,27 @@ impl<'a> Shapes<'a> {
         if atom == TypeId::NONE {
             return Ok(crate::native::NONE_TAG);
         }
-        if self.next_tag >= FIRST_RESERVED_TAG {
+        let mut tag = self.next_tag;
+        while tag < FIRST_RESERVED_TAG && self.id_taken(tag) {
+            tag += 1;
+        }
+        if tag >= FIRST_RESERVED_TAG {
             return Err(unsupported(
                 "a union member",
                 "the module's distinct tag atoms exceed the tag-id space below the platform's \
                  reserved top",
             ));
         }
-        let tag = self.next_tag;
-        self.next_tag += 1;
+        self.next_tag = tag + 1;
         self.tags.insert(atom, tag);
         Ok(tag)
+    }
+
+    /// Whether any row owns one tag id: a keyed atom, an unkeyed served
+    /// row, or a linked reservation.
+    fn id_taken(&self, id: u8) -> bool {
+        self.tags.values().any(|&held| held == id)
+            || self.unkeyed_rows.iter().any(|row| row.id == id)
     }
 
     /// Seeds the tag table from the served splice's rows: the spliced
@@ -605,9 +625,9 @@ impl<'a> Shapes<'a> {
         Ok(())
     }
 
-    /// The tag table's rows, one per minted atom in id order (ids are
-    /// dense from zero in first-use order, so sorting by id reconstructs
-    /// the assignment order). Each row carries the declaring
+    /// The tag table's rows, one per minted atom in id order (sorting by
+    /// id reconstructs the assignment order; linked reservations interleave
+    /// as their own rows wherever they sit). Each row carries the declaring
     /// declaration's name beside the label: two files may declare one
     /// label (distinct atoms, distinct ids), so the rows key by atom —
     /// a name-keyed fold would drop one row at random — and a
@@ -642,19 +662,24 @@ impl<'a> Shapes<'a> {
     /// Seeds the tag table from the linked modules' rows (the shared tag
     /// mapping): a union-typed word crossing a module boundary carries
     /// the producing module's tag ids as immediates, so this compile's
-    /// own table must reserve each row's id for the atom the linked
-    /// facts mint under the same name before any body lowers here. A
-    /// row keys an atom only when that atom is this compile's own
-    /// linked-fact mint (the name index names the def the install
-    /// minted) — every other row drops: a name this compile resolves to
-    /// its own local atom cannot carry a crossing value (the linked
-    /// signature naming it refused at the walk), and a name resolving
-    /// to nothing here (the producer's private atoms) crosses the same
-    /// way never. Rows may repeat (two imports of one package); an
-    /// exact repeat is a no-op. A row whose id another name already
-    /// owns refuses: two linked packages disagreeing on one id is a
-    /// cross-wire no remap can fix (their code immediates are frozen in
-    /// their artifacts), the shared mapping round's own refusal.
+    /// own table reserves each row's id for the atom the linked facts
+    /// mint under the same name before any body lowers here — and the
+    /// reservations own their ids without moving the mint counter, so
+    /// [`Shapes::tag_id`]'s allocation skips them and the ambient's own
+    /// first-use walk still takes the ids from zero below them (the
+    /// reservation set sits above the producer's ambient space by
+    /// construction, so both orders agree on every id). A row keys an
+    /// atom only when that atom is this compile's own linked-fact mint
+    /// (the name index names the def the install minted) — every other
+    /// row drops: a name this compile resolves to its own local atom
+    /// cannot carry a crossing value (the linked signature naming it
+    /// refused at the walk), and a name resolving to nothing here (the
+    /// producer's private atoms) crosses the same way never. Rows may
+    /// repeat (two imports of one package); an exact repeat is a no-op.
+    /// A row whose id another name already owns refuses: two linked
+    /// packages disagreeing on one id is a cross-wire no remap can fix
+    /// (their code immediates are frozen in their artifacts), the
+    /// shared mapping round's own refusal.
     pub(crate) fn seed_linked(&mut self, rows: &[ds_mod::MemberTag]) -> Result<(), LowerError> {
         for row in rows {
             let name = &row.name;
@@ -695,7 +720,6 @@ impl<'a> Shapes<'a> {
                         )));
                     }
                     self.tags.insert(atom, id);
-                    self.next_tag = self.next_tag.max(id + 1);
                 },
             }
         }
@@ -2579,8 +2603,10 @@ mod tests {
 
     /// The linked tag rows seed this compile's table (the shared tag
     /// mapping): a row naming a linked-fact mint keys the atom at the
-    /// row's id, an exact repeat is a no-op, fresh mints continue past
-    /// the keyed ids, every other row drops (a local atom's name never
+    /// row's id, an exact repeat is a no-op, fresh mints take the
+    /// smallest unowned ids (skipping the keyed reservations — the
+    /// fallback's ambient-first walk keeps the ambient's ids from zero
+    /// below them), every other row drops (a local atom's name never
     /// crosses — the linked signature naming it refused), and two
     /// linked names claiming one id refuse with the row named.
     #[test]
@@ -2734,9 +2760,11 @@ mod tests {
             .expect("the rows seed");
         assert_eq!(shapes.tag_id(atom_of("quiet")), Ok(5));
         assert_eq!(shapes.tag_id(atom_of("loud")), Ok(6));
-        // the dropped rows' ids stay free and fresh mints continue past
-        // the keyed ids
-        assert_eq!(shapes.tag_id(local), Ok(7));
+        // the dropped rows' ids stay free and a fresh mint takes the
+        // smallest unowned id — zero, below the keyed reservations, the
+        // order an ambient-first walk needs to reproduce the served
+        // splice's id space over linked rows
+        assert_eq!(shapes.tag_id(local), Ok(0));
 
         // a second linked name claiming a keyed id refuses, naming the
         // row and the holder

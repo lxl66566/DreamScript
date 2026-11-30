@@ -1646,7 +1646,12 @@ fn lower_all<'b>(
     // modules' rows seed beside them (the shared tag mapping): a
     // union-typed word crossing a module boundary carries the producer's
     // ids as immediates, so this module's own table reserves them before
-    // any body mints.
+    // any body mints. The reservations own their ids without moving the
+    // mint counter (tag_id's allocation skips them), so the unserved
+    // fallback's ambient-first walk still mints the ambient's ids from
+    // zero below them — the same id space the splice seeds, without
+    // which every ambient-atom word crossing from a linked module
+    // would mis-dispatch.
     if let Some(served) = served {
         shapes.seed_served(&served.tags)?;
         for body in served.functions {

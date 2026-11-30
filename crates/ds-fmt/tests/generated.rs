@@ -53,6 +53,10 @@ const DECLS: &[&str] = &[
     // A bare or tuple case's doc run has no parse-layer slot: the sweep
     // covers the formatter's recovered placement through every gate.
     "enum kind {\n/// A string.\nstring\n/// A pair.\npair(int, string)\n/// A table.\ntable\n}",
+    // A one-line payload case's doc run is claimed by its field slots
+    // while its print has no site for them: the sweep covers the case's
+    // recovered placement through every gate.
+    "enum shape {\n/// Center and radius.\npoint { x: int, y: int }\nnone\n}",
     "trait animal {\n  fn speak(self) -> string\n  type food\n}",
     "impl json_val for int {\n  fn to_json(self) -> string { \"\" }\n}",
     "impl[t: json_val] json_val for list<t> {\n  fn to_json(self) -> string { \"\" }\n}",

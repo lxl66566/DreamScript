@@ -17,15 +17,19 @@
 // reopened header or a repeated key overwrites.
 
 // The TOML document value: one case per grammar shape, the shape's
-// payload beside it — a string (a datetime literal's text included),
-// an integer literal, a number literal, a `true`/`false` literal, an
-// array, a table.
+// payload beside it.
 pub enum toml {
+  /// A string, a datetime literal's text included.
   t_string { text: string }
+  /// An in-range integer literal.
   t_int { ival: int }
+  /// A number literal past the int range or with a fraction or exponent.
   t_float { fval: float }
+  /// A `true`/`false` literal.
   t_bool { flag: bool }
+  /// An array of document values.
   t_array { items: list[toml] }
+  /// A table of members.
   t_table { fields: map[string, toml] }
 }
 
@@ -811,8 +815,8 @@ fn toml_sections(path: list[string], members: map[string, toml], acc: list[strin
 /// root.
 pub fn to_toml(v: toml) -> string | parse_err {
   match v {
-    t_table { fields } => toml_join(toml_sections(list[string](), fields, list[string]())),
-    _ => parse_err(pos: 0),
+    t_table { fields } => toml_join(toml_sections(list[string](), fields, list[string]()))
+    _ => parse_err(pos: 0)
   }
 }
 
@@ -876,8 +880,8 @@ impl decoder for toml {
   /// Reads the member behind the key, none over a missing one.
   fn dec_member(self, key: string) -> toml | none {
     match self {
-      t_table { fields } => fields.get(key),
-      _ => none,
+      t_table { fields } => fields.get(key)
+      _ => none
     }
   }
   /// Reads the document as a string, or parse_err.

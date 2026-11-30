@@ -214,6 +214,57 @@ fn bare_case_docs_print_on_their_cases() {
 }
 
 #[test]
+fn one_line_payload_case_docs_print_on_their_cases() {
+    // A one-line struct-payload case claims its `///` run in the payload's
+    // first field slot (case and field share the source line), and the
+    // one-line payload print has no field-doc site: the case's own
+    // recovery prints the run above the case or it disappears.
+    let src = concat!(
+        "enum shape {\n",
+        "  /// Center and radius.\n",
+        "  point { x: int, y: int }\n",
+        "  /// No payload.\n",
+        "  none\n",
+        "  /// A tuple case.\n",
+        "  pair(int, int)\n",
+        "}\n",
+    );
+    assert_eq!(fmt_once("t.ds", src), src);
+    // An odd-indent source recovers the same canonical placement.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "enum shape {\n/// Center and radius.\npoint { x: int, y: int }\n}\n"
+        ),
+        "enum shape {\n  /// Center and radius.\n  point { x: int, y: int }\n}\n"
+    );
+    // The multi-line form keeps its field-grain placement: a doc directly
+    // above a payload field prints at that field inside the case, and the
+    // doc above a multi-line payload case is not the case's to claim.
+    assert_eq!(
+        fmt_once("t.ds", "enum shape {\npoint {\n/// radius\nr: int\n}\n}\n"),
+        "enum shape {\n  point {\n    /// radius\n    r: int\n  }\n}\n"
+    );
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "enum shape {\n/// not the case's\npoint {\nr: int\n}\n}\n"
+        ),
+        "enum shape {\n  point {\n    r: int\n  }\n} /// not the case's\n"
+    );
+    // The in-place placement round-trips idempotently.
+    let once = fmt_once(
+        "t.ds",
+        "enum shape {\n/// one\n/// two\npoint { x: int }\nnone\n}\n",
+    );
+    assert_eq!(fmt_once("t.ds", &once), once);
+    assert_eq!(
+        once,
+        "enum shape {\n  /// one\n  /// two\n  point { x: int }\n  none\n}\n"
+    );
+}
+
+#[test]
 fn member_doc_placement_round_trips_idempotently() {
     // The in-place placement is stable: formatting the formatted output
     // re-attaches each doc run to the member it now precedes and prints

@@ -46,8 +46,9 @@
 //! attached doc run (the parse layer's `doc` slot) prints immediately above
 //! its member at the member's indent. A bare or tuple enum case carries no parse-layer slot, so
 //! the formatter recovers its `///` run from the item's deep trivia by the same rule and prints
-//! it above its case line. Blank-line runs between elements
-//! collapse to at most one blank line. `##` separators are recovered verbatim
+//! it above its case line; a one-line struct payload's field slots claim the run but its print
+//! has no field-doc site, so its case recovers the run the same way. Blank-line runs between
+//! elements collapse to at most one blank line. `##` separators are recovered verbatim
 //! from the source (text and column preserved) and a blank line around a
 //! separator is preserved; in a script entry they keep their place too — a
 //! `##`-carrying entry renders in its script shape with the separators between
@@ -428,10 +429,9 @@ fn render_item(
         push_comment(ctx, out, stream, 0, t);
     }
     // An attached member/field doc run prints at its member inside the
-    // rendered body, and an enum's bare or tuple case recovers its doc run
-    // from the deep trivia at its case line, so the tail run skips those
-    // trivia. The body print and this filter share one recovery, so the
-    // two can never disagree about which trivia the body claims. What is
+    // rendered body, and an enum case recovers its doc run from the deep
+    // trivia at its case line, so the tail run skips those trivia. The body print and this filter
+    // share one recovery, so the two can never disagree about which trivia the body claims. What is
     // left is the item's deep trivia and any same-line tail comment: both
     // ride the item's last line, so the declaration keeps its comments.
     let case_docs = match &item.kind {

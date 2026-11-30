@@ -11,9 +11,10 @@
 //!   multiline; match arms drop commas only where the grammar's newline separation allows
 //!   (block-bodied followers).
 //! - an attached member/field `///` doc run renders immediately above its member at the member's
-//!   indent, and an enum's bare or tuple case recovers its run from the item's deep trivia by the
-//!   same rule (those payloads carry no parse-layer slot); every other interior comment keeps the
-//!   item-trailing migration.
+//!   indent, and an enum case recovers its run from the item's deep trivia by the same rule (a bare
+//!   or tuple case carries no parse-layer slot; a one-line struct payload's field slots claim the
+//!   run but its print has no site for them); every other interior comment keeps the item-trailing
+//!   migration.
 
 use ds_diag::Span;
 use ds_parse::{
@@ -271,17 +272,22 @@ pub(crate) fn is_member_doc(kind: &ItemKind, span: Span) -> bool {
     }
 }
 
-/// The recovered `///` doc runs for an enum's bare and tuple cases: those
-/// payloads carry no parse-layer doc slot, so the run that prints
-/// immediately above its case is recovered from the item's deep trivia by
+/// The recovered `///` doc runs for an enum's cases: the run that prints
+/// immediately above its case, recovered from the item's deep trivia by
 /// the parse layer's own member rule — the contiguous own-line `///` lines
-/// ending directly above the case. A struct payload's fields hold the
-/// slots, so its case claims nothing here. One entry per case, in case
-/// order; the tail migration skips exactly these trivia.
+/// ending directly above the case. A bare or tuple case carries no
+/// parse-layer doc slot, so the recovery is its only home. A struct
+/// payload's fields hold the slots, but a one-line payload shares the
+/// case's line with its fields: every field slot claims the run while the
+/// one-line payload print (which has no field-doc site) renders none of
+/// them, so the run would disappear — the case claims it back there. A
+/// multi-line payload prints each field's own slot inside, so its case
+/// claims nothing. One entry per case, in case order; the tail migration
+/// skips exactly these trivia.
 pub(crate) fn enum_case_docs(ctx: &Ctx, e: &EnumDecl, deep: &[Trivia]) -> Vec<Vec<Trivia>> {
     let mut docs = Vec::with_capacity(e.cases.len());
     for c in &e.cases {
-        if matches!(&c.payload, EnumPayload::Struct(_)) {
+        if matches!(&c.payload, EnumPayload::Struct(_)) && !ctx.one_line(c.span) {
             docs.push(Vec::new());
             continue;
         }
