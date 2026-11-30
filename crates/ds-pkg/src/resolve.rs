@@ -32,7 +32,7 @@ use std::{
 use ds_mod::Hash128;
 
 use crate::{
-    manifest::{ArtifactBound, DepBound, Manifest},
+    manifest::{ArtifactBound, ArtifactModel, DepBound, Manifest},
     version::Version,
 };
 
@@ -150,15 +150,14 @@ pub enum ResolveError {
         cycle: Vec<String>,
     },
     /// One artifact name pinned at two identities across the graph —
-    /// One artifact name pinned at two identities across the graph —
     /// one version per name; multi-version coexistence is not served.
     ArtifactConflict {
         /// The conflicting artifact name.
         name: String,
-        /// The pin already recorded.
-        pinned: ArtifactBound,
-        /// The disagreeing bound.
-        found: ArtifactBound,
+        /// The pin already recorded, every declared target row with it.
+        pinned: ArtifactModel,
+        /// The disagreeing declaration, every declared target row with it.
+        found: ArtifactModel,
         /// The manifest that recorded the pin.
         dependent: String,
         /// The manifest that declared the disagreement.
@@ -268,10 +267,12 @@ impl core::fmt::Display for ResolveError {
                 declarer,
             } => write!(
                 f,
-                "artifact `{name}` pinned at two identities: `{dependent}` pinned {} for {} \
-                 (blake3:{}), `{declarer}` declares {} for {} (blake3:{}); one version per name \
-                 this round",
-                pinned.ver, pinned.target, pinned.hash, found.ver, found.target, found.hash
+                "artifact `{name}` pinned at two identities: `{dependent}` pins {} at {}, \
+                 `{declarer}` declares {} at {}; one version per name this round",
+                pinned.ver,
+                targets_text(pinned),
+                found.ver,
+                targets_text(found)
             ),
             Self::Refused {
                 name,
@@ -339,7 +340,10 @@ pub struct ResolvedPackage {
 pub struct Resolved {
     root: Manifest,
     deps: BTreeMap<String, ResolvedPackage>,
-    artifacts: BTreeMap<String, ArtifactBound>,
+    /// Every folded artifact model, all declared targets.
+    artifacts: BTreeMap<String, ArtifactModel>,
+    /// The host-selected rows: each model's row for [`host_triple`].
+    host: BTreeMap<String, ArtifactBound>,
 }
 
 impl Resolved {
@@ -355,11 +359,20 @@ impl Resolved {
         &self.deps
     }
 
-    /// The graph's native artifacts, name-keyed in canonical order: the
-    /// root's and every resolved dependency's declarations folded, one
-    /// version per name.
+    /// The graph's native artifacts selected for the host, name-keyed in
+    /// canonical order: each folded model's row for [`host_triple`]. A
+    /// model declaring no row for the host answers no row here — the
+    /// install path refuses it before any compile.
     #[must_use]
     pub fn artifacts(&self) -> &BTreeMap<String, ArtifactBound> {
+        &self.host
+    }
+
+    /// The graph's native artifacts over every declared target, name-keyed
+    /// in canonical order: the whole-table fold the host selection reads,
+    /// and the map `ds bind --all` reports.
+    #[must_use]
+    pub fn all_artifacts(&self) -> &BTreeMap<String, ArtifactModel> {
         &self.artifacts
     }
 
@@ -590,28 +603,95 @@ pub fn resolve(
     }
     walk.refuse_cycles(root)?;
     let artifacts = fold_artifacts(root, &walk.resolved)?;
+    let host = host_triple();
+    let selected = artifacts
+        .iter()
+        .filter_map(|(name, model)| {
+            model.targets.get(&host).map(|hash| {
+                (name.clone(), ArtifactBound {
+                    ver: model.ver,
+                    target: host.clone(),
+                    hash: *hash,
+                })
+            })
+        })
+        .collect();
     Ok(Resolved {
         root: root.clone(),
         deps: walk.resolved,
         artifacts,
+        host: selected,
     })
+}
+
+/// The host's target triple, the spelling artifact selection matches
+/// against: [`cfg_host_triple`], the whole spelling overridable through
+/// the `DS_TARGET` variable — a musl-built toolchain folds to the gnu
+/// spelling and must set `DS_TARGET`.
+#[must_use]
+pub fn host_triple() -> String {
+    if let Ok(spelled) = std::env::var("DS_TARGET")
+        && !spelled.is_empty()
+    {
+        return spelled;
+    }
+    cfg_host_triple()
+}
+
+/// The cfg-folded host spelling: arch-vendor-os with the ABI segment
+/// defaulted (gnu on linux, msvc on windows). The physical host's triple
+/// whatever `DS_TARGET` names — the text the loader's wrong-target hint
+/// carries, where the override naming a foreign row is the failure to
+/// explain.
+#[must_use]
+pub fn cfg_host_triple() -> String {
+    let arch = if cfg!(target_arch = "x86_64") {
+        "x86_64"
+    } else if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "unknown"
+    };
+    let tail = if cfg!(target_os = "linux") {
+        "unknown-linux-gnu"
+    } else if cfg!(target_os = "windows") {
+        "pc-windows-msvc"
+    } else if cfg!(target_os = "macos") {
+        "apple-darwin"
+    } else {
+        "unknown"
+    };
+    format!("{arch}-{tail}")
+}
+
+/// The declared target rows of one artifact model, one
+/// `triple (blake3:hash)` per row in map order — the text a conflict
+/// message carries beside the version.
+fn targets_text(model: &ArtifactModel) -> String {
+    model
+        .targets
+        .iter()
+        .map(|(target, hash)| format!("{target} (blake3:{hash})"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Folds the graph's native artifacts over the settled resolution: the
 /// root's manifest first, then every resolved package's in ascending
 /// name order — only the versions the final graph resolved, so a
 /// version a later demand retired never pins. The first declarer of a
-/// name records it, and a later declarer's disagreement refuses — one
-/// version per name, the dep walk's one-slot rule over
-/// exact pins instead of declared minima.
+/// name records its whole model, and a later declarer's model must
+/// equal it — the version beside every declared target row — one
+/// identity per name, the dep walk's one-slot rule over exact pins
+/// instead of declared minima.
 #[allow(clippy::result_large_err)]
 fn fold_artifacts(
     root: &Manifest,
     resolved: &BTreeMap<String, ResolvedPackage>,
-) -> Result<BTreeMap<String, ArtifactBound>, ResolveError> {
-    let mut folded: BTreeMap<String, (ArtifactBound, String)> = BTreeMap::new();
+) -> Result<BTreeMap<String, ArtifactModel>, ResolveError> {
+    let mut folded: BTreeMap<String, (ArtifactModel, String)> = BTreeMap::new();
     let mut record = |dependent: &str,
-                      artifacts: &BTreeMap<String, ArtifactBound>|
+                      artifacts: &BTreeMap<String, ArtifactModel>|
      -> Result<(), ResolveError> {
         for (name, bound) in artifacts {
             match folded.get(name) {

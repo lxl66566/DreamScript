@@ -42,7 +42,9 @@ pub mod store;
 pub mod version;
 
 pub use dir::{DirError, MANIFEST_FILE, dir_package, walk_sources};
-pub use manifest::{ArtifactBound, DepBound, Manifest, valid_dep_path, valid_name, valid_target};
+pub use manifest::{
+    ArtifactBound, ArtifactModel, DepBound, Manifest, valid_dep_path, valid_name, valid_target,
+};
 pub use package::{
     BundleError, MANIFEST_MEMBER, Package, bundle_content_hash, member_identity, valid_member_path,
 };
@@ -50,7 +52,8 @@ pub use provider::{Remote, StoreProvider, fetch_path};
 pub use registry::{ArtifactFetch, INDEX_SEGMENT, Registry, RegistryClient};
 pub use remote::GitRegistry;
 pub use resolve::{
-    Demand, Fetched, ProvidedPackage, ResolveError, Resolved, ResolvedPackage, resolve,
+    Demand, Fetched, ProvidedPackage, ResolveError, Resolved, ResolvedPackage, cfg_host_triple,
+    host_triple, resolve,
 };
 pub use store::{ARTIFACT_SEGMENT, SEGMENT, Store, StoreError, artifact_content_hash, cache_root};
 pub use version::{Version, VersionError};

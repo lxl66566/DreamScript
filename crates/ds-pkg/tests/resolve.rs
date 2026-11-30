@@ -596,6 +596,28 @@ fn manifest_with_artifact(
     Manifest::parse(&text, FileId::new(0)).expect("fixture manifest parses")
 }
 
+/// Builds a manifest with deps plus one artifact declared as the
+/// per-name target table, the rows sorted for the canonical spelling.
+fn manifest_with_table(
+    name: &str,
+    version: &str,
+    deps: &[(&str, &str, Hash128)],
+    artifact: &str,
+    art_ver: &str,
+    targets: &[(&str, Hash128)],
+) -> Manifest {
+    let base = manifest_of(name, version, deps);
+    let mut rows = base.to_text();
+    let _ = writeln!(rows, "\n[artifacts.{artifact}]\nver = \"{art_ver}\"");
+    let _ = writeln!(rows, "\n[artifacts.{artifact}.targets]");
+    let mut sorted = targets.to_vec();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    for (target, hash) in sorted {
+        let _ = writeln!(rows, "{target} = \"blake3:{hash}\"");
+    }
+    Manifest::parse(&rows, FileId::new(0)).expect("fixture manifest parses")
+}
+
 #[test]
 fn artifacts_fold_from_the_root_and_deps_under_one_name() {
     // root and lib both declare `mymath` at the same identity: the graph
@@ -626,11 +648,17 @@ fn artifacts_fold_from_the_root_and_deps_under_one_name() {
         registry_only(|name, ver| registry.fetch(name, ver)),
     )
     .expect("resolves");
-    let folded = resolved.artifacts();
+    let folded = resolved.all_artifacts();
     assert_eq!(folded.len(), 1);
     assert_eq!(folded["mymath"].ver, Version::new(1, 2, 0));
-    assert_eq!(folded["mymath"].target, "x86_64-pc-windows-msvc");
-    assert_eq!(folded["mymath"].hash, art);
+    assert_eq!(
+        folded["mymath"]
+            .targets
+            .get("x86_64-pc-windows-msvc")
+            .copied(),
+        Some(art),
+        "the whole-table model carries the row"
+    );
     // and the artifact's pin rides the lock: the manifest texts carry it
     let lock = String::from_utf8_lossy(&resolved.lock_bytes()).into_owned();
     assert!(lock.contains("[artifacts]"));
@@ -680,11 +708,17 @@ fn a_second_artifact_identity_under_one_name_refuses() {
     };
     assert_eq!(name, "mymath");
     // the root records first, so its pin is the recorded one and lib's
-    // the disagreeing bound
-    assert_eq!(pin.hash, found);
-    assert_eq!(other.hash, pinned);
+    // the disagreeing bound; each side carries its whole target table
     assert_eq!(pin.ver, Version::new(2, 0, 0));
-    assert_eq!(other.target, "x86_64-pc-windows-msvc");
+    assert_eq!(
+        pin.targets.get("aarch64-unknown-linux-gnu").copied(),
+        Some(found)
+    );
+    assert_eq!(other.ver, Version::new(1, 2, 0));
+    assert_eq!(
+        other.targets.get("x86_64-pc-windows-msvc").copied(),
+        Some(pinned)
+    );
     assert_eq!(dependent, "app");
     assert_eq!(declarer, "lib");
     // the message names both identities and the one-slot rule
@@ -738,7 +772,13 @@ fn a_lifted_dep_retires_its_superseded_artifact_pin() {
     )
     .expect("the lifted diamond resolves");
     assert_eq!(resolved.deps()["c"].version, Version::new(2, 0, 0));
-    assert_eq!(resolved.artifacts()["libfoo"].hash, pin_2);
+    assert_eq!(
+        resolved.all_artifacts()["libfoo"]
+            .targets
+            .get("x86_64-pc-windows-msvc")
+            .copied(),
+        Some(pin_2)
+    );
 }
 
 #[test]
@@ -768,6 +808,125 @@ fn an_artifact_edit_rekeys_the_lock() {
     };
     assert_ne!(lock_of(one), lock_of(two));
     assert_eq!(lock_of(one), lock_of(one));
+}
+
+#[test]
+fn mixed_spellings_agree_when_the_models_match() {
+    // the root spells the legacy flat row, the dep spells the target
+    // table: the fold compares the whole model, so the same version
+    // beside the same rows agrees whatever the spelling
+    let one = Hash128::new([0x66; 16]);
+    let two = Hash128::new([0x77; 16]);
+    let lib = package_of(&manifest_with_table(
+        "lib",
+        "1.0.0",
+        &[],
+        "mymath",
+        "1.2.0",
+        &[("a-b", one), ("c-d-e-f", two)],
+    ));
+    let root_flat = manifest_with_artifact(
+        "app",
+        "1.0.0",
+        &[("lib", "1.0.0", lib.content_hash())],
+        "mymath",
+        "1.2.0",
+        "a-b",
+        one,
+    );
+    // the flat row is one target, the table two: the models differ, and
+    // the whole-table rule refuses naming both maps
+    let error = resolve(
+        &root_flat,
+        Path::new("."),
+        registry_only(|name, ver| Registry::new(&[lib.clone()]).fetch(name, ver)),
+    )
+    .expect_err("a flat row beside a wider table disagrees");
+    let ResolveError::ArtifactConflict { pinned, found, .. } = &error else {
+        panic!("expected ArtifactConflict, got {error:?}")
+    };
+    assert_eq!(pinned.targets.len(), 1);
+    assert_eq!(found.targets.len(), 2);
+    let message = error.to_string();
+    assert!(message.contains("blake3:66"), "{message}");
+    assert!(message.contains("blake3:77"), "{message}");
+    // the same two rows at both spellings agree: the tables equal whole
+    let root_table = manifest_with_table(
+        "app",
+        "1.0.0",
+        &[("lib", "1.0.0", lib.content_hash())],
+        "mymath",
+        "1.2.0",
+        &[("a-b", one), ("c-d-e-f", two)],
+    );
+    let mut registry = Registry::new(&[lib]);
+    let resolved = resolve(
+        &root_table,
+        Path::new("."),
+        registry_only(|name, ver| registry.fetch(name, ver)),
+    )
+    .expect("matching tables resolve");
+    assert_eq!(
+        resolved.all_artifacts()["mymath"]
+            .targets
+            .get("a-b")
+            .copied(),
+        Some(one)
+    );
+    assert_eq!(
+        resolved.all_artifacts()["mymath"]
+            .targets
+            .get("c-d-e-f")
+            .copied(),
+        Some(two)
+    );
+}
+
+#[test]
+fn the_host_selection_picks_the_declared_row() {
+    // DS_TARGET names the host spelling the selection matches: the row
+    // for that triple answers artifacts(), the whole table
+    // all_artifacts(), and a row the declared map lacks answers nothing
+    let host_row = Hash128::new([0x66; 16]);
+    let other_row = Hash128::new([0x77; 16]);
+    let lib = package_of(&manifest_with_table(
+        "lib",
+        "1.0.0",
+        &[],
+        "mymath",
+        "1.2.0",
+        &[("fake-one", other_row), ("fake-two-c-d", host_row)],
+    ));
+    let root = manifest_of("app", "1.0.0", &[("lib", "1.0.0", lib.content_hash())]);
+    // the env is the test process's own: the runner gives each test its
+    // own process, so no sibling reads the staged value
+    let prior = std::env::var("DS_TARGET").ok();
+    unsafe {
+        std::env::set_var("DS_TARGET", "fake-two-c-d");
+    }
+    let mut registry = Registry::new(&[lib]);
+    let resolved = resolve(
+        &root,
+        Path::new("."),
+        registry_only(|name, ver| registry.fetch(name, ver)),
+    )
+    .expect("resolves");
+    unsafe {
+        match prior {
+            Some(value) => std::env::set_var("DS_TARGET", value),
+            None => std::env::remove_var("DS_TARGET"),
+        }
+    }
+    let selected = resolved.artifacts();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected["mymath"].target, "fake-two-c-d");
+    assert_eq!(selected["mymath"].ver, Version::new(1, 2, 0));
+    assert_eq!(selected["mymath"].hash, host_row);
+    assert_eq!(
+        resolved.all_artifacts()["mymath"].targets.len(),
+        2,
+        "the whole table rides beside the selection"
+    );
 }
 
 /// Writes one directory-shaped package: the manifest plus its members.

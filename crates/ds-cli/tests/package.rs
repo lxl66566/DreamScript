@@ -160,6 +160,28 @@ fn ds_env(cache: &Path, registry: Option<&Path>, args: &[&str]) -> (bool, String
     )
 }
 
+/// `ds_env` staging one `DS_TARGET` spelling: the artifact fixtures
+/// declare a non-host triple and name it through the override.
+fn ds_env_target(
+    cache: &Path,
+    registry: Option<&Path>,
+    target: &str,
+    args: &[&str],
+) -> (bool, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+    command.env("DS_CACHE", cache).env_remove("DS_REGISTRY");
+    if let Some(registry) = registry {
+        command.env("DS_REGISTRY", registry);
+    }
+    command.env("DS_TARGET", target);
+    let output = command.args(args).output().expect("the ds binary runs");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
 /// Runs the binary with the debug observable on against one cache
 /// directory: the `ds run cache:` and `ds dep cache:` lines on stderr
 /// name the path every lookup took — the observable that proves a warm
@@ -4822,13 +4844,15 @@ const ARTIFACT_SOURCE: &str = concat!(
     "}\n",
 );
 
+/// The arbitrary triple the artifact fixture declares; the runs name it
+/// through `DS_TARGET`, the override the host selection reads.
+const FIXTURE_TARGET: &str = "x86_64-pc-windows-msvc";
+
 /// The root manifest declaring one per-target, content-hashed artifact.
-/// The triple is arbitrary data: install validates presence
-/// and content, nothing host-filters yet.
 fn artifact_manifest(identity: Hash128) -> String {
     format!(
         "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts]\nnativelib = {{ ver = \"1.0.0\", \
-         target = \"x86_64-pc-windows-msvc\", hash = \"blake3:{identity}\" }}\n"
+         target = \"{FIXTURE_TARGET}\", hash = \"blake3:{identity}\" }}\n"
     )
 }
 
@@ -4860,7 +4884,11 @@ fn an_artifact_declaring_package_installs_and_runs() {
     // no registry, nothing installed: the refusal names the artifact,
     // its pin, and where a fill comes from
     let cache = work.join("cache-a");
-    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    let (ok, out, err) = ds_env_target(&cache, None, FIXTURE_TARGET, &[
+        "run",
+        "--print-result",
+        entry,
+    ]);
     assert!(!ok, "a missing artifact refuses the run");
     assert_eq!(out, "");
     assert!(
@@ -4877,7 +4905,11 @@ fn an_artifact_declaring_package_installs_and_runs() {
     // run's declared extern answers
     let registry = artifact_registry(&work, identity);
     let cache = work.join("cache-b");
-    let (ok, out, err) = ds_env(&cache, Some(&registry), &["run", "--print-result", entry]);
+    let (ok, out, err) = ds_env_target(&cache, Some(&registry), FIXTURE_TARGET, &[
+        "run",
+        "--print-result",
+        entry,
+    ]);
     assert!(ok, "the artifact-backed run exits 0 (stderr: {err})");
     assert_eq!(out, "42\n", "the declared extern runs over the graph");
     let installed = cache.join("artifact").join(format!("{identity}.lib"));
@@ -4888,7 +4920,11 @@ fn an_artifact_declaring_package_installs_and_runs() {
     );
 
     // the store answers the second run with no registry at all
-    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    let (ok, out, err) = ds_env_target(&cache, None, FIXTURE_TARGET, &[
+        "run",
+        "--print-result",
+        entry,
+    ]);
     assert!(
         ok,
         "the installed library serves without a registry (stderr: {err})"
@@ -4906,7 +4942,11 @@ fn an_artifact_declaring_package_installs_and_runs() {
     )
     .expect("the drift lands");
     let cold = work.join("cache-c");
-    let (ok, _, err) = ds_env(&cold, Some(&drifted), &["run", "--print-result", entry]);
+    let (ok, _, err) = ds_env_target(&cold, Some(&drifted), FIXTURE_TARGET, &[
+        "run",
+        "--print-result",
+        entry,
+    ]);
     assert!(!ok, "drifted artifact storage refuses");
     assert!(
         err.contains("nativelib"),

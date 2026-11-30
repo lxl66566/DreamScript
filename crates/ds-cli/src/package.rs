@@ -102,6 +102,9 @@ pub(crate) struct Graph {
     /// strings the impl rows' identity stamps carry.
     versions: BTreeMap<String, String>,
     artifacts: BTreeMap<String, ds_pkg::ArtifactBound>,
+    /// Every declared artifact over all its targets: the whole-table fold
+    /// the host selection reads, and the map `ds bind --all` reports.
+    all_artifacts: BTreeMap<String, ds_pkg::ArtifactModel>,
     /// Every directory a resolved path dep read from (the transitive
     /// closure, ascending): the extra watch roots a dev loop grows over
     /// the package tree.
@@ -157,6 +160,18 @@ struct Front {
     registry: Option<ds_pkg::RegistryClient>,
     /// The resolved graph.
     resolved: ds_pkg::Resolved,
+}
+
+/// Applies the `--target` spelling as the `DS_TARGET` override the
+/// resolution reads: one write on the dispatch thread, ahead of every
+/// command work that reads the variable.
+pub(crate) fn apply_target_override(target: Option<&str>) {
+    let Some(target) = target else {
+        return;
+    };
+    // Safety: the subcommand entry runs before any thread spawns, and
+    // this is the process's only write to the variable
+    unsafe { std::env::set_var("DS_TARGET", target) };
 }
 
 /// The shared resolution front over the manifest beside `entry`:
@@ -421,19 +436,33 @@ pub(crate) fn open(entry: &Path, no_ambient: bool) -> Result<Option<Graph>> {
     // the store's artifact segment, a registry's storage filling misses
     // — the `[artifacts]` entries are dependencies like `[deps]`, an
     // unserved one an unsatisfied demand
-    for (name, artifact) in front.resolved.artifacts() {
+    // the host selection answers nothing for an artifact that declares
+    // no row for this host: the refusal names the declared triples here,
+    // ahead of any compile, the missing rows never silently vanishing
+    for (name, model) in front.resolved.all_artifacts() {
+        let Some(artifact) = front.resolved.artifacts().get(name) else {
+            let declared = model.targets.keys().cloned().collect::<Vec<_>>().join(", ");
+            bail!(
+                "artifact `{name}` {} declares no build for host triple `{}` (declared: \
+                 {declared}); set --target or pin a manifest row for this host",
+                model.ver,
+                ds_pkg::host_triple()
+            );
+        };
         ensure_artifact(&front.store, front.registry.as_ref(), name, artifact)?;
     }
     let members = dep_members(&front.store, &front.resolved)?;
     let identities = identities_of(&front.resolved);
     let versions = versions_of(&front.resolved);
     let artifacts = front.resolved.artifacts().clone();
+    let all_artifacts = front.resolved.all_artifacts().clone();
     let path_dirs = front.resolved.path_dirs();
     Ok(Some(Graph {
         members,
         identities,
         versions,
         artifacts,
+        all_artifacts,
         path_dirs,
         store: front.store,
         no_ambient,
@@ -511,6 +540,7 @@ pub(crate) fn compile_for_save(
         identities: identities_of(&front.resolved),
         versions: versions_of(&front.resolved),
         artifacts: front.resolved.artifacts().clone(),
+        all_artifacts: front.resolved.all_artifacts().clone(),
         path_dirs: front.resolved.path_dirs(),
         store: front.store,
         no_ambient: false,
@@ -580,6 +610,7 @@ pub(crate) fn implicit_std_graph() -> Graph {
         identities: BTreeMap::from([(ds_stdlib::STD_PACKAGE_NAME.to_owned(), identity)]),
         versions: BTreeMap::from([(ds_stdlib::STD_PACKAGE_NAME.to_owned(), std_version)]),
         artifacts: BTreeMap::new(),
+        all_artifacts: BTreeMap::new(),
         path_dirs: Vec::new(),
         // The implicit graph never lands an artifact install (its
         // artifact table is empty, so the bound-module walk reads no
@@ -913,6 +944,12 @@ impl Graph {
         &self.artifacts
     }
 
+    /// The graph's declared artifacts over every target, name-keyed: the
+    /// whole-table fold `ds bind --all` reports.
+    pub(crate) fn all_artifacts(&self) -> &BTreeMap<String, ds_pkg::ArtifactModel> {
+        &self.all_artifacts
+    }
+
     /// The graph's native-artifact pins the cache keys fold: each
     /// declared library's name over the content identity the run
     /// installed — the artifact map reduced to the pairs the keys fold.
@@ -949,8 +986,9 @@ impl Graph {
                 let library = ds_ffi::Library::open(&path).map_err(|error| {
                     anyhow!(
                         "{error}; the artifact declares the target `{}`, and a library built for \
-                         another triple is among the refusals",
-                        artifact.target
+                         another triple is among the refusals (the host triple is `{}`)",
+                        artifact.target,
+                        ds_pkg::cfg_host_triple()
                     )
                 })?;
                 let bytes = self

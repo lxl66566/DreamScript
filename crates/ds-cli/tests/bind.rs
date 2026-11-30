@@ -79,6 +79,16 @@ pub extern "C" fn ds_not(flag: u8) -> u8 {
 }
 "#;
 
+/// The second fixture source: one symbol of its own, so the two blobs
+/// the multi-target fixtures pin under different triples report
+/// distinguishable export sets.
+const SECOND_FIXTURE_SOURCE: &str = r#"
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_reverse(value: i64) -> i64 {
+    -value
+}
+"#;
+
 /// The marshaling-round fixture source: the tally family — the
 /// borrowed (pointer, length) pair's pointer dereferenced and summed
 /// (a mis-staged word answers garbage, never a pass), the pair followed
@@ -212,6 +222,71 @@ fn ds(cache: &Path, args: &[&str]) -> (bool, String, String) {
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     )
+}
+
+/// Runs the built binary against one cache directory, with extra
+/// environment staged (the `DS_TARGET` spellings the override tests use).
+fn ds_env(cache: &Path, extra: &[(&str, &str)], args: &[&str]) -> (bool, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+    command.env("DS_CACHE", cache).env_remove("DS_REGISTRY");
+    for (key, value) in extra {
+        command.env(key, value);
+    }
+    let output = command.args(args).output().expect("the ds binary runs");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// The multi-target fixture: one artifact name over two triples (a fake
+/// one and the host), each row pinned at its own rustc-built cdylib, the
+/// package saved into the cache's store with both blobs installed.
+fn fixture_two_targets(tag: &str) -> (PathBuf, PathBuf, Hash128, Hash128) {
+    let work = temp_dir(tag);
+    let host_bytes = build_fixture(&work);
+    let fake_bytes = build_fixture_source(&work, SECOND_FIXTURE_SOURCE);
+    let host_identity = ds_pkg::artifact_content_hash(&host_bytes);
+    let fake_identity = ds_pkg::artifact_content_hash(&fake_bytes);
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    fs::write(
+        root.join("ds.pkg"),
+        two_target_manifest(host_identity, fake_identity),
+    )
+    .expect("the manifest writes");
+    fs::write(root.join("app.ds"), ROOT_SOURCE).expect("the source writes");
+    let cache = test_cache();
+    let store = Store::open(&cache);
+    store
+        .install_artifact(host_identity, &host_bytes)
+        .expect("the host blob installs into the store");
+    store
+        .install_artifact(fake_identity, &fake_bytes)
+        .expect("the fake-triple blob installs into the store");
+    let (ok, out, err) = ds(&cache, &["save", root.to_str().expect("the path is UTF-8")]);
+    assert!(ok, "ds save exits 0 (stderr: {err})");
+    assert!(
+        out.starts_with("saved "),
+        "the install reports (stdout: {out})"
+    );
+    (root, cache, host_identity, fake_identity)
+}
+
+/// The multi-target manifest: one `[artifacts]` name whose `.targets`
+/// section pins both triples, rows in canonical (ascending) order.
+fn two_target_manifest(host: Hash128, fake: Hash128) -> String {
+    let mut rows = vec![("fake-one", fake), (host_triple(), host)];
+    rows.sort_by(|a, b| a.0.cmp(b.0));
+    let mut text = String::from(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts.math]\nver = \
+         \"1.0.0\"\n\n[artifacts.math.targets]\n",
+    );
+    for (triple, hash) in rows {
+        text.push_str(&format!("{triple} = \"blake3:{hash}\"\n"));
+    }
+    text
 }
 
 /// The fixture package: the cdylib bytes, their artifact identity, and
@@ -1000,5 +1075,212 @@ fn an_artifact_free_package_refuses() {
     assert!(
         err.contains("declares no [artifacts] entry"),
         "the refusal names the empty artifact bound (stdout: {out}, stderr: {err})"
+    );
+}
+
+/// One store serving two triple-tagged blobs: the plain bind selects the
+/// host row, its export set alone reporting.
+#[test]
+fn the_host_selection_binds_the_declared_host_row() {
+    let (root, cache, host_identity, fake_identity) = fixture_two_targets("select-host");
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "bind",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "ds bind exits 0 (stderr: {err})");
+    assert!(
+        out.contains(&format!(
+            "bound `math` 1.0.0 for {} (blake3:{host_identity})",
+            host_triple()
+        )),
+        "the host row binds (stdout: {out})"
+    );
+    assert!(
+        out.contains("ds_add"),
+        "the host blob's exports report (stdout: {out})"
+    );
+    assert!(
+        !out.contains("ds_reverse") && !out.contains(&format!("blake3:{fake_identity}")),
+        "the fake row never binds without the override (stdout: {out})"
+    );
+}
+
+/// `--target` selects the non-host row: the fake triple's blob binds and
+/// reports, the host row staying unbound.
+#[test]
+fn the_target_flag_binds_the_non_host_row() {
+    let (root, cache, host_identity, fake_identity) = fixture_two_targets("select-flag");
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "bind",
+        entry.to_str().expect("the path is UTF-8"),
+        "--target",
+        "fake-one",
+    ]);
+    assert!(ok, "the --target bind exits 0 (stderr: {err})");
+    assert!(
+        out.contains(&format!(
+            "bound `math` 1.0.0 for fake-one (blake3:{fake_identity})"
+        )),
+        "the fake row binds (stdout: {out})"
+    );
+    assert!(
+        out.contains("ds_reverse") && !out.contains("ds_add"),
+        "the fake blob's exports alone report (stdout: {out})"
+    );
+    assert!(
+        !out.contains(&format!("blake3:{host_identity}")),
+        "the host row never binds (stdout: {out})"
+    );
+}
+
+/// The `DS_TARGET` variable stages the same override the flag spells:
+/// the selection matches against the staged triple.
+#[test]
+fn the_ds_target_variable_binds_the_non_host_row() {
+    let (root, cache, _host_identity, fake_identity) = fixture_two_targets("select-env");
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds_env(&cache, &[("DS_TARGET", "fake-one")], &[
+        "bind",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the staged bind exits 0 (stderr: {err})");
+    assert!(
+        out.contains(&format!(
+            "bound `math` 1.0.0 for fake-one (blake3:{fake_identity})"
+        )),
+        "the staged triple selects its row (stdout: {out})"
+    );
+}
+
+/// `--all` binds every declared variant, both rows reporting beside each
+/// other.
+#[test]
+fn the_all_flag_binds_every_declared_variant() {
+    let (root, cache, host_identity, fake_identity) = fixture_two_targets("select-all");
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "bind",
+        entry.to_str().expect("the path is UTF-8"),
+        "--all",
+    ]);
+    assert!(ok, "the --all bind exits 0 (stderr: {err})");
+    assert!(
+        out.contains(&format!("for {} (blake3:{host_identity})", host_triple()))
+            && out.contains(&format!("for fake-one (blake3:{fake_identity})")),
+        "both rows report (stdout: {out})"
+    );
+    assert!(
+        out.contains("ds_add") && out.contains("ds_reverse"),
+        "both blobs' exports report (stdout: {out})"
+    );
+}
+
+/// A manifest declaring no row for the host refuses the run at install,
+/// ahead of any compile, naming the artifact, the host triple, and the
+/// declared rows; the bind path refuses the same install.
+#[test]
+fn a_manifest_without_a_host_row_refuses_before_any_compile() {
+    let work = temp_dir("no-host-row");
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    fs::write(
+        root.join("ds.pkg"),
+        concat!(
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts.math]\nver = \"1.2.0\"\n\n",
+            "[artifacts.math.targets]\nfake-one = \"blake3:0102030405060708090a0b0c0d0e0f10\"\n",
+        ),
+    )
+    .expect("the manifest writes");
+    fs::write(root.join("app.ds"), "fn main() -> int { 1 }\n").expect("the source writes");
+    let cache = test_cache();
+    let (ok, _out, err) = ds(&cache, &["save", root.to_str().expect("the path is UTF-8")]);
+    assert!(ok, "ds save installs (stderr: {err})");
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(!ok, "the run refuses at install, before any compile");
+    assert!(
+        err.contains("artifact `math` 1.2.0 declares no build for host triple"),
+        "the refusal names the artifact and its demand (stdout: {out}, stderr: {err})"
+    );
+    assert!(
+        err.contains(&format!("host triple `{}`", host_triple())),
+        "the refusal names the host triple (stderr: {err})"
+    );
+    assert!(
+        err.contains("declared: fake-one"),
+        "the refusal lists the declared rows (stderr: {err})"
+    );
+    let (ok, _, err) = ds(&cache, &[
+        "bind",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(!ok, "the bind path refuses the same install");
+    assert!(
+        err.contains("declares no build for host triple"),
+        "the bind refusal names the demand (stderr: {err})"
+    );
+}
+
+/// A wrong-target blob that still reaches the loader keeps the bind
+/// refusal: the recorded reason names the declared target and, new here,
+/// the physical host triple the override did not change.
+#[test]
+fn a_wrong_target_blob_keeps_the_bind_refusal_with_the_host_hint() {
+    let work = temp_dir("wrong-blob");
+    // the real cdylib with its e_machine field corrupted: the export
+    // table still enumerates (the compile reads bytes, not the loader),
+    // while the host loader refuses the file — a wrong-target blob that
+    // reaches the loader
+    let mut blob = build_fixture(&work);
+    blob[18..20].copy_from_slice(&[0xfe, 0xde]);
+    let identity = ds_pkg::artifact_content_hash(&blob);
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts.math]\nver = \
+         \"1.0.0\"\n\n[artifacts.math.targets]\nfake-one = \"blake3:{identity}\"\n"
+    );
+    fs::write(root.join("ds.pkg"), &manifest).expect("the manifest writes");
+    fs::write(root.join("app.ds"), ROOT_SOURCE).expect("the source writes");
+    let cache = test_cache();
+    let store = Store::open(&cache);
+    store
+        .install_artifact(identity, &blob)
+        .expect("the blob installs into the store");
+    // the bundle installs straight into the store (the row a registry
+    // fetch would leave), the run staged at the fake triple the row
+    // declares
+    let manifest = Manifest::parse(&manifest, FileId::new(0)).expect("the fixture manifest parses");
+    let bundle = Package::new(&manifest, [(
+        "app.ds".to_owned(),
+        ROOT_SOURCE.as_bytes().to_vec(),
+    )])
+    .expect("the fixture bundle builds");
+    store
+        .install(&bundle)
+        .expect("the fixture bundle installs into the store");
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds_env(&cache, &[("DS_TARGET", "fake-one")], &[
+        "run",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(!ok, "the wrong-target blob refuses the run");
+    assert!(
+        err.contains("the artifact `math` does not bind, so its bound externs refuse the run"),
+        "the bind refusal rides the install (stdout: {out}, stderr: {err})"
+    );
+    assert!(
+        err.contains("the target `fake-one`"),
+        "the declared target names (stderr: {err})"
+    );
+    assert!(
+        err.contains(&format!("the host triple is `{}`", host_triple())),
+        "the hint names the physical host triple (stderr: {err})"
     );
 }

@@ -84,6 +84,10 @@ pub struct RunArgs {
     /// the reactor takes the door and this flag is ignored
     #[arg(long)]
     threadpool_bridge: bool,
+    /// The target triple whose artifact rows the run selects, overriding
+    /// the host triple (the `DS_TARGET` spelling)
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<String>,
 }
 
 /// Runs one module: the dsmod path mmaps and installs; the source path
@@ -92,6 +96,7 @@ pub struct RunArgs {
 /// completion exits 0, a trap or an unhandled
 /// failure 1, and an `exit(code)` call answers its deliberate status.
 pub fn run(args: &RunArgs) -> Result<ExitCode> {
+    package::apply_target_override(args.target.as_deref());
     // The host's shutdown door, armed
     // before any other thread can spawn: the signals block on this
     // thread first — mask inheritance carries the block to every

@@ -28,9 +28,16 @@ pub struct BindArgs {
     /// root holding the ds.pkg
     target: PathBuf,
     /// Bind only the named `[artifacts]` entry (default: every artifact
-    /// the graph resolves)
+    /// row the graph resolves for the host)
     #[arg(long)]
     artifact: Option<String>,
+    /// Bind every declared target variant, not the host-selected rows
+    #[arg(long, conflicts_with = "artifact")]
+    all: bool,
+    /// The target triple whose rows bind, overriding the host triple (the
+    /// `DS_TARGET` spelling)
+    #[arg(long = "target", value_name = "TRIPLE")]
+    target_triple: Option<String>,
 }
 
 /// Binds the target's installed artifact libraries and reports each
@@ -43,6 +50,7 @@ pub struct BindArgs {
 /// library the host loader refuses, and bytes whose export tables do
 /// not read.
 pub fn bind(args: &BindArgs) -> Result<()> {
+    crate::package::apply_target_override(args.target_triple.as_deref());
     let entry = entry_of(&args.target)?;
     let Some(graph) = crate::package::open(&entry, false)? else {
         bail!(
@@ -50,6 +58,32 @@ pub fn bind(args: &BindArgs) -> Result<()> {
             args.target.display()
         );
     };
+    // the same store the install landed in: the run path's open already
+    // resolved the cache root, so the root answers here too
+    let root = ds_pkg::store::cache_root().ok_or_else(|| {
+        anyhow!("no cache root resolves ($DS_CACHE unset, no user cache directory)")
+    })?;
+    let store = Store::open(&root);
+    if args.all {
+        // every declared variant, rows in canonical order per name
+        if graph.all_artifacts().is_empty() {
+            bail!(
+                "the resolved graph of {} declares no [artifacts] entry: no native library is \
+                 pinned",
+                args.target.display()
+            );
+        }
+        for (name, model) in graph.all_artifacts() {
+            for (triple, hash) in &model.targets {
+                bind_one(&store, name, &ArtifactBound {
+                    ver: model.ver,
+                    target: triple.clone(),
+                    hash: *hash,
+                })?;
+            }
+        }
+        return Ok(());
+    }
     let artifacts = graph.artifacts();
     if artifacts.is_empty() {
         bail!(
@@ -58,12 +92,6 @@ pub fn bind(args: &BindArgs) -> Result<()> {
         );
     }
     let selected = select(artifacts, args.artifact.as_deref())?;
-    // the same store the install landed in: the run path's open already
-    // resolved the cache root, so the root answers here too
-    let root = ds_pkg::store::cache_root().ok_or_else(|| {
-        anyhow!("no cache root resolves ($DS_CACHE unset, no user cache directory)")
-    })?;
-    let store = Store::open(&root);
     for (name, artifact) in selected {
         bind_one(&store, name, artifact)?;
     }
@@ -140,8 +168,9 @@ fn bind_one(store: &Store, name: &str, artifact: &ArtifactBound) -> Result<()> {
     let _bound = ds_ffi::Library::open(&path).map_err(|error| {
         anyhow!(
             "{error}; the artifact declares the target `{}`, and a library built for another \
-             triple is among the refusals",
-            artifact.target
+             triple is among the refusals (the host triple is `{}`)",
+            artifact.target,
+            ds_pkg::cfg_host_triple()
         )
     })?;
     let bytes = store
