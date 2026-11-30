@@ -718,3 +718,27 @@ fn a_bare_case_name_with_no_application_refuses() {
         "construct it by call form",
     );
 }
+
+/// A generic enum whose case payload names the application of its own
+/// head slips the checker's cyclic-field walk (an application's solved
+/// payloads exist only past the check), so the claim walk's own depth
+/// budget refuses it typed — the belt that keeps the compiler itself
+/// alive for a spelling the check has not yet learned.
+#[test]
+fn a_self_containing_generic_enum_refuses_at_the_claim_walk_budget() {
+    lower_refuses(
+        "enum_self_cycle",
+        concat!(
+            "tag int\n",
+            "enum tree[t] {\n",
+            "  leaf { v: t }\n",
+            "  split { left: tree[t], right: tree[t] }\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  var e: tree[int]? = none\n",
+            "  0\n",
+            "}\n",
+        ),
+        "cyclic field type has no finite span",
+    );
+}

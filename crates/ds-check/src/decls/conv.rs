@@ -369,7 +369,7 @@ pub(crate) fn record_applications(package: &Package, decls: &mut Decls) {
             Ok(decl) => decl.kind.clone(),
             Err(_) => continue,
         };
-        let crate::AtomKind::Apply(ctor, args) = kind else {
+        let AtomKind::Apply(ctor, args) = kind else {
             continue;
         };
         let Some(&def) = decls.defs_of_atoms.get(&ctor) else {
@@ -454,7 +454,7 @@ fn derive_apply_enum_cases(
     app: TypeId,
 ) -> Option<std::rc::Rc<[AppliedCase]>> {
     let kind = decls.universe.atom_decl(app).ok()?.kind.clone();
-    let crate::AtomKind::Apply(ctor, args) = kind else {
+    let AtomKind::Apply(ctor, args) = kind else {
         return None;
     };
     let def = decls.defs_of_atoms.get(&ctor).copied()?;
@@ -564,7 +564,7 @@ pub(crate) fn applications_of_head(decls: &Decls, scrut: Ty, head: TypeId) -> Ve
         .filter(|&member| {
             matches!(
                 decls.universe.atom_decl(member).ok().map(|d| &d.kind),
-                Some(crate::AtomKind::Apply(ctor, _)) if *ctor == head
+                Some(AtomKind::Apply(ctor, _)) if *ctor == head
             )
         })
         .collect()

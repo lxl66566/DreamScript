@@ -352,12 +352,12 @@ pub(super) fn origin_positions_of(
         }
         if let Ok(decl) = decls.universe.atom_decl(atom) {
             match &decl.kind {
-                crate::atom::AtomKind::Apply(_, args) => {
+                AtomKind::Apply(_, args) => {
                     for arg in args {
                         atoms.extend(decls.universe.members(*arg));
                     }
                 },
-                crate::atom::AtomKind::Tuple(elements) => atoms.extend(elements.iter().copied()),
+                AtomKind::Tuple(elements) => atoms.extend(elements.iter().copied()),
                 _ => {},
             }
         }

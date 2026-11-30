@@ -37,7 +37,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     TypeExpr,
-    atom::{Case, Field, TraitId, TypeId},
+    atom::{AtomKind, Case, Field, TraitId, TypeId},
     id_table::IdTable,
     instance::{Condition, InherentBounds, InstanceDecl, InstanceEnv, InstanceId},
     resolve::{DefId, DefKind, MethodId, MethodOwner, Package, Resolutions},
@@ -816,6 +816,11 @@ where
         }
     }
     decls.current_file = None;
+    // The cyclic-field walk runs over the finished shapes alone: a
+    // declaration's field graph is complete only once every shape is
+    // solved, and an inline cycle refuses here — at the declaration —
+    // instead of overflowing the lowerer's layout walks.
+    refuse_cyclic_fields(package, &decls, &mut diags);
     // The import-bound definitions: a linked function's signature
     // registers from the link pass's surface exactly like an extern's — a
     // call site checks against the written types — and its link fact

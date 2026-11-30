@@ -43,6 +43,21 @@ impl FnLower<'_, '_, '_> {
             .collect())
     }
 
+    /// The words one store's incoming value still occupies in place: a
+    /// self-store (`x = x`, `p.field = p.field`) reads the very words
+    /// the store's replacement release would dec, so the release must
+    /// skip them — the slot's content is the value being stored, and
+    /// neither its count nor its deinit claim may move. Fresh answers
+    /// stage at their own temps, so only a read naming the stored place
+    /// itself lands here.
+    pub(super) fn self_kept_words(&mut self, assigned: &TypedPlace) -> Result<Vec<u8>, LowerError> {
+        Ok(self
+            .word_addrs(&assigned.place, assigned.ty)?
+            .iter()
+            .map(|addr| addr.slot)
+            .collect())
+    }
+
     /// The establishment band word of one claim site: a fresh Tag body
     /// word at the first registration, the site's own at a
     /// re-registration (a literal's temp re-bound at its binder writes
@@ -520,7 +535,14 @@ impl FnLower<'_, '_, '_> {
             // reservation would share its anchor word with another
             // member's payload — impossible by construction today
             debug_assert!(
-                before == found.len() || self.shapes.atom_carries_claim(*atom),
+                match self.shapes.atom_carries_claim(*atom, 0) {
+                    Ok(carries) => before == found.len() || carries,
+                    // the depth-budget refusal is the walk's own typed
+                    // error path; the assertion here only pins the
+                    // reservation predicate's agreement, so a refusal the
+                    // walk already reports cannot also violate it
+                    Err(_) => true,
+                },
                 "a claim-carrying member the shape layer did not reserve"
             );
         }

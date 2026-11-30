@@ -125,24 +125,23 @@ impl FnLower<'_, '_, '_> {
             // the value's words widen in — the whole-binding assignment's
             // own store tail, over the sub-span. A compound form computes
             // into the leaf word itself when the leaf is a scalar, so the
-            // store tail degenerates to the in-place no-op there
+            // store tail degenerates to the in-place no-op there. A
+            // self-store's read side (`p.field = p.field`) still occupies
+            // the words this release would dec — the value being replaced
+            // is the value being stored — so those words are kept.
             let leaf_ty = place.ty;
             let assigned = if compound {
-                let result = self.compound_value(*op, &place, right, left.span())?;
-                for word in self.count_words(place.place.base, leaf_ty)? {
-                    self.rc.store_over(&mut self.code, &[word]);
-                }
-                result
+                self.compound_value(*op, &place, right, left.span())?
             } else {
-                let value = self.value(right)?;
-                // the replaced leaf's counts die before the store threads:
-                // the value's words widen in over the released sub-span
-                // (the whole-binding assignment's own store tail)
-                for word in self.count_words(place.place.base, leaf_ty)? {
-                    self.rc.store_over(&mut self.code, &[word]);
-                }
-                value
+                self.value(right)?
             };
+            let kept = self.self_kept_words(&assigned)?;
+            for word in self.count_words(place.place.base, leaf_ty)? {
+                if kept.contains(&word) {
+                    continue;
+                }
+                self.rc.store_over(&mut self.code, &[word]);
+            }
             self.refuse_closure_widen(&assigned, leaf_ty, *span)?;
             self.widen_into(&place.place, leaf_ty, &assigned, *span)?;
         }

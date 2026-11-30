@@ -126,16 +126,29 @@ impl FnLower<'_, '_, '_> {
         // value's claim fires first: the hook runs while the old
         // content's counts are still live, and the span claim's drop decs
         // every `Ref` word of the value — the folded words carry no entry
-        // of their own
+        // of their own. A self-store's read side still occupies the words
+        // and the anchors this release would dec: the value being
+        // "replaced" is the value being stored, so those words are kept
+        // (no count, no claim, no hook may move for a store that replaces
+        // nothing). A diverging right side answers no place to read.
+        let kept: Vec<u8> = if self.diverges_at(right.span()) {
+            Vec::new()
+        } else {
+            self.self_kept_words(&assigned)?
+        };
         let claims = self.deinit_claims(declared, e.span())?;
         if claims.is_empty() {
             for word in self.count_words(place.base, declared)? {
+                if kept.contains(&word) {
+                    continue;
+                }
                 self.rc.store_over(&mut self.code, &[word]);
             }
         } else {
             let anchors: Vec<u8> = claims
                 .iter()
                 .map(|claim| place.base + claim.offset)
+                .filter(|anchor| !kept.contains(anchor))
                 .collect();
             self.rc.store_over(&mut self.code, &anchors);
         }

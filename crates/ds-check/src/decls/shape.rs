@@ -291,3 +291,137 @@ pub(super) fn field_expr(
     }
     Some(expr)
 }
+
+/// Refuses a declaration whose value layout is cyclic: a struct field, a
+/// tag payload, or an enum case payload whose field graph nests back
+/// into its own declaration with no container word between has no
+/// finite frame layout, so the check refuses it at the declaration
+/// itself. Recursion spelled through a container word (`list[t]`,
+/// `map[k, v]`, `box[t]`, `chan[t]`, `arena[t]`, `ref[t]`) stays legal —
+/// the one-word container replaces the nested span — and a generic
+/// application keeps the lowering's depth budget as its belt, since the
+/// solved fields of an application exist only past this pass.
+///
+/// The walk starts at every field-carrying atom and descends the field
+/// graph inline: struct fields, enum case payloads, and tuple elements
+/// recurse, while a revisit of the start atom is the cycle. Atoms
+/// already explored by one walk prune its re-entry: any path back to
+/// the start is found at an atom's first exploration, so the pruning
+/// hides no cycle while keeping the walk linear per start.
+pub(super) fn refuse_cyclic_fields(package: &Package, decls: &Decls, diags: &mut Vec<Diagnostic>) {
+    for index in 0..decls.universe.atom_count() {
+        let atom = TypeId::from_raw(index);
+        let Ok(decl) = decls.universe.atom_decl(atom) else {
+            continue;
+        };
+        match &decl.kind {
+            AtomKind::Struct(fields) => {
+                let mut visited = Vec::new();
+                if fields
+                    .iter()
+                    .any(|field| type_nests(decls, &field.ty, atom, &mut visited))
+                {
+                    push_cyclic_diag(package, decls, atom, &decl.name, diags);
+                }
+            },
+            AtomKind::Enum(cases) => {
+                let mut visited = Vec::new();
+                if cases.iter().any(|case| {
+                    case.fields
+                        .iter()
+                        .any(|field| type_nests(decls, &field.ty, atom, &mut visited))
+                }) {
+                    push_cyclic_diag(package, decls, atom, &decl.name, diags);
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// One cyclic declaration's diagnostic, at the declaration's own span.
+fn push_cyclic_diag(
+    package: &Package,
+    decls: &Decls,
+    atom: TypeId,
+    name: &str,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let Some(def) = decls.defs_of_atoms.get(&atom) else {
+        return;
+    };
+    diags.push(
+        Diagnostic::error(
+            ErrorCode::CyclicFieldType,
+            format!(
+                "`{name}` has no finite value layout: its field graph nests back into the \
+                 declaration with no container word between; spell the recursion through a \
+                 container (`box[t]`, `list[t]`, `map[k, v]`) instead"
+            ),
+        )
+        .with_primary(package.def(*def).span, "the cyclic declaration"),
+    );
+}
+
+/// Whether one written field type's inline graph reaches `start` again.
+fn type_nests(decls: &Decls, expr: &TypeExpr, start: TypeId, visited: &mut Vec<TypeId>) -> bool {
+    match expr {
+        TypeExpr::Atom(id) => atom_nests(decls, *id, start, visited),
+        TypeExpr::Union(left, right)
+        | TypeExpr::Inter(left, right)
+        | TypeExpr::Diff(left, right) => {
+            type_nests(decls, left, start, visited) || type_nests(decls, right, start, visited)
+        },
+        TypeExpr::Tuple(elements) => elements
+            .iter()
+            .any(|element| type_nests(decls, element, start, visited)),
+        TypeExpr::Trait(_) | TypeExpr::Not(_) | TypeExpr::Empty => false,
+    }
+}
+
+/// Whether one atom's inline shape reaches `start`: the atom itself, one
+/// of its fields' or payloads' graphs, or one of its tuple elements'. A
+/// container application is the legal indirection (its one word
+/// replaces the nested span), and every other application stays opaque
+/// here — its solved fields exist only past this pass, so the lowering's
+/// depth budget owns its cycles.
+fn atom_nests(decls: &Decls, id: TypeId, start: TypeId, visited: &mut Vec<TypeId>) -> bool {
+    if id == start {
+        return true;
+    }
+    if visited.contains(&id) {
+        return false;
+    }
+    let Ok(decl) = decls.universe.atom_decl(id) else {
+        return false;
+    };
+    match &decl.kind {
+        AtomKind::Struct(fields) => {
+            visited.push(id);
+            let nests = fields
+                .iter()
+                .any(|field| type_nests(decls, &field.ty, start, visited));
+            visited.pop();
+            nests
+        },
+        AtomKind::Enum(cases) => {
+            visited.push(id);
+            let nests = cases.iter().any(|case| {
+                case.fields
+                    .iter()
+                    .any(|field| type_nests(decls, &field.ty, start, visited))
+            });
+            visited.pop();
+            nests
+        },
+        AtomKind::Tuple(elements) => {
+            visited.push(id);
+            let nests = elements
+                .iter()
+                .any(|element| atom_nests(decls, *element, start, visited));
+            visited.pop();
+            nests
+        },
+        AtomKind::Apply(..) | AtomKind::Unit | AtomKind::Reserved | AtomKind::FnSig(..) => false,
+    }
+}

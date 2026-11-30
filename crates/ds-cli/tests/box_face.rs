@@ -5,10 +5,9 @@
 //! freeing) and over a surviving holder (a copy), compares and shows
 //! through the held value, and dies with the wrapper's deinit firing
 //! while the branch cascade frees the tree. The refusal legs pin the
-//! classes the round keeps: the cyclic-field refusal unchanged for the
-//! spellings without `box` (the check stays clean, the run refuses at
-//! the depth budget), a guarded union member refusing the hook fact at
-//! the lowering, a claimed held value's unbox refusing under a
+//! classes the round keeps: the cyclic-field refusal refusing at the
+//! check for the spellings without `box` (the run never lowers it), a guarded union member refusing
+//! the hook fact at the lowering, a claimed held value's unbox refusing under a
 //! surviving receiver at the check (the container itself being
 //! `~Copyable`), and a callable held value refusing the structural
 //! equality at the plan.
@@ -77,23 +76,24 @@ fn the_box_face_builds_walks_and_dies() {
 }
 
 /// The cyclic-field refusal stays for the spelling without `box`: the
-/// declaration checks clean (the refusal is the lowering's own) and the
-/// run refuses at the depth budget naming the finite-span class.
+/// check refuses the direct self-reference (DS2059) at the declaration
+/// itself, so the recursion must spell through the container word — the
+/// spelling the box leg above runs green.
 #[test]
 fn the_cyclic_field_refusal_stays_without_box() {
     let dir = workdir("cyclic");
     let checked = run(ds_in(&dir).arg("check").arg(fixture("box_cyclic.ds")), &dir);
+    assert!(!checked.status.success(), "{checked:?}");
+    let stderr = String::from_utf8_lossy(&checked.stderr);
     assert!(
-        checked.status.success(),
-        "the cyclic declaration checks clean: {}",
-        String::from_utf8_lossy(&checked.stderr)
+        stderr.contains("DS2059") && stderr.contains("no finite value layout"),
+        "the cyclic declaration refuses at the check: {stderr}"
     );
     let executed = run(ds_in(&dir).arg("run").arg(fixture("box_cyclic.ds")), &dir);
     assert!(!executed.status.success(), "{executed:?}");
-    let stderr = String::from_utf8_lossy(&executed.stderr);
     assert!(
-        stderr.contains("nests past the depth budget"),
-        "the run refuses at the depth budget: {stderr}"
+        String::from_utf8_lossy(&executed.stderr).contains("DS2059"),
+        "the run reports the same check refusal"
     );
 }
 

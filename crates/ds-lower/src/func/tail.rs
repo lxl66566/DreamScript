@@ -677,7 +677,10 @@ impl FnLower<'_, '_, '_> {
         // (a tuple or a struct) keeps every anchor's offset, a union
         // destination's own registration arms its layout's anchors, so
         // the source's claims spend — no hook fires inside this frame
-        // for a value that moved
+        // for a value that moved. A self-store (the source's words are
+        // the destination's own) moves nothing: spending would clear
+        // the band the surviving value still needs armed at its own
+        // death, so the claim stays exactly as it was.
         if matches!(&*self.shapes.shape(dst_ty)?, Shape::Union(_)) {
             self.spend_claims(src.place.base, src.ty)?;
         } else {

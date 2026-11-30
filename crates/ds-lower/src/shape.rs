@@ -846,44 +846,91 @@ impl<'a> Shapes<'a> {
     /// any word is laid — lifting that refusal must grow this predicate
     /// in step, or another member's field would share a word with the
     /// unreserved claim's span.
-    pub(crate) fn atom_carries_claim(&self, atom: TypeId) -> bool {
+    ///
+    /// `depth` bounds the recursion over the field graph — the same
+    /// budget the field-span walks take. A cyclic field type the check
+    /// refuses (a direct nesting with no container word between) has no
+    /// finite graph, and a spelling that slips the check (a generic
+    /// application's solved fields exist only past the check's walk)
+    /// refuses here typed instead of overflowing the stack.
+    pub(crate) fn atom_carries_claim(
+        &self,
+        atom: TypeId,
+        depth: usize,
+    ) -> Result<bool, LowerError> {
+        const CLAIM_DEPTH_LIMIT: usize = 32;
+        if depth >= CLAIM_DEPTH_LIMIT {
+            return Err(unsupported(
+                "a union member's claim walk",
+                "the member's field graph nests past the depth budget; a cyclic field type has no \
+                 finite span",
+            ));
+        }
         if self.atom_declares_deinit(atom) {
-            return true;
+            return Ok(true);
         }
         match self.universe.atom_decl(atom).map(|decl| &decl.kind) {
-            Ok(ds_check::AtomKind::Tuple(elements)) => elements
-                .iter()
-                .any(|element| self.atom_carries_claim(*element)),
-            Ok(ds_check::AtomKind::Struct(fields)) => fields
-                .iter()
-                .any(|field| self.expr_carries_claim(&field.ty)),
-            Ok(ds_check::AtomKind::Apply(..)) => self
-                .apply_fields_of(atom)
-                .is_some_and(|fields| fields.iter().any(|field| self.ty_carries_claim(field.ty))),
-            _ => false,
+            Ok(ds_check::AtomKind::Tuple(elements)) => {
+                for element in elements {
+                    if self.atom_carries_claim(*element, depth + 1)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            },
+            Ok(ds_check::AtomKind::Struct(fields)) => {
+                for field in fields {
+                    if self.expr_carries_claim(&field.ty, depth + 1)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            },
+            Ok(ds_check::AtomKind::Apply(..)) => {
+                let Some(fields) = self.apply_fields_of(atom) else {
+                    return Ok(false);
+                };
+                for field in fields.iter() {
+                    if self.ty_carries_claim(field.ty, depth + 1)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            },
+            _ => Ok(false),
         }
     }
 
     /// [`atom_carries_claim`](Self::atom_carries_claim) over a written
     /// field type: an atom its own walk, a union or tuple element-wise.
-    fn expr_carries_claim(&self, expr: &TypeExpr) -> bool {
+    fn expr_carries_claim(&self, expr: &TypeExpr, depth: usize) -> Result<bool, LowerError> {
         match expr {
-            TypeExpr::Atom(id) => self.atom_carries_claim(*id),
+            TypeExpr::Atom(id) => self.atom_carries_claim(*id, depth),
             TypeExpr::Union(left, right) => {
-                self.expr_carries_claim(left) || self.expr_carries_claim(right)
+                Ok(self.expr_carries_claim(left, depth)?
+                    || self.expr_carries_claim(right, depth)?)
             },
-            TypeExpr::Tuple(elements) => elements.iter().any(|e| self.expr_carries_claim(e)),
-            _ => false,
+            TypeExpr::Tuple(elements) => {
+                for element in elements {
+                    if self.expr_carries_claim(element, depth)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            },
+            _ => Ok(false),
         }
     }
 
     /// [`atom_carries_claim`](Self::atom_carries_claim) over a solved
     /// field type: any member's walk (a union field's sides included).
-    fn ty_carries_claim(&self, ty: Ty) -> bool {
-        self.universe
-            .members(ty)
-            .iter()
-            .any(|atom| self.atom_carries_claim(*atom))
+    fn ty_carries_claim(&self, ty: Ty, depth: usize) -> Result<bool, LowerError> {
+        for atom in self.universe.members(ty) {
+            if self.atom_carries_claim(*atom, depth)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The key one atom takes, recursively including every tuple element
@@ -1114,7 +1161,7 @@ impl<'a> Shapes<'a> {
         let mut shapes = Vec::with_capacity(members.len());
         for atom in members {
             let tag = self.tag_id(*atom)?;
-            let exclusive = self.atom_carries_claim(*atom);
+            let exclusive = self.atom_carries_claim(*atom, depth)?;
             let payload = self.payload_fields(*atom, depth)?;
             let mut claimed = vec![false; region.len()];
             let mut fields = Vec::with_capacity(payload.len());

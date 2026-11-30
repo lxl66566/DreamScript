@@ -247,6 +247,8 @@ error_codes! {
     ReferenceAcrossFiber => "DS2057", Type,
     /// A `ref[t]` on a surface that cannot carry it: a linked package's field, parameter, or return, or an element type that is `~Copyable` or deinit-carrying.
     ReferenceUncarriable => "DS2058", Type,
+    /// A declaration whose value layout is cyclic: a struct, tag-payload, or enum case-payload field nests back into its own declaration with no container word between, so no finite frame layout exists. Recursion must be spelled through a container (`box[t]`, `list[t]`, `map[k, v]`, `chan[t]`, `arena[t]`, `ref[t]`).
+    CyclicFieldType => "DS2059", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -415,6 +417,7 @@ mod tests {
             ("ReferencePlaceWritten", "DS2056", ErrorClass::Type),
             ("ReferenceAcrossFiber", "DS2057", ErrorClass::Type),
             ("ReferenceUncarriable", "DS2058", ErrorClass::Type),
+            ("CyclicFieldType", "DS2059", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),

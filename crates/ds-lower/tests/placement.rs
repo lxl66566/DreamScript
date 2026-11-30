@@ -1075,3 +1075,46 @@ fn a_lambda_frame_places_its_captured_binder_row() {
         "observable behavior is unchanged and the heap drains"
     );
 }
+
+const SELF_ASSIGN_SOURCE: &str = "
+tag int
+tag string
+tag bool
+extern fn println (s: string) -> ()
+fn main() -> int {
+  var out = \"seed\"
+  out = out
+  println(out)
+  0
+}";
+
+/// A self-assignment over a Ref-typed var places nothing at the store:
+/// the read side names the very word the replacement release would dec,
+/// so the release is skipped (the value being "replaced" is the value
+/// being stored) and the frame keeps its single drop at the binder's
+/// own death — the last-use dec after the call, never a spent count the
+/// slot still reads.
+#[test]
+fn a_self_assignment_places_no_release_over_the_stored_word() {
+    let lowered = lower_inline(SELF_ASSIGN_SOURCE);
+    let placed = lowered.placed("main").expect("main is planned");
+    let ops = rc_ops(placed);
+    assert!(
+        ops.iter().all(|op| matches!(op, RcOp::Dec { .. })),
+        "a self-store never dups: {ops:?}"
+    );
+    assert_eq!(ops.len(), 1, "exactly one drop, the binder's own death");
+    // the drop lands after the println call returned, not between the
+    // init and the call where the store sits
+    let drop_at = placed
+        .iter()
+        .position(|op| matches!(op, PlacedOp::Rc(RcOp::Dec { .. })))
+        .expect("the drop is placed");
+    let before = &placed[drop_at - 1];
+    assert!(
+        matches!(before, PlacedOp::Uop(Uop::Call { .. })),
+        "the drop is the call's flush, past the store: {before:?}"
+    );
+    let answer = run_main(&lowered, SELF_ASSIGN_SOURCE, "seed\n");
+    assert_eq!(answer, FrameAnswer::one(Value::I64(0)));
+}
