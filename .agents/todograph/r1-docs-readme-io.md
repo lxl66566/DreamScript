@@ -1,13 +1,14 @@
 ---
 id: r1-docs-readme-io
 description: P0-1 the README showcase examples refuse; R6 the doc misalignments; C5 the IO faces have no example
-status: in_progress
+status: done
 priority: 0
 type: task
 tags: [review-2026-12-01, docs]
 assignee: lane-a
 created_at: 2026-11-30T21:40:37.7879301Z
-updated_at: 2026-11-30T21:41:46.232929634Z
+updated_at: 2026-11-30T22:20:28.676325908Z
+done_at: 2026-11-30T22:20:28.676325908Z
 ---
 Lane r1-docs (sp-a), worktree wt/r1-docs, branch lane/r1-docs.
 Review source: docs/reviews/2026-12-01-full.md items P0-1, R6, C5.
@@ -15,3 +16,4 @@ Review source: docs/reviews/2026-12-01-full.md items P0-1, R6, C5.
 - R6: status.md milestone table has stray pipes (M8 row gone, M9 glued to M7); pitfalls/runtime-memory.md still shows http_get as a total-signature sample; reference.md:3 points users at `ds doc > file` (PowerShell writes UTF-16 BOM; the authoritative path is python3 tools/regen_docs.py) - fix the generator template if reference.md is generated, never hand-edit generated text; examples/README.md claims "run any of them" but pub_import.ds and the native-binding example need package mode; examples/files.ds drops ds_files_example.txt into the CWD.
 - C5: the new IO faces (http_get response record, open_write/write_exact, send_bytes/recv_bytes) have zero examples; the first natural attempt (const r = http_get(url)?) hits DS2001/DS4009 - the example must show the is-narrowing spelling. Add an examples/ IO sample with verified output.
 Constraints: do NOT touch docs/en/tutorial.md (lane r1-ambient owns it), do NOT regen reference.md tables (manager regens at integration), do NOT touch crates/ sources except build/run for verification.
+Done on lane/r1-docs, commits e5bcaf3f (docs(readme): both showcase fences rewritten and run-measured: rows 3/hits 9, first row { name: ada, hits: 3 }, 3 pages 284 bytes - the old 154 was hand-computed; the struct-member union narrowing the old fence used refuses at lowering DS4009, the fence now shows the match spelling), 7762c0aa (fix(examples): new examples/io.ds covering open_write/write_exact/flush/seek/read_exact, the http_get response record behind is (the ? spelling refuses: DS4009 over the struct member at entry, DS2001 at a later field read inside a -> () body - both verified), send_bytes/recv_bytes; all four run paths measured: default, --args refused URL, --args local http.server (status 200, 5 headers, body 24 bytes), --args local echo port; files.ds now writes under TMPDIR/TEMP (fallback .) and removes the file; examples/README.md claim fixed, pub_import.ds marked the package-mode exception; companion gate edits in crates/ds-cli/tests/examples.rs - the files test's CWD-exists assertion dropped (the file no longer lands in the guarded dir), a new io.ds default-run test added), c1170ac0 (docs(status,pitfalls): milestone table repaired beyond the review's list - M2/M5 had unescaped pipes inside backticked unions (t | none, t | io_err::timed_out) and M7 inside handle | err, escaped as \|; M6's stray pipe removed and its missing closing pipe added; M7||M9 split with the new M8 Tier 2 and tier 3 row (not started); runtime-memory.md now says no total spelling remains (http_get answers http_resp | net_err since 2026-11-30); doc.rs REFERENCE_HEADER regen pointer moved to python3 tools/regen_docs.py). Integration notes: (1) docs/en/reference.md line 3 must regen at integration (python3 tools/regen_docs.py) - the drift test crates/ds-cli/tests/doc.rs will pin the old header until then; no hand-edit made. (2) pub_import gate failure (the checked-in ambient artifact does not verify) is pre-existing on the lane base, reproduced on a clean stash - not from this lane. (3) Gate: examples binary 27/28 pass with the lane's changes (the 28th is the pre-existing pub_import).

@@ -310,7 +310,7 @@ fn single_segment(path: &Path) -> Option<&str> {
 fn unknown(span: Span, name: &str) -> Diagnostic {
     Diagnostic::error(
         ErrorCode::DeriveUnknown,
-        format!("`{name}` is not a derive name [G1]"),
+        format!("`{name}` is not a derive name"),
     )
     .with_primary(span, "not in the ruled set")
     .with_note(format!("the ruled set is: {RULED_SET}"))
@@ -321,7 +321,7 @@ fn unknown(span: Span, name: &str) -> Diagnostic {
 fn misplaced_default(attr: &Attribute) -> Diagnostic {
     Diagnostic::error(
         ErrorCode::DeriveMemberAnnotation,
-        "`#[default]` annotates an enum case, the union member a default derives over [G1]",
+        "`#[default]` annotates an enum case, the union member a default derives over",
     )
     .with_primary(
         attr.span,
@@ -332,7 +332,7 @@ fn misplaced_default(attr: &Attribute) -> Diagnostic {
 fn eq_refused(span: Span) -> Diagnostic {
     Diagnostic::error(
         ErrorCode::DeriveEqRefused,
-        "`==` is universal structural equality and is never derived [B9]",
+        "`==` is universal structural equality and is never derived",
     )
     .with_primary(span, "remove `==` from the derive list")
     .with_note(
@@ -365,7 +365,7 @@ fn payloaded_case_of_generic(item: &Item) -> Option<&EnumCase> {
 fn payloaded_refused(case: &EnumCase, family: &str) -> Diagnostic {
     Diagnostic::error(
         ErrorCode::DeriveGenericRefused,
-        format!("derive `{family}` refuses a payloaded case over a generic head [G1]"),
+        format!("derive `{family}` refuses a payloaded case over a generic head"),
     )
     .with_primary(
         case.span,
@@ -385,7 +385,7 @@ fn payloaded_refused(case: &EnumCase, family: &str) -> Diagnostic {
 fn generic_refused(span: Span, family: &str) -> Diagnostic {
     Diagnostic::error(
         ErrorCode::DeriveGenericRefused,
-        format!("derive `{family}` refuses a generic enum [G1]"),
+        format!("derive `{family}` refuses a generic enum"),
     )
     .with_primary(span, "this enum carries its own type parameters")
     .with_note(
@@ -398,7 +398,7 @@ fn generic_refused(span: Span, family: &str) -> Diagnostic {
 fn part_refused(span: Span, family: &str, what: &str, part: &str, because: &str) -> Diagnostic {
     Diagnostic::error(
         ErrorCode::DerivePartRefused,
-        format!("derive `{family}` refuses the {what} `{part}`: {because} [G1, B9]"),
+        format!("derive `{family}` refuses the {what} `{part}`: {because}"),
     )
     .with_primary(span, format!("this part carries no structural {family}"))
 }
@@ -407,7 +407,7 @@ fn part_refused(span: Span, family: &str, what: &str, part: &str, because: &str)
 fn non_data_refused(attr: &Attribute) -> Diagnostic {
     Diagnostic::error(
         ErrorCode::DeriveNonDataItem,
-        "a derive applies to a struct, enum, or tag declaration [G1]",
+        "a derive applies to a struct, enum, or tag declaration",
     )
     .with_primary(attr.span, "this declaration derives nothing")
 }

@@ -210,6 +210,8 @@ fn errors_reference() -> String {
     ] {
         out.push_str("\n## ");
         out.push_str(class_heading(class));
+        out.push('\n');
+        out.push_str(class_tutorial(class));
         out.push_str("\n\n| Code | Description |\n|---|---|\n");
         for code in ErrorCode::ALL.iter().filter(|code| code.class() == class) {
             out.push_str("| `");
@@ -220,6 +222,28 @@ fn errors_reference() -> String {
         }
     }
     out
+}
+
+/// The one-line tutorial pointer rendered under each family's heading.
+const fn class_tutorial(class: ErrorClass) -> &'static str {
+    match class {
+        ErrorClass::Parse => {
+            "The tutorial's [Values and bindings](tutorial.md#values-and-bindings) section \
+             introduces the surface these codes parse."
+        },
+        ErrorClass::Type => {
+            "The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the type \
+             system these codes police."
+        },
+        ErrorClass::Linearity => {
+            "The tutorial's [Linearity](tutorial.md#linearity) section teaches the ownership rules \
+             these codes enforce."
+        },
+        ErrorClass::Module => {
+            "The tutorial's [Modules and script mode](tutorial.md#modules-and-script-mode) section \
+             teaches the module and package surface these codes gate."
+        },
+    }
 }
 
 /// The table's section heading per error class.

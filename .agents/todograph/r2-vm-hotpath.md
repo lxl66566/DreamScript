@@ -1,11 +1,14 @@
 ---
 id: r2-vm-hotpath
 description: V1 the dynamic-call face rebuilds SiteFacts per call; V2 every native call clones the native table; V3/V4 residual
-status: open
+status: done
 priority: 2
 type: task
 tags: [review-2026-12-01, perf, vm]
+assignee: lane-j
 created_at: 2026-11-30T21:41:43.925681407Z
-updated_at: 2026-11-30T21:41:43.925681407Z
+updated_at: 2026-11-30T23:13:19.878540289Z
+done_at: 2026-11-30T23:13:19.878540289Z
 ---
 Review 2026-12-01 items V1/V2 (+V3/V4 residual). V1: execute.rs:2097/2219/2505 + vm/call.rs:78-95 rebuild SiteFacts per dynamic call and allocate a fresh Arc<[RawStagedWord]> whenever the caller args carry Raw words; the static CALL/CALLT arms already hang facts on CallSite (vm/site.rs:93-108) - extend that to the dynamic face. V2: vm/value.rs:42-46 + vm/site.rs:426 Arc-clone the whole native table per call; install-time dispatch means a &'static or cached handle works. V3/V4 are maintenance-only. Gate on the fib/call-dense kernel before/after with the shared lock; a win under noise should not land on vibes.
+LANE r2-vmhot (worktree wt/r2-vmhot, branch lane/r2-vmhot): V1 LANDED as e11cc565 (perf(vm): memoize the dynamic call faces site facts on the call bank) — the CALLS arm and the CALLG/CALLTG sentinel dispatches now hang SiteFacts on the per-site cache (caller identity + pc + install stamp, validated against the resolved version+func so a polymorphic site refills; a refused pair rides the entry and re-raises at the call seam), serving the facts by borrow. Ir via callgrind over ds run --no-cache (bench profile, whole process, fixed overhead 43.8M Ir, run-to-run compile jitter ~1k Ir): closures kernel 15,159,709,353 -> 14,094,509,599 (-7.0%); twicek probe (1M indirect calls) 1,912,733,898 -> 1,883,732,902 (-1.5%); fib kernel -0.8% (unaffected face, dispatch-loop layout collateral). ds-vm + ds-rt 677 tests green; clippy -p ds-vm -D warnings clean; cargo fmt applied. V2 INVESTIGATED AND NOT LANDED: serving cached native/bound callees off the entry (table handle copied out at the probe as a raw pointer, SAFETY per the pinned() contract; resolve_site converted to fill-only, Resolved removed) removes the per-call Arc clone and measured -5.2% wall-clock on native-dense probes (pushloop median 118.6 -> 112.4 ms, interleaved A/B), but callgrind counts the two atomics at ~1 Ir each so there is no Ir win to measure, and the serve restructure costs +19 Ir per native call: loop_claims rebuild_held_to_overwrite / rebuild_released_at_use drifted +8.52% past the pin band (V1-only keeps them at -0.15%, so the regression is entirely the V2 arm restructure). Under the Ir-pins house standard V2 does not land on these numbers; keep or drop by manager call — a wall-clock A/B could justify a pin re-baseline, or the serve shape belongs in the tier-2 dispatch work. Note for whoever re-baselines: pin_bake fails on the UNMODIFIED parent of this lane too (strcat serving +2.60%, string_temp borrowing +2.31%, loop_claims reset +1.83%, etc.) — the committed table is stale against current main independent of this lane; V1 moves no pinned kernel past that drift shape. Residual V3/V4 untouched.

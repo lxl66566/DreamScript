@@ -260,7 +260,7 @@ fn duplicate_annotation(union: &str, annotated: &[&AnnotatedCase]) -> Diagnostic
         ErrorCode::DeriveMemberAnnotation,
         format!(
             "the union `{union}` carries {} `#[default]` member annotations; one member names the \
-             union's default [G1]",
+             union's default",
             annotated.len()
         ),
     )
@@ -282,7 +282,7 @@ fn unread_annotation(span: Span, union: &str, case: &str) -> Diagnostic {
         ErrorCode::DeriveMemberAnnotation,
         format!(
             "`#[default]` on the member `{case}` of the union `{union}` annotates a default \
-             derivation; none names the union [G1]"
+             derivation; none names the union"
         ),
     )
     .with_primary(

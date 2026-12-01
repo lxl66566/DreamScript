@@ -1,11 +1,14 @@
 ---
 id: r2-perf-run-layer
 description: Q1 dep bundles read twice per resolve; Q2 the root members walk twice; Q3/Q4 LSP re-expands per keystroke; Q6 nonblocking resets per attempt
-status: open
+status: done
 priority: 2
 type: task
 tags: [review-2026-12-01, perf]
+assignee: lane-n
 created_at: 2026-11-30T21:41:43.915431283Z
-updated_at: 2026-11-30T21:41:43.915431283Z
+updated_at: 2026-11-30T23:38:43.05105233Z
+done_at: 2026-11-30T23:38:43.05105233Z
 ---
 Review 2026-12-01 items Q1-Q4/Q6 (Q5/Q7 in r3-perf-residual). Q1: package.rs:293-315 + ds-pkg/src/provider.rs:132-140 read+hash+decode each dep bundle twice per resolve. Q2: run.rs:445 + package.rs:1680 walk the root member set twice. Q3: package.rs:399-460 re-reads and re-hashes all path deps per hover. Q4: ds-query/src/value.rs:245-249 + queries.rs:139-160 rebuild the whole package per keystroke (ExpandedOutput never compares equal; BlockSource self-documents no consumer). Q6: net/conn.rs:211/239 + proc.rs:450/456 re-set nonblocking per attempt. Target warm-run latency and LSP keystroke latency; measure with the probe pattern, exclusive lock only if arbitration demands.
+lane-n (r2-perfr) done on lane/r2-perfr, 5 commits. Q1+Q2 1fc0d2ed+5d256a60: resolved rows carry the decoded bundle so dep_members never reloads the store file; the root member walk passes through compile_root; warm package run over ~420KB of path-dep source (debug ds, 5-run median) 59-64ms -> 37-40ms. Q3 3f1270cb: resolution_fingerprint's per-path-dep hash memoized on a stat signature (path+mtime+len, no content read on a hit); the seam measured 0.25ms -> 0.05ms per call over the same fixture; end-to-end hover unchanged (~0.19ms) since the session tiers answer before the linked provider on that fixture. Q4 3202457c: ds-parse trees carry derived structural equality and ExpandedOutput renews through it — a parse move whose trees recomputed identically (same-length comment edit) re-expands once and leaves resolve/check/analyze memos standing; ds-query probe over 5x~200-line fn files, 50 comment-edit rounds: 59216ms -> 2878ms; unchanged-tree edits renew, moved trees renew changed (renewal test expansion_renewal.rs; invariant fuzzer green). Q6 46fdf514: net rows arm O_NONBLOCK at the insertion points (nothing ever clears it), proc pipes arm once per pipe tracked on the entry; strace: 50-line process-capture probe 213 -> 9 fcntl, 50-round loopback echo client 6 -> 6 (its attempts ride the staged machines). Residuals: (a) pre-existing on this snapshot, NOT this lane: the checked-in ambient artifact fails verification (afb1cdb2 regenerated it before 3ea25d29/de9f5d97 moved BUILD_ID) — 67 ds-cli tests fail identically on the clean tree; needs a stdlib-side regen. (b) PackageLinearity records a FileContent dependency via the ambient-shape probe (ctx.file_content), so it re-derives on every edit even when everything renews — a candidate seam if the keystroke path needs more. (c) build.rs/dev.rs pass a fresh root_members walk into compile_root (they had no prior walk), so only the run path dedups.

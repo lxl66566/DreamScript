@@ -168,40 +168,35 @@ fn derives_rejects_carry_the_ruled_refusal_classes() {
         (
             "eq-cell",
             "DS2027",
-            "`==` is universal structural equality and is never derived [B9]",
+            "`==` is universal structural equality and is never derived",
         ),
-        (
-            "mystery-cell",
-            "DS2025",
-            "`mystery` is not a derive name [G1]",
-        ),
+        ("mystery-cell", "DS2025", "`mystery` is not a derive name"),
         (
             "cb-cell",
             "DS2026",
             "derive `show` refuses the field `cb`: a function-typed part compares and shows as no \
-             structural value [G1, B9]",
+             structural value",
         ),
         (
             "holder",
             "DS2026",
-            "derive `show` refuses the field `kept`: `res` declares the `~Copyable` linear layer \
-             [G1, B9]",
+            "derive `show` refuses the field `kept`: `res` declares the `~Copyable` linear layer",
         ),
         (
             "not-data",
             "DS2028",
-            "a derive applies to a struct, enum, or tag declaration [G1]",
+            "a derive applies to a struct, enum, or tag declaration",
         ),
         (
             "fj-tag",
             "DS2026",
             "derive `from_json` refuses the declaration `fj_tag`: a tag declares no members, so \
-             no json shape names it [G1, B9]",
+             no json shape names it",
         ),
         (
             "fj-pair",
             "DS2026",
-            "derive `from_json` refuses the field `both`: this shape spells no json read [G1, B9]",
+            "derive `from_json` refuses the field `both`: this shape spells no json read",
         ),
         (
             "fj-plain-holder",
@@ -212,12 +207,12 @@ fn derives_rejects_carry_the_ruled_refusal_classes() {
             "tj-tag",
             "DS2026",
             "derive `to_json` refuses the declaration `tj_tag`: a tag declares no members, so no \
-             json shape answers it [G1, B9]",
+             json shape answers it",
         ),
         (
             "tj-pair",
             "DS2026",
-            "derive `to_json` refuses the field `both`: this shape spells no json write [G1, B9]",
+            "derive `to_json` refuses the field `both`: this shape spells no json write",
         ),
         (
             "tj-plain-holder",
