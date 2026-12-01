@@ -309,9 +309,12 @@ impl Reactor for Epoll {
         events.clear();
         let mut raw = [epoll_imp::EpollEvent::new(0, 0); 64];
         let millis = match timeout {
-            // the deadline wheel hands finite distances; epoll's own
-            // rounding of a sub-millisecond remainder up to 1ms is the
+            // the zero timeout is the shutdown drain's own
+            // never-waiting read: a standing wake answers at once,
+            // nothing parks. Any other finite distance pays epoll's own
+            // rounding of a sub-millisecond remainder up to 1ms, the
             // finer wait available through this symbol
+            Some(wait) if wait.is_zero() => 0,
             Some(wait) => i32::try_from(wait.as_millis().min(i32::MAX as u128 - 1) + 1)
                 .unwrap_or(i32::MAX - 1),
             None => -1,

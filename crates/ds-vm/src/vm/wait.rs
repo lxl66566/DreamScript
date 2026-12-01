@@ -95,6 +95,9 @@ impl Vm {
         if let Some(deadline) = deadline {
             self.sched.arm(deadline, token);
         }
+        if handle.is_some() {
+            self.sched.io_interests += 1;
+        }
         self.sched.waits.insert(token, WaitEntry {
             fiber,
             wait,
@@ -257,6 +260,9 @@ impl Vm {
             .collect();
         for token in tokens {
             if let Some(entry) = self.sched.waits.remove(&token) {
+                if entry.handle.is_some() {
+                    self.sched.io_interests -= 1;
+                }
                 // a channel deadline's interest is the channel's own
                 // waiter entry: the cut deregisters it here, the
                 // cancel-deregistration shape over the channel's queue,
@@ -312,6 +318,9 @@ impl Vm {
         let Some(entry) = self.sched.waits.remove(&token) else {
             return;
         };
+        if entry.handle.is_some() {
+            self.sched.io_interests -= 1;
+        }
         if let Some(handle) = entry.handle
             && let Some(installed) = self.reactor.as_mut()
         {
@@ -456,6 +465,11 @@ impl Vm {
         {
             let stale = live.handle;
             live.handle = handle;
+            match (stale.is_some(), handle.is_some()) {
+                (false, true) => self.sched.io_interests += 1,
+                (true, false) => self.sched.io_interests -= 1,
+                _ => {},
+            }
             if let (Some(stale), Some(installed)) = (stale, self.reactor.as_mut()) {
                 let _ = installed.driver().deregister(stale);
             }
@@ -840,7 +854,6 @@ impl Vm {
     /// `Ok(false)` — the pumping host's idle signal — while `None`
     /// loops until a wake exactly as ever.
     pub(super) fn wait_world(&mut self, budget: Option<Duration>) -> Result<bool, Trap> {
-        let mut events = Vec::new();
         // one bounded wait per call: the loop top fires what it armed
         // and answers ready, the second quiet pass answering idle
         let mut waited = false;
@@ -857,9 +870,7 @@ impl Vm {
             self.drain_bridge();
             let now = Instant::now();
             for token in self.sched.pop_expired(now) {
-                if self.sched.waits.contains_key(&token) {
-                    self.complete_wait(token, None);
-                }
+                self.complete_wait(token, None);
             }
             if self.sched.has_ready() {
                 return Ok(true);
@@ -883,12 +894,7 @@ impl Vm {
             // wait the reactor refused never gained one), so the
             // thread waits the nearest deadline out — a broken or
             // absent reactor cannot strand a timer
-            if !self
-                .sched
-                .waits
-                .values()
-                .any(|entry| entry.handle.is_some())
-            {
+            if self.sched.io_interests == 0 {
                 // the threadpool bridge's offloaded twin posts its answer on its own cell:
                 // the executor waits there rather than on the wheel, and the twin's own
                 // configured bound is what ends a quiet wait
@@ -950,12 +956,14 @@ impl Vm {
             } else {
                 timeout
             };
-            let polled = installed.driver().poll(timeout, &mut events);
+            let polled = installed
+                .driver()
+                .poll(timeout, &mut self.sched.poll_events);
             self.reactor = Some(installed);
             match polled {
                 Ok(()) => {
-                    let drained = std::mem::take(&mut events);
-                    for event in drained {
+                    let mut drained = std::mem::take(&mut self.sched.poll_events);
+                    for event in drained.drain(..) {
                         // the host's shutdown door: its wake is the
                         // shutdown event, never a wait — the drive
                         // raises every flag and the callers' pass cuts
@@ -966,6 +974,7 @@ impl Vm {
                         }
                         self.complete_wait(event.token, Some(event));
                     }
+                    self.sched.poll_events = drained;
                 },
                 Err(err) => {
                     let tokens: Vec<u64> = self.sched.waits.keys().copied().collect();

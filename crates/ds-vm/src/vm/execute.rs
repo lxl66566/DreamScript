@@ -151,6 +151,10 @@ impl Vm {
                             if self.fuel_tick == 0 {
                                 self.fuel_tick = FUEL_QUANTA;
                                 self.poll_race_deadline();
+                                // the shutdown door rides the same
+                                // cadence: a pure compute loop's one
+                                // observation point
+                                self.observe_shutdown_door();
                             }
                         }
                         if t <= pc.0 && self.cancel_requested() {
@@ -228,6 +232,10 @@ impl Vm {
                         if self.fuel_tick == 0 {
                             self.fuel_tick = FUEL_QUANTA;
                             self.poll_race_deadline();
+                            // the shutdown door rides the same
+                            // cadence: a self-recursive loop's one
+                            // observation point
+                            self.observe_shutdown_door();
                         }
                         if self.cancel_requested() {
                             if self.teardown_drive {

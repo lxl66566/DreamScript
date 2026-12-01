@@ -424,6 +424,7 @@ pub(super) fn key_literal(mint: &mut Mint, key: &str) -> Expr {
 /// exactly when it carries one of these spans. The editor position
 /// answers read this contract to tell a written occurrence from a
 /// minted one.
+#[must_use]
 pub fn written_use_spans(item: &Item) -> std::collections::HashSet<Span> {
     let mut out = std::collections::HashSet::new();
     written_spans(item, &mut out);

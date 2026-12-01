@@ -660,6 +660,7 @@ fn resolve_and_drive(
     entry: &str,
     print_result: bool,
 ) -> Result<ExitCode> {
+    use std::fmt::Write;
     // the error-trace switch is a VM debug switch the boundary
     // report reads: armed, every `?` error leg records the failing
     // frame's position into the fiber's private ring, and an
@@ -673,11 +674,12 @@ fn resolve_and_drive(
     {
         let candidates = entry_candidates(prepared);
         let mut message = format!("module `{}` has no function `{entry}`", prepared.name);
+        // writing into a String cannot fail
         if !candidates.is_empty() {
-            message.push_str(&format!(" (available: {})", candidates.join(", ")));
+            let _ = write!(message, " (available: {})", candidates.join(", "));
         }
         if let Some(near) = nearest_spelling(entry, &candidates) {
-            message.push_str(&format!("; did you mean `{near}`?"));
+            let _ = write!(message, "; did you mean `{near}`?");
         }
         return Err(anyhow!("{message}"));
     }
@@ -868,7 +870,7 @@ fn nearest_spelling(name: &str, candidates: &[String]) -> Option<String> {
     candidates
         .iter()
         .map(|candidate| (edit_distance(name, candidate), candidate))
-        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
         .filter(|(distance, _)| *distance <= threshold)
         .map(|(_, candidate)| candidate.clone())
 }

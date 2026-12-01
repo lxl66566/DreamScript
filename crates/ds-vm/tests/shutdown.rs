@@ -14,6 +14,11 @@
 //! - the blocking twin's stop flag: a reactor-less VM keeps the bounded blocking poll, and the
 //!   host's flag answers the shutdown trap between rounds — the non-Linux and reactor-less
 //!   embedder's door, pinned on every platform.
+//! - the pure compute loop (the review's never-parking shape): the drive's quanta observation reads
+//!   both doors mid-drive — the preset blocking flag at the taken back edge and at the tail
+//!   transfer, the registered door's standing wake through the drain's zero-timeout poll — the cut
+//!   the standing cancel cut, the sentinel answer, the observation recorded. The flags preset
+//!   before the drive keep every pin deterministic; no real-signal timing runs here.
 //!
 //! The parked shapes need a reactor driver and early-return without
 //! one (the suite's conditional-skip pattern); the blocking twin runs
@@ -39,7 +44,10 @@ use ds_vm::{
         uop::Uop,
     },
     assemble,
-    native::{BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN},
+    native::{
+        BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN,
+        PLATFORM_CANCELLED,
+    },
     platform::{Capability, OP_NET_ACCEPT, OP_NET_LISTEN, Platform},
     reactor::IoHandle,
 };
@@ -154,6 +162,38 @@ fn trap_child_def() -> FunctionDef {
         },
         Uop::Ret { src: 0 },
     ])
+}
+
+/// `() -> int`: the pure compute spinner — one taken backward branch per
+/// iteration and no park anywhere, so no wheel, no pump and no blocking
+/// twin's poll round ever meets it. The never-parking loop the review's
+/// evidence named.
+fn spin_looper_def() -> FunctionDef {
+    def("spin_looper", &[I64, Raw], 0, 0, vec![Const::I64(42)], &[
+        Uop::Funcf { frame_slots: 2 },
+        Uop::Kimm { dst: 1, kidx: k(0) },
+        Uop::Jmp { target: 1 },
+    ])
+}
+
+/// `() -> int`: the tail looper — one self tail call per iteration, no
+/// backward branch and no park anywhere, so the transfer observation is
+/// the only edge it crosses.
+fn tail_looper_def(self_index: u32) -> FunctionDef {
+    def(
+        "tail_looper",
+        &[I64, Raw],
+        0,
+        1,
+        vec![Const::FuncRef(ConstFuncRef::Named {
+            module: "shut".into(),
+            func: self_index,
+        })],
+        &[Uop::Funcf { frame_slots: 2 }, Uop::Callt {
+            callee: k(0),
+            nargs: 0,
+        }],
+    )
 }
 
 /// `(lid: int) -> word`: the in-language nursery block — spawn the
@@ -460,4 +500,82 @@ fn the_blocking_twins_stop_flag_answers_the_shutdown_trap() {
         "the flag answers between poll rounds: {elapsed:?}"
     );
     setter.join().expect("the flag's setter lands");
+}
+
+/// The preset flag cuts the never-parking compute loop at its taken
+/// back edge: the quanta observation loads the blocking twin's door
+/// mid-drive — no park, no poll round — and the cut is the standing
+/// cancel cut, the sentinel answer, the observation recorded. The
+/// budget is the pin's own regression bound: a drive that misses the
+/// observation burns the fuel and answers `OutOfFuel`, a clear failure,
+/// never a hang.
+#[test]
+fn a_preset_stop_flag_cuts_a_pure_compute_loop_at_its_back_edge() {
+    let mut vm = Vm::new(registry(vec![spin_looper_def()]));
+    let stop = Arc::new(AtomicBool::new(true));
+    vm.set_shutdown_flag(Arc::clone(&stop));
+    let outcome = vm.run_with_budget("shut", "spin_looper", &[], 1_000_000);
+    match outcome {
+        Ok(answer) => match answer.as_slice() {
+            [Value::Tag(tag)] if *tag == PLATFORM_CANCELLED => {},
+            other => panic!("the cut answers the cancelled sentinel, got {other:?}"),
+        },
+        Err(trap) => panic!("the cut answers the cancelled sentinel, trapped {trap:?}"),
+    }
+    assert!(
+        vm.shutdown_observed(),
+        "the observation is the host's to read"
+    );
+}
+
+/// The preset flag cuts the self tail-call loop at its transfer: the
+/// CALLT quanta observation is the loop's only edge, the same sentinel
+/// cut answering through it.
+#[test]
+fn a_preset_stop_flag_cuts_a_tail_transfer_loop_at_its_transfer() {
+    let mut vm = Vm::new(registry(vec![spin_looper_def(), tail_looper_def(1)]));
+    let stop = Arc::new(AtomicBool::new(true));
+    vm.set_shutdown_flag(Arc::clone(&stop));
+    let outcome = vm.run_with_budget("shut", "tail_looper", &[], 1_000_000);
+    match outcome {
+        Ok(answer) => match answer.as_slice() {
+            [Value::Tag(tag)] if *tag == PLATFORM_CANCELLED => {},
+            other => panic!("the cut answers the cancelled sentinel, got {other:?}"),
+        },
+        Err(trap) => panic!("the cut answers the cancelled sentinel, trapped {trap:?}"),
+    }
+    assert!(
+        vm.shutdown_observed(),
+        "the observation is the host's to read"
+    );
+}
+
+/// The registered door's standing wake cuts the never-parking compute
+/// loop through the drain's zero-timeout poll — the signalfd shape, a
+/// socket standing in for the CLI's own fd, the reactor's interest
+/// either way. The wake stands before the drive: no timing thread, no
+/// real signal. Needs a reactor driver and early-returns without one.
+#[test]
+fn a_woken_shutdown_door_cuts_a_pure_compute_loop_mid_drive() {
+    if ds_vm::reactor::platform_default().is_none() {
+        return; // the reactor drain is the reactor's own
+    }
+    let mut vm = scheduled_vm(vec![spin_looper_def()]);
+    let (mut dialer, accepted) = door_pair();
+    vm.watch_shutdown(door_handle(&accepted))
+        .expect("the door registers");
+    dialer.write_all(b"s").expect("the door writes");
+    let outcome = vm.run_with_budget("shut", "spin_looper", &[], 1_000_000);
+    match outcome {
+        Ok(answer) => match answer.as_slice() {
+            [Value::Tag(tag)] if *tag == PLATFORM_CANCELLED => {},
+            other => panic!("the cut answers the cancelled sentinel, got {other:?}"),
+        },
+        Err(trap) => panic!("the cut answers the cancelled sentinel, trapped {trap:?}"),
+    }
+    assert!(
+        vm.shutdown_observed(),
+        "the observation is the host's to read"
+    );
+    drop(accepted);
 }

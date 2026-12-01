@@ -132,6 +132,14 @@ use value::*;
 /// microseconds, far under any real deadline's granularity.
 const FUEL_QUANTA: u32 = 16_384;
 
+/// The shutdown drain's quanta multiple: the reactor door's poll is a
+/// syscall, so it rides every Nth reset of the deadline countdown while
+/// the blocking flag's load stays on every reset — the drain cadence
+/// bounds the reactor-door cut latency at 131072 taken backward
+/// branches (sub-millisecond on the tight loop) with the syscall's cost
+/// amortized past the pin band.
+const DOOR_DRAIN_QUANTA: u8 = 8;
+
 /// Default value-stack limit: 1 Mi words (8 MiB on 64-bit targets).
 const DEFAULT_STACK_LIMIT: usize = 1 << 20;
 
@@ -514,10 +522,25 @@ pub struct Vm {
     /// wheel, the FIFO run queue, and the wake deliveries.
     sched: SchedState,
     /// Whether the host's shutdown interest has woken: the drive raises every open nursery's flag
-    /// with it, cuts parked fibers at their resume-shaped points, and
-    /// answers [`Trap::Shutdown`] — the host that registered the
+    /// with it, cuts parked fibers at their resume-shaped points,
+    /// running fibers at their next quanta edge, and answers
+    /// [`Trap::Shutdown`] — the host that registered the
     /// interest owns the exit code, never the engine.
     shutdown: bool,
+    /// The host's blocking-drive stop flag (the sigwait twin's, the
+    /// console-control handler's): a clone kept beside the sink's own
+    /// copies so the drive's quanta observation reads the door
+    /// mid-drive, the blocking twins keeping theirs for their poll
+    /// rounds.
+    shutdown_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Whether the host registered the shutdown interest
+    /// ([`Vm::watch_shutdown`]): the drive's quanta observation drains
+    /// the reactor only then, its zero-timeout poll reading a standing
+    /// wake and never waiting.
+    shutdown_interest: bool,
+    /// The shutdown drain's countdown in quanta resets
+    /// ([`DOOR_DRAIN_QUANTA`]).
+    drain_tick: u8,
 }
 
 /// The caller identity a call-site resolution carries: the running
@@ -674,6 +697,9 @@ impl Vm {
             reactor: None,
             sched: SchedState::default(),
             shutdown: false,
+            shutdown_flag: None,
+            shutdown_interest: false,
+            drain_tick: DOOR_DRAIN_QUANTA,
         }
     }
 
@@ -769,8 +795,9 @@ impl Vm {
     /// the shutdown event, never a wait. The engine decides nothing about
     /// it: the drive raises every open nursery's cancel flag, cuts
     /// parked fibers with the sentinel at their resume-shaped points
-    /// (their deinit hooks firing), and answers [`Trap::Shutdown`] — the
-    /// host that installed the interest owns the exit code.
+    /// (their deinit hooks firing), running fibers at their next quanta
+    /// drain, and answers [`Trap::Shutdown`] — the host that installed
+    /// the interest owns the exit code.
     ///
     /// # Errors
     ///
@@ -789,17 +816,21 @@ impl Vm {
             handle,
             crate::reactor::Direction::Read,
             crate::reactor::SHUTDOWN_TOKEN,
-        )
+        )?;
+        self.shutdown_interest = true;
+        Ok(())
     }
 
     /// Hands the blocking drive its stop flag: a host without a reactor keeps the
     /// blocking natives, so its own signal helper — a sigwait thread, a
-    /// console-control handler — flips this flag and the blocking
-    /// twins' poll rows (the bounded accept, the unbounded proc wait)
-    /// observe it between rounds, the drive answering [`Trap::Shutdown`]
-    /// exactly the reactor path's outcome. The host keeps its clone;
-    /// the engine decides nothing.
+    /// console-control handler — flips this flag and both readers cut
+    /// with it, the blocking twins' poll rows (the bounded accept, the
+    /// unbounded proc wait) between rounds and the dispatch loop's
+    /// quanta observation mid-drive, the drive answering
+    /// [`Trap::Shutdown`] exactly the reactor path's outcome. The host
+    /// keeps its clone; the engine decides nothing.
     pub fn set_shutdown_flag(&mut self, flag: Arc<std::sync::atomic::AtomicBool>) {
+        self.shutdown_flag = Some(Arc::clone(&flag));
         self.out.set_shutdown_flag(flag);
     }
 
@@ -1019,6 +1050,54 @@ impl Vm {
             .nursery
             .is_some_and(|n| self.nurseries[n.index()].cancelled);
         self.cancel_armed = armed;
+    }
+
+    /// The drive's tier-1 observation of the host's shutdown door, run
+    /// at the dispatch loop's existing quanta cadence (beside the
+    /// deadline poll, at the taken back edge and the CALLT transfer): a
+    /// pure compute loop reaches no parked wait and no blocking twin's
+    /// poll round, so this is the one point its drive can see the event
+    /// through. With no door armed it is two tested booleans; with the
+    /// flag door armed it is one relaxed load per quanta; with the
+    /// reactor door armed it is the drain's zero-timeout poll every
+    /// [`DOOR_DRAIN_QUANTA`] quanta — a standing wake answers, nothing
+    /// waits. A raised door flows through [`Vm::shutdown_raised`], so
+    /// the cut is the standing discipline: the same edge's cancel cut
+    /// with the sentinel, the deinit hooks firing, and the host's own
+    /// exit code. Readiness reported under other tokens stays standing —
+    /// level-triggered, the next parked pump's poll re-reports it — so a
+    /// mid-drive drain never consumes a parked fiber's wake.
+    fn observe_shutdown_door(&mut self) {
+        if self.shutdown || !(self.shutdown_interest || self.shutdown_flag.is_some()) {
+            return;
+        }
+        if self
+            .shutdown_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            self.shutdown_raised();
+            return;
+        }
+        if self.shutdown_interest {
+            self.drain_tick = self.drain_tick.wrapping_sub(1);
+            if self.drain_tick == 0 {
+                self.drain_tick = DOOR_DRAIN_QUANTA;
+                let Some(mut installed) = self.reactor.take() else {
+                    return;
+                };
+                let mut events = Vec::new();
+                let polled = installed.driver().poll(Some(Duration::ZERO), &mut events);
+                self.reactor = Some(installed);
+                if polled.is_ok() {
+                    for event in events {
+                        if event.token == crate::reactor::SHUTDOWN_TOKEN {
+                            self.shutdown_raised();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The back-edge deadline poll: the running fiber's own race

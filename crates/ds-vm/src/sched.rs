@@ -23,7 +23,7 @@ use std::{
 use crate::{
     fiber::FiberId,
     native::NativeResult,
-    reactor::{Direction, IoHandle},
+    reactor::{Direction, IoHandle, TokenEvent},
     value::RefId,
     vm::Trap,
 };
@@ -542,6 +542,16 @@ pub(crate) struct SchedState {
     /// sentinel cut the next entry performs in place of a wake's
     /// answer — the resume-shaped point a nursery cancel delivers at.
     pub(crate) cancels: Vec<FiberId>,
+    /// The reactor poll's event buffer, the scheduler's own scratch:
+    /// the capacity the poll grew stays across the wait loop's rounds
+    /// and calls, so a busy session's poll writes into the buffer it
+    /// already owns instead of growing a fresh vector every round.
+    pub(crate) poll_events: Vec<TokenEvent>,
+    /// How many standing waits hold a registered IO handle: the wait
+    /// loop's one-word answer to whether the poll owns the round,
+    /// maintained at the register, finish, cancel, and re-arm doors
+    /// instead of a per-round scan over the whole wait table.
+    pub(crate) io_interests: usize,
 }
 
 impl SchedState {
@@ -605,8 +615,12 @@ impl SchedState {
     }
 
     /// Pops every deadline at or before `now`, answering their tokens
-    /// in deadline order; a token whose wait already left the table
-    /// (woken or cancelled by another door first) drops here.
+    /// in deadline order. The pop is where stale entries leave: a
+    /// token whose wait already left the table (woken or cancelled by
+    /// another door first) drops here, and so does an entry a later
+    /// arm superseded — a re-armed wait records its new deadline on
+    /// its row, so an entry predating the recorded one is the old
+    /// arm's leftover and never fires.
     pub(crate) fn pop_expired(&mut self, now: Instant) -> Vec<u64> {
         let mut fired = Vec::new();
         while let Some(Reverse((at, token))) = self.timers.peek().copied() {
@@ -614,7 +628,16 @@ impl SchedState {
                 break;
             }
             self.timers.pop();
-            fired.push(token);
+            let standing = match self.waits.get(&token) {
+                // the row's recorded deadline owns the firing: an entry
+                // predating it is a re-arm's leftover, never due
+                Some(entry) => entry.wait.deadline().is_none_or(|due| due <= at),
+                // no row stands: the wait left by another door
+                None => false,
+            };
+            if standing {
+                fired.push(token);
+            }
         }
         fired
     }
@@ -654,17 +677,50 @@ mod tests {
         sched.arm(now + Duration::from_millis(5), t0);
         assert_eq!(sched.next_deadline(), Some(now + Duration::from_millis(5)));
         assert!(sched.pop_expired(now).is_empty(), "neither due");
-        assert_eq!(
-            sched.pop_expired(now + Duration::from_millis(6)),
-            vec![t0],
-            "the earlier deadline first"
-        );
-        assert_eq!(
-            sched.pop_expired(now + Duration::from_millis(30)),
-            vec![t1],
-            "the later deadline once due, stale-free"
+        // No row stands for either token, so the pop drops them here —
+        // the wheel never hands the executor a token with no wait.
+        assert!(sched.pop_expired(now + Duration::from_millis(6)).is_empty());
+        assert!(
+            sched
+                .pop_expired(now + Duration::from_millis(30))
+                .is_empty()
         );
         assert_eq!(sched.next_deadline(), None);
+    }
+
+    /// A re-armed wait's superseded entry never fires: the row records
+    /// the newer deadline and the pop drops the entry predating it, so
+    /// the deadline the row keeps is the only one the executor sees.
+    #[test]
+    fn the_wheel_drops_an_entry_a_later_arm_superseded() {
+        let mut sched = SchedState::default();
+        let token = sched.mint();
+        let now = Instant::now();
+        let early = now + Duration::from_millis(10);
+        let late = now + Duration::from_millis(500);
+        sched.arm(early, token);
+        sched.arm(late, token);
+        sched.waits.insert(token, WaitEntry {
+            fiber: FiberId(1),
+            wait: WorldWait::sleep(late),
+            handle: None,
+        });
+        assert!(
+            sched
+                .pop_expired(now + Duration::from_millis(20))
+                .is_empty(),
+            "the early entry predates the recorded deadline and drops"
+        );
+        assert_eq!(
+            sched.pop_expired(now + Duration::from_millis(600)),
+            vec![token],
+            "the recorded deadline fires once due"
+        );
+        assert!(
+            sched
+                .pop_expired(now + Duration::from_millis(700))
+                .is_empty()
+        );
     }
 
     /// The proc waits' shape: the readable direction both interests

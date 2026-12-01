@@ -1735,8 +1735,8 @@ pub(crate) fn compile_root(
     dep_dsi: Option<&crate::run_cache::RunCache>,
 ) -> Result<CompiledSource> {
     let name = source::script_module_name(file)?;
-    let identity = member_identity(&members);
-    let sources = entry_sources(file, &members);
+    let identity = member_identity(members);
+    let sources = entry_sources(file, members);
     let compiled = source::compile_linked(
         &name,
         &sources,

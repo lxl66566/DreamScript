@@ -957,7 +957,7 @@ impl Bodies<'_> {
         }
         let shape = self.decls.enums.get(&def)?.clone();
         let decl_file = self.package.def(def).span.file;
-        let atoms = self.with_file(decl_file, |this| {
+        self.with_file(decl_file, |this| {
             let mut atoms = Vec::with_capacity(shape.cases.len());
             for (case_name, ..) in &shape.cases {
                 let case_def = this
@@ -966,8 +966,7 @@ impl Bodies<'_> {
                 atoms.push(this.decls.atoms.get(&case_def).copied()?);
             }
             Some(atoms)
-        });
-        atoms
+        })
     }
 
     /// The directed pattern label: the remaining scrutinee's
