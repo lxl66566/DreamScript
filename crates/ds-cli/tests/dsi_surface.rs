@@ -734,9 +734,10 @@ fn ds_lsp_serves_the_cross_package_rename_from_a_path_deps_cached_dsi() {
             && own_use.contains("\"character\":6,\"line\":1"),
         "the declaring package's own use edits: {own_use}"
     );
-    // the reply's own URI spelling (the client's didOpen spelling
-    // carries the path's leading slash doubled)
-    let reply_uri = format!("file://{}", entry.to_string_lossy().replace('\\', "/"));
+    // the reply's own URI spelling: the open document's edits echo
+    // the client's didOpen spelling verbatim, so the same construction
+    // names them whatever the platform's drive shape
+    let reply_uri = uri.clone();
     let doc = changes_segment(&renamed, &reply_uri);
     assert!(
         doc.contains("\"character\":13,\"line\":0")

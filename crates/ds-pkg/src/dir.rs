@@ -26,6 +26,45 @@ use crate::{
 /// The manifest's on-disk file name inside a package root.
 pub const MANIFEST_FILE: &str = "ds.pkg";
 
+/// The canonical spelling of `path` in the bare form callers build and
+/// print: Windows canonicalization answers a verbatim-prefixed disk
+/// shape that never equals the plain spelling a manifest's relative
+/// join reaches, so that prefix is stripped back (a verbatim UNC row
+/// re-joins as the ordinary UNC shape). A directory the platform will
+/// not resolve keeps the lexical spelling.
+#[must_use]
+pub fn canonicalize_bare(path: &Path) -> PathBuf {
+    strip_verbatim(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+}
+
+/// Windows strip: the verbatim disk prefix drops, a verbatim UNC row
+/// re-joins as the ordinary UNC shape.
+#[cfg(target_os = "windows")]
+fn strip_verbatim(canonical: PathBuf) -> PathBuf {
+    const PREFIX: &str = "\\\\?\\";
+    const UNC: &str = "UNC\\";
+    const UNC_PATH: &str = "\\\\";
+    let Some(text) = canonical.as_os_str().to_str() else {
+        return canonical;
+    };
+    let Some(rest) = text.strip_prefix(PREFIX) else {
+        return canonical;
+    };
+    if let Some(share) = rest.strip_prefix(UNC) {
+        return PathBuf::from(format!("{UNC_PATH}{share}"));
+    }
+    let bytes = rest.as_bytes();
+    if bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':') {
+        return PathBuf::from(rest);
+    }
+    canonical
+}
+
+#[cfg(not(target_os = "windows"))]
+fn strip_verbatim(canonical: PathBuf) -> PathBuf {
+    canonical
+}
+
 /// Why a directory walk or a directory-shaped package build refuses.
 #[derive(Debug, thiserror::Error)]
 pub enum DirError {

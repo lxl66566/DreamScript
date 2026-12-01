@@ -394,7 +394,13 @@ impl Listeners {
                 return Err(io::Error::new(ErrorKind::Interrupted, "host shutdown"));
             }
             match listener.accept() {
-                Ok((stream, _)) => return Ok(stream),
+                Ok((stream, _)) => {
+                    // Windows hands the accepted socket the listener's
+                    // non-blocking mode, so the blocking callers receive
+                    // it back in blocking form
+                    let _ = stream.set_nonblocking(false);
+                    return Ok(stream);
+                },
                 Err(err) if err.kind() == ErrorKind::WouldBlock => {
                     if std::time::Instant::now() >= deadline {
                         return Err(io::Error::new(

@@ -1,14 +1,27 @@
 ---
 id: windows-e2e-residual
 description: "Windows e2e residual: 24 failures left after the 2026-12-01 repair round; driverless-floor race semantics and platform shapes the CI matrix never saw green"
-status: open
+status: done
 priority: 2
 type: task
 tags: [M5, windows, e2e]
+assignee: main
 created_at: 2026-12-01T10:02:05.7202453Z
-updated_at: 2026-12-01T10:02:05.7202453Z
+updated_at: 2026-12-01T10:22:33Z
+done_at: 2026-12-01T10:22:33Z
 ---
 The 2026-12-01 local Windows run (after the Windows clippy/link/tz repairs) of `cargo nextest run --workspace --all-features --no-fail-fast`: 3512/3602 passed, 24 failures remain after regenerating the ambient dsmod artifact (which fixed 66 artifact-identity failures caused by comment edits folding into BUILD_ID). Note: `timeout_surface` and `tutorial_fences` also fail on ubuntu CI, so they are platform-independent regressions on main, not Windows-specific.
+
+## Fixed (2026-12-01, this round, verified locally on Windows)
+
+- A+B (16): `sleep_fn` unconditionally parks on the deadline wheel (`ds-vm/src/native/io.rs`): the timer-only wait needs no reactor, and the old blocking twin on the driverless floor pinned the single-thread executor, so timer races never cut their racers (fallback 11, late ran on, arrival order inverted, the timed-out recv cut tripping value.rs's placed-write assert). ds-vm 616/616 green, ds-cli conformance/tutorial_fences/examples/select/chan/reentry_bound/net_server_run 105/105 green.
+- C1: `canonicalize_bare` (ds-pkg dir.rs) strips Windows' `\\?\\` verbatim prefix; path-dep store keys and `path_dirs()` compare in the caller's bare spelling.
+- C2: dsi_surface rename test echoed its own didOpen URI spelling for the reply's document edits (the Linux-only doubled-slash assumption); now the same construction names them on every platform.
+- D1: the CLI body runs on a 64 MiB-stack thread: 40-level nested container drives must answer the structured `ReentryOverflow` trap before Windows' stack probing aborts (0xC00000FD) the small default reserve.
+- D2: the expired-accept-bound test spawns `ds run --threadpool-bridge` (inert beside a driver) so the parked accept can be cut on the driverless floor.
+- D3: Windows hands an accepted socket the listener's non-blocking mode (Unix does not), so the blocking accept-tls handshake read WouldBlock'd instantly and reported the 30s expiry at once; `Listeners::accept` and the bridge's `accept_twin` restore the accepted stream to blocking form. tls_server/net_server/net_io suites green.
+- E: the three io_sched tests (pump-drains-scheduler, cancelled-nursery cut, eager-child wake) now keep the file's own `parks()` skip discipline; the wheel-driven pump test also passes driverless thanks to the sleep fix.
+- Regenerated the ambient dsmod artifact (BUILD_ID folds the source trees, so every ds-vm/ds-cli source edit requires `cargo run -p ds-cli --example gen-ambient-dsmod` before the conformance suites run).
 
 ## A. Platform-independent golden drift (2, fails on Linux CI too)
 - `ds-cli::conformance the_timeout_surface_races_answers_and_handles_the_deadline`: golden expects `fallback 12`, run answers `fallback 11`.

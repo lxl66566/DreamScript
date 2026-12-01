@@ -856,11 +856,12 @@ impl Walk {
                     });
                 };
                 // the canonical spelling compares directories whatever
-                // relative path reached them; a directory the platform
+                // relative path reached them, in the bare form the caller's
+                // own spellings keep; a directory the platform
                 // will not resolve keeps the lexical spelling and the
                 // fetch reports the miss with its own words
                 let joined = base.join(path);
-                let dir = joined.canonicalize().unwrap_or(joined);
+                let dir = crate::dir::canonicalize_bare(&joined);
                 match self.demands.get(name) {
                     Some(DemandRow::Path {
                         dir: seen,

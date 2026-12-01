@@ -266,7 +266,15 @@ fn an_expired_accept_bound_answers_the_timed_out_class() {
 "#,
     )
     .expect("source writes");
-    let out = ds().arg("run").arg(&file).output().expect("ds run spawns");
+    // the bridge flag parks the accept wherever the platform ships no
+    // readiness driver, so the race's deadline can cut it; beside a
+    // driver the flag is inert
+    let out = ds()
+        .arg("run")
+        .arg("--threadpool-bridge")
+        .arg(&file)
+        .output()
+        .expect("ds run spawns");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(
         out.status.success(),

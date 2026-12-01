@@ -16,9 +16,10 @@
 //! - the entry frame's own tail park on a sleep delivers the unit word as the run's result.
 //! - parked-sleep cancellation: a sibling's trap cuts the sleeping child, its wait dropped from the
 //!   wheel's table without a reactor interest to deregister.
-//! - no reactor installed: the identical program keeps the blocking semantics (the embedder's
-//!   platform choice, never a language fact). The parking-shape tests early-return on a host with
-//!   no reactor driver — the Linux path is primary, the gap recorded in the docs.
+//! - no reactor installed: the identical program parks the same way — the timer-only wait rides
+//!   the deadline wheel on every host, so the span is waited and cut without a driver. The
+//!   parking-shape tests early-return on a host with no reactor driver — the Linux path is
+//!   primary, the gap recorded in the docs.
 
 use std::time::{Duration, Instant};
 
@@ -339,11 +340,11 @@ fn a_cancelled_nursery_cuts_its_sleeping_child() {
     }
 }
 
-/// No reactor installed: the identical program keeps the blocking
-/// semantics — the thread itself sleeps the span, the embedder's
-/// platform choice.
+/// No reactor installed: the identical program parks the same way —
+/// the timer-only wait rides the deadline wheel on every host, so the
+/// span is waited without a driver and the drive still answers.
 #[test]
-fn without_a_reactor_the_sleep_blocks_the_thread() {
+fn without_a_reactor_the_sleep_parks_on_the_wheel() {
     let mut vm = Vm::new(registry(vec![sleep_probe_def()]));
     vm.capture_output();
     let started = Instant::now();

@@ -293,7 +293,13 @@ pub(crate) fn accept_twin(
             return Completion::Shutdown;
         }
         match listener.accept() {
-            Ok((stream, _)) => return Completion::Accept(Ok(stream)),
+            Ok((stream, _)) => {
+                // Windows hands the accepted socket the listener's
+                // non-blocking mode, so the completion answers on a
+                // blocking stream
+                let _ = stream.set_nonblocking(false);
+                return Completion::Accept(Ok(stream));
+            },
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
                     return Completion::Accept(Err(bounded(timeout)));

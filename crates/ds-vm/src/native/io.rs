@@ -214,21 +214,18 @@ pub(crate) fn mono_fn(
 /// `sleep` op — park the calling fiber for at least the requested
 /// nanoseconds (a negative span answers at once), the timer-only wait
 /// shape: no IO interest, the deadline wheel's firing the completion
-/// itself. Under no installed reactor the blocking twin sleeps the
-/// thread — the embedder's platform choice, never a language fact.
+/// itself. The wheel owns the wait on every host alike — no reactor
+/// needed, so one sleeping fiber never pins the single-thread executor
+/// and a sibling's deadline still cuts it.
 pub(crate) fn sleep_fn(
     _heaps: &mut Heaps,
-    out: &mut OutputSink,
+    _out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let nanos = i64_arg(args, 0)?;
     let span = Duration::from_nanos(nanos.max(0).cast_unsigned());
-    if out.net().parking() {
-        let deadline = Instant::now() + span;
-        return Ok(NativeResult::Park(crate::sched::WorldWait::sleep(deadline)));
-    }
-    std::thread::sleep(span);
-    Ok(NativeResult::Word(Value::I64(0)))
+    let deadline = Instant::now() + span;
+    Ok(NativeResult::Park(crate::sched::WorldWait::sleep(deadline)))
 }
 
 pub(crate) fn file_size_fn(

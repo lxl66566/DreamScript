@@ -93,23 +93,37 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = match cli.command {
-        Command::Check(args) => check::check(&args),
-        Command::Run(args) => run::run(&args),
-        Command::Test(args) => test::test(&args),
-        Command::Build(args) => build::build(&args).map(|()| ExitCode::SUCCESS),
-        Command::Save(args) => save::save(&args).map(|()| ExitCode::SUCCESS),
-        Command::Init(args) => scaffold::init(&args).map(|()| ExitCode::SUCCESS),
-        Command::New(args) => scaffold::new(&args).map(|()| ExitCode::SUCCESS),
-        Command::Link(args) => scaffold::link(&args).map(|()| ExitCode::SUCCESS),
-        Command::Info(args) => info::info(&args).map(|()| ExitCode::SUCCESS),
-        Command::Doc(args) => doc::doc(&args).map(|()| ExitCode::SUCCESS),
-        Command::Bind(args) => bind::bind(&args).map(|()| ExitCode::SUCCESS),
-        Command::Fmt(args) => Ok(fmt::fmt(&args)),
-        Command::Dev(args) => dev::dev(&args),
-        Command::Repl(args) => repl::repl(&args),
-        Command::Lsp(args) => lsp::lsp(&args),
-    };
+    // nested container drives recurse through the host's Rust frames,
+    // and the structured reentry bound must answer before the platform's
+    // stack probing aborts the process (the spawned default reserve is
+    // small on Windows), so the whole CLI body runs on a thread with an
+    // explicit large reserve — the same discipline a hosted embedder picks
+    let body = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            match cli.command {
+                Command::Check(args) => check::check(&args),
+                Command::Run(args) => run::run(&args),
+                Command::Test(args) => test::test(&args),
+                Command::Build(args) => build::build(&args).map(|()| ExitCode::SUCCESS),
+                Command::Save(args) => save::save(&args).map(|()| ExitCode::SUCCESS),
+                Command::Init(args) => scaffold::init(&args).map(|()| ExitCode::SUCCESS),
+                Command::New(args) => scaffold::new(&args).map(|()| ExitCode::SUCCESS),
+                Command::Link(args) => scaffold::link(&args).map(|()| ExitCode::SUCCESS),
+                Command::Info(args) => info::info(&args).map(|()| ExitCode::SUCCESS),
+                Command::Doc(args) => doc::doc(&args).map(|()| ExitCode::SUCCESS),
+                Command::Bind(args) => bind::bind(&args).map(|()| ExitCode::SUCCESS),
+                Command::Fmt(args) => Ok(fmt::fmt(&args)),
+                Command::Dev(args) => dev::dev(&args),
+                Command::Repl(args) => repl::repl(&args),
+                Command::Lsp(args) => lsp::lsp(&args),
+            }
+        })
+        .expect("the CLI body thread spawns");
+    let result = body.join().unwrap_or_else(|_| {
+        eprintln!("the CLI body thread died");
+        Ok(ExitCode::FAILURE)
+    });
     match result {
         // the subcommand reports its own exit code (diagnostics vs clean)
         Ok(code) => code,

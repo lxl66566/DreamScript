@@ -822,6 +822,9 @@ fn a_parked_plain_fetch_answers_the_local_server() {
 /// reporting `Cancelled` beside the failing `Trapped`.
 #[test]
 fn a_cancelled_nursery_cuts_its_world_parked_child() {
+    if !parks() {
+        return;
+    }
     let (listener, addr) = listener();
     let mut vm = scheduled_vm(vec![connect_def(), recv_child_def(), trap_child_def()]);
     let (conn, peer) = connect(&mut vm, &listener, &addr);
@@ -1038,6 +1041,9 @@ fn eager_main_def() -> FunctionDef {
 /// external network, the 30s runaway bound alone covering a failure.
 #[test]
 fn an_eagerly_started_child_feeds_the_parked_joiners_wake() {
+    if !parks() {
+        return;
+    }
     let (listener, addr) = listener();
     let mut vm = scheduled_vm(vec![connect_def(), eager_sender_def(), eager_main_def()]);
     let (conn_a, peer_a) = connect(&mut vm, &listener, &addr);

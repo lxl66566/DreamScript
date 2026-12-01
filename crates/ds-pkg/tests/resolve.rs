@@ -8,8 +8,8 @@ use std::{collections::BTreeMap, fmt::Write, path::Path};
 use ds_diag::FileId;
 use ds_mod::Hash128;
 use ds_pkg::{
-    Demand, Fetched, Manifest, Package, ProvidedPackage, ResolveError, Store, Version, fetch_path,
-    resolve,
+    Demand, Fetched, Manifest, Package, ProvidedPackage, ResolveError, Store, Version,
+    canonicalize_bare, fetch_path, resolve,
 };
 
 /// The registry-shaped closure over one static row set: every demand in
@@ -1044,8 +1044,8 @@ fn transitive_path_deps_resolve_against_their_own_directories() {
     assert_eq!(
         resolved.path_dirs(),
         vec![
-            deep.canonicalize().expect("the deep dir resolves"),
-            lib.canonicalize().expect("the lib dir resolves")
+            canonicalize_bare(&deep),
+            canonicalize_bare(&lib)
         ],
         "the watch set is the transitive path closure, ascending"
     );
