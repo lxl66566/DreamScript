@@ -1,12 +1,16 @@
 ---
 id: d5-import-split
 description: "D5 slice 1: split crates/ds-check/src/import.rs (3387 lines, six word tables, four export walks) into an import/ module by concern"
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [review-2026-12-01, refactor]
 assignee: lane-aa
 created_at: 2026-12-01T00:12:43.528994573Z
-updated_at: 2026-12-01T00:12:43.59138572Z
+updated_at: 2026-12-01T00:33:27.674100587Z
+done_at: 2026-12-01T00:33:27.674100587Z
 ---
 Review 2026-12-01 item D5, slice 1 of the structure-splits card: crates/ds-check/src/import.rs is 3387 lines carrying six independent word tables and four export walks. Manager ruling: split by concern into an import/ module directory (one file per concern - the word tables as siblings, the export walks grouped, the shared seams stable), no behavior change, the crate's pub surface unchanged, diagnostics byte-identical (a lane just swept them - do not reword), and the existing tests green untouched. This slice covers import.rs only; place.rs/bind.rs/call_impl slices follow after the active perf lane lands (they conflict with it). Follow AGENTS.md: split only on clear boundaries, keep module docs honest about what moved where, and do not fix anything you notice in passing - note it on the card instead.
+**Done (lane d5imp).** Split landed as an import/ module: import.rs is the root (doc, mod decls, re-exports, inline tests) re-exporting the same pub surface, so no crate::import / ds_check::import path churned; word.rs and graph.rs untouched. Siblings: const_fact.rs (const fact + extraction), type_fact.rs (type fact + trait rows + the type-namespace walk), impl_fact.rs (trait-impl fact + walk), inherent_fact.rs (inherent fact + walk), refused.rs (refusal rows + both walks). Commits 35dc0e6f (refactor) + bcbf970c (blob re-bake). Verified: cargo clippy -p ds-check --all-targets -- -D warnings clean; nextest -j 4 ds-check/ds-cli/ds-lsp 1360 tests: 1350 green, 10 red — all ten proven red at clean HEAD (details below), ds-check and ds-lsp fully green.
+
+**Noticed, not fixed.** (1) The checked-in ambient dsmod must be re-baked after ANY source edit under a bytecode crate: ds-cli/build.rs folds every crate tree into DS_BUILD_ID and the blob's 16-byte header folds that identity — an identity miss hard-fails ds run's cold path. HEAD was stale (0ffdd6df, d19ff0ee, eee72fab changed sources after the 2fc2ff2f bake, no re-bake), so ds-cli conformance was red at HEAD before this lane; re-baked here. Rule of thumb: run cargo run --example gen-ambient-dsmod -p ds-cli after cargo fmt, never before. (2) ds-cli::package, 9 tests red at clean HEAD (proven by stashing the split and baking a baseline-identity blob): package-run goldens miss one stdout line (actual 'hi\n42\n0\n' vs expected 'hi\n42\n') at package.rs:334/401/587/736/799/891/1145/5780/5974 — a run-output behavior change landed without updating those goldens. (3) ds-cli::doc the_reference_is_the_dumpers_own_bytes red at HEAD: 51f1f8f8 reworded doc.rs's REFERENCE_HEADER to point at tools/regen_docs.py but did not regenerate docs/en/reference.md (it still carries the old 'ds doc >' spelling).
