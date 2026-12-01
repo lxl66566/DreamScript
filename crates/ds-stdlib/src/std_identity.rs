@@ -16,4 +16,4 @@ pub const STD_MEMBER_IDENTITY: Hash128 = Hash128::new([
 
 /// The version the default `@std` bundle's manifest carries: the row the
 /// run path's version map records for the reserved package.
-pub const STD_PACKAGE_VERSION: &str = "0.1.0";
+pub const STD_PACKAGE_VERSION: &str = "0.2.0";
