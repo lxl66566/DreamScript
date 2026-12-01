@@ -1,0 +1,4 @@
+{"metric":"floor","runs":30,"median_ms":4.869,"min_ms":3.709,"p95_ms":5.353}
+{"metric":"trivial","runs":30,"median_ms":11.724,"min_ms":10.685,"p95_ms":12.257}
+{"metric":"small-real","runs":30,"median_ms":11.837,"min_ms":11.237,"p95_ms":12.386}
+{"metric":"warm","runs":30,"median_ms":4.444,"min_ms":4.122,"p95_ms":5.008}

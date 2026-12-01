@@ -13,6 +13,10 @@
 # The ds interpreter is the release CLI: build it first with
 #   cargo build -p ds-cli --release
 # and point DS_BIN at the binary when it is not at <repo>/target/release/ds.
+# The C column mirrors each kernel with a hand-written C11 peer
+# (kernels/<name>.c), compiled once per invocation to a private temp
+# dir with cc/gcc/clang (whichever exists first); a machine without a
+# C compiler SKIPs the column exactly like a missing interpreter.
 # Every ds invocation forces the cold path (`--no-cache`): the suite
 # measured the full pipeline before the script-mode dsmod cache existed,
 # the numbers stay comparable, and no run inherits or writes a user
@@ -69,6 +73,59 @@ done
 node_bin=""
 command -v node >/dev/null 2>&1 && node_bin=node
 
+# ---- C baseline -------------------------------------------------------------
+
+# cc, gcc, or clang — whichever exists first. The compiled kernels land
+# in a private per-invocation temp dir (never inside the repo).
+c_bin=""
+for candidate in cc gcc clang; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        c_bin=$candidate
+        break
+    fi
+done
+c_flags="-O2 -std=c11 -Wall"
+# Windows executables need the .exe suffix; POSIX platforms need none.
+cexe=""
+case $(uname 2>/dev/null) in
+*MINGW* | *MSYS*) cexe=".exe" ;;
+esac
+cdir=""
+c_made=""
+if [ -n "$c_bin" ]; then
+    # mktemp -d honors TMPDIR; a missing mktemp falls back to a per-pid dir
+    cdir=$(mktemp -d 2>/dev/null) || cdir=""
+    if [ -z "$cdir" ]; then
+        cdir="${TMPDIR:-/tmp}/dsbench-c.$$"
+        mkdir "$cdir" 2>/dev/null || c_bin=""
+    fi
+fi
+
+# Compiles one kernel's .c into the private dir. nursery adds -pthread
+# (its fiber mirror spawns threads).
+compile_c() {
+    name=$1
+    extra=""
+    [ "$name" = nursery ] && extra="-pthread"
+    # shellcheck disable=SC2086
+    if TIMEOUT "$c_bin" $c_flags $extra -o "$cdir/$name$cexe" "$kdir/$name.c" >/dev/null 2>&1; then
+        c_made="$c_made $name"
+        return 0
+    fi
+    return 1
+}
+
+# Binaries are removed by name (no recursive delete); the emptied dir is
+# dropped on every path out of the script.
+c_cleanup() {
+    for name in $c_made; do
+        rm -f "$cdir/$name$cexe"
+    done
+    [ -n "$cdir" ] && rmdir "$cdir" 2>/dev/null
+    return 0
+}
+trap c_cleanup EXIT
+
 # Runs one interpreter on one kernel file; kernel stdout flows through.
 run_kernel() {
     interp=$1
@@ -81,6 +138,8 @@ run_kernel() {
     python) TIMEOUT "$python_bin" "$file" ;;
     lua) TIMEOUT "$lua_bin" "$file" ;;
     node) TIMEOUT "$node_bin" "$file" ;;
+    # the binary path, already compiled by compile_c
+    c) TIMEOUT "$file" ;;
     esac
 }
 
@@ -90,6 +149,7 @@ kernel_file() {
     python) printf '%s/%s.py' "$kdir" "$1" ;;
     lua) printf '%s/%s.lua' "$kdir" "$1" ;;
     node) printf '%s/%s.mjs' "$kdir" "$1" ;;
+    c) printf '%s/%s%s' "$cdir" "$1" "$cexe" ;;
     esac
 }
 
@@ -167,13 +227,22 @@ if [ "$mode" = check ]; then
             failures=$((failures + 1))
             continue
         fi
-        for interp in ds python lua node; do
+        for interp in ds c python lua node; do
             eval "bin=\$${interp}_bin"
             if [ -z "$bin" ]; then
-                echo "SKIP $name $interp: interpreter not found"
+                if [ "$interp" = c ]; then
+                    echo "SKIP $name c: C compiler not found"
+                else
+                    echo "SKIP $name $interp: interpreter not found"
+                fi
                 continue
             fi
             file=$(kernel_file "$name" "$interp")
+            if [ "$interp" = c ] && ! compile_c "$name"; then
+                echo "FAIL $name c: compile failed"
+                failures=$((failures + 1))
+                continue
+            fi
             # The kernel's own exit status survives the filter pipeline
             # only through a temp file: `$?` after a pipe is the last
             # stage's, so a crashing interpreter with a `result:` line on
@@ -226,16 +295,19 @@ esac
 if [ "$json" = 1 ]; then
     lua_ver=""
     [ -n "$lua_bin" ] && lua_ver=$($lua_bin -v 2>&1 | head -n 1)
-    printf '{"meta":{"date":"%s","ds":"%s","python":"%s","lua":"%s","node":"%s"}}\n' \
+    c_meta="absent"
+    [ -n "$c_bin" ] && c_meta="$($c_bin --version 2>&1 | head -n 1) flags:$c_flags (nursery adds -pthread)"
+    printf '{"meta":{"date":"%s","ds":"%s","python":"%s","lua":"%s","node":"%s","c":"%s"}}\n' \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$($ds_bin --version 2>&1)" \
         "$([ -n "$python_bin" ] && $python_bin --version 2>&1)" \
         "$lua_ver" \
-        "$([ -n "$node_bin" ] && $node_bin --version 2>&1)"
+        "$([ -n "$node_bin" ] && $node_bin --version 2>&1)" \
+        "$c_meta"
 else
     printf '%-12s %-8s %10s\n' KERNEL INTERP MS
 fi
 for name in $kernels; do
-    for interp in ds python lua node; do
+    for interp in ds c python lua node; do
         eval "bin=\$${interp}_bin"
         if [ -z "$bin" ]; then
             if [ "$json" = 1 ]; then
@@ -246,6 +318,14 @@ for name in $kernels; do
             continue
         fi
         file=$(kernel_file "$name" "$interp")
+        if [ "$interp" = c ] && ! compile_c "$name"; then
+            if [ "$json" = 1 ]; then
+                printf '{"kernel":"%s","interp":"c","compile_failed":true}\n' "$name"
+            else
+                printf '%-12s %-8s %10s\n' "$name" "$interp" 'FAIL(cmp)'
+            fi
+            continue
+        fi
         t0=$(date +%s%N)
         run_kernel "$interp" "$file" >/dev/null 2>&1
         status=$?

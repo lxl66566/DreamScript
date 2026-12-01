@@ -1,10 +1,10 @@
 # Benchmarks
 
-Cross-language kernel suite plus a ds cold-start harness: matched programs in ds, python, lua, and node under one POSIX-sh runner, with committed correctness goldens. Committed timing tables are dated single-sample snapshots (see Results); the raw rows live in `results/`.
+Cross-language kernel suite plus a ds cold-start harness: matched programs in ds, C, python, lua, and node under one POSIX-sh runner, with committed correctness goldens. Committed timing tables are dated single-sample snapshots (see Results); the raw rows live in `results/`.
 
 ## Kernels
 
-Each kernel sits in `kernels/` as `<name>.ds`, `.py`, `.lua`, `.mjs`, plus a `<name>.golden` holding the one expected final `result:` line, identical across every language. The `.ds` files sit at `ds fmt`'s canonical form (the CI ds-fmt job gates them), so run the formatter after editing one.
+Each kernel sits in `kernels/` as `<name>.ds`, `.py`, `.lua`, `.mjs`, `.c`, plus a `<name>.golden` holding the one expected final `result:` line, identical across every language. The `.ds` files sit at `ds fmt`'s canonical form (the CI ds-fmt job gates them), so run the formatter after editing one.
 
 | Kernel | Measures |
 |---|---|
@@ -22,6 +22,8 @@ Each kernel sits in `kernels/` as `<name>.ds`, `.py`, `.lua`, `.mjs`, plus a `<n
 
 The kernels mirror each other operation for operation. Every integer intermediate stays below 2^47 so ds i64, f64-only JS, and bignum Python agree; division and modulo see only non-negative operands (truncating equals floored there); the float kernel prints an odd fourth so every language's shortest representation renders the same digits; captures stay immutable (ds copies at CLOSURE_NEW while the peers share); the combinator lambdas stay non-capturing so closure traffic stays out of the CALLG measurement.
 
+The C column is a hand-written C11 baseline per kernel, the ground the charter's "3-10x of C" tier-1 target is measured against: the same operation sequence in native code — heap-allocated closures where the peers build closure objects, fresh arrays per list concat, a hand-rolled open-addressing table behind the maps reads, and pthread create/join per spawn/join cycle in nursery (the closest C shape to the fiber path; the peers use coroutines or microtasks).
+
 ## Running
 
 ```sh
@@ -34,6 +36,8 @@ benchmarks/startup.sh bench              # cold-start medians; --json and -n run
 
 Arguments after the mode filter kernels (`run.sh bench fib strings`). The ds binary is found at `../target/release/ds` or through `DS_BIN`; a missing ds fails the run, missing peers print `SKIP`. Every interpreter invocation runs under a 600 s timeout, and the bench needs GNU `date` (`%s%N` nanoseconds). Bench numbers are meaningful only under the repo's exclusive `flock` with the machine otherwise idle; one invocation is one sample, repeat for stability. The JSON meta line carries the interpreter versions, so a saved file needs no side notes.
 
+The C column compiles `kernels/<name>.c` once per invocation into a private temp dir outside the repo, with `cc`, `gcc`, or `clang` — whichever exists first — at `-O2 -std=c11 -Wall` (`nursery` adds `-pthread`); the exact flags ride the `--json` meta line. A machine without a C compiler prints `SKIP` for the column exactly like a missing interpreter, and a kernel that fails to compile prints `FAIL`. Compiling with `-Wall` is warning-free by contract.
+
 ## Startup
 
 `startup.sh bench` times four stages as medians over N runs (default 30): `floor` (`ds --version`), `trivial` (arithmetic and one print), `small-real` (a list, a map, one reduce), `warm` (trivial served from the script-mode dsmod cache; the cold stages force `--no-cache`). The adjacent deltas are the diagnostic: `trivial - floor` is pipeline entry cost, `warm` vs `trivial` is what the cache deletes. On Windows git bash the floor carries msys fork/exec overhead — compare deltas, not floors.
@@ -42,20 +46,22 @@ Arguments after the mode filter kernels (`run.sh bench fib strings`). The ds bin
 
 Committed tables are dated single-sample snapshots; refresh one with `bench --json > results/<date>-kernels.jsonl`, `startup.sh bench --json > results/<date>-startup.jsonl`, and rewrite the tables here from that run.
 
-2026-11-21, Linux x64 (32 cores), exclusive flock, ds 0.1.0, Python 3.14.8, node v24.21.0, lua absent. Milliseconds, one run per cell.
+2026-12-01, Linux x64 (32 cores), exclusive flock, ds 0.1.0, gcc (GCC) 16.2.0 (-O2 -std=c11 -Wall), Python 3.14.8, node v24.21.0, lua absent. Milliseconds, one run per cell.
 
-| Kernel | ds | python | node |
-|---|---:|---:|---:|
-| fib | 993 | 431 | 70 |
-| closures | 856 | 563 | 37 |
-| lists | 755 | 394 | 133 |
-| loops-arith | 581 | 1875 | 452 |
-| float-loop | 433 | 822 | 46 |
-| combinators | 472 | 247 | 61 |
-| nursery | 294 | 1961 | 82 |
-| records | 276 | 246 | 32 |
-| containers | 161 | 267 | 103 |
-| maps | 67 | 36 | 33 |
-| strings | 54 | 28 | 31 |
+| Kernel | ds | c | python | node |
+|---|---:|---:|---:|---:|
+| closures | 859 | 28 | 570 | 40 |
+| fib | 832 | 8 | 447 | 68 |
+| lists | 675 | 44 | 400 | 139 |
+| loops-arith | 514 | 46 | 1776 | 448 |
+| float-loop | 413 | 16 | 819 | 42 |
+| nursery | 410 | 5938 | 1997 | 86 |
+| combinators | 406 | 7 | 241 | 61 |
+| records | 274 | 6 | 246 | 35 |
+| containers | 64 | 67 | 266 | 102 |
+| maps | 62 | 8 | 36 | 33 |
+| strings | 40 | 4 | 28 | 28 |
 
-Startup medians over 30 runs: floor 3.7, trivial 18.7, small-real 19.0, warm 4.1 (ms). Raw rows: `results/2026-11-21-kernels.jsonl`, `results/2026-11-21-startup.jsonl`.
+The ds-to-C ratios per kernel: containers 1.0x, maps 7.8x, strings 10.0x, loops-arith 11.2x, lists 15.3x, float-loop 25.8x, closures 30.7x, records 45.7x, combinators 58x, fib 104x, and nursery 0.07x, where the C column's pthread create/join shape is itself far slower than the ds fiber path, so that ratio measures the baseline's shape rather than a ds weakness. Setting nursery aside, ds sits between 1.0x and 104x of C. Against the charter's tier-1 target of 3-10x of C, only maps and strings fall inside the band, with containers at parity; loops-arith and lists land just outside at 11-15x; and the call-shaped kernels overshoot it by an order of magnitude — closures 31x, records 46x, combinators 58x, fib 104x. The first measured answer to the 3-10x target: the allocation and object-shaped kernels are in or near the band, while call dispatch, CLOSURE_NEW captures, and CALLG hosted reentry leave the target unmet, and that is where the remaining tier-1 work lives.
+
+Startup medians over 30 runs: floor 4.9, trivial 11.7, small-real 11.8, warm 4.4 (ms). Raw rows: `results/2026-12-01-kernels.jsonl`, `results/2026-12-01-startup.jsonl`.
