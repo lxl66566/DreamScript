@@ -1747,3 +1747,497 @@ async fn hover_answers_linked_names_over_the_wire() {
     .await
     .expect("the cycle finishes");
 }
+
+/// Signature help over the wire: a dot-call answers the checker's
+/// selected member's own face (one parameter entry per written
+/// parameter, the argument the cursor names active), a UFCS call
+/// answers the free function's, and an ambiguous call answers the whole
+/// candidate union — the checker did not settle, and the popup shows
+/// why.
+#[tokio::test]
+async fn signature_help_answers_the_selected_call_over_the_wire() {
+    timeout(Duration::from_secs(120), async {
+        let uri = document_uri("ds_lsp_signature");
+        let uri = uri.as_str();
+        let (server, mut client) = tokio::io::duplex(16 << 10);
+        let (stdin, stdout) = tokio::io::split(server);
+        tokio::spawn(async move {
+            ds_lsp::serve(stdin, stdout)
+                .await
+                .expect("the server serves");
+        });
+
+        send(
+            &mut client,
+            &request(
+                1,
+                "initialize",
+                &json!({"processId": null, "rootUri": null, "capabilities": {}}),
+            ),
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(1)).await;
+        // The argument keystrokes re-show the call's face: the opening
+        // paren and each comma are registered triggers.
+        let signature = &reply["result"]["capabilities"]["signatureHelpProvider"];
+        assert_eq!(
+            signature["triggerCharacters"],
+            json!(["(", ","]),
+            "{signature}"
+        );
+        assert_eq!(
+            signature["retriggerCharacters"],
+            json!([","]),
+            "{signature}"
+        );
+        send(&mut client, &notification("initialized", &json!({}))).await;
+
+        let source = concat!(
+            "struct pt { x: int }\n",
+            "impl pt {\n",
+            "  /// adds other.\n",
+            "  fn plus(self, other: int) -> int { self.x + other }\n",
+            "}\n",
+            "fn total(xs: list[int], cap: int) -> int { 0 }\n",
+            "trait a { fn f(self) -> int { 1 } }\n",
+            "trait b { fn f(self) -> int { 2 } }\n",
+            "tag unit\n",
+            "impl a for unit { fn f(self) -> int { 1 } }\n",
+            "impl b for unit { fn f(self) -> int { 2 } }\n",
+            "fn main() {\n",
+            "  const p = pt { x: 1 }\n",
+            "  const n = p.plus(2)\n",
+            "  const xs = [1, 2]\n",
+            "  const t = xs.total(9)\n",
+            "  const v = unit\n",
+            "  const u = v.f()\n",
+            "}\n",
+        );
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didOpen",
+                &json!({"textDocument": {
+                    "uri": uri,
+                    "languageId": "dreamscript",
+                    "version": 1,
+                    "text": source,
+                }}),
+            ),
+        )
+        .await;
+        // The ambiguous call below fails its own check, so diagnostics
+        // publish; the request loop skips them.
+
+        // The dot-call's selected member: the checker's own pick rides
+        // the answer, the receiver feeding the first parameter so the
+        // written argument highlights the second slot.
+        send(
+            &mut client,
+            &request(
+                2,
+                "textDocument/signatureHelp",
+                &json!({"textDocument": {"uri": uri}, "position": {"line": 13, "character": 20}}),
+            ),
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(2)).await;
+        let help = &reply["result"];
+        assert_eq!(
+            help["signatures"][0]["label"], "fn plus(self, other: int) -> int",
+            "{help}"
+        );
+        assert_eq!(help["activeSignature"], 0);
+        assert_eq!(help["activeParameter"], 1);
+        assert_eq!(help["signatures"][0]["parameters"][0]["label"], "self");
+        assert_eq!(
+            help["signatures"][0]["parameters"][1]["label"],
+            "other: int"
+        );
+        assert_eq!(
+            help["signatures"][0]["documentation"]["value"], "adds other.",
+            "{help}"
+        );
+
+        // The UFCS tier: the free function's own face, the receiver
+        // feeding its first parameter.
+        send(
+            &mut client,
+            &request(
+                3,
+                "textDocument/signatureHelp",
+                &json!({"textDocument": {"uri": uri}, "position": {"line": 15, "character": 22}}),
+            ),
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(3)).await;
+        let help = &reply["result"];
+        assert_eq!(
+            help["signatures"][0]["label"], "fn total(xs: list[int], cap: int) -> int",
+            "{help}"
+        );
+        assert_eq!(help["activeParameter"], 1);
+
+        // The ambiguous dot-call: two faces, no active signature — the
+        // failure stays visible.
+        send(
+            &mut client,
+            &request(
+                4,
+                "textDocument/signatureHelp",
+                &json!({"textDocument": {"uri": uri}, "position": {"line": 17, "character": 15}}),
+            ),
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(4)).await;
+        let help = &reply["result"];
+        let labels: Vec<&str> = help["signatures"]
+            .as_array()
+            .expect("the union answers a list")
+            .iter()
+            .map(|signature| signature["label"].as_str().expect("a label"))
+            .collect();
+        assert_eq!(labels, ["fn f(self) -> int", "fn f(self) -> int"], "{help}");
+        assert!(help["activeSignature"].is_null(), "{help}");
+        assert!(help["activeParameter"].is_null(), "{help}");
+
+        send(
+            &mut client,
+            r#"{"jsonrpc":"2.0","id":5,"method":"shutdown"}"#,
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(5)).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+        send(&mut client, &notification("exit", &json!({}))).await;
+    })
+    .await
+    .expect("the cycle finishes");
+}
+
+/// The position encoding handshake: the client's list negotiates, the
+/// native byte spelling wins over the client's own order, and the
+/// negotiated unit is the one the folds speak — a byte-column ranged
+/// edit splices exactly the covered bytes of an astral character's
+/// neighborhood, and the copy stays clean.
+#[tokio::test]
+async fn the_handshake_negotiates_the_position_encoding() {
+    timeout(Duration::from_secs(120), async {
+        let uri = document_uri("ds_lsp_encoding");
+        let uri = uri.as_str();
+        let (server, mut client) = tokio::io::duplex(16 << 10);
+        let (stdin, stdout) = tokio::io::split(server);
+        tokio::spawn(async move {
+            ds_lsp::serve(stdin, stdout)
+                .await
+                .expect("the server serves");
+        });
+
+        // The client lists UTF-16 first; the house spans are byte
+        // offsets, so UTF-8 is the native pick and wins the answer.
+        send(
+            &mut client,
+            &request(
+                1,
+                "initialize",
+                &json!({
+                    "processId": null,
+                    "rootUri": null,
+                    "capabilities": {"general": {"positionEncodings": ["utf-16", "utf-8"]}},
+                }),
+            ),
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(1)).await;
+        assert_eq!(
+            reply["result"]["capabilities"]["positionEncoding"], "utf-8",
+            "{}",
+            reply["result"]["capabilities"]
+        );
+        send(&mut client, &notification("initialized", &json!({}))).await;
+
+        // `const flag = "` is 14 bytes, so the rocket occupies bytes
+        // 14..18: every range below speaks byte columns, and the copy
+        // stays clean — a UTF-16 fold would splice inside the rocket's
+        // bytes and break the parse.
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didOpen",
+                &json!({"textDocument": {
+                    "uri": uri,
+                    "languageId": "dreamscript",
+                    "version": 1,
+                    "text": "const flag = \"\u{1f680}\"\n",
+                }}),
+            ),
+        )
+        .await;
+        let published = expect(
+            &mut client,
+            Wanted::Method("textDocument/publishDiagnostics"),
+        )
+        .await;
+        assert!(
+            published["params"]["diagnostics"]
+                .as_array()
+                .expect("the diagnostics are a list")
+                .is_empty(),
+            "{}",
+            published["params"]["diagnostics"]
+        );
+
+        // The insert lands before the rocket (byte column 14), then a
+        // byte range deletes it again: both fold through the negotiated
+        // unit, and both publish clean.
+        let change = |version, start, end, text| {
+            json!({
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{
+                    "range": {"start": {"line": 0, "character": start},
+                              "end": {"line": 0, "character": end}},
+                    "text": text,
+                }],
+            })
+        };
+        send(
+            &mut client,
+            &notification("textDocument/didChange", &change(2, 14, 14, "xy")),
+        )
+        .await;
+        let published = expect(
+            &mut client,
+            Wanted::Method("textDocument/publishDiagnostics"),
+        )
+        .await;
+        assert!(
+            published["params"]["diagnostics"]
+                .as_array()
+                .expect("the diagnostics are a list")
+                .is_empty(),
+            "the byte-column insert kept the copy clean: {}",
+            published["params"]["diagnostics"]
+        );
+        send(
+            &mut client,
+            &notification("textDocument/didChange", &change(3, 14, 16, "")),
+        )
+        .await;
+        let published = expect(
+            &mut client,
+            Wanted::Method("textDocument/publishDiagnostics"),
+        )
+        .await;
+        assert!(
+            published["params"]["diagnostics"]
+                .as_array()
+                .expect("the diagnostics are a list")
+                .is_empty(),
+            "the byte-column delete kept the copy clean: {}",
+            published["params"]["diagnostics"]
+        );
+
+        // An out-of-range column refuses under the negotiated unit too:
+        // the line holds 19 bytes, so byte column 20 is past its end —
+        // column 19 itself is the line's end and stays legal.
+        send(
+            &mut client,
+            &notification("textDocument/didChange", &change(4, 14, 20, "")),
+        )
+        .await;
+        let shown = expect(&mut client, Wanted::Method("window/showMessage")).await;
+        assert_eq!(shown["params"]["type"], 1, "{shown}");
+        assert!(
+            shown["params"]["message"]
+                .as_str()
+                .expect("the refusal carries a message")
+                .contains("refused"),
+            "{shown}"
+        );
+
+        send(
+            &mut client,
+            r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#,
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(2)).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+        send(&mut client, &notification("exit", &json!({}))).await;
+
+        // A second handshake offering nothing keeps the protocol's
+        // UTF-16 default, and the answer names it.
+        let (server, mut client) = tokio::io::duplex(16 << 10);
+        let (stdin, stdout) = tokio::io::split(server);
+        tokio::spawn(async move {
+            ds_lsp::serve(stdin, stdout)
+                .await
+                .expect("the server serves");
+        });
+        send(
+            &mut client,
+            &request(
+                3,
+                "initialize",
+                &json!({"processId": null, "rootUri": null, "capabilities": {}}),
+            ),
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(3)).await;
+        assert_eq!(
+            reply["result"]["capabilities"]["positionEncoding"], "utf-16",
+            "{}",
+            reply["result"]["capabilities"]
+        );
+        send(&mut client, &notification("initialized", &json!({}))).await;
+        send(
+            &mut client,
+            r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#,
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(4)).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+        send(&mut client, &notification("exit", &json!({}))).await;
+    })
+    .await
+    .expect("the cycle finishes");
+}
+
+/// A didChange range past the document refuses loudly: the client's own
+/// claim about the shared text has gone wrong, and a clamped splice
+/// would desync the server's copy permanently behind the user's back.
+/// The refusal surfaces over `window/showMessage` and the held copy
+/// stays exactly as it was.
+#[tokio::test]
+async fn out_of_bounds_changes_refuse_loudly() {
+    timeout(Duration::from_secs(120), async {
+        let uri = document_uri("ds_lsp_bounds");
+        let uri = uri.as_str();
+        let (server, mut client) = tokio::io::duplex(16 << 10);
+        let (stdin, stdout) = tokio::io::split(server);
+        tokio::spawn(async move {
+            ds_lsp::serve(stdin, stdout)
+                .await
+                .expect("the server serves");
+        });
+
+        send(
+            &mut client,
+            &request(
+                1,
+                "initialize",
+                &json!({"processId": null, "rootUri": null, "capabilities": {}}),
+            ),
+        )
+        .await;
+        expect(&mut client, Wanted::Id(1)).await;
+        send(&mut client, &notification("initialized", &json!({}))).await;
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didOpen",
+                &json!({"textDocument": {
+                    "uri": uri,
+                    "languageId": "dreamscript",
+                    "version": 1,
+                    "text": "const one = 1\n",
+                }}),
+            ),
+        )
+        .await;
+        let published = expect(
+            &mut client,
+            Wanted::Method("textDocument/publishDiagnostics"),
+        )
+        .await;
+        assert!(
+            published["params"]["diagnostics"]
+                .as_array()
+                .expect("the diagnostics are a list")
+                .is_empty(),
+            "{}",
+            published["params"]["diagnostics"]
+        );
+
+        // The document holds two lines; line 9 is the client's own
+        // divergence speaking.
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didChange",
+                &json!({
+                    "textDocument": {"uri": uri, "version": 2},
+                    "contentChanges": [{
+                        "range": {"start": {"line": 9, "character": 0},
+                                  "end": {"line": 9, "character": 0}},
+                        "text": "const two = 2\n",
+                    }],
+                }),
+            ),
+        )
+        .await;
+        let shown = expect(&mut client, Wanted::Method("window/showMessage")).await;
+        assert_eq!(shown["params"]["type"], 1, "{shown}");
+        let message = shown["params"]["message"]
+            .as_str()
+            .expect("the refusal carries a message");
+        assert!(message.contains("refused"), "{message}");
+        assert!(message.contains("past the document"), "{message}");
+
+        // The held copy never moved: the initializer still hovers as an
+        // int, and a follow-up ranged edit against the untouched text
+        // applies cleanly (a clamped refusal would have shifted every
+        // column the client believes in).
+        send(
+            &mut client,
+            &request(
+                2,
+                "textDocument/hover",
+                &json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 12}}),
+            ),
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(2)).await;
+        let value = reply["result"]["contents"]["value"]
+            .as_str()
+            .expect("the hover carries markdown contents");
+        assert!(value.contains("int"), "{value}");
+        send(
+            &mut client,
+            &notification(
+                "textDocument/didChange",
+                &json!({
+                    "textDocument": {"uri": uri, "version": 3},
+                    "contentChanges": [{
+                        "range": {"start": {"line": 0, "character": 12},
+                                  "end": {"line": 0, "character": 13}},
+                        "text": "2",
+                    }],
+                }),
+            ),
+        )
+        .await;
+        let published = expect(
+            &mut client,
+            Wanted::Method("textDocument/publishDiagnostics"),
+        )
+        .await;
+        assert!(
+            published["params"]["diagnostics"]
+                .as_array()
+                .expect("the diagnostics are a list")
+                .is_empty(),
+            "the follow-up edit applied against the untouched copy: {}",
+            published["params"]["diagnostics"]
+        );
+
+        send(
+            &mut client,
+            r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#,
+        )
+        .await;
+        let reply = expect(&mut client, Wanted::Id(3)).await;
+        assert!(reply.get("error").is_none(), "{reply}");
+        send(&mut client, &notification("exit", &json!({}))).await;
+    })
+    .await
+    .expect("the cycle finishes");
+}

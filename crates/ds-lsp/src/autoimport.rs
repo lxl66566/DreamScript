@@ -69,6 +69,8 @@ pub(crate) struct Inputs<'a> {
     pub(crate) package: &'a Package,
     /// The ambient's file id: the candidate set's home.
     pub(crate) ambient: FileId,
+    /// The negotiated position encoding: the edit ranges' columns.
+    pub(crate) encoding: convert::Encoding,
 }
 
 /// Attaches the import edit to every item naming an exported ambient
@@ -93,6 +95,7 @@ pub(crate) fn attach(
         ast,
         package,
         ambient,
+        encoding,
     } = *inputs;
     for def in package.defs() {
         if def.span.file != ambient
@@ -109,8 +112,8 @@ pub(crate) fn attach(
         };
         let edit = lsp::TextEdit {
             range: lsp::Range::new(
-                convert::position(files, file, start),
-                convert::position(files, file, end),
+                convert::position(files, file, start, encoding),
+                convert::position(files, file, end, encoding),
             ),
             new_text: text,
         };
@@ -132,8 +135,8 @@ pub(crate) fn attach(
         };
         let edit = lsp::TextEdit {
             range: lsp::Range::new(
-                convert::position(files, file, start),
-                convert::position(files, file, end),
+                convert::position(files, file, start, encoding),
+                convert::position(files, file, end, encoding),
             ),
             new_text: text,
         };

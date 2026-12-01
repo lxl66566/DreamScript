@@ -17,13 +17,17 @@ use rustc_hash::FxHashSet;
 use tower_lsp::lsp_types as lsp;
 
 use crate::{
-    HoverAnswer, LinkedKind, RenameAnswer, Session, Target, autoimport, completion, convert, tokens,
+    HoverAnswer, LinkedKind, MemberSelection, RenameAnswer, Session, Target, autoimport,
+    completion, convert, member_selection, tokens,
 };
 
 /// The member `fn` declaration of one registered method: the trait
 /// member or impl function whose span holds the method's registered name
-/// span, the declaration the hover tier renders.
-fn member_decl<'a>(item: &'a ds_parse::Item, name: Span) -> Option<&'a ds_parse::FnDecl> {
+/// span, the declaration the hover tier and the signature face render.
+pub(crate) fn member_decl<'a>(
+    item: &'a ds_parse::Item,
+    name: Span,
+) -> Option<&'a ds_parse::FnDecl> {
     let mut fns: Vec<&'a ds_parse::FnDecl> = Vec::new();
     match &item.kind {
         ds_parse::ItemKind::Trait(t) => {
@@ -205,7 +209,12 @@ impl Session {
         line: u32,
         character: u32,
     ) -> Result<Option<HoverAnswer>, QueryError> {
-        let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
+        let offset = convert::offset(
+            self.db.files(),
+            file,
+            lsp::Position { line, character },
+            self.encoding,
+        );
         let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
         // The smallest covering expression span answers: spans nest, so
         // the tightest one is the expression the cursor sits in.
@@ -263,7 +272,11 @@ impl Session {
                 }
             }
             let (start, end) = best.expect("a covering span exists with a value");
-            range = Some(convert::range(self.db.files(), Span::new(file, start, end)));
+            range = Some(convert::range(
+                self.db.files(),
+                Span::new(file, start, end),
+                self.encoding,
+            ));
         }
         // The declaration tier: a name resolving to a `pub` package
         // declaration — or to a registered member — answers its
@@ -316,7 +329,7 @@ impl Session {
         Some((
             line,
             doc,
-            convert::range(self.db.files(), Span::new(file, start, end)),
+            convert::range(self.db.files(), Span::new(file, start, end), self.encoding),
         ))
     }
 
@@ -500,6 +513,7 @@ impl Session {
         // client will apply the edit to
         if self
             .served_edit(
+                self.encoding,
                 &declaration.path,
                 declaration.start,
                 declaration.end,
@@ -513,6 +527,7 @@ impl Session {
         for served in &declaration.uses {
             if self
                 .served_edit(
+                    self.encoding,
                     &served.path,
                     served.start,
                     served.end,
@@ -588,7 +603,7 @@ impl Session {
                     // the set would be a subset
                     return Ok(CrossOutcome::NotCross);
                 };
-                edits.push((uri, convert::range(self.db.files(), *span)));
+                edits.push((uri, convert::range(self.db.files(), *span, self.encoding)));
             }
         }
         // the selections themselves: each binding row's occurrence
@@ -596,7 +611,10 @@ impl Session {
             let Some(uri) = self.uri(row.file) else {
                 return Ok(CrossOutcome::NotCross);
             };
-            edits.push((uri, convert::range(self.db.files(), row.bound_span)));
+            edits.push((
+                uri,
+                convert::range(self.db.files(), row.bound_span, self.encoding),
+            ));
         }
         edits.sort_unstable_by(|a, b| {
             a.0.as_str()
@@ -607,7 +625,11 @@ impl Session {
         edits.dedup();
         Ok(CrossOutcome::Served(CrossSet {
             word: (
-                convert::range(self.db.files(), Span::new(file, word_start, word_end)),
+                convert::range(
+                    self.db.files(),
+                    Span::new(file, word_start, word_end),
+                    self.encoding,
+                ),
                 word,
             ),
             edits,
@@ -621,6 +643,7 @@ impl Session {
     /// unaddressable member refuses the whole set.
     fn served_edit(
         &self,
+        enc: convert::Encoding,
         path: &Path,
         start: u32,
         end: u32,
@@ -634,7 +657,7 @@ impl Session {
                 .filter(|got| *got == expected)?;
             edits.push((
                 self.uri(file)?,
-                convert::range(self.db.files(), Span::new(file, start, end)),
+                convert::range(self.db.files(), Span::new(file, start, end), enc),
             ));
             return Some(());
         }
@@ -643,7 +666,7 @@ impl Session {
             .filter(|got| *got == expected)?;
         edits.push((
             lsp::Url::from_file_path(path).ok()?,
-            convert::range_in(&text, start, end)?,
+            convert::range_in(&text, start, end, enc)?,
         ));
         Some(())
     }
@@ -779,7 +802,13 @@ impl Session {
             },
             _ => None,
         };
-        Ok(answer.map(|(line, doc)| (line, doc, convert::range(self.db.files(), name_span))))
+        Ok(answer.map(|(line, doc)| {
+            (
+                line,
+                doc,
+                convert::range(self.db.files(), name_span, self.encoding),
+            )
+        }))
     }
 
     /// The definitions of the name use at the position, through the
@@ -790,7 +819,12 @@ impl Session {
         line: u32,
         character: u32,
     ) -> Result<Vec<lsp::Location>, QueryError> {
-        let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
+        let offset = convert::offset(
+            self.db.files(),
+            file,
+            lsp::Position { line, character },
+            self.encoding,
+        );
         let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
         let package = &resolved.package;
         let Some(index) = package.file_position(file) else {
@@ -824,7 +858,7 @@ impl Session {
             .filter_map(|span| {
                 self.uri(span.file).map(|uri| lsp::Location {
                     uri,
-                    range: convert::range(files, span),
+                    range: convert::range(files, span, self.encoding),
                 })
             })
             .collect())
@@ -846,7 +880,12 @@ impl Session {
         line: u32,
         character: u32,
     ) -> Result<Vec<lsp::CompletionItem>, QueryError> {
-        let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
+        let offset = convert::offset(
+            self.db.files(),
+            file,
+            lsp::Position { line, character },
+            self.encoding,
+        );
         let (prefix, dot) = {
             let source = self.db.files().source(file);
             (
@@ -895,6 +934,7 @@ impl Session {
                             ast,
                             package: &resolved.package,
                             ambient: self.ambient,
+                            encoding: self.encoding,
                         },
                         &prefix,
                         autoimport::Namespace::Type,
@@ -939,6 +979,7 @@ impl Session {
                         ast,
                         package: &resolved.package,
                         ambient: self.ambient,
+                        encoding: self.encoding,
                     },
                     &prefix,
                     autoimport::Namespace::Value,
@@ -977,13 +1018,14 @@ impl Session {
                     // The checker's type-directed selection names the
                     // member behind the dot; a call whose selection is
                     // missing failed its own check, and the raw
-                    // candidates name no single member.
+                    // candidates name no single member. The answer is
+                    // the shared seam's, never a re-decision here.
                     let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
                     Some((
                         use_span,
-                        match analyzed.checked.method_selections.get(&use_span) {
-                            Some(&method) => Target::Method(method),
-                            None => Target::Methods(candidates.clone()),
+                        match member_selection(&analyzed, use_span, candidates) {
+                            MemberSelection::Selected(method) => Target::Method(method),
+                            MemberSelection::Union(list) => Target::Methods(list),
                         },
                     ))
                 },
@@ -1258,7 +1300,12 @@ impl Session {
         character: u32,
         include_declaration: bool,
     ) -> Result<Vec<lsp::Location>, QueryError> {
-        let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
+        let offset = convert::offset(
+            self.db.files(),
+            file,
+            lsp::Position { line, character },
+            self.encoding,
+        );
         let ranges = self.minted_ranges()?;
         let Some((_, target)) = self.target_at(file, offset, &ranges)? else {
             return Ok(Vec::new());
@@ -1317,7 +1364,7 @@ impl Session {
             .filter_map(|span| {
                 self.uri(span.file).map(|uri| lsp::Location {
                     uri,
-                    range: convert::range(files, span),
+                    range: convert::range(files, span, self.encoding),
                 })
             })
             .collect())
@@ -1331,7 +1378,12 @@ impl Session {
         line: u32,
         character: u32,
     ) -> Result<RenameAnswer, QueryError> {
-        let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
+        let offset = convert::offset(
+            self.db.files(),
+            file,
+            lsp::Position { line, character },
+            self.encoding,
+        );
         let ranges = self.minted_ranges()?;
         let Some((name_span, target)) = self.target_at(file, offset, &ranges)? else {
             return self.unnamed_position_answer(file, offset, None);
@@ -1357,7 +1409,7 @@ impl Session {
                         "`self` is a language name; renaming is refused".to_owned(),
                     ));
                 }
-                let range = convert::range(self.db.files(), name_span);
+                let range = convert::range(self.db.files(), name_span, self.encoding);
                 Ok(RenameAnswer::Prepare(range, def.name.clone()))
             },
             Target::Local(bind) => {
@@ -1367,7 +1419,7 @@ impl Session {
                         "`self` is a language name; renaming is refused".to_owned(),
                     ));
                 }
-                let range = convert::range(self.db.files(), name_span);
+                let range = convert::range(self.db.files(), name_span, self.encoding);
                 Ok(RenameAnswer::Prepare(range, name))
             },
             Target::Method(id) => {
@@ -1379,7 +1431,7 @@ impl Session {
                             .to_owned(),
                     ));
                 }
-                let range = convert::range(self.db.files(), name_span);
+                let range = convert::range(self.db.files(), name_span, self.encoding);
                 Ok(RenameAnswer::Prepare(range, method.name.clone()))
             },
             Target::Methods(_) => Ok(RenameAnswer::Refused(
@@ -1405,7 +1457,12 @@ impl Session {
         character: u32,
         new_name: &str,
     ) -> Result<RenameAnswer, QueryError> {
-        let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
+        let offset = convert::offset(
+            self.db.files(),
+            file,
+            lsp::Position { line, character },
+            self.encoding,
+        );
         let ranges = self.minted_ranges()?;
         let Some((_, target)) = self.target_at(file, offset, &ranges)? else {
             return self.unnamed_position_answer(file, offset, Some(new_name));
@@ -1518,7 +1575,7 @@ impl Session {
                 .uri(span.file)
                 .expect("every span's file carries an open document");
             changes.entry(uri).or_default().push(lsp::TextEdit {
-                range: convert::range(files, span),
+                range: convert::range(files, span, self.encoding),
                 new_text: new_name.to_owned(),
             });
         }
@@ -1535,7 +1592,7 @@ impl Session {
         let Some(ast) = &parse.ast else {
             return Ok(Vec::new());
         };
-        Ok(convert::symbols(self.db.files(), ast))
+        Ok(convert::symbols(self.db.files(), ast, self.encoding))
     }
 
     /// The document's canonical-format whole-file edit, or an empty edit
@@ -1557,7 +1614,7 @@ impl Session {
         let edit = lsp::TextEdit {
             range: lsp::Range::new(
                 lsp::Position::new(0, 0),
-                convert::position(self.db.files(), file, len),
+                convert::position(self.db.files(), file, len, self.encoding),
             ),
             new_text: formatted,
         };
@@ -1588,7 +1645,12 @@ impl Session {
         let Some(ast) = &parse.ast else {
             return Ok(None);
         };
-        let offset = convert::offset(self.db.files(), file, lsp::Position { line, character });
+        let offset = convert::offset(
+            self.db.files(),
+            file,
+            lsp::Position { line, character },
+            self.encoding,
+        );
         // The typed character sits just behind the cursor on both
         // registered triggers, so the position and its left neighbor
         // name the region: the declaration containing the position
@@ -1638,8 +1700,8 @@ impl Session {
         let files = self.db.files();
         Ok(Some(vec![lsp::TextEdit {
             range: lsp::Range::new(
-                convert::position(files, file, start),
-                convert::position(files, file, end),
+                convert::position(files, file, start, self.encoding),
+                convert::position(files, file, end, self.encoding),
             ),
             new_text: new_text.to_owned(),
         }]))
@@ -1674,12 +1736,19 @@ impl Session {
         let fn_defs: FxHashSet<PackageDef> = analyzed.decls.fns.iter().map(|(id, _)| *id).collect();
         let frames = self.db.get::<ScopeIndex>(file)?.frames;
         self.token_walks += 1;
-        let stream = tokens::stream(self.db.files(), file, ast, &tokens::Inputs {
-            resolutions: &resolved.resolutions[index],
-            package: &resolved.package,
-            fn_defs: &fn_defs,
-            frames: &frames,
-        });
+        let encoding = self.encoding;
+        let stream = tokens::stream(
+            self.db.files(),
+            file,
+            ast,
+            &tokens::Inputs {
+                resolutions: &resolved.resolutions[index],
+                package: &resolved.package,
+                fn_defs: &fn_defs,
+                frames: &frames,
+            },
+            encoding,
+        );
         self.token_cache.insert(file, (revision, stream.clone()));
         Ok(stream)
     }

@@ -11,7 +11,11 @@
 //! whose first parameter names the receiver's type). Where no checked
 //! type answers — no unpoisoned entry, or the receiver narrowed to the
 //! empty type — the ordinary scope completion serves the position and
-//! nothing member-specific is guessed.
+//! nothing member-specific is guessed. This tier is candidate
+//! generation and ranking only: which member a written call selects is
+//! the checker's type-directed answer (the selection table the rename
+//! and signature-help faces read through the shared seam), and nothing
+//! here decides one — no member name is written at the dot yet.
 //!
 //! Type positions answer through the shared scope walk: every type
 //! node is one, the generic-argument brackets of a constructor
@@ -121,14 +125,35 @@ pub(crate) fn receiver_val(
 }
 
 /// The written expression spans of `file` ending exactly at `dot`: the
-/// receiver candidates one member position reads. The walk descends the
+/// receiver candidates one member position reads. The walk follows the
 /// parse tree's one branch to the offset — each level entering only the
 /// children whose span covers it — so the cost is the path's width,
 /// never the tree's. An empty answer names no written expression
 /// ending at the offset, and the caller serves the table's own pass.
 fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
     let mut out = Vec::new();
-    let covers = |span: Span| span.file == file && span.start <= dot && dot <= span.end;
+    branch_exprs(ast, file, dot, &mut |expr| {
+        let span = expr.span();
+        if span.file == file && span.end == dot {
+            out.push(span);
+        }
+    });
+    out
+}
+
+/// Follows the one branch of the expression tree that covers `at`,
+/// visiting every expression node on it, outermost first: each level
+/// enters only the children whose span covers the offset, so the cost
+/// is the path's width, never the tree's. The receiver-chain candidate
+/// walk ([`receiver_spans`]) and the signature-help call finder ride
+/// the same traversal with different predicates.
+pub(crate) fn branch_exprs<'a>(
+    ast: &'a Ast,
+    file: FileId,
+    at: u32,
+    visit: &mut dyn FnMut(&'a Expr),
+) {
+    let covers = |span: Span| span.file == file && span.start <= at && at <= span.end;
     for block in &ast.blocks {
         for item in &block.items {
             if !covers(item.span) {
@@ -137,7 +162,7 @@ fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
             match &item.kind {
                 ItemKind::Local(local) => {
                     if covers(local.init.span()) {
-                        descend(&local.init, file, dot, &covers, &mut out);
+                        branch(&local.init, file, at, &covers, visit);
                     }
                 },
                 // A bodied declaration's lambda rides its own block; a
@@ -146,7 +171,7 @@ fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
                     if let Some(body) = &f.body
                         && covers(body.span)
                     {
-                        descend_block(body, file, dot, &covers, &mut out);
+                        branch_block(body, file, at, &covers, visit);
                     }
                 },
                 ItemKind::Struct(decl) => {
@@ -154,7 +179,7 @@ fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
                         if let StructMember::Deinit { span, body } = member
                             && covers(*span)
                         {
-                            descend_block(body, file, dot, &covers, &mut out);
+                            branch_block(body, file, at, &covers, visit);
                         }
                     }
                 },
@@ -164,7 +189,7 @@ fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
                             && let Some(body) = &f.body
                             && covers(body.span)
                         {
-                            descend_block(body, file, dot, &covers, &mut out);
+                            branch_block(body, file, at, &covers, visit);
                         }
                     }
                 },
@@ -173,7 +198,7 @@ fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
                         if let Some(body) = &f.body
                             && covers(body.span)
                         {
-                            descend_block(body, file, dot, &covers, &mut out);
+                            branch_block(body, file, at, &covers, visit);
                         }
                     }
                 },
@@ -187,16 +212,15 @@ fn receiver_spans(ast: &Ast, file: FileId, dot: u32) -> Vec<Span> {
             }
         }
     }
-    out
 }
 
-/// One block's statements' expressions, the descent's statement level.
-fn descend_block(
-    block: &ds_parse::BlockExpr,
+/// One block's statements' expressions, the branch's statement level.
+fn branch_block<'a>(
+    block: &'a ds_parse::BlockExpr,
     file: FileId,
-    dot: u32,
+    at: u32,
     covers: &dyn Fn(Span) -> bool,
-    out: &mut Vec<Span>,
+    visit: &mut dyn FnMut(&'a Expr),
 ) {
     for stmt in &block.stmts {
         if !covers(stmt.span) {
@@ -205,40 +229,37 @@ fn descend_block(
         match &stmt.kind {
             ds_parse::StmtKind::Local(local) => {
                 if covers(local.init.span()) {
-                    descend(&local.init, file, dot, covers, out);
+                    branch(&local.init, file, at, covers, visit);
                 }
             },
             ds_parse::StmtKind::Fn(f) => {
                 if let Some(body) = &f.body
                     && covers(body.span)
                 {
-                    descend_block(body, file, dot, covers, out);
+                    branch_block(body, file, at, covers, visit);
                 }
             },
             ds_parse::StmtKind::Expr(expr) => {
                 if covers(expr.span()) {
-                    descend(expr, file, dot, covers, out);
+                    branch(expr, file, at, covers, visit);
                 }
             },
         }
     }
 }
 
-/// The expression-level descent: the node's own span joins the
-/// candidates when it ends at the offset, then the children whose spans
-/// cover it continue the walk — the receiver chain's inner spellings
-/// first at the answer, every branch the offset misses pruned.
-fn descend(
-    expr: &Expr,
+/// The expression-level descent: the node visits first, then the
+/// children whose spans cover the offset continue the walk — every
+/// branch the offset misses pruned.
+fn branch<'a>(
+    expr: &'a Expr,
     file: FileId,
-    dot: u32,
+    at: u32,
     covers: &dyn Fn(Span) -> bool,
-    out: &mut Vec<Span>,
+    visit: &mut dyn FnMut(&'a Expr),
 ) {
+    visit(expr);
     let span = expr.span();
-    if span.file == file && span.end == dot {
-        out.push(span);
-    }
     if !covers(span) {
         return;
     }
@@ -248,13 +269,13 @@ fn descend(
                 if let ds_parse::StrPart::Expr { span, expr } = part
                     && covers(*span)
                 {
-                    descend(expr, file, dot, covers, out);
+                    branch(expr, file, at, covers, visit);
                 }
             }
         },
         Expr::Lambda { body, .. } => {
             if covers(body.span()) {
-                descend(body, file, dot, covers, out);
+                branch(body, file, at, covers, visit);
             }
         },
         Expr::Struct { fields, .. } => {
@@ -262,20 +283,20 @@ fn descend(
                 if let Some(field) = field
                     && covers(field.span())
                 {
-                    descend(field, file, dot, covers, out);
+                    branch(field, file, at, covers, visit);
                 }
             }
         },
         Expr::Tuple { items, .. } | Expr::List { items, .. } => {
             for item in items {
                 if covers(item.span()) {
-                    descend(item, file, dot, covers, out);
+                    branch(item, file, at, covers, visit);
                 }
             }
         },
         Expr::Paren { inner, .. } => {
             if covers(inner.span()) {
-                descend(inner, file, dot, covers, out);
+                branch(inner, file, at, covers, visit);
             }
         },
         Expr::Call {
@@ -285,17 +306,17 @@ fn descend(
             ..
         } => {
             if covers(callee.span()) {
-                descend(callee, file, dot, covers, out);
+                branch(callee, file, at, covers, visit);
             }
             for arg in args {
                 if covers(arg.span) {
-                    descend(&arg.value, file, dot, covers, out);
+                    branch(&arg.value, file, at, covers, visit);
                 }
             }
             if let Some(trailing) = trailing
                 && covers(trailing.span())
             {
-                descend(trailing, file, dot, covers, out);
+                branch(trailing, file, at, covers, visit);
             }
         },
         Expr::Field { recv, .. }
@@ -305,27 +326,27 @@ fn descend(
         | Expr::Unary { expr: recv, .. }
         | Expr::Is { expr: recv, .. } => {
             if covers(recv.span()) {
-                descend(recv, file, dot, covers, out);
+                branch(recv, file, at, covers, visit);
             }
         },
         Expr::MapApply { key, value, .. } => {
             for inner in [key, value] {
                 if covers(inner.span()) {
-                    descend(inner, file, dot, covers, out);
+                    branch(inner, file, at, covers, visit);
                 }
             }
         },
         Expr::Binary { left, right, .. } | Expr::Assign { left, right, .. } => {
             for side in [left, right] {
                 if covers(side.span()) {
-                    descend(side, file, dot, covers, out);
+                    branch(side, file, at, covers, visit);
                 }
             }
         },
         Expr::Range { start, end, .. } => {
             for side in [start, end] {
                 if covers(side.span()) {
-                    descend(side, file, dot, covers, out);
+                    branch(side, file, at, covers, visit);
                 }
             }
         },
@@ -333,65 +354,65 @@ fn descend(
             cond, then, else_, ..
         } => {
             if covers(cond.span()) {
-                descend(cond, file, dot, covers, out);
+                branch(cond, file, at, covers, visit);
             }
             if covers(then.span) {
-                descend_block(then, file, dot, covers, out);
+                branch_block(then, file, at, covers, visit);
             }
             if let Some(else_) = else_
                 && covers(else_.span())
             {
-                descend(else_, file, dot, covers, out);
+                branch(else_, file, at, covers, visit);
             }
         },
         Expr::Match {
             scrutinee, arms, ..
         } => {
             if covers(scrutinee.span()) {
-                descend(scrutinee, file, dot, covers, out);
+                branch(scrutinee, file, at, covers, visit);
             }
             for arm in arms {
                 if let Some(guard) = &arm.guard
                     && covers(guard.span())
                 {
-                    descend(guard, file, dot, covers, out);
+                    branch(guard, file, at, covers, visit);
                 }
                 if covers(arm.body.span()) {
-                    descend(&arm.body, file, dot, covers, out);
+                    branch(&arm.body, file, at, covers, visit);
                 }
             }
         },
         Expr::While { cond, body, .. } => {
             if covers(cond.span()) {
-                descend(cond, file, dot, covers, out);
+                branch(cond, file, at, covers, visit);
             }
             if covers(body.span) {
-                descend_block(body, file, dot, covers, out);
+                branch_block(body, file, at, covers, visit);
             }
         },
         Expr::For { iter, body, .. } => {
             if covers(iter.span()) {
-                descend(iter, file, dot, covers, out);
+                branch(iter, file, at, covers, visit);
             }
             if covers(body.span()) {
-                descend(body, file, dot, covers, out);
+                branch(body, file, at, covers, visit);
             }
         },
         Expr::Return { expr: inner, .. } => {
             if let Some(inner) = inner
                 && covers(inner.span())
             {
-                descend(inner, file, dot, covers, out);
+                branch(inner, file, at, covers, visit);
             }
         },
         Expr::Nursery { body, .. } | Expr::Spawn { body, .. } | Expr::Defer { body, .. } => {
             if covers(body.span) {
-                descend_block(body, file, dot, covers, out);
+                branch_block(body, file, at, covers, visit);
             }
         },
         Expr::Block(block) => {
             if covers(block.span) {
-                descend_block(block, file, dot, covers, out);
+                branch_block(block, file, at, covers, visit);
             }
         },
         // Literals, paths, raw strings, fn types, and the leaf forms

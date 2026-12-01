@@ -23,13 +23,14 @@ use tower_lsp::{
         MarkupContent, MarkupKind, OneOf, PrepareRenameResponse, ReferenceParams, RenameOptions,
         RenameParams, SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions,
         SemanticTokensParams, SemanticTokensResult, SemanticTokensServerCapabilities,
-        ServerCapabilities, ServerInfo, TextDocumentPositionParams, TextDocumentSyncCapability,
-        TextDocumentSyncKind, TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
-        WorkDoneProgressOptions, WorkspaceEdit,
+        ServerCapabilities, ServerInfo, SignatureHelp, SignatureHelpOptions, SignatureHelpParams,
+        TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
+        TextDocumentSyncOptions, TextDocumentSyncSaveOptions, WorkDoneProgressOptions,
+        WorkspaceEdit,
     },
 };
 
-use crate::{RenameAnswer, Request, spawn_worker};
+use crate::{RenameAnswer, Request, convert, spawn_worker};
 
 /// The trailing window coalescing rapid change and save notifications:
 /// the memoized queries recompute at most once per window. Editor
@@ -240,9 +241,34 @@ fn internal(message: &str) -> jsonrpc::Error {
 
 #[tower_lsp::async_trait]
 impl LanguageServer for Backend {
-    async fn initialize(&self, _params: InitializeParams) -> jsonrpc::Result<InitializeResult> {
+    async fn initialize(&self, params: InitializeParams) -> jsonrpc::Result<InitializeResult> {
+        // The position encoding negotiates per the spec: the house spans
+        // are byte offsets, so UTF-8 is the native pick when the client
+        // offers it, UTF-16 the next (the protocol's own default), and
+        // UTF-32 the last. Nothing offered keeps the default — and the
+        // negotiated unit retunes the worker before any document opens.
+        let offered = params
+            .capabilities
+            .general
+            .and_then(|general| general.position_encodings)
+            .unwrap_or_default();
+        let encoding = [
+            convert::Encoding::Utf8,
+            convert::Encoding::Utf16,
+            convert::Encoding::Utf32,
+        ]
+        .into_iter()
+        .find(|encoding| {
+            offered
+                .iter()
+                .any(|kind| convert::Encoding::from_lsp(kind) == Some(*encoding))
+        })
+        .unwrap_or_default();
+        self.call(|reply| Request::Negotiate { encoding, reply })
+            .await?;
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
+                position_encoding: Some(encoding.to_lsp()),
                 // Incremental sync: a change notification's ranged edits
                 // splice into the held document, a rangeless change
                 // replaces it whole, and save notifications ride the
@@ -270,6 +296,13 @@ impl LanguageServer for Backend {
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(vec![".".to_owned()]),
                     ..CompletionOptions::default()
+                }),
+                // An argument's opening paren and each comma re-show the
+                // call's face: the signature moves as the cursor moves.
+                signature_help_provider: Some(SignatureHelpOptions {
+                    trigger_characters: Some(vec!["(".to_owned(), ",".to_owned()]),
+                    retrigger_characters: Some(vec![",".to_owned()]),
+                    work_done_progress_options: WorkDoneProgressOptions::default(),
                 }),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 document_formatting_provider: Some(OneOf::Left(true)),
@@ -348,8 +381,17 @@ impl LanguageServer for Backend {
             changes: params.content_changes,
             reply,
         });
-        if edited.await.is_err() {
-            return;
+        // A refused change is the client's own claim about the shared
+        // document gone wrong (a range past the text it believes we
+        // hold); silence would leave the copies desynced behind the
+        // user's back, so the refusal surfaces on the client's face.
+        if let Err(error) = edited.await {
+            self.client
+                .show_message(
+                    lsp::MessageType::ERROR,
+                    format!("the change was refused: {error}"),
+                )
+                .await;
         }
         drop(changes);
         self.schedule_publish(&uri, Some(doc.version)).await;
@@ -446,6 +488,24 @@ impl LanguageServer for Backend {
             })
             .await?;
         Ok(Some(CompletionResponse::Array(items)))
+    }
+
+    async fn signature_help(
+        &self,
+        params: SignatureHelpParams,
+    ) -> jsonrpc::Result<Option<SignatureHelp>> {
+        let doc = params.text_document_position_params.text_document;
+        let pos = params.text_document_position_params.position;
+        let Some(path) = Self::path_of(&doc.uri) else {
+            return Ok(None);
+        };
+        self.call(move |reply| Request::SignatureHelp {
+            path,
+            line: pos.line,
+            character: pos.character,
+            reply,
+        })
+        .await
     }
 
     async fn references(

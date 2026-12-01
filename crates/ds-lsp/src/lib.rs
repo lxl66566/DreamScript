@@ -16,10 +16,20 @@
 //!
 //! # Capabilities of this slice
 //!
-//! Incremental synchronization (a change notification's ranged edits
-//! spliced into the held document through the LSP UTF-16 position
-//! columns, a rangeless change replacing the whole text, so full-text
-//! clients ride the same path), diagnostics from the package-grain query
+//! Incremental synchronization over the position encoding the
+//! handshake negotiates (UTF-8 — the house spans' native unit — when
+//! the client offers it, UTF-16 the spec's default otherwise, UTF-32
+//! accepted last; the worker retunes before any document opens, and
+//! every fold names the negotiated unit; a change notification's
+//! ranged edits splice into the held document through in-range
+//! positions alone — a range past the document's lines or a line's
+//! columns refuses loudly, a `window/showMessage` error naming the
+//! claim, because a clamped splice desyncs the server's copy
+//! permanently behind the client's back, while a rangeless change
+//! replaces the whole text so full-text clients ride the same path and
+//! the request positions keep the clamping fold, so a stale client's
+//! question still answers),
+//! diagnostics from the package-grain query
 //! values (parse, resolve, check, linearity, platform classes) published
 //! on open and on the trailing edge of a short debounce window after
 //! change and save, hover over the checked expression types rendered
@@ -82,20 +92,24 @@
 //!   the receiver (the tightest expression ending at the dot): a trailing dot on a document the
 //!   parse refuses, a poisoned receiver, or a type narrowed to empty falls back to the ordinary
 //!   scope answer and names no member. UFCS candidates match the first parameter's written head
-//!   name against the receiver's atoms (no argument unification). Plain items carry label and kind
-//!   only; a skeleton item adds its snippet insert text, answers behind a typed keyword prefix
-//!   alone (never on the empty prefix, never at a member or type position), and only where its
-//!   probe-decided site makes the expansion parse — a document broken beyond the prefix answers
-//!   none. Auto-import serves a bare-name or type position behind an unresolved typed prefix alone
-//!   (never at a member position, never on the empty prefix): the exported ambient members and the
-//!   `@std` package's own members (the tree's sources, the same export gate) whose names
-//!   prefix-match carry the edit that merges into a plain existing `@std` row or inserts a fresh
-//!   one grouped with the file's imports — private and `pub(pkg)` names never offered. The
-//!   production registration is the session composition (the run path's implicit-resolution shape),
-//!   so the migrated faces are visible anyway and their edit is the forward-compatible spelling,
-//!   while the data-shaped members join the answer as their own items the way a core-shaped
-//!   registration (a declaring graph's) serves them — the session runs no link pass, so a
-//!   data-shaped member's row keeps its validation in the graph's compile.
+//!   name against the receiver's atoms (no argument unification) — completion's tier is candidate
+//!   generation and ranking over not-yet-written calls, never selection: which member a written
+//!   call selects is the checker's recorded answer, and signature help and rename read it through
+//!   the one shared seam. A ranged didChange whose bounds sit past the document refuses (never
+//!   clamps): the server's copy and the client's have diverged, and the error surfaces over
+//!   `window/showMessage`. Plain items carry label and kind only; a skeleton item adds its snippet
+//!   insert text, answers behind a typed keyword prefix alone (never on the empty prefix, never at
+//!   a member or type position), and only where its probe-decided site makes the expansion parse —
+//!   a document broken beyond the prefix answers none. Auto-import serves a bare-name or type
+//!   position behind an unresolved typed prefix alone (never at a member position, never on the
+//!   empty prefix): the exported ambient members and the `@std` package's own members (the tree's
+//!   sources, the same export gate) whose names prefix-match carry the edit that merges into a
+//!   plain existing `@std` row or inserts a fresh one grouped with the file's imports — private and
+//!   `pub(pkg)` names never offered. The production registration is the session composition (the
+//!   run path's implicit-resolution shape), so the migrated faces are visible anyway and their edit
+//!   is the forward-compatible spelling, while the data-shaped members join the answer as their own
+//!   items the way a core-shaped registration (a declaring graph's) serves them — the session runs
+//!   no link pass, so a data-shaped member's row keeps its validation in the graph's compile.
 //! * Rename is a plain identifier substitution over the target's declaration and the uses the
 //!   resolution table recorded — no formatting, and no comment or string awareness (comments and
 //!   strings sit outside every recorded span by construction). A derive's synthesized occurrences
@@ -149,6 +163,7 @@ mod convert;
 mod features;
 mod server;
 mod session;
+mod signature;
 mod tokens;
 mod walk;
 
@@ -159,7 +174,7 @@ use std::{
 };
 
 use anyhow::Result;
-use ds_check::{DefId as PackageDef, MethodId};
+use ds_check::{Analyzed, DefId as PackageDef, MethodId};
 use ds_diag::{FileId, Span};
 use session::*;
 use tokio::sync::oneshot;
@@ -360,6 +375,19 @@ enum Request {
         path: PathBuf,
         reply: Reply<Vec<lsp::SemanticToken>>,
     },
+    /// The signature help the position's call answers.
+    SignatureHelp {
+        path: PathBuf,
+        line: u32,
+        character: u32,
+        reply: Reply<Option<lsp::SignatureHelp>>,
+    },
+    /// The position encoding the handshake negotiated: set once, before
+    /// any document opens, so every later fold speaks one unit.
+    Negotiate {
+        encoding: convert::Encoding,
+        reply: Reply<()>,
+    },
     /// The worker drops the database and answers; the thread then exits.
     Shutdown { reply: Reply<()> },
 }
@@ -391,6 +419,35 @@ enum RenameAnswer {
     Edit(lsp::WorkspaceEdit),
     /// A refusal carrying its message.
     Refused(String),
+}
+
+/// The member a dot-call's callee names: the checker's recorded
+/// type-directed selection at the callee's use span, else the candidate
+/// union it declined to settle (the call failed its own check). One
+/// policy for every consumer — the protocol layer never re-decides a
+/// selection the checker already answered, so a new selection rule
+/// lands here alone.
+#[derive(Debug)]
+pub(crate) enum MemberSelection {
+    /// The checker's pick.
+    Selected(MethodId),
+    /// No pick: every candidate the call's name had, the failure face
+    /// the rename refuses and the signature help renders whole.
+    Union(Vec<MethodId>),
+}
+
+/// The checker's answer for one dot-call: its recorded selection at the
+/// callee's use span when the type-directed pass settled, the candidate
+/// union when it did not.
+pub(crate) fn member_selection(
+    analyzed: &Analyzed,
+    use_span: Span,
+    candidates: &[MethodId],
+) -> MemberSelection {
+    match analyzed.checked.method_selections.get(&use_span) {
+        Some(&method) => MemberSelection::Selected(method),
+        None => MemberSelection::Union(candidates.to_vec()),
+    }
 }
 
 /// Spawns the engine's worker thread and returns its command channel.
@@ -634,6 +691,28 @@ fn handle(request: Request, session: &mut Session) {
                             .map_err(|error| error.to_string())
                     },
                 )
+            });
+            reply.send(answer).ok();
+        },
+        Request::SignatureHelp {
+            path,
+            line,
+            character,
+            reply,
+        } => {
+            let answer = guarded(move || {
+                session.file(&path).map_or(Ok(None), |file| {
+                    session
+                        .signature_help(file, line, character)
+                        .map_err(|error| error.to_string())
+                })
+            });
+            reply.send(answer).ok();
+        },
+        Request::Negotiate { encoding, reply } => {
+            let answer = guarded(move || {
+                session.negotiate(encoding);
+                Ok(())
             });
             reply.send(answer).ok();
         },
@@ -1334,7 +1413,7 @@ mod tests {
         assert!(session.uri(first).is_none(), "its answers left with it");
         // The last registration stands, and the evicted path re-opens
         // onto a new file id.
-        let last = format!("d{:04}.ds", session::DOCS_CAP);
+        let last = format!("d{DOCS_CAP:04}.ds");
         assert!(session.file(Path::new(&last)).is_some());
         let again = open(&mut session, "d0000.ds", "const zero = 0\n");
         assert_ne!(again, first, "a fresh registration mints a new id");
@@ -3045,8 +3124,10 @@ mod tests {
         let files = session.db.files();
         let mut out = files.source(file).to_owned();
         for edit in edits.iter().rev() {
-            let start = convert::offset(files, file, edit.range.start) as usize;
-            let end = convert::offset(files, file, edit.range.end) as usize;
+            let start =
+                convert::offset(files, file, edit.range.start, convert::Encoding::Utf16) as usize;
+            let end =
+                convert::offset(files, file, edit.range.end, convert::Encoding::Utf16) as usize;
             out.replace_range(start..end, &edit.new_text);
         }
         out

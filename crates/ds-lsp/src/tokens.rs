@@ -158,12 +158,14 @@ pub(crate) struct Inputs<'a> {
     pub frames: &'a [ScopeFrame],
 }
 
-/// The delta-encoded whole-document token stream.
+/// The delta-encoded whole-document token stream, columns and lengths
+/// in the negotiated encoding's unit.
 pub(crate) fn stream(
     files: &Files,
     file: FileId,
     ast: &Ast,
     inputs: &Inputs<'_>,
+    enc: convert::Encoding,
 ) -> Vec<lsp::SemanticToken> {
     let source = files.source(file);
     let mut locals = FxHashMap::default();
@@ -187,7 +189,7 @@ pub(crate) fn stream(
     // Doc runs ride twice (the attachment slot and the leading trivia), so
     // identical spans collapse; no two distinct classes ever share a span.
     raw.dedup_by_key(|token| (token.start, token.len));
-    encode(files, file, source, &raw)
+    encode(files, file, source, &raw, enc)
 }
 
 /// One token before encoding: byte start, byte length, class, bits.
@@ -198,24 +200,27 @@ struct Raw {
     mods: u32,
 }
 
-/// Sorts by span and delta-encodes: line and UTF-16 character deltas
-/// against the previous token, lengths in UTF-16 units clamped to the
-/// start line (a block comment spanning lines ends at its first line's
-/// end).
-fn encode(files: &Files, file: FileId, source: &str, raw: &[Raw]) -> Vec<lsp::SemanticToken> {
+/// Sorts by span and delta-encodes: line and column deltas against the
+/// previous token, lengths in the negotiated encoding's units clamped to
+/// the start line (a block comment spanning lines ends at its first
+/// line's end).
+fn encode(
+    files: &Files,
+    file: FileId,
+    source: &str,
+    raw: &[Raw],
+    enc: convert::Encoding,
+) -> Vec<lsp::SemanticToken> {
     let mut out = Vec::with_capacity(raw.len());
     let mut last_line = 0;
     let mut last_char = 0;
     for token in raw {
-        let start = convert::position(files, file, token.start);
+        let start = convert::position(files, file, token.start, enc);
         // The length stops at the start line's end: the protocol carries
         // one line's run per token.
         let line = files.line_span(file, files.location(file, token.start).line);
         let end = (token.start + token.len).min(line.end);
-        let units: u32 = source[token.start as usize..end as usize]
-            .chars()
-            .map(|ch| u32::try_from(ch.len_utf16()).expect("a UTF-16 length fits u32"))
-            .sum();
+        let units = convert::span_units(source, token.start, end, enc);
         let delta_line = start.line - last_line;
         let delta_char =
             if delta_line == 0 { start.character - last_char } else { start.character };

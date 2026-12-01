@@ -71,6 +71,11 @@ pub(super) struct Session {
     /// carries no package graph, so an import-bound def resolves
     /// nothing).
     pub(super) linked: SurfaceProvider,
+    /// The position encoding the handshake negotiated: the column unit
+    /// every client position speaks, folded at the protocol boundary
+    /// alone. The worker starts on the protocol's default (UTF-16) and
+    /// the initialize handler retunes it before any document opens.
+    pub(super) encoding: convert::Encoding,
 }
 
 impl Session {
@@ -120,7 +125,15 @@ impl Session {
             token_cache: FxHashMap::default(),
             token_walks: 0,
             linked,
+            encoding: convert::Encoding::default(),
         }
+    }
+
+    /// Retunes the position encoding the handshake negotiated. The
+    /// protocol orders `initialize` before every other message, so no
+    /// document or position has moved yet.
+    pub(super) fn negotiate(&mut self, encoding: convert::Encoding) {
+        self.encoding = encoding;
     }
 
     /// The file id of an open (or once-opened) document.
@@ -210,7 +223,8 @@ impl Session {
                 // offsets fold against it and no second line index is
                 // built per change.
                 Some(range) => {
-                    let (start, end) = convert::change_bounds(self.db.files(), file, range)?;
+                    let (start, end) =
+                        convert::change_bounds(self.db.files(), file, range, self.encoding)?;
                     convert::splice(self.db.files().source(file), start, end, &change.text)
                 },
                 None => change.text.clone(),
@@ -228,7 +242,11 @@ impl Session {
     /// diagnostics carry no label here and drop out), sorted by range.
     pub(super) fn diagnostics(&mut self, file: FileId) -> Result<Vec<lsp::Diagnostic>, QueryError> {
         let Self {
-            db, docs, by_file, ..
+            db,
+            docs,
+            by_file,
+            encoding,
+            ..
         } = self;
         let uri_of = |file: FileId| -> Option<lsp::Url> {
             by_file
@@ -252,7 +270,7 @@ impl Session {
             .chain(platform.diags.iter())
             .chain(pooled.diags.iter())
         {
-            if let Some(mapped) = convert::diagnostic(db.files(), &uri_of, diag, file) {
+            if let Some(mapped) = convert::diagnostic(db.files(), *encoding, &uri_of, diag, file) {
                 out.push(mapped);
             }
         }
