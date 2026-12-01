@@ -543,14 +543,14 @@ pub(crate) struct SchedState {
     /// answer — the resume-shaped point a nursery cancel delivers at.
     pub(crate) cancels: Vec<FiberId>,
     /// The reactor poll's event buffer, the scheduler's own scratch:
-    /// the capacity the poll grew stays across the wait loop's rounds
+    /// the capacity the poll grew stays across the wait loop's passes
     /// and calls, so a busy session's poll writes into the buffer it
-    /// already owns instead of growing a fresh vector every round.
+    /// already owns instead of growing a fresh vector every pass.
     pub(crate) poll_events: Vec<TokenEvent>,
     /// How many standing waits hold a registered IO handle: the wait
-    /// loop's one-word answer to whether the poll owns the round,
+    /// loop's one-word answer to whether the poll owns the pass,
     /// maintained at the register, finish, cancel, and re-arm doors
-    /// instead of a per-round scan over the whole wait table.
+    /// instead of a per-pass scan over the whole wait table.
     pub(crate) io_interests: usize,
 }
 
@@ -618,7 +618,7 @@ impl SchedState {
     /// in deadline order. The pop is where stale entries leave: a
     /// token whose wait already left the table (woken or cancelled by
     /// another door first) drops here, and so does an entry a later
-    /// arm superseded — a re-armed wait records its new deadline on
+    /// arm replaced — a re-armed wait records its new deadline on
     /// its row, so an entry predating the recorded one is the old
     /// arm's leftover and never fires.
     pub(crate) fn pop_expired(&mut self, now: Instant) -> Vec<u64> {
@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(sched.next_deadline(), None);
     }
 
-    /// A re-armed wait's superseded entry never fires: the row records
+    /// A re-armed wait's replaced entry never fires: the row records
     /// the newer deadline and the pop drops the entry predating it, so
     /// the deadline the row keeps is the only one the executor sees.
     #[test]

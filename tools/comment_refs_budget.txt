@@ -6,9 +6,9 @@
 # instead of denying them. A count may fall but never rise: a pass that
 # removes the words lowers its line in the same change.
 
-landed 69
-retired 167
-per-the 53
+landed 68
+retired 162
+per-the 52
 the-record 47
 the-contract 25
-round 278
+round 262

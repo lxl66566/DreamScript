@@ -1,3 +1,4 @@
+#[cfg(target_os = "linux")]
 use std::net::TcpStream;
 
 /// The raw OS socket binding of the parked connect: libc's own symbols — `socket`,

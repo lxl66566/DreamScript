@@ -646,7 +646,7 @@ impl Vm {
                     // the hup takes the arm beside the read bit: a peer's
                     // reset reports ERR/HUP with no direction bit set, and
                     // a dropped wake on a level-triggered interest would
-                    // spin every poll round to the deadline's fake timeout
+                    // spin every poll cycle to the deadline's fake timeout
                     // — the attempt below answers the reset itself
                     let Some(event) = ready.filter(|event| event.read || event.hup) else {
                         return;
@@ -675,7 +675,7 @@ impl Vm {
                     // the hup takes the arm beside the write bit: a peer's
                     // reset reports ERR/HUP with no direction bit set, and
                     // a dropped wake on a level-triggered interest would
-                    // spin every poll round to the deadline's fake timeout
+                    // spin every poll cycle to the deadline's fake timeout
                     // — the attempt below answers the reset itself
                     if !ready.is_some_and(|event| event.write || event.hup) {
                         return;

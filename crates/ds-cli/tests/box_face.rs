@@ -5,7 +5,7 @@
 //! freeing) and over a surviving holder (a copy), compares and shows
 //! through the held value, and dies with the wrapper's deinit firing
 //! while the branch cascade frees the tree. The refusal legs pin the
-//! classes the round keeps: the cyclic-field refusal refusing at the
+//! classes the suite keeps: the cyclic-field refusal refusing at the
 //! check for the spellings without `box` (the run never lowers it), a guarded union member refusing
 //! the hook fact at the lowering, a claimed held value's unbox refusing under a
 //! surviving receiver at the check (the container itself being
@@ -133,7 +133,7 @@ fn the_claimed_held_value_fires_once_per_death_door() {
 
 /// A guarded union member refuses the construction at the lowering:
 /// the box's hook fact names one flat payload span, so a guarded union
-/// payload keeps the refusal until the box's own guarded round — the
+/// payload keeps the refusal until the box's own guarded pass — the
 /// channel send's guarded stamp owns the encoding (the check stays
 /// clean, the refusal is the lowerer's own).
 #[test]

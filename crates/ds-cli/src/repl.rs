@@ -15,10 +15,10 @@
 //! keeps naming its function. A declaration submission still inserts
 //! ahead of `main` and shifts the table, but a synthesized lambda's
 //! name keys by its mint ordinal inside the enclosing body — the plan
-//! replays the ordinal on every round — so the swap's staged-word
+//! replays the ordinal on every replan — so the swap's staged-word
 //! re-check finds the same name plus layout at the moved index and
-//! re-keys in place, and a declaration round installs exactly like a
-//! statement round. An expression submission lowers as
+//! re-keys in place, and a declaration installs exactly like a
+//! statement. An expression submission lowers as
 //! the initializer
 //! of one synthesized answer binding (`const __repl_ans = (<it>)`)
 //! followed by the binding's name as the tail: the wrapper keeps every

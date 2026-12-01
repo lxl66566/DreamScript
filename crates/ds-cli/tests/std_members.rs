@@ -357,7 +357,7 @@ fn a_std_declared_root_refuses_bare_strings_and_runs_the_members() {
     fs::remove_dir_all(&linked).expect("the temp tree removes");
 }
 
-/// The FP combinator round's program text: the fold/zip pair,
+/// The FP combinator suite's program text: the fold/zip pair,
 /// `enumerate`, the slice pair, and `scan` at the list's member tier
 /// (the pair's own generic clause solving from the initial value and
 /// the paired list), the element values and the empty, shorter-side,
@@ -487,7 +487,7 @@ fn a_std_declared_root_serves_the_combinator_member_and_refuses_the_retired_spel
     fs::remove_dir_all(&linked).expect("the temp tree removes");
 }
 
-/// The generic count's free spelling retired behind the `coll_len`
+/// The generic count's free spelling lives behind the `coll_len`
 /// seam: a bare `len` call refuses as an unknown name whose
 /// did-you-mean spells the member form, the member spelling runs over
 /// the core unchanged, and a user `fn len` declares and runs beside

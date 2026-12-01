@@ -21,6 +21,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+use ds_vm::platform::OP_HTTPS_GET;
 use ds_vm::{
     Const, ConstFuncRef, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
     abi::{
@@ -31,8 +33,8 @@ use ds_vm::{
     assemble,
     native::PLATFORM_IO_OK,
     platform::{
-        OP_HTTPS_GET, OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_LISTEN, OP_NET_LISTENER_CLOSE,
-        OP_NET_RECV, OP_NET_SEND, Platform,
+        OP_NET_ACCEPT_TLS, OP_NET_CLOSE, OP_NET_LISTEN, OP_NET_LISTENER_CLOSE, OP_NET_RECV,
+        OP_NET_SEND, Platform,
     },
 };
 
@@ -246,6 +248,7 @@ fn serve_tls() -> FunctionDef {
 /// failure.
 ///
 /// Slots: [host, port, response, lid, conn, t, request, tag, payload].
+#[cfg(target_os = "linux")]
 fn serve_tls_two() -> FunctionDef {
     def(
         "serve_tls_two",
@@ -426,6 +429,7 @@ fn accept_tls_payload() -> FunctionDef {
 /// `(url: string) -> string`: the client fiber's https fetch — the
 /// tls capability's own op, its answer the response body or the
 /// net_err message.
+#[cfg(target_os = "linux")]
 fn fetch(name: &str) -> FunctionDef {
     FunctionDef {
         name: name.into(),

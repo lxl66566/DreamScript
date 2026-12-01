@@ -9,6 +9,11 @@
 //! unbounded park through the real host's default bound (3s) instead.
 //! Hermetic: loopback port-0 binds, no external network.
 
+// The suite is the Linux host's own: the signalfd door, the kill
+// extern, and the 128+signum die split live only there, so other
+// platforms compile none of it.
+#![cfg(target_os = "linux")]
+
 use std::{
     env, fs,
     io::{BufRead, BufReader},
@@ -21,7 +26,6 @@ use std::{
 
 mod support;
 
-#[cfg(target_os = "linux")]
 use std::process::ExitStatus;
 
 fn ds() -> Command {

@@ -16,7 +16,7 @@
 //! child never runs and the next install clears the recycled
 //! slots); one session pins the lambda-then-declaration order (both
 //! orders install: the synthesized lambda's name keys by its mint
-//! ordinal, so a declaration shifting the table no longer renames the
+//! ordinal, so a declaration shifting the table cannot rename the
 //! staged word's function) and the banner's effect-row note.
 
 use std::{env, process::Command};
@@ -639,6 +639,7 @@ fn a_loop_rollovers_replaced_values_fire_like_a_fresh_run() {
 
 /// One line event off a piped child's stdout: a detached reader thread
 /// per pipe, so the assertions never block on a quiet pipe.
+#[cfg(target_os = "linux")]
 fn line_channel(pipe: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

@@ -9,7 +9,8 @@
 //! The answer comes from the platform C library's local-time row for
 //! the timestamp: glibc's `localtime_r` field `tm_gmtoff` (exact over
 //! the tz database the host carries, historical rules included), the
-//! Windows UCRT pair `localtime_s`/`gmtime_s` with the field
+//! Windows UCRT pair's exported core `_localtime64_s`/`_gmtime64_s`
+//! (the header inlines `localtime_s`/`gmtime_s` ride) with the field
 //! difference (the registry rules the CRT reads, exact for the
 //! machine's own zone but blind to historical rule changes the
 //! database-backed unix answer carries). Both spellings read the
@@ -151,32 +152,28 @@ mod imp {
         tail: [u64; 2],
     }
 
-    // the OS binding, the reactor's own no-dependency shape: the UCRT
-    // pair, both writing the caller's row and answering zero on
-    // success (the C11 Annex K argument order)
+    // the OS binding, the reactor's own no-dependency shape: the
+    // UCRT pair's exported core (the header `localtime_s`/`gmtime_s`
+    // inlines call exactly these), both writing the caller's row and
+    // answering zero on success, the time word a writable pointer
     unsafe extern "C" {
-        fn localtime_s(tm: *mut Tm, time: *const i64) -> c_int;
-        fn gmtime_s(tm: *mut Tm, time: *const i64) -> c_int;
+        fn _localtime64_s(tm: *mut Tm, time: *mut i64) -> c_int;
+        fn _gmtime64_s(tm: *mut Tm, time: *mut i64) -> c_int;
     }
 
     /// Reads the row pair and diffs the fields: the true day distance
     /// is exactly -1, 0, or 1 (offsets stay under a day), so a year
     /// wrap's ±364/365 field difference clamps to its sign — the
     /// classic portable spelling over the standard rows alone.
-    pub(super) fn local_offset(t: i64) -> i64 {
+    pub(super) fn local_offset(mut t: i64) -> i64 {
         let mut local = blank();
         let mut utc = blank();
-        let ok_local = unsafe { localtime_s(&raw mut local, &raw const t) };
-        let ok_utc = unsafe { gmtime_s(&raw mut utc, &raw const t) };
+        let ok_local = unsafe { _localtime64_s(&raw mut local, &raw mut t) };
+        let ok_utc = unsafe { _gmtime64_s(&raw mut utc, &raw mut t) };
         if ok_local != 0 || ok_utc != 0 {
             return 0;
         }
-        let mut days = local.yday - utc.yday;
-        if days > 1 {
-            days = 1;
-        } else if days < -1 {
-            days = -1;
-        }
+        let days = (local.yday - utc.yday).clamp(-1, 1);
         i64::from(days) * 86_400
             + i64::from(local.hour - utc.hour) * 3_600
             + i64::from(local.min - utc.min) * 60

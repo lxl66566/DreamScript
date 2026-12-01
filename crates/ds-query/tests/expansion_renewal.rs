@@ -43,7 +43,7 @@ fn analyzed_key() -> QueryKey {
     QueryKey::Analyzed(PackageId::new(0))
 }
 
-/// Drives the whole package family once, the editor's diagnostics round.
+/// Drives the whole package family once, the editor's diagnostics pass.
 fn drive(db: &mut Db) {
     let _ = db.get::<Resolve>(PackageId::new(0)).unwrap();
     let _ = db.get::<CheckedPackage>(PackageId::new(0)).unwrap();

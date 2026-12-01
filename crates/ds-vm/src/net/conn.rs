@@ -108,6 +108,10 @@ impl Default for Connections {
     }
 }
 
+// The staged machines' wake, cancel, and handle rows keep their receiver for
+// the Linux driver's tables; the non-linux twins answer the fixed refusal
+// without touching them.
+#[allow(clippy::unused_self)]
 impl Connections {
     /// Bounds every blocking net wait from now on (connect, read, write).
     pub(crate) fn set_timeout(&mut self, timeout: Duration) {
@@ -325,9 +329,7 @@ impl Connections {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawSocket;
-            Some(crate::reactor::IoHandle(
-                u64::try_from(stream.as_raw_socket()).ok()?,
-            ))
+            Some(crate::reactor::IoHandle(stream.as_raw_socket()))
         }
         #[cfg(not(any(unix, windows)))]
         {

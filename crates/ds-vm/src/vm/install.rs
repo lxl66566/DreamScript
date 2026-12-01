@@ -189,8 +189,8 @@ impl Vm {
     /// passes — the synthesized names key by the mint ordinal and
     /// survive a table reorder, the dispatch translating the site to
     /// the named position. A dropped name refuses — with one carve-out:
-    /// the swapped module's OWN retiring rows carry sites whose index
-    /// reads that row's index space, and the dispatch translates those
+    /// the swapped module's OWN swapped-out rows carry sites whose
+    /// index reads that row's index space, and the dispatch translates those
     /// through the identity the row records, so a synthesized spelling
     /// that a rename or an edit displaced passes exactly when its
     /// content identity survives — body plus capture set hashing equal
@@ -301,7 +301,7 @@ impl Vm {
                     // run's would, so layout never gates the swap here
                     // (unlike a staged callable WORD, whose re-check judges
                     // name plus layout). The one dropped name that passes
-                    // is the swapped module's own retiring row's
+                    // is the swapped module's own swapped-out row's
                     // displaced synthesized spelling whose content
                     // identity survived — the dispatch translates the
                     // site through the row's recorded identity, so the

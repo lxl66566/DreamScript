@@ -115,7 +115,7 @@
 //!   strings sit outside every recorded span by construction). A derive's synthesized occurrences
 //!   never edit: the mint allocates its spans inside the attributed declaration's own bytes, and a
 //!   recorded position inside that range carrying none of the declaration's written identifier and
-//!   type spans is minted source (the contract `written_use_spans` exposes), dropped from rename
+//!   type spans is minted source (the guarantee `written_use_spans` exposes), dropped from rename
 //!   and references alike; every emitted rename edit is asserted to slice the old name whole. A
 //!   member's edit set covers its own declaration, each of its trait's impl members, its qualified
 //!   `Trait::f` uses, and every dot-call whose checker-recorded type-directed selection names it (a
@@ -1424,7 +1424,6 @@ mod tests {
     /// fields, the inherent impl's member fns, and the UFCS free fns
     /// whose first parameter takes the receiver's type.
     #[test]
-
     fn completion_answers_members_of_a_struct_receiver() {
         let mut session = Session::new();
         let file = open(

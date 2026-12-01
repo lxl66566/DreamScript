@@ -189,6 +189,9 @@ mod imp {
         /// Hands the VM the stop flag the helper flips: the blocking
         /// accept poll reads it between rounds and answers the
         /// shutdown trap — the reactor-less twin of the signalfd wake.
+        // arm keeps the Result shape the shared caller's `?` rides
+        // across the platform twins; the flag handoff cannot fail.
+        #[allow(clippy::unnecessary_wraps)]
         pub fn arm(&self, vm: &mut ds_vm::Vm) -> Result<()> {
             vm.set_shutdown_flag(Arc::clone(&self.stop));
             Ok(())
@@ -230,6 +233,12 @@ mod imp {
     /// The console-control handler: the control event flips the stop
     /// flag and reports the event handled — the default disposition
     /// (process death) never fires.
+    ///
+    /// # Safety
+    ///
+    /// The OS calls the handler on an arbitrary thread with the event
+    /// code; the flag's relaxed store is the handler's only touch, so
+    /// the callback holds no reentrancy or unwind contract.
     unsafe extern "system" fn handler(_event: c_int) -> c_int {
         let flag = FLAG.load(Ordering::Relaxed);
         if !flag.is_null() {
@@ -256,7 +265,7 @@ mod imp {
             // the leaked flag lives for the process's lifetime; the
             // handler reads the pointer, never dereferences past it
             FLAG.store(
-                Arc::into_raw(Arc::clone(&stop)) as *mut AtomicBool,
+                Arc::into_raw(Arc::clone(&stop)).cast_mut(),
                 Ordering::Relaxed,
             );
             // SAFETY: the handler is a plain fn; registration is the
@@ -273,6 +282,9 @@ mod imp {
         /// Hands the VM the stop flag the handler flips: the blocking
         /// accept poll reads it between rounds and answers the
         /// shutdown trap — the reactor-less twin of the signalfd wake.
+        // arm keeps the Result shape the shared caller's `?` rides
+        // across the platform twins; the flag handoff cannot fail.
+        #[allow(clippy::unnecessary_wraps)]
         pub fn arm(&self, vm: &mut ds_vm::Vm) -> Result<()> {
             vm.set_shutdown_flag(Arc::clone(&self.stop));
             Ok(())

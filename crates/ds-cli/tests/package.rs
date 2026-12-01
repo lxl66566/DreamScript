@@ -6627,7 +6627,7 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
 /// over a plain script (the alias annotating a map construction, the
 /// optional-field record constructing and reading through the presence
 /// tag), the ambient const `urls` keeps the honest value-side boundary
-/// (the name resolves bare, a value use refusing at the M3 contract),
+/// (the name resolves bare, a value use refusing at lowering),
 /// the opaque name binds while its value uses keep the local spelling's
 /// lowering refusal, the @std path segments are real member selectors (a
 /// segment the bundle does not carry refusing), the warm run serves root
@@ -6674,7 +6674,7 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     assert_eq!(out, expected, "the migrated shapes answer end to end");
 
     // the ambient const's honest boundary: the name resolves bare under
-    // the merged ambient, and a value use refuses at the M3 contract
+    // the merged ambient, and a value use refuses at lowering
     // (the ambient's data values never lower)
     let urls_script = script_dir.join("urls.ds");
     fs::write(

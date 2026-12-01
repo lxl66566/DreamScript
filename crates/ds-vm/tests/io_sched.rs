@@ -705,7 +705,7 @@ fn a_hup_only_wake_completes_the_parked_recv() {
     let mut vm = scheduled_vm(vec![connect_def(), recv_child_def()]);
     vm.set_net_timeout(Duration::from_secs(10));
     let (conn, peer) = connect(&mut vm, &listener, &addr);
-    // the swap rides the injectable seam: the connect landed under the
+    // the swap rides the injectable seam: the connect ran under the
     // real driver, the recv parks under the mock's hup
     vm.install_reactor(Box::new(HupOnly { token: None }));
     let resetter = thread::spawn(move || {

@@ -489,7 +489,7 @@ impl FileResolver<'_> {
                 "list_len" | "coll_len" => "xs.len()",
                 "list_concat" => "xs.concat(ys)",
                 "map_len" => "m.len()",
-                // the retired free spellings: each seam carries its
+                // each free spelling lives behind its
                 // owning face's prefix, the member spelling the form the
                 // user wants
                 "list_cons" => "xs.cons(x)",
@@ -1754,7 +1754,7 @@ impl FileResolver<'_> {
 
     fn unknown_name(&mut self, name: &Ident, candidates: Vec<String>) {
         // A bare spelling the member tier alone carries: the free seam
-        // retired behind its owning face's prefix, so the member form
+        // lives behind its owning face's prefix, so the member form
         // is the spelling the user wants. The membership read keeps the
         // note truthful — a name no member of this package carries
         // falls to the nearest-candidate search below.
@@ -1810,8 +1810,8 @@ impl FileResolver<'_> {
         names
     }
 }
-/// The member-tier spellings a bare name may reach for: the retired
-/// free spellings (their seams behind owning-face prefixes now) and
+/// The member-tier spellings a bare name may reach for: the free
+/// spellings behind owning-face prefixes and
 /// the members that never had a free one. The unknown-name note spells
 /// the receiver form; the membership read gates the note's
 /// truthfulness, so a stale row only ever costs a missed note.

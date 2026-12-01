@@ -381,7 +381,7 @@ impl Inotify {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::time::Duration;
 
@@ -395,7 +395,6 @@ mod tests {
     /// watched file's edit, atomic replace, and deletion signal, and a
     /// neighbor's edits stay quiet.
     #[test]
-    #[cfg(target_os = "linux")]
     fn the_script_signal_gates_on_the_file_and_its_replaces() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let file = dir.path().join("prog.ds");
@@ -420,7 +419,6 @@ mod tests {
     /// the root counts, and a subdirectory created after the start
     /// joins with its own members.
     #[test]
-    #[cfg(target_os = "linux")]
     fn the_tree_signal_grows_with_new_subdirectories() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let nested = dir.path().join("nested");
@@ -443,7 +441,6 @@ mod tests {
     /// every window until its path returns, and the returned tree is
     /// watched again — never worse than the poll twin.
     #[test]
-    #[cfg(target_os = "linux")]
     fn a_deleted_directory_degrades_and_rewatches_on_return() {
         let dir = tempfile::tempdir().expect("a temp dir");
         let leaf = dir.path().join("leaf");

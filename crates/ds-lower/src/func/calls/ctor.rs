@@ -509,7 +509,7 @@ impl<'a> FnLower<'a, '_, '_> {
             // the hook fact names one flat payload span: a tuple's
             // per-element claim anchors inside the span, and a guarded
             // union payload keeps the refusal until the box's own
-            // guarded round (the channel send's guarded stamp owns the
+            // guarded pass (the channel send's guarded stamp owns the
             // encoding)
             let guarded_payload = self.members(incoming.ty).len() > 1
                 || matches!(&*self.shapes.shape(incoming.ty)?, Shape::Tuple(_))

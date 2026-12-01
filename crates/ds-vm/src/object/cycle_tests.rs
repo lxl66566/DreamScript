@@ -1,7 +1,7 @@
 //! The cycle collector's store-level suite: buffered candidates over
 //! nonzero decs, the shadow-count pass, the garbage-set cascade, and the
 //! witnesses that keep survivors alive. Every pass is forced through the
-//! real trigger's cadence (`SCAN_ALLOCATIONS` alloc-and-dec rounds of a
+//! real trigger's cadence (`SCAN_ALLOCATIONS` alloc-and-dec iterations of a
 //! fresh string, whose unique deaths register nothing, after the
 //! episode's own registrations armed the gate), so the tests pin the
 //! same cadence production runs.

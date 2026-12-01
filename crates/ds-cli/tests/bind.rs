@@ -190,6 +190,27 @@ const ROOT_SOURCE: &str = concat!(
     "}\n",
 );
 
+/// Rewrites the cdylib's machine field — ELF's `e_machine`, PE's COFF
+/// `Machine` — to a foreign architecture: the file stays well-formed
+/// enough to install and hash, the host loader alone refuses it.
+fn wrong_target_machine(blob: &mut [u8]) {
+    // ELF: the machine halfword at offset 18, an unassigned value
+    #[cfg(unix)]
+    blob[18..20].copy_from_slice(&[0xfe, 0xde]);
+    // PE: the DOS header names its PE offset, the COFF `Machine` field
+    // four bytes past the signature; ARM64 answers a wrong-but-real
+    // architecture the x64 loader refuses
+    #[cfg(windows)]
+    {
+        let pe = u32::from_le_bytes(
+            blob[0x3c..0x40]
+                .try_into()
+                .expect("the DOS header names its PE offset"),
+        ) as usize;
+        blob[pe + 4..pe + 6].copy_from_slice(&0xaa64u16.to_le_bytes());
+    }
+}
+
 /// The root's manifest, pinning the fixture library under [artifacts].
 fn root_manifest(artifact: Hash128) -> String {
     format!(
@@ -914,7 +935,7 @@ fn a_consuming_handle_parameter_hands_the_resource_over() {
 
 /// Runs the binary with the run-cache debug observable on, answering
 /// the exit code: a written main's int verdict is the code its answer
-/// names, so the repin round pins both the taken path and the verdict.
+/// names, so the repin pass pins both the taken path and the verdict.
 fn ds_traced(cache: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_ds"))
         .env("DS_CACHE", cache)
@@ -1257,12 +1278,12 @@ fn a_manifest_without_a_host_row_refuses_before_any_compile() {
 #[test]
 fn a_wrong_target_blob_keeps_the_bind_refusal_with_the_host_hint() {
     let work = temp_dir("wrong-blob");
-    // the real cdylib with its e_machine field corrupted: the export
-    // table still enumerates (the compile reads bytes, not the loader),
-    // while the host loader refuses the file — a wrong-target blob that
-    // reaches the loader
+    // the real cdylib with its machine field set to a foreign
+    // architecture: the export table still enumerates (the compile
+    // reads bytes, not the loader), while the host loader refuses the
+    // file — a wrong-target blob that reaches the loader
     let mut blob = build_fixture(&work);
-    blob[18..20].copy_from_slice(&[0xfe, 0xde]);
+    wrong_target_machine(&mut blob);
     let identity = ds_pkg::artifact_content_hash(&blob);
     let root = work.join("root");
     fs::create_dir_all(&root).expect("the root dir creates");

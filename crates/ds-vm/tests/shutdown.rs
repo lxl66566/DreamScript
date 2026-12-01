@@ -166,7 +166,7 @@ fn trap_child_def() -> FunctionDef {
 
 /// `() -> int`: the pure compute spinner — one taken backward branch per
 /// iteration and no park anywhere, so no wheel, no pump and no blocking
-/// twin's poll round ever meets it. The never-parking loop the review's
+/// twin's poll cycle ever meets it. The never-parking loop the review's
 /// evidence named.
 fn spin_looper_def() -> FunctionDef {
     def("spin_looper", &[I64, Raw], 0, 0, vec![Const::I64(42)], &[
@@ -504,7 +504,7 @@ fn the_blocking_twins_stop_flag_answers_the_shutdown_trap() {
 
 /// The preset flag cuts the never-parking compute loop at its taken
 /// back edge: the quanta observation loads the blocking twin's door
-/// mid-drive — no park, no poll round — and the cut is the standing
+/// mid-drive — no park, no poll cycle — and the cut is the standing
 /// cancel cut, the sentinel answer, the observation recorded. The
 /// budget is the pin's own regression bound: a drive that misses the
 /// observation burns the fuel and answers `OutOfFuel`, a clear failure,

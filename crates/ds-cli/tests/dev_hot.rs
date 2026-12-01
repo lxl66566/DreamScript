@@ -335,7 +335,7 @@ const PAD: &str = "fn pad(n: int) -> int {\n  return 999\n}\n";
 /// staged lambda's mint-ordinal name replays, so the name-plus-layout
 /// judge finds the moved function and the staged word re-keys onto its
 /// edited body (`x * 2` to `x * 10`) — the ordinary body edit a kept
-/// named fn takes, the interrupted round continuing on the new body. A
+/// named fn takes, the interrupted run continuing on the new body. A
 /// reload that drops the staged function still refuses (the pin two
 /// fixtures down).
 #[test]
@@ -458,7 +458,7 @@ fn a_rekeyed_reorder_takes_so_the_follow_up_edit_lands() {
     assert_eq!(dev.line(), "4");
     assert_eq!(dev.line(), "6");
     // the follow-up edits the lambda's body at its moved position: it
-    // installs only over the reordered version, and the next round
+    // installs only over the reordered version, and the next reload
     // answers 4 * 10 — 8 (4 * 2 on the kept v1) is the refused-swap
     // world the re-key rules out
     swap_source(&prog, &v3).expect("the follow-up edit writes");

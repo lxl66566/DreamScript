@@ -113,9 +113,9 @@ def test_allow_list() -> None:
     assert ccr._allowed("crates/ds-cli/src/doc.rs", "doc-path", "docs/en/")
     assert ccr._allowed("crates/ds-cli/tests/doc.rs", "doc-path", "docs/en/")
     assert not ccr._allowed("crates/ds-cli/src/lib.rs", "doc-path", "docs/en/")
-    assert ccr._allowed("crates/ds-vm/src/tz.rs", "rule-id", "C11")
-    assert not ccr._allowed("crates/ds-vm/src/tz.rs", "rule-id", "H5")
-    assert not ccr._allowed("crates/ds-vm/src/other.rs", "rule-id", "C11")
+    assert ccr._allowed("crates/ds-diag/src/lib.rs", "narration", "no longer usable")
+    assert not ccr._allowed("crates/ds-diag/src/lib.rs", "narration", "no longer valid")
+    assert not ccr._allowed("crates/ds-vm/src/tz.rs", "narration", "no longer usable")
     print("ok: allow-list")
 
 

@@ -241,7 +241,7 @@ impl OutputSink {
 
     /// Flushes stdout when it is the process's: the entry duty of every
     /// input-reading native, so a prompt `print`ed without a trailing
-    /// newline sits in the line buffer no longer than the read's own
+    /// newline sits in the line buffer only until the read's own
     /// approach — the interactive `print("name: ")` then `read_line()`
     /// shape reaches the terminal before the read parks the process on
     /// stdin. The captured sink holds nothing to flush, and print itself

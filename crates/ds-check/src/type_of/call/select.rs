@@ -2105,7 +2105,7 @@ impl Bodies<'_> {
                     // The unannotated handler maps the receiver's
                     // failure-family face: the ambient taxonomy is the one
                     // error side the checker can name without a written
-                    // annotation, and the contract (`fn(e) -> e2`) replaces
+                    // annotation, and the signature (`fn(e) -> e2`) replaces
                     // exactly that face, the value members surviving into
                     // the answer beside the handler's own result. Reading
                     // the handler's answer against the receiver (the kept

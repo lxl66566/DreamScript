@@ -127,8 +127,8 @@ pub enum LoadError {
     /// table drops (a kept name translates to its moved position, a
     /// dropped synthesized name passing only when its content identity
     /// survives against exactly one incoming candidate), since the
-    /// site's code is immutable and a retiring row's site translates at
-    /// dispatch — so installing would silently
+    /// site's code is immutable and a swapped-out row's site translates
+    /// at dispatch — so installing would silently
     /// route every live frame's next direct call into whatever function
     /// now holds the index. The refusal keeps the installed version
     /// running, the same contract the staged-word refusal answers.

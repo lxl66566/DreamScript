@@ -179,10 +179,9 @@ const PROC_WAIT_POLL: Duration = Duration::from_millis(10);
 /// pipes (every unix) and `pidfd_open` for the exit interest (Linux)
 /// — libc's own symbols over no crate, the epoll driver's
 /// OS-own-symbols precedent (`crate::net`'s raw_sock the same
-/// discipline). The parked twins are the linux reactor's own this
-/// round; a non-linux host keeps the blocking twins under any
-/// reactor, its read twins sharing the non-blocking flip for their
-/// poll rounds.
+/// discipline). The parked twins are the linux reactor's own; a
+/// non-linux host keeps the blocking twins under any reactor, its
+/// read twins sharing the non-blocking flip for their poll cycles.
 #[cfg(unix)]
 mod raw_proc {
     use std::{
@@ -291,6 +290,7 @@ pub(crate) struct Procs {
     /// pipes own no portable non-blocking shape, so the flag flips on
     /// Linux alone — any other host keeps the blocking twins under
     /// whatever reactor it installs.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     parking: bool,
     /// The parked rows' wait bound ([`PROC_PARK_TIMEOUT`] the
     /// default), the blocking twin's own unbounded wait restated as
@@ -356,6 +356,7 @@ impl Procs {
     }
 
     /// Whether the blocking rows park (a Linux reactor stands).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn parking(&self) -> bool {
         self.parking
     }
@@ -415,7 +416,7 @@ impl Procs {
     /// the platform's own ([`pipe_read`]): Linux keeps the one
     /// blocking read it always answered (its parked twin owns the
     /// interruptible shape), elsewhere the read polls on the wait
-    /// twin's bounded rounds and the host's stop flag cuts a quiet
+    /// twin's bounded cycles and the host's stop flag cuts a quiet
     /// child's wait with the shutdown marker.
     pub(crate) fn read(&mut self, pid: i64, max: usize) -> std::io::Result<Vec<u8>> {
         let stopped = Arc::clone(&self.stop);
@@ -652,8 +653,8 @@ impl Procs {
 /// platform's own blocking discipline: Linux answers the one bare
 /// blocking read it always did (a reactor-installing host parks the
 /// rows instead); off-Linux the read is the wait twin's switchable
-/// polling, so a quiet child pins the calling thread no longer than
-/// one poll round and a flipped stop flag cuts the wait with the
+/// polling, so a quiet child pins the calling thread for at most
+/// one poll interval and a flipped stop flag cuts the wait with the
 /// `Interrupted` marker the caller maps to the shutdown trap. An
 /// empty answer keeps its meaning on every platform: the pipe's
 /// orderly end.
@@ -676,8 +677,9 @@ fn pipe_read<R: Read>(
 /// The unix twin: the pipe flips non-blocking (the flag living on the
 /// open file description, the flip idempotent, the parked twin's own
 /// discipline), a would-block then checking the stop flag and
-/// sleeping one [`PROC_WAIT_POLL`] round — mid-flight data lands
-/// within one round, a quiet child no longer blocks unboundedly.
+/// sleeping one [`PROC_WAIT_POLL`] interval — mid-flight data lands
+/// within one interval, a quiet child blocks each read at most one
+/// interval.
 #[cfg(all(unix, not(target_os = "linux")))]
 fn pipe_read<R: Read + std::os::fd::AsRawFd>(
     reader: &mut R,
@@ -720,20 +722,16 @@ fn pipe_read<R: Read + std::os::windows::io::AsRawHandle>(
         let peeked = raw_pipe::peek(reader.as_raw_handle(), &mut avail);
         if peeked && avail == 0 {
             // nothing buffered and the pipe alive: the stop seam and
-            // the poll round, the wait twin's own discipline
+            // the poll cycle, the wait twin's own discipline
             if stopped.load(Ordering::Relaxed) {
                 return Err(std::io::Error::new(ErrorKind::Interrupted, "host shutdown"));
             }
             std::thread::sleep(PROC_WAIT_POLL);
             continue;
         }
-        match reader.read(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                return Ok(buf);
-            },
-            Err(err) => return Err(err),
-        }
+        let n = reader.read(&mut buf)?;
+        buf.truncate(n);
+        return Ok(buf);
     }
 }
 
@@ -917,15 +915,15 @@ fn read_step(
     pid: i64,
     max: i64,
     pipe: ProcPipe,
-) -> NativeResult {
+) -> Result<NativeResult, Trap> {
     let op = pipe.op_name();
     if max < 1 {
-        return io_err(
+        return Ok(io_err(
             heaps,
             op,
             &pid.to_string(),
             &std::io::Error::other("max_bytes must be positive"),
-        );
+        ));
     }
     let max = usize::try_from(max).unwrap_or(PROC_CAP).min(PROC_CAP);
     #[cfg(target_os = "linux")]
@@ -935,11 +933,13 @@ fn read_step(
         // the wait over the pipe's own readability, the process face's
         // bound the deadline)
         return match out.procs().try_read(pid, pipe, max) {
-            crate::net::NetAttempt::Done(Ok(bytes)) => read_answer(heaps, op, pid, bytes),
-            crate::net::NetAttempt::Done(Err(err)) => io_err(heaps, op, &pid.to_string(), &err),
+            crate::net::NetAttempt::Done(Ok(bytes)) => Ok(read_answer(heaps, op, pid, bytes)),
+            crate::net::NetAttempt::Done(Err(err)) => Ok(io_err(heaps, op, &pid.to_string(), &err)),
             crate::net::NetAttempt::Park => {
                 let deadline = std::time::Instant::now() + out.procs().timeout();
-                NativeResult::Park(crate::sched::WorldWait::proc_read(pid, pipe, max, deadline))
+                Ok(NativeResult::Park(crate::sched::WorldWait::proc_read(
+                    pid, pipe, max, deadline,
+                )))
             },
         };
     }
@@ -948,13 +948,13 @@ fn read_step(
         ProcPipe::Err => out.procs().read_err(pid, max),
     };
     match bytes {
-        Ok(bytes) => read_answer(heaps, op, pid, bytes),
-        // the polling twins' stop-flag marker between rounds: the
+        Ok(bytes) => Ok(read_answer(heaps, op, pid, bytes)),
+        // the polling twins' stop-flag marker between cycles: the
         // shutdown trap exactly the wait twin's own cut (the linux
         // bare read keeps its shape untouched)
         #[cfg(not(target_os = "linux"))]
-        Err(err) if err.kind() == ErrorKind::Interrupted => return Err(Trap::Shutdown),
-        Err(err) => io_err(heaps, op, &pid.to_string(), &err),
+        Err(err) if err.kind() == ErrorKind::Interrupted => Err(Trap::Shutdown),
+        Err(err) => Ok(io_err(heaps, op, &pid.to_string(), &err)),
     }
 }
 
@@ -968,13 +968,13 @@ pub(crate) fn proc_read_fn(
     out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    Ok(read_step(
+    read_step(
         heaps,
         out,
         i64_arg(args, 0)?,
         i64_arg(args, 1)?,
         ProcPipe::Out,
-    ))
+    )
 }
 
 /// `proc_wait(pid) -> int | io_err`: waits for the child and answers
@@ -1055,13 +1055,13 @@ pub(crate) fn proc_read_err_fn(
     out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    Ok(read_step(
+    read_step(
         heaps,
         out,
         i64_arg(args, 0)?,
         i64_arg(args, 1)?,
         ProcPipe::Err,
-    ))
+    )
 }
 
 /// `proc_try_wait(pid) -> int | none`: the child's exit status under

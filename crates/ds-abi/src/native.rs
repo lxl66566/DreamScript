@@ -491,8 +491,8 @@ pub const BUILTIN_REF_DEREF: u32 = 120;
 /// hand a claimed value's words out with no claim to carry.
 pub const BUILTIN_BOX_READ: u32 = 121;
 /// `to_float(n: int) -> float` — the int width's float read: the f64 word the conversion itself
-/// picks (the nearest double; magnitudes past 2^53 round, the semantics of the i64-to-f64
-/// conversion), never failing.
+/// picks (the nearest double; magnitudes past 2^53 lose their low bits, the semantics of the
+/// i64-to-f64 conversion), never failing.
 pub const BUILTIN_TO_FLOAT: u32 = 122;
 /// `to_int(x: float) -> int | none` — the float width's int read: the value truncated toward
 /// zero under the ok discriminant, none for NaN and for magnitudes at or past the 2^63 edge

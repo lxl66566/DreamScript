@@ -8,7 +8,7 @@
 //! moved position (a staged callable VALUE re-keys by name plus layout
 //! the same way) and the parked frame's next call picks up the moved
 //! function's code, while a dropped name refuses — executable CODE never
-//! calls a vanished identity. A retiring frame's post-swap KCONST mint
+//! calls a vanished identity. A pre-swap frame's post-swap KCONST mint
 //! translates its own pool's index into the current table, and a dying
 //! frame's teardown hook drives through its own version row.
 

@@ -214,7 +214,7 @@ impl TypeFact {
     /// fact, so the per-def facts derive together over an eligible set
     /// that starts at every candidate and shrinks until stable — a pair
     /// of structs naming each other through container words co-derives
-    /// in one round, while an inline cycle never stabilizes and keeps
+    /// in one pass, while an inline cycle never stabilizes and keeps
     /// its refusal. A Named reference may also name a type a `pub
     /// import` row re-exports, whose fact the origin package already
     /// derived — no co-derivation, only the row's same-member gate. The

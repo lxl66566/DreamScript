@@ -531,7 +531,7 @@ pub struct Vm {
     /// console-control handler's): a clone kept beside the sink's own
     /// copies so the drive's quanta observation reads the door
     /// mid-drive, the blocking twins keeping theirs for their poll
-    /// rounds.
+    /// cycles.
     shutdown_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Whether the host registered the shutdown interest
     /// ([`Vm::watch_shutdown`]): the drive's quanta observation drains
@@ -825,7 +825,7 @@ impl Vm {
     /// blocking natives, so its own signal helper — a sigwait thread, a
     /// console-control handler — flips this flag and both readers cut
     /// with it, the blocking twins' poll rows (the bounded accept, the
-    /// unbounded proc wait) between rounds and the dispatch loop's
+    /// unbounded proc wait) between cycles and the dispatch loop's
     /// quanta observation mid-drive, the drive answering
     /// [`Trap::Shutdown`] exactly the reactor path's outcome. The host
     /// keeps its clone; the engine decides nothing.
@@ -1056,7 +1056,7 @@ impl Vm {
     /// at the dispatch loop's existing quanta cadence (beside the
     /// deadline poll, at the taken back edge and the CALLT transfer): a
     /// pure compute loop reaches no parked wait and no blocking twin's
-    /// poll round, so this is the one point its drive can see the event
+    /// poll cycle, so this is the one point its drive can see the event
     /// through. With no door armed it is two tested booleans; with the
     /// flag door armed it is one relaxed load per quanta; with the
     /// reactor door armed it is the drain's zero-timeout poll every

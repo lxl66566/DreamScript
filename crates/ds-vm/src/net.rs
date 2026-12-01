@@ -200,6 +200,7 @@ pub(crate) enum ConnectWake {
     /// The row's stage still waits: `watch` names the direction the
     /// next wake watches (the resolve stage's eventfd readability,
     /// the connect stage's writability).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Pending { watch: crate::reactor::Direction },
     /// The connect answered: the registered handle on success, the
     /// failure otherwise.
@@ -214,6 +215,7 @@ pub(crate) enum ConnectWake {
 pub(crate) enum FetchWake {
     /// The machine advanced as far as the readiness took it; `watch`
     /// names the direction the next step waits on.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Pending { watch: crate::reactor::Direction },
     /// The exchange answered: the parsed response, or the failure (the
     /// transport closed either way).
@@ -230,6 +232,7 @@ pub(crate) enum FetchWake {
 pub(crate) enum AcceptWake {
     /// The machine advanced as far as the readiness took it; `watch`
     /// names the direction the next step waits on.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Pending { watch: crate::reactor::Direction },
     /// The handshake answered: the registered connection on success,
     /// the failure otherwise.
@@ -435,9 +438,7 @@ impl Listeners {
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawSocket;
-            Some(crate::reactor::IoHandle(
-                u64::try_from(listener.as_raw_socket()).ok()?,
-            ))
+            Some(crate::reactor::IoHandle(listener.as_raw_socket()))
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -482,12 +483,14 @@ fn unknown_listener(lid: i64) -> io::Error {
 
 /// The "unknown fetch" error: a parked exchange's row is gone (its
 /// wait already ended through another door).
+#[cfg(target_os = "linux")]
 fn unknown_fetch(fetch: i64) -> io::Error {
     io::Error::other(format!("unknown fetch {fetch}"))
 }
 
 /// The "unknown accept" error: a parked accept-tls machine's row is
 /// gone (its wait already ended through another door).
+#[cfg(target_os = "linux")]
 fn unknown_accept(accept: i64) -> io::Error {
     io::Error::other(format!("unknown accept {accept}"))
 }
@@ -1198,7 +1201,7 @@ pub(crate) fn http_get_fn(
 }
 
 /// The plain exchange a scheme-split URL rest names: open the bounded
-/// TCP connection, run the one request/response round, answer the
+/// TCP connection, run the one request/response exchange, answer the
 /// parsed record.
 fn plain_fetch(out: &mut OutputSink, rest: &str) -> Result<HttpResponse, io::Error> {
     let (host, port, authority, path) = split_target(rest).map_err(io::Error::other)?;

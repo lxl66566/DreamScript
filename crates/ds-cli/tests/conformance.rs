@@ -825,7 +825,7 @@ flags:
 /// package runs under `ds test`, and the native binding runs over a
 /// package whose manifest pins a C-ABI fixture the test builds itself.
 ///
-/// the directory sync round: the whole-tree mirror, the scratch sweep,
+/// the directory sync program: the whole-tree mirror, the scratch sweep,
 /// the converged second sync, and the final report
 #[test]
 fn the_directory_sync_program_mirrors_cleans_and_reports() {
@@ -922,7 +922,7 @@ fn the_format_conversion_program_round_trips_json_and_csv() {
 }
 
 /// the build script over the four-package graph: the unknown-dep
-/// refusal, and the three staleness rounds (nothing cached, the app
+/// refusal, and the three staleness builds (nothing cached, the app
 /// edit alone, the core edit rebuilding the dependents)
 #[test]
 fn the_build_script_program_stamps_and_rebuilds_by_content() {

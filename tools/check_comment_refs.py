@@ -90,12 +90,6 @@ ALLOWED = (
         "reason": "the drift test reads the dumper's output files from disk",
     },
     {
-        "path": "crates/ds-vm/src/tz.rs",
-        "rule": "rule-id",
-        "match": "C11",
-        "reason": "C standard Annex K argument order, an external spec",
-    },
-    {
         "path": "crates/ds-diag/src/lib.rs",
         "rule": "narration",
         "match": "no longer usable",

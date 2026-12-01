@@ -906,9 +906,9 @@ fn assemble(
 ///
 /// The worklist walks the change front: a node whose value moved wakes
 /// only its dependents (the edges into it), so a deep chain costs one
-/// pass down the chain instead of a whole-table rescan per round. The
-/// least fixpoint is order-independent, so the answer matches the
-/// round-based walk it replaced.
+/// pass down the chain instead of a whole-table rescan per step. The
+/// least fixpoint is order-independent, so the answer is exact
+/// whatever wake order the front moves in.
 fn solve(graph: &FxHashMap<Node, Info>) -> FxHashMap<Node, (EffectRow, u8)> {
     let mut solved: FxHashMap<Node, (EffectRow, u8)> = graph
         .iter()

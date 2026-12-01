@@ -406,7 +406,7 @@ fn the_blocking_read_answers_the_orderly_end_with_the_empty_string() {
 
 /// The read row answers a quiet child's mid-flight write with the
 /// written bytes: on the polling twins the write lands within one
-/// round, on Linux the one blocking read wakes on the data the same
+/// poll cycle, on Linux the one blocking read wakes on the data the same
 /// way — the semantics the polling never bends.
 #[test]
 fn the_blocking_read_answers_the_childs_write() {
@@ -422,7 +422,7 @@ fn the_blocking_read_answers_the_childs_write() {
 
 /// A flipped stop flag cuts a blocked read within one poll interval —
 /// the polling twins' own pin (off-Linux the read polls the pipe on
-/// the wait twin's bounded rounds; Linux's bare read and parked twin
+/// the wait twin's bounded cycles; Linux's bare read and parked twin
 /// own their shapes there, so this pin lives with the polling twins).
 /// The cut is not a drain: the child still runs, the close kills it
 /// clean.

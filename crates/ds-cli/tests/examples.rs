@@ -176,7 +176,7 @@ fn files_round_trip_runs_through_the_success_typed_read() {
     // every fallible leg rides the ambient's io_err union: the write's
     // `is` narrowing and the size's `?` extraction stay silent on the
     // success path while the read's `.err` handler extracts at run
-    // level; the read-back line proves the write leg landed before the
+    // level; the read-back line proves the write leg completed before the
     // read, the file itself going to the OS temp directory (the
     // guarded dir only isolating the no-TMPDIR fallback) with the
     // example's closing remove cleaning it up

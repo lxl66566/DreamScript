@@ -58,7 +58,7 @@ pub fn bind(args: &BindArgs) -> Result<()> {
             args.target.display()
         );
     };
-    // the same store the install landed in: the run path's open already
+    // the same store the install wrote into: the run path's open already
     // resolved the cache root, so the root answers here too
     let root = ds_pkg::store::cache_root().ok_or_else(|| {
         anyhow!("no cache root resolves ($DS_CACHE unset, no user cache directory)")
