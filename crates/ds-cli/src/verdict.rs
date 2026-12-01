@@ -286,24 +286,31 @@ fn family_atoms(analyzed: &Analyzed, ambient_files: usize) -> HashMap<TypeId, us
 }
 
 /// One analyzed compile's per-entry verdicts, keyed by the callable's
-/// name over its solved return type: every non-ambient top-level
-/// callable binding with a solved fn type, resolved against the lowered
-/// module's tag rows. Entries whose name holds no row (a hand-built
-/// module, a generic the table cannot solve) stay data at the drive.
+/// name over its solved return type: every own-member top-level
+/// callable binding with a solved fn type — the ambient's definitions
+/// and the linked import surfaces' member texts never run as entries —
+/// resolved against the lowered module's tag rows. Entries whose name
+/// holds no row (a hand-built module, a generic the table cannot solve)
+/// stay data at the drive.
 pub(crate) fn classify(
     analyzed: &Analyzed,
     ambient_files: usize,
+    member_files: usize,
     tags: &[MemberTag],
 ) -> BTreeMap<String, EntryVerdict> {
     let universe = &analyzed.decls.universe;
     let unit = universe.tuple_lookup(&[]);
     let int = universe.atom_by_name("int");
     let families = family_atoms(analyzed, ambient_files);
+    let own_band = ambient_files + member_files;
     let mut map = BTreeMap::new();
     for (def, ty) in &analyzed.checked.def_types {
         let declared = analyzed.package.def(*def);
-        if (declared.span.file.as_u32() as usize) < ambient_files {
-            continue; // the ambient's own definitions never run as entries
+        let file = declared.span.file.as_u32() as usize;
+        if file < ambient_files || file >= own_band {
+            // the ambient's definitions and the linked surfaces' member
+            // texts sit outside the entry session's own member band
+            continue;
         }
         let [atom] = universe.members(*ty) else {
             continue; // a callable's fn type is a single-atom set

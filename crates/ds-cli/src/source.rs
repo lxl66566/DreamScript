@@ -1079,7 +1079,7 @@ fn compile_text(
         lowered.carried_default_bodies(),
     );
     let verdicts = if inputs.main_required {
-        crate::verdict::classify(&analyzed, ambient_files, lowered.tags())
+        crate::verdict::classify(&analyzed, ambient_files, members.len(), lowered.tags())
     } else {
         crate::verdict::EntryVerdicts::new()
     };
