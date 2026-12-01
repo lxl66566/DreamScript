@@ -620,8 +620,8 @@ fn copyable_window_parameters_flow_out_freely() {
         "pub tag string\n",
         "pub trait Copyable { }\n",
         "pub fn id(s: string) -> string { s }\n",
-        "pub extern fn len (s: string) -> int\n",
-        "pub fn both(s: string) -> int { len(s) + len(s) }\n",
+        "pub extern fn coll_len (s: string) -> int\n",
+        "pub fn both(s: string) -> int { coll_len(s) + coll_len(s) }\n",
     );
     let (checked, lin) = check(source);
     assert!(checked.diags.is_empty(), "{:#?}", checked.diags);

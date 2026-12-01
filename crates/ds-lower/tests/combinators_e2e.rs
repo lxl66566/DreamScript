@@ -230,23 +230,24 @@ tag bool
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
-extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
-extern fn len[t] (xs: t) -> int
+extern fn str_concat (a: string, b: string) -> string
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn list_filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
+extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> int {
   var words = [\"alpha\", \"beta\", \"gamma\"]
   var i = 0
   var seen = 0
   while i < 25 {
-    const shouted = map(words, (w: string) => concat(w, \"!\"))
-    const same = map(words, (w: string) => w)
-    const short = filter(words, (w: string) => len(w) < 5)
-    const joined = reduce(shouted, \"\", (a: string, b: string) => concat(a, b))
-    const spread = reduce(words, \"\", (a: string, b: string) => concat(a, b))
-    seen += len(shouted) + len(same) + len(short) + len(joined) + len(spread)
+    const shouted = list_map(words, (w: string) => str_concat(w, \"!\"))
+    const same = list_map(words, (w: string) => w)
+    const short = list_filter(words, (w: string) => coll_len(w) < 5)
+    const joined = list_reduce(shouted, \"\", (a: string, b: string) => str_concat(a, b))
+    const spread = list_reduce(words, \"\", (a: string, b: string) => str_concat(a, b))
+    seen += coll_len(shouted) + coll_len(same) + coll_len(short) + coll_len(joined) + \
+                          coll_len(spread)
     i += 1
   }
   println(\"seen ${seen}\")
@@ -359,15 +360,15 @@ fn a_non_root_combinator_tail_lowers_in_place() {
     let source = "
 tag int
 struct list[t]
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn len[t] (xs: t) -> int
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn coll_len[t] (xs: t) -> int
 
 fn shout(xs: list[int]) -> list[int] {
-  map(xs, (x: int) => x * 2)
+  list_map(xs, (x: int) => x * 2)
 }
 
 fn main() -> int {
-  len(shout([1, 2]))
+  coll_len(shout([1, 2]))
 }";
     let (mut vm, lowered) = run_inline("non_root_combinator_tail", source);
     assert_eq!(
@@ -391,10 +392,10 @@ fn a_root_generic_tail_transfers_through_calltg() {
     let source = "
 tag int
 tag string
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> int {
-  len(\"four\")
+  coll_len(\"four\")
 }";
     let (mut vm, lowered) = run_inline("root_generic_tail", source);
     assert_eq!(
@@ -443,22 +444,22 @@ tag bool
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
-extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
-extern fn len[t] (xs: t) -> int
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn list_filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
+extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> int {
   const bias = 10
   const suffix = \"!\"
-  const mapped = map([1, 2], (x: int) => x + bias)
-  println(\"mapped ${len(mapped)}\")
-  const kept = filter([1, 2, 3, 4], (x: int) => x + bias > 12)
-  println(\"kept ${len(kept)}\")
-  const folded = reduce(mapped, 0, (a: int, b: int) => a + b + bias)
+  const mapped = list_map([1, 2], (x: int) => x + bias)
+  println(\"mapped ${coll_len(mapped)}\")
+  const kept = list_filter([1, 2, 3, 4], (x: int) => x + bias > 12)
+  println(\"kept ${coll_len(kept)}\")
+  const folded = list_reduce(mapped, 0, (a: int, b: int) => a + b + bias)
   println(\"folded ${folded}\")
-  const shouted = map([\"hey\", \"yo\"], (w: string) => \"${w}${suffix}\")
-  println(\"shouted ${len(shouted)}\")
+  const shouted = list_map([\"hey\", \"yo\"], (w: string) => \"${w}${suffix}\")
+  println(\"shouted ${coll_len(shouted)}\")
   0
 }";
     let mut files = Files::new();
@@ -521,7 +522,7 @@ tag int
 tag none
 struct list[t]
 struct point { x: int, y: int }
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 
 fn widen(x: int) -> point {
@@ -529,8 +530,8 @@ fn widen(x: int) -> point {
 }
 
 fn main() -> int {
-  const out = map([1, 2], (x: int) => point { x: x, y: x })
-  const named = map([1, 2], widen)
+  const out = list_map([1, 2], (x: int) => point { x: x, y: x })
+  const named = list_map([1, 2], widen)
   const a = match list_get(out, 1) { none => 0, p => p.x + p.y }
   const b = match list_get(named, 1) { none => 0, p => p.x * 100 + p.y }
   a + b
@@ -558,19 +559,20 @@ tag string
 tag bool
 struct list[t]
 extern fn println (msg: string) -> ()
-extern fn partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
-extern fn len[t] (xs: t) -> int
+extern fn list_partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> int {
-  const (yes, no) = partition([1, 2, 3, 4], (x: int) => {
+  const (yes, no) = list_partition([1, 2, 3, 4], (x: int) => {
     println(\"visit ${x}\")
     x > 2
   })
   const words = [\"alpha\", \"beta\", \"gamma\", \"delta\"]
-  const (long, short) = words.partition((w: string) => len(w) > 4)
-  const (a, b) = partition(list[int](), (x: int) => x > 0)
-  println(\"split ${len(yes)} ${len(no)}\")
-  len(yes) * 1000 + len(no) * 100 + len(long) * 10 + len(short) + len(a) + len(b)
+  const (long, short) = list_partition(words, (w: string) => coll_len(w) > 4)
+  const (a, b) = list_partition(list[int](), (x: int) => x > 0)
+  println(\"split ${coll_len(yes)} ${coll_len(no)}\")
+  coll_len(yes) * 1000 + coll_len(no) * 100 + coll_len(long) * 10 + coll_len(short) + coll_len(a) \
+                  + coll_len(b)
 }";
     let (mut vm, _) = run_inline("partition_one_word", source);
     assert_eq!(
@@ -599,11 +601,11 @@ tag int
 tag bool
 struct list[t]
 struct point { x: int, y: int }
-extern fn partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
-extern fn len[t] (xs: t) -> int
+extern fn list_partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
+extern fn coll_len[t] (xs: t) -> int
 
 fn split_pts(pts: list[point]) -> (list[point], list[point]) {
-  partition(pts, (p: point) => p.x > 1)
+  list_partition(pts, (p: point) => p.x > 1)
 }
 
 fn main() -> int {
@@ -613,7 +615,7 @@ fn main() -> int {
   for p in hot {
     total += p.y
   }
-  total * 100 + len(cold)
+  total * 100 + coll_len(cold)
 }";
     let (mut vm, _) = run_inline("partition_stride", source);
     // hot holds the x>1 points (y 20+30), cold the one x=1 point
@@ -635,17 +637,18 @@ tag int
 tag string
 tag bool
 struct list[t]
-extern fn concat (a: string, b: string) -> string
-extern fn partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
-extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
-extern fn len[t] (xs: t) -> int
+extern fn str_concat (a: string, b: string) -> string
+extern fn list_partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
+extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> int {
   const mark = \"!\"
   const words = [\"alpha\", \"be\", \"gamma\", \"do\"]
-  const (shouted, short) = partition(words, (w: string) => len(w) > 3)
-  const glued = reduce(shouted, \"\", (a: string, w: string) => concat(a, concat(w, mark)))
-  len(glued) * 10 + len(short)
+  const (shouted, short) = list_partition(words, (w: string) => coll_len(w) > 3)
+  const glued = list_reduce(shouted, \"\", (a: string, w: string) => str_concat(a, str_concat(w, \
+                  mark)))
+  coll_len(glued) * 10 + coll_len(short)
 }";
     let (mut vm, _) = run_inline("partition_refs", source);
     // shouted = alpha+gamma both glued with "!": 12 chars, short = 2
@@ -673,13 +676,13 @@ tag int
 tag bool
 struct list[t]
 extern fn {combinator}[t] (xs: list[t], f: fn(t) -> bool) -> {ret}
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> int {{
   const {bind} = {combinator}([1, 2, 3], (x: int) => x > 1)
   0
 }}",
-            ret = if combinator == "partition" { "(list[t], list[t])" } else { "list[t]" },
+            ret = if combinator == "list_partition" { "(list[t], list[t])" } else { "list[t]" },
         );
         let (_, lowered) = run_inline("partition_staging", &source);
         let placed = lowered
@@ -716,8 +719,8 @@ fn main() -> int {{
             })
             .collect::<Vec<_>>()
     };
-    let (filter_ops, filter_at) = staged("filter", "kept");
-    let (partition_ops, partition_at) = staged("partition", "(yes, no)");
+    let (filter_ops, filter_at) = staged("list_filter", "kept");
+    let (partition_ops, partition_at) = staged("list_partition", "(yes, no)");
     assert_eq!(
         normalize(&filter_ops[..=filter_at]),
         normalize(&partition_ops[..=partition_at]),
@@ -762,8 +765,8 @@ tag bool
 struct list[t]
 struct point { x: int, y: int }
 extern fn println (msg: string) -> ()
-extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
-extern fn len[t] (xs: t) -> int
+extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+extern fn coll_len[t] (xs: t) -> int
 
 fn add_pts(a: point, p: point) -> point {
   point { x: a.x + p.x, y: a.y + p.y }
@@ -772,14 +775,14 @@ fn add_pts(a: point, p: point) -> point {
 fn main() -> int {
   const bias = 100
   const xs = [point { x: 1, y: 10 }, point { x: 2, y: 20 }, point { x: 3, y: 30 }]
-  const total = reduce(xs, point { x: 0, y: 0 }, (a: point, p: point) => {
+  const total = list_reduce(xs, point { x: 0, y: 0 }, (a: point, p: point) => {
     println(\"visit ${a.x} ${p.x}\")
     point { x: a.x + p.x + bias, y: a.y + p.y }
   })
-  const named = xs.reduce(point { x: 10, y: 0 }, add_pts)
-  const empty = reduce(list[point](), point { x: 7, y: 5 }, add_pts)
+  const named = list_reduce(xs, point { x: 10, y: 0 }, add_pts)
+  const empty = list_reduce(list[point](), point { x: 7, y: 5 }, add_pts)
   println(\"total ${total.x} ${total.y}\")
-  len(xs) * 100000 + total.x * 100 + total.y * 10 + named.x + empty.x
+  coll_len(xs) * 100000 + total.x * 100 + total.y * 10 + named.x + empty.x
 }";
     let (mut vm, _) = run_inline("reduce_span", source);
     assert_eq!(
@@ -811,12 +814,12 @@ tag string
 tag bool
 struct list[t]
 struct tagline { text: string, hits: int }
-extern fn concat (a: string, b: string) -> string
-extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
-extern fn len[t] (xs: t) -> int
+extern fn str_concat (a: string, b: string) -> string
+extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+extern fn coll_len[t] (xs: t) -> int
 
 fn merge(a: tagline, t: tagline) -> tagline {
-  tagline { text: concat(a.text, t.text), hits: a.hits + t.hits }
+  tagline { text: str_concat(a.text, t.text), hits: a.hits + t.hits }
 }
 
 fn main() -> int {
@@ -825,9 +828,9 @@ fn main() -> int {
   var seen = 0
   var i = 0
   while i < 25 {
-    const merged = reduce(parts, seed, merge)
-    const empty = reduce(list[tagline](), seed, merge)
-    seen += len(merged.text) + merged.hits + len(empty.text)
+    const merged = list_reduce(parts, seed, merge)
+    const empty = list_reduce(list[tagline](), seed, merge)
+    seen += coll_len(merged.text) + merged.hits + coll_len(empty.text)
     i += 1
   }
   seen
@@ -890,12 +893,12 @@ tag string
 tag bool
 struct list[t]
 extern fn println (s: string) -> ()
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn len[t] (xs: t) -> int
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> int {
   const xs = [1, 2, 3, 4]
-  const fluent = xs.map((x: int) => x * 2).len()
+  const fluent = coll_len(list_map(xs, (x: int) => x * 2))
   println(\"fluent ${fluent}\")
   0
 }";
@@ -928,8 +931,8 @@ tag string
 tag bool
 struct list[t]
 extern fn println (s: string) -> ()
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn len[t] (xs: t) -> int
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn coll_len[t] (xs: t) -> int
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 
 fn at(xs: list[int], i: int) -> int {
@@ -940,9 +943,9 @@ fn at(xs: list[int], i: int) -> int {
 fn main() -> int {
   const xs = [1, 2, 3, 4]
   const bias = 100
-  const chained = xs.map((x: int) => x + 1).map((y: int) => y * 3)
-  println(\"chained ${chained.len()} ${at(chained, 0)} ${at(chained, 3)}\")
-  const lifted = xs.map((x: int) => x + bias).len()
+  const chained = list_map(list_map(xs, (x: int) => x + 1), (y: int) => y * 3)
+  println(\"chained ${coll_len(chained)} ${at(chained, 0)} ${at(chained, 3)}\")
+  const lifted = coll_len(list_map(xs, (x: int) => x + bias))
   println(\"lifted ${lifted}\")
   0
 }";
@@ -974,11 +977,11 @@ fn partition_runs_over_tuple_elements() {
 tag int
 tag bool
 struct list[t]
-extern fn partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
-extern fn len[t] (xs: t) -> int
+extern fn list_partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
+extern fn coll_len[t] (xs: t) -> int
 
 fn split_pairs(pairs: list[(int, int)]) -> (list[(int, int)], list[(int, int)]) {
-  partition(pairs, (t: (int, int)) => {
+  list_partition(pairs, (t: (int, int)) => {
     const (a, b) = t
     a > 1
   })
@@ -992,7 +995,7 @@ fn main() -> int {
     const (a, b) = p
     total += b
   }
-  total * 100 + len(cold)
+  total * 100 + coll_len(cold)
 }";
     let (mut vm, _) = run_inline("partition_tuples", source);
     // hot holds the a>1 pairs (b 20+30), cold the one a=1 pair

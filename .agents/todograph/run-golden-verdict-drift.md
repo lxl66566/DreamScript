@@ -1,12 +1,14 @@
 ---
 id: run-golden-verdict-drift
 description: Nine package run-goldens are red at clean HEAD - the binary prints an int answer the goldens do not expect; decide contract vs regression and go green
-status: in_progress
+status: done
 priority: 0
 type: task
 tags: [review-2026-12-01, cli]
 assignee: lane-ad
 created_at: 2026-12-01T00:34:06.965980796Z
-updated_at: 2026-12-01T00:34:07.00982406Z
+updated_at: 2026-12-01T03:05:48.061589903Z
+done_at: 2026-12-01T03:05:48.061589903Z
 ---
 Found by lane d5imp during integration verification: nine crates/ds-cli/tests/package.rs run-golden tests are red at clean HEAD (package.rs:334/401/587/736/799/891/1145/5780/5974) - the run goldens miss one stdout line (the binary prints hi/42/0 where the golden pins hi/42). Diagnose which side is the intended truth: the entry-verdict ruling says a unit answer exits 0 silent and --print-result is the explicit switch, so a printed 0 on a default package run is either (a) a deliberate package-run contract the goldens predate - update the goldens through the house flow and note the contract in the test module doc, or (b) a regression from a merged round - find the guilty commit (git log -S / bisect the packages) and restore the silent answer. Ruling depends on what the contract is: read status.md's verdict row and the run.rs drive code before deciding; if ambiguous, prefer (b) - silence is the ruled default. Whatever you choose, the nine tests must go green with the semantics documented.
+RESUME: lane gold stopped mid-diagnosis, handoff in wt/r3-gold at tmp commit ac4c28dc (RESUME.md) - verdict judged a code-side regression (goldens match the silent-unit ruling, keep pins), guilty commit not yet bisected (prime suspect 3be8c81f, then 3557e9e4 merged-ambient boundary; next: confirm drift on an ambient-verifying tree, bisect 3be8c81f first), and at clean HEAD the drift is masked by 'the checked-in ambient artifact does not verify' failing a_saved_dep_serves_a_package_run_and_build / a_package_run_serves_the_script_cache_across_runs / a_package_run_serves_the_prefix_across_runs at the assert!(ok) line - reported, not chased.Done 2026-12-01 (lane gold, commits 83efcddc + bc6c72c7 over main after the 050134e3 seal reseat unmasked the drift): regression confirmed and fixed at the code side, goldens untouched. Mechanism: classify iterated every solved def skipping only the ambient band, so a package compile's linked dep surfaces (Graph::surfaces registering dep member sources after the root's own) let the fixture dep's `fn main() -> int` overwrite the root's `fn main() -> ()` in the name-keyed verdict map — the drive took the Int arm and printed the inert I64(0) under --print-result. Fix: classify bounds the entry session's own member band [ambient_files, ambient_files + member_files), excluding linked surfaces. All 125 package tests green on merged main. The stale-seal masking ("the checked-in ambient artifact does not verify") was the manager's seal reseat, not a lane issue. reference.md regenerated in the same lane (count, to_int, to_float, regen-hint line), clearing the_reference_is_the_dumpers_own_bytes at clean main.

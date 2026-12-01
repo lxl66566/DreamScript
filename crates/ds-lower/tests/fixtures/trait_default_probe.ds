@@ -27,7 +27,7 @@ tag string
 struct list[t]
 
 extern fn println(s: string) -> ()
-extern fn concat(a: string, b: string) -> string
+extern fn str_concat(a: string, b: string) -> string
 
 trait sized {
   fn pad(self, by: int = 1) -> int
@@ -42,7 +42,7 @@ trait labels {
 }
 
 impl labels for int {
-  fn label(self, suffix: string) -> string { concat("$self", "$suffix") }
+  fn label(self, suffix: string) -> string { str_concat("$self", "$suffix") }
 }
 
 trait sums {

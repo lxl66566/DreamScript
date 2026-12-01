@@ -378,11 +378,11 @@ fn named_arguments_refuse_at_every_function_call_spelling() {
         concat!(
             "tag int\n",
             "struct list[t]\n",
-            "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+            "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
             "fn dbl(x: int) -> int { x * 2 }\n",
             "fn main() -> () {\n",
             "  const xs = list[int]()\n",
-            "  const out = xs.map(f: dbl)\n",
+            "  const out = list_map(xs, f: dbl)\n",
             "}\n",
         ),
         "named arguments are not in the M3 contract",

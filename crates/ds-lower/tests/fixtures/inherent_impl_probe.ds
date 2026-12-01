@@ -26,7 +26,7 @@ struct counter { ticks: int, label: string }
 struct timer { laps: int }
 
 extern fn println(s: string) -> ()
-extern fn concat(a: string, b: string) -> string
+extern fn str_concat(a: string, b: string) -> string
 
 trait shows {
   fn show(self) -> string
@@ -35,7 +35,7 @@ trait shows {
 impl counter {
   fn peek(self) -> int { self.ticks }
   fn bump(self, by: int) -> int { self.ticks + by }
-  fn describe(self) -> string { concat(self.label, self.show()) }
+  fn describe(self) -> string { str_concat(self.label, self.show()) }
 }
 
 impl timer {

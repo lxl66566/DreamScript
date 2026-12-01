@@ -114,7 +114,7 @@ impl show for bytes {
     for b in byte_list(self) {
       parts.push(str(b))
     }
-    concat("bytes[", concat(parts.join(", "), "]"))
+    str_concat("bytes[", str_concat(parts.join(", "), "]"))
   }
 }
 
@@ -278,7 +278,7 @@ impl byte { fn default() -> byte { b'\0' } }
 /// The bytes type's `default` member: the empty payload.
 impl bytes { fn default() -> bytes { bytes_of(list[byte]()) } }
 // The collection count's per-type spellings, each routing through the
-// one generic native behind the private `len` seam below (the
+// one generic native behind the private `coll_len` seam below (the
 // instance word the receiver's own type names).
 /// The string's `len` member: its char count.
 impl string { fn len (self) -> int }
@@ -354,7 +354,7 @@ impl string {
 // The magnitude walks the negative half (the remainder and the exact
 // quotient never leave the int range), so the whole int range is
 // total.
-fn hex (n: int) -> string {
+fn int_hex (n: int) -> string {
   if n == 0 {
     return "0"
   }
@@ -379,25 +379,25 @@ fn hex (n: int) -> string {
 // left one ahead of the text and the right one behind it. The fill
 // doubles until it covers the width, then trims to the exact char
 // count, so the build is logarithmic in the missing width.
-fn pad_left (s: string, width: int, pad: char) -> string {
-  const missing = width - len(s)
+fn str_pad_left (s: string, width: int, pad: char) -> string {
+  const missing = width - coll_len(s)
   if missing <= 0 {
     return s
   }
   var fill = "${pad}"
-  while len(fill) < missing {
+  while coll_len(fill) < missing {
     fill = "${fill}${fill}"
   }
   "${fill.substring(0, missing).unwrap_or(fill)}${s}"
 }
 
-fn pad_right (s: string, width: int, pad: char) -> string {
-  const missing = width - len(s)
+fn str_pad_right (s: string, width: int, pad: char) -> string {
+  const missing = width - coll_len(s)
   if missing <= 0 {
     return s
   }
   var fill = "${pad}"
-  while len(fill) < missing {
+  while coll_len(fill) < missing {
     fill = "${fill}${fill}"
   }
   "${s}${fill.substring(0, missing).unwrap_or(fill)}"
@@ -442,8 +442,8 @@ impl string_view {
 
 // The view face's private seams: plain ds bodies, the receiver feeding
 // each member's first argument.
-fn view (s: string, start: int, end: int) -> string_view | none {
-  if start < 0 || end < start || end > len(s) { none }
+fn str_view (s: string, start: int, end: int) -> string_view | none {
+  if start < 0 || end < start || end > coll_len(s) { none }
   else { string_view { s: s, start: start, end: end } }
 }
 
@@ -455,7 +455,7 @@ fn view_char_at (v: string_view, i: int) -> char | none {
   if i < 0 || i >= v.end - v.start {
     none
   } else {
-    const c = char_at(v.s, v.start + i)
+    const c = str_char_at(v.s, v.start + i)
     c
   }
 }
@@ -467,7 +467,7 @@ fn view_slice (v: string_view, start: int, end: int) -> string_view | none {
   if start < 0 || end < start || v.start + end > v.end {
     none
   } else {
-    const inner = view(v.s, v.start + start, v.start + end)
+    const inner = str_view(v.s, v.start + start, v.start + end)
     inner
   }
 }
@@ -476,11 +476,11 @@ fn view_slice (v: string_view, start: int, end: int) -> string_view | none {
 // then the char walk over both — no substring allocation on either side
 // of the compare.
 fn view_eq (v: string_view, other: string) -> bool {
-  if v.end - v.start != len(other) { return false }
+  if v.end - v.start != coll_len(other) { return false }
   var i = 0
   var same = true
   while i < v.end - v.start {
-    if char_at(v.s, v.start + i).unwrap_or('\0') != char_at(other, i).unwrap_or('\0') {
+    if str_char_at(v.s, v.start + i).unwrap_or('\0') != str_char_at(other, i).unwrap_or('\0') {
       same = false
     }
     i += 1
@@ -491,7 +491,7 @@ fn view_eq (v: string_view, other: string) -> bool {
 // The materializing read back out: the one door that allocates, over a
 // range construction already validated.
 fn view_text (v: string_view) -> string {
-  substring(v.s, v.start, v.end).unwrap_or("")
+  str_substring(v.s, v.start, v.end).unwrap_or("")
 }
 
 // The collection face's member tier: the inherent members the
@@ -685,7 +685,7 @@ impl[t] list[t] {
 // call site's solved element type names its serving ord instance, and
 // the lowering stages that instance's `compare` body as the callable
 // word beside the list, so the native's stable merge sort reenters
-// through it per comparison (the reduce seam's CALLG discipline).
+// through it per comparison (the `list_reduce` seam's CALLG discipline).
 /// The ord-routed sort: the element type's ord instance supplies
 /// the comparator.
 impl[t: ord] list[t] {
@@ -1159,9 +1159,9 @@ pub extern fn type_name (t: type) -> string
 // tier's now (the impls above), so these externs are the private
 // routing seams their calls lower through — same-file here, invisible
 // to every other file.
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn cons[t] (x: t, xs: list[t]) -> list[t]
-extern fn tail[t] (xs: list[t]) -> list[t]
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn list_cons[t] (x: t, xs: list[t]) -> list[t]
+extern fn list_tail[t] (xs: list[t]) -> list[t]
 extern fn box_new[t] (x: t) -> box[t]
 extern fn box_get[t] (b: box[t]) -> t
 extern fn box_take[t] (b: box[t]) -> t
@@ -1255,7 +1255,7 @@ pub extern fn utf8_decode (b: bytes) -> string | utf8_err
 // member spellings (list, map, string, bytes, arena) each route here
 // over the instance table, the private seam the member calls lower
 // through — one body for every receiver.
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 // The float math family's native seams, the member tier's own natives:
 // the float-receiving free spellings this core once served retired to
 // the float type's member tier (the impl above), so these externs are
@@ -1269,25 +1269,25 @@ extern fn len[t] (xs: t) -> int
 // argument type picks the numeric instance (int answers int, float
 // float), an `i64::MIN` magnitude trapping like the arithmetic family's
 // overflow, and any other width having no member row at all.
-extern fn sqrt (x: float) -> float
-extern fn sin (x: float) -> float
-extern fn cos (x: float) -> float
-extern fn atan2 (y: float, x: float) -> float
-extern fn floor (x: float) -> float
-extern fn ceil (x: float) -> float
-extern fn pow (base: float, exp: float) -> float
-extern fn abs[t] (x: t) -> t
+extern fn float_sqrt (x: float) -> float
+extern fn float_sin (x: float) -> float
+extern fn float_cos (x: float) -> float
+extern fn float_atan2 (y: float, x: float) -> float
+extern fn float_floor (x: float) -> float
+extern fn float_ceil (x: float) -> float
+extern fn float_pow (base: float, exp: float) -> float
+extern fn num_abs[t] (x: t) -> t
 // The fixed-point float formatter: exactly `digits` fraction digits
 // (half-to-even at the cut over the value's exact binary expansion),
 // the width riding 0..=767 — the widest exact f64 fraction — clamped
 // at both sides, never trapping. NaN and the infinities answer the
 // `str` spelling's own words.
 extern fn str_fixed (x: float, digits: int) -> string
-extern fn round (x: float) -> float
-extern fn trunc (x: float) -> float
-extern fn ln (x: float) -> float
-extern fn exp (x: float) -> float
-extern fn tan (x: float) -> float
+extern fn float_round (x: float) -> float
+extern fn float_trunc (x: float) -> float
+extern fn float_ln (x: float) -> float
+extern fn float_exp (x: float) -> float
+extern fn float_tan (x: float) -> float
 
 // The numeric width bridges' member tier: the int read rides the
 // float's own `trunc` toward zero before the range test, so a fraction
@@ -1296,9 +1296,9 @@ extern fn tan (x: float) -> float
 // carries magnitudes past 2^53); `to_int` answers none for NaN and for
 // magnitudes at or past the int's edge, the checked-read convention.
 /// The int width's float read.
-extern fn to_float (n: int) -> float
+extern fn int_to_float (n: int) -> float
 /// The float width's int read.
-extern fn to_int (x: float) -> int | none
+extern fn float_to_int (x: float) -> int | none
 
 // The float math family's member tier, beside the ordering pair above:
 // the bodiless spellings route their natives by name, the receiver
@@ -1388,26 +1388,26 @@ impl int {
 // over the face (the checked slice and char read, the case pair, the
 // separator pair, the search family, the parses) are the string type's
 // member tier above, their own externs below.
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 // The pure string operations' native seams, the member tier's own
 // natives beside the `concat` one: the string-receiving free spellings
 // retired to the string type's member tier (the impl above), so these
 // externs are the private routing seams their calls lower through —
 // same-file here, invisible to every other file.
-extern fn trim (s: string) -> string
-extern fn parse_int (s: string) -> int | parse_err
-extern fn parse_float (s: string) -> float | parse_err
-extern fn split (s: string, sep: char | string) -> list[string]
+extern fn str_trim (s: string) -> string
+extern fn str_parse_int (s: string) -> int | parse_err
+extern fn str_parse_float (s: string) -> float | parse_err
+extern fn str_split (s: string, sep: char | string) -> list[string]
 // The string list's separator seam beside them: the `join` member over
 // `list[string]` routes here, the receiver feeding the first argument.
-extern fn join (parts: list[string], sep: char | string) -> string
-extern fn substring (s: string, start: int, end: int) -> string | none
-extern fn to_upper (s: string) -> string
-extern fn to_lower (s: string) -> string
-extern fn char_at (s: string, i: int) -> char | none
-extern fn contains (haystack: string, needle: string) -> bool
-extern fn index_of (haystack: string, needle: string) -> int | none
-extern fn replace (haystack: string, needle: string, with: string) -> string
+extern fn list_join (parts: list[string], sep: char | string) -> string
+extern fn str_substring (s: string, start: int, end: int) -> string | none
+extern fn str_to_upper (s: string) -> string
+extern fn str_to_lower (s: string) -> string
+extern fn str_char_at (s: string, i: int) -> char | none
+extern fn str_contains (haystack: string, needle: string) -> bool
+extern fn str_index_of (haystack: string, needle: string) -> int | none
+extern fn str_replace (haystack: string, needle: string, with: string) -> string
 // The codepoint pair, the @std json face's one native seam beside the
 // width bridges below: the scalar range and the code point's integer
 // spelling are not expressible in ds source, so the escape decoder
@@ -1470,15 +1470,15 @@ impl u32 {
 }
 // The list fold and filter seams behind the member spellings above
 // (the same privacy as the combinator family's).
-extern fn collect[t] (xs: list[t]) -> list[t]
-extern fn first[t] (xs: list[t]) -> t?
-extern fn filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
+extern fn list_collect[t] (xs: list[t]) -> list[t]
+extern fn list_first[t] (xs: list[t]) -> t?
+extern fn list_filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
 // the counting twins: the filtered face's walk answering the accepted
 // count, no result list built
 extern fn list_count[t] (xs: list[t], f: fn(t) -> bool) -> int
 extern fn map_count[k, v] (m: map[k, v], f: fn(k, v) -> bool) -> int
-extern fn partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
-extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+extern fn list_partition[t] (xs: list[t], f: fn(t) -> bool) -> (list[t], list[t])
+extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
 // The ord-routed pair and list sort's native seams: the source
 // spellings declare no comparator parameter, so each call site routes
 // one out of the solved operand type's serving ord instance — the
@@ -1487,9 +1487,9 @@ extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
 pub extern fn max[t: ord] (a: t, b: t) -> t
 /// The smaller operand under its type's ord instance; ties answer the first.
 pub extern fn min[t: ord] (a: t, b: t) -> t
-extern fn sort[t: ord] (xs: list[t]) -> list[t]
+extern fn list_sort[t: ord] (xs: list[t]) -> list[t]
 // The explicit-comparator sort's native seam, `sort_by`'s own.
-extern fn sort_by[t] (xs: list[t], cmp: fn(t, t) -> int) -> list[t]
+extern fn list_sort_by[t] (xs: list[t], cmp: fn(t, t) -> int) -> list[t]
 /// Any value's rendered text.
 pub extern fn str[t] (v: t) -> string
 /// The IEEE total order over two floats: negative, zero, or

@@ -43,10 +43,10 @@ const LINEARITY_AMBIENT: &str = concat!(
     "extern fn close (fd: raw_fd) -> ()\n",
     "extern fn read_exact (f: mut file, n: int) -> bytes\n",
     "extern fn to_u32_le (b: move bytes) -> u32\n",
-    "extern fn split (s: string, sep: char) -> list[string]\n",
-    "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
-    "extern fn collect[r] (xs: list[r]) -> list[r]\n",
-    "extern fn len[t] (xs: t) -> int\n",
+    "extern fn str_split (s: string, sep: char) -> list[string]\n",
+    "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+    "extern fn list_collect[r] (xs: list[r]) -> list[r]\n",
+    "extern fn coll_len[t] (xs: t) -> int\n",
 );
 
 const LINEARITY_NEG_AMBIENT: &str = concat!("tag int\n", "tag string\n", "trait Copyable { }\n",);
@@ -68,11 +68,11 @@ const GENERICS_AMBIENT: &str = concat!(
     "tag bool\n",
     "trait Copyable { }\n",
     "struct list[t]\n",
-    "extern fn cons[t] (x: t, xs: list[t]) -> list[t]\n",
-    "extern fn first[t] (xs: list[t]) -> t?\n",
-    "extern fn tail[t] (xs: list[t]) -> list[t]\n",
-    "extern fn join (parts: list[string], sep: string) -> string\n",
-    "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+    "extern fn list_cons[t] (x: t, xs: list[t]) -> list[t]\n",
+    "extern fn list_first[t] (xs: list[t]) -> t?\n",
+    "extern fn list_tail[t] (xs: list[t]) -> list[t]\n",
+    "extern fn list_join (parts: list[string], sep: string) -> string\n",
+    "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
     "extern fn str[t] (v: t) -> string\n",
 );
 
@@ -119,7 +119,7 @@ const MAPS_AMBIENT: &str = concat!(
     "struct map[k, v]\n",
     "struct list[t]\n",
     "extern fn map_len[k, v] (m: map[k, v]) -> int\n",
-    "extern fn len[t] (xs: t) -> int\n",
+    "extern fn coll_len[t] (xs: t) -> int\n",
     "impl[k, v] map[k, v] {\n",
     "  fn get (self, key: k) -> v | none\n",
     "  fn set (mut self, key: k, value: v) -> map[k, v]\n",

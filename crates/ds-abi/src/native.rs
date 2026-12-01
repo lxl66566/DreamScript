@@ -764,7 +764,7 @@ pub const NATIVES: &[Native] = &[
     // the ok/none span re-spans into the call's own `string | none` union, the payload the
     // in-range slice's Ref (an out-of-range request answers the none member)
     Native {
-        name: "substring",
+        name: "str_substring",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_SUBSTRING,
@@ -773,7 +773,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Checked,
     },
     Native {
-        name: "concat",
+        name: "str_concat",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_CONCAT,
@@ -782,7 +782,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
-        name: "to_upper",
+        name: "str_to_upper",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_TO_UPPER,
@@ -791,7 +791,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
-        name: "to_lower",
+        name: "str_to_lower",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_TO_LOWER,
@@ -800,7 +800,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
-        name: "trim",
+        name: "str_trim",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_TRIM,
@@ -809,7 +809,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::Ref),
     },
     Native {
-        name: "parse_int",
+        name: "str_parse_int",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_PARSE_INT,
@@ -826,7 +826,7 @@ pub const NATIVES: &[Native] = &[
     // member's word carrying the value) beside the char member's own tag id — the dispatch
     // constant the body reads the span through, tag ids being per-compile facts no row can name
     Native {
-        name: "split",
+        name: "str_split",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_SPLIT,
@@ -844,7 +844,7 @@ pub const NATIVES: &[Native] = &[
     // code point in the integer slot, exactly the word `char_of` mints); an out-of-range index
     // answers the none member
     Native {
-        name: "char_at",
+        name: "str_char_at",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_CHAR_AT,
@@ -853,7 +853,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Checked,
     },
     Native {
-        name: "parse_float",
+        name: "str_parse_float",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_PARSE_FLOAT,
@@ -959,7 +959,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::I64),
     },
     Native {
-        name: "join",
+        name: "list_join",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_JOIN,
@@ -1249,7 +1249,7 @@ pub const NATIVES: &[Native] = &[
     // first-occurrence char index (substring's indexing, so the answer composes with the checked
     // slice), the one-pass swap's fresh string.
     Native {
-        name: "sqrt",
+        name: "float_sqrt",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_SQRT,
@@ -1258,7 +1258,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
-        name: "sin",
+        name: "float_sin",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_SIN,
@@ -1267,7 +1267,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
-        name: "cos",
+        name: "float_cos",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_COS,
@@ -1277,7 +1277,7 @@ pub const NATIVES: &[Native] = &[
     },
     // (y, x): the quadrant reads off both operands' signs
     Native {
-        name: "atan2",
+        name: "float_atan2",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_ATAN2,
@@ -1286,7 +1286,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
-        name: "floor",
+        name: "float_floor",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_FLOOR,
@@ -1295,7 +1295,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
-        name: "ceil",
+        name: "float_ceil",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_CEIL,
@@ -1305,7 +1305,7 @@ pub const NATIVES: &[Native] = &[
     },
     // (base, exp): powf's IEEE edge answers
     Native {
-        name: "pow",
+        name: "float_pow",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_POW,
@@ -1315,7 +1315,7 @@ pub const NATIVES: &[Native] = &[
     },
     // the membership read, the empty needle always occurring
     Native {
-        name: "contains",
+        name: "str_contains",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_CONTAINS,
@@ -1327,7 +1327,7 @@ pub const NATIVES: &[Native] = &[
     // payload the first occurrence's char index; a miss answers the none member, the empty needle
     // index 0
     Native {
-        name: "index_of",
+        name: "str_index_of",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_INDEX_OF,
@@ -1338,7 +1338,7 @@ pub const NATIVES: &[Native] = &[
     // the one-pass swap: every non-overlapping occurrence replaced left to right, the inserted
     // text never re-scanned
     Native {
-        name: "replace",
+        name: "str_replace",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_REPLACE,
@@ -1494,7 +1494,7 @@ pub const NATIVES: &[Native] = &[
     // the half rounds away from zero, the IEEE edges answering (a NaN or infinite operand
     // answering itself)
     Native {
-        name: "round",
+        name: "float_round",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_ROUND,
@@ -1504,7 +1504,7 @@ pub const NATIVES: &[Native] = &[
     },
     // the integer-valued float, the fraction discarded toward zero
     Native {
-        name: "trunc",
+        name: "float_trunc",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_TRUNC,
@@ -1515,7 +1515,7 @@ pub const NATIVES: &[Native] = &[
     // the natural logarithm (Rust's `ln` spelling: the flat `log` name stays the corpus files' own
     // extern), 0.0 to negative infinity, a negative operand to NaN
     Native {
-        name: "ln",
+        name: "float_ln",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_LN,
@@ -1525,7 +1525,7 @@ pub const NATIVES: &[Native] = &[
     },
     // the natural exponential
     Native {
-        name: "exp",
+        name: "float_exp",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_EXP,
@@ -1534,7 +1534,7 @@ pub const NATIVES: &[Native] = &[
         shape: NativeShape::Total(SlotType::F64),
     },
     Native {
-        name: "tan",
+        name: "float_tan",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_TAN,
@@ -2318,7 +2318,7 @@ pub const NATIVES: &[Native] = &[
     // the int width's float read: the conversion's own rounding is the semantics, no failure
     // member riding beside it
     Native {
-        name: "to_float",
+        name: "int_to_float",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_TO_FLOAT,
@@ -2329,7 +2329,7 @@ pub const NATIVES: &[Native] = &[
     // the float width's int read: the truncated value under the ok discriminant, none for NaN
     // and for magnitudes at or past the 2^63 edge
     Native {
-        name: "to_int",
+        name: "float_to_int",
         routing: NativeRouting::Lowered,
         module: NativeModule::Builtin,
         index: BUILTIN_TO_INT,
@@ -2342,7 +2342,7 @@ pub const NATIVES: &[Native] = &[
 /// The generic rows: the one body per call name a CALLG site dispatches.
 pub const GENERIC_NATIVES: &[GenericNative] = &[
     GenericNative {
-        name: "len",
+        name: "coll_len",
         module: NativeModule::Builtin,
         index: BUILTIN_LEN,
         evidence: 1,
@@ -2426,7 +2426,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
     // whole word span (the record instance covers the wider head),
     // and an element type no instance names refuses before staging
     GenericNative {
-        name: "cons",
+        name: "list_cons",
         module: NativeModule::Builtin,
         index: BUILTIN_CONS,
         evidence: 1,
@@ -2443,7 +2443,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
         ],
     },
     GenericNative {
-        name: "tail",
+        name: "list_tail",
         module: NativeModule::Builtin,
         index: BUILTIN_TAIL,
         evidence: 1,
@@ -2453,7 +2453,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
         instances: &[BuiltinInstance::List],
     },
     GenericNative {
-        name: "collect",
+        name: "list_collect",
         module: NativeModule::Builtin,
         index: BUILTIN_COLLECT,
         evidence: 1,
@@ -2463,7 +2463,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
         instances: &[BuiltinInstance::List],
     },
     GenericNative {
-        name: "first",
+        name: "list_first",
         module: NativeModule::Builtin,
         index: BUILTIN_FIRST,
         evidence: 1,
@@ -2498,7 +2498,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
     // argument type names the numeric instance the evidence word
     // stages, and the result word keys off it
     GenericNative {
-        name: "abs",
+        name: "num_abs",
         module: NativeModule::Builtin,
         index: BUILTIN_ABS,
         evidence: 1,
@@ -2513,7 +2513,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
     // `Fn` slot: the scalar FuncRef or a closure object's `Ref`
     // word (a borrow-window staging, the hosted call resolving either)
     GenericNative {
-        name: "map",
+        name: "list_map",
         module: NativeModule::Builtin,
         index: BUILTIN_MAP,
         evidence: 2,
@@ -2523,7 +2523,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
         instances: &[BuiltinInstance::List],
     },
     GenericNative {
-        name: "filter",
+        name: "list_filter",
         module: NativeModule::Builtin,
         index: BUILTIN_FILTER,
         evidence: 1,
@@ -2564,7 +2564,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
     // callable — the interior span, the callable word riding at the
     // staged span's end
     GenericNative {
-        name: "reduce",
+        name: "list_reduce",
         module: NativeModule::Builtin,
         index: BUILTIN_REDUCE,
         evidence: 1,
@@ -2600,7 +2600,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
     // (the callable-defaulted `Fn` word, one evidence word naming
     // the receiver's list instance)
     GenericNative {
-        name: "partition",
+        name: "list_partition",
         module: NativeModule::Builtin,
         index: BUILTIN_PARTITION,
         evidence: 1,
@@ -2635,7 +2635,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
     // receiver's list-instance evidence word trailing them like
     // filter's
     GenericNative {
-        name: "sort",
+        name: "list_sort",
         module: NativeModule::Builtin,
         index: BUILTIN_SORT,
         evidence: 1,
@@ -2645,7 +2645,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
         instances: &[BuiltinInstance::List],
     },
     GenericNative {
-        name: "sort_by",
+        name: "list_sort_by",
         module: NativeModule::Builtin,
         index: BUILTIN_SORT_BY,
         evidence: 1,

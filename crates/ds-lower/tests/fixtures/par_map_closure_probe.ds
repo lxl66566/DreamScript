@@ -14,7 +14,7 @@ struct list[t]
 
 extern fn println (s: string) -> ()
 extern fn fork_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn len[t] (xs: list[t]) -> int
+extern fn coll_len[t] (xs: list[t]) -> int
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 
 fn at(xs: list[int], i: int) -> int {
@@ -26,5 +26,5 @@ fn main() -> () {
   const xs = [1, 2, 3]
   const bias = 10
   const shifted = xs.fork_map((x: int) => x + bias)
-  println("first ${at(shifted, 0)} last ${at(shifted, 2)} len ${len(shifted)}")
+  println("first ${at(shifted, 0)} last ${at(shifted, 2)} len ${coll_len(shifted)}")
 }

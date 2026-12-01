@@ -129,7 +129,7 @@ const counted = {
 UFCS is universal: `x.f(a)` desugars to `f(x, a)` for any first-argument function — free functions first, then trait methods, `trait::f(x)` the escape hatch, true ambiguity a compile error. A free function whose first parameter cannot take the receiver's type never takes the call, so a same-named free function and a member coexist over disjoint receivers. Capability parameters are named and excluded from the dot position: `println(io, msg)` is never `msg.println()`.
 
 ```ts
-const n = "hello".len()        // desugars to len("hello")
+const n = "hello".len()        // the string's own member answers the char count
 ```
 
 Signatures may default parameters, literals only, the omitted argument staged at the call site whatever the callee class. Call sites may name arguments after positional ones: an enum case constructor fills its payload fields by name, while the function-call spellings parse the form and refuse at lowering. A last-argument lambda may be written after the call as a brace block, so `twice { k + 11 }` stages like `twice(() => k + 11)`.

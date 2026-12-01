@@ -25,7 +25,7 @@ tag string
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 
 trait shows {
   fn show(self) -> string
@@ -43,7 +43,7 @@ impl[t: shows] shows for list[t] {
   fn show(self) -> string {
     var acc = "l:"
     for x in self {
-      acc = concat(acc, concat(x.show(), ";"))
+      acc = str_concat(acc, str_concat(x.show(), ";"))
     }
     acc
   }
@@ -54,7 +54,7 @@ trait tells {
 }
 
 impl[t: shows] tells for list[t] {
-  fn tell(self) -> string { concat("t:", self.show()) }
+  fn tell(self) -> string { str_concat("t:", self.show()) }
 }
 
 fn main() -> int {

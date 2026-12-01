@@ -126,10 +126,10 @@ tag bool
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
-extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
-extern fn len[t] (xs: t) -> int
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn list_filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]
+extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+extern fn coll_len[t] (xs: t) -> int
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 ";
 
@@ -148,11 +148,11 @@ fn add(a: int, b: int) -> int {{ a + b }}
 
 fn main() -> int {{
   const xs = [1, 2, 3, 4]
-  const doubled = map(xs, double)
-  println(\"doubled ${{len(doubled)}} ${{at(doubled, 3)}}\")
-  const evens = filter(xs, even)
-  println(\"evens ${{len(evens)}}\")
-  println(\"sum ${{reduce(xs, 0, add)}}\")
+  const doubled = list_map(xs, double)
+  println(\"doubled ${{coll_len(doubled)}} ${{at(doubled, 3)}}\")
+  const evens = list_filter(xs, even)
+  println(\"evens ${{coll_len(evens)}}\")
+  println(\"sum ${{list_reduce(xs, 0, add)}}\")
   0
 }}
 
@@ -213,10 +213,10 @@ fn main() -> int {{
   const k = 10
   println(\"closure ${{apply((x: int) => x * k, 4)}}\")
   println(\"named ${{apply(inc, 4)}}\")
-  const mapped = map([1, 2, 3], (x: int) => x + k)
-  println(\"mapped ${{len(mapped)}}\")
-  const kept = filter([1, 2, 3, 4], (x: int) => x + k > 12)
-  println(\"kept ${{len(kept)}}\")
+  const mapped = list_map([1, 2, 3], (x: int) => x + k)
+  println(\"mapped ${{coll_len(mapped)}}\")
+  const kept = list_filter([1, 2, 3, 4], (x: int) => x + k > 12)
+  println(\"kept ${{coll_len(kept)}}\")
   apply(inc, 1)
 }}
 "
@@ -267,9 +267,9 @@ fn main() -> int {{
   while i < 20 {{
     const k = i
     const bias = \"!\"
-    const words = map([\"a\", \"bb\"], (w: string) => \"${{w}}${{bias}}\")
-    const scored = reduce(map([1, 2], (x: int) => x + k), 0, (a: int, b: int) => a + b)
-    seen += len(words) + scored
+    const words = list_map([\"a\", \"bb\"], (w: string) => \"${{w}}${{bias}}\")
+    const scored = list_reduce(list_map([1, 2], (x: int) => x + k), 0, (a: int, b: int) => a + b)
+    seen += coll_len(words) + scored
     i += 1
   }}
   println(\"seen ${{seen}}\")
@@ -883,7 +883,7 @@ fn main() -> int {{
 fn id[t] (x: t) -> t {{ x }}
 
 fn main() -> int {{
-  const ys = map([1, 2], id)
+  const ys = list_map([1, 2], id)
   0
 }}
 "

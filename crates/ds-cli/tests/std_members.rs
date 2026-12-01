@@ -322,7 +322,8 @@ fn a_std_declared_root_refuses_bare_strings_and_runs_the_members() {
         "the bare use over the core refuses"
     );
     assert!(
-        text(&out.stderr).contains("DS4017") && text(&out.stderr).contains("`s.trim()`"),
+        text(&out.stderr).contains("DS2004")
+            && text(&out.stderr).contains("did you mean the member form `s.trim()`"),
         "the refusal names the member spelling: {}",
         text(&out.stderr)
     );
@@ -484,6 +485,68 @@ fn a_std_declared_root_serves_the_combinator_member_and_refuses_the_retired_spel
         text(&out.stderr)
     );
     fs::remove_dir_all(&linked).expect("the temp tree removes");
+}
+
+/// The generic count's free spelling retired behind the `coll_len`
+/// seam: a bare `len` call refuses as an unknown name whose
+/// did-you-mean spells the member form, the member spelling runs over
+/// the core unchanged, and a user `fn len` declares and runs beside
+/// the member tier (the receiver fallback keeping the disjoint
+/// receivers straight).
+#[test]
+fn the_count_free_spelling_names_the_member_form() {
+    let member = write_root("count-member", &std_manifest(), &[(
+        "app.ds",
+        "fn main() -> int {\n  println(str(\"hello\".len()))\n  println(str([1, 2, 3].len()))\n  \
+         0\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&member)]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the member spelling runs over the core: {}",
+        text(&out.stderr)
+    );
+    assert_eq!(text(&out.stdout), "5\n3\n", "both member receivers answer");
+    fs::remove_dir_all(&member).expect("the temp tree removes");
+
+    let bare = write_root("count-free", &std_manifest(), &[(
+        "app.ds",
+        "fn main() -> int {\n  len([1, 2])\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&bare)]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the free spelling refuses over the core"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("DS2004")
+            && err.contains("unknown name `len`")
+            && err.contains("did you mean the member form `xs.len()`"),
+        "the refusal carries the member-form did-you-mean: {err}"
+    );
+    fs::remove_dir_all(&bare).expect("the temp tree removes");
+
+    let user = write_root("count-user", &std_manifest(), &[(
+        "app.ds",
+        "fn len(xs: list[int]) -> int {\n  42\n}\n\nfn main() -> int {\n  println(str(len([1, \
+         2])))\n  println(str(\"hello\".len()))\n  0\n}\n",
+    )]);
+    let out = run(&["run", &entry_of(&user)]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the user fn of the retired spelling declares clean: {}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "42\n5\n",
+        "the user fn takes its own receiver, the member the rest"
+    );
+    fs::remove_dir_all(&user).expect("the temp tree removes");
 }
 
 /// The retired pooled spellings answer the unknown-dot refusal
@@ -689,14 +752,14 @@ fn a_std_declared_root_serves_the_join_member_and_refuses_the_free_spelling() {
     );
     let err = text(&out.stderr);
     assert!(
-        err.contains("DS4017") && err.contains("`xs.join(sep)`"),
+        err.contains("DS2004") && err.contains("did you mean the member form `xs.join(sep)`"),
         "the refusal names the member spelling: {err}"
     );
     fs::remove_dir_all(&bare).expect("the temp tree removes");
 
     let linked = write_root("join-link", &std_manifest(), &[(
         "app.ds",
-        "import @std (join)\n\nfn main() -> int {\n  0\n}\n",
+        "import @std (list_join)\n\nfn main() -> int {\n  0\n}\n",
     )]);
     let out = run(&["run", &entry_of(&linked)]);
     assert_eq!(
@@ -706,7 +769,7 @@ fn a_std_declared_root_serves_the_join_member_and_refuses_the_free_spelling() {
     );
     let err = text(&out.stderr);
     assert!(
-        err.contains("DS4018") && err.contains("`join`"),
+        err.contains("DS4018") && err.contains("`list_join`"),
         "the refusal names the non-exported seam: {err}"
     );
     fs::remove_dir_all(&linked).expect("the temp tree removes");
@@ -765,14 +828,14 @@ fn a_std_declared_root_serves_the_format_family_members() {
     );
     let err = text(&out.stderr);
     assert!(
-        err.contains("DS4017") && err.contains("`n.hex()`"),
+        err.contains("DS2004") && err.contains("did you mean the member form `n.hex()`"),
         "the refusal names the member spelling: {err}"
     );
     fs::remove_dir_all(&bare).expect("the temp tree removes");
 
     let linked = write_root("format-link", &std_manifest(), &[(
         "app.ds",
-        "import @std (pad_left)\n\nfn main() -> int {\n  0\n}\n",
+        "import @std (str_pad_left)\n\nfn main() -> int {\n  0\n}\n",
     )]);
     let out = run(&["run", &entry_of(&linked)]);
     assert_eq!(
@@ -782,7 +845,7 @@ fn a_std_declared_root_serves_the_format_family_members() {
     );
     let err = text(&out.stderr);
     assert!(
-        err.contains("DS4018") && err.contains("`pad_left`"),
+        err.contains("DS4018") && err.contains("`str_pad_left`"),
         "the refusal names the non-exported seam: {err}"
     );
     fs::remove_dir_all(&linked).expect("the temp tree removes");

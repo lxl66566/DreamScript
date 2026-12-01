@@ -438,10 +438,10 @@ const STD_CORE: &str = concat!(
     "pub struct list[t]\n",
     "\n",
     "pub extern fn println (s: string) -> ()\n",
-    "pub extern fn concat (a: string, b: string) -> string\n",
-    "pub extern fn to_upper (s: string) -> string\n",
-    "pub extern fn to_lower (s: string) -> string\n",
-    "pub extern fn trim (s: string) -> string\n",
+    "pub extern fn str_concat (a: string, b: string) -> string\n",
+    "pub extern fn str_to_upper (s: string) -> string\n",
+    "pub extern fn str_to_lower (s: string) -> string\n",
+    "pub extern fn str_trim (s: string) -> string\n",
     "pub extern fn map_new[k, v] () -> map[k, v]\n",
     "pub extern fn map_set[k, v] (m: mut map[k, v], key: k, value: v) -> ()\n",
     "pub extern fn map_len[k, v] (m: map[k, v]) -> int\n",
@@ -554,17 +554,17 @@ impl [t: shows] shows for list[t] {
   fn show(self) -> string {
     var acc = "l:"
     for x in self {
-      acc = concat(acc, concat(x.show(), ";"))
+      acc = str_concat(acc, str_concat(x.show(), ";"))
     }
     acc
   }
 }
 
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 
 fn tag_it[t: shows] (x: t) -> string { x.show() }
 
-fn show_pair[t: shows] (a: t, b: t) -> string { concat(a.show(), tag_it(b)) }
+fn show_pair[t: shows] (a: t, b: t) -> string { str_concat(a.show(), tag_it(b)) }
 
 fn echo[t] (x: t) -> t { x }
 
@@ -1016,7 +1016,7 @@ impl Gen<'_> {
             "const {shifted} = {xs}.fork_map((x: int) => x * {k} + {bias_name})"
         ));
         self.line(&format!(
-            "println(\"head ${{at_int({shifted}, 0)}} len ${{len({shifted})}}\")"
+            "println(\"head ${{at_int({shifted}, 0)}} len ${{coll_len({shifted})}}\")"
         ));
         self.drawn.fork_map += 1;
         self.drawn.closures += 1;
@@ -1027,7 +1027,7 @@ impl Gen<'_> {
         self.line(&format!("const {wide} = {xs}.fork_map(both)"));
         self.line(&format!("const {first} = pair_at({wide}, {idx})"));
         self.line(&format!(
-            "println(\"first ${{{first}.left}} ${{{first}.right}} len ${{len({wide})}}\")"
+            "println(\"first ${{{first}.left}} ${{{first}.right}} len ${{coll_len({wide})}}\")"
         ));
         self.drawn.fork_map += 1;
         self.drawn.multiword += 1;
@@ -1037,7 +1037,7 @@ impl Gen<'_> {
             elems[idx] * 3
         ));
         if self.s.roll(2) {
-            self.line("println(\"empty ${len(list[int]().fork_map(both))}\")");
+            self.line("println(\"empty ${coll_len(list[int]().fork_map(both))}\")");
             self.drawn.fork_map += 1;
             self.answer("empty 0");
         }
@@ -1124,12 +1124,12 @@ impl Gen<'_> {
         self.line(&format!("  var {xs} = [{list}]"));
         self.line(&format!("  {xs}"));
         self.line("}");
-        self.line(&format!("println(\"len ${{len({ys})}}\")"));
+        self.line(&format!("println(\"len ${{coll_len({ys})}}\")"));
         self.drawn.block_tails += 1;
         self.answer(&format!("len {}", elems.len()));
         let (cs, ws) = (self.name("cs"), self.name("ws"));
         self.line(&format!("const {ws} = {{"));
-        self.line(&format!("  const {cs} = concat(\"a\", \"b\")"));
+        self.line(&format!("  const {cs} = str_concat(\"a\", \"b\")"));
         self.line(&format!("  {cs}"));
         self.line("}");
         self.line(&format!("println(\"str ${{{ws}}}\")"));
@@ -1532,7 +1532,7 @@ impl Gen<'_> {
         self.decl("extern fn map_get[k, v] (m: map[k, v], key: k) -> v | none");
         self.decl(
             "impl[t] list[t] {\n  fn get (self, i: int) -> t | none\n  fn contains (self, x: t) \
-             -> bool\n  fn push (mut self, x: t) -> list[t]\n}",
+             -> bool\n  fn push (mut self, x: t) -> list[t]\n  fn len (self) -> int\n}",
         );
         self.decl(
             "impl[k, v] map[k, v] {\n  fn get (self, key: k) -> v | none\n  fn set (mut self, \
@@ -1556,7 +1556,8 @@ impl Gen<'_> {
         ));
         self.line(&format!("const {hit} = {back}.xs.unwrap_or(list[int]())"));
         self.line(&format!(
-            "println(\"presence ${{len({hit})}} ${{at_int({hit}, 0)}} ${{at_int({hit}, 1)}}\")"
+            "println(\"presence ${{coll_len({hit})}} ${{at_int({hit}, 0)}} ${{at_int({hit}, \
+             1)}}\")"
         ));
         self.drawn.json_derive += 1;
         self.answer(&format!("presence 2 {a} {b}"));
@@ -1573,7 +1574,7 @@ impl Gen<'_> {
             "const {back2} = {d2}.ok((s: slack) => s).err((_: parse_err) => slack {{ xs: none }})"
         ));
         self.line(&format!("const {miss} = {back2}.xs.unwrap_or(list[int]())"));
-        self.line(&format!("println(\"absence ${{len({miss})}}\")"));
+        self.line(&format!("println(\"absence ${{coll_len({miss})}}\")"));
         self.drawn.json_derive += 1;
         self.answer("absence 0");
     }
@@ -1858,7 +1859,7 @@ impl Gen<'_> {
             SHORTS[self.s.below(SHORTS.len())],
             SHORTS[self.s.below(SHORTS.len())],
         );
-        let case_fn = if up { "to_upper" } else { "to_lower" };
+        let case_fn = if up { "str_to_upper" } else { "str_to_lower" };
         let (a, b) = if up {
             (w0.to_owned(), w1.to_owned())
         } else {
@@ -1874,8 +1875,8 @@ impl Gen<'_> {
             WORDS[self.s.below(WORDS.len())],
         );
         let mut body = String::new();
-        let _ = writeln!(body, "  println({case_fn}(concat(\"{a}\", \"{b}\")))");
-        let _ = writeln!(body, "  println(trim(\" {w2} \"))");
+        let _ = writeln!(body, "  println({case_fn}(str_concat(\"{a}\", \"{b}\")))");
+        let _ = writeln!(body, "  println(str_trim(\" {w2} \"))");
         // the migrated members' bindable shapes: the alias annotates the
         // keyed map value, the record constructs and reads through the
         // presence-tag word, the list const embeds over the list seam
@@ -1903,7 +1904,8 @@ impl Gen<'_> {
         // transfer count-free, so the heap-drain assert holds for this
         // root frame too
         let _ = writeln!(body, "  println(\"done\")");
-        let mut import_row = format!("import @std (concat, {case_fn}, trim, row, config, urls");
+        let mut import_row =
+            format!("import @std (str_concat, {case_fn}, str_trim, row, config, urls");
         if self.std_opaque {
             import_row.push_str(", response");
         }
@@ -2042,7 +2044,7 @@ pub fn generate(data: &[u8]) -> Program {
          { l: list[bytes] }\nstruct lpair { l: list[string], n: int, deep: linner }\nstruct \
          map[k, v]\n\nenum grade {\n  plain\n  scored(int)\n}\n\nenum mark {\n  word(string)\n  \
          empty\n}\n\nenum shape {\n  dot\n  at(pt)\n}\n\nextern fn println (s: string) -> \
-         ()\nextern fn bytes_of (xs: list[byte]) -> bytes\nextern fn len[t] (xs: list[t]) -> \
+         ()\nextern fn bytes_of (xs: list[byte]) -> bytes\nextern fn coll_len[t] (xs: list[t]) -> \
          int\nextern fn list_get[t] (xs: list[t], i: int) -> t | none\nextern fn fork_map[t, r] \
          (xs: list[t], f: fn(t) -> r) -> list[r]\nextern fn fork_reduce[t] (xs: list[t], init: t, \
          f: fn(t, t) -> t) -> t\nextern fn map_new[k, v] () -> map[k, v]\nextern fn map_set[k, v] \
@@ -2491,7 +2493,7 @@ fn std_surface(pkg: &ds_check::Analyzed, map: &HashMap<FileId, FileId>) -> Membe
             std: true,
         });
     };
-    for name in ["concat", "to_upper", "to_lower", "trim"] {
+    for name in ["str_concat", "str_to_upper", "str_to_lower", "str_trim"] {
         let def = pkg
             .package
             .lookup_value(name)

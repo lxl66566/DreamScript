@@ -29,10 +29,10 @@ tag string
 struct list[t]
 
 extern fn println(s: string) -> ()
-extern fn concat(a: string, b: string) -> string
+extern fn str_concat(a: string, b: string) -> string
 
 trait shows {
-  fn show(self) -> string { concat("<", concat(self.name(), ">")) }
+  fn show(self) -> string { str_concat("<", str_concat(self.name(), ">")) }
   fn name(self) -> string
 }
 
@@ -48,9 +48,9 @@ impl[u: shows] shows for list[u] {
   fn name(self) -> string {
     var acc = ""
     for x in self {
-      acc = concat(acc, x.name())
+      acc = str_concat(acc, x.name())
     }
-    concat("[", concat(acc, "]"))
+    str_concat("[", str_concat(acc, "]"))
   }
 }
 

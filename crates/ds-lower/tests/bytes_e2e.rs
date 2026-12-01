@@ -27,7 +27,7 @@ const PRELUDE: &str = concat!(
     "tag string\n",
     "struct list[t]\n",
     "extern fn println (s: string) -> ()\n",
-    "extern fn concat (a: string, b: string) -> string\n",
+    "extern fn str_concat (a: string, b: string) -> string\n",
     "extern fn str[t] (v: t) -> string\n",
     "extern fn list_get[t] (xs: list[t], i: int) -> t | none\n",
 );
@@ -150,7 +150,7 @@ fn a_byte_union_member_narrows_through_is() {
 fn byte_and_int_members_share_the_i64_region_word() {
     let stdout = run_stdout(concat!(
         "fn render(v: byte | int) -> string {\n",
-        "  if v is byte { concat(\"byte \", str(v)) } else { concat(\"int \", str(v)) }\n",
+        "  if v is byte { str_concat(\"byte \", str(v)) } else { str_concat(\"int \", str(v)) }\n",
         "}\n",
         "fn main() -> () {\n",
         "  const a: byte | int = if true { b'x' } else { 7 }\n",

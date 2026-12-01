@@ -35,7 +35,7 @@ extern fn open_file (path: string) -> file_handle | io_err
 extern fn read_raw (fd: int, n: int) -> bytes | io_err
 extern fn close_raw (fd: int) -> ()
 extern fn time () -> int
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 extern fn bytes_of (xs: list[byte]) -> bytes
 extern fn byte_list (b: bytes) -> list[byte]
 extern fn byte_at (b: bytes, i: int) -> byte | none
@@ -50,7 +50,7 @@ fn one(path: string) -> int | io_err {
   const f = open_file(path)
   if f is io_err { return f }
   const b = read_exact(f, 4)?
-  len(b)
+  coll_len(b)
 }
 
 fn many(path: string) -> int {
@@ -76,7 +76,7 @@ fn cycle(path: string) -> bool | io_err {
   const back = bytes_of(byte_list(a))
   const head = byte_at(a, 0)
   const head_ok = if head is byte { byte_compare(head, b'p') == 0 } else { false }
-  many(path) == 8000 && len(a) == 4 && len(b) == 4 && len(back) == 4 && head_ok && t > 1700000000000000000
+  many(path) == 8000 && coll_len(a) == 4 && coll_len(b) == 4 && coll_len(back) == 4 && head_ok && t > 1700000000000000000
 }
 
 // A read over a closed handle answers the io_err member, and the
@@ -93,7 +93,7 @@ fn fail_read(path: string) -> int {
     timed_out => -1,
     unexpected_eof => -1,
     io_other { msg } => -1,
-    b => len(b),
+    b => coll_len(b),
   }
 }
 

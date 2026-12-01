@@ -289,7 +289,8 @@ impl FnLower<'_, '_, '_> {
     ) -> Result<Place, LowerError> {
         let l = single(&self.word_addrs(&lhs.place, lhs.ty)?, span)?;
         let r = single(&self.word_addrs(&rhs.place, rhs.ty)?, span)?;
-        let native = crate::native::lookup("concat").unwrap_or_else(|| panic!("concat is tabled"));
+        let native =
+            crate::native::lookup("str_concat").unwrap_or_else(|| panic!("str_concat is tabled"));
         for (index, word) in [l.slot, r.slot].into_iter().enumerate() {
             self.emit(Op::Mov {
                 dst: Slot::overlay(u8::try_from(index).expect("two words fit u8")),

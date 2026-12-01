@@ -32,7 +32,7 @@ tag string
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 
 trait shows {
   fn show(self) -> string
@@ -50,7 +50,7 @@ impl [t: shows] shows for list[t] {
   fn show(self) -> string {
     var acc = "l:"
     for x in self {
-      acc = concat(acc, concat(x.show(), ";"))
+      acc = str_concat(acc, str_concat(x.show(), ";"))
     }
     acc
   }
@@ -58,7 +58,7 @@ impl [t: shows] shows for list[t] {
 
 fn tag_it[t: shows] (x: t) -> string { x.show() }
 
-fn show_pair[t: shows] (a: t, b: t) -> string { concat(a.show(), tag_it(b)) }
+fn show_pair[t: shows] (a: t, b: t) -> string { str_concat(a.show(), tag_it(b)) }
 
 fn echo[t] (x: t) -> t { x }
 

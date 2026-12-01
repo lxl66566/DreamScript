@@ -21,14 +21,14 @@ struct named { name: string, n: int }
 struct slab { free: list[int] }
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 extern fn list_push[t] (xs: mut list[t], x: t) -> ()
 extern fn list_set[t] (xs: mut list[t], i: int, x: t) -> ()
 extern fn list_remove[t] (xs: mut list[t], i: int) -> ()
 extern fn map_set[k, v] (m: mut map[k, v], key: k, value: v) -> ()
 extern fn map_get[k, v] (m: map[k, v], key: k) -> v | none
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 extern fn unwrap_or[t] (x: t?, y: t) -> t
 
 impl[t] list[t] {
@@ -62,7 +62,7 @@ fn subscripts() -> bool {
   const spelled = xs.set(2, 30)
   const middle = xs.get(1).unwrap_or(-1)
   const tail = xs.get(2).unwrap_or(-1)
-  xs.get(0).unwrap_or(-1) == 1 && middle == 20 && tail == 30 && len(spelled) == 3
+  xs.get(0).unwrap_or(-1) == 1 && middle == 20 && tail == 30 && coll_len(spelled) == 3
 }
 
 // the nesting: the element reads back, its sub-span mutates, the element
@@ -82,7 +82,7 @@ fn map_subscript() -> bool {
   m["two"] = 2
   const one = m.get("one").unwrap_or(-1)
   const two = m.get("two").unwrap_or(-1)
-  one == 1 && two == 2 && m.len() == 2
+  one == 1 && two == 2 && coll_len(m) == 2
 }
 
 // a list of lists: the inner store mutates the inner list, the outer
@@ -100,7 +100,7 @@ fn ref_elements() -> bool {
   var ss = ["a", "b", "c"]
   ss[0] = "z"
   const hold = "b"
-  ss.get(2).unwrap_or("?").len() == 1 && ss.get(0).unwrap_or("?") == "z" && hold == "b"
+  coll_len(ss.get(2).unwrap_or("?")) == 1 && ss.get(0).unwrap_or("?") == "z" && hold == "b"
 }
 
 
@@ -211,8 +211,8 @@ fn compound_loop() -> bool {
   xs.get(0).unwrap_or(-1) == 50 &&
     xs.get(1).unwrap_or(-1) == 50 &&
     bump() == 51 &&
-    ss.get(0).unwrap_or("").len() == 50 &&
-    ss.get(1).unwrap_or("").len() == 50
+    coll_len(ss.get(0).unwrap_or("")) == 50 &&
+    coll_len(ss.get(1).unwrap_or("")) == 50
 }
 
 // the field store whose answer is the receiver's own word: the mut-window
@@ -225,7 +225,7 @@ impl slab {
     var i = 0
     while i < n {
       var fl = self.free
-      const last = fl.len() - 1
+      const last = coll_len(fl) - 1
       self.free = fl.remove(last)
       self.free.push(last)
       i += 1
@@ -237,7 +237,7 @@ impl slab {
     var i = 0
     while i < n {
       var fl = self.free
-      const last = fl.len() - 1
+      const last = coll_len(fl) - 1
       fl.remove(last)
       fl.push(last)
       i += 1
@@ -249,10 +249,10 @@ impl slab {
 fn field_member_answer() -> bool {
   var s = slab { free: [7] }
   s.churn(50)
-  const kept = s.free.len()
+  const kept = coll_len(s.free)
   var d = slab { free: [9] }
   d.churn_discard(50)
-  const kept2 = d.free.len()
+  const kept2 = coll_len(d.free)
   kept == 1 && kept2 == 1
 }
 
@@ -275,7 +275,7 @@ impl named {
 // at its own store-back
 fn compound_member_answer() -> bool {
   var xs = [10, 20]
-  xs[0] += xs.len()
+  xs[0] += coll_len(xs)
   var o = named { name: "n", n: 0 }
   o.name += o.badge()
   var ss = ["a", "b"]

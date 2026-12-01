@@ -64,10 +64,13 @@ const LINEARITY_AMBIENT: &str = concat!(
     "pub struct list[t]\n",
     "pub extern fn open (path: string) -> file\n",
     "pub extern fn read_exact (f: mut file, n: int) -> bytes\n",
-    "pub extern fn split (s: string, sep: char) -> list[string]\n",
-    "pub extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
-    "pub extern fn collect[r] (xs: list[r]) -> list[r]\n",
-    "pub extern fn len[t] (xs: t) -> int\n",
+    "pub extern fn str_split (s: string, sep: char) -> list[string]\n",
+    "pub extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+    "pub extern fn list_collect[r] (xs: list[r]) -> list[r]\n",
+    "pub extern fn coll_len[t] (xs: t) -> int\n",
+    "impl[t] list[t] {\n  fn map[r] (self, f: fn(t) -> r) -> list[r]\n  fn len (self) -> int\n  \
+     fn collect (self) -> list[t]\n}\n",
+    "impl string {\n  fn len (self) -> int\n}\n",
 );
 
 /// Ambient for the linearity negative suite: types only, everything else
@@ -121,9 +124,12 @@ const GENERICS_AMBIENT: &str = concat!(
     "  fn cons (self, x: t) -> list[t]\n",
     "  fn first (self) -> t?\n",
     "  fn tail (self) -> list[t]\n",
+    "  fn map[r] (self, f: fn(t) -> r) -> list[r]\n",
+    "  fn join (self, sep: char | string) -> string\n",
+    "  fn len (self) -> int\n",
     "}\n",
-    "pub extern fn join (parts: list[string], sep: char) -> string\n",
-    "pub extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+    "pub extern fn list_join (parts: list[string], sep: char) -> string\n",
+    "pub extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
     "pub extern fn str[t] (v: t) -> string\n",
     "pub extern fn fields (t: type) -> list[field]\n",
     "pub extern fn type_name (t: type) -> string\n",
@@ -167,7 +173,8 @@ const TUPLES_AMBIENT: &str = concat!(
     "pub tag bool\n",
     "pub trait Copyable { }\n",
     "pub struct list[t]\n",
-    "pub extern fn len[t] (xs: t) -> int\n",
+    "pub extern fn coll_len[t] (xs: t) -> int\n",
+    "impl[t] list[t] {\n  fn len (self) -> int\n}\n",
 );
 
 /// Ambient stdlib stubs for nursery_surface: the primitives, the shared
@@ -183,7 +190,7 @@ const NURSERY_AMBIENT: &str = concat!(
     "  timeout\n",
     "  refused\n",
     "}\n",
-    "pub extern fn len[t] (xs: t) -> int\n",
+    "pub extern fn coll_len[t] (xs: t) -> int\n",
     "pub extern fn str[t] (v: t) -> string\n",
     "pub extern fn println (msg: string) -> ()\n",
     "pub extern fn cancel[t] (e: t) -> ()\n",
@@ -226,7 +233,7 @@ const LISTS_AMBIENT: &str = concat!(
     "pub tag bool\n",
     "pub trait Copyable { }\n",
     "pub struct list[t]\n",
-    "pub extern fn join (parts: list[string], sep: char) -> string\n",
+    "pub extern fn list_join (parts: list[string], sep: char) -> string\n",
     "pub extern fn println (msg: string) -> ()\n",
     "impl[t] list[t] {\n",
     "  fn get (self, i: int) -> t | none\n",
@@ -238,6 +245,7 @@ const LISTS_AMBIENT: &str = concat!(
     "  fn tail (self) -> list[t]\n",
     "  fn collect (self) -> list[t]\n",
     "  fn first (self) -> t?\n",
+    "  fn join (self, sep: char | string) -> string\n",
     "}\n",
 );
 
@@ -253,12 +261,14 @@ const MAPS_AMBIENT: &str = concat!(
     "pub trait Copyable { }\n",
     "pub struct map[k, v]\n",
     "pub struct list[t]\n",
-    "pub extern fn len[t] (xs: t) -> int\n",
+    "pub extern fn coll_len[t] (xs: t) -> int\n",
     "impl[k, v] map[k, v] {\n",
     "  fn get (self, key: k) -> v | none\n",
     "  fn set (mut self, key: k, value: v) -> map[k, v]\n",
     "  fn keys (self) -> list[k]\n",
+    "  fn len (self) -> int\n",
     "}\n",
+    "impl[t] list[t] {\n  fn len (self) -> int\n}\n",
 );
 /// Ambient for extraction_family: the primitives, the collection member
 /// reads, the family's own extern spellings, and the ambient-owned
@@ -292,7 +302,7 @@ const TRAIT_DEFAULTS_AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag string\n",
     "pub trait Copyable { }\n",
-    "pub extern fn len[t] (xs: t) -> int\n",
+    "pub extern fn coll_len[t] (xs: t) -> int\n",
     "pub extern fn println (msg: string) -> ()\n",
 );
 
@@ -303,7 +313,7 @@ const RECORDS_LISTS_AMBIENT: &str = concat!(
     "pub tag string\n",
     "pub trait Copyable { }\n",
     "pub struct list[t]\n",
-    "pub extern fn len[t] (xs: t) -> int\n",
+    "pub extern fn coll_len[t] (xs: t) -> int\n",
     "pub extern fn println (msg: string) -> ()\n",
     "impl[t] list[t] {\n",
     "  fn get (self, i: int) -> t | none\n",
@@ -319,10 +329,11 @@ const FROZEN_ITER_AMBIENT: &str = concat!(
     "pub tag string\n",
     "pub trait Copyable { }\n",
     "pub struct list[t]\n",
-    "pub extern fn len[t] (xs: t) -> int\n",
+    "pub extern fn coll_len[t] (xs: t) -> int\n",
     "pub extern fn println (msg: string) -> ()\n",
     "impl[t] list[t] {\n",
     "  fn push (mut self, x: t) -> list[t]\n",
+    "  fn len (self) -> int\n",
     "}\n",
 );
 

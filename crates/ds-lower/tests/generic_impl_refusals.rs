@@ -41,8 +41,8 @@ const TRAIT_STORY: &str = concat!(
     "tag string\n",
     "struct list[t]\n",
     "extern fn println (s: string) -> ()\n",
-    "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
-    "extern fn first[t] (xs: list[t]) -> t | none\n",
+    "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+    "extern fn list_first[t] (xs: list[t]) -> t | none\n",
     "trait shows {\n",
     "  fn show(self) -> string\n",
     "}\n",
@@ -192,7 +192,7 @@ fn a_multi_word_instantiated_pair_variable_refuses() {
 #[test]
 fn a_checked_read_spanning_the_variable_word_refuses() {
     refuses_with(
-        &driven_story("      const y = self.first()\n      acc = \"${acc}\""),
+        &driven_story("      const y = list_first(self)\n      acc = \"${acc}\""),
         "a union member over a type variable",
     );
 }

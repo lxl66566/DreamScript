@@ -1,6 +1,6 @@
 // purpose: string-operand `+` is the concat native's spelling — the two
 // Ref words stage as borrow windows and the CALL dispatches the native,
-// so an explicit `a.concat(b)` and `a + b` lower to the same code. The
+// so an explicit `str_concat(a, b)` and `a + b` lower to the same code. The
 // probe covers return position, left-associative chains over literals
 // and a repeated binder, an interpolation hole as the left operand, var
 // accumulation through store_over in a loop, and the checked-read
@@ -14,12 +14,12 @@ struct map[k, v]
 struct list[t]
 
 extern fn println(s: string) -> ()
-extern fn concat(a: string, b: string) -> string
+extern fn str_concat(a: string, b: string) -> string
 extern fn map_new() -> map[string, string]
 extern fn map_set(mut m: map[string, string], key: string, value: string) -> ()
 extern fn map_get[k, v](m: map[k, v], key: k) -> v | none
 extern fn list_concat[t](a: list[t], b: list[t]) -> list[t]
-extern fn len[t](xs: t) -> int
+extern fn coll_len[t](xs: t) -> int
 
 fn main() -> bool {
   println(plain())
@@ -86,7 +86,7 @@ fn seam_self_reference() -> bool {
 
 fn seam_call_spelling() -> bool {
   var b = "B"
-  const r = b.concat("${b}x")
+  const r = str_concat(b, "${b}x")
   r == "BBx"
 }
 
@@ -109,7 +109,7 @@ fn seam_operand_swap() -> bool {
 fn seam_nested_windows() -> bool {
   var a = "a"
   var b = "b"
-  const r = a.concat(b.concat("x"))
+  const r = str_concat(a, str_concat(b, "x"))
   r == "abx"
 }
 
@@ -117,7 +117,7 @@ fn seam_nested_windows() -> bool {
 // at the ordinary last use, never at the window's flush
 fn seam_later_use() -> bool {
   var b = "B"
-  const r = b.concat("x")
+  const r = str_concat(b, "x")
   const t = b + r
   t == "BBx"
 }
@@ -149,8 +149,8 @@ fn seam_local_operand() -> bool {
 fn seam_list_receiver() -> bool {
   var xs = [1, 2]
   const t = xs
-  const r = list_concat(xs, [len(t)])
-  const n = len(r)
+  const r = list_concat(xs, [coll_len(t)])
+  const n = coll_len(r)
   n == 3
 }
 

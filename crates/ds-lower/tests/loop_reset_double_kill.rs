@@ -27,11 +27,11 @@ tag char
 tag bool
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
-extern fn len[t] (xs: t) -> int
+extern fn str_concat (a: string, b: string) -> string
+extern fn coll_len[t] (xs: t) -> int
 extern fn unwrap_or[t] (x: t?, y: t) -> t
-extern fn char_at (s: string, i: int) -> char | none
-extern fn substring (s: string, start: int, end: int) -> string | none
+extern fn str_char_at (s: string, i: int) -> char | none
+extern fn str_substring (s: string, start: int, end: int) -> string | none
 ";
 
 /// The minimized shape: two loop-carried string vars, the first reset to a
@@ -45,7 +45,7 @@ fn main() -> int {
   var gi: int = 0
   while gi < 2 {
     piece = \"x\"
-    s = s.concat(piece)
+    s = str_concat(s, piece)
     gi += 1
   }
   println(s)
@@ -63,8 +63,8 @@ fn dv(c: char) -> int {
 }
 
 fn fold3(w: string) -> int {
-  dv(w.char_at(0).unwrap_or('\\0')) * 100 + dv(w.char_at(1).unwrap_or('\\0')) * 10 + \
-                            dv(w.char_at(2).unwrap_or('\\0'))
+  dv(str_char_at(w, 0).unwrap_or('\\0')) * 100 + dv(str_char_at(w, 1).unwrap_or('\\0')) * 10 + \
+                            dv(str_char_at(w, 2).unwrap_or('\\0'))
 }
 
 fn main() -> int {
@@ -79,20 +79,20 @@ fn main() -> int {
       piece = \"${piece}${v};\"
       k += 1
     }
-    s = s.concat(piece)
+    s = str_concat(s, piece)
     gi += 1
   }
   var sum: int = 0
   var start: int = 0
   var j: int = 0
   while j < 1000 {
-    if s.char_at(j).unwrap_or('\\0') == ';' {
-      sum += fold3(s.substring(start, j).unwrap_or(\"\"))
+    if str_char_at(s, j).unwrap_or('\\0') == ';' {
+      sum += fold3(str_substring(s, start, j).unwrap_or(\"\"))
       start = j + 1
     }
     j += 1
   }
-  println(\"result: ${sum} ${len(s)}\")
+  println(\"result: ${sum} ${coll_len(s)}\")
   sum
 }";
 
@@ -103,7 +103,7 @@ fn main() -> int {
   var s: string = \"\"
   var i: int = 0
   while i < 5 {
-    s = s.concat(\"x\")
+    s = str_concat(s, \"x\")
     i += 1
   }
   println(s)

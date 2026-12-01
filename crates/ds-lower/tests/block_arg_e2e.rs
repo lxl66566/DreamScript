@@ -316,7 +316,7 @@ tag string
 
 struct list[t]
 
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
 ";
     for (name, arity_label, source) in [
         (
@@ -325,7 +325,7 @@ extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
             format!(
                 "{host_ambient}
 fn main() -> int {{
-  const ys = map([1, 2]) {{ 3 }}
+  const ys = list_map([1, 2]) {{ 3 }}
   0
 }}
 "
@@ -337,7 +337,7 @@ fn main() -> int {{
             format!(
                 "{host_ambient}
 fn main() -> int {{
-  const ys = map([1, 2], () => 3)
+  const ys = list_map([1, 2], () => 3)
   0
 }}
 "

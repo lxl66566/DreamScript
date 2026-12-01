@@ -23,9 +23,9 @@ tag string
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn join (parts: list[string], sep: char | string) -> string
+extern fn str_concat (a: string, b: string) -> string
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn list_join (parts: list[string], sep: char | string) -> string
 
 trait shows {
   fn show(self) -> string
@@ -36,13 +36,13 @@ impl shows for int {
 }
 
 impl shows for string {
-  fn show(self) -> string { concat("$self", "!") }
+  fn show(self) -> string { str_concat("$self", "!") }
 }
 
 impl[t: shows] shows for list[t] {
   fn show(self) -> string {
-    const parts = self.map((x) => x.show())
-    join(parts, ";")
+    const parts = list_map(self, (x) => x.show())
+    list_join(parts, ";")
   }
 }
 

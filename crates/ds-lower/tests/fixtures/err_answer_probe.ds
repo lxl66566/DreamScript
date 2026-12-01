@@ -28,10 +28,10 @@ enum field_err {
 }
 
 extern fn println (s: string) -> ()
-extern fn split (s: string, sep: char | string) -> list[string]
+extern fn str_split (s: string, sep: char | string) -> list[string]
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 extern fn unwrap_or[t] (x: t?, y: t) -> t
-extern fn parse_int (s: string) -> int | parse_err
+extern fn str_parse_int (s: string) -> int | parse_err
 
 fn fallible(b: bool) -> int | my_err {
   if b { 1 } else { my_err }
@@ -79,7 +79,7 @@ fn unannotated(b: bool, line: string) -> bool {
 // the todo chain: the fallback string fails the parse, the handler
 // fires with the captured line riding the payloaded case
 fn chained(parts: list[string], line: string) -> string {
-  const n = list_get(parts, 1).unwrap_or("x").parse_int().err((_: parse_err) => bad_number(line))
+  const n = str_parse_int(list_get(parts, 1).unwrap_or("x")).err((_: parse_err) => bad_number(line))
   match n {
     bad_number(word) => "case ${word}"
     v => "int ${v}"
@@ -88,8 +88,8 @@ fn chained(parts: list[string], line: string) -> string {
 
 fn main() -> bool {
   const line = "boom"
-  const parts = "7:34".split(':')
-  const bad = "a:b".split(':')
+  const parts = str_split("7:34", ':')
+  const bad = str_split("a:b", ':')
   println("cased ${cased(true, line)} ${cased(false, line)}")
   println("worded ${worded(true, line)} ${worded(false, line)}")
   println("united ${united(true)} ${united(false)}")

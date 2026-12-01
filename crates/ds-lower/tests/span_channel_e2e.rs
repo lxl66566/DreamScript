@@ -205,7 +205,7 @@ fn unwrap_or_and_first_read_wider_sides() {
     let out = runs(
         "span_extract",
         &with_ambient(concat!(
-            "extern fn first[t] (xs: list[t]) -> t | none
+            "extern fn list_first[t] (xs: list[t]) -> t | none
 ",
             "extern fn unwrap_or[t] (x: t?, y: t) -> t
 ",
@@ -217,7 +217,7 @@ fn unwrap_or_and_first_read_wider_sides() {
 ",
             "  const p = unwrap_or(list_get(xs, 0), point { x: -1, y: -1 })
 ",
-            "  const lead = match first(xs) {
+            "  const lead = match list_first(xs) {
 ",
             "    none => 0,
 ",
@@ -246,9 +246,9 @@ fn copy_closes_carry_wider_strides() {
     let out = runs(
         "span_closes",
         &with_ambient(concat!(
-            "extern fn cons[t] (x: t, xs: list[t]) -> list[t]\n",
-            "extern fn tail[t] (xs: list[t]) -> list[t]\n",
-            "extern fn collect[t] (xs: list[t]) -> list[t]\n",
+            "extern fn list_cons[t] (x: t, xs: list[t]) -> list[t]\n",
+            "extern fn list_tail[t] (xs: list[t]) -> list[t]\n",
+            "extern fn list_collect[t] (xs: list[t]) -> list[t]\n",
             "extern fn list_concat[t] (a: list[t], b: list[t]) -> list[t]\n",
             "struct point { x: int, y: int }\n",
             "fn read(xs: list[point], i: int) -> int {\n",
@@ -259,10 +259,10 @@ fn copy_closes_carry_wider_strides() {
             "}\n",
             "fn main() -> int {\n",
             "  const empty = list[point]()\n",
-            "  const one = cons(point { x: 1, y: 2 }, empty)\n",
-            "  const two = cons(point { x: 3, y: 4 }, one)\n",
-            "  const joined = list_concat(two, collect(two))\n",
-            "  const rest = tail(two)\n",
+            "  const one = list_cons(point { x: 1, y: 2 }, empty)\n",
+            "  const two = list_cons(point { x: 3, y: 4 }, one)\n",
+            "  const joined = list_concat(two, list_collect(two))\n",
+            "  const rest = list_tail(two)\n",
             "  read(two, 0) + read(two, 1) + read(joined, 3) + read(rest, 0)\n",
             "}\n",
         )),
@@ -279,8 +279,8 @@ fn copy_closes_balance_ref_words() {
     let out = runs(
         "span_closes_refs",
         &with_ambient(concat!(
-            "extern fn cons[t] (x: t, xs: list[t]) -> list[t]\n",
-            "extern fn collect[t] (xs: list[t]) -> list[t]\n",
+            "extern fn list_cons[t] (x: t, xs: list[t]) -> list[t]\n",
+            "extern fn list_collect[t] (xs: list[t]) -> list[t]\n",
             "extern fn list_concat[t] (a: list[t], b: list[t]) -> list[t]\n",
             "struct pair { a: string, b: string }\n",
             "fn mark(xs: list[pair], i: int) -> int {\n",
@@ -291,7 +291,8 @@ fn copy_closes_balance_ref_words() {
             "}\n",
             "fn main() -> int {\n",
             "  const xs = [pair { a: \"l\", b: \"r\" }, pair { a: \"u\", b: \"d\" }]\n",
-            "  const grown = cons(pair { a: \"t\", b: \"b\" }, list_concat(xs, collect(xs)))\n",
+            "  const grown = list_cons(pair { a: \"t\", b: \"b\" }, list_concat(xs, \
+             list_collect(xs)))\n",
             "  mark(grown, 0) + mark(grown, 4)\n",
             "}\n",
         )),
@@ -363,9 +364,9 @@ fn combinators_take_wider_elements_each_way() {
     let out = runs(
         "span_combinators",
         &with_ambient(concat!(
-            "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
-            "extern fn filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]\n",
-            "extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t\n",
+            "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+            "extern fn list_filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]\n",
+            "extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t\n",
             "struct point { x: int, y: int }\n",
             "fn read(xs: list[point], i: int) -> int {\n",
             "  match list_get(xs, i) {\n",
@@ -375,11 +376,11 @@ fn combinators_take_wider_elements_each_way() {
             "}\n",
             "fn main() -> int {\n",
             "  const xs = [point { x: 1, y: 2 }, point { x: 3, y: 4 }, point { x: 5, y: 6 }]\n",
-            "  const widths = map(xs, (p: point) => p.x + p.y)\n",
+            "  const widths = list_map(xs, (p: point) => p.x + p.y)\n",
             "  const bump = 10\n",
-            "  const lifted = map(xs, (p: point) => point { x: p.x + bump, y: p.y })\n",
-            "  const kept = filter(xs, (p: point) => p.x >= 3)\n",
-            "  const folded = reduce(widths, 0, (a: int, w: int) => a + w)\n",
+            "  const lifted = list_map(xs, (p: point) => point { x: p.x + bump, y: p.y })\n",
+            "  const kept = list_filter(xs, (p: point) => p.x >= 3)\n",
+            "  const folded = list_reduce(widths, 0, (a: int, w: int) => a + w)\n",
             "  read(lifted, 2) + read(kept, 0) + folded\n",
             "}\n",
         )),
@@ -425,7 +426,7 @@ fn the_remaining_openings_keep_honest_names() {
     refuses(
         "refuse_reduce_deinit_init",
         &with_ambient(concat!(
-            "extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
+            "extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t
 ",
             "trait Copyable { }
 ",
@@ -439,7 +440,7 @@ fn the_remaining_openings_keep_honest_names() {
 ",
             "  const xs = list[session]()
 ",
-            "  const total = reduce(xs, session { user: \"u\" }, (a: session, s: session) => \
+            "  const total = list_reduce(xs, session { user: \"u\" }, (a: session, s: session) => \
              session { user: \"x\" })
 ",
             "  println(\"held ${total.user}\")
@@ -569,9 +570,9 @@ fn combinators_take_tuple_elements_each_way() {
     let out = runs(
         "span_tuple_combinators",
         &with_ambient(concat!(
-            "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
-            "extern fn filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]\n",
-            "extern fn reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t\n",
+            "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+            "extern fn list_filter[t] (xs: list[t], f: fn(t) -> bool) -> list[t]\n",
+            "extern fn list_reduce[t] (xs: list[t], init: t, f: fn(t, t) -> t) -> t\n",
             "fn read(xs: list[(int, string)], i: int) -> int {\n",
             "  match list_get(xs, i) {\n",
             "    none => 0,\n",
@@ -583,16 +584,17 @@ fn combinators_take_tuple_elements_each_way() {
             "}\n",
             "fn main() -> int {\n",
             "  const xs = [(1, \"a\"), (2, \"b\"), (3, \"c\")]\n",
-            "  const ns = map(xs, (t: (int, string)) => {\n",
+            "  const ns = list_map(xs, (t: (int, string)) => {\n",
             "    const (n, s) = t\n",
             "    n * 10\n",
             "  })\n",
-            "  const lifted = map(ns, (n: int) => (n + 1, \"z\"))\n",
-            "  const kept = filter(xs, (t: (int, string)) => {\n",
+            "  const lifted = list_map(ns, (n: int) => (n + 1, \"z\"))\n",
+            "  const kept = list_filter(xs, (t: (int, string)) => {\n",
             "    const (n, s) = t\n",
             "    n >= 2\n",
             "  })\n",
-            "  const folded = reduce(xs, (0, \"\"), (a: (int, string), t: (int, string)) => {\n",
+            "  const folded = list_reduce(xs, (0, \"\"), (a: (int, string), t: (int, string)) => \
+             {\n",
             "    const (an, as2) = a\n",
             "    const (n, s) = t\n",
             "    (an + n, s)\n",

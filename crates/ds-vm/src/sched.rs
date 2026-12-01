@@ -679,12 +679,8 @@ mod tests {
         assert!(sched.pop_expired(now).is_empty(), "neither due");
         // No row stands for either token, so the pop drops them here —
         // the wheel never hands the executor a token with no wait.
-        assert!(sched.pop_expired(now + Duration::from_millis(6)).is_empty());
-        assert!(
-            sched
-                .pop_expired(now + Duration::from_millis(30))
-                .is_empty()
-        );
+        assert_eq!(sched.pop_expired(now + Duration::from_millis(6)).len(), 0);
+        assert_eq!(sched.pop_expired(now + Duration::from_millis(30)).len(), 0);
         assert_eq!(sched.next_deadline(), None);
     }
 
@@ -716,11 +712,7 @@ mod tests {
             vec![token],
             "the recorded deadline fires once due"
         );
-        assert!(
-            sched
-                .pop_expired(now + Duration::from_millis(700))
-                .is_empty()
-        );
+        assert_eq!(sched.pop_expired(now + Duration::from_millis(700)).len(), 0);
     }
 
     /// The proc waits' shape: the readable direction both interests

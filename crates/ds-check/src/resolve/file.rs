@@ -480,59 +480,75 @@ impl FileResolver<'_> {
             // The message names the member spelling for these collection
             // names; every other private name keeps the plain boundary
             // refusal
-            let hint = match def_decl.name.as_str() {
-                "list_get" => "; the member spelling is `xs.get(i)`",
-                "list_push" => "; the member spelling is `xs.push(x)`",
-                "map_get" => "; the member spelling is `m.get(k)`",
-                "map_set" => "; the member spelling is `m.set(k, v)`",
-                "map_keys" => "; the member spelling is `m.keys()`",
-                "list_len" | "len" => "; the member spelling is `xs.len()`",
-                "list_concat" => "; the member spelling is `xs.concat(ys)`",
-                "map_len" => "; the member spelling is `m.len()`",
-                // the member-tier migration's retired seams: the free
-                // spelling is gone, the member one receiver-qualified
-                "cons" => "; the member spelling is `xs.cons(x)`",
-                "tail" => "; the member spelling is `xs.tail()`",
-                "collect" => "; the member spelling is `xs.collect()`",
-                "first" => "; the member spelling is `xs.first()`",
-                "filter" => "; the member spelling is `xs.filter(f)`",
-                "partition" => "; the member spelling is `xs.partition(f)`",
-                "reduce" => "; the member spelling is `xs.reduce(init, f)`",
-                "sort" => "; the member spelling is `xs.sort()`",
-                "sort_by" => "; the member spelling is `xs.sort_by(cmp)`",
-                "join" => "; the member spelling is `xs.join(sep)`",
-                "concat" => "; the member spelling is `s.concat(t)`",
+            let form = match def_decl.name.as_str() {
+                "list_get" => "xs.get(i)",
+                "list_push" => "xs.push(x)",
+                "map_get" => "m.get(k)",
+                "map_set" => "m.set(k, v)",
+                "map_keys" => "m.keys()",
+                "list_len" | "coll_len" => "xs.len()",
+                "list_concat" => "xs.concat(ys)",
+                "map_len" => "m.len()",
+                // the retired free spellings: each seam carries its
+                // owning face's prefix, the member spelling the form the
+                // user wants
+                "list_cons" => "xs.cons(x)",
+                "list_tail" => "xs.tail()",
+                "list_collect" => "xs.collect()",
+                "list_first" => "xs.first()",
+                "list_filter" => "xs.filter(f)",
+                "list_partition" => "xs.partition(f)",
+                "list_reduce" => "xs.reduce(init, f)",
+                "list_sort" => "xs.sort()",
+                "list_sort_by" => "xs.sort_by(cmp)",
+                "list_join" => "xs.join(sep)",
+                "str_concat" => "s.concat(t)",
                 // the float math family and the string face's retired
                 // seams
-                "sqrt" | "sin" | "cos" | "tan" | "floor" | "ceil" | "round" | "trunc" | "ln"
-                | "exp" => "; the member spelling is `x.<op>()`",
-                "atan2" => "; the member spelling is `y.atan2(x)`",
-                "pow" => "; the member spelling is `base.pow(exp)`",
-                "abs" => "; the member spelling is `x.abs()`",
-                "str_fixed" => "; the member spelling is `x.str_fixed(digits)`",
-                "trim" => "; the member spelling is `s.trim()`",
-                "parse_int" => "; the member spelling is `s.parse_int()`",
-                "parse_float" => "; the member spelling is `s.parse_float()`",
-                "split" => "; the member spelling is `s.split(sep)`",
-                "substring" => "; the member spelling is `s.substring(start, end)`",
-                "to_upper" => "; the member spelling is `s.to_upper()`",
-                "to_lower" => "; the member spelling is `s.to_lower()`",
-                "char_at" => "; the member spelling is `s.char_at(i)`",
-                "contains" => "; the member spelling is `s.contains(needle)`",
-                "index_of" => "; the member spelling is `s.index_of(needle)`",
-                "replace" => "; the member spelling is `s.replace(needle, with)`",
+                "float_atan2" => "y.atan2(x)",
+                "float_pow" => "base.pow(exp)",
+                "float_to_int" => "x.to_int()",
+                "num_abs" => "x.abs()",
+                "int_to_float" => "x.to_float()",
+                "str_fixed" => "x.str_fixed(digits)",
+                "float_sqrt" => "x.sqrt()",
+                "float_sin" => "x.sin()",
+                "float_cos" => "x.cos()",
+                "float_tan" => "x.tan()",
+                "float_floor" => "x.floor()",
+                "float_ceil" => "x.ceil()",
+                "float_round" => "x.round()",
+                "float_trunc" => "x.trunc()",
+                "float_ln" => "x.ln()",
+                "float_exp" => "x.exp()",
+                "str_trim" => "s.trim()",
+                "str_parse_int" => "s.parse_int()",
+                "str_parse_float" => "s.parse_float()",
+                "str_split" => "s.split(sep)",
+                "str_substring" => "s.substring(start, end)",
+                "str_to_upper" => "s.to_upper()",
+                "str_to_lower" => "s.to_lower()",
+                "str_char_at" => "s.char_at(i)",
+                "str_contains" => "s.contains(needle)",
+                "str_index_of" => "s.index_of(needle)",
+                "str_replace" => "s.replace(needle, with)",
                 // the format family and the zero-copy view's member
                 // spellings sit on their receiver's own tier
-                "hex" => "; the member spelling is `n.hex()`",
-                "pad_left" => "; the member spelling is `s.pad_left(width, pad)`",
-                "pad_right" => "; the member spelling is `s.pad_right(width, pad)`",
-                "view" => "; the member spelling is `s.view(start, end)`",
-                "view_len" => "; the member spelling is `v.len()`",
-                "view_char_at" => "; the member spelling is `v.char_at(i)`",
-                "view_slice" => "; the member spelling is `v.slice(start, end)`",
-                "view_eq" => "; the member spelling is `v.eq(other)`",
-                "view_text" => "; the member spelling is `v.text()`",
+                "int_hex" => "n.hex()",
+                "str_pad_left" => "s.pad_left(width, pad)",
+                "str_pad_right" => "s.pad_right(width, pad)",
+                "str_view" => "s.view(start, end)",
+                "view_len" => "v.len()",
+                "view_char_at" => "v.char_at(i)",
+                "view_slice" => "v.slice(start, end)",
+                "view_eq" => "v.eq(other)",
+                "view_text" => "v.text()",
                 _ => "",
+            };
+            let hint = if form.is_empty() {
+                String::new()
+            } else {
+                format!("; the member spelling is `{form}`")
             };
             self.diags.push(
                 Diagnostic::error(
@@ -1737,6 +1753,24 @@ impl FileResolver<'_> {
     }
 
     fn unknown_name(&mut self, name: &Ident, candidates: Vec<String>) {
+        // A bare spelling the member tier alone carries: the free seam
+        // retired behind its owning face's prefix, so the member form
+        // is the spelling the user wants. The membership read keeps the
+        // note truthful — a name no member of this package carries
+        // falls to the nearest-candidate search below.
+        if let Some(form) = member_form(&name.name)
+            && self.package.method_candidates(&name.name).next().is_some()
+        {
+            self.diags.push(
+                Diagnostic::error(
+                    ErrorCode::UnresolvedName,
+                    format!("unknown name `{}`", name.name),
+                )
+                .with_primary(name.span, "not found")
+                .with_note(format!("did you mean the member form `{form}`?")),
+            );
+            return;
+        }
         self.unknown_name_at(name, candidates, "name");
     }
 
@@ -1776,6 +1810,81 @@ impl FileResolver<'_> {
         names
     }
 }
+/// The member-tier spellings a bare name may reach for: the retired
+/// free spellings (their seams behind owning-face prefixes now) and
+/// the members that never had a free one. The unknown-name note spells
+/// the receiver form; the membership read gates the note's
+/// truthfulness, so a stale row only ever costs a missed note.
+const MEMBER_FORMS: &[(&str, &str)] = &[
+    ("len", "xs.len()"),
+    ("concat", "s.concat(t)"),
+    ("cons", "xs.cons(x)"),
+    ("tail", "xs.tail()"),
+    ("collect", "xs.collect()"),
+    ("first", "xs.first()"),
+    ("map", "xs.map(f)"),
+    ("filter", "xs.filter(f)"),
+    ("partition", "xs.partition(f)"),
+    ("reduce", "xs.reduce(init, f)"),
+    ("sort", "xs.sort()"),
+    ("sort_by", "xs.sort_by(cmp)"),
+    ("join", "xs.join(sep)"),
+    ("get", "xs.get(i)"),
+    ("set", "xs.set(i, x)"),
+    ("push", "xs.push(x)"),
+    ("insert", "xs.insert(i, x)"),
+    ("clear", "xs.clear()"),
+    ("contains", "xs.contains(x)"),
+    ("count", "xs.count(f)"),
+    ("keys", "m.keys()"),
+    ("entries", "m.entries()"),
+    ("trim", "s.trim()"),
+    ("parse_int", "s.parse_int()"),
+    ("parse_float", "s.parse_float()"),
+    ("split", "s.split(sep)"),
+    ("substring", "s.substring(start, end)"),
+    ("to_upper", "s.to_upper()"),
+    ("to_lower", "s.to_lower()"),
+    ("char_at", "s.char_at(i)"),
+    ("index_of", "s.index_of(needle)"),
+    ("replace", "s.replace(needle, with)"),
+    ("view", "s.view(start, end)"),
+    ("hex", "n.hex()"),
+    ("pad_left", "s.pad_left(width, pad)"),
+    ("pad_right", "s.pad_right(width, pad)"),
+    ("sqrt", "x.sqrt()"),
+    ("sin", "x.sin()"),
+    ("cos", "x.cos()"),
+    ("tan", "x.tan()"),
+    ("atan2", "y.atan2(x)"),
+    ("floor", "x.floor()"),
+    ("ceil", "x.ceil()"),
+    ("round", "x.round()"),
+    ("trunc", "x.trunc()"),
+    ("ln", "x.ln()"),
+    ("exp", "x.exp()"),
+    ("pow", "base.pow(exp)"),
+    ("abs", "x.abs()"),
+    ("str_fixed", "x.str_fixed(digits)"),
+    ("to_int", "x.to_int()"),
+    ("to_float", "x.to_float()"),
+    ("take", "xs.take(n)"),
+    ("drop", "xs.drop(n)"),
+    ("enumerate", "xs.enumerate()"),
+    ("fold", "xs.fold(init, f)"),
+    ("zip", "xs.zip(ys)"),
+    ("sum", "xs.sum()"),
+    ("flatten", "xs.flatten()"),
+];
+
+/// The member form a bare name reaches for, if the table carries one.
+fn member_form(name: &str) -> Option<&'static str> {
+    MEMBER_FORMS
+        .iter()
+        .find(|(bare, _)| *bare == name)
+        .map(|(_, form)| *form)
+}
+
 /// The identifier of a single-segment path expression, if it is one.
 fn single_path_ident(expr: &Expr) -> Option<&Ident> {
     let Expr::Path { path, .. } = expr else {

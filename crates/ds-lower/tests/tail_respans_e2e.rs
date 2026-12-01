@@ -27,7 +27,7 @@ const PRELUDE: &str = concat!(
     "struct step { value: int, next: int }\n",
     "\n",
     "extern fn println (msg: string) -> ()\n",
-    "extern fn len[t] (xs: t) -> int\n",
+    "extern fn coll_len[t] (xs: t) -> int\n",
     "\n",
 );
 

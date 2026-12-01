@@ -1483,9 +1483,9 @@ fn generic_calls_check_arguments() {
     // `string` by the time the second argument arrives.
     assert_eq!(
         check(concat!(
-            "extern fn cons[t] (x: t, xs: list[t]) -> list[t]
+            "extern fn list_cons[t] (x: t, xs: list[t]) -> list[t]
 ",
-            "fn f() -> list[string] { cons(\"x\", 1) }
+            "fn f() -> list[string] { list_cons(\"x\", 1) }
 ",
         )),
         ["DS2001 `argument` has type `int`, not contained in `list[string]`"]
@@ -1592,9 +1592,9 @@ fn lambda_literals_match_the_expected_fn_type_arity() {
     // the hosted per-element arity validation).
     assert_eq!(
         check(concat!(
-            "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+            "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
             "fn main() -> int {\n",
-            "  const ys = map([1, 2], () => 3)\n",
+            "  const ys = list_map([1, 2], () => 3)\n",
             "  0\n",
             "}\n",
         )),
@@ -1605,9 +1605,9 @@ fn lambda_literals_match_the_expected_fn_type_arity() {
     // lambda.
     assert_eq!(
         check(concat!(
-            "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+            "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
             "fn main() -> int {\n",
-            "  const ys = map([1, 2]) { 3 }\n",
+            "  const ys = list_map([1, 2]) { 3 }\n",
             "  0\n",
             "}\n",
         )),
@@ -2018,9 +2018,9 @@ fn question_marks_need_a_known_return_union() {
     ));
     clean(concat!(
         "extern fn read (p: string) -> string | io_err\n",
-        "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+        "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
         "fn g(xs: list[string]) -> list[string | io_err] {\n",
-        "  map(xs, (w: string) -> string | io_err { read(w)? })\n",
+        "  list_map(xs, (w: string) -> string | io_err { read(w)? })\n",
         "}\n",
     ));
     // An inferred return cannot split: the report names the missing
@@ -2044,9 +2044,9 @@ fn question_marks_need_a_known_return_union() {
     assert_eq!(
         check(concat!(
             "extern fn read (p: string) -> string | io_err\n",
-            "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+            "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
             "fn g(xs: list[string]) -> list[string] {\n",
-            "  map(xs, (w: string) => read(w)?)\n",
+            "  list_map(xs, (w: string) => read(w)?)\n",
             "}\n",
         )),
         [stray]
@@ -2063,9 +2063,9 @@ fn root_expression_errors_do_not_cascade_upward() {
     assert_eq!(
         check(concat!(
             "extern fn read (p: string) -> string | io_err\n",
-            "extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
+            "extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]\n",
             "fn g(xs: list[string]) -> list[string] {\n",
-            "  map(xs, (w: string) => read(w)?)\n",
+            "  list_map(xs, (w: string) => read(w)?)\n",
             "}\n",
         )),
         ["DS2008 `?` needs an enclosing return union to propagate into"]
@@ -2320,11 +2320,12 @@ fn string_plus_non_string_names_the_concat_native() {
 fn propagation_failure_left_in_the_value_reports_at_the_operator() {
     let parse_int = concat!(
         "tag parse_err\n",
-        "extern fn parse_int (s: string) -> int | parse_err\n",
+        "extern fn str_parse_int (s: string) -> int | parse_err\n",
     );
     assert_eq!(
         check(
-            format!("{parse_int}fn f() -> int {{ const n = parse_int(\"zz\")?\n n }}\n").as_str()
+            format!("{parse_int}fn f() -> int {{ const n = str_parse_int(\"zz\")?\n n }}\n")
+                .as_str()
         ),
         [
             "DS2008 `?` on `int | parse_err` leaves its failure in the value: the return union \
@@ -2333,7 +2334,7 @@ fn propagation_failure_left_in_the_value_reports_at_the_operator() {
     );
     // The tail spelling keeps its own containment refusal.
     assert_eq!(
-        check(format!("{parse_int}fn f() -> int {{ parse_int(\"zz\")? }}\n").as_str()),
+        check(format!("{parse_int}fn f() -> int {{ str_parse_int(\"zz\")? }}\n").as_str()),
         ["DS2008 `?` propagates `parse_err`, which the return union `int` does not contain"]
     );
     // The read split stays clean: the failure member is the one that

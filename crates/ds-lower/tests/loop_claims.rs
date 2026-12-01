@@ -29,7 +29,7 @@ tag string
 tag bool
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 ";
 
 /// Lowers one inline source through the full pipeline, asserting the
@@ -170,7 +170,7 @@ fn main() -> int {{
   var i: int = 0
   while i < 3 {{
     println(s)
-    s = s.concat(\"x\")
+    s = str_concat(s, \"x\")
     i += 1
   }}
   0
@@ -210,7 +210,7 @@ fn main() -> int {{
   var i: int = 0
   while i < 3 {{
     println(s)
-    s = s.concat(\"x\")
+    s = str_concat(s, \"x\")
     i += 1
   }}
   println(s)
@@ -262,7 +262,7 @@ fn main() -> int {{
   var s: string = \"seed\"
   var i: int = 0
   while i < 3 {{
-    s = s.concat(\"x\")
+    s = str_concat(s, \"x\")
     i += 1
   }}
   0

@@ -616,7 +616,9 @@ impl FnLower<'_, '_, '_> {
             Callee::Builtin(native) if native.name == "box_set" => {
                 Some((1usize, "a box_set value"))
             },
-            Callee::Generic(generic) if generic.name == "cons" => Some((0usize, "a cons element")),
+            Callee::Generic(generic) if generic.name == "list_cons" => {
+                Some((0usize, "a cons element"))
+            },
             _ => None,
         };
         // whether the call is a `map_set` whose key argument (position 1)
@@ -1212,7 +1214,7 @@ impl FnLower<'_, '_, '_> {
         // kind zeros (the empty-string Ref beside the zero code), which
         // no word-kind test can see through
         if let Callee::Builtin(native) = target
-            && matches!(native.name, "join" | "split")
+            && matches!(native.name, "list_join" | "str_split")
         {
             let char_tag = self.separator_char_tag(param_types.as_deref(), callee_span)?;
             let dst = self.temp_word(SlotType::I64)?;

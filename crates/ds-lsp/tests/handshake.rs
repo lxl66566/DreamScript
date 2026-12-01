@@ -1079,7 +1079,7 @@ async fn semantic_tokens_answer_over_the_wire() {
             "// a leading comment\n",
             "const msg: string = \"hi\"\n",
             "fn clean() -> string {\n",
-            "  join(msg)\n",
+            "  println(msg)\n",
             "}\n",
         );
         send(
@@ -1134,10 +1134,10 @@ async fn semantic_tokens_answer_over_the_wire() {
         // and readonly (bit 1).
         let variable = token_types.iter().position(|t| *t == "variable").unwrap();
         assert_eq!(decoded[2], [0, 6, 3, variable as u64, 3], "{decoded:?}");
-        // `join` answers a function at its use.
+        // `println` answers a function at its use.
         let function = token_types.iter().position(|t| *t == "function").unwrap();
         assert!(
-            decoded.iter().any(|t| t[2] == 4 && t[3] == function as u64),
+            decoded.iter().any(|t| t[2] == 7 && t[3] == function as u64),
             "the dot-call's free function answers: {decoded:?}"
         );
 

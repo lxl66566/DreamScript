@@ -383,7 +383,7 @@ impl FnLower<'_, '_, '_> {
         ty: Ty,
         span: Span,
     ) -> Result<Place, LowerError> {
-        let generic = crate::native::lookup_generic("sort")
+        let generic = crate::native::lookup_generic("list_sort")
             .ok_or_else(|| mismatch("the sort seam's native mirror"))?;
         let callable = self.compare_callable(instance, span, "a sort call")?;
         let list = self.value(xs)?;

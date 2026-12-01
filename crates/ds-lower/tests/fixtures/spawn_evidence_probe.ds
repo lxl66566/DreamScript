@@ -23,10 +23,10 @@ tag string
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 extern fn list_new[t] () -> list[t]
 extern fn list_push[t] (xs: mut list[t], x: t) -> ()
-extern fn join (parts: list[string], sep: char | string) -> string
+extern fn list_join (parts: list[string], sep: char | string) -> string
 
 trait shows {
   fn show(self) -> string
@@ -37,7 +37,7 @@ impl shows for int {
 }
 
 impl shows for string {
-  fn show(self) -> string { concat("$self", "!") }
+  fn show(self) -> string { str_concat("$self", "!") }
 }
 
 impl[t: shows] shows for list[t] {
@@ -47,7 +47,7 @@ impl[t: shows] shows for list[t] {
         spawn { x.show() }
       }
     }
-    join(parts, ";")
+    list_join(parts, ";")
   }
 }
 

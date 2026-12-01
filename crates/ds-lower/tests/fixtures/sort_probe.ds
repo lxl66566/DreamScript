@@ -27,9 +27,9 @@ impl ord for string {
 }
 
 extern fn println (s: string) -> ()
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
-extern fn sort[t: ord] (xs: list[t]) -> list[t]
+extern fn list_sort[t: ord] (xs: list[t]) -> list[t]
 
 fn at(xs: list[int], i: int) -> int {
   const cell = list_get(xs, i)
@@ -42,13 +42,13 @@ fn empty_ints() -> list[int] {
 
 fn main() -> int {
   const xs = [3, 1, 2, 1]
-  const ys = sort(xs)
+  const ys = list_sort(xs)
   println("free ${at(ys, 0)} ${at(ys, 1)} ${at(ys, 2)} ${at(ys, 3)}")
-  const zs = xs.sort()
+  const zs = list_sort(xs)
   println("ufcs ${at(zs, 0)} ${at(zs, 3)}")
   const words = ["pear", "apple", "fig"]
-  const sorted_words = words.sort()
-  println("words ${len(sorted_words)}")
-  println("empty ${len(sort(empty_ints()))}")
+  const sorted_words = list_sort(words)
+  println("words ${coll_len(sorted_words)}")
+  println("empty ${coll_len(list_sort(empty_ints()))}")
   0
 }

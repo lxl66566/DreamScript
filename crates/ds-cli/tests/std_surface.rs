@@ -170,14 +170,20 @@ fn the_format_family_answers_over_the_builtin_faces() {
 }
 
 /// The format family's member spellings live behind the core's private
-/// seams: a bare call refuses at the boundary with the hint naming the
-/// member form.
+/// seams: a bare call refuses as an unknown name whose did-you-mean
+/// spells the member form.
 #[test]
 fn the_format_family_free_spellings_name_the_member_form() {
     for (call, hint) in [
-        ("hex(255)", "`n.hex()`"),
-        ("pad_left(\"7\", 3, '0')", "`s.pad_left(width, pad)`"),
-        ("pad_right(\"7\", 3, '.')", "`s.pad_right(width, pad)`"),
+        ("hex(255)", "did you mean the member form `n.hex()`"),
+        (
+            "pad_left(\"7\", 3, '0')",
+            "did you mean the member form `s.pad_left(width, pad)`",
+        ),
+        (
+            "pad_right(\"7\", 3, '.')",
+            "did you mean the member form `s.pad_right(width, pad)`",
+        ),
     ] {
         let (status, _stdout, stderr) =
             run_source(&format!("fn main() -> () {{\n  println({call})\n}}\n"));
@@ -186,7 +192,7 @@ fn the_format_family_free_spellings_name_the_member_form() {
             "the retired free spelling `{call}` refuses"
         );
         assert!(
-            stderr.contains("DS4017") && stderr.contains(hint),
+            stderr.contains("DS2004") && stderr.contains(hint),
             "the refusal names the member spelling for `{call}`: {stderr}"
         );
     }
@@ -242,17 +248,22 @@ fn the_zero_copy_view_answers_over_the_string_and_the_view() {
 }
 
 /// The zero-copy view's member spellings live behind the core's private
-/// seams: each bare call refuses at the boundary with the hint naming
-/// the member form.
+/// seams: the constructor's bare spelling refuses as an unknown name
+/// whose did-you-mean spells the member form, the prefixed view seams
+/// keep the boundary refusal with their hints.
 #[test]
 fn the_view_free_spellings_name_the_member_form() {
-    for (call, hint) in [
-        ("view(\"abc\", 0, 1)", "`s.view(start, end)`"),
-        ("view_len(v)", "`v.len()`"),
-        ("view_char_at(v, 0)", "`v.char_at(i)`"),
-        ("view_slice(v, 0, 1)", "`v.slice(start, end)`"),
-        ("view_eq(v, \"a\")", "`v.eq(other)`"),
-        ("view_text(v)", "`v.text()`"),
+    for (call, code, hint) in [
+        (
+            "view(\"abc\", 0, 1)",
+            "DS2004",
+            "did you mean the member form `s.view(start, end)`",
+        ),
+        ("view_len(v)", "DS4017", "`v.len()`"),
+        ("view_char_at(v, 0)", "DS4017", "`v.char_at(i)`"),
+        ("view_slice(v, 0, 1)", "DS4017", "`v.slice(start, end)`"),
+        ("view_eq(v, \"a\")", "DS4017", "`v.eq(other)`"),
+        ("view_text(v)", "DS4017", "`v.text()`"),
     ] {
         let (status, _stdout, stderr) = run_source(&format!(
             "fn main() -> () {{\n  match \"abc\".view(0, 1) {{\n    none => {{}}\n    v => \
@@ -263,7 +274,7 @@ fn the_view_free_spellings_name_the_member_form() {
             "the retired free spelling `{call}` refuses"
         );
         assert!(
-            stderr.contains("DS4017") && stderr.contains(hint),
+            stderr.contains(code) && stderr.contains(hint),
             "the refusal names the member spelling for `{call}`: {stderr}"
         );
     }

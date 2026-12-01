@@ -21,9 +21,9 @@ const AMBIENT: &str = concat!(
     "extern fn fields (t: type) -> list[field]\n",
     "extern fn type_name (t: type) -> string\n",
     "extern fn list_push[t] (xs: mut list[t], x: t) -> ()\n",
-    "extern fn concat (a: string, b: string) -> string\n",
+    "extern fn str_concat (a: string, b: string) -> string\n",
     "tag char\n",
-    "extern fn join (parts: list[string], sep: char | string) -> string\n",
+    "extern fn list_join (parts: list[string], sep: char | string) -> string\n",
     "extern fn println (msg: string) -> ()\n",
     "extern fn read_file (path: string) -> string\n",
 );
@@ -257,7 +257,7 @@ fn a_string_list_answer_embeds_as_the_literal() {
         "  ns\n",
         "}\n",
         "fn main() -> () {\n",
-        "  println(join(field_names(page), \".\"))\n",
+        "  println(list_join(field_names(page), \".\"))\n",
         "}\n",
     )));
     assert_eq!(out, "title.views\n");

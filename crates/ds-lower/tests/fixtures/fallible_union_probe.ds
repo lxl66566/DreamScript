@@ -22,10 +22,10 @@ pub enum io_err {
 tag parse_err { pos: int }
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 extern fn read_file (path: string) -> string | io_err
 extern fn write_file (path: string, contents: string) -> ()
-extern fn parse_int (s: string) -> int | parse_err
+extern fn str_parse_int (s: string) -> int | parse_err
 
 // .err over the read: the fallback widens into the result, both arms of
 // the platform span feed it
@@ -38,7 +38,7 @@ fn read_or_empty(path: string) -> string {
 // contained case where the return itself is the extraction
 fn load_count(path: string) -> int | io_err | parse_err {
   const text = read_file(path)?
-  return text.parse_int()?
+  return str_parse_int(text)?
 }
 
 // the union value is a first-class binding: match splits it, the
@@ -59,14 +59,14 @@ fn spell(path: string) -> string {
 
 // parse_int chains: .ok composes with .err over the same union
 fn parse_chain(w: string) -> int {
-  w.parse_int().ok((n: int) => n).err((_: parse_err) => 0)
+  str_parse_int(w).ok((n: int) => n).err((_: parse_err) => 0)
 }
 
 // a failing parse hands the input's alias back in the span's dead word;
 // the input must survive it — the second parse reads it again
 fn parse_twice(w: string) -> int {
-  const first = w.parse_int().err((_: parse_err) => 0)
-  first + w.parse_int().err((_: parse_err) => -1)
+  const first = str_parse_int(w).err((_: parse_err) => 0)
+  first + str_parse_int(w).err((_: parse_err) => -1)
 }
 
 fn main(path: string, bad: string, missing: string) -> bool {

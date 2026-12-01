@@ -26,7 +26,7 @@ struct point { x: int, y: int }
 struct list[t]
 
 extern fn println(s: string) -> ()
-extern fn concat(a: string, b: string) -> string
+extern fn str_concat(a: string, b: string) -> string
 
 trait shows {
   fn show(self) -> string
@@ -35,17 +35,17 @@ trait shows {
 
 impl shows for int {
   fn show(self) -> string { "n=$self" }
-  fn tagged(self, label: string) -> string { concat("$label", "n=$self") }
+  fn tagged(self, label: string) -> string { str_concat("$label", "n=$self") }
 }
 
 impl shows for string {
-  fn show(self) -> string { concat("$self", "!") }
-  fn tagged(self, label: string) -> string { concat("$label", "$self") }
+  fn show(self) -> string { str_concat("$self", "!") }
+  fn tagged(self, label: string) -> string { str_concat("$label", "$self") }
 }
 
 impl shows for list[int] {
   fn show(self) -> string { "list" }
-  fn tagged(self, label: string) -> string { concat("$label", "list") }
+  fn tagged(self, label: string) -> string { str_concat("$label", "list") }
 }
 
 trait spots {

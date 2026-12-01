@@ -290,7 +290,7 @@ tag int
 tag string
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 
 fn main() -> int {
   var counter: int = 0
@@ -305,7 +305,7 @@ fn main() -> int {
   println(\"count = ${cell(0)}\")
   var name: string = \"a\"
   const grow = () => {
-    name = concat(name, \"b\")
+    name = str_concat(name, \"b\")
     name
   }
   println(grow())

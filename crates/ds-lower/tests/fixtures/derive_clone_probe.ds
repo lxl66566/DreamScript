@@ -34,7 +34,7 @@ tag byte
 
 extern fn println(s: string) -> ()
 extern fn str[t](v: t) -> string
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 
 trait clone {
   fn clone(self) -> Self
@@ -83,7 +83,7 @@ fn main() -> int {
   println(str(c2.i.a))
   println(str(c.c))
   println(str(c2.b))
-  const s = concat("al", "pha")
+  const s = str_concat("al", "pha")
   const w = wrap { s: s }
   const w2 = dup(w)
   println(w2.s)

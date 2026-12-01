@@ -44,8 +44,8 @@ fn is_ws (c: char | none) -> bool {
 
 // The insignificant-whitespace skip, answering the next position.
 fn json_ws (text: string, at: int) -> int {
-  const c = char_at(text, at)
-  if at < len(text) && c is char && is_ws(c) { json_ws(text, at + 1) } else { at }
+  const c = str_char_at(text, at)
+  if at < coll_len(text) && c is char && is_ws(c) { json_ws(text, at + 1) } else { at }
 }
 
 fn is_digit (c: char | none) -> bool {
@@ -59,8 +59,8 @@ fn is_digit (c: char | none) -> bool {
 fn has_dot_or_exp (s: string) -> bool {
   var i = 0
   var found = false
-  while i < len(s) {
-    const c = char_at(s, i)
+  while i < coll_len(s) {
+    const c = str_char_at(s, i)
     if c is char {
       if c == '.' || c == 'e' || c == 'E' { found = true }
     }
@@ -71,19 +71,19 @@ fn has_dot_or_exp (s: string) -> bool {
 
 fn hex_digit (c: char | none) -> int | none {
   var i = 0
-  while i < 16 && char_at("0123456789abcdef", i) != c { i += 1 }
+  while i < 16 && str_char_at("0123456789abcdef", i) != c { i += 1 }
   if i < 16 { i } else { none }
 }
 
 fn hex4 (text: string, at: int) -> int | parse_err {
-  if at + 4 > len(text) { return parse_err(pos: at) }
-  const a = hex_digit(char_at(text, at))
+  if at + 4 > coll_len(text) { return parse_err(pos: at) }
+  const a = hex_digit(str_char_at(text, at))
   if a is none { return parse_err(pos: at) }
-  const b = hex_digit(char_at(text, at + 1))
+  const b = hex_digit(str_char_at(text, at + 1))
   if b is none { return parse_err(pos: at + 1) }
-  const c = hex_digit(char_at(text, at + 2))
+  const c = hex_digit(str_char_at(text, at + 2))
   if c is none { return parse_err(pos: at + 2) }
-  const e = hex_digit(char_at(text, at + 3))
+  const e = hex_digit(str_char_at(text, at + 3))
   if e is none { return parse_err(pos: at + 3) }
   a * 4096 + b * 256 + c * 16 + e
 }
@@ -108,7 +108,7 @@ fn simple_escape (e: char) -> string | none {
 fn json_unicode (text: string, at: int) -> str_step | parse_err {
   const high = hex4(text, at)?
   if high >= 0xd800 && high <= 0xdbff {
-    if char_at(text, at + 4).unwrap_or('\0') == '\\' && char_at(text, at + 5).unwrap_or('\0') == 'u' {
+    if str_char_at(text, at + 4).unwrap_or('\0') == '\\' && str_char_at(text, at + 5).unwrap_or('\0') == 'u' {
       const low = hex4(text, at + 6)?
       if low >= 0xdc00 && low <= 0xdfff {
         const code = 65536 + (high - 0xd800) * 1024 + low - 0xdc00
@@ -133,20 +133,20 @@ fn json_string_body (text: string, at: int) -> str_step | parse_err {
   var parts = list[string]()
   var i = at
   var start = at
-  while i < len(text) {
-    const c = char_at(text, i)
+  while i < coll_len(text) {
+    const c = str_char_at(text, i)
     if c is none { return parse_err(pos: i) }
     if c == '"' {
       if i > start {
-        parts.push(substring(text, start, i).unwrap_or(""))
+        parts.push(str_substring(text, start, i).unwrap_or(""))
         ()
       }
       // the empty separator: the parts concatenated with nothing between
       return str_step { value: parts.join(""), next: i + 1 }
     } else if c == '\\' {
-      const e = char_at(text, i + 1)
+      const e = str_char_at(text, i + 1)
       if i > start {
-        parts.push(substring(text, start, i).unwrap_or(""))
+        parts.push(str_substring(text, start, i).unwrap_or(""))
         ()
       }
       if e is none { return parse_err(pos: i + 1) }
@@ -169,7 +169,7 @@ fn json_string_body (text: string, at: int) -> str_step | parse_err {
       i += 1
     }
   }
-  parse_err(pos: len(text))
+  parse_err(pos: coll_len(text))
 }
 
 // The end of one number token per the JSON grammar, or `at` itself when
@@ -178,23 +178,23 @@ fn json_string_body (text: string, at: int) -> str_step | parse_err {
 // caller's own trailing-content refusal then reports).
 fn json_number_end (text: string, at: int) -> int {
   var i = at
-  if i < len(text) && char_at(text, i).unwrap_or('\0') == '-' { i += 1 }
-  if i >= len(text) || !is_digit(char_at(text, i)) { return at }
-  if char_at(text, i).unwrap_or('\0') == '0' {
+  if i < coll_len(text) && str_char_at(text, i).unwrap_or('\0') == '-' { i += 1 }
+  if i >= coll_len(text) || !is_digit(str_char_at(text, i)) { return at }
+  if str_char_at(text, i).unwrap_or('\0') == '0' {
     i += 1
   } else {
-    while i < len(text) && is_digit(char_at(text, i)) { i += 1 }
+    while i < coll_len(text) && is_digit(str_char_at(text, i)) { i += 1 }
   }
-  if i < len(text) && char_at(text, i).unwrap_or('\0') == '.' {
+  if i < coll_len(text) && str_char_at(text, i).unwrap_or('\0') == '.' {
     i += 1
-    if i >= len(text) || !is_digit(char_at(text, i)) { return at }
-    while i < len(text) && is_digit(char_at(text, i)) { i += 1 }
+    if i >= coll_len(text) || !is_digit(str_char_at(text, i)) { return at }
+    while i < coll_len(text) && is_digit(str_char_at(text, i)) { i += 1 }
   }
-  if i < len(text) && (char_at(text, i).unwrap_or('\0') == 'e' || char_at(text, i).unwrap_or('\0') == 'E') {
+  if i < coll_len(text) && (str_char_at(text, i).unwrap_or('\0') == 'e' || str_char_at(text, i).unwrap_or('\0') == 'E') {
     i += 1
-    if i < len(text) && (char_at(text, i).unwrap_or('\0') == '+' || char_at(text, i).unwrap_or('\0') == '-') { i += 1 }
-    if i >= len(text) || !is_digit(char_at(text, i)) { return at }
-    while i < len(text) && is_digit(char_at(text, i)) { i += 1 }
+    if i < coll_len(text) && (str_char_at(text, i).unwrap_or('\0') == '+' || str_char_at(text, i).unwrap_or('\0') == '-') { i += 1 }
+    if i >= coll_len(text) || !is_digit(str_char_at(text, i)) { return at }
+    while i < coll_len(text) && is_digit(str_char_at(text, i)) { i += 1 }
   }
   i
 }
@@ -206,14 +206,14 @@ fn json_number_end (text: string, at: int) -> int {
 fn json_number (text: string, at: int) -> json_step | parse_err {
   const end = json_number_end(text, at)
   if end == at { return parse_err(pos: at) }
-  const token = substring(text, at, end).unwrap_or("")
+  const token = str_substring(text, at, end).unwrap_or("")
   if has_dot_or_exp(token) {
-    const f = map_err(parse_float(token), (e: parse_err) => parse_err(pos: at + e.pos))?
+    const f = map_err(str_parse_float(token), (e: parse_err) => parse_err(pos: at + e.pos))?
     json_step { value: json::json_float(value: f), next: end }
   } else {
-    match parse_int(token) {
+    match str_parse_int(token) {
       parse_err => {
-        const f = map_err(parse_float(token), (e: parse_err) => parse_err(pos: at + e.pos))?
+        const f = map_err(str_parse_float(token), (e: parse_err) => parse_err(pos: at + e.pos))?
         json_step { value: json::json_float(value: f), next: end }
       }
       n => json_step { value: json::json_int(value: n), next: end }
@@ -224,14 +224,14 @@ fn json_number (text: string, at: int) -> json_step | parse_err {
 // One literal word (`true`, `false`, `null`), answering the position
 // past it.
 fn json_word (text: string, at: int, lit: string, v: json) -> json_step | parse_err {
-  if substring(text, at, at + len(lit)).unwrap_or("") == lit { json_step { value: v, next: at + len(lit) } } else { parse_err(pos: at) }
+  if str_substring(text, at, at + coll_len(lit)).unwrap_or("") == lit { json_step { value: v, next: at + coll_len(lit) } } else { parse_err(pos: at) }
 }
 
 fn json_array_body (text: string, at: int, depth: int) -> json_step | parse_err {
   var items = list[json]()
   var i = json_ws(text, at)
   var done = false
-  if i < len(text) && char_at(text, i).unwrap_or('\0') == ']' {
+  if i < coll_len(text) && str_char_at(text, i).unwrap_or('\0') == ']' {
     done = true
     i = i + 1
   }
@@ -240,8 +240,8 @@ fn json_array_body (text: string, at: int, depth: int) -> json_step | parse_err 
     if step is parse_err { return step }
     items.push(step.value)
     const after = json_ws(text, step.next)
-    if after >= len(text) { return parse_err(pos: after) }
-    const c = char_at(text, after)
+    if after >= coll_len(text) { return parse_err(pos: after) }
+    const c = str_char_at(text, after)
     if c is none { return parse_err(pos: after) }
     if c == ']' {
       done = true
@@ -257,22 +257,22 @@ fn json_object_body (text: string, at: int, depth: int) -> json_step | parse_err
   var fields = map[string, json]()
   var i = json_ws(text, at)
   var done = false
-  if i < len(text) && char_at(text, i).unwrap_or('\0') == '}' {
+  if i < coll_len(text) && str_char_at(text, i).unwrap_or('\0') == '}' {
     done = true
     i = i + 1
   }
   while !done {
-    if i >= len(text) || char_at(text, i).unwrap_or('\0') != '"' { return parse_err(pos: i) }
+    if i >= coll_len(text) || str_char_at(text, i).unwrap_or('\0') != '"' { return parse_err(pos: i) }
     const key = json_string_body(text, i + 1)
     if key is parse_err { return key }
     const colon = json_ws(text, key.next)
-    if colon >= len(text) || char_at(text, colon).unwrap_or('\0') != ':' { return parse_err(pos: colon) }
+    if colon >= coll_len(text) || str_char_at(text, colon).unwrap_or('\0') != ':' { return parse_err(pos: colon) }
     const step = json_value(text, colon + 1, depth)
     if step is parse_err { return step }
     fields.set(key.value, step.value)
     const after = json_ws(text, step.next)
-    if after >= len(text) { return parse_err(pos: after) }
-    const c = char_at(text, after)
+    if after >= coll_len(text) { return parse_err(pos: after) }
+    const c = str_char_at(text, after)
     if c is none { return parse_err(pos: after) }
     if c == '}' {
       done = true
@@ -287,8 +287,8 @@ fn json_object_body (text: string, at: int, depth: int) -> json_step | parse_err
 fn json_value (text: string, at: int, depth: int) -> json_step | parse_err {
   if depth > 256 { return parse_err(pos: at) }
   const i = json_ws(text, at)
-  if i >= len(text) { return parse_err(pos: i) }
-  const c = char_at(text, i)
+  if i >= coll_len(text) { return parse_err(pos: i) }
+  const c = str_char_at(text, i)
   if c is none { return parse_err(pos: i) }
   if c == '{' { json_object_body(text, i + 1, depth + 1) }
   else if c == '[' { json_array_body(text, i + 1, depth + 1) }
@@ -315,7 +315,7 @@ pub fn parse_json (text: string) -> json | parse_err {
   const step = json_value(text, 0, 0)
   if step is parse_err { return step }
   const rest = json_ws(text, step.next)
-  if rest == len(text) { step.value } else { parse_err(pos: rest) }
+  if rest == coll_len(text) { step.value } else { parse_err(pos: rest) }
 }
 
 // The serializer's string escaping: a raw run between the specials, the
@@ -325,11 +325,11 @@ fn to_json_string (s: string, acc: list[string]) -> list[string] {
   var a = acc
   var i = 0
   var start = 0
-  while i < len(s) {
-    const c = char_at(s, i).unwrap_or('\0')
+  while i < coll_len(s) {
+    const c = str_char_at(s, i).unwrap_or('\0')
     if c == '"' || c == '\\' {
       if i > start {
-        a.push(substring(s, start, i).unwrap_or(""))
+        a.push(str_substring(s, start, i).unwrap_or(""))
         ()
       }
       if c == '"' {
@@ -341,19 +341,19 @@ fn to_json_string (s: string, acc: list[string]) -> list[string] {
       start = i
     } else if char_compare(c, ' ') < 0 {
       if i > start {
-        a.push(substring(s, start, i).unwrap_or(""))
+        a.push(str_substring(s, start, i).unwrap_or(""))
         ()
       }
       const code = code_of(c)
-      a.push("\\u00" + substring("0123456789abcdef", code / 16, code / 16 + 1).unwrap_or("") + substring("0123456789abcdef", code % 16, code % 16 + 1).unwrap_or(""))
+      a.push("\\u00" + str_substring("0123456789abcdef", code / 16, code / 16 + 1).unwrap_or("") + str_substring("0123456789abcdef", code % 16, code % 16 + 1).unwrap_or(""))
       i += 1
       start = i
     } else {
       i += 1
     }
   }
-  if start < len(s) {
-    a.push(substring(s, start, len(s)).unwrap_or(""))
+  if start < coll_len(s) {
+    a.push(str_substring(s, start, coll_len(s)).unwrap_or(""))
     ()
   }
   a.push("\"")
@@ -556,8 +556,8 @@ pub fn json_as_u32 (v: json) -> u32 | parse_err {
 pub fn json_as_char (v: json) -> char | parse_err {
   match v {
     json_string { value } => {
-      if len(value) == 1 {
-        const c = char_at(value, 0)
+      if coll_len(value) == 1 {
+        const c = str_char_at(value, 0)
         if c is none { parse_err(pos: 0) } else { c }
       } else { parse_err(pos: 0) }
     }

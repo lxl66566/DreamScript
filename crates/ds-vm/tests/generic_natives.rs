@@ -113,7 +113,7 @@ fn push() -> FunctionDef {
 /// `(x: value, xs: list) -> list`: `cons` through CALLG, the element
 /// staged ahead of the receiver and the evidence word behind them.
 fn cons() -> FunctionDef {
-    def("cons", &[Raw, Ref, Ref, Raw, Raw, Raw], 2, 3, &[
+    def("list_cons", &[Raw, Ref, Ref, Raw, Raw, Raw], 2, 3, &[
         Uop::Funcf { frame_slots: 6 },
         Uop::Mov { dst: 3, src: 0 },
         Uop::Mov { dst: 4, src: 1 },
@@ -134,7 +134,7 @@ fn cons() -> FunctionDef {
 ///
 /// Slots: [list, elem, hit, overlay words: xs, evidence].
 fn first() -> FunctionDef {
-    def("first", &[Ref, Raw, Bool, Raw, Raw], 1, 2, &[
+    def("list_first", &[Ref, Raw, Bool, Raw, Raw], 1, 2, &[
         Uop::Funcf { frame_slots: 5 },
         Uop::Mov { dst: 3, src: 0 },
         Uop::Kimm { dst: 4, kidx: k(0) },
@@ -171,7 +171,7 @@ fn first_tag() -> FunctionDef {
 
 /// `(xs: list) -> list`: the elements after the first, as a fresh list.
 fn tail() -> FunctionDef {
-    def("tail", &[Ref, Ref, Raw, Raw], 1, 2, &[
+    def("list_tail", &[Ref, Ref, Raw, Raw], 1, 2, &[
         Uop::Funcf { frame_slots: 4 },
         Uop::Mov { dst: 2, src: 0 },
         Uop::Kimm { dst: 3, kidx: k(0) },
@@ -186,7 +186,7 @@ fn tail() -> FunctionDef {
 
 /// `(xs: list) -> list`: the plain fresh copy.
 fn collect() -> FunctionDef {
-    def("collect", &[Ref, Ref, Raw, Raw], 1, 2, &[
+    def("list_collect", &[Ref, Ref, Raw, Raw], 1, 2, &[
         Uop::Funcf { frame_slots: 4 },
         Uop::Mov { dst: 2, src: 0 },
         Uop::Kimm { dst: 3, kidx: k(0) },
@@ -208,7 +208,7 @@ fn run_value(vm: &mut Vm, func: &str, args: &[Value]) -> Value {
 }
 
 fn first_string(vm: &mut Vm, list: Value) -> String {
-    match run_value(vm, "first", &[list]) {
+    match run_value(vm, "list_first", &[list]) {
         Value::Ref(id) => vm
             .objects()
             .str_at(id.id())
@@ -222,26 +222,26 @@ fn first_string(vm: &mut Vm, list: Value) -> String {
 fn cons_prepends_into_a_fresh_list_over_int_and_string() {
     let mut vm = Vm::new(gn_registry());
     let empty = run_value(&mut vm, "empty", &[]);
-    let one = run_value(&mut vm, "cons", &[Value::I64(2), empty]);
-    let two = run_value(&mut vm, "cons", &[Value::I64(1), one]);
-    assert_eq!(run_value(&mut vm, "first", &[two]), Value::I64(1));
-    let rest = run_value(&mut vm, "tail", &[two]);
-    assert_eq!(run_value(&mut vm, "first", &[rest]), Value::I64(2));
+    let one = run_value(&mut vm, "list_cons", &[Value::I64(2), empty]);
+    let two = run_value(&mut vm, "list_cons", &[Value::I64(1), one]);
+    assert_eq!(run_value(&mut vm, "list_first", &[two]), Value::I64(1));
+    let rest = run_value(&mut vm, "list_tail", &[two]);
+    assert_eq!(run_value(&mut vm, "list_first", &[rest]), Value::I64(2));
     // the prepend answers a fresh object, never the operand
     assert_ne!(two, one, "cons constructs, it does not alias");
     // the elements after the first run out: the none member, no trap
-    let empty_tail = run_value(&mut vm, "tail", &[rest]);
+    let empty_tail = run_value(&mut vm, "list_tail", &[rest]);
     assert_eq!(
-        run_value(&mut vm, "first", &[empty_tail]),
+        run_value(&mut vm, "list_first", &[empty_tail]),
         Value::Tag(PLATFORM_NONE)
     );
     // the string elements share identity with the interned words
     let a = vm.intern_str("a");
     let b = vm.intern_str("b");
-    let one_str = run_value(&mut vm, "cons", &[a, empty]);
-    let two_str = run_value(&mut vm, "cons", &[b, one_str]);
-    assert_eq!(run_value(&mut vm, "first", &[two_str]), b);
-    let tail_str = run_value(&mut vm, "tail", &[two_str]);
+    let one_str = run_value(&mut vm, "list_cons", &[a, empty]);
+    let two_str = run_value(&mut vm, "list_cons", &[b, one_str]);
+    assert_eq!(run_value(&mut vm, "list_first", &[two_str]), b);
+    let tail_str = run_value(&mut vm, "list_tail", &[two_str]);
     assert_eq!(first_string(&mut vm, tail_str), "a");
 }
 
@@ -252,7 +252,7 @@ fn first_answers_the_checked_first_element() {
     // before the pushes is non-empty after them
     let empty = run_value(&mut vm, "empty", &[]);
     assert_eq!(
-        run_value(&mut vm, "first", &[empty]),
+        run_value(&mut vm, "list_first", &[empty]),
         Value::Tag(PLATFORM_NONE)
     );
     assert_eq!(
@@ -264,7 +264,7 @@ fn first_answers_the_checked_first_element() {
     let y = vm.intern_str("y");
     let ys = run_value(&mut vm, "push", &[empty, y]);
     let xs = run_value(&mut vm, "push", &[ys, x]);
-    assert_eq!(run_value(&mut vm, "first", &[xs]), y);
+    assert_eq!(run_value(&mut vm, "list_first", &[xs]), y);
     // the raw span shape: the shared ok discriminant on the hit
     assert_eq!(
         run_value(&mut vm, "first_tag", &[xs]),
@@ -277,14 +277,14 @@ fn tail_and_collect_answer_fresh_copies() {
     let mut vm = Vm::new(gn_registry());
     // the empty cases first: list_push mutates in place
     let empty = run_value(&mut vm, "empty", &[]);
-    let empty_tail = run_value(&mut vm, "tail", &[empty]);
+    let empty_tail = run_value(&mut vm, "list_tail", &[empty]);
     assert_eq!(
-        run_value(&mut vm, "first", &[empty_tail]),
+        run_value(&mut vm, "list_first", &[empty_tail]),
         Value::Tag(PLATFORM_NONE)
     );
-    let empty_copy = run_value(&mut vm, "collect", &[empty]);
+    let empty_copy = run_value(&mut vm, "list_collect", &[empty]);
     assert_eq!(
-        run_value(&mut vm, "first", &[empty_copy]),
+        run_value(&mut vm, "list_first", &[empty_copy]),
         Value::Tag(PLATFORM_NONE)
     );
     // the copy cases over a two-element list
@@ -292,10 +292,10 @@ fn tail_and_collect_answer_fresh_copies() {
     let b = vm.intern_str("b");
     let as_list = run_value(&mut vm, "push", &[empty, a]);
     let ab = run_value(&mut vm, "push", &[as_list, b]);
-    let rest = run_value(&mut vm, "tail", &[ab]);
+    let rest = run_value(&mut vm, "list_tail", &[ab]);
     assert_eq!(first_string(&mut vm, rest), "b");
     // collect answers a plain fresh copy: distinct object, same elements
-    let copy = run_value(&mut vm, "collect", &[ab]);
+    let copy = run_value(&mut vm, "list_collect", &[ab]);
     assert_ne!(copy, ab, "the copy is a fresh object");
     let (Value::Ref(copy_id), Value::Ref(ab_id)) = (copy, ab) else {
         unreachable!("list results are refs");

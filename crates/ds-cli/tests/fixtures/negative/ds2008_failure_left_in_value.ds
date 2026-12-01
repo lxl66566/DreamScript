@@ -3,8 +3,8 @@
 tag string
 tag int
 tag parse_err
-extern fn parse_int (s: string) -> int | parse_err
+extern fn str_parse_int (s: string) -> int | parse_err
 fn load() -> int {
-  const n = parse_int("zz")?
+  const n = str_parse_int("zz")?
   n
 }

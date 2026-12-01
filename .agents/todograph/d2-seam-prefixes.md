@@ -1,12 +1,14 @@
 ---
 id: d2-seam-prefixes
 description: D2 private @std seam names squat the flat value namespace - prefix per owning face, sweep bare uses, point the duplicate diagnostic at the member form
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [review-2026-12-01, stdlib, design]
 assignee: lane-u
 created_at: 2026-11-30T23:27:38.59744827Z
-updated_at: 2026-11-30T23:27:38.698455167Z
+updated_at: 2026-12-01T03:16:18.103653436Z
+done_at: 2026-12-01T03:16:18.103653436Z
 ---
 Review 2026-12-01 item D2: the private @std seam functions (trim/split/len/map/filter/first/collect/sort/join and kin) squat the flat value namespace - a user declaring fn len refuses duplicate against a name they are meant to consume in member form. RULING: rename the private seams with owning-face prefixes following the str_trim precedent, so the flat names free for user code; keep the member tier as the public face. Survey the seams first (ambient.ds private fns + std_members.ds rows), pick the prefix scheme per owning face where a face prefix exists (str_/list_/map_/...), a uniform fallback where none does, and keep every public member spelling unchanged. Then sweep every bare use of the renamed seams across the corpus, examples, tutorial, README, conformance, and test spellings (the merged-ambient round made these resolve everywhere, so the sweep is the load-bearing part). Finally: the duplicate-declaration diagnostic for a name that now only exists as a member gains a did-you-mean pointing at the member form (follow the C3 lane's suggestion conventions). Record the naming ruling in docs/en/design-decisions.md (one entry, terse). Artifact regen chain in the same commit as the ambient change; the manager re-runs it after merge regardless.
+RESUME d2 (2026-12-01 emergency stop): rename+sweep+did-you-mean+artifacts complete and green (lower 826/check 559/lsp 103/vm 644/meta 7/comptime 43/stdlib 24) at tmp handoff commit 0863debb on lane/r3-d2; remaining: 5 ds-cli::package cases red (extra 0 under --print-result; FIRST action: run a_warm_package_run at pristine 78d8f1b0 to test pre-existence), ds-abi suite never run, reference.md regen at integration, manager re-runs gen-ambient-dsmod post-merge; full handoff in wt/r3-d2/RESUME.mdDone 2026-12-01 (lane d2 round 2, commit 6c730095 over merged main): the 39-seam owning-face rename (str_/list_/float_/int_ prefixes, coll_len/num_abs fallbacks) landed as one requirement commit with the sweep (64 test files, fuzz exec_gen, tutorial line, no-ambient stubs, LSP rename/token re-pins), the DS4017 form-table re-key + the DS2004 member-form did-you-mean in resolve/file.rs, the F3 Seam-prefix closure ruling in design-decisions.md, and the four artifacts regenerated in identity order on the merged tree (dsmod 45551 B last). ds-abi explicitly run for the first time: 52/52. The 5 red package tests from the handoff were actually 9, all the extra-"0" verdict phenomenon, all green after gold's 83efcddc merged. Workspace gate 3647 passed / 1 skipped (valgrind) / 0 failed. reference.md needed no re-stage: the dumper does not expose the private seams, so the bc6c72c7 regen already covers the surface.

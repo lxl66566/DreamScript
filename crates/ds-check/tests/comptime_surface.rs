@@ -37,8 +37,8 @@ const AMBIENT: &str = concat!(
     "struct field { name: string, type: type, tag: string }\n",
     "extern fn fields (t: type) -> list[field]\n",
     "extern fn type_name (t: type) -> string\n",
-    "extern fn concat (a: string, b: string) -> string\n",
-    "extern fn join (parts: list[string], sep: string) -> string\n",
+    "extern fn str_concat (a: string, b: string) -> string\n",
+    "extern fn list_join (parts: list[string], sep: string) -> string\n",
     "extern fn println (msg: string) -> ()\n",
 );
 

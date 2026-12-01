@@ -446,7 +446,7 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
         .with("env", world)
         .with("proc_run", error | world)
         .with("exit", EffectRow::of(Effect::Trap) | world)
-        .with("parse_int", error)
+        .with("str_parse_int", error)
         .with("cancel", EffectRow::of(Effect::Cancel))
         // the trap primitive's private spelling (the u32 conversion's
         // seam) and the policy-free abort over it: the rows ride the
@@ -588,7 +588,7 @@ mod tests {
             "the type namespace holds the map struct"
         );
         assert!(
-            package.lookup_value("map").is_some(),
+            package.lookup_value("list_map").is_some(),
             "the value namespace holds the map transform"
         );
     }
@@ -668,9 +668,12 @@ mod tests {
                 "`{name}` is an fsys op"
             );
         }
-        assert!(rows.row("cons").is_pure(), "the combinators are row-pure");
         assert!(
-            rows.row("concat").is_pure(),
+            rows.row("list_cons").is_pure(),
+            "the combinators are row-pure"
+        );
+        assert!(
+            rows.row("str_concat").is_pure(),
             "the string surface is row-pure"
         );
         assert!(
@@ -898,7 +901,13 @@ mod tests {
             bundle_package.lookup_value("parse_json").is_some(),
             "`parse_json` lives in the bundle's core member (the composed face)"
         );
-        for name in ["trim", "substring", "char_at", "parse_int", "view_len"] {
+        for name in [
+            "str_trim",
+            "str_substring",
+            "str_char_at",
+            "str_parse_int",
+            "view_len",
+        ] {
             assert!(
                 bundle_package.lookup_value(name).is_some(),
                 "`{name}` lives in the bundle's core member (the string face's private seam)"
@@ -954,27 +963,27 @@ mod tests {
                 "`{name}` left the free namespace (the member tier owns it)"
             );
         }
-        for name in [
-            "trim",
-            "parse_int",
-            "parse_float",
-            "split",
-            "substring",
-            "to_upper",
-            "to_lower",
-            "char_at",
-            "contains",
-            "index_of",
-            "replace",
+        for (seam, member) in [
+            ("str_trim", "trim"),
+            ("str_parse_int", "parse_int"),
+            ("str_parse_float", "parse_float"),
+            ("str_split", "split"),
+            ("str_substring", "substring"),
+            ("str_to_upper", "to_upper"),
+            ("str_to_lower", "to_lower"),
+            ("str_char_at", "char_at"),
+            ("str_contains", "contains"),
+            ("str_index_of", "index_of"),
+            ("str_replace", "replace"),
         ] {
             assert!(
-                pkg_package.lookup_value(name).is_some(),
-                "the string face's `{name}` seam rides the bundle core (private, the member \
+                pkg_package.lookup_value(seam).is_some(),
+                "the string face's `{seam}` seam rides the bundle core (private, the member \
                  tier's routing)"
             );
             assert!(
-                pkg_package.method_candidates(name).next().is_some(),
-                "the string face's `{name}` registers as a member over the bundle core"
+                pkg_package.method_candidates(member).next().is_some(),
+                "the string face's `{member}` registers as a member over the bundle core"
             );
         }
         for name in [
@@ -1123,20 +1132,24 @@ mod tests {
                 "`{name}` left the shrunk core (the @std json face's own source)"
             );
         }
-        for name in ["hex", "pad_left", "pad_right"] {
+        for (seam, member) in [
+            ("int_hex", "hex"),
+            ("str_pad_left", "pad_left"),
+            ("str_pad_right", "pad_right"),
+        ] {
             assert!(
-                core_package.lookup_value(name).is_some(),
-                "the `{name}` seam rides the core (private, the member tier's routing)"
+                core_package.lookup_value(seam).is_some(),
+                "the `{seam}` seam rides the core (private, the member tier's routing)"
             );
             assert!(
-                core_package.method_candidates(name).next().is_some(),
-                "the `{name}` registers as a member"
+                core_package.method_candidates(member).next().is_some(),
+                "the `{member}` registers as a member"
             );
         }
         // the view face: the private seams and the members they route,
         // each member registered under its own receiver's tier
         for (seam, member, owner) in [
-            ("view", "view", "string"),
+            ("str_view", "view", "string"),
             ("view_len", "len", "string_view"),
             ("view_char_at", "char_at", "string_view"),
             ("view_slice", "slice", "string_view"),
@@ -1154,41 +1167,41 @@ mod tests {
                 "the `{member}` registers as a member over `{owner}`"
             );
         }
-        for name in [
-            "trim",
-            "parse_int",
-            "parse_float",
-            "split",
-            "substring",
-            "to_upper",
-            "to_lower",
-            "char_at",
-            "contains",
-            "index_of",
-            "replace",
-            "sqrt",
-            "sin",
-            "cos",
-            "tan",
-            "atan2",
-            "floor",
-            "ceil",
-            "round",
-            "trunc",
-            "ln",
-            "exp",
-            "pow",
-            "abs",
-            "str_fixed",
-            "join",
+        for (seam, member) in [
+            ("str_trim", "trim"),
+            ("str_parse_int", "parse_int"),
+            ("str_parse_float", "parse_float"),
+            ("str_split", "split"),
+            ("str_substring", "substring"),
+            ("str_to_upper", "to_upper"),
+            ("str_to_lower", "to_lower"),
+            ("str_char_at", "char_at"),
+            ("str_contains", "contains"),
+            ("str_index_of", "index_of"),
+            ("str_replace", "replace"),
+            ("float_sqrt", "sqrt"),
+            ("float_sin", "sin"),
+            ("float_cos", "cos"),
+            ("float_tan", "tan"),
+            ("float_atan2", "atan2"),
+            ("float_floor", "floor"),
+            ("float_ceil", "ceil"),
+            ("float_round", "round"),
+            ("float_trunc", "trunc"),
+            ("float_ln", "ln"),
+            ("float_exp", "exp"),
+            ("float_pow", "pow"),
+            ("num_abs", "abs"),
+            ("str_fixed", "str_fixed"),
+            ("list_join", "join"),
         ] {
             assert!(
-                core_package.lookup_value(name).is_some(),
-                "the `{name}` seam rides the core (private, the member tier's routing)"
+                core_package.lookup_value(seam).is_some(),
+                "the `{seam}` seam rides the core (private, the member tier's routing)"
             );
             assert!(
-                core_package.method_candidates(name).next().is_some(),
-                "the `{name}` registers as a member"
+                core_package.method_candidates(member).next().is_some(),
+                "the `{member}` registers as a member"
             );
         }
         assert!(
@@ -1200,9 +1213,9 @@ mod tests {
             "`box_err` left the shrunk core (the @std error-box face's own source)"
         );
         assert!(
-            core_package.lookup_value("concat").is_some(),
-            "`concat` stays pinned in the core (the core string face's own seam — the bytes show \
-             body and the `+`/`+=` spellings call it)"
+            core_package.lookup_value("str_concat").is_some(),
+            "`str_concat` stays pinned in the core (the core string face's own seam — the bytes \
+             show body and the `+`/`+=` spellings call it)"
         );
     }
 

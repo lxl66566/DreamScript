@@ -24,11 +24,11 @@ extern fn list_concat[t] (a: list[t], b: list[t]) -> list[t]
 extern fn map_set[k, v] (m: mut map[k, v], key: k, value: v) -> ()
 extern fn map_get[k, v] (m: map[k, v], key: k) -> v | none
 extern fn map_len[k, v] (m: map[k, v]) -> int
-extern fn len[t] (xs: t) -> int
-extern fn cons[t] (x: t, xs: list[t]) -> list[t]
-extern fn tail[t] (xs: list[t]) -> list[t]
-extern fn collect[t] (xs: list[t]) -> list[t]
-extern fn first[t] (xs: list[t]) -> t?
+extern fn coll_len[t] (xs: t) -> int
+extern fn list_cons[t] (x: t, xs: list[t]) -> list[t]
+extern fn list_tail[t] (xs: list[t]) -> list[t]
+extern fn list_collect[t] (xs: list[t]) -> list[t]
+extern fn list_first[t] (xs: list[t]) -> t?
 
 fn at_int(xs: list[int], i: int) -> int {
   const cell = list_get(xs, i)
@@ -51,12 +51,12 @@ fn scheme_of(m: map[int, string], port: int) -> string {
 }
 
 fn first_int(xs: list[int]) -> int {
-  const cell = first(xs)
+  const cell = list_first(xs)
   cell.ok((x: int) => x).err((_: none) => 0)
 }
 
 fn first_text(xs: list[string]) -> string {
-  const cell = first(xs)
+  const cell = list_first(xs)
   cell.ok((w: string) => w).err((_: none) => "?")
 }
 
@@ -74,12 +74,12 @@ fn main() -> () {
   var schemes = map[int, string]()
   map_set(schemes, 80, "http")
   println("schemes ${map_len(schemes)} ${scheme_of(schemes, 80)} ${scheme_of(schemes, 9)}")
-  println("pairs ${names.len()} ${len(schemes)}")
-  const closed = cons(7, ints)
-  const headed = cons("delta", words)
-  println("closed ${list_len(closed)} ${first_int(closed)} ${list_len(closed.tail())}")
-  println("headed ${first_text(headed)} ${list_len(tail(headed))}")
-  println("dropped ${first_int(tail(doubled))} ${list_len(collect(words))} ${first_text(collect(words))}")
+  println("pairs ${coll_len(names)} ${coll_len(schemes)}")
+  const closed = list_cons(7, ints)
+  const headed = list_cons("delta", words)
+  println("closed ${list_len(closed)} ${first_int(closed)} ${list_len(list_tail(closed))}")
+  println("headed ${first_text(headed)} ${list_len(list_tail(headed))}")
+  println("dropped ${first_int(list_tail(doubled))} ${list_len(list_collect(words))} ${first_text(list_collect(words))}")
   const blank = list[int]()
   const empty_texts = list[string]()
   println("blank ${first_int(blank)} ${first_text(empty_texts)}")

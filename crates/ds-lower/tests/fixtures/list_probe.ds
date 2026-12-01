@@ -19,27 +19,27 @@ struct config { host: string, port: int }
 type cfg = config | io_err
 
 extern fn println (s: string) -> ()
-extern fn split (s: string, sep: char | string) -> list[string]
+extern fn str_split (s: string, sep: char | string) -> list[string]
 extern fn list_new () -> list[string]
 extern fn list_len[t] (xs: list[t]) -> int
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 extern fn list_concat[t] (a: list[t], b: list[t]) -> list[t]
-extern fn join (parts: list[string], sep: char | string) -> string
+extern fn list_join (parts: list[string], sep: char | string) -> string
 extern fn fs_list (dir: string) -> list[string]
 
 fn word_at(s: string, at: int) -> string {
-  const word = list_get(s.split(':'), at)
+  const word = list_get(str_split(s, ':'), at)
   word.ok((w: string) => w).err((_: none) => "?")
 }
 
 fn main() -> bool {
-  const parts = "alpha:beta:gamma".split(':')
+  const parts = str_split("alpha:beta:gamma", ':')
   const joined = list_concat(parts, parts)
   const n = list_len(joined) + list_len(list_new())
   const a = word_at("alpha:beta:gamma", 1)
   const b = word_at("alpha:beta:gamma", 9)
-  const csv = parts.join(",")
-  const blank = list_new().join(", ")
+  const csv = list_join(parts, ",")
+  const blank = list_join(list_new(), ", ")
   println("n ${n} ${a} ${b} csv ${csv}")
   n == 6 && a == "beta" && b == "?" && csv == "alpha,beta,gamma" && blank == ""
 }

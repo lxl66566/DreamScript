@@ -400,10 +400,10 @@ mod tests {
             "the second serve finds the first's parked name rows"
         );
         assert!(
-            fresh_effects.of_name("concat").is_some(),
+            fresh_effects.of_name("str_concat").is_some(),
             "the core's extern carries a row, so the name reads below stay non-vacuous"
         );
-        for name in ["io_err", "net_err", "concat", "to_json"] {
+        for name in ["io_err", "net_err", "str_concat", "to_json"] {
             assert_eq!(
                 served_effects.of_name(name),
                 fresh_effects.of_name(name),

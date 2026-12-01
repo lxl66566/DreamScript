@@ -23,15 +23,15 @@ tag string
 tag bool
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
-extern fn len[t] (xs: t) -> int
+extern fn str_concat (a: string, b: string) -> string
+extern fn coll_len[t] (xs: t) -> int
 
 fn make_adder (k: int) -> fn(int) -> int {
   (y: int) => y + k
 }
 
 fn make_suffix (s: string) -> fn(string) -> string {
-  (w: string) => concat(w, s)
+  (w: string) => str_concat(w, s)
 }";
 
 /// Lowers one inline source through the full pipeline, asserting the
@@ -241,7 +241,7 @@ fn the_kernel_factory_shapes_drain() {
   while w < 100 {{
     const bang = make_suffix(\"!\")
     const tagged = bang(\"t\")
-    lensum += len(tagged)
+    lensum += coll_len(tagged)
     w += 1
   }}
   sum1 + sum2 + lensum

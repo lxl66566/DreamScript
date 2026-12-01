@@ -159,9 +159,9 @@ fn len_over_an_uncovered_type_is_a_lowering_error() {
         "tag int\n",
         "tag string\n",
         "extern fn println (s: string) -> ()\n",
-        "extern fn len[t] (xs: t) -> int\n",
+        "extern fn coll_len[t] (xs: t) -> int\n",
         "fn main() -> () {\n",
-        "  println(\"${len(true)}\")\n",
+        "  println(\"${coll_len(true)}\")\n",
         "}\n",
     ));
     let LowerError::Unsupported { reason, .. } = &error else {

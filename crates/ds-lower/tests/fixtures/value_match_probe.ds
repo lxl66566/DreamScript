@@ -15,7 +15,7 @@ tag bool
 struct list[int]
 
 extern fn println (s: string) -> ()
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 
 fn classify(t: (int, int)) -> string {
   match t {
@@ -78,7 +78,7 @@ fn dead_after_catchall(n: int) -> string {
 
 fn guard_list(xs: list[int]) -> string {
   match xs {
-    ys if len(ys) > 2 => "big",
+    ys if coll_len(ys) > 2 => "big",
     _ => "small",
   }
 }

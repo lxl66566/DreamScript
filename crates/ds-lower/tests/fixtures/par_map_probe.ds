@@ -16,7 +16,7 @@ struct list[t]
 
 extern fn println (s: string) -> ()
 extern fn fork_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
-extern fn len[t] (xs: list[t]) -> int
+extern fn coll_len[t] (xs: list[t]) -> int
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 
 fn both(x: int) -> pair {
@@ -33,6 +33,6 @@ fn main() -> () {
   const wide = xs.fork_map(both)
   const first = pair_at(wide, 0)
   const last = pair_at(wide, 4)
-  println("first ${first.left} ${first.right} last ${last.left} ${last.right} len ${len(wide)}")
-  println("empty ${len(list[int]().fork_map(both))}")
+  println("first ${first.left} ${first.right} last ${last.left} ${last.right} len ${coll_len(wide)}")
+  println("empty ${coll_len(list[int]().fork_map(both))}")
 }

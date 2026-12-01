@@ -2623,8 +2623,9 @@ mod tests {
             &mut session,
             "a.ds",
             concat!(
-                "const text: string = join([\"a\"], \"-\")\n",
+                "const big = max(1, 2)\n",
                 "extern fn foreign(x: int) -> int\n",
+                "const text: string = \"hi\"\n",
                 "const shown = text.show()\n",
                 "trait a { fn f(self) -> int { 1 } }\n",
                 "trait b { fn f(self) -> int { 2 } }\n",
@@ -2642,14 +2643,14 @@ mod tests {
             },
             other => panic!("a keyword position refuses: {other:?}"),
         }
-        // The ambient's `join` names a stdlib definition: no open
+        // The ambient's `max` names a stdlib definition: no open
         // document can edit it, and both rename requests refuse with
         // the same message.
-        match session.prepare_rename(a, 0, 22).expect("the pass runs") {
+        match session.prepare_rename(a, 0, 12).expect("the pass runs") {
             RenameAnswer::Refused(message) => assert!(message.contains("ambient"), "{message}"),
             other => panic!("an ambient name refuses: {other:?}"),
         }
-        match session.rename(a, 0, 22, "renamed").expect("the pass runs") {
+        match session.rename(a, 0, 12, "renamed").expect("the pass runs") {
             RenameAnswer::Refused(message) => assert!(message.contains("ambient"), "{message}"),
             other => panic!("an ambient name refuses the rename: {other:?}"),
         }
@@ -2662,18 +2663,18 @@ mod tests {
         // A trait member of the ambient (selected at the dot-call
         // through the checker's own instance solve) lives in the stdlib
         // source: no open document can edit it, and both requests refuse.
-        match session.prepare_rename(a, 2, 20).expect("the pass runs") {
+        match session.prepare_rename(a, 3, 20).expect("the pass runs") {
             RenameAnswer::Refused(message) => assert!(message.contains("ambient"), "{message}"),
             other => panic!("an ambient member refuses: {other:?}"),
         }
-        match session.rename(a, 2, 20, "renamed").expect("the pass runs") {
+        match session.rename(a, 3, 20, "renamed").expect("the pass runs") {
             RenameAnswer::Refused(message) => assert!(message.contains("ambient"), "{message}"),
             other => panic!("an ambient member refuses the rename: {other:?}"),
         }
         // A dot-call whose candidate set even type-direction cannot
         // settle (two traits claiming the same member name for one
         // receiver) failed its own check, so it names no member.
-        match session.rename(a, 9, 12, "renamed").expect("the pass runs") {
+        match session.rename(a, 10, 12, "renamed").expect("the pass runs") {
             RenameAnswer::Refused(message) => {
                 assert!(message.contains("did not settle"), "{message}");
             },
@@ -3353,7 +3354,7 @@ mod tests {
             "  none\n",
             "}\n",
             "fn clean() -> string {\n",
-            "  join(msg)\n",
+            "  str(msg)\n",
             "}\n",
             "tag marker\n",
             "const tint = red\n",
@@ -3460,7 +3461,7 @@ mod tests {
             ("clean", T::Function.index(), d),
             ("->", T::Operator.index(), 0),
             ("string", T::Keyword.index(), 0),
-            ("join", T::Function.index(), 0),
+            ("str", T::Function.index(), 0),
             ("msg", T::Variable.index(), r),
             ("tag", T::Keyword.index(), 0),
             ("marker", T::EnumMember.index(), d),

@@ -31,22 +31,22 @@ tag bool
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
-extern fn map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
+extern fn str_concat (a: string, b: string) -> string
+extern fn list_map[t, r] (xs: list[t], f: fn(t) -> r) -> list[r]
 extern fn list_push[t] (xs: mut list[t], x: t) -> ()
 extern fn list_get[t] (xs: list[t], i: int) -> t | none
 ";
 
 const BALANCE: &str = "
 fn twice_str(w: string) -> string {
-  concat(w, \"!\")
+  str_concat(w, \"!\")
 }
 
 fn shout(w: string, loud: bool) -> string {
   if loud {
-    return concat(w, \"!\")
+    return str_concat(w, \"!\")
   }
-  concat(w, \"?\")
+  str_concat(w, \"?\")
 }
 
 fn word_at(xs: list[string], at: int) -> string {
@@ -60,7 +60,7 @@ fn main() -> int {
   println(shout(\"ef\", false))
   var words = list[string]()
   list_push(words, \"alpha\")
-  const banged = map(words, (w: string) => concat(w, \"!\"))
+  const banged = list_map(words, (w: string) => str_concat(w, \"!\"))
   const first = list_get(banged, 0)
   println(first.ok((w: string) => w).err((_: none) => \"?\"))
   0
@@ -68,7 +68,7 @@ fn main() -> int {
 
 const TAIL_SHAPES: &str = "
 fn bang(w: string) -> string {
-  concat(w, \"!\")
+  str_concat(w, \"!\")
 }
 
 fn main() -> () {

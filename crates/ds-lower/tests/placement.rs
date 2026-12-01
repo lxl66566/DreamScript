@@ -82,9 +82,9 @@ tag int
 tag string
 tag bool
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 fn main() -> int {
-  const s = concat(\"al\", \"pha\")
+  const s = str_concat(\"al\", \"pha\")
   const t = s
   println(s)
   println(t)
@@ -96,9 +96,9 @@ tag int
 tag string
 tag bool
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 fn main() -> int {
-  const s = concat(\"be\", \"ta\")
+  const s = str_concat(\"be\", \"ta\")
   const t = s
   println(t)
   println(s)
@@ -207,10 +207,10 @@ tag int
 tag string
 tag bool
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 fn main() -> int {
-  const s = concat(\"ke\", \"pt\")
-  const _ = concat(\"dro\", \"pped\")
+  const s = str_concat(\"ke\", \"pt\")
+  const _ = str_concat(\"dro\", \"pped\")
   const _ = s
   println(s)
   0
@@ -265,12 +265,12 @@ const REUSE_SOURCE: &str = "
 tag int
 tag string
 tag bool
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 fn main() -> bool {
   const t = \"y\"
-  const a: string = concat(\"x\", t)
+  const a: string = str_concat(\"x\", t)
   const u = a == \"z\"
-  const b: string = concat(\"fr\", t)
+  const b: string = str_concat(\"fr\", t)
   u
 }";
 
@@ -960,10 +960,10 @@ tag int
 tag string
 tag bool
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 fn main() -> int {
   const ys = {
-    var xs = concat(\"al\", \"pha\")
+    var xs = str_concat(\"al\", \"pha\")
     xs
   }
   println(ys)
@@ -1006,9 +1006,9 @@ tag string
 tag bool
 
 extern fn println (s: string) -> ()
-extern fn concat (a: string, b: string) -> string
+extern fn str_concat (a: string, b: string) -> string
 fn make_suffix (s: string) -> fn(string) -> string {
-  (w: string) => concat(w, s)
+  (w: string) => str_concat(w, s)
 }
 
 fn main() -> int {

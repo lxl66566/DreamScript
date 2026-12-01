@@ -56,7 +56,7 @@ impl AmbientExtern {
             Self::Die => "die",
             Self::Panic => "panic",
             Self::Exit => "exit",
-            Self::Sort => "sort",
+            Self::Sort => "list_sort",
             Self::Max => "max",
             Self::Min => "min",
         }

@@ -790,7 +790,7 @@ fn list_literals_parse_items_and_stay_distinct_from_generic_lambdas() {
     let Expr::List { items, .. } = init_expr(&ast) else {
         panic!("empty list");
     };
-    assert!(items.is_empty());
+    assert_eq!(items.len(), 0);
     ok("const zs = [\n  1,\n  2,\n]\n");
     // a bracketed generic clause opens a lambda, never a literal (the
     // call makes the outer expression a call, so the binding names no
@@ -1277,10 +1277,10 @@ fn leading_and_trailing_separators_are_empty_edge_blocks() {
     // separator closes the file with an empty block.
     let ast = ok("##\ntag a\n##\ntag b\n##\n");
     assert_eq!(ast.blocks.len(), 4);
-    assert!(ast.blocks[0].items.is_empty());
+    assert_eq!(ast.blocks[0].items.len(), 0);
     assert_eq!(ast.blocks[1].items.len(), 1);
     assert_eq!(ast.blocks[2].items.len(), 1);
-    assert!(ast.blocks[3].items.is_empty());
+    assert_eq!(ast.blocks[3].items.len(), 0);
 }
 
 #[test]

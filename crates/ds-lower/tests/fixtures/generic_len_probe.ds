@@ -9,12 +9,12 @@ tag string
 struct list[t]
 
 extern fn println (s: string) -> ()
-extern fn len[t] (xs: t) -> int
+extern fn coll_len[t] (xs: t) -> int
 
 fn main() -> () {
   const words = ["alpha", "beta", "gamma"]
   const name = "DreamScript"
-  println("string ${len(name)} ${name.len()}")
-  println("list ${len(words)} ${words.len()}")
-  println("mixed ${len(name)} ${len(words)}")
+  println("string ${coll_len(name)} ${coll_len(name)}")
+  println("list ${coll_len(words)} ${coll_len(words)}")
+  println("mixed ${coll_len(name)} ${coll_len(words)}")
 }

@@ -18,89 +18,89 @@ tag char
 tag none
 
 extern fn println (s: string) -> ()
-extern fn sqrt (x: float) -> float
-extern fn sin (x: float) -> float
-extern fn cos (x: float) -> float
-extern fn atan2 (y: float, x: float) -> float
-extern fn floor (x: float) -> float
-extern fn ceil (x: float) -> float
-extern fn pow (base: float, exp: float) -> float
-extern fn abs[t] (x: t) -> t
-extern fn round (x: float) -> float
-extern fn trunc (x: float) -> float
-extern fn ln (x: float) -> float
-extern fn exp (x: float) -> float
-extern fn tan (x: float) -> float
-extern fn contains (haystack: string, needle: string) -> bool
-extern fn index_of (haystack: string, needle: string) -> int | none
-extern fn replace (haystack: string, needle: string, with: string) -> string
-extern fn substring (s: string, start: int, end: int) -> string | none
+extern fn float_sqrt (x: float) -> float
+extern fn float_sin (x: float) -> float
+extern fn float_cos (x: float) -> float
+extern fn float_atan2 (y: float, x: float) -> float
+extern fn float_floor (x: float) -> float
+extern fn float_ceil (x: float) -> float
+extern fn float_pow (base: float, exp: float) -> float
+extern fn num_abs[t] (x: t) -> t
+extern fn float_round (x: float) -> float
+extern fn float_trunc (x: float) -> float
+extern fn float_ln (x: float) -> float
+extern fn float_exp (x: float) -> float
+extern fn float_tan (x: float) -> float
+extern fn str_contains (haystack: string, needle: string) -> bool
+extern fn str_index_of (haystack: string, needle: string) -> int | none
+extern fn str_replace (haystack: string, needle: string, with: string) -> string
+extern fn str_substring (s: string, start: int, end: int) -> string | none
 extern fn unwrap_or[t] (x: t?, y: t) -> t
 
 fn main() -> bool {
-  println("sqrt ${4.0.sqrt()} floor ${2.5.floor()} ceil ${2.5.ceil()} round ${2.5.round()} trunc ${2.9.trunc()}")
+  println("sqrt ${float_sqrt(4.0)} floor ${float_floor(2.5)} ceil ${float_ceil(2.5)} round ${float_round(2.5)} trunc ${float_trunc(2.9)}")
   float_rows() && search_rows() && compose_rows()
 }
 
 fn float_rows() -> bool {
   const neg: float = 0.0 - 3.5
-  4.0.sqrt() == 2.0 && 2.5.floor() == 2.0 && 2.5.ceil() == 3.0 && neg.floor() == 0.0 - 4.0 && neg.ceil() == 0.0 - 3.0 && 2.0.pow(10.0) == 1024.0 && neg.pow(2.0) == 12.25 && neg.abs() == 3.5 && neg.abs() == 3.5 && 0.0.sin() == 0.0 && 0.0.cos() == 1.0 && 0.0.atan2(1.0) == 0.0 && 2.5.round() == 3.0 && neg.round() == 0.0 - 4.0 && 2.9.trunc() == 2.0 && neg.trunc() == 0.0 - 3.0 && 0.5.round() == 1.0 && 2.999.trunc() == 2.0 && 1.0.exp().ln() == 1.0 && 0.0.exp() == 1.0 && 0.0.tan() == 0.0 && 1.0.ln() == 0.0
+  float_sqrt(4.0) == 2.0 && float_floor(2.5) == 2.0 && float_ceil(2.5) == 3.0 && float_floor(neg) == 0.0 - 4.0 && float_ceil(neg) == 0.0 - 3.0 && float_pow(2.0, 10.0) == 1024.0 && float_pow(neg, 2.0) == 12.25 && num_abs(neg) == 3.5 && num_abs(neg) == 3.5 && float_sin(0.0) == 0.0 && float_cos(0.0) == 1.0 && float_atan2(0.0, 1.0) == 0.0 && float_round(2.5) == 3.0 && float_round(neg) == 0.0 - 4.0 && float_trunc(2.9) == 2.0 && float_trunc(neg) == 0.0 - 3.0 && float_round(0.5) == 1.0 && float_trunc(2.999) == 2.0 && float_ln(float_exp(1.0)) == 1.0 && float_exp(0.0) == 1.0 && float_tan(0.0) == 0.0 && float_ln(1.0) == 0.0
 }
 
 fn search_rows() -> bool {
-  "hello".contains("ell") && !("hello".contains("z")) && "hello".contains("") && "banana".contains("na") && "hello".index_of("l").unwrap_or(-1) == 2 && "hello".index_of("z").unwrap_or(-1) == -1 && "hello".index_of("").unwrap_or(-1) == 0 && "héllo".index_of("l").unwrap_or(-1) == 2 && "banana".replace("na", "NA") == "baNANA" && "aaa".replace("aa", "b") == "ba" && "abc".replace("z", "y") == "abc" && "ab".replace("", "-") == "-a-b-"
+  str_contains("hello", "ell") && !(str_contains("hello", "z")) && str_contains("hello", "") && str_contains("banana", "na") && str_index_of("hello", "l").unwrap_or(-1) == 2 && str_index_of("hello", "z").unwrap_or(-1) == -1 && str_index_of("hello", "").unwrap_or(-1) == 0 && str_index_of("héllo", "l").unwrap_or(-1) == 2 && str_replace("banana", "na", "NA") == "baNANA" && str_replace("aaa", "aa", "b") == "ba" && str_replace("abc", "z", "y") == "abc" && str_replace("ab", "", "-") == "-a-b-"
 }
 
 fn compose_rows() -> bool {
   const hay = "hello world"
-  const i = hay.index_of("world").unwrap_or(-1)
-  hay.substring(i, i + 5).unwrap_or("") == "world"
+  const i = str_index_of(hay, "world").unwrap_or(-1)
+  str_substring(hay, i, i + 5).unwrap_or("") == "world"
 }
 
 fn neg_sqrt() -> float {
-  (0.0 - 1.0).sqrt()
+  float_sqrt(0.0 - 1.0)
 }
 
 fn sin_probe() -> float {
-  1.0.sin()
+  float_sin(1.0)
 }
 
 fn atan2_probe() -> float {
-  1.0.atan2(0.0)
+  float_atan2(1.0, 0.0)
 }
 
 fn round_probe() -> float {
-  (0.0 - 2.5).round()
+  float_round(0.0 - 2.5)
 }
 
 fn trunc_probe() -> float {
-  2.9.trunc()
+  float_trunc(2.9)
 }
 
 fn ln_probe() -> float {
-  0.5.ln()
+  float_ln(0.5)
 }
 
 fn exp_probe() -> float {
-  1.5.exp()
+  float_exp(1.5)
 }
 
 fn tan_probe() -> float {
-  0.5.tan()
+  float_tan(0.5)
 }
 
 fn nan_round() -> float {
-  (0.0 / 0.0).round()
+  float_round(0.0 / 0.0)
 }
 
 fn nan_ln() -> float {
-  (0.0 - 1.0).ln()
+  float_ln(0.0 - 1.0)
 }
 
 fn ln_zero() -> float {
-  0.0.ln()
+  float_ln(0.0)
 }
 
 fn exp_infinite() -> float {
-  (1.0 / 0.0).exp()
+  float_exp(1.0 / 0.0)
 }
