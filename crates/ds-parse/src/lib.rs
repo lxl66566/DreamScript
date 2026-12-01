@@ -151,9 +151,15 @@ fn parse_mode(files: &Files, file: FileId, script: bool) -> Result<Ast, Vec<Diag
 fn run_grammar(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diagnostic>> {
     match DsParser::parse(Rule::file, src) {
         Ok(pairs) => convert::convert(file, src, pairs, script),
-        Err(err) => Err(match guardtail::detect(file, src) {
-            Some(d) => vec![d],
-            None => vec![pest_error(file, src, err)],
+        Err(err) => Err({
+            let fail_at = match err.location {
+                InputLocation::Pos(p) => p,
+                InputLocation::Span((_, e)) => e,
+            };
+            match guardtail::detect(file, src, fail_at) {
+                Some(d) => vec![d],
+                None => vec![pest_error(file, src, err)],
+            }
         }),
     }
 }

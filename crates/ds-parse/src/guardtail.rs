@@ -25,12 +25,18 @@ use pest::Parser;
 
 use crate::{DsParser, Rule};
 
-/// Cap on repair re-parses per failed parse. Real files need one; the cap
-/// only bounds the broken-file path on adversarial `if`/`=>` counts.
-const MAX_REPARSES: usize = 64;
+/// Cap on repair re-parses per failed parse. A real collision confirms on
+/// the first non-decoy candidate; the cap bounds the broken-file path whose
+/// many candidates all fail and answer the generic error either way.
+const MAX_REPARSES: usize = 16;
 
-/// If the failure is the guard-tail collision, its diagnostic.
-pub(crate) fn detect(file: FileId, src: &str) -> Option<Diagnostic> {
+/// If the failure is the guard-tail collision, its diagnostic. `fail_at` is
+/// the failed parse's own error bound: the byte offset through which the
+/// parse is settled (a point failure consumed nothing past it; a span
+/// failure consumed the whole span). A repair whose `(` lands past that
+/// bound replays the identical prefix and fails the same way, so it can
+/// never confirm and is skipped without the whole-file re-parse.
+pub(crate) fn detect(file: FileId, src: &str, fail_at: usize) -> Option<Diagnostic> {
     let (ifs, arrows) = tokens(src);
     let mut reparses = 0;
     'ifs: for &(if_end, if_depth) in &ifs {
@@ -52,6 +58,9 @@ pub(crate) fn detect(file: FileId, src: &str) -> Option<Diagnostic> {
                 continue;
             }
             let guard_start = guard_expr_start(src.as_bytes(), if_end);
+            if guard_start > fail_at {
+                continue;
+            }
             let mut repaired = String::with_capacity(src.len() + 2);
             repaired.push_str(&src[..guard_start]);
             repaired.push('(');

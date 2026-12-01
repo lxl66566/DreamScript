@@ -362,6 +362,22 @@ fn one_name_guard_tail_stays_generic() {
 }
 
 #[test]
+fn many_collision_shapes_with_another_error_keep_generic() {
+    // Several `if ident =>` shapes plus an unrelated syntax error: every
+    // repair leaves the other error in place, so the answer is the generic
+    // one either way — the repair pass skips its candidates without
+    // re-parsing the file for each.
+    let mut src = String::new();
+    for _ in 0..6 {
+        src.push_str("fn g(x: int, m: int) -> int {\n");
+        src.push_str("match x { _ if x > m => 1, _ => 0 }\n}\n");
+    }
+    src.push_str("fn tail() -> int { const q = * }\n");
+    let (code, ..) = err(&src);
+    assert_eq!(code, ErrorCode::UnexpectedToken);
+}
+
+#[test]
 fn broken_file_with_bare_lambda_elsewhere_keeps_generic() {
     // A legal bare lambda next to an unrelated syntax error never confirms:
     // parenthesizing around it does not fix the file.

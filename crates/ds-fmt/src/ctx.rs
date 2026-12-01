@@ -21,11 +21,12 @@ pub(crate) struct Ctx<'s> {
     /// container, which answers every comment after the last literal without
     /// walking the list.
     emitted_end: Cell<u32>,
-    /// Doc-run trivia already printed at a member, field, or case site.
-    /// The run above a one-line member/field list attaches to every entry
-    /// on the shared line, and a payload field sharing its case's line
-    /// lets both the case recovery and the field slot claim the run — the
-    /// first claiming site prints the line, later claims drop it.
+    /// Doc-run trivia already printed at a member, field, or case site,
+    /// kept sorted by source order. The run above a one-line member/field
+    /// list attaches to every entry on the shared line, and a payload
+    /// field sharing its case's line lets both the case recovery and the
+    /// field slot claim the run — the first claiming site prints the
+    /// line, later claims drop it.
     doc_printed: RefCell<Vec<Span>>,
     /// The line starts of the source, built on the first [`Ctx::line_of`]
     /// probe: the recovery passes that count lines are the only readers.
@@ -120,13 +121,18 @@ impl<'s> Ctx<'s> {
 
     /// Claims one doc trivia for its print site: `false` when another site
     /// already printed the line, so the caller drops the duplicate. Each doc
-    /// line prints exactly once across the whole render.
+    /// line prints exactly once across the whole render. The claimed spans
+    /// are unique by `(start, end)` within the one file this context
+    /// renders, so the sorted vector answers the duplicate probe by
+    /// binary search.
     pub(crate) fn claim_doc(&self, span: Span) -> bool {
         let mut printed = self.doc_printed.borrow_mut();
-        if printed.contains(&span) {
+        let key = (span.start, span.end);
+        let at = printed.partition_point(|s| (s.start, s.end) < key);
+        if printed.get(at) == Some(&span) {
             return false;
         }
-        printed.push(span);
+        printed.insert(at, span);
         true
     }
 
