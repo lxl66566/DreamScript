@@ -4,6 +4,116 @@
 
 use super::*;
 
+/// One ambient collection member's routing row: the `(target,
+/// member)` pair the inherent dispatch resolves, the native seam
+/// the bodiless member lowers through (exactly the native's own
+/// retired free spelling — the receiver feeding the first
+/// argument), and the staging marks: `window` marks the in-place
+/// mutations whose member answer re-answers the receiver after the
+/// native's unit word, and `element_first` the member whose native
+/// takes the receiver at its second parameter (`cons`: the element
+/// stages first, the list `Ref` trailing it), so the member route
+/// reorders the written arguments behind the receiver swap.
+struct AmbientMemberSeam {
+    target: &'static str,
+    member: &'static str,
+    native: &'static str,
+    window: bool,
+    element_first: bool,
+}
+
+/// The ambient collection members' routing table, the authoritative
+/// `(target, member) -> native` mapping: `crate::native`'s
+/// `member_seam` mirror serves the comptime fence's member door,
+/// which must admit exactly the members the routing serves; the unit
+/// test beside this table fails on the two tables' drift — so an edit
+/// here must land beside an edit there.
+#[rustfmt::skip]
+const AMBIENT_MEMBER_SEAMS: &[AmbientMemberSeam] = &[
+    AmbientMemberSeam { target: "list", member: "get", native: "list_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "contains", native: "list_contains", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "set", native: "list_set", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "push", native: "list_push", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "insert", native: "list_insert", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "remove", native: "list_remove", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "clear", native: "list_clear", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "concat", native: "list_concat", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "get", native: "map_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "set", native: "map_set", window: true, element_first: false },
+    AmbientMemberSeam { target: "map", member: "remove", native: "map_remove", window: true, element_first: false },
+    AmbientMemberSeam { target: "map", member: "contains", native: "map_contains", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "entries", native: "map_entries", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "send", native: "chan_send", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "recv", native: "chan_recv", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "send_deadline", native: "chan_send_deadline", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "recv_deadline", native: "chan_recv_deadline", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "insert", native: "arena_insert", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "remove", native: "arena_remove", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "at", native: "arena_at", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "ref", native: "arena_ref", window: false, element_first: false },
+    AmbientMemberSeam { target: "ref", member: "deref", native: "ref_deref", window: false, element_first: false },
+    AmbientMemberSeam { target: "box", member: "get", native: "box_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "cell", member: "get", native: "box_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "box", member: "unbox", native: "box_take", window: false, element_first: false },
+    AmbientMemberSeam { target: "box", member: "set", native: "box_set", window: true, element_first: false },
+    AmbientMemberSeam { target: "cell", member: "set", native: "box_set", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "map", native: "list_map", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "cons", native: "list_cons", window: false, element_first: true },
+    AmbientMemberSeam { target: "list", member: "tail", native: "list_tail", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "collect", native: "list_collect", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "first", native: "list_first", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "filter", native: "list_filter", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "count", native: "list_count", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "count", native: "map_count", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "partition", native: "list_partition", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "reduce", native: "list_reduce", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "sort_by", native: "list_sort_by", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "join", native: "list_join", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "bytes", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "concat", native: "str_concat", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "sqrt", native: "float_sqrt", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "sin", native: "float_sin", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "cos", native: "float_cos", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "tan", native: "float_tan", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "atan2", native: "float_atan2", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "floor", native: "float_floor", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "ceil", native: "float_ceil", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "round", native: "float_round", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "trunc", native: "float_trunc", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "ln", native: "float_ln", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "exp", native: "float_exp", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "pow", native: "float_pow", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "str_fixed", native: "str_fixed", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "abs", native: "num_abs", window: false, element_first: false },
+    AmbientMemberSeam { target: "int", member: "abs", native: "num_abs", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "to_int", native: "float_to_int", window: false, element_first: false },
+    AmbientMemberSeam { target: "int", member: "to_float", native: "int_to_float", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "trim", native: "str_trim", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "parse_int", native: "str_parse_int", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "parse_float", native: "str_parse_float", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "split", native: "str_split", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "substring", native: "str_substring", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "to_upper", native: "str_to_upper", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "to_lower", native: "str_to_lower", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "char_at", native: "str_char_at", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "contains", native: "str_contains", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "index_of", native: "str_index_of", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "replace", native: "str_replace", window: false, element_first: false },
+    AmbientMemberSeam { target: "int", member: "hex", native: "int_hex", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "pad_left", native: "str_pad_left", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "pad_right", native: "str_pad_right", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "view", native: "str_view", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "len", native: "view_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "char_at", native: "view_char_at", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "slice", native: "view_slice", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "eq", native: "view_eq", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "text", native: "view_text", window: false, element_first: false },
+];
+
 impl FnLower<'_, '_, '_> {
     /// Stages one generic call's evidence words: the receiver's
     /// builtin instance — one statically-resolved instance reference,
@@ -281,127 +391,20 @@ impl FnLower<'_, '_, '_> {
     /// ds body
     /// (an element-carrying generic member body has no static word kind),
     /// so the call lowers exactly like the native's own retired free
-    /// spelling — the receiver feeding the first argument. `window`
-    /// marks the in-place mutations whose member answer re-answers the
-    /// receiver after the native's unit word. A member with a ds body
-    /// (the `keys` shape, or a user impl's own body) lowers that body.
-    /// `element_first` marks the member whose native takes the receiver
-    /// at its second parameter (`cons`: the element stages first, the
-    /// list `Ref` trailing it), so the member route reorders the
-    /// written arguments behind the receiver swap.
+    /// spelling — the receiver feeding the first argument, with the
+    /// [`AMBIENT_MEMBER_SEAMS`] routing and its staging marks. A member
+    /// with a ds body (the `keys` shape, or a user impl's own body)
+    /// lowers that body.
     pub(in crate::func) fn native_member_def(&self, call: Span) -> Option<NativeMember> {
         let method = self.inherent_call(call)?;
         let MethodOwner::Inherent(target) = &self.analyzed.package.method(method).owner else {
             return None;
         };
         let member = self.analyzed.package.method(method).name.as_str();
-        let (native, window, element_first) = match (target.as_str(), member) {
-            ("list", "get") => ("list_get", false, false),
-            ("list", "contains") => ("list_contains", false, false),
-            ("list", "set") => ("list_set", true, false),
-            ("list", "push") => ("list_push", true, false),
-            ("list", "insert") => ("list_insert", true, false),
-            ("list", "remove") => ("list_remove", true, false),
-            ("list", "clear") => ("list_clear", true, false),
-            ("list", "concat") => ("list_concat", false, false),
-            ("map", "get") => ("map_get", false, false),
-            ("map", "set") => ("map_set", true, false),
-            ("map", "remove") => ("map_remove", true, false),
-            ("map", "contains") => ("map_contains", false, false),
-            ("map", "entries") => ("map_entries", false, false),
-            ("chan", "send") => ("chan_send", false, false),
-            ("chan", "recv") => ("chan_recv", false, false),
-            ("chan", "send_deadline") => ("chan_send_deadline", false, false),
-            ("chan", "recv_deadline") => ("chan_recv_deadline", false, false),
-            ("arena", "insert") => ("arena_insert", false, false),
-            ("arena", "remove") => ("arena_remove", false, false),
-            ("arena", "at") => ("arena_at", false, false),
-            // the checked reference's mint and its one read: the mint copies
-            // nothing, so the element keeps its arena edge and the deref's
-            // answer is the borrowed class
-            ("arena", "ref") => ("arena_ref", false, false),
-            ("ref", "deref") => ("ref_deref", false, false),
-            ("box", "get") => ("box_get", false, false),
-            ("box", "unbox") => ("box_take", false, false),
-            ("box", "set") => ("box_set", true, false),
-            // the shared cell's member tier: the read is the plain
-            // copy-out (the payload copies, so no claimed-held reroute
-            // ever fires) and the store rides `box_set`'s staging — the
-            // receiver's shared flavor takes the in-place door inside
-            // the dispatch seam, answering its own word. No window: the
-            // receiver is a shared handle whose single-fiber domain, not
-            // its count, makes the whole member call exclusive, so the
-            // answer lands as a plain produced word.
-            ("cell", "get") => ("box_get", false, false),
-            ("cell", "set") => ("box_set", false, false),
-            // the moved list-combinator members: bodiless spellings over
-            // the retired free seams, the receiver feeding the first
-            // argument the free spelling took (cons the exception — the
-            // element stages first)
-            ("list", "map") => ("list_map", false, false),
-            ("list", "cons") => ("list_cons", false, true),
-            ("list", "tail") => ("list_tail", false, false),
-            ("list", "collect") => ("list_collect", false, false),
-            ("list", "first") => ("list_first", false, false),
-            ("list", "filter") => ("list_filter", false, false),
-            ("list", "count") => ("list_count", false, false),
-            ("map", "count") => ("map_count", false, false),
-            ("list", "partition") => ("list_partition", false, false),
-            ("list", "reduce") => ("list_reduce", false, false),
-            ("list", "sort_by") => ("list_sort_by", false, false),
-            ("list", "join") => ("list_join", false, false),
-            // the collection count and the string concatenation, one
-            // member spelling per collection face over the one generic
-            // native each
-            ("list" | "map" | "string" | "bytes" | "arena", "len") => ("coll_len", false, false),
-            ("string", "concat") => ("str_concat", false, false),
-            // the float math family and the string face: bodiless
-            // spellings over the retired free seams, the receiver
-            // feeding the first argument the free spelling took
-            ("float", "sqrt") => ("float_sqrt", false, false),
-            ("float", "sin") => ("float_sin", false, false),
-            ("float", "cos") => ("float_cos", false, false),
-            ("float", "tan") => ("float_tan", false, false),
-            ("float", "atan2") => ("float_atan2", false, false),
-            ("float", "floor") => ("float_floor", false, false),
-            ("float", "ceil") => ("float_ceil", false, false),
-            ("float", "round") => ("float_round", false, false),
-            ("float", "trunc") => ("float_trunc", false, false),
-            ("float", "ln") => ("float_ln", false, false),
-            ("float", "exp") => ("float_exp", false, false),
-            ("float", "pow") => ("float_pow", false, false),
-            ("float", "str_fixed") => ("str_fixed", false, false),
-            ("float" | "int", "abs") => ("num_abs", false, false),
-            // the numeric width bridges: the int read's none member
-            // rides the checked span, the float read total
-            ("float", "to_int") => ("float_to_int", false, false),
-            ("int", "to_float") => ("int_to_float", false, false),
-            ("string", "trim") => ("str_trim", false, false),
-            ("string", "parse_int") => ("str_parse_int", false, false),
-            ("string", "parse_float") => ("str_parse_float", false, false),
-            ("string", "split") => ("str_split", false, false),
-            ("string", "substring") => ("str_substring", false, false),
-            ("string", "to_upper") => ("str_to_upper", false, false),
-            ("string", "to_lower") => ("str_to_lower", false, false),
-            ("string", "char_at") => ("str_char_at", false, false),
-            ("string", "contains") => ("str_contains", false, false),
-            ("string", "index_of") => ("str_index_of", false, false),
-            ("string", "replace") => ("str_replace", false, false),
-            // the format family: bodiless spellings over the private
-            // core seams, the receiver feeding the first argument
-            ("int", "hex") => ("int_hex", false, false),
-            ("string", "pad_left") => ("str_pad_left", false, false),
-            ("string", "pad_right") => ("str_pad_right", false, false),
-            // the zero-copy view: the string receiver's constructor and
-            // the view's own members over the private core seams
-            ("string", "view") => ("str_view", false, false),
-            ("string_view", "len") => ("view_len", false, false),
-            ("string_view", "char_at") => ("view_char_at", false, false),
-            ("string_view", "slice") => ("view_slice", false, false),
-            ("string_view", "eq") => ("view_eq", false, false),
-            ("string_view", "text") => ("view_text", false, false),
-            _ => return None,
-        };
+        let seam = AMBIENT_MEMBER_SEAMS
+            .iter()
+            .find(|seam| seam.target == target && seam.member == member)?;
+        let (native, window, element_first) = (seam.native, seam.window, seam.element_first);
         let &impl_site = self.analyzed.decls.inherent_impls.get(&method)?;
         if self.plan.member_planned(impl_site, member) {
             return None;
@@ -1302,5 +1305,39 @@ impl FnLower<'_, '_, '_> {
             def,
             index: u32::try_from(index).expect("the export enumeration fits u32"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fence's member door admits exactly the members the routing
+    /// serves, and both spell route to one native seam: every mirror
+    /// row finds a routing row, every routing row finds its mirror —
+    /// so an edit to either table must land beside its twin.
+    #[test]
+    fn the_fence_member_table_agrees_with_the_lowering_routing() {
+        for &(target, member, native) in crate::native::MEMBER_SEAMS {
+            let Some(seam) = AMBIENT_MEMBER_SEAMS
+                .iter()
+                .find(|seam| seam.target == target && seam.member == member)
+            else {
+                panic!("the fence serves {target}.{member} but no routing row exists");
+            };
+            assert_eq!(
+                seam.native, native,
+                "{target}.{member} must route both tables to one seam"
+            );
+        }
+        for seam in AMBIENT_MEMBER_SEAMS {
+            assert_eq!(
+                crate::native::member_seam(seam.target, seam.member),
+                Some(seam.native),
+                "the routing row {}.{} has no fence mirror",
+                seam.target,
+                seam.member
+            );
+        }
     }
 }

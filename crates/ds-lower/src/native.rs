@@ -13,6 +13,115 @@ pub(crate) use ds_abi::native::{
     STD_PLATFORM_NAME as DEFAULT_PLATFORM_NAME, lookup, lookup_generic,
 };
 
+/// Whether an inherent member of a builtin face routes to its native
+/// seam (the bodiless ambient collection spellings the lowering serves
+/// through the free natives those members moved onto, each addressed
+/// through the ambient's own extern bind), answering the seam's native name.
+/// The authoritative table lives in `func::calls::evidence`'s
+/// `AMBIENT_MEMBER_SEAMS` (the lowering's own routing, with the window and
+/// element-first staging marks beside each row); this mirror serves the
+/// comptime fence's member door, which must admit exactly the members
+/// that lowering would serve. Drift fails visibly in both directions —
+/// the fence refusing a member the seam serves, or the belt refusing
+/// one the fence admitted — so an edit here must land beside an edit
+/// there, and the unit test beside the routing table pins the two
+/// tables' agreement.
+pub(crate) const MEMBER_SEAMS: &[(&str, &str, &str)] = &[
+    ("list", "get", "list_get"),
+    ("list", "contains", "list_contains"),
+    ("list", "set", "list_set"),
+    ("list", "push", "list_push"),
+    ("list", "insert", "list_insert"),
+    ("list", "remove", "list_remove"),
+    ("list", "clear", "list_clear"),
+    ("list", "concat", "list_concat"),
+    ("map", "get", "map_get"),
+    ("map", "set", "map_set"),
+    ("map", "remove", "map_remove"),
+    ("map", "contains", "map_contains"),
+    ("map", "entries", "map_entries"),
+    ("chan", "send", "chan_send"),
+    ("chan", "recv", "chan_recv"),
+    ("chan", "send_deadline", "chan_send_deadline"),
+    ("chan", "recv_deadline", "chan_recv_deadline"),
+    ("arena", "insert", "arena_insert"),
+    ("arena", "remove", "arena_remove"),
+    ("arena", "at", "arena_at"),
+    ("arena", "ref", "arena_ref"),
+    ("ref", "deref", "ref_deref"),
+    ("box", "get", "box_get"),
+    ("cell", "get", "box_get"),
+    ("box", "unbox", "box_take"),
+    ("box", "set", "box_set"),
+    ("cell", "set", "box_set"),
+    ("list", "map", "list_map"),
+    ("list", "cons", "list_cons"),
+    ("list", "tail", "list_tail"),
+    ("list", "collect", "list_collect"),
+    ("list", "first", "list_first"),
+    ("list", "filter", "list_filter"),
+    ("list", "count", "list_count"),
+    ("map", "count", "map_count"),
+    ("list", "partition", "list_partition"),
+    ("list", "reduce", "list_reduce"),
+    ("list", "sort_by", "list_sort_by"),
+    ("list", "join", "list_join"),
+    ("list", "len", "coll_len"),
+    ("map", "len", "coll_len"),
+    ("string", "len", "coll_len"),
+    ("bytes", "len", "coll_len"),
+    ("arena", "len", "coll_len"),
+    ("string", "concat", "str_concat"),
+    ("float", "sqrt", "float_sqrt"),
+    ("float", "sin", "float_sin"),
+    ("float", "cos", "float_cos"),
+    ("float", "tan", "float_tan"),
+    ("float", "atan2", "float_atan2"),
+    ("float", "floor", "float_floor"),
+    ("float", "ceil", "float_ceil"),
+    ("float", "round", "float_round"),
+    ("float", "trunc", "float_trunc"),
+    ("float", "ln", "float_ln"),
+    ("float", "exp", "float_exp"),
+    ("float", "pow", "float_pow"),
+    ("float", "str_fixed", "str_fixed"),
+    ("float", "abs", "num_abs"),
+    ("int", "abs", "num_abs"),
+    ("float", "to_int", "float_to_int"),
+    ("int", "to_float", "int_to_float"),
+    ("string", "trim", "str_trim"),
+    ("string", "parse_int", "str_parse_int"),
+    ("string", "parse_float", "str_parse_float"),
+    ("string", "split", "str_split"),
+    ("string", "substring", "str_substring"),
+    ("string", "to_upper", "str_to_upper"),
+    ("string", "to_lower", "str_to_lower"),
+    ("string", "char_at", "str_char_at"),
+    ("string", "contains", "str_contains"),
+    ("string", "index_of", "str_index_of"),
+    ("string", "replace", "str_replace"),
+    ("int", "hex", "int_hex"),
+    ("string", "pad_left", "str_pad_left"),
+    ("string", "pad_right", "str_pad_right"),
+    ("string", "view", "str_view"),
+    ("string_view", "len", "view_len"),
+    ("string_view", "char_at", "view_char_at"),
+    ("string_view", "slice", "view_slice"),
+    ("string_view", "eq", "view_eq"),
+    ("string_view", "text", "view_text"),
+];
+
+/// The comptime fence's member door: one [`MEMBER_SEAMS`](self::MEMBER_SEAMS)
+/// row's native name, the door admitting exactly the members the
+/// lowering's routing serves.
+#[must_use]
+pub fn member_seam(target: &str, member: &str) -> Option<&'static str> {
+    MEMBER_SEAMS
+        .iter()
+        .find(|&&(t, m, _)| t == target && m == member)
+        .map(|&(_, _, native)| native)
+}
+
 /// The ambient spelling of one failure family: the unhandled-failure line's prefix, and one
 /// discriminant per class paired with the ambient member name it lands on.
 pub(crate) struct FailureSpelling {

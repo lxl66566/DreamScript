@@ -13,11 +13,23 @@
 //! deterministic and never the fence's business, a hit trap surfacing as
 //! the comptime call's own compile error from the fenced run), every other
 //! row refusing with `ComptimeCalleeRefusal` naming the comptime function,
-//! the callee, and the call — and the registry still serves the package's
-//! platform name with an empty provides list and the comptime reflection
-//! natives under their reserved module, so a world-touching call the rows
-//! cannot attribute refuses at the slice's install — a compile error naming
-//! the capability, never a runtime trap (`ComptimeFenceRefusal`). The pure
+//! the callee, and the call. A generic callee admits the same way: its
+//! per-shape instances plan into the slice at the entering call sites
+//! exactly as the runtime module plans them, the call sites inside
+//! comptime bodies always naming concrete shapes. A member call admits
+//! when the solved dispatch names an own-package impl body — the body
+//! joins the walk and the slice's plan set. The kept boundary is the
+//! dep side: a member whose body lives in a linked package, a dispatch
+//! entering a trait's declared default body, and a dispatch that resolves
+//! at run over a type variable (the runtime-evidence form) refuse — the
+//! fenced VM installs no dep module and plans no runtime dispatch. An
+//! interpolation hole's implicit `show` dispatch keeps the lowering's
+//! belt refusal, so the fence refuses it ahead of the slice. The
+//! registry still serves the package's platform name with an empty
+//! provides list and the comptime reflection natives under their
+//! reserved module, so a world-touching call the rows cannot attribute
+//! refuses at the slice's install — a compile error naming the
+//! capability, never a runtime trap (`ComptimeFenceRefusal`). The pure
 //! builtin core serves everything else the lowered subset reaches.
 //!
 //! The dep-side const evaluation rides the same fence: a linked package's
@@ -37,7 +49,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ds_check::{Analyzed, DefId, DotRes, Effect, EffectRow, Res, Ty, TypeExpr, TypeId};
+use ds_check::{
+    Analyzed, DefId, DotRes, Effect, EffectRow, MethodId, MethodOwner, Res, Ty, TypeExpr, TypeId,
+};
 use ds_diag::{Diagnostic, ErrorCode, Span};
 use ds_lower::{ComptimeConst, ComptimeValues};
 use ds_mod::Hash128;
@@ -69,10 +83,11 @@ const COMPTIME_FUEL: u64 = 1 << 28;
 /// # Errors
 ///
 /// One diagnostic per honest refusal: a runtime callee the fence
-/// refuses (a row beyond pure and `trap`, a generic body, a member
-/// call), a world-touching call the rows cannot attribute (the install
-/// seam), an argument shape it cannot stage, a result it cannot embed, or
-/// a trap the fenced run raised.
+/// refuses (a row beyond pure and `trap`, a linked body, a default-body
+/// dispatch, a runtime-evidence dispatch), a world-touching call the
+/// rows cannot attribute (the install seam), an argument shape it
+/// cannot stage, a result it cannot embed, or a trap the fenced run
+/// raised.
 pub fn evaluate<T>(
     module_name: &str,
     source_hash: Hash128,
@@ -100,6 +115,7 @@ where
         analyzed,
         admission.admitted(),
         &[],
+        admission.slice_members(),
     )
     .map_err(|error| {
         let diagnostic = Diagnostic::error(
@@ -270,6 +286,7 @@ where
         return Err(vec![diagnostic]);
     }
     let consts: Vec<DefId> = sites.iter().map(|site| site.def).collect();
+    let members = admission.slice_members().to_vec();
     let slice = ds_lower::lower_comptime_slice(
         module_name,
         source_hash,
@@ -277,6 +294,7 @@ where
         analyzed,
         admission.admitted(),
         &consts,
+        &members,
     )
     .map_err(|error| vec![slice_refusal(&error, &sites)])?;
     // the fenced VM the comptime path drives: the platform name serves
@@ -557,7 +575,7 @@ where
             if is_comptime_declaration(item) {
                 continue;
             }
-            walk_item(item, &mut |expr: &Expr| {
+            walk_item(item, &mut |expr: &Expr, _| {
                 let Expr::Call {
                     callee, args, span, ..
                 } = expr
@@ -666,13 +684,21 @@ fn row_admits(row: EffectRow) -> bool {
 /// behind a callee refuses that callee here. Trap never refuses here —
 /// a trap the fenced run hits reports as the comptime call's own
 /// compile error — so the pass's unsolved-type over-approximation (every
-/// trapping operator rows `trap`) fences nothing. An admitted
-/// callee still refuses when the slice cannot plan what it reaches — a
-/// generic body's evidence seam, a member call the slice plans no body
-/// for, a binding shape no module function lowers. The slice's lowering
-/// keeps its belt refusal for the shapes this walk does not match (a
-/// fn-value indirection), and the install seam keeps the world refusal
-/// (DS2033's capability diagnostic) behind the admission.
+/// trapping operator rows `trap`) fences nothing. A generic callee admits
+/// the same way: its per-shape instances plan into the slice at the
+/// entering call sites (the call sites inside comptime bodies and
+/// admitted helpers always name concrete shapes), its body walking the
+/// same doors a free fn's does. A member call admits through the solved
+/// dispatch tables when the dispatch names an own-package impl body —
+/// the body joins the walk and the (impl site, member) pair joins the
+/// slice's plan set; a linked body, a trait's declared default body,
+/// and the runtime-evidence form (a dispatch resolving at run over a
+/// type variable) refuse. An admitted callee still refuses when the
+/// slice cannot plan what it reaches — a binding shape no module
+/// function lowers. The slice's lowering keeps its belt refusal for the
+/// shapes this walk does not match (a fn-value indirection), and the
+/// install seam keeps the world refusal (DS2033's capability
+/// diagnostic) behind the admission.
 /// One fence refusal's owner: the declaration the diagnostic names — a
 /// comptime function or an exported const — with the error code its own
 /// seam refuses under.
@@ -703,6 +729,17 @@ struct Admission<'a> {
     /// the slice plans no hooks, so a literal of one refuses at the
     /// fence — the hook's side effects cannot silently skip at comptime.
     deinits: HashSet<DefId>,
+    /// The impl items' member bodies: impl item span -> member name ->
+    /// (file, fn-name span, body). The member door admits these into the
+    /// walk, and the (impl site, member) pair joins the slice's plan set.
+    impl_bodies: HashMap<Span, HashMap<String, (usize, Span, &'a BlockExpr)>>,
+    /// The member bodies the walk admitted, as (impl item span, member
+    /// name) in first-admit order — the slice's plan set beside
+    /// `admitted`.
+    members: Vec<(Span, String)>,
+    /// Member bodies already walked, keyed by the fn name's span (one
+    /// declaration one key): the member half of `states`' cycle guard.
+    member_states: HashSet<Span>,
 }
 
 impl<'a> Admission<'a> {
@@ -719,6 +756,8 @@ impl<'a> Admission<'a> {
         let mut roots = Vec::new();
         let mut const_roots = Vec::new();
         let mut deinits = HashSet::default();
+        let mut impl_bodies: HashMap<Span, HashMap<String, (usize, Span, &BlockExpr)>> =
+            HashMap::default();
         for ast in asts.iter().map(std::borrow::Borrow::<Ast>::borrow) {
             for item in items_of(ast) {
                 let ItemKind::Struct(decl) = &item.kind else {
@@ -742,6 +781,18 @@ impl<'a> Admission<'a> {
             .map(|(index, ast)| (index, std::borrow::Borrow::borrow(ast)))
         {
             for item in items_of(ast) {
+                if let ItemKind::Impl(imp) = &item.kind {
+                    for f in &imp.fns {
+                        let Some(body) = &f.body else {
+                            continue;
+                        };
+                        impl_bodies
+                            .entry(item.span)
+                            .or_default()
+                            .insert(f.name.name.clone(), (index, f.name.span, body));
+                    }
+                    continue;
+                }
                 let ItemKind::Local(local) = &item.kind else {
                     continue;
                 };
@@ -778,6 +829,9 @@ impl<'a> Admission<'a> {
             admitted: Vec::new(),
             states: HashMap::default(),
             deinits,
+            impl_bodies,
+            members: Vec::new(),
+            member_states: HashSet::default(),
         }
     }
 
@@ -789,7 +843,6 @@ impl<'a> Admission<'a> {
     /// Walks every comptime fn's and evaluation site's reaches; the
     /// first refusal wins.
     fn check(&mut self, fns: &[ComptimeFn]) -> Option<Diagnostic> {
-        let analyzed = self.analyzed;
         let roots = self.roots.clone();
         for (def, file, body) in roots {
             let Some(f) = fns.iter().find(|f| f.def == def) else {
@@ -801,7 +854,7 @@ impl<'a> Admission<'a> {
                 kind: "comptime function",
                 code: ErrorCode::ComptimeCalleeRefusal,
             };
-            if let Some(diagnostic) = self.walk_root(&owner, file, body, analyzed) {
+            if let Some(diagnostic) = self.walk_body(&owner, file, body, None) {
                 return Some(diagnostic);
             }
         }
@@ -813,43 +866,312 @@ impl<'a> Admission<'a> {
                 kind: "exported const",
                 code: ErrorCode::LinkedConstEvalRefusal,
             };
-            if let Some(diagnostic) = self.walk_root(&owner, file, body, analyzed) {
+            if let Some(diagnostic) = self.walk_body(&owner, file, body, None) {
                 return Some(diagnostic);
             }
         }
         None
     }
 
-    /// One root body's reach walk: the deinit-literal gate plus the
-    /// callee admissions, the first refusal winning.
-    fn walk_root(
+    /// One body's reach walk: the deinit-literal gate, the
+    /// interpolation-hole gate, the callee admissions, and the member
+    /// door, the first refusal winning. `via` names the enclosing
+    /// helper a refusal rides inside, shaping the messages.
+    fn walk_body(
         &mut self,
         owner: &Owner,
         file: usize,
         body: &Expr,
-        analyzed: &Analyzed,
+        via: Option<&str>,
     ) -> Option<Diagnostic> {
+        let analyzed = self.analyzed;
         let res = &analyzed.resolutions[file];
         let mut found: Option<Diagnostic> = None;
-        walk_expr(body, &mut |expr: &Expr| {
+        walk_expr(body, &mut |expr: &Expr, is_callee: bool| {
             if found.is_some() {
                 return;
             }
-            if let Some(diagnostic) = self.deinit_literal(expr, res, owner, None) {
+            if let Some(diagnostic) = self.deinit_literal(expr, res, owner, via) {
                 found = Some(diagnostic);
                 return;
             }
-            for (span, _, target) in reaches(res, expr) {
-                if let Target::Fn(callee) = target
-                    && is_runtime_fn(callee, analyzed)
-                    && let Err(diagnostic) = self.admit(owner, callee, span)
-                {
+            if let Some(diagnostic) = self.hole_gate(expr, owner, via) {
+                found = Some(diagnostic);
+                return;
+            }
+            // a member call opens through its call node's solved
+            // dispatch tables; the callee spelling's own reach is the
+            // call's business, so only a member reach off a non-callee
+            // node is a standalone member value
+            if let Expr::Call {
+                span: call_span,
+                callee,
+                ..
+            } = expr
+                && member_callee(res, callee)
+            {
+                let name = callee_name(res, callee).unwrap_or_default();
+                if let Some(diagnostic) = self.member_door(owner, *call_span, &name, via) {
                     found = Some(diagnostic);
-                    return;
+                }
+                return;
+            }
+            for (span, name, target) in reaches(res, expr) {
+                match target {
+                    Target::Fn(callee) => {
+                        if is_runtime_fn(callee, analyzed)
+                            && let Err(diagnostic) = self.admit(owner, callee, span)
+                        {
+                            found = Some(diagnostic);
+                            return;
+                        }
+                    },
+                    Target::Member if !is_callee => {
+                        let inside = via
+                            .map(|helper| format!(" inside `{helper}`"))
+                            .unwrap_or_default();
+                        found = Some(self.member_refusal(
+                            owner,
+                            span,
+                            format!(
+                                "the {} `{}` reaches the member spelling `{name}`{inside} outside \
+                                 a call; the slice plans no binding for a member value",
+                                owner.kind, owner.name
+                            ),
+                        ));
+                        return;
+                    },
+                    Target::Member => {},
                 }
             }
         });
         found
+    }
+
+    /// The slice's plan set for impl members: the (impl item span,
+    /// member name) pairs the walk admitted, in first-admit order.
+    fn slice_members(&self) -> &[(Span, String)] {
+        &self.members
+    }
+
+    /// One interpolation hole whose operand carries a solved `show`
+    /// dispatch: the implicit dispatch keeps the lowering's belt
+    /// refusal (a printable primitive or a spelled member call still
+    /// lowers), so the fence refuses it ahead of the slice.
+    fn hole_gate(&self, expr: &Expr, owner: &Owner, via: Option<&str>) -> Option<Diagnostic> {
+        let Expr::Str { parts, .. } = expr else {
+            return None;
+        };
+        for part in parts {
+            let span = match part {
+                StrPart::Expr { span, .. } | StrPart::Ident { span, .. } => *span,
+                StrPart::Text { .. } => continue,
+            };
+            if self
+                .analyzed
+                .checked
+                .hole_show_dispatches
+                .contains_key(&span)
+            {
+                let inside = via
+                    .map(|helper| format!(" inside `{helper}`"))
+                    .unwrap_or_default();
+                return Some(
+                    Diagnostic::error(
+                        owner.code,
+                        format!(
+                            "the {} `{}` reaches an interpolation hole whose implicit `show` \
+                             dispatch{inside}; the dispatch has no slice lowering — print a \
+                             printable primitive or spell the member call",
+                            owner.kind, owner.name
+                        ),
+                    )
+                    .with_primary(span, "this hole")
+                    .with_secondary(owner.span, owner.kind),
+                );
+            }
+        }
+        None
+    }
+
+    /// A bodiless builtin member's native seam: the fenced VM's pure
+    /// core serves it (a world seam refusing at the fenced builtin
+    /// row), so the walk admits it like a spelled body.
+    fn native_seam_serves(&self, method: MethodId) -> bool {
+        let decl = self.analyzed.package.method(method);
+        matches!(&decl.owner, MethodOwner::Inherent(target)
+            if ds_lower::member_seam(target, &decl.name).is_some())
+    }
+
+    /// The member door: the solved dispatch at the call span decides.
+    /// An own-package impl body joins the walk and the slice's plan
+    /// set; a linked body, a trait's declared default body, and the
+    /// runtime-evidence form (a dispatch the checker recorded nothing
+    /// for — it resolves at run over a type variable) refuse, each
+    /// naming its own seam.
+    fn member_door(
+        &mut self,
+        owner: &Owner,
+        call_span: Span,
+        name: &str,
+        via: Option<&str>,
+    ) -> Option<Diagnostic> {
+        let checked = &self.analyzed.checked;
+        let decls = &self.analyzed.decls;
+        if let Some(&method) = checked.inherent_calls.get(&call_span) {
+            let member = self.analyzed.package.method(method).name.clone();
+            if decls.linked_inherent.get(&method).is_some() {
+                return Some(self.member_refusal(
+                    owner,
+                    call_span,
+                    format!(
+                            "the {} `{}` reaches the member call `{name}`, whose body lives in a \
+                             linked package{ride}; the fenced run installs no dep module, so the \
+                             call refuses here",
+                            owner.kind,
+                            owner.name,
+                            ride = via
+                                .map(|helper| format!(" (inside `{helper}`)"))
+                                .unwrap_or_default()
+                        ),
+                ));
+            }
+            if let Some(&site) = decls.inherent_impls.get(&method) {
+                if self
+                    .impl_bodies
+                    .get(&site)
+                    .is_some_and(|m| m.contains_key(&member))
+                {
+                    return self.admit_member_body(owner, site, &member, call_span, via);
+                }
+                // the body miss: a builtin face's bodiless member routes
+                // to its native seam (the fenced VM's pure core serves
+                // it, a world seam refusing at the fenced builtin row)
+                if self.native_seam_serves(method) {
+                    return None;
+                }
+                return Some(self.member_refusal(
+                    owner,
+                    call_span,
+                    format!(
+                        "the {} `{}` reaches the member call `{name}`, whose body no walked tree \
+                         spells and no native seam serves; the call refuses here",
+                        owner.kind, owner.name
+                    ),
+                ));
+            }
+            // no own-package impl item and no linked row: a bodiless
+            // builtin member serves through its native seam the same way
+            // as the body miss above; everything else refuses
+            if self.native_seam_serves(method) {
+                return None;
+            }
+            return Some(self.member_refusal(
+                owner,
+                call_span,
+                format!(
+                    "the {} `{}` reaches the member call `{name}`, whose body no walked tree \
+                     spells and no native seam serves; the call refuses here",
+                    owner.kind, owner.name
+                ),
+            ));
+        }
+        if let Some(tc) = checked.trait_calls.get(&call_span) {
+            let member = self.analyzed.package.method(tc.method).name.clone();
+            if let Some(site) = tc.impl_site {
+                return self.admit_member_body(owner, site, &member, call_span, via);
+            }
+            return Some(self.member_refusal(
+                owner,
+                call_span,
+                format!(
+                    "the {} `{}` reaches the member call `{name}`, whose solving impl lives in a \
+                     linked package or whose dispatch enters the trait's declared default body; \
+                     the fenced run installs no dep module and the slice plans no default copy, \
+                     so the call refuses here",
+                    owner.kind, owner.name
+                ),
+            ));
+        }
+        Some(self.member_refusal(
+            owner,
+            call_span,
+            format!(
+                "the {} `{}` reaches the member call `{name}`, whose dispatch resolves at run \
+                 over a type variable; the fence plans no runtime dispatch, so the call refuses \
+                 here",
+                owner.kind, owner.name
+            ),
+        ))
+    }
+
+    /// Admits one own-package impl member body: the recorded rows under
+    /// the body gate it like a free fn's row, the reaches walk recurses
+    /// through the same doors, and the (impl site, member) pair joins
+    /// the slice's plan set. An impl omitting the member dispatches
+    /// into the trait's declared default body — no copy plans in the
+    /// slice, so the call refuses.
+    fn admit_member_body(
+        &mut self,
+        owner: &Owner,
+        site: Span,
+        member: &str,
+        call_span: Span,
+        via: Option<&str>,
+    ) -> Option<Diagnostic> {
+        let Some((file, name_span, body)) = self
+            .impl_bodies
+            .get(&site)
+            .and_then(|m| m.get(member))
+            .copied()
+        else {
+            return Some(self.member_refusal(
+                owner,
+                call_span,
+                format!(
+                    "the {} `{}` reaches the member call `{member}`, whose body no walked tree \
+                     spells (the solving impl omits the member); the dispatch enters the trait's \
+                     declared default body, whose copy the slice plans no page of this round",
+                    owner.kind, owner.name
+                ),
+            ));
+        };
+        if self.member_states.contains(&name_span) {
+            return None; // admitted, or a cycle re-entering a walk in progress
+        }
+        if let Some(row) = self
+            .effects
+            .rows_under(body.span)
+            .find(|row| !row_admits(*row))
+        {
+            return Some(self.member_refusal(
+                owner,
+                call_span,
+                format!(
+                    "the {} `{}` reaches the member call `{member}`, whose body carries the row \
+                     `{}`; the evaluation fence admits only pure or trap-only bodies",
+                    owner.kind,
+                    owner.name,
+                    row.render()
+                ),
+            ));
+        }
+        self.member_states.insert(name_span);
+        let pair = (site, member.to_owned());
+        if !self.members.contains(&pair) {
+            self.members.push(pair);
+        }
+        let wrapped = Expr::Block(body.clone());
+        let helper = via.map(str::to_owned).or_else(|| Some(member.to_owned()));
+        self.walk_body(owner, file, &wrapped, helper.as_deref())
+    }
+
+    /// One refusal over the member door's shared code: the call's span
+    /// primary, the comptime fn (or const) secondary.
+    fn member_refusal(&self, owner: &Owner, span: Span, message: String) -> Diagnostic {
+        Diagnostic::error(owner.code, message)
+            .with_primary(span, "this call")
+            .with_secondary(owner.span, owner.kind)
     }
 
     /// Admits one ordinary callee: row-pure and slice-plannable, its own
@@ -862,23 +1184,6 @@ impl<'a> Admission<'a> {
         self.states.insert(def, false);
         let analyzed = self.analyzed;
         let name = analyzed.package.def(def).name.clone();
-        if analyzed
-            .decls
-            .fns
-            .get(&def)
-            .is_some_and(|sig| !sig.generics.is_empty())
-        {
-            return Err(self.refusal(
-                owner,
-                span,
-                def,
-                format!(
-                    "the {} `{}` reaches the generic function `{name}`, whose one-body evidence \
-                     seam is the runtime module's this round",
-                    owner.kind, owner.name
-                ),
-            ));
-        }
         let Some(row) = self.effects.of(def) else {
             return Err(self.refusal(
                 owner,
@@ -926,43 +1231,7 @@ impl<'a> Admission<'a> {
                 ),
             ));
         };
-        let res = &analyzed.resolutions[file];
-        let mut found: Option<Diagnostic> = None;
-        walk_expr(body, &mut |expr: &Expr| {
-            if found.is_some() {
-                return;
-            }
-            if let Some(diagnostic) = self.deinit_literal(expr, res, owner, Some(&name)) {
-                found = Some(diagnostic);
-                return;
-            }
-            for (use_span, member, target) in reaches(res, expr) {
-                match target {
-                    Target::Fn(callee) => {
-                        if is_runtime_fn(callee, analyzed)
-                            && let Err(diagnostic) = self.admit(owner, callee, use_span)
-                        {
-                            found = Some(diagnostic);
-                            return;
-                        }
-                    },
-                    Target::Member => {
-                        found = Some(self.refusal(
-                            owner,
-                            use_span,
-                            def,
-                            format!(
-                                "the {} `{}` reaches the member call `{member}` inside `{name}`, \
-                                 and the evaluation slice plans no impl bodies this round",
-                                owner.kind, owner.name
-                            ),
-                        ));
-                        return;
-                    },
-                }
-            }
-        });
-        if let Some(diagnostic) = found {
+        if let Some(diagnostic) = self.walk_body(owner, file, body, Some(&name)) {
             return Err(diagnostic);
         }
         self.states.insert(def, true);
@@ -1036,7 +1305,7 @@ impl<'a> Admission<'a> {
             };
             let res = &analyzed.resolutions[file];
             let mut next: Option<DefId> = None;
-            walk_expr(body, &mut |expr: &Expr| {
+            walk_expr(body, &mut |expr: &Expr, _| {
                 if next.is_some() {
                     return;
                 }
@@ -1109,6 +1378,39 @@ fn reaches<'n>(res: &ds_check::Resolutions, expr: &'n Expr) -> Vec<(Span, &'n st
         _ => {},
     }
     out
+}
+
+/// Whether a call's callee spelling resolves to a member (trait or
+/// inherent candidates, or the qualified `Trait::f` escape hatch) —
+/// the shape the member door reads the solved dispatch tables against.
+fn member_callee(res: &ds_check::Resolutions, callee: &Expr) -> bool {
+    match callee {
+        Expr::Path { path, .. } => path
+            .segments
+            .iter()
+            .any(|seg| matches!(res.get(seg.span), Some(Res::TraitMethod(_)))),
+        Expr::Field { name, .. } => matches!(
+            res.get(name.span),
+            Some(Res::Dot(DotRes::Methods { .. } | DotRes::Static { .. }))
+                | Some(Res::TraitMethod(_))
+        ),
+        _ => false,
+    }
+}
+
+/// The member name a call's callee spelling resolves by: the dot name
+/// or the qualified path's tail segment.
+fn callee_name(res: &ds_check::Resolutions, callee: &Expr) -> Option<String> {
+    match callee {
+        Expr::Field { name, .. } => Some(name.name.clone()),
+        Expr::Path { path, .. } => path
+            .segments
+            .iter()
+            .rev()
+            .find(|seg| matches!(res.get(seg.span), Some(Res::TraitMethod(_))))
+            .map(|seg| seg.name.clone()),
+        _ => None,
+    }
 }
 
 /// Whether a resolved callee is the package's runtime half: a declared
@@ -1814,27 +2116,27 @@ fn render_type_expr(ty: &TypeExpr, analyzed: &Analyzed) -> String {
 /// evaluation-relevant position: the walk reaches every place a call can
 /// appear, so the evaluator's site collection and any future comptime
 /// marking share one traversal.
-fn walk_block(block: &BlockExpr, go: &mut dyn FnMut(&Expr)) {
+fn walk_block(block: &BlockExpr, go: &mut dyn FnMut(&Expr, bool)) {
     for stmt in &block.stmts {
         walk_stmt(stmt, go);
     }
 }
 
-fn walk_stmt(stmt: &Stmt, go: &mut dyn FnMut(&Expr)) {
+fn walk_stmt(stmt: &Stmt, go: &mut dyn FnMut(&Expr, bool)) {
     match &stmt.kind {
-        StmtKind::Local(local) => walk_expr(&local.init, go),
+        StmtKind::Local(local) => walk_expr_in(&local.init, go, false),
         StmtKind::Fn(f) => {
             if let Some(body) = &f.body {
                 walk_block(body, go);
             }
         },
-        StmtKind::Expr(expr) => walk_expr(expr, go),
+        StmtKind::Expr(expr) => walk_expr_in(expr, go, false),
     }
 }
 
-fn walk_item(item: &Item, go: &mut dyn FnMut(&Expr)) {
+fn walk_item(item: &Item, go: &mut dyn FnMut(&Expr, bool)) {
     match &item.kind {
-        ItemKind::Local(local) => walk_expr(&local.init, go),
+        ItemKind::Local(local) => walk_expr_in(&local.init, go, false),
         ItemKind::Impl(imp) => {
             for f in &imp.fns {
                 walk_fn(f, go);
@@ -1851,7 +2153,7 @@ fn walk_item(item: &Item, go: &mut dyn FnMut(&Expr)) {
     }
 }
 
-fn walk_fn(f: &FnDecl, go: &mut dyn FnMut(&Expr)) {
+fn walk_fn(f: &FnDecl, go: &mut dyn FnMut(&Expr, bool)) {
     if let Some(body) = &f.body {
         walk_block(body, go);
     }
@@ -1861,8 +2163,16 @@ fn items_of(ast: &Ast) -> impl Iterator<Item = &Item> {
     ast.blocks.iter().flat_map(|block| block.items.iter())
 }
 
-fn walk_expr(expr: &Expr, go: &mut dyn FnMut(&Expr)) {
-    go(expr);
+/// The pre-order expression walk. `go` receives the node and whether
+/// the node IS a call's direct callee spelling — that reach routes
+/// through the call's own door, never as a standalone one; every other
+/// node walks with the flag false.
+fn walk_expr(expr: &Expr, go: &mut dyn FnMut(&Expr, bool)) {
+    walk_expr_in(expr, go, false);
+}
+
+fn walk_expr_in(expr: &Expr, go: &mut dyn FnMut(&Expr, bool), in_callee: bool) {
+    go(expr, in_callee);
     match expr {
         Expr::Literal { .. }
         | Expr::RawStr { .. }
@@ -1876,22 +2186,22 @@ fn walk_expr(expr: &Expr, go: &mut dyn FnMut(&Expr)) {
             for part in parts {
                 match part {
                     StrPart::Text { .. } | StrPart::Ident { .. } => {},
-                    StrPart::Expr { expr, .. } => walk_expr(expr, go),
+                    StrPart::Expr { expr, .. } => walk_expr_in(expr, go, false),
                 }
             }
         },
         Expr::Lambda { params, body, .. } => {
             for param in params {
                 if let Some(default) = &param.default {
-                    walk_expr(default, go);
+                    walk_expr_in(default, go, false);
                 }
             }
-            walk_expr(body, go);
+            walk_expr_in(body, go, false);
         },
         Expr::Struct { fields, .. } => {
             for (_, value) in fields {
                 if let Some(value) = value {
-                    walk_expr(value, go);
+                    walk_expr_in(value, go, false);
                 }
             }
         },
@@ -1900,72 +2210,74 @@ fn walk_expr(expr: &Expr, go: &mut dyn FnMut(&Expr)) {
                 walk_expr(item, go);
             }
         },
-        Expr::Paren { inner, .. } | Expr::Try { expr: inner, .. } => walk_expr(inner, go),
+        Expr::Paren { inner, .. } | Expr::Try { expr: inner, .. } => {
+            walk_expr_in(inner, go, false);
+        },
         Expr::Call {
             callee,
             args,
             trailing,
             ..
         } => {
-            walk_expr(callee, go);
-            walk_args(args, go);
+            walk_expr_in(callee, go, true);
+            walk_args_in(args, go);
             if let Some(block) = trailing {
-                walk_expr(block, go);
+                walk_expr_in(block, go, false);
             }
         },
-        Expr::Field { recv, .. } => walk_expr(recv, go),
+        Expr::Field { recv, .. } => walk_expr_in(recv, go, false),
         Expr::FieldKey { recv, name, .. } => {
-            walk_expr(recv, go);
-            walk_expr(name, go);
+            walk_expr_in(recv, go, false);
+            walk_expr_in(name, go, false);
         },
         Expr::Index { recv, index, .. } => {
-            walk_expr(recv, go);
-            walk_expr(index, go);
+            walk_expr_in(recv, go, false);
+            walk_expr_in(index, go, false);
         },
         Expr::MapApply { key, value, .. } => {
-            walk_expr(key, go);
-            walk_expr(value, go);
+            walk_expr_in(key, go, false);
+            walk_expr_in(value, go, false);
         },
-        Expr::Unary { expr, .. } | Expr::Is { expr, .. } => walk_expr(expr, go),
+        Expr::Unary { expr, .. } | Expr::Is { expr, .. } => walk_expr_in(expr, go, false),
         Expr::Binary { left, right, .. } | Expr::Assign { left, right, .. } => {
-            walk_expr(left, go);
-            walk_expr(right, go);
+            walk_expr_in(left, go, false);
+            walk_expr_in(right, go, false);
         },
         Expr::Range { start, end, .. } => {
-            walk_expr(start, go);
-            walk_expr(end, go);
+            walk_expr_in(start, go, false);
+            walk_expr_in(end, go, false);
         },
         Expr::If {
             cond, then, else_, ..
         } => {
-            walk_expr(cond, go);
+            walk_expr_in(cond, go, false);
             walk_block(then, go);
             if let Some(else_) = else_ {
-                walk_expr(else_, go);
+                walk_expr_in(else_, go, false);
             }
         },
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            walk_expr(scrutinee, go);
+            walk_expr_in(scrutinee, go, false);
             for arm in arms {
                 if let Some(guard) = &arm.guard {
-                    walk_expr(guard, go);
+                    walk_expr_in(guard, go, false);
                 }
-                walk_expr(&arm.body, go);
+                walk_expr_in(&arm.body, go, false);
             }
         },
         Expr::While { cond, body, .. } => {
-            walk_expr(cond, go);
+            walk_expr_in(cond, go, false);
             walk_block(body, go);
         },
         Expr::For { iter, body, .. } => {
-            walk_expr(iter, go);
-            walk_expr(body, go);
+            walk_expr_in(iter, go, false);
+            walk_expr_in(body, go, false);
         },
         Expr::Return { expr, .. } => {
             if let Some(expr) = expr {
-                walk_expr(expr, go);
+                walk_expr_in(expr, go, false);
             }
         },
         Expr::Nursery { body, .. } | Expr::Spawn { body, .. } | Expr::Defer { body, .. } => {
@@ -1975,9 +2287,9 @@ fn walk_expr(expr: &Expr, go: &mut dyn FnMut(&Expr)) {
     }
 }
 
-fn walk_args(args: &[CallArg], go: &mut dyn FnMut(&Expr)) {
+fn walk_args_in(args: &[CallArg], go: &mut dyn FnMut(&Expr, bool)) {
     for arg in args {
-        walk_expr(&arg.value, go);
+        walk_expr_in(&arg.value, go, false);
     }
 }
 

@@ -578,6 +578,190 @@ fn a_runaway_comptime_loop_answers_the_step_budget_at_the_run() {
     );
 }
 
+/// The fence's opened doors end to end over the real ambient: a
+/// comptime fn's own member call (own-package impl body joins the
+/// slice), a chain of them, a bounds-free generic helper, and a
+/// builtin face's bodiless member over its native seam all evaluate in
+/// the fenced run and their answers embed — while the principled
+/// keep holds its refusals at the fence: a dispatch entering a
+/// trait's declared default body, a bound-receiver dispatch (the
+/// runtime-evidence form), and an interpolation hole's implicit `show`
+/// dispatch (the belt behavior unchanged).
+#[test]
+fn the_comptime_member_and_generic_doors_embed_their_answers() {
+    let path = env::temp_dir().join(format!(
+        "ds-cli-run-comptime-doors-{}.ds",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        concat!(
+            "struct rec { v: int }\n",
+            "\n",
+            "impl rec {\n",
+            "  fn peek(self) -> int { self.v }\n",
+            "  fn bump(self) -> rec { rec { v: self.v + 1 } }\n",
+            "}\n",
+            "\n",
+            "fn dup[t](v: t) -> t { v }\n",
+            "\n",
+            "fn probe(comptime n: int) -> int {\n",
+            "  const c = rec { v: n }\n",
+            "  c.bump().peek() + dup(10)\n",
+            "}\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(\"${probe(31)}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("the source writes");
+    let (ok, out, err) = ds_run(&["run", path.to_str().expect("temp path is UTF-8")]);
+    fs::remove_file(&path).expect("temp source removes");
+    assert!(ok, "the opened doors run (stderr: {err})");
+    assert_eq!(out, "42\n");
+
+    // the native seam: a builtin face's bodiless member (`s.len()`)
+    // serves inside the fence exactly as it lowers at runtime
+    let path = env::temp_dir().join(format!(
+        "ds-cli-run-comptime-seam-member-{}.ds",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        concat!(
+            "fn probe(comptime n: int) -> int {\n",
+            "  const s = \"ab\"\n",
+            "  s.len() + n\n",
+            "}\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(\"${probe(1)}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("the source writes");
+    let (ok, out, err) = ds_run(&["run", path.to_str().expect("temp path is UTF-8")]);
+    fs::remove_file(&path).expect("temp source removes");
+    assert!(ok, "the seam member serves (stderr: {err})");
+    assert_eq!(out, "3\n");
+
+    // the default-body refusal: a solving impl that omits the member
+    // dispatches into the trait's declared default body, whose copy the
+    // slice plans no page of
+    let path = env::temp_dir().join(format!(
+        "ds-cli-run-comptime-default-body-{}.ds",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        concat!(
+            "struct pt { x: int }\n",
+            "\n",
+            "trait Sh {\n",
+            "  fn show(self) -> string { \"dflt\" }\n",
+            "}\n",
+            "\n",
+            "impl Sh for pt {\n",
+            "}\n",
+            "\n",
+            "fn probe(comptime n: int) -> string {\n",
+            "  const p = pt { x: n }\n",
+            "  p.show()\n",
+            "}\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(probe(1))\n",
+            "}\n",
+        ),
+    )
+    .expect("the source writes");
+    let (ok, _, err) = ds_run(&["run", path.to_str().expect("temp path is UTF-8")]);
+    fs::remove_file(&path).expect("temp source removes");
+    assert!(!ok, "the default-body dispatch refuses");
+    assert!(
+        err.contains("DS2037")
+            && err.contains("the solving impl omits the member")
+            && err.contains("declared default body"),
+        "the default-body refusal names its seam: {err}"
+    );
+
+    // the runtime-evidence refusal: a bound receiver's dispatch
+    // resolves at run over the type variable
+    let path = env::temp_dir().join(format!(
+        "ds-cli-run-comptime-evidence-{}.ds",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        concat!(
+            "struct pt { x: int }\n",
+            "\n",
+            "trait Sh {\n",
+            "  fn show(self) -> string\n",
+            "}\n",
+            "\n",
+            "impl Sh for pt {\n",
+            "  fn show(self) -> string { \"pt\" }\n",
+            "}\n",
+            "\n",
+            "fn render[t: Sh](x: t) -> string {\n",
+            "  x.show()\n",
+            "}\n",
+            "\n",
+            "fn probe(comptime n: int) -> string {\n",
+            "  render(pt { x: n })\n",
+            "}\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(probe(1))\n",
+            "}\n",
+        ),
+    )
+    .expect("the source writes");
+    let (ok, _, err) = ds_run(&["run", path.to_str().expect("temp path is UTF-8")]);
+    fs::remove_file(&path).expect("temp source removes");
+    assert!(!ok, "the runtime-evidence dispatch refuses");
+    assert!(
+        err.contains("DS2037") && err.contains("resolves at run over a type variable"),
+        "the runtime-evidence refusal names its seam: {err}"
+    );
+
+    // the interpolation hole's belt behavior unchanged: a solved
+    // implicit `show` dispatch refuses at the fence
+    let path = env::temp_dir().join(format!(
+        "ds-cli-run-comptime-hole-{}.ds",
+        std::process::id()
+    ));
+    fs::write(
+        &path,
+        concat!(
+            "struct pt { x: int }\n",
+            "\n",
+            "impl pt {\n",
+            "  fn show(self) -> string { \"pt\" }\n",
+            "}\n",
+            "\n",
+            "fn probe(comptime n: int) -> string {\n",
+            "  const p = pt { x: n }\n",
+            "  \"v = ${p}\"\n",
+            "}\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(probe(1))\n",
+            "}\n",
+        ),
+    )
+    .expect("the source writes");
+    let (ok, _, err) = ds_run(&["run", path.to_str().expect("temp path is UTF-8")]);
+    fs::remove_file(&path).expect("temp source removes");
+    assert!(!ok, "the hole's implicit dispatch refuses");
+    assert!(
+        err.contains("DS2037") && err.contains("implicit `show` dispatch"),
+        "the hole refusal names the implicit dispatch: {err}"
+    );
+}
+
 /// The multi-case enum head arm dispatches through the ambient's own
 /// failure taxonomy: every case atom gets its tag test (the
 /// Ref-carrying payload cases included) and the catchall binder takes

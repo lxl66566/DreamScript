@@ -783,20 +783,89 @@ fn a_string_concat_helper_admits_on_the_over_approximated_trap_row() {
 }
 
 #[test]
-fn a_member_call_inside_a_pure_helper_refuses_at_the_fence() {
+fn an_own_impl_member_call_evaluates_inside_a_helper() {
+    // the member door: the solved dispatch names an own-package impl
+    // body, the body joins the walk and the slice's plan set, and the
+    // call dispatches to a slice-local table entry
+    let out = output_of(&source(concat!(
+        "struct point { x: int }\n",
+        "struct cell { v: int }\n",
+        "impl cell {\n",
+        "  fn peek(self) -> int { self.v }\n",
+        "}\n",
+        "fn reader(c: cell) -> int {\n",
+        "  c.peek()\n",
+        "}\n",
+        "fn probe(comptime t: type) -> int {\n",
+        "  reader(cell { v: 7 })\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${probe(point)}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "7\n");
+}
+
+#[test]
+fn a_member_call_inside_the_comptime_fn_itself_evaluates() {
+    // the door applies at the root bodies too, not only admitted
+    // helpers: the comptime fn's own member reach opens the same way
+    let out = output_of(&source(concat!(
+        "struct point { x: int }\n",
+        "struct cell { v: int }\n",
+        "impl cell {\n",
+        "  fn peek(self) -> int { self.v }\n",
+        "  fn bump(self) -> cell { cell { v: self.v + 1 } }\n",
+        "}\n",
+        "fn probe(comptime t: type) -> int {\n",
+        "  const c = cell { v: 9 }\n",
+        "  c.bump().peek()\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${probe(point)}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "10\n");
+}
+
+#[test]
+fn a_generic_helper_admits_and_instantiates_in_the_slice() {
+    // the generic door: a bounds-free generic callee's per-shape
+    // instance plans into the slice at the entering call site, the
+    // same instantiation story the runtime module runs
+    let out = output_of(&source(concat!(
+        "struct point { x: int }\n",
+        "fn dup[t](v: t) -> t { v }\n",
+        "fn probe(comptime t: type) -> int {\n",
+        "  dup(21) + dup(21)\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${probe(point)}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "42\n");
+}
+
+#[test]
+fn a_runtime_evidence_member_dispatch_refuses_at_the_fence() {
+    // the principled keep: a generic body's bound-receiver dispatch
+    // resolves at run over the type variable (the runtime-evidence
+    // form); the fence plans no runtime dispatch, so the callee refuses
     let rendered = evaluate_refused(
-        "helper_member",
+        "evidence_member",
         &source(concat!(
             "struct point { x: int }\n",
-            "struct cell { v: int }\n",
-            "impl cell {\n",
-            "  fn peek(self) -> int { self.v }\n",
+            "trait Show {\n",
+            "  fn show(self) -> string\n",
             "}\n",
-            "fn reader(c: cell) -> int {\n",
-            "  c.peek()\n",
+            "impl Show for point {\n",
+            "  fn show(self) -> string { \"pt\" }\n",
             "}\n",
-            "fn probe(comptime t: type) -> int {\n",
-            "  reader(cell { v: 7 })\n",
+            "fn render[t: Show](x: t) -> string {\n",
+            "  x.show()\n",
+            "}\n",
+            "fn probe(comptime t: type) -> string {\n",
+            "  render(point { x: 1 })\n",
             "}\n",
             "fn main() -> () {\n",
             "  println(\"${probe(point)}\")\n",
@@ -804,10 +873,35 @@ fn a_member_call_inside_a_pure_helper_refuses_at_the_fence() {
         )),
     );
     assert!(
-        rendered.contains("DS2037")
-            && rendered.contains("`peek`")
-            && rendered.contains("plans no impl bodies"),
-        "the dispatch residual names the slice's planning boundary: {rendered}"
+        rendered.contains("DS2037") && rendered.contains("resolves at run over a type variable"),
+        "the runtime-evidence form names its own seam: {rendered}"
+    );
+}
+
+#[test]
+fn an_interpolation_hole_with_a_solved_show_dispatch_refuses_at_the_fence() {
+    // the interpolation hole's belt behavior unchanged: a hole whose
+    // implicit `show` dispatch the checker solved refuses ahead of the
+    // slice (a printable primitive hole still lowers)
+    let rendered = evaluate_refused(
+        "hole_show",
+        &source(concat!(
+            "struct point { x: int }\n",
+            "impl point {\n",
+            "  fn show(self) -> string { \"pt\" }\n",
+            "}\n",
+            "fn label(comptime t: type) -> string {\n",
+            "  const p = point { x: 1 }\n",
+            "  \"v = ${p}\"\n",
+            "}\n",
+            "fn main() -> () {\n",
+            "  println(\"${label(point)}\")\n",
+            "}\n",
+        )),
+    );
+    assert!(
+        rendered.contains("DS2037") && rendered.contains("implicit `show` dispatch"),
+        "the hole gate names the implicit dispatch: {rendered}"
     );
 }
 

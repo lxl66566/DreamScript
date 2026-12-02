@@ -69,6 +69,7 @@ use ds_mod::{Dep, Hash128, Module, TargetClass};
 use ds_parse::{Ast, Expr, Ident, ImplDecl, Item, ItemKind, Param, Pattern, StructMember};
 pub use error::LowerError;
 use func::{BodyId, EvidenceEnv, FnLower, GenericFn, Plan};
+pub use native::member_seam;
 use shape::Shapes;
 
 /// One op of a function body: a runnable micro-operation or a placed
@@ -339,9 +340,10 @@ impl ComptimeValues {
 /// of their own), `comptime` selects the evaluator's slice or embeds its
 /// recorded answers at the call sites, and `mode` carries the REPL
 /// session's resumed-frame facts.
-// the slice's admitted callee set and const-evaluation site set are a
-// ninth and tenth lowering input beside the run's own eight; bundling
-// them would invent a config struct for one call path
+// the slice's admitted callee set, const-evaluation site set, and
+// admitted impl-member set are a ninth, tenth, and eleventh lowering
+// input beside the run's own eight; bundling them would invent a
+// config struct for one call path
 #[allow(clippy::too_many_arguments)]
 fn lower_module<T>(
     module_name: &str,
@@ -352,6 +354,7 @@ fn lower_module<T>(
     served: Option<Served>,
     admitted: &[ds_check::DefId],
     consts: &[ds_check::DefId],
+    members: &[(Span, String)],
     facts: Option<&ds_check::Linearity>,
     comptime: func::ComptimeRun<'_>,
     mode: LowerMode,
@@ -415,7 +418,7 @@ where
             for item in &block.items {
                 refuse_derive(item)?;
                 let first = plan.functions().len();
-                plan_item(item, &mut plan, analyzed, slice, admitted, consts);
+                plan_item(item, &mut plan, analyzed, slice, admitted, consts, members);
                 // each struct's deinit plans right after its own item, so
                 // one file's entries stay contiguous and append-stable:
                 // the ambient's records (items, deinits, and their minted
@@ -602,6 +605,7 @@ where
         None,
         &[],
         &[],
+        &[],
         facts,
         func::ComptimeRun::Runtime(&empty),
         mode,
@@ -642,6 +646,7 @@ where
         None,
         &[],
         &[],
+        &[],
         None,
         func::ComptimeRun::Runtime(&empty),
         LowerMode::Program,
@@ -676,6 +681,7 @@ where
         analyzed,
         true,
         None,
+        &[],
         &[],
         &[],
         facts,
@@ -717,6 +723,7 @@ where
         served,
         &[],
         &[],
+        &[],
         facts,
         func::ComptimeRun::Runtime(values),
         LowerMode::Program,
@@ -731,10 +738,14 @@ where
 /// into runtime functions the set does not name refuse (the slice's
 /// table never holds them). The exported consts whose defs `consts`
 /// names (the dep-side evaluation's sites) plan as zero-parameter
-/// bodies answering their initializers' values. No `main` is required
-/// and no deinit hooks plan (the evaluator's admission refuses a
-/// deinit-carrying construction before the slice lowers, so no value
-/// inside the fence ever expects a hook).
+/// bodies answering their initializers' values. The `members` pairs —
+/// (impl item span, member name) the evaluator's member door admitted —
+/// plan those impl member bodies the same way, so a member call inside
+/// an admitted body dispatches to a slice-local table entry; a member
+/// the set does not name refuses at the lowering's dispatch. No `main`
+/// is required and no deinit hooks plan (the evaluator's admission
+/// refuses a deinit-carrying construction before the slice lowers, so
+/// no value inside the fence ever expects a hook).
 ///
 /// # Errors
 ///
@@ -748,6 +759,7 @@ pub fn lower_comptime_slice<T>(
     analyzed: &Analyzed,
     admitted: &[ds_check::DefId],
     consts: &[ds_check::DefId],
+    members: &[(Span, String)],
 ) -> Result<Lowered, LowerError>
 where
     T: std::borrow::Borrow<Ast>,
@@ -761,6 +773,7 @@ where
         None,
         admitted,
         consts,
+        members,
         None,
         func::ComptimeRun::Slice,
         LowerMode::Program,
@@ -807,6 +820,7 @@ where
         analyzed,
         true,
         Some(served),
+        &[],
         &[],
         &[],
         facts,
@@ -946,10 +960,15 @@ fn plan_item(
     slice: bool,
     admitted: &[ds_check::DefId],
     consts: &[ds_check::DefId],
+    members: &[(Span, String)],
 ) {
     if let ItemKind::Impl(imp) = &item.kind {
-        if !slice {
-            plan_impl(item, imp, plan, analyzed);
+        // the slice plans only the impl items the evaluator's member
+        // door named: an unplanned sibling member would still lower
+        // here, and a body reaching a linked member would fail the
+        // whole slice for a call the fence never admitted
+        if !slice || members.iter().any(|(site, _)| *site == item.span) {
+            plan_impl(item, imp, plan, analyzed, slice, members);
         }
         return;
     }
@@ -1064,9 +1083,16 @@ pub(crate) fn fn_bounds(
 /// with one runtime-evidence slot per nested bound demand, staged by the
 /// entering call sites from the checker-recorded bounds. Inherent impls
 /// plan through their own mangle below.
-fn plan_impl(item: &Item, imp: &ImplDecl, plan: &mut Plan, analyzed: &Analyzed) {
+fn plan_impl(
+    item: &Item,
+    imp: &ImplDecl,
+    plan: &mut Plan,
+    analyzed: &Analyzed,
+    slice: bool,
+    members: &[(Span, String)],
+) {
     if imp.trait_ref.is_none() {
-        plan_inherent_impl(item, imp, plan, analyzed);
+        plan_inherent_impl(item, imp, plan, analyzed, slice, members);
         return;
     }
     let trait_ref = imp
@@ -1084,6 +1110,13 @@ fn plan_impl(item: &Item, imp: &ImplDecl, plan: &mut Plan, analyzed: &Analyzed) 
         let Some(ret) = analyzed.decls.impl_fn_rets.get(&f.span).copied() else {
             continue;
         };
+        if slice
+            && !members
+                .iter()
+                .any(|(site, m)| *site == item.span && m == &f.name.name)
+        {
+            continue;
+        }
         let body_expr = Rc::new(Expr::Block(body.clone()));
         let pairs = plan.demand(&BodyId::Member {
             impl_site: item.span,
@@ -1198,7 +1231,14 @@ fn mangled_name(
 /// uses (one evidence slot per nested bound demand); the entering call
 /// sites stage the words through the checker's call-site bounds record —
 /// no instance word exists for an inherent impl.
-fn plan_inherent_impl(item: &Item, imp: &ImplDecl, plan: &mut Plan, analyzed: &Analyzed) {
+fn plan_inherent_impl(
+    item: &Item,
+    imp: &ImplDecl,
+    plan: &mut Plan,
+    analyzed: &Analyzed,
+    slice: bool,
+    members: &[(Span, String)],
+) {
     let bounds = Rc::new(impl_bounds(item.span, analyzed));
     for f in &imp.fns {
         let Some(body) = &f.body else {
@@ -1207,6 +1247,13 @@ fn plan_inherent_impl(item: &Item, imp: &ImplDecl, plan: &mut Plan, analyzed: &A
         let Some(ret) = analyzed.decls.impl_fn_rets.get(&f.span).copied() else {
             continue;
         };
+        if slice
+            && !members
+                .iter()
+                .any(|(site, m)| *site == item.span && m == &f.name.name)
+        {
+            continue;
+        }
         let body_expr = Rc::new(Expr::Block(body.clone()));
         let pairs = plan.demand(&BodyId::Member {
             impl_site: item.span,
