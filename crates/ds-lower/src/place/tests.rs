@@ -29,8 +29,7 @@ fn hook(pool: u16, width: u8, refs: &[u8]) -> Hook {
         width,
         span: 0,
         refs: Rc::from(refs),
-        guard: None,
-        guard_back: 0,
+        guards: Rc::from([]),
     }
 }
 
@@ -121,8 +120,7 @@ fn a_deinit_death_calls_the_hook_before_the_decs() {
 #[test]
 fn a_guarded_registration_arms_the_band_and_disarms_it_for_other_members() {
     let guarded = Hook {
-        guard: Some(4),
-        guard_back: 0,
+        guards: Rc::from([(4, 0)]),
         ..hook(42, 1, &[0])
     };
     let mut rc = placement();
@@ -197,6 +195,76 @@ fn a_guarded_registration_arms_the_band_and_disarms_it_for_other_members() {
             Op::RcDec { src: Slot::body(3) },
         ],
         "another member's value jumps over the hook; the member's fires once"
+    );
+}
+
+/// A claim guarded at two tag words (a nested union field) tests the
+/// chain outermost first: the registration clears the band on the
+/// first failing guard and only a value carrying every member tag skips
+/// the clears, while the death and the hand-off share one marker so a
+/// failed guard skips the whole guarded region.
+#[test]
+fn a_two_guard_claim_tests_the_chain_outermost_first() {
+    let nested = Hook {
+        guards: Rc::from([(4, 2), (7, 1)]),
+        ..hook(42, 1, &[0])
+    };
+    let mut rc = placement();
+    let mut code = Vec::new();
+    rc.claimed(&mut code, 3, nested.clone(), 9, &[3]);
+    let band = |set: bool| Op::TagNew {
+        dst: Slot::body(9),
+        tag: if set { CLAIM_BAND_SET } else { CLAIM_BAND_CLEAR },
+    };
+    assert_eq!(
+        code,
+        vec![
+            band(true),
+            Op::TagGuard {
+                src: Slot::body(1),
+                tag: 4,
+                jump: GuardJump::Equal,
+            },
+            band(false),
+            Op::LocalLabel,
+            Op::TagGuard {
+                src: Slot::body(2),
+                tag: 7,
+                jump: GuardJump::Equal,
+            },
+            band(false),
+            Op::LocalLabel,
+        ],
+        "each guard's failure clears the band on the spot; only the member path skips every clear"
+    );
+    let mut code = Vec::new();
+    rc.drop_word(&mut code, 3);
+    assert_eq!(
+        code,
+        vec![
+            Op::TagGuard {
+                src: Slot::body(1),
+                tag: 4,
+                jump: GuardJump::NotEqual,
+            },
+            Op::TagGuard {
+                src: Slot::body(2),
+                tag: 7,
+                jump: GuardJump::NotEqual,
+            },
+            Op::Mov {
+                dst: Slot::overlay(0),
+                src: Slot::body(3),
+            },
+            Op::Call {
+                callee: 42,
+                nargs: 1,
+            },
+            band(false),
+            Op::LocalLabel,
+            Op::RcDec { src: Slot::body(3) },
+        ],
+        "both guards jump over the staging, the call and the band clear; the region has one marker"
     );
 }
 

@@ -1210,7 +1210,11 @@ impl Vm {
                         // in dst with birth count one. The acquire stays inside
                         // the op on purpose: the object's count must stay
                         // unreachable from frame-word dec noise (the fuzz
-                        // mirror's structured-stop property pins it).
+                        // mirror's structured-stop property pins it). A
+                        // captured deinit-carrying value's hook fact trails the
+                        // staged span under the stamp pair the native seams
+                        // mint, the fact dying with the object and firing at
+                        // its death cascade.
                         let funcref = match read_value(&self.stack, fp, func, slots, body_len)
                             .map_err(|e| (e, pc))?
                         {
@@ -1255,6 +1259,12 @@ impl Vm {
                             };
                             captures.push(word);
                         }
+                        let module = self
+                            .registry
+                            .module_id(self.registry.pinned(active.version).name())
+                            .unwrap_or(u32::MAX);
+                        let hook = cell::take_hook_stamp(&mut captures, active.version, module)
+                            .map_err(|e| (e, pc))?;
                         for word in &captures {
                             if let Value::Ref(obj) = *word {
                                 if wrapped.contains(&obj) {
@@ -1265,7 +1275,7 @@ impl Vm {
                                 self.inc_edge(obj).map_err(|e| (e, pc))?;
                             }
                         }
-                        let obj = self.objects.alloc_closure(funcref, captures);
+                        let obj = self.objects.alloc_closure_hooked(funcref, captures, hook);
                         // the fresh closure's birth count is the caller's
                         // frame claim
                         let closure_word = RefId::new(self.current, obj);

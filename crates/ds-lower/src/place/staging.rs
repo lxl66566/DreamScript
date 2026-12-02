@@ -409,8 +409,8 @@ impl Placement {
     /// dec bare.
     pub(super) fn emit_drop(code: &mut Vec<Op>, word: u8, owned: Owned) {
         if let Some(hook) = owned.hook {
-            if let Some(guard) = hook.guard {
-                Self::emit_guard(code, word - hook.guard_back, guard, GuardJump::NotEqual);
+            for (guard, back) in hook.guards.iter() {
+                Self::emit_guard(code, word - *back, *guard, GuardJump::NotEqual);
             }
             for index in 0..hook.width {
                 code.push(Op::Mov {
@@ -425,7 +425,7 @@ impl Placement {
             if let Some(band) = owned.band {
                 Self::emit_band(code, band, false);
             }
-            if hook.guard.is_some() {
+            if !hook.guards.is_empty() {
                 code.push(Op::LocalLabel);
             }
             for &offset in hook.refs.iter() {

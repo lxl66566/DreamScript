@@ -802,7 +802,7 @@ impl FnLower<'_, '_, '_> {
             if hook_payload
                 && !channel_payload
                 && (self.members(arg_val.ty).len() > 1
-                    || deinit.iter().any(|claim| claim.hook.guard.is_some()))
+                    || deinit.iter().any(|claim| !claim.hook.guards.is_empty()))
             {
                 return Err(LowerError::unsupported(
                     arg.span(),
@@ -821,7 +821,7 @@ impl FnLower<'_, '_, '_> {
                         // the fire, and the guarded stamp's window
                         // encoding owns that shape
                         let payload_width = self.shapes.words(arg_val.ty)?.len();
-                        if claim.hook.guard.is_none()
+                        if claim.hook.guards.is_empty()
                             && (claim.offset != 0 || usize::from(claim.hook.width) != payload_width)
                         {
                             return Err(LowerError::unsupported(
@@ -830,6 +830,17 @@ impl FnLower<'_, '_, '_> {
                                 "the hook fact's flat stamp names the payload's whole span as its \
                                  argument window; a claim anchored inside the span needs the \
                                  guarded stamp's window encoding",
+                            ));
+                        }
+                        // the guarded stamp names one member tag and one
+                        // tag word: a claim a second union guards has no
+                        // encoding until the stamp's guard band generalizes
+                        if claim.hook.guards.len() > 1 {
+                            return Err(LowerError::unsupported(
+                                arg.span(),
+                                "a deinit-carrying payload's nested claim",
+                                "the hook fact's guarded stamp names one member tag; a claim a \
+                                 second union guards needs the stamp's guard band",
                             ));
                         }
                         Some((claim.hook.clone(), claim.offset))
@@ -1210,7 +1221,7 @@ impl FnLower<'_, '_, '_> {
         // test the tag word and stage the hook's arguments from the
         // member's own words, so the error arm fires nothing
         if let Some((hook, offset)) = hook_claim.as_ref() {
-            let at = match hook.guard {
+            let at = match hook.guards.first() {
                 None => {
                     self.guard_staged_count(staged.len() + 2)?;
                     let at = staged.len();
@@ -1222,7 +1233,7 @@ impl FnLower<'_, '_, '_> {
                     word_arg.push(usize::MAX);
                     at
                 },
-                Some(tag) => {
+                Some((tag, guard_back)) => {
                     self.guard_staged_count(staged.len() + 4)?;
                     let at = staged.len();
                     for _ in 0..3 {
@@ -1237,13 +1248,14 @@ impl FnLower<'_, '_, '_> {
                     // union's own tag word, a member element's read
                     // backward from its payload word
                     let guard_word = offset
-                        .checked_sub(hook.guard_back)
+                        .checked_sub(*guard_back)
                         .ok_or_else(|| mismatch("a guarded channel payload's tag word"))?;
                     let args_at = offset
                         .checked_add(hook.span)
                         .ok_or_else(|| mismatch("a guarded channel payload's argument window"))?;
-                    let kidx =
-                        self.pool(Constant::I64(i64::from(tag) | (i64::from(guard_word) << 8)));
+                    let kidx = self.pool(Constant::I64(
+                        i64::from(*tag) | (i64::from(guard_word) << 8),
+                    ));
                     self.emit(Op::Kimm {
                         dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
                         kidx,
@@ -1265,10 +1277,10 @@ impl FnLower<'_, '_, '_> {
             });
             self.emit(Op::TagNew {
                 dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
-                tag: if hook.guard.is_some() {
-                    ds_abi::native::HOOK_STAMP_GUARDED
-                } else {
+                tag: if hook.guards.is_empty() {
                     ds_abi::native::HOOK_STAMP
+                } else {
+                    ds_abi::native::HOOK_STAMP_GUARDED
                 },
             });
         }

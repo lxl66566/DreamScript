@@ -619,3 +619,31 @@ fn main() -> int {
         "a deinit-carrying payload's nested claim",
     );
 }
+
+/// A payload type whose member holds a nested union field claims under
+/// two guards — the outer member's tag and the field union's own — which
+/// the guarded stamp's one (tag, word) pair cannot name; the send
+/// refuses at the mint until the stamp's guard band generalizes.
+#[test]
+fn a_nested_union_payload_claim_refuses() {
+    refused(
+        &source(
+            r#"
+struct pairing {
+  inner: res | oops
+}
+
+type nested = pairing | oops
+
+fn main() -> int {
+  const ch = chan[nested](1)
+  const u: nested = pairing { inner: res { id: 4 } }
+  ch.send(u)
+  println("sent")
+  0
+}
+"#,
+        ),
+        "the hook fact's guarded stamp names one member tag",
+    );
+}

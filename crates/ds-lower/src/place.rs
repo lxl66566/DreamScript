@@ -141,16 +141,13 @@ pub(crate) struct Hook {
     pub(crate) span: u8,
     /// Offsets of the span's `Ref` words from the claim's base word.
     pub(crate) refs: Rc<[u8]>,
-    /// The union member's tag id whose payload the hook stages: the
-    /// drop and the registration test the claim's guard word against it,
-    /// so a union value carrying another member fires nothing. `None`
-    /// for a bare deinit value, whose claim has no second member.
-    pub(crate) guard: Option<u8>,
-    /// How many words before the claim's anchor the guard tag word
-    /// sits: 0 tests the anchor itself (every claim anchored at the
-    /// governing tag word), a member element's claim reads the member's
-    /// tag word backward from its own payload word.
-    pub(crate) guard_back: u8,
+    /// The tag guards the claim's region tests, outermost first: each
+    /// union member's tag id beside the words back from the claim's
+    /// anchor to that member's tag word. The registration arms the band
+    /// and the death fires the hook only while every guard's tag holds,
+    /// so a union value carrying another member — at any nesting depth —
+    /// fires nothing. A bare deinit value holds none.
+    pub(crate) guards: Rc<[(u8, u8)]>,
 }
 
 /// One outstanding reference count this frame must account for.

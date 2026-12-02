@@ -100,6 +100,13 @@ struct Closure {
     func: FuncRef,
     /// The capture block: the moved-in binding words.
     captures: Vec<Value>,
+    /// A captured deinit-carrying value's hook fact: code identity
+    /// beside the capture block, no count and no ledger row. The
+    /// closure's death cascade fires it, releasing the captured edge
+    /// counts after the hook returns; the capture block is then the
+    /// hook's whole argument span. `None` for a closure whose captures
+    /// carry no claim.
+    hook: Option<ChanHook>,
 }
 
 /// A string object's live payload: the text plus the char-boundary map

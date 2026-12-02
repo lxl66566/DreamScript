@@ -61,11 +61,13 @@ impl Placement {
             },
             _ => Self::emit_band(code, band, true),
         }
-        if let Some(guard) = hook.guard {
+        for (guard, back) in hook.guards.iter() {
             // the disarm runs for every other member's value: the deinit
             // member's tag jumps over the band clear, so its claim stays
-            // armed for the teardown doors
-            Self::emit_guard(code, base - hook.guard_back, guard, GuardJump::Equal);
+            // armed for the teardown doors. A nested claim tests every
+            // guard on the way to its anchor, each failure clearing the
+            // band on the spot
+            Self::emit_guard(code, base - *back, *guard, GuardJump::Equal);
             Self::emit_band(code, band, false);
             code.push(Op::LocalLabel);
         }
@@ -184,8 +186,8 @@ impl Placement {
         else {
             return;
         };
-        if let Some(guard) = hook.guard {
-            Self::emit_guard(code, word - hook.guard_back, guard, GuardJump::NotEqual);
+        for (guard, back) in hook.guards.iter() {
+            Self::emit_guard(code, word - *back, *guard, GuardJump::NotEqual);
         }
         for index in 0..hook.width {
             code.push(Op::Mov {
@@ -198,7 +200,7 @@ impl Placement {
             nargs: hook.width,
         });
         Self::emit_band(code, band, false);
-        if hook.guard.is_some() {
+        if !hook.guards.is_empty() {
             code.push(Op::LocalLabel);
         }
         for &offset in hook.refs.iter() {

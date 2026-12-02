@@ -548,7 +548,7 @@ impl<'a> FnLower<'a, '_, '_> {
         // encoding)
         let guarded_payload = self.members(incoming.ty).len() > 1
             || matches!(&*self.shapes.shape(incoming.ty)?, Shape::Tuple(_))
-            || deinit.iter().any(|claim| claim.hook.guard.is_some());
+            || deinit.iter().any(|claim| !claim.hook.guards.is_empty());
         let claim = match deinit.as_slice() {
             [] => None,
             [claim] if guarded_payload => {

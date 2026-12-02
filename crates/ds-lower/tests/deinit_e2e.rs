@@ -283,21 +283,200 @@ fn the_deinit_firing_order_is_deterministic_across_runs() {
     }
 }
 
-/// A lambda capturing a deinit value refuses: the closure object's
-/// death frees the captured counts through the VM's object cascade,
-/// which dispatches no user code.
+/// A lambda capturing a deinit value owns the hook: the construction
+/// spends the enclosing binding's claim into the closure object's hook
+/// fact (the capture block's whole span its arguments), so the closure's
+/// death fires the captured hook exactly once — however many calls the
+/// body takes, the object dies once at the closure word's death — and
+/// the heap drains.
 #[test]
-fn a_closure_capturing_a_deinit_value_refuses() {
-    refused(
+fn a_closure_capturing_a_deinit_value_fires_its_hook_once() {
+    acceptance(
+        "deinit_closure_capture",
         &source(concat!(
             "fn main() -> int {\n",
             "  const r = res { id: 3 }\n",
             "  const f = () => r.id\n",
+            "  println(\"${f()} ${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 3\n3 3\n",
+    );
+}
+
+/// A `var` capture moves the binding into the closure on the same seam,
+/// and the closure's last use fires the captured hook there.
+#[test]
+fn a_var_capture_moves_a_deinit_value_into_the_closure() {
+    acceptance(
+        "deinit_closure_var_capture",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  var r = res { id: 7 }\n",
+            "  const f = () => r.id\n",
+            "  println(\"read ${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 7\nread 7\n",
+    );
+}
+
+/// A captured value whose claim spans a `Ref` word refuses: the
+/// closure's hook fires through the hosted drive, whose argument
+/// hand-off leaks the captured `Ref` word's count — the container and
+/// channel hook facts share the door.
+#[test]
+fn a_closure_capture_with_a_ref_word_refuses() {
+    refused(
+        &format!(
+            "{ATOMS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit {{ \
+             println(\"bye ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  const n = named {{ \
+             label: \"alpha\", id: 4 }}\n  const f = () => n.id\n  println(\"read ${{f()}}\")\n  \
+             0\n}}\n"
+        ),
+        "a lambda capturing a deinit value with a `Ref` word",
+    );
+}
+
+/// A closure moved into a struct field keeps the captured hook: the
+/// store hands the closure word to the field, so the holder's last use
+/// dies the object and fires the captured hook once.
+#[test]
+fn a_stored_closure_fires_its_captured_hook_once() {
+    let source = format!(
+        "{ATOMS}{RES}struct holder {{\n  f: fn() -> int\n}}\n\nfn main() -> int {{\n  const r = \
+         res {{ id: 5 }}\n  const f = () => r.id\n  const h = holder {{ f: f }}\n  println(\"read \
+         ${{h.f()}}\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_closure_field",
+        &source,
+        Value::I64(0),
+        b"dying 5\nread 5\n",
+    );
+}
+
+/// A closure a cancel cuts keeps its captured hook: the frame's words
+/// drain at the teardown, so the closure object's death queues the fire
+/// and the pass's second door drives it exactly once.
+#[test]
+fn a_cut_closure_fires_its_captured_hook_in_the_teardown() {
+    let preamble = format!("{ATOMS}tag timeout\npub extern fn cancel[t] (e: t) -> () \n{RES}");
+    let source = format!(
+            "{preamble}fn spun() -> int | oops {{\n  nursery {{\n    spawn {{\n      \
+             cancel(oops)\n    }}\n    spawn {{\n      const r = res {{ id: 5 }}\n      const f = \
+             () => r.id\n      var i = 0\n      while i < 1000000 {{\n        i = i + 1\n      \
+             }}\n      i\n    }}\n  }}\n  0\n}}\n\nfn main() -> int {{\n  match spun() {{\n    \
+             oops => println(\"cancelled\"),\n  n => println(\"kept ${{n}}\"),\n  }}\n  0\n}}\n"
+        );
+    let (vm, got) = run_source("deinit_closure_cut", &source);
+    assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+    assert_eq!(
+        vm.captured_output(),
+        b"dying 5\ncancelled\n",
+        "the golden stdout"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains after the cut ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// A captured guarded union's claim keeps its tag guard in the fact: the
+/// handle arm fires once at the closure's death and the error arm fires
+/// nothing, its captured words releasing bare.
+#[test]
+fn a_guarded_closure_capture_fires_on_its_own_arm() {
+    let guarded = |arm: &str| {
+        source(&format!(
+            "fn main() -> int {{\n  const v: res | oops = {arm}\n  const f = () => match v \
+             {{\n    res {{ id }} => id,\n    oops => 0,\n  }}\n  println(\"read \
+             ${{f()}}\")\n  0\n}}\n"
+        ))
+    };
+    for (arm, stdout) in [
+        ("res { id: 5 }", b"dying 5\nread 5\n".as_slice()),
+        ("oops", b"read 0\n".as_slice()),
+    ] {
+        let (vm, got) = run_source("deinit_closure_guard", &guarded(arm));
+        assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+        assert_eq!(vm.captured_output(), stdout, "the golden stdout ({arm})");
+        assert!(
+            vm.objects().is_empty(),
+            "the heap drains ({} live, {arm})",
+            vm.objects().len()
+        );
+    }
+}
+
+/// A closure whose only use is its own construction dies at the frame's
+/// scope end and fires the captured hook there. The heap assertion
+/// stays out: a hook driven from the program-end fire boundary leaks the
+/// body's minted string on this VM path, a pre-existing seam the channel
+/// and container facts share (their deaths at the frame's scope end
+/// carry it too).
+#[test]
+fn a_scope_end_closure_fires_its_captured_hook() {
+    let (vm, got) = run_source(
+        "deinit_closure_scope_end",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const r = res { id: 8 }\n",
+            "  const f = () => r.id\n",
+            "  println(\"built\")\n",
+            "  0\n",
+            "}\n",
+        )),
+    );
+    assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+    assert_eq!(
+        vm.captured_output(),
+        b"built\ndying 8\n",
+        "the golden stdout"
+    );
+}
+
+/// A captured deinit value beside a sibling capture refuses: the flat
+/// hook fact's arguments are the capture block's whole span, and a
+/// captured value's own window inside a block with other bindings needs
+/// the flat stamp's window word.
+#[test]
+fn a_closure_capture_beside_a_sibling_capture_refuses() {
+    refused(
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a = 2\n",
+            "  const r = res { id: 3 }\n",
+            "  const f = () => r.id + a\n",
             "  println(\"${f()}\")\n",
             "  0\n",
             "}\n",
         )),
-        "the closure object's death cannot dispatch the hook yet",
+        "a lambda capturing a deinit value beside other captures",
+    );
+}
+
+/// A lambda capturing several claims refuses: the closure's hook fact
+/// names one claim, so each captured value carrying several needs one
+/// fact per claim.
+#[test]
+fn a_closure_capturing_two_claims_refuses() {
+    refused(
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a = res { id: 1 }\n",
+            "  const b = res { id: 2 }\n",
+            "  const f = () => (a, b)\n",
+            "  println(\"built\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a lambda capturing several deinit claims",
     );
 }
 
@@ -1591,23 +1770,122 @@ fn a_narrowed_union_member_read_fires_the_payload_field_claim() {
     );
 }
 
-/// A union member that itself holds a nested union field keeps its
-/// separate refusal: the claim would need the inner union's own tag as
-/// the guard, which the member's one guarded row cannot name.
+/// A union member whose payload holds a nested union field: the claimed
+/// value's guard chain tests the outer member's tag at the union's base
+/// word beside the field union's own tag, so the handle arm fires once
+/// and neither the outer error arm nor the member's own error arm runs a
+/// hook.
 #[test]
-fn a_union_member_holding_a_nested_union_field_refuses() {
-    refused(
-        &source(concat!(
-            "struct held {\n",
-            "  inner: res | oops\n",
-            "}\n",
-            "\n",
-            "fn main() -> int {\n",
-            "  const u: held | oops = held { inner: res { id: 3 } }\n",
-            "  0\n",
-            "}\n",
+fn a_union_member_holding_a_nested_union_field_fires_once() {
+    for (arm, stdout) in [
+        (
+            "held { inner: res { id: 3 } }",
+            b"in\ndying 3\nbuilt\n".as_slice(),
+        ),
+        ("held { inner: oops }", b"in\nbuilt\n".as_slice()),
+        ("oops", b"in\nbuilt\n".as_slice()),
+    ] {
+        let source = source(&format!(
+            "struct held {{\n  inner: res | oops\n}}\n\nfn main() -> int {{\n  if 1 < 2 {{\n    \
+             const u: held | oops = {arm}\n    println(\"in\")\n  }}\n  println(\"built\")\n  \
+             0\n}}\n"
+        ));
+        acceptance(
+            &format!("deinit_nested_union_member_{}", stdout.len()),
+            &source,
+            Value::I64(0),
+            stdout,
+        );
+    }
+}
+
+/// The nested union field crosses every hand-off of the union value that
+/// holds it: the `var` re-store fires the replaced handle and re-arms the
+/// incoming one, the returned value carries the claim to the caller, the
+/// consuming parameter owns it at its own scope end, and the member read
+/// hands it off to the nested union's own binder.
+#[test]
+fn a_nested_union_field_member_crosses_the_hand_offs() {
+    let held = "struct held {\n  inner: res | oops\n}\n\n";
+    acceptance(
+        "deinit_nested_union_member_store",
+        &source(&format!(
+            "{held}fn main() -> int {{\n  var u: held | oops = held {{ inner: res {{ id: 1 }} \
+             }}\n  if 1 < 2 {{\n    u = held {{ inner: res {{ id: 2 }} }}\n  }}\n  \
+             println(\"assigned\")\n  0\n}}\n"
         )),
-        "its shape carries no row",
+        Value::I64(0),
+        b"dying 1\nassigned\ndying 2\n",
+    );
+    acceptance(
+        "deinit_nested_union_member_return",
+        &source(&format!(
+            "{held}fn make(n: int) -> held | oops {{\n  held {{ inner: res {{ id: n }} \
+             }}\n}}\n\nfn main() -> int {{\n  const v = make(6)\n  println(\"made\")\n  0\n}}\n"
+        )),
+        Value::I64(0),
+        b"made\ndying 6\n",
+    );
+    acceptance(
+        "deinit_nested_union_member_param",
+        &source(&format!(
+            "{held}fn adopt(move u: held | oops) -> int {{\n  match u {{\n    held {{ inner }} => \
+             match inner {{ res {{ id }} => id, oops => 0 }},\n    oops => -1,\n  }}\n}}\n\nfn \
+             main() -> int {{\n  const w = held {{ inner: res {{ id: 8 }} }}\n  println(\"taken \
+             ${{adopt(w)}}\")\n  0\n}}\n"
+        )),
+        Value::I64(0),
+        b"dying 8\ntaken 8\n",
+    );
+    acceptance(
+        "deinit_nested_union_member_read",
+        &source(&format!(
+            "{held}fn last(n: int) -> int {{\n  const u: held | oops = held {{ inner: res {{ id: \
+             n }} }}\n  match u {{\n    held {{ inner }} => match inner {{ res {{ id }} => id, \
+             oops => 0 }},\n    oops => 0,\n  }}\n}}\n\nfn main() -> int {{\n  println(\"last \
+             ${{last(31)}}\")\n  0\n}}\n"
+        )),
+        Value::I64(0),
+        b"dying 31\nlast 31\n",
+    );
+}
+
+/// The nested union field reached through a plain struct field of a union
+/// member: the claim walk recurses through the plain field, so the claim
+/// anchors the nested union's payload word and the guard chain keeps both
+/// the outer member's tag and the field union's own. The same value as a
+/// plain struct fires the same hook.
+#[test]
+fn a_plain_field_of_a_nested_union_fires_inside_a_union_member() {
+    let pair = concat!(
+        "struct held {\n",
+        "  inner: res | oops\n",
+        "}\n",
+        "\n",
+        "struct pair {\n",
+        "  h: held\n",
+        "}\n",
+        "\n",
+    );
+    acceptance(
+        "deinit_nested_union_plain_field_member",
+        &source(&format!(
+            "{pair}fn main() -> int {{\n  if 1 < 2 {{\n    const u: pair | oops = pair {{ h: held \
+             {{ inner: res {{ id: 5 }} }} }}\n    println(\"in\")\n  }}\n  println(\"built\")\n  \
+             0\n}}\n"
+        )),
+        Value::I64(0),
+        b"in\ndying 5\nbuilt\n",
+    );
+    acceptance(
+        "deinit_nested_union_plain_field_struct",
+        &source(&format!(
+            "{pair}fn main() -> int {{\n  if 1 < 2 {{\n    const p: pair = pair {{ h: held {{ \
+             inner: res {{ id: 5 }} }} }}\n    println(\"in\")\n  }}\n  println(\"built\")\n  \
+             0\n}}\n"
+        )),
+        Value::I64(0),
+        b"in\ndying 5\nbuilt\n",
     );
 }
 

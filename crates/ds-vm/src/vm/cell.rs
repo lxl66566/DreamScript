@@ -112,7 +112,7 @@ impl Vm {
 /// A span without the stamp stages no fact — the stamp's values are
 /// reserved platform discriminants no user tag mints, so the last staged
 /// word decides the staging's shape.
-fn take_hook_stamp(
+pub(super) fn take_hook_stamp(
     words: &mut Vec<Value>,
     version: VersionIdx,
     module: u32,
