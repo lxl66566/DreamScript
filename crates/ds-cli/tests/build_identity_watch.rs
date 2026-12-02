@@ -119,25 +119,25 @@ fn watch_spellings_and_keys_stay_pinned() {
             .all(|root| !root.watch.contains('\\') && !root.watch.is_empty()),
         "watch spellings are forward-slash and non-empty"
     );
-    // the generated dsmod rides inside the ds-stdlib tree the walk
-    // folds and the fold removes its key afterward, so the removal
-    // only hits while the spelling stays the tree's key plus the
-    // relative path — and the artifact never becomes a root of its
-    // own, which would chase the moving fixpoint directly
+    // the generated dsmods ride inside the ds-stdlib tree the walk
+    // folds and the fold removes their keys afterward, so the removal
+    // only hits while each spelling stays the tree's key plus the
+    // relative path — and no artifact becomes a root of its own, which
+    // would chase the moving fixpoint directly
     let stdlib_tree = roots
         .iter()
         .find(|root| root.key == "ds-stdlib/src")
         .expect("the ds-stdlib src tree root");
-    assert!(
-        build_inputs::GENERATED_ARTIFACT.starts_with(&format!("{}/", stdlib_tree.key)),
-        "the generated artifact's key must stay inside the tree the walk folds"
-    );
-    assert!(
-        roots
-            .iter()
-            .all(|root| root.key != build_inputs::GENERATED_ARTIFACT),
-        "the generated artifact never becomes its own identity root"
-    );
+    for artifact in build_inputs::GENERATED_ARTIFACTS {
+        assert!(
+            artifact.starts_with(&format!("{}/", stdlib_tree.key)),
+            "the generated artifact's key must stay inside the tree the walk folds"
+        );
+        assert!(
+            roots.iter().all(|root| root.key != artifact),
+            "the generated artifact never becomes its own identity root"
+        );
+    }
     // the spelling derivation itself: a common prefix is skipped, the
     // climb out spells `..`, and forward slashes hold on every platform
     assert_eq!(

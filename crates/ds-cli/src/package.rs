@@ -1251,6 +1251,31 @@ impl Graph {
                 .context("the checked-in ambient artifact does not verify")?;
             return Ok(Some((*module).clone()));
         }
+        // A declaring graph's `@std` demand at the bundle's member
+        // identity — the row the dep-list writer records — serves the
+        // checked-in bundle dsmod ahead of the linked compile, the cold
+        // dep fill's fresh analyze-and-lower cut to a validating decode.
+        // A drifted artifact refuses here with the same miss the compile
+        // would answer; the walk's own checks judge the served bytes.
+        if name == ds_stdlib::STD_PACKAGE_NAME
+            && self.declares_std()
+            && self.identities.get(name) == Some(&ds_stdlib::STD_MEMBER_IDENTITY)
+        {
+            let module = crate::std_dsmod::resident()
+                .context("the checked-in @std bundle artifact does not verify")?;
+            // the dep `.dsi` tier back-fills from the checked-in prefix:
+            // the artifact's bytes are the fresh compile's own write (the
+            // drift gate pins them equal), so the walk's back-fill
+            // re-lands a lost prefix without the compile it used to pay.
+            // Every failure inside is silent, the cache discipline's way.
+            if let Some(tier) = dep_dsi
+                && !tier.dep_dsi_serves(name, ds_stdlib::STD_MEMBER_IDENTITY)
+                && let Some(path) = tier.dep_dsi_path(name, ds_stdlib::STD_MEMBER_IDENTITY)
+            {
+                crate::run_cache::write_atomic(&path, ds_stdlib::std_dsi_bytes());
+            }
+            return Ok(Some((*module).clone()));
+        }
         Ok(self
             .linked(name, dep_dsi)?
             .map(|package| package.module.clone()))
@@ -1853,6 +1878,25 @@ mod tests {
     use ds_mod::Hash128;
 
     use super::{GraphKeys, Member, identities_of, member_identity};
+
+    /// The walk's `@std` demand at the bundle's member identity serves
+    /// the embedded module ahead of the linked compile: the module's
+    /// header names the demand's own `(name, identity)` and the graph's
+    /// compile memo stays empty — nothing compiled.
+    #[test]
+    fn the_std_demand_serves_the_embedded_module_ahead_of_the_compile() {
+        let graph = super::implicit_std_graph();
+        let served = graph
+            .serve(ds_stdlib::STD_PACKAGE_NAME, None)
+            .expect("the walk demand resolves")
+            .expect("the embedded bundle module serves");
+        assert_eq!(served.name(), ds_stdlib::STD_PACKAGE_NAME);
+        assert_eq!(served.source_hash(), ds_stdlib::STD_MEMBER_IDENTITY);
+        assert!(
+            graph.linked_modules().is_empty(),
+            "the embedded serve answers ahead of the linked compile"
+        );
+    }
 
     fn member(path: &str, text: &str) -> Member {
         Member {

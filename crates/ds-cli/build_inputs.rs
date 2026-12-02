@@ -38,10 +38,12 @@ pub const RUN_PATH_FILES: [&str; 7] = [
     "package.rs",
 ];
 
-/// The generated artifact inside a digested tree: its own bytes fold
-/// the identity, so hashing it here would chase a moving fixpoint.
-/// The drift gate pins it against a fresh generation instead.
-pub const GENERATED_ARTIFACT: &str = "ds-stdlib/src/ambient.dsmod";
+/// The generated artifacts inside a digested tree: their own bytes fold
+/// the identity, so hashing any of them here would chase a moving
+/// fixpoint (the build-identity-folding dsmods' headers name the fold
+/// itself). The drift gates pin them against fresh generations instead.
+pub const GENERATED_ARTIFACTS: [&str; 2] =
+    ["ds-stdlib/src/ambient.dsmod", "ds-stdlib/src/std.dsmod"];
 
 /// One identity input: where it sits on disk, the workspace-relative
 /// key the digest folds it under, the spelling cargo watches, and how
@@ -166,7 +168,9 @@ pub fn fold_build_id(manifest_dir: &Path) -> Option<String> {
             },
         }
     }
-    files.remove(GENERATED_ARTIFACT);
+    for artifact in GENERATED_ARTIFACTS {
+        files.remove(artifact);
+    }
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"ds-build-id-v1");
     for (path, bytes) in &files {

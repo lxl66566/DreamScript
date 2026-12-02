@@ -335,6 +335,18 @@ fn serve_linked_artifact_dep(
         cache.store_shared_dep(dep, linked, &served);
         return Ok(Some(served));
     }
+    // A declaring world's `@std` demand carries the bundle's member
+    // identity (the dep row the writer records), and the checked-in
+    // bundle dsmod answers it exactly — the identity its own bytes
+    // commit to, the same validating decode the graphed walk's fill
+    // serves through. Anything else stays a miss.
+    if dep == ds_stdlib::STD_PACKAGE_NAME && linked == ds_stdlib::STD_MEMBER_IDENTITY {
+        let module = crate::std_dsmod::resident()
+            .context("the checked-in @std bundle artifact does not verify")?;
+        let served = (*module).clone();
+        cache.store_shared_dep(dep, linked, &served);
+        return Ok(Some(served));
+    }
     Ok(None)
 }
 
@@ -1391,7 +1403,27 @@ mod tests {
         abi::{SlideError, SlotType},
     };
 
-    use super::describe_trap;
+    use super::{RunCache, describe_trap, serve_linked_artifact_dep};
+
+    /// A bare built artifact's `@std` demand at the bundle's member
+    /// identity serves the embedded module — the same validating decode
+    /// the graphed walk's fill serves through — and a demand the
+    /// artifact's bytes do not name stays a miss.
+    #[test]
+    fn the_bare_std_demand_serves_the_embedded_bundle_module() {
+        let cache = RunCache::discover_shared(false, None);
+        let served = serve_linked_artifact_dep(&cache, "@std", ds_stdlib::STD_MEMBER_IDENTITY)
+            .expect("the bundle demand resolves")
+            .expect("the embedded bundle module serves");
+        assert_eq!(served.name(), "@std");
+        assert_eq!(served.source_hash(), ds_stdlib::STD_MEMBER_IDENTITY);
+        assert!(
+            serve_linked_artifact_dep(&cache, "@std", ds_mod::Hash128::new([7; 16]))
+                .expect("the drifted demand resolves")
+                .is_none(),
+            "a demand at another identity stays a miss"
+        );
+    }
 
     /// The hosted-reentry bound renders its depth and its limit.
     #[test]

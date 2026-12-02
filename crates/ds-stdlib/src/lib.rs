@@ -88,11 +88,19 @@ pub mod ambient_blob;
 #[cfg(feature = "ast-serde")]
 pub mod ambient_dsi;
 #[cfg(feature = "ast-serde")]
+pub mod std_blob;
+#[cfg(feature = "ast-serde")]
+pub mod std_dsi;
+#[cfg(feature = "ast-serde")]
 pub use ambient_blob::{AmbientBlobError, ambient_ast};
 #[cfg(feature = "ast-serde")]
 pub use ambient_dsi::{ambient_dsi, ambient_effect_names, ambient_linearity};
 #[cfg(feature = "ast-serde")]
 pub use ds_dsi::{PrefixDsiError, ServedPrefix};
+#[cfg(feature = "ast-serde")]
+pub use std_blob::{StdBlobError, std_asts};
+#[cfg(feature = "ast-serde")]
+pub use std_dsi::{std_dsi, std_dsi_bytes, std_effect_names, std_linearity};
 
 mod std_identity;
 pub use std_identity::{STD_MEMBER_IDENTITY, STD_PACKAGE_VERSION};
@@ -387,12 +395,40 @@ pub fn std_member_identity() -> Hash128 {
     STD_MEMBER_IDENTITY
 }
 
+/// The `@std` bundle's member texts in `std_package` order: the
+/// `(path, text)` pairs a declaring graph's compile registers under and
+/// the bundle serve family's artifacts are generated over — the
+/// registration the blob's trees, the `.dsi` tables, and the lowered
+/// dsmod all address.
+#[must_use]
+pub fn std_member_texts() -> Vec<(String, String)> {
+    std_package()
+        .members()
+        .iter()
+        .filter(|(path, _)| path.as_str() != ds_pkg::MANIFEST_MEMBER)
+        .map(|(path, bytes)| {
+            (
+                path.clone(),
+                String::from_utf8(bytes.clone()).expect("the bundle members are UTF-8"),
+            )
+        })
+        .collect()
+}
+
 /// The checked-in ambient dsmod artifact: a 16-byte build-identity
 /// header followed by the module bytes the `gen-ambient-dsmod` example
 /// writes (the ambient member lowered alone, the `lower_ambient`
 /// discipline). Raw bytes only — no feature, no dependency — the
 /// serving seam (the CLI run path) validates and decodes them.
 pub static AMBIENT_DSMOD: &[u8] = include_bytes!("ambient.dsmod");
+
+/// The checked-in `@std` bundle dsmod artifact: a 16-byte build-identity
+/// header followed by the module bytes the `gen-std-dsmod` example
+/// writes (the bundle's six members lowered as one `@std` module under
+/// the member identity, the reserved package's own compile shape). Raw
+/// bytes only — no feature, no dependency — the serving seam (the CLI
+/// run path) validates and decodes them.
+pub static STD_DSMOD: &[u8] = include_bytes!("std.dsmod");
 
 /// The declared rows, built once per process.
 static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {

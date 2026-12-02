@@ -432,15 +432,20 @@ pub(crate) fn rebase_span(
     }
 }
 
-/// The ambient tiers one compile served: the marker the drift gates read
-/// in place of a timer. A serve's absence is a pure cache miss the fresh
-/// compute covered, never an error.
+/// The checked-in serve tiers one compile took: the marker the drift
+/// gates read in place of a timer. A serve's absence is a pure cache
+/// miss the fresh compute covered, never an error. One compile serves
+/// one family — the ambient's artifacts over a registration that carries
+/// the ambient, the `@std` bundle's own over the reserved package's
+/// compile — never both.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CompileServed {
-    /// The pre-expanded ambient tree arrived from its checked-in blob.
+    /// A pre-expanded tree arrived from its checked-in blob: the
+    /// ambient's over an ambient registration, the bundle's members'
+    /// over the `@std` compile.
     pub tree: bool,
-    /// The checked ambient prefix (the `.dsi` tables) arrived from its
-    /// checked-in artifact.
+    /// A checked prefix (the `.dsi` tables) arrived from its checked-in
+    /// artifact: the ambient's or the bundle's, per the family above.
     pub prefix: bool,
 }
 
@@ -755,11 +760,32 @@ fn compile_text(
     if host_member > 0 {
         members.push((HOST_FILE.to_owned(), HOST_SOURCE.to_owned()));
     }
-    for (at, (display, text)) in members.iter().enumerate() {
+    // every member's id registers ahead of the parses: the `@std`
+    // bundle's blob serve verifies its trees against the whole member
+    // registration in one shot (the compile registers no ambient and no
+    // host member, so the ids are the member order's own)
+    for (display, text) in &members {
+        ids.push(files.add_source(display, text));
+    }
+    let bundle_trees = if std_pkg {
+        let trees = ds_stdlib::std_asts(&ids);
+        tree_served = trees.is_some();
+        trees
+    } else {
+        None
+    };
+    for (at, _) in members.iter().enumerate() {
+        let id = ids[ambient_files + at];
+        if let Some(trees) = &bundle_trees {
+            // the bundle family's pre-expanded member trees: the parse
+            // arrives decoded, no member parses
+            asts.push(std::sync::Arc::clone(&trees[at]));
+            preexpanded.push(true);
+            continue;
+        }
         // The first source is the entry: script mode folds its top-level
         // statements into a synthesized `main` (the ambient stays
         // pure-declaration, like every member file).
-        let id = files.add_source(display, text);
         asts.push(std::sync::Arc::new(if script && at == 0 {
             match parse_script(&files, id) {
                 Ok(ast) => ast,
@@ -772,7 +798,6 @@ fn compile_text(
             }
         }));
         preexpanded.push(false);
-        ids.push(id);
     }
     let name = inputs.name.clone();
     // The import surfaces: a resolved graph's linked packages
@@ -799,21 +824,35 @@ fn compile_text(
         // composed fold — keys the tier, so a sibling edit re-keys it
         served = cache.lookup(&name, inputs.identity, &ids);
     }
-    // The ambient tier alone parks its affine walk: the prefix is one
-    // file shared by every compile of the process, so the first walk
+    // The checked-in tier alone parks its affine walk: the prefix is one
+    // artifact shared by every compile of the process, so the first walk
     // over it fills the park and later member compiles install it. A
     // composed user prefix serves a different (per-source) file set and
-    // keeps the plain full walk. The `@std` package's own member compile
-    // takes the fresh analyze — its member parsed and expanded here, not
-    // the blob-served ambient tree the prefix assumes — and every other
-    // shape takes it too: the checked-in `.dsi` carries the merged
-    // ambient's tables alone, a pure cache whose miss falls to this fresh
-    // analyze.
+    // keeps the plain full walk. The family a compile serves follows its
+    // registration: the ambient's `.dsi` over an ambient registration
+    // (the merged shape — the checked-in artifact carries the merged
+    // composition's tables alone), the `@std` bundle's own over the
+    // reserved package's compile (the bundle members at ids `0..6`, the
+    // registration the artifact was generated under). Every miss falls
+    // to the fresh analyze.
     let mut ambient_served = false;
     if served.is_none() && ambient_files > 0 && shape == ds_stdlib::AmbientShape::Merged {
         served = ds_stdlib::ambient_dsi(ids[0]).ok();
         ambient_served = served.is_some();
+    } else if served.is_none() && std_pkg {
+        served = ds_stdlib::std_dsi(&ids).ok();
+        ambient_served = served.is_some();
     }
+    // the park cells the serve fills: one pair per family, each cell
+    // owned by the serve whose prefix it holds
+    let (linearity_park, effect_names_park) = if std_pkg {
+        (ds_stdlib::std_linearity(), ds_stdlib::std_effect_names())
+    } else {
+        (
+            ds_stdlib::ambient_linearity(),
+            ds_stdlib::ambient_effect_names(),
+        )
+    };
     let analyzed = match (served, &imports) {
         (Some(prefix), imports) => {
             let ServedPrefix {
@@ -886,7 +925,7 @@ fn compile_text(
             &analyzed.decls,
             &analyzed.checked,
             *served_files,
-            ds_stdlib::ambient_linearity(),
+            linearity_park,
         )
     } else {
         ds_check::linearity_check(
@@ -938,7 +977,7 @@ fn compile_text(
                 &effect_methods,
                 rows,
                 caps,
-                ds_stdlib::ambient_effect_names(),
+                effect_names_park,
             )
         },
         None => ds_check::effects::effects_of_resolved(
@@ -989,21 +1028,23 @@ fn compile_text(
         ds_comptime::evaluate_consts(&name, source_hash, asts, &analyzed, &effects, ambient_files)
             .map_err(|diags| reject(&files, &diags, "the exported consts refuse to evaluate"))?
     };
-    // The ambient's impl bodies splice in from the checked-in dsmod when
-    // it verifies against this build; every miss (identity, format,
-    // name, source hash, splice boundary, plan disagreement) falls back
-    // to lowering them here, whose answer is the canonical one. The
-    // `@std` package's own member compile never splices: its items ARE
-    // the ambient's, planned in this module's own table. Every other
-    // shape never splices either — the artifact is keyed on the merged
-    // source, and the fresh lowering is the canonical fallback a
-    // shape-keyed splice artifact would later serve.
-    let served =
-        if !no_ambient && !std_pkg && allow_serve && shape == ds_stdlib::AmbientShape::Merged {
-            crate::ambient_dsmod::serve()
-        } else {
-            None
-        };
+    // The checked-in dsmod splices its pre-lowered bodies in when it
+    // verifies against this build; every miss (identity, format, name,
+    // source hash, splice boundary, plan disagreement) falls back to
+    // lowering them here, whose answer is the canonical one. The family
+    // follows the registration: the `@std` package's own compile takes
+    // the bundle dsmod — the compile unit IS the artifact's source, the
+    // splice covering the whole planned table — and the merged shape
+    // takes the ambient dsmod over an ambient registration. Every other
+    // shape never splices — the fresh lowering is the canonical fallback
+    // a shape-keyed splice artifact would later serve.
+    let served = if allow_serve && std_pkg {
+        crate::std_dsmod::serve()
+    } else if !no_ambient && allow_serve && shape == ds_stdlib::AmbientShape::Merged {
+        crate::ambient_dsmod::serve()
+    } else {
+        None
+    };
     let lowered = lower_via_serve(
         inputs.main_required,
         &name,
@@ -1503,6 +1544,74 @@ mod tests {
         assert!(
             !core.served.tree,
             "a core-shaped registration takes no blob"
+        );
+    }
+
+    /// The `@std` bundle's own compile serves the bundle family: the
+    /// blob's pre-expanded member trees, the checked-in `.dsi` prefix,
+    /// and the dsmod splice covering the whole planned table — the cold
+    /// dep fill's fresh parse-analyze-lower cut to decodes plus a splice
+    /// over the planned names. The finished module byte-matches a fully
+    /// fresh compile of the same members, the equivalence the family's
+    /// drift gates pin from the other side.
+    #[test]
+    fn the_std_package_compile_serves_the_bundle_family() {
+        let members = ds_stdlib::std_member_texts();
+        let identities = crate::package::implicit_std_identities();
+        let inputs = Inputs {
+            name: ds_stdlib::STD_PACKAGE_NAME.to_owned(),
+            display: ds_stdlib::AMBIENT_FILE.to_owned(),
+            main_required: false,
+            identity: ds_stdlib::STD_MEMBER_IDENTITY,
+            dep_content: &identities,
+        };
+        let served = compile_text(
+            &inputs,
+            &members,
+            false,
+            false,
+            true,
+            None,
+            None,
+            None,
+            BundleAfter::Drop,
+        )
+        .expect("the bundle compiles");
+        assert!(
+            served.served.tree,
+            "the bundle trees arrive pre-expanded from the checked-in blob"
+        );
+        assert!(
+            served.served.prefix,
+            "the bundle's checked-in prefix serves the analyze"
+        );
+        let records = crate::std_dsmod::serve().expect("the bundle artifact serves");
+        assert_eq!(
+            served.lowered.spliced(),
+            records.functions.len(),
+            "the splice serves the artifact's whole record set, not a fallback"
+        );
+        let fresh = compile_text(
+            &inputs,
+            &members,
+            false,
+            false,
+            false,
+            None,
+            None,
+            None,
+            BundleAfter::Drop,
+        )
+        .expect("the fresh bundle compiles");
+        assert_eq!(
+            fresh.lowered.spliced(),
+            0,
+            "the fresh baseline installs nothing"
+        );
+        assert_eq!(
+            ds_mod::write(served.lowered.module()),
+            ds_mod::write(fresh.lowered.module()),
+            "the served module answers the fresh lowering's bytes"
         );
     }
 

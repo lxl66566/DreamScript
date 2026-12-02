@@ -39,6 +39,7 @@ mod save;
 mod scaffold;
 mod shutdown;
 mod source;
+mod std_dsmod;
 mod test;
 mod verdict;
 mod watch;
