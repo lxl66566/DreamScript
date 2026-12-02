@@ -1369,6 +1369,13 @@ impl Graph {
                 }
             }
         }
+        // a consumed linked extern's call lowers in this compile against
+        // the declaring package's own pinned library: the surface entry's
+        // stored signature carries the bind target, so the dep-declared
+        // artifact enumerates here beside the walked sources' own binds
+        for name in imports.bind_names() {
+            binds.insert(name.to_owned());
+        }
         for name in binds {
             let Some(artifact) = self.artifacts.get(&name) else {
                 continue;

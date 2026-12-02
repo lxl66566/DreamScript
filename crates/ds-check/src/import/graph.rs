@@ -278,6 +278,36 @@ impl ImportGraph {
     pub fn link_order(&self) -> &[String] {
         &self.link_order
     }
+
+    /// The bind targets the linked surfaces' fn entries declare, in
+    /// first-occurrence order: a consumed linked extern's call lowers in
+    /// the consuming compile against the declaring package's own pinned
+    /// library, so every name here needs its artifact's symbol table
+    /// enumerated beside the consuming sources' own binds.
+    #[must_use]
+    pub fn bind_names(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for surface in self.surfaces.values() {
+            let ImportSurface::Linked(member) = surface else {
+                continue;
+            };
+            for entry in &member.entries {
+                if entry.kind != ForeignKind::Fn {
+                    continue;
+                }
+                let Some(sig) = &entry.sig else {
+                    continue;
+                };
+                let Some(bind) = sig.bind.as_deref() else {
+                    continue;
+                };
+                if !out.contains(&bind) {
+                    out.push(bind);
+                }
+            }
+        }
+        out
+    }
 }
 
 impl PartialEq for ForeignEntry {

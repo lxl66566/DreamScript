@@ -1315,7 +1315,7 @@ fn transit_walk_bodies(
     // Reverse edges, callee to caller: a site's caller is the innermost
     // candidate body containing its span.
     let mut callers: FxHashMap<InstanceBody, Vec<InstanceBody>> = FxHashMap::default();
-    for (span, (callee, _)) in sites.iter() {
+    for (span, (callee, _)) in sites {
         let owner = candidates
             .iter()
             .filter(|(_, at)| span.file == at.file && span.start >= at.start && span.end <= at.end)
