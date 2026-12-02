@@ -13,6 +13,8 @@
 use ds_diag::Span;
 use rustc_hash::FxHashMap;
 
+use crate::journal::Journal;
+
 /// One logged mutation: what a put overwrote, or a clear's prior epoch.
 enum Undo<V> {
     Put { key: Span, old: Option<(V, u32)> },
@@ -23,7 +25,7 @@ enum Undo<V> {
 pub(crate) struct ScopedMap<V> {
     entries: FxHashMap<Span, (V, u32)>,
     epoch: u32,
-    undo: Vec<Undo<V>>,
+    undo: Journal<Undo<V>>,
 }
 
 impl<V> Default for ScopedMap<V> {
@@ -31,7 +33,7 @@ impl<V> Default for ScopedMap<V> {
         Self {
             entries: FxHashMap::default(),
             epoch: 0,
-            undo: Vec::new(),
+            undo: Journal::default(),
         }
     }
 }
@@ -70,7 +72,7 @@ impl<V> ScopedMap<V> {
 
     /// The rollback point: the undo log's current length.
     pub(crate) fn mark(&self) -> usize {
-        self.undo.len()
+        self.undo.mark()
     }
 
     /// The live keys, for a scope-entry snapshot a later walk compares
@@ -88,19 +90,19 @@ impl<V> ScopedMap<V> {
     /// mark is only ever restored before any enclosing mark), which the
     /// checker's lexical snapshot/restore pairing guarantees.
     pub(crate) fn restore_to(&mut self, mark: usize) {
-        while self.undo.len() > mark {
-            match self.undo.pop().expect("mark longer than the log") {
-                Undo::Put { key, old } => match old {
-                    Some(pair) => {
-                        self.entries.insert(key, pair);
-                    },
-                    None => {
-                        self.entries.remove(&key);
-                    },
+        let entries = &mut self.entries;
+        let epoch = &mut self.epoch;
+        self.undo.rollback_to(mark, |undo| match undo {
+            Undo::Put { key, old } => match old {
+                Some(pair) => {
+                    entries.insert(key, pair);
                 },
-                Undo::UnClear { epoch } => self.epoch = epoch,
-            }
-        }
+                None => {
+                    entries.remove(&key);
+                },
+            },
+            Undo::UnClear { epoch: before } => *epoch = before,
+        });
     }
 }
 

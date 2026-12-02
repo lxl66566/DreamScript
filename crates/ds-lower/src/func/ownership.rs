@@ -188,12 +188,10 @@ impl FnLower<'_, '_, '_> {
                 Ok(claims)
             },
             // a struct's fields enumerate like a tuple's elements: a
-            // tuple-typed field's element claims anchor at their own
-            // words inside the field's span, the field walk one level
-            // deeper than the bare tuple's. A union-typed field (or a
-            // tuple field a union element distributes over) rides the
-            // value's own site walk above; the other field types carry
-            // no claim of their own inside the inline span.
+            // claim-carrying field type (a tuple, a nominal struct with
+            // its own nested claims, a union field) anchors its claims at
+            // their own words inside the field's span, the field walk one
+            // level deeper than the bare tuple's.
             Shape::Struct(s) => {
                 let mut claims = Vec::new();
                 for (index, field) in s.fields.iter().enumerate() {
@@ -203,7 +201,7 @@ impl FnLower<'_, '_, '_> {
                     let [only] = members.as_slice() else {
                         continue;
                     };
-                    if self.shapes.tuple_atom_elements(*only).is_none() {
+                    if !self.shapes.atom_carries_claim(*only, 0)? {
                         continue;
                     }
                     for claim in self.element_claims(*only, span)? {
@@ -216,9 +214,9 @@ impl FnLower<'_, '_, '_> {
                 if !claims.is_empty() && self.shapes.atom_declares_deinit(atom) {
                     return Err(LowerError::unsupported(
                         span,
-                        "a deinit-carrying tuple element",
+                        "a deinit-carrying nested value",
                         "the value declares its own deinit, whose drop destroys every field's \
-                         value; an element's own hook would free twice at the same death",
+                         value; a nested value's own hook would free twice at the same death",
                     ));
                 }
                 // the value's own hooks read the whole span, so they
@@ -613,7 +611,7 @@ impl FnLower<'_, '_, '_> {
                     let [only] = members.as_slice() else {
                         continue;
                     };
-                    if self.shapes.tuple_atom_elements(*only).is_none() {
+                    if !self.shapes.atom_carries_claim(*only, 0)? {
                         continue;
                     }
                     for (def, offset, slots) in self.atom_claim_multi(*only)? {

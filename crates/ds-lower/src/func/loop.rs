@@ -123,35 +123,27 @@ impl FnLower<'_, '_, '_> {
         // the replaced reference dies before the store overwrites its word
         // (compound stores re-store arithmetic results or the string
         // concat's fresh Ref word, never a borrowed operand). A deinit
-        // value's claim fires first: the hook runs while the old
-        // content's counts are still live, and the span claim's drop decs
-        // every `Ref` word of the value — the folded words carry no entry
-        // of their own. A self-store's read side still occupies the words
-        // and the anchors this release would dec: the value being
-        // "replaced" is the value being stored, so those words are kept
-        // (no count, no claim, no hook may move for a store that replaces
-        // nothing). A diverging right side answers no place to read.
+        // value's claim anchors release here beside the span's count
+        // words: the claim's own drop decs the `Ref` words folded into it,
+        // while a sibling field's count keeps a row of its own. A
+        // self-store's read side still occupies the words and the anchors
+        // this release would dec: the value being "replaced" is the value
+        // being stored, so those words are kept (no count, no claim, no
+        // hook may move for a store that replaces nothing). A diverging
+        // right side answers no place to read.
         let kept: Vec<u8> = if self.diverges_at(right.span()) {
             Vec::new()
         } else {
             self.self_kept_words(&assigned)?
         };
-        let claims = self.deinit_claims(declared, e.span())?;
-        if claims.is_empty() {
-            for word in self.count_words(place.base, declared)? {
-                if kept.contains(&word) {
-                    continue;
-                }
-                self.rc.store_over(&mut self.code, &[word]);
-            }
-        } else {
-            let anchors: Vec<u8> = claims
-                .iter()
-                .map(|claim| place.base + claim.offset)
-                .filter(|anchor| !kept.contains(anchor))
-                .collect();
-            self.rc.store_over(&mut self.code, &anchors);
+        let mut released = self.count_words(place.base, declared)?;
+        for claim in self.deinit_claims(declared, e.span())? {
+            released.push(place.base + claim.offset);
         }
+        released.sort_unstable();
+        released.dedup();
+        released.retain(|word| !kept.contains(word));
+        self.rc.store_over(&mut self.code, &released);
         // A diverging right-hand side (`exit(1)` as the assigned value)
         // never hands its answer to the store: the call's own exit ends
         // the path, so the var keeps its content and no widen stages

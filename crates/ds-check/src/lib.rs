@@ -148,6 +148,7 @@ pub mod id_table;
 pub mod import;
 pub mod instance;
 pub mod instance_solve;
+mod journal;
 pub mod linearity;
 pub mod park;
 mod pattern;

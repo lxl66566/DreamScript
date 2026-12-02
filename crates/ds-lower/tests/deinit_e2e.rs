@@ -687,33 +687,38 @@ fn a_non_tail_call_borrows_the_value_and_the_hook_fires_at_the_caller_scope_end(
     );
 }
 
-/// A deinit value nested in another struct's field refuses: the inline
-/// span flattens the field's words with no claim of the field's own, so
-/// the nested value's hook would run at the wrong death (the outer
-/// value's). Per-span deinit claims own the seam.
+/// A struct field holding a deinit-carrying struct anchors its hook at
+/// the field's own word: the nested value fires once at the outer
+/// value's death, and the heap drains.
 #[test]
-fn a_deinit_value_nested_in_a_struct_field_refuses() {
-    refused(
+fn a_deinit_struct_field_fires_at_the_value_death() {
+    acceptance(
+        "deinit_struct_field",
         &source(concat!(
             "struct wrap {\n",
             "  inner: res\n",
             "}\n",
             "\n",
             "fn main() -> int {\n",
-            "  const w = wrap { inner: res { id: 3 } }\n",
+            "  if 1 < 2 {\n",
+            "    const w = wrap { inner: res { id: 3 } }\n",
+            "    println(\"in\")\n",
+            "  }\n",
+            "  println(\"built\")\n",
             "  0\n",
             "}\n",
         )),
-        "a deinit-carrying field type has no claim of its own inside the inline span",
+        Value::I64(0),
+        b"in\ndying 3\nbuilt\n",
     );
 }
 
-/// A deinit value inside an enum member's payload refuses at the same
-/// inline-span seam: the member's payload field flattens the value's
-/// words without a claim, so the hook would fire at the wrong death.
+/// A deinit-carrying struct as an enum case's payload field fires its
+/// hook once at the enum value's death on the payloaded arm alone.
 #[test]
-fn a_deinit_value_inside_an_enum_member_payload_refuses() {
-    refused(
+fn a_case_payload_holding_a_deinit_struct_fires_on_its_arm() {
+    acceptance(
+        "deinit_case_payload_field",
         &source(concat!(
             "enum holder {\n",
             "  empty\n",
@@ -721,11 +726,16 @@ fn a_deinit_value_inside_an_enum_member_payload_refuses() {
             "}\n",
             "\n",
             "fn main() -> int {\n",
-            "  const h = full(res { id: 3 })\n",
+            "  if 1 < 2 {\n",
+            "    const h = full(res { id: 3 })\n",
+            "    println(\"in\")\n",
+            "  }\n",
+            "  println(\"built\")\n",
             "  0\n",
             "}\n",
         )),
-        "a deinit-carrying field type has no claim of its own inside the inline span",
+        Value::I64(0),
+        b"in\ndying 3\nbuilt\n",
     );
 }
 
@@ -1217,6 +1227,130 @@ fn a_deinit_union_field_claims_at_its_own_word() {
     );
 }
 
+/// A union-typed field past the value's base word takes a member value
+/// that carries several claims: each claim anchors its own word inside
+/// the field's region, so the value's death fires both hooks in element
+/// order, the other member's arm fires nothing, and a sibling field's
+/// count keeps its own death.
+#[test]
+fn a_union_field_past_the_base_word_takes_every_member_claim() {
+    let held = concat!(
+        "struct wrap {\n",
+        "  note: string\n",
+        "  inner: (res, res) | oops\n",
+        "}\n",
+        "\n",
+    );
+    let main = |arm: &str| {
+        source(&format!(
+            "{held}fn main() -> int {{\n  if 1 < 2 {{\n    const w = wrap {{ note: \"n\", inner: \
+             {arm} }}\n    println(\"in ${{w.note}}\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+        ))
+    };
+    acceptance(
+        "deinit_union_field_two_offset",
+        &main("(res { id: 4 }, res { id: 5 })"),
+        Value::I64(0),
+        b"in n\ndying 4\ndying 5\nbuilt\n",
+    );
+    acceptance(
+        "deinit_union_field_two_offset",
+        &main("oops"),
+        Value::I64(0),
+        b"in n\nbuilt\n",
+    );
+}
+
+/// A `var` re-store of a struct whose union field past the base word
+/// carries several claims: the replaced content's hooks fire at the
+/// store before the incoming words land, and the incoming claims re-arm
+/// at their own words.
+#[test]
+fn a_union_field_past_the_base_word_replaces_every_claim_at_the_store() {
+    let source = source(concat!(
+        "struct wrap {\n",
+        "  note: string\n",
+        "  inner: (res, res) | oops\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  var w = wrap { note: \"a\", inner: (res { id: 1 }, res { id: 2 }) }\n",
+        "  w = wrap { note: \"b\", inner: (res { id: 3 }, res { id: 4 }) }\n",
+        "  println(\"replaced ${w.note}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    acceptance(
+        "deinit_union_field_two_offset_store",
+        &source,
+        Value::I64(0),
+        b"dying 1\ndying 2\nreplaced b\ndying 3\ndying 4\n",
+    );
+}
+
+/// A field read moving the multi-claim union value out hands both claims
+/// to the moved binding: the struct keeps none behind, and the moved
+/// value's death fires them in element order.
+#[test]
+fn a_union_field_past_the_base_word_hands_every_claim_to_the_moved_value() {
+    let source = source(concat!(
+        "struct wrap {\n",
+        "  note: string\n",
+        "  inner: (res, res) | oops\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const w = wrap { note: \"n\", inner: (res { id: 4 }, res { id: 5 }) }\n",
+        "  println(\"built ${w.note}\")\n",
+        "  const moved: (res, res) | oops = w.inner\n",
+        "  println(\"moved\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    acceptance(
+        "deinit_union_field_two_offset_move",
+        &source,
+        Value::I64(0),
+        b"built n\nmoved\ndying 4\ndying 5\n",
+    );
+}
+
+/// A returned multi-claim union field carries both claims to the caller's
+/// binding, and a consuming parameter re-anchors them at its own staging
+/// temp.
+#[test]
+fn a_union_field_past_the_base_word_carries_both_claims_across_the_frame() {
+    let source = source(concat!(
+        "struct wrap {\n",
+        "  note: string\n",
+        "  inner: (res, res) | oops\n",
+        "}\n",
+        "\n",
+        "fn mk(n: int) -> wrap {\n",
+        "  wrap { note: \"made\", inner: (res { id: n }, res { id: n + 1 }) }\n",
+        "}\n",
+        "\n",
+        "fn adopt(move w: wrap) -> int {\n",
+        "  println(\"adopted ${w.note}\")\n",
+        "  0\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  const w = mk(7)\n",
+        "  println(\"made ${w.note}\")\n",
+        "  const v = adopt(w)\n",
+        "  println(\"v ${v}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    acceptance(
+        "deinit_union_field_two_offset_return",
+        &source,
+        Value::I64(0),
+        b"made made\nadopted made\ndying 7\ndying 8\nv 0\n",
+    );
+}
+
 /// A value that declares its own deinit cannot also hold a union field's
 /// claim: the one claim word at its base names one hook.
 #[test]
@@ -1322,6 +1456,159 @@ fn a_case_payload_holding_a_union_field_fires_on_its_arm() {
             stdout,
         );
     }
+}
+
+/// A union member's payload field holding a deinit-carrying struct
+/// anchors its claim at the payload field's own word inside the
+/// member's reserved span: the value's death fires the hook once on the
+/// member arm, and the error arm fires nothing.
+#[test]
+fn a_union_member_payload_field_fires_at_the_value_death() {
+    let held = concat!(
+        "struct pair {\n",
+        "  inner: res\n",
+        "}\n",
+        "\n",
+        "struct wrap {\n",
+        "  inner: pair | oops\n",
+        "}\n",
+        "\n",
+    );
+    let main = |arm: &str| {
+        source(&format!(
+            "{held}fn main() -> int {{\n  if 1 < 2 {{\n    const w = wrap {{ inner: {arm} }}\n    \
+             println(\"in\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+        ))
+    };
+    acceptance(
+        "deinit_payload_field_member",
+        &main("pair { inner: res { id: 3 } }"),
+        Value::I64(0),
+        b"in\ndying 3\nbuilt\n",
+    );
+    acceptance(
+        "deinit_payload_field_member",
+        &main("oops"),
+        Value::I64(0),
+        b"in\nbuilt\n",
+    );
+    acceptance(
+        "deinit_payload_field_union",
+        &source(concat!(
+            "struct pair {\n",
+            "  inner: res\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const u: pair | oops = pair { inner: res { id: 4 } }\n",
+            "  println(\"in\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"in\ndying 4\n",
+    );
+}
+
+/// A struct field holding a deinit-carrying struct crosses every hand-off:
+/// the `var` re-store fires the replaced hook, a returned value carries it
+/// to the caller, a consuming parameter owns it at its own scope end, and
+/// the field read moves it out to the destination binding.
+#[test]
+fn a_struct_field_holding_a_deinit_struct_crosses_the_hand_offs() {
+    acceptance(
+        "deinit_struct_field_hand_offs",
+        &source(concat!(
+            "struct pair {\n",
+            "  inner: res\n",
+            "}\n",
+            "\n",
+            "struct wrap {\n",
+            "  note: string\n",
+            "  inner: pair\n",
+            "}\n",
+            "\n",
+            "fn mk(n: int) -> wrap {\n",
+            "  wrap { note: \"made\", inner: pair { inner: res { id: n } } }\n",
+            "}\n",
+            "\n",
+            "fn adopt(move w: wrap) -> int {\n",
+            "  println(\"adopted ${w.note}\")\n",
+            "  0\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var w = wrap { note: \"a\", inner: pair { inner: res { id: 1 } } }\n",
+            "  w = wrap { note: \"b\", inner: pair { inner: res { id: 2 } } }\n",
+            "  println(\"replaced ${w.note}\")\n",
+            "  const w2 = mk(7)\n",
+            "  const v = adopt(w2)\n",
+            "  println(\"v ${v}\")\n",
+            "  const moved: pair = w.inner\n",
+            "  println(\"moved\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nreplaced b\nadopted made\ndying 7\nv 0\nmoved\ndying 2\n",
+    );
+}
+
+/// A narrowed read of a union member hands the payload field's claim to
+/// the arm's binder: the hook fires once after the match, and the error
+/// arm binds nothing.
+#[test]
+fn a_narrowed_union_member_read_fires_the_payload_field_claim() {
+    acceptance(
+        "deinit_payload_field_narrowed",
+        &source(concat!(
+            "struct pair {\n",
+            "  inner: res\n",
+            "}\n",
+            "\n",
+            "fn pick(n: int) -> pair | oops {\n",
+            "  if n > 0 {\n",
+            "    pair { inner: res { id: n } }\n",
+            "  } else {\n",
+            "    oops\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  match pick(6) {\n",
+            "    pair { inner } => println(\"got ${inner.id}\"),\n",
+            "    oops => println(\"none\"),\n",
+            "  }\n",
+            "  match pick(0) {\n",
+            "    pair { inner } => println(\"got ${inner.id}\"),\n",
+            "    oops => println(\"none\"),\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"got 6\nnone\ndying 6\n",
+    );
+}
+
+/// A union member that itself holds a nested union field keeps its
+/// separate refusal: the claim would need the inner union's own tag as
+/// the guard, which the member's one guarded row cannot name.
+#[test]
+fn a_union_member_holding_a_nested_union_field_refuses() {
+    refused(
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const u: held | oops = held { inner: res { id: 3 } }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "its shape carries no row",
+    );
 }
 
 /// A tuple whose element carries a deinit hook: the hook anchors the

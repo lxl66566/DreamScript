@@ -87,7 +87,7 @@ pub(super) struct Lin<'a> {
     pub(super) state: States,
     /// State writes made while walking the open branch, arm, or loop body,
     /// newest last; a rewind restores that region's entry state.
-    pub(super) undo: Vec<StateUndo>,
+    pub(super) undo: Journal<StateUndo>,
     pub(super) info: FxHashMap<Place, Info<'a>>,
     /// Binders introduced per scope, in bind order (deinit order at exit).
     pub(super) scopes: Vec<Vec<Place>>,
@@ -585,12 +585,13 @@ impl<'a> Lin<'a> {
     /// Undoes every state write logged since `mark`, newest first: the walk
     /// is back at that region's entry state.
     fn rewind(&mut self, mark: usize) {
-        for undo in self.undo.drain(mark..).rev() {
+        let state = &mut self.state;
+        self.undo.rollback_to(mark, |undo| {
             match undo.prev {
-                Some(prev) => self.state.insert(undo.place, prev),
-                None => self.state.remove(&undo.place),
+                Some(prev) => state.insert(undo.place, prev),
+                None => state.remove(&undo.place),
             };
-        }
+        });
     }
 
     /// A region's writes as a delta over its entry state. Each written
@@ -598,7 +599,7 @@ impl<'a> Lin<'a> {
     /// region's rewind.
     fn delta_since(&self, mark: usize) -> Delta {
         let mut delta = Delta::default();
-        for undo in &self.undo[mark..] {
+        for undo in self.undo.since(mark) {
             if let Some(state) = self.state.get(&undo.place) {
                 delta.insert(undo.place, *state);
             }
@@ -1191,7 +1192,7 @@ impl<'a> Lin<'a> {
         // Both sides walk from the condition's state; each side's writes are
         // logged and rewound, so the join reads one delta per side instead of
         // one state table per side.
-        let mark = self.undo.len();
+        let mark = self.undo.mark();
         let then_diverges = self.block(then);
         let then_delta = self.delta_since(mark);
         self.rewind(mark);
@@ -1231,7 +1232,7 @@ impl<'a> Lin<'a> {
         self.escaping = outer;
         // Every arm starts from the scrutinee's state, and each arm's writes
         // are logged and rewound at its end.
-        let mark = self.undo.len();
+        let mark = self.undo.mark();
         // The first producing arm's table becomes the join's accumulator and
         // every later one merges into it, so one arm's table is live at a
         // time. The last arm's table stands when no arm produces, which is
@@ -1270,7 +1271,7 @@ impl<'a> Lin<'a> {
 
     fn while_expr(&mut self, cond: &'a Expr, body: &'a BlockExpr) -> bool {
         self.expr(cond, true);
-        let mark = self.undo.len();
+        let mark = self.undo.mark();
         self.block(body);
         self.merge_loop(mark);
         // The loop re-executes the condition and body on the back edge:
@@ -1318,7 +1319,7 @@ impl<'a> Lin<'a> {
         }
         // The iterable feeds a linear cursor: a consuming use.
         self.expr(iter, true);
-        let mark = self.undo.len();
+        let mark = self.undo.mark();
         self.scopes.push(Vec::new());
         self.bind_pattern(pat);
         self.expr(body, true);

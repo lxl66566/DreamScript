@@ -1513,18 +1513,11 @@ impl<'a> Shapes<'a> {
             // bare value, so the embedded word and the field's span
             // agree at the construction and every read
             ds_check::AtomKind::Unit => Ok(Some(vec![SlotType::Tag])),
+            // a nominal struct field carries its own claim at the field's
+            // word (the claim walk enumerates it), so a deinit-carrying
+            // field type lowers as its payload's inline span like any
+            // other struct field
             ds_check::AtomKind::Struct(_) => {
-                if !element
-                    && let Some(def) = self.analyzed.decls.defs_of_atoms.get(&id)
-                    && self.declared_deinits.contains(def)
-                {
-                    return Err(unsupported(
-                        "a struct payload field",
-                        "a deinit-carrying field type has no claim of its own inside the inline \
-                         span, so its hook would run at the wrong death; per-span deinit claims \
-                         own the seam",
-                    ));
-                }
                 let payload = self.payload_fields(id, depth + 1)?;
                 Ok(Some(
                     payload.into_iter().flat_map(|field| field.slots).collect(),

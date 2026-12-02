@@ -171,20 +171,11 @@ impl FnLower<'_, '_, '_> {
                 .map_err(|err| err.respanned(value_span))?;
             // A claim-carrying field value keeps every claim it carries:
             // a whole-span store moves them onto the field's own words
-            // (the tuple literal's rule), a union field at the base word
-            // holds the one guarded claim (the member store transfers it
-            // and the literal's registration takes it over). A member
-            // re-span further in can place only that one claim.
-            let union_base = field.word == 0 && addrs.len() != field.width();
+            // (the tuple literal's rule), and a narrower member value
+            // re-spans through the union region, its claims spent here
+            // and re-armed at the field's own words by the literal's
+            // registration.
             let claims = self.deinit_claims(v.ty, value_span)?;
-            if claims.len() > 1 && !union_base && addrs.len() != field.width() {
-                return Err(LowerError::unsupported(
-                    value_span,
-                    "a deinit-carrying struct field",
-                    "the member store re-anchors one claim at the region's base; a value whose \
-                     claims span several words needs the field's own span store",
-                ));
-            }
             if !claims.is_empty() && addrs.len() == field.width() {
                 self.transfer_claims(target.base + field.word, v.place.base, v.ty)?;
             }

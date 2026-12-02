@@ -814,7 +814,26 @@ impl FnLower<'_, '_, '_> {
             }
             hook_claim = if hook_payload {
                 match deinit.as_slice() {
-                    [claim] => Some((claim.hook.clone(), claim.offset)),
+                    [claim] => {
+                        // the flat stamp names the payload's whole span as
+                        // its argument window: a claim anchored inside the
+                        // span (a sibling field beside it) has no door at
+                        // the fire, and the guarded stamp's window
+                        // encoding owns that shape
+                        let payload_width = self.shapes.words(arg_val.ty)?.len();
+                        if claim.hook.guard.is_none()
+                            && (claim.offset != 0 || usize::from(claim.hook.width) != payload_width)
+                        {
+                            return Err(LowerError::unsupported(
+                                arg.span(),
+                                "a deinit-carrying payload's nested claim",
+                                "the hook fact's flat stamp names the payload's whole span as its \
+                                 argument window; a claim anchored inside the span needs the \
+                                 guarded stamp's window encoding",
+                            ));
+                        }
+                        Some((claim.hook.clone(), claim.offset))
+                    },
                     // the multi-claim enumeration reaches a struct
                     // payload whose tuple field carries several
                     // deinit elements: the hook fact names one flat

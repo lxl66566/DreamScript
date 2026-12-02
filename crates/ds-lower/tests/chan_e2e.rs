@@ -567,3 +567,55 @@ fn main() -> int {
         "res 9 gone\ncut\ngot 4\nres 4 gone\n",
     );
 }
+
+/// A payload whose deinit-carrying field sits at the payload base (the
+/// payload spans exactly the claimed value): the flat stamp names the
+/// whole payload as its argument window, so delivery adopts the claim at
+/// the receiver's death and a never-delivered element fires at the
+/// channel's death, each exactly once.
+#[test]
+fn a_payload_field_claim_delivers_and_fires_once() {
+    let pair = concat!("struct pair {\n", "  inner: res\n", "}\n", "\n",);
+    acceptance(
+        "chan_payload_field_delivered",
+        &source(&format!(
+            "{pair}fn main() -> int {{\n  const ch = chan[pair](1)\n  ch.send(pair {{ inner: res \
+             {{ id: 1 }} }})\n  const got = ch.recv()\n  println(\"got ${{got.inner.id}}\")\n  \
+             0\n}}\n"
+        )),
+        "got 1\nres 1 gone\n",
+    );
+    acceptance(
+        "chan_payload_field_never_delivered",
+        &source(&format!(
+            "{pair}fn main() -> int {{\n  const ch = chan[pair](1)\n  ch.send(pair {{ inner: res \
+             {{ id: 3 }} }})\n  println(\"sent\")\n  0\n}}\n"
+        )),
+        "res 3 gone\nsent\n",
+    );
+}
+
+/// The flat stamp cannot name a claim anchored inside the payload: a
+/// payload with a sibling field beside the deinit-carrying one refuses
+/// at the send — the guarded stamp's window encoding owns that shape.
+#[test]
+fn a_nested_channel_payload_claim_refuses() {
+    refused(
+        &source(
+            r#"
+struct pair {
+  n: int
+  inner: res
+}
+
+fn main() -> int {
+  const ch = chan[pair](1)
+  ch.send(pair { n: 7, inner: res { id: 4 } })
+  println("sent")
+  0
+}
+"#,
+        ),
+        "a deinit-carrying payload's nested claim",
+    );
+}

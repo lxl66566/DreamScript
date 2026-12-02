@@ -7,7 +7,7 @@
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
-use ds_lower::{LowerError, lower};
+use ds_lower::lower;
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
@@ -47,35 +47,6 @@ fn runs(name: &str, source: &str) -> String {
         "the unit entry result"
     );
     String::from_utf8_lossy(vm.captured_output()).into_owned()
-}
-
-/// Same pipeline, expecting lowering to refuse with the exact message
-/// fragment.
-fn refuses(name: &str, source: &str, seam: &str, needle: &str) {
-    let mut files = Files::new();
-    let id = files.add_source("probe.ds", source);
-    let asts = [parse(&files, id).expect("the probe parses")];
-    let analyzed = analyze(&files, &asts);
-    assert!(
-        analyzed.checked.diags.is_empty(),
-        "{}",
-        analyzed
-            .checked
-            .diags
-            .iter()
-            .map(|diag| human(diag, &files))
-            .collect::<String>()
-    );
-    let Err(error) = lower(name, Hash128::compute(source.as_bytes()), &asts, &analyzed) else {
-        panic!("the probe refuses: {source}")
-    };
-    assert!(
-        matches!(error, LowerError::Unsupported { .. }),
-        "the refusal is Unsupported, got {error:?}"
-    );
-    let text = error.to_string();
-    assert!(text.contains(seam), "the error names the seam: {error}");
-    assert!(text.contains(needle), "the error names the future: {error}");
 }
 
 /// The whole multi-word field story: a two-word `point` field inside a
@@ -276,10 +247,10 @@ fn the_refusal_openings_keep_their_honest_names() {
     // the wider map value opening the map value channel owns (map_set
     // stages the value's whole word span); its run pins live in
     // map_value_channel_e2e
-    // a deinit-carrying field type: the inline span has no claim of its
-    // own, so the hook would run at the wrong death
-    refuses(
-        "refuse_deinit_field",
+    // a deinit-carrying field type lowers now: the field anchors its
+    // claim at its own word (the runtime pins live in the deinit suite)
+    let out = runs(
+        "deinit_field",
         concat!(
             "tag int\n",
             "tag string\n",
@@ -293,9 +264,8 @@ fn the_refusal_openings_keep_their_honest_names() {
             "  const h = holder { inner: session { user: \"u\" }, mark: 1 }\n",
             "}\n",
         ),
-        "a struct payload field",
-        "per-span deinit claims own the seam",
     );
+    assert_eq!(out, "freed u\n");
     // a deinit-carrying element inside a tuple field lowers now: the
     // element's claim anchors its own word inside the field's span (the
     // runtime pins live in the deinit suite)
