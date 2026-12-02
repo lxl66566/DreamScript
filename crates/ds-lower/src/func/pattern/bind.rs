@@ -273,7 +273,9 @@ impl FnLower<'_, '_, '_> {
         let Some(atom) = self.pattern_head_atom(path) else {
             return false;
         };
-        if self.members(scrut.ty) != [atom] {
+        // the scrutinee's own member, or the sole case of a one-case
+        // generic enum application it lays out as
+        if self.members(scrut.ty) != [atom] && self.sole_case_member(scrut.ty) != Some(atom) {
             return false;
         }
         // a tested payload sub-pattern can fail and a lone arm has no
@@ -1403,8 +1405,9 @@ impl FnLower<'_, '_, '_> {
                     return Err(mismatch("a struct pattern on a scalar"));
                 };
                 let span_layout = self.shapes.shape(underlying)?;
+                let sole_case = self.sole_case_member(scrut.ty) == Some(atom);
                 let (member_fields, fields_at): (Vec<MemberField>, u8) =
-                    if self.members(scrut.ty) == [atom] {
+                    if self.members(scrut.ty) == [atom] || sole_case {
                         // the scrutinee's own type is the named member alone,
                         // so its span holds the member's words: the payload at
                         // the atom's own consecutive offsets when the span is
@@ -1415,7 +1418,10 @@ impl FnLower<'_, '_, '_> {
                                 let read = self.union_member_read(underlying, atom)?;
                                 (read.fields, read.fields_at)
                             },
-                            Shape::Struct(s) if self.members(underlying) == [atom] => {
+                            Shape::Struct(s)
+                                if self.members(underlying) == [atom]
+                                    || self.sole_case_member(underlying) == Some(atom) =>
+                            {
                                 (s.fields.clone(), 0)
                             },
                             _ => return Err(mismatch("a case pattern's scrutinee")),

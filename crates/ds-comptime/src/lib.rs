@@ -930,7 +930,7 @@ impl<'a> Admission<'a> {
                         let inside = via
                             .map(|helper| format!(" inside `{helper}`"))
                             .unwrap_or_default();
-                        found = Some(self.member_refusal(
+                        found = Some(member_refusal(
                             owner,
                             span,
                             format!(
@@ -1021,19 +1021,19 @@ impl<'a> Admission<'a> {
         if let Some(&method) = checked.inherent_calls.get(&call_span) {
             let member = self.analyzed.package.method(method).name.clone();
             if decls.linked_inherent.get(&method).is_some() {
-                return Some(self.member_refusal(
+                return Some(member_refusal(
                     owner,
                     call_span,
                     format!(
-                            "the {} `{}` reaches the member call `{name}`, whose body lives in a \
-                             linked package{ride}; the fenced run installs no dep module, so the \
-                             call refuses here",
-                            owner.kind,
-                            owner.name,
-                            ride = via
-                                .map(|helper| format!(" (inside `{helper}`)"))
-                                .unwrap_or_default()
-                        ),
+                        "the {} `{}` reaches the member call `{name}`, whose body lives in a \
+                         linked package{ride}; the fenced run installs no dep module, so the call \
+                         refuses here",
+                        owner.kind,
+                        owner.name,
+                        ride = via
+                            .map(|helper| format!(" (inside `{helper}`)"))
+                            .unwrap_or_default()
+                    ),
                 ));
             }
             if let Some(&site) = decls.inherent_impls.get(&method) {
@@ -1050,7 +1050,7 @@ impl<'a> Admission<'a> {
                 if self.native_seam_serves(method) {
                     return None;
                 }
-                return Some(self.member_refusal(
+                return Some(member_refusal(
                     owner,
                     call_span,
                     format!(
@@ -1066,7 +1066,7 @@ impl<'a> Admission<'a> {
             if self.native_seam_serves(method) {
                 return None;
             }
-            return Some(self.member_refusal(
+            return Some(member_refusal(
                 owner,
                 call_span,
                 format!(
@@ -1081,7 +1081,7 @@ impl<'a> Admission<'a> {
             if let Some(site) = tc.impl_site {
                 return self.admit_member_body(owner, site, &member, call_span, via);
             }
-            return Some(self.member_refusal(
+            return Some(member_refusal(
                 owner,
                 call_span,
                 format!(
@@ -1093,7 +1093,7 @@ impl<'a> Admission<'a> {
                 ),
             ));
         }
-        Some(self.member_refusal(
+        Some(member_refusal(
             owner,
             call_span,
             format!(
@@ -1125,7 +1125,7 @@ impl<'a> Admission<'a> {
             .and_then(|m| m.get(member))
             .copied()
         else {
-            return Some(self.member_refusal(
+            return Some(member_refusal(
                 owner,
                 call_span,
                 format!(
@@ -1144,7 +1144,7 @@ impl<'a> Admission<'a> {
             .rows_under(body.span)
             .find(|row| !row_admits(*row))
         {
-            return Some(self.member_refusal(
+            return Some(member_refusal(
                 owner,
                 call_span,
                 format!(
@@ -1164,14 +1164,6 @@ impl<'a> Admission<'a> {
         let wrapped = Expr::Block(body.clone());
         let helper = via.map(str::to_owned).or_else(|| Some(member.to_owned()));
         self.walk_body(owner, file, &wrapped, helper.as_deref())
-    }
-
-    /// One refusal over the member door's shared code: the call's span
-    /// primary, the comptime fn (or const) secondary.
-    fn member_refusal(&self, owner: &Owner, span: Span, message: String) -> Diagnostic {
-        Diagnostic::error(owner.code, message)
-            .with_primary(span, "this call")
-            .with_secondary(owner.span, owner.kind)
     }
 
     /// Admits one ordinary callee: row-pure and slice-plannable, its own
@@ -1333,6 +1325,14 @@ impl<'a> Admission<'a> {
     }
 }
 
+/// One refusal over the member door's shared code: the call's span
+/// primary, the comptime fn (or const) secondary.
+fn member_refusal(owner: &Owner, span: Span, message: String) -> Diagnostic {
+    Diagnostic::error(owner.code, message)
+        .with_primary(span, "this call")
+        .with_secondary(owner.span, owner.kind)
+}
+
 /// One named reach of an expression node: a path segment's or dot-name's
 /// resolution. A free fn (or a const binding of one) is a def reach; a
 /// registered member call is a member reach; everything else (a local, a
@@ -1391,8 +1391,7 @@ fn member_callee(res: &ds_check::Resolutions, callee: &Expr) -> bool {
             .any(|seg| matches!(res.get(seg.span), Some(Res::TraitMethod(_)))),
         Expr::Field { name, .. } => matches!(
             res.get(name.span),
-            Some(Res::Dot(DotRes::Methods { .. } | DotRes::Static { .. }))
-                | Some(Res::TraitMethod(_))
+            Some(Res::Dot(DotRes::Methods { .. } | DotRes::Static { .. }) | Res::TraitMethod(_))
         ),
         _ => false,
     }

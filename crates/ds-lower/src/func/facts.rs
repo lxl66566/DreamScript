@@ -605,6 +605,16 @@ impl<'a> FnLower<'a, '_, '_> {
     pub(super) fn members(&self, ty: Ty) -> &'a [TypeId] {
         self.universe().members(ty)
     }
+
+    /// The sole case atom a one-case generic enum application names: its
+    /// value carries no tag, so a member test over it names that case
+    /// alone. `None` for every other type.
+    pub(super) fn sole_case_member(&self, ty: Ty) -> Option<TypeId> {
+        let [app] = self.members(ty) else {
+            return None;
+        };
+        self.shapes.sole_case_atom(*app)
+    }
 }
 
 /// Set difference over member lists.

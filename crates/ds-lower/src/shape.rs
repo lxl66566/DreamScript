@@ -449,6 +449,20 @@ impl<'a> Shapes<'a> {
         }
     }
 
+    /// The sole case atom of a one-case generic enum application: its
+    /// value lays out as that case's own shape, so no tag word names it
+    /// and a member test over it has nothing to discriminate. `None` for
+    /// a multi-case application and for any other atom.
+    pub(crate) fn sole_case_atom(&self, atom: TypeId) -> Option<TypeId> {
+        if !self.is_enum_application(atom) {
+            return None;
+        }
+        match self.apply_cases_of(atom)?.as_ref() {
+            [only] => Some(only.atom),
+            _ => None,
+        }
+    }
+
     /// The word span of a solved field type: the same vocabulary the
     /// written field types take, read over the type's own members. A
     /// struct-typed field carries its whole flattened span, a union its
@@ -1253,12 +1267,14 @@ impl<'a> Shapes<'a> {
                 Ok(out)
             },
             // A user-declared generic enum's application as a union
-            // member: the application's own whole tag-plus-region span
-            // claims the region as one positional claim, the same
-            // whole-span rule a union-typed field carries
+            // member: the application's own whole span claims the region
+            // as one positional claim, the same whole-span rule a
+            // union-typed field carries. A single-case application lays
+            // out as its sole case's shape, so the claim is that shape's
+            // span (no tag word of its own).
             ds_check::AtomKind::Apply(..) => {
                 let members = self.enum_case_atoms(atom)?;
-                let shape = self.union_shape(&members, depth + 1)?;
+                let shape = self.members_shape(&members, depth + 1)?;
                 Ok(vec![PayloadField {
                     name: None,
                     slots: shape_words(&shape),
@@ -1559,13 +1575,15 @@ impl<'a> Shapes<'a> {
                 Ok(Some(slots))
             },
             // a user-declared generic enum's application: its own whole
-            // tag-plus-region span, the same union layout the value
-            // shape lays out — the depth budget riding the span walk,
-            // so a payload nesting through the application itself
-            // refuses typed instead of recursing
+            // span, the same layout the value shape lays out — a
+            // single-case application keeps its sole case's shape (no tag
+            // word of its own) and a multi-case one the tag-plus-region
+            // union. The depth budget rides the span walk, so a payload
+            // nesting through the application itself refuses typed
+            // instead of recursing.
             ds_check::AtomKind::Apply(..) => {
                 let members = self.enum_case_atoms(id)?;
-                let shape = self.union_shape(&members, depth + 1)?;
+                let shape = self.members_shape(&members, depth + 1)?;
                 Ok(Some(shape_words(&shape)))
             },
             // An aliased tuple field claims its elements' whole spans, the

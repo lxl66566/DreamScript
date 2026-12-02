@@ -8,9 +8,23 @@ impl<'a> FnLower<'a, '_, '_> {
     /// checked type is the application itself, so the temp spans its
     /// whole union — the case's tag minted at the tag word, the dead
     /// region zeroed — the one-word Tag answer the non-generic case
-    /// value keeps.
+    /// value keeps. A single-case application lays out as its sole case's
+    /// shape, so a bare sole case's one-word answer is that tag word
+    /// alone.
     pub(super) fn union_member_value(&mut self, atom: TypeId, ty: Ty) -> Result<Place, LowerError> {
         let shape = self.shapes.shape(ty)?;
+        if let Shape::Word(_) = &*shape {
+            let dst = self.temp_word(SlotType::Tag)?;
+            let tag = self.shapes.tag_id(atom)?;
+            self.emit(Op::TagNew {
+                dst: Slot::body(dst),
+                tag,
+            });
+            return Ok(Place {
+                base: dst,
+                shape: PlaceShape::Word(SlotType::Tag),
+            });
+        }
         let Shape::Union(union) = &*shape else {
             return Err(mismatch("a case value's application"));
         };

@@ -7,10 +7,13 @@
 //! atoms (a bare-only enum's applications sharing one body), a nested
 //! application rides a generic fn's instance, and a member dispatch
 //! over an application receiver lands, and a multi-word tuple element
-//! carries an application's whole span. The doors that stay closed pin
-//! too: a deinit-carrying case payload, an answer union's case arms over
-//! an application, the brace spellings on a generic payloaded case, and
-//! a bare case name with no application in its position.
+//! carries an application's whole span. A single-case application lays
+//! out as its sole case's shape (no tag word of its own), so it
+//! constructs, re-stores, and narrows through the same doors. The doors
+//! that stay closed pin too: a deinit-carrying case payload, an answer
+//! union's case arms over an application, the brace spellings on a
+//! generic payloaded case, and a bare case name with no application in
+//! its position.
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
@@ -349,6 +352,81 @@ fn qualified_case_spellings_read_the_application() {
             "}\n",
         ),
         b"1\n7\n" as &[u8],
+    );
+}
+
+/// A single-case generic enum's application lays out as its sole case's
+/// shape, so it constructs, re-stores, reads, and narrows without a tag
+/// word of its own: the call form, a `var` re-store, a member arm, a
+/// struct field's read, the `is` narrow with a copy out of the wider
+/// union, and the wider union dispatch that reads the tagless member all
+/// run.
+#[test]
+fn a_single_case_application_lays_out_tagless() {
+    run_pins(
+        "enum_single",
+        concat!(
+            "tag int\n",
+            "tag string\n",
+            "extern fn println (s: string) -> ()\n",
+            "extern fn str_int (x: int) -> string\n",
+            "enum wrapped[t] {\n",
+            "  only(t)\n",
+            "}\n",
+            "struct holder { w: wrapped[int] }\n",
+            "fn identify(w: wrapped[int]) -> int {\n",
+            "  match w { only(n) => n }\n",
+            "}\n",
+            "fn widen(x: wrapped[int] | string) -> int {\n",
+            "  match x {\n",
+            "    only(n) => n,\n",
+            "    _ => 0,\n",
+            "  }\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  const x: wrapped[int] = only(4)\n",
+            "  var y: wrapped[int] = only(5)\n",
+            "  y = only(6)\n",
+            "  const z: wrapped[int] | string = only(7)\n",
+            "  const h = holder { w: only(8) }\n",
+            "  println(str_int(identify(x)))\n",
+            "  println(str_int(identify(y)))\n",
+            "  println(str_int(identify(h.w)))\n",
+            "  println(str_int(widen(z)))\n",
+            "  println(str_int(widen(\"s\")))\n",
+            "  if z is wrapped[int] {\n",
+            "    match z { only(n) => println(str_int(n)) }\n",
+            "    const w = z\n",
+            "    match w { only(n) => println(str_int(n)) }\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        ),
+        b"4\n6\n8\n7\n0\n7\n7\n" as &[u8],
+    );
+}
+
+/// A single-case application whose sole case is bare carries no payload:
+/// its value is that one tag word, constructed by name and tested by its
+/// sole arm.
+#[test]
+fn a_bare_single_case_application_runs() {
+    run_pins(
+        "enum_bare_single",
+        concat!(
+            "tag int\n",
+            "tag string\n",
+            "extern fn println (s: string) -> ()\n",
+            "enum empty[t] {\n",
+            "  gone\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  const e: empty[int] = gone\n",
+            "  match e { gone => println(\"gone\") }\n",
+            "  0\n",
+            "}\n",
+        ),
+        b"gone\n" as &[u8],
     );
 }
 

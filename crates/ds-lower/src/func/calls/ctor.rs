@@ -1098,7 +1098,9 @@ impl<'a> FnLower<'a, '_, '_> {
     /// application: the call's checked type is the application itself,
     /// so the temp spans the application's whole union — the case's
     /// tag minted at the tag word, the dead region zeroed, and each
-    /// payload slot stored at the case's claimed region offsets.
+    /// payload slot stored at the case's claimed region offsets. A
+    /// single-case application lays out as its sole case's shape, so the
+    /// temp spans the case's own fields and no tag word exists.
     pub(in crate::func) fn applied_case_value(
         &mut self,
         args: &[CallArg],
@@ -1123,25 +1125,30 @@ impl<'a> FnLower<'a, '_, '_> {
         };
         let atom = case.atom;
         let shape = self.shapes.shape(ty)?;
-        let Shape::Union(union) = &*shape else {
-            return Err(mismatch("a case construction"));
+        let (target, fields) = match &*shape {
+            Shape::Union(union) => {
+                let member = union
+                    .member(atom)
+                    .cloned()
+                    .ok_or_else(|| mismatch("a case construction's member"))?;
+                let target = self.temp_span(ty)?;
+                let tag = self.shapes.tag_id(atom)?;
+                self.emit(Op::TagNew {
+                    dst: Slot::body(target.base),
+                    tag,
+                });
+                self.zero_init_member(target.base, &union.words, &member.fields)?;
+                (target, member.fields)
+            },
+            // a single-case application: the case's own shape, its
+            // fields at consecutive words and every one written below
+            Shape::Struct(s) | Shape::Tuple(s) => (self.temp_span(ty)?, s.fields.clone()),
+            Shape::Word(_) => (self.temp_span(ty)?, Vec::new()),
         };
-        let member = union
-            .member(atom)
-            .cloned()
-            .ok_or_else(|| mismatch("a case construction's member"))?;
-        let target = self.temp_span(ty)?;
-        let tag = self.shapes.tag_id(atom)?;
-        self.emit(Op::TagNew {
-            dst: Slot::body(target.base),
-            tag,
-        });
-        self.zero_init_member(target.base, &union.words, &member.fields)?;
         let mut positional = 0usize;
         for arg in args {
             let position = if let Some(name) = &arg.name {
-                member
-                    .fields
+                fields
                     .iter()
                     .position(|field| field.name.as_deref() == Some(name.name.as_str()))
                     .ok_or_else(|| mismatch("a case construction field"))?
@@ -1150,7 +1157,7 @@ impl<'a> FnLower<'a, '_, '_> {
                 positional += 1;
                 index
             };
-            let Some(field) = member.fields.get(position) else {
+            let Some(field) = fields.get(position) else {
                 return Err(mismatch("a case construction slot"));
             };
             let Some(slot) = slots.get(position) else {

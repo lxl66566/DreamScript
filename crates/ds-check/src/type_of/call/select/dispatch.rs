@@ -1,0 +1,261 @@
+//! The dispatch records one selected method leaves: the solved instance or
+//! inherent method id, the member-instance seed, and the clause row it reads.
+
+use super::super::super::*;
+
+impl Bodies<'_> {
+    /// Records one selected method's solved dispatch at the call's own
+    /// span. A trait survivor records the instance the environment
+    /// resolved for the receiver's type — a containing head, a generic
+    /// head that unifies under provable bounds, or a covering
+    /// group of sibling branches whose representative names the shared
+    /// impl item — where the solved instance is the declared one and
+    /// the recorded receiver type carries the substitution. An inherent survivor records its
+    /// method id (the lowerer resolves the impl item through it, and no
+    /// instance exists). A site satisfied only through an in-scope
+    /// assumption with no resolving instance records nothing — its
+    /// dispatch is the runtime-resolved evidence form.
+    pub(in crate::type_of) fn record_solved_dispatch(
+        &mut self,
+        method: MethodId,
+        recv: Ty,
+        resolution: Option<&Resolution>,
+        span: Span,
+    ) {
+        if matches!(&self.package.method(method).owner, MethodOwner::Inherent(_)) {
+            self.record_inherent_call(span, method);
+            // A generic inherent impl's body dispatches on runtime
+            // evidence: the site records the serving instance per
+            // declared bound under the receiver's substitution — the
+            // trait arm's per-bound record minus the instance word an
+            // inherent impl never has.
+            if let Some(&impl_site) = self.decls.inherent_impls.get(&method)
+                && let Some(record) = self.decls.inherent_impl_bounds.get(&impl_site).cloned()
+            {
+                let bounds = self.inherent_evidence(record.head, &record.conditions, recv, span);
+                if !bounds.is_empty() {
+                    self.record_inherent_bounds(span, bounds);
+                }
+            }
+            return;
+        }
+        let MethodOwner::Trait(def) = &self.package.method(method).owner else {
+            return;
+        };
+        let Some(&trait_id) = self.decls.traits.get(def) else {
+            return;
+        };
+        // The dot-call's selected resolution arrives from selection; the
+        // other call spellings solve the pair here.
+        let resolved;
+        let resolution = if let Some(resolution) = resolution {
+            resolution
+        } else {
+            resolved = self.instance_resolution(trait_id, recv);
+            &resolved
+        };
+        match resolution {
+            Resolution::Unique(instance) | Resolution::Covered(instance) => {
+                let instance = *instance;
+                // a generic impl's body dispatches on runtime evidence:
+                // record the per-bound instances the substitution serves,
+                // so the lowering side stages them without re-deriving types
+                let bounds = crate::instance_solve::evidence_bounds(
+                    &mut self.decls.universe,
+                    &self.decls.instances,
+                    instance,
+                    recv,
+                );
+                self.record_trait_call(span, TraitCall {
+                    method,
+                    trait_id,
+                    instance,
+                    impl_site: self.decls.instance_impls.get(&instance).copied(),
+                    recv,
+                    bounds,
+                });
+            },
+            Resolution::Ambiguous(candidates) => {
+                self.instance_ambiguity(trait_id, recv, candidates, span);
+            },
+            Resolution::None | Resolution::BoundUnsat { .. } => {},
+        }
+    }
+
+    /// Seeds the member-instance site one selected dispatch enters: the
+    /// declaring impl's solved head arguments (a trait's declared default
+    /// body takes the receiver for `Self` plus its substituted trait
+    /// arguments) followed by the member's own clause, the expansion
+    /// worklist's member source. A monomorphic impl member, a site whose
+    /// solved list still names a variable, and a member with an unsolved
+    /// clause seed nothing — the body keeps its ONE shape.
+    pub(in crate::type_of) fn seed_member_instance(
+        &mut self,
+        method: MethodId,
+        recv: Ty,
+        span: Span,
+        sig: &FnSig,
+        resolution: Option<&Resolution>,
+    ) {
+        let member = self.package.method(method).name.clone();
+        let clause: Vec<Ty> = if sig.generics.is_empty() {
+            Vec::new()
+        } else {
+            let Some(solved) = self.member_clause_at(span) else {
+                return;
+            };
+            solved.clone()
+        };
+        let (impl_site, head_args) = match &self.package.method(method).owner {
+            MethodOwner::Trait(def) => {
+                let Some(&trait_id) = self.decls.traits.get(def) else {
+                    return;
+                };
+                let instance = match resolution {
+                    Some(resolution) => resolution.solved(),
+                    None => self.instance_resolution(trait_id, recv).solved(),
+                };
+                let Some(instance) = instance else {
+                    return;
+                };
+                let Some(&impl_site) = self.decls.instance_impls.get(&instance) else {
+                    return;
+                };
+                // The solving impl's own spelled member serves the site: a
+                // generic impl's spelling seeds its own body under the
+                // solved head arguments, and a monomorphic impl's spelled
+                // body keeps its ONE shape and seeds nothing. A bodiless
+                // spelling, or no spelling at all, falls to the trait's
+                // declared default body, keyed by the trait's own name
+                // span.
+                let spelled = self
+                    .member_decl_at(impl_site, &member)
+                    .and_then(|(_, decl)| match decl {
+                        MemberDecl::Impl { imp, fn_decl } => Some((imp, fn_decl)),
+                        MemberDecl::Trait { .. } => None,
+                    });
+                match spelled {
+                    Some((imp, fn_decl)) if !imp.generics.is_empty() && fn_decl.body.is_some() => {
+                        let Ok(head) = self.decls.instances.head(instance) else {
+                            return;
+                        };
+                        let generics: Vec<String> =
+                            imp.generics.iter().map(|p| p.name.name.clone()).collect();
+                        let Some(args) = self.member_head_args(head, recv, &generics) else {
+                            return;
+                        };
+                        (impl_site, args)
+                    },
+                    Some((_, fn_decl)) if fn_decl.body.is_some() => return,
+                    _ => {
+                        let Some(defaults) = self.decls.trait_member_defaults.get(def) else {
+                            return;
+                        };
+                        if !defaults.iter().any(|name| name == &member) {
+                            return;
+                        }
+                        let mut args = vec![recv];
+                        if let Some(written) = self.decls.trait_impl_args.get(&impl_site) {
+                            let Some(substituted) = crate::instance_solve::substituted_trait_args(
+                                &mut self.decls.universe,
+                                &self.decls.instances,
+                                instance,
+                                written,
+                                recv,
+                            ) else {
+                                return;
+                            };
+                            for arg in substituted {
+                                let Some(arg) = arg else {
+                                    return;
+                                };
+                                args.push(arg);
+                            }
+                        }
+                        // The declared default body walks `Self` plus the
+                        // trait's own generics, and carries no clause of its
+                        // own: a site short of either fact keeps the ONE body.
+                        let declared = self.decls.trait_generics.get(def).map_or(0, Vec::len);
+                        if args.len() != declared + 1 || !sig.generics.is_empty() {
+                            return;
+                        }
+                        (self.package.def(*def).span, args)
+                    },
+                }
+            },
+            MethodOwner::Inherent(_) => {
+                let Some(&impl_site) = self.decls.inherent_impls.get(&method) else {
+                    return;
+                };
+                // A generic inherent impl records its head and bounds; a
+                // monomorphic one plans no per-shape body.
+                let Some(head) = self
+                    .decls
+                    .inherent_impl_bounds
+                    .get(&impl_site)
+                    .map(|record| record.head)
+                else {
+                    return;
+                };
+                let Some((_, MemberDecl::Impl { imp, fn_decl })) =
+                    self.member_decl_at(impl_site, &member)
+                else {
+                    return;
+                };
+                if fn_decl.body.is_none() {
+                    return;
+                }
+                let generics: Vec<String> =
+                    imp.generics.iter().map(|p| p.name.name.clone()).collect();
+                let Some(args) = self.member_head_args(head, recv, &generics) else {
+                    return;
+                };
+                (impl_site, args)
+            },
+        };
+        let mut args = head_args;
+        args.extend(clause);
+        if !args
+            .iter()
+            .all(|&ty| names_no_variable(&self.decls.universe, ty))
+        {
+            return;
+        }
+        self.comptime_sites
+            .insert(span, (InstanceBody::Member { impl_site, member }, args));
+    }
+
+    /// The impl's declared generic names bound by one receiver: the
+    /// head pattern unified with the receiver, each name's bound members
+    /// in declaration order. `None` when the head does not unify or a
+    /// name stays unbound.
+    fn member_head_args(&mut self, head: Ty, recv: Ty, generics: &[String]) -> Option<Vec<Ty>> {
+        let subst = crate::instance_solve::pattern_substitution(&self.decls.universe, head, recv)?;
+        let mut args = Vec::with_capacity(generics.len());
+        for name in generics {
+            let (_, members) = subst.iter().find(|(var, _)| {
+                crate::instance_solve::var_param_name(&self.decls.universe, *var).as_deref()
+                    == Some(name.as_str())
+            })?;
+            args.push(self.decls.universe.set_ty(members));
+        }
+        Some(args)
+    }
+
+    /// The clause row the site just recorded, read through the active
+    /// record scope: a body-wide write, a written copy's row, or the
+    /// expansion's own per-instance row.
+    fn member_clause_at(&self, span: Span) -> Option<&Vec<Ty>> {
+        match self.record_scope() {
+            RecordScope::Body => self.member_call_clauses.get(&span),
+            RecordScope::Written(path) => self
+                .comptime_records
+                .get(&(path, span))
+                .and_then(|records| records.member_clause.as_ref()),
+            RecordScope::Instance(body, args, path) => self
+                .comptime_instance_records
+                .get(&(body, args, path, span))
+                .and_then(|records| records.member_clause.as_ref()),
+        }
+    }
+}

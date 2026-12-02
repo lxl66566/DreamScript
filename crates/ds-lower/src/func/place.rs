@@ -253,12 +253,16 @@ impl FnLower<'_, '_, '_> {
     }
 
     /// Whether one type's values carry the tag-plus-region span: a
-    /// multi-member union, or a user-declared generic enum's
-    /// application — one atom whose own shape is the union over its
-    /// case atoms, so its values test and dispatch like any union's.
+    /// multi-member union, or a user-declared generic enum's application
+    /// whose own shape is the union over its case atoms, so its values
+    /// test and dispatch like any union's. A single-case application
+    /// lays out as its sole case's shape and carries no tag of its own.
     pub(super) fn is_span_ty(&self, ty: Ty) -> bool {
         match self.members(ty) {
-            [only] => self.shapes.is_enum_application(*only),
+            [only] => {
+                self.shapes.is_enum_application(*only)
+                    && self.shapes.sole_case_atom(*only).is_none()
+            },
             members => !members.is_empty(),
         }
     }
