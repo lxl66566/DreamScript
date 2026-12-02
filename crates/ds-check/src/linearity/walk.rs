@@ -464,11 +464,14 @@ impl<'a> Lin<'a> {
                 // captures at spawn depth — spawn bodies are short and
                 // their outer reads few, so memoizing the flag on the
                 // binder fact costs more than the rare traversal saves.
-                if captured && self.spawn_depth > 0 && self.place_mentions_reference(place) {
+                if captured
+                    && self.spawn_depth > 0
+                    && let Some(word) = self.place_fiber_confined(place)
+                {
                     self.report_once(
                         place,
                         at,
-                        reference_fiber_diag(info.name, at, place, self.package),
+                        reference_fiber_diag(info.name, at, place, self.package, word),
                     );
                 }
                 // A lambda's capture of a mutable owned binding moves it
@@ -530,14 +533,14 @@ impl<'a> Lin<'a> {
         }
     }
 
-    /// Whether one tracked binding's solved type transitively mentions a
-    /// checked reference.
-    fn place_mentions_reference(&self, place: Place) -> bool {
+    /// Which fiber-confined word one tracked binding's solved type
+    /// transitively mentions, if any.
+    fn place_fiber_confined(&self, place: Place) -> Option<ConfinedWord> {
         let ty = match place {
             Place::Local(bind) => self.binder_fact(bind).map(|fact| fact.ty),
             Place::Def(def) => self.def_types.get(&def).copied(),
         };
-        ty.is_some_and(|ty| ty_mentions_reference(self.decls, ty))
+        ty.and_then(|ty| ty_fiber_confined(self.decls, ty))
     }
 
     /// Whether `place` is a mutable owned local captured by a body the

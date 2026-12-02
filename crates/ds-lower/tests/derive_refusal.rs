@@ -95,7 +95,7 @@ fn equality_is_never_derived() {
     let rendered = refusals(concat!(
         "tag int\n",
         "#[derive(==)]\n",
-        "struct cell { v: int }\n",
+        "struct cellrow { v: int }\n",
         "fn main() -> int { 0 }\n",
     ));
     assert_eq!(rendered.len(), 1, "one B9 refusal: {rendered:?}");
@@ -113,7 +113,7 @@ fn an_unknown_name_refuses_naming_the_ruled_set() {
     let rendered = refusals(concat!(
         "tag int\n",
         "#[derive(eq, mystery)]\n",
-        "struct cell { v: int }\n",
+        "struct cellrow { v: int }\n",
         "fn main() -> int { 0 }\n",
     ));
     assert_eq!(rendered.len(), 2, "each unknown name once: {rendered:?}");

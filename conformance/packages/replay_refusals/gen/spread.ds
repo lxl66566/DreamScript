@@ -1,4 +1,4 @@
-pub struct cell {
+pub struct cellrow {
   a: int
 }
 
@@ -11,5 +11,5 @@ pub fn spread[t](p: t) -> int {
 }
 
 fn seed() -> int {
-  spread(cell { a: 5 })
+  spread(cellrow { a: 5 })
 }

@@ -8,7 +8,39 @@ impl Objects {
     /// adopted as-is — the caller acquired one count per `Ref` word
     /// (a moved-in word keeps its count, the object owns it now).
     pub(super) fn alloc_cell(&mut self, words: Vec<Value>, hook: Option<ChanHook>) -> u32 {
-        self.alloc(Object::Cell(CellData { words, hook }))
+        self.alloc(Object::Cell(CellData {
+            words,
+            hook,
+            shared: false,
+        }))
+    }
+
+    /// Allocates a fresh shared cell (`cell[t]`) over `words`, the
+    /// counts adopted as-is — the caller acquired one count per `Ref`
+    /// word. The shared flavor stages no hook fact: its payload copies
+    /// (the checker admits `Copyable` elements alone), and its store
+    /// writes in place at every alias count.
+    pub(super) fn alloc_shared_cell(&mut self, words: Vec<Value>) -> u32 {
+        self.alloc(Object::Cell(CellData {
+            words,
+            hook: None,
+            shared: true,
+        }))
+    }
+
+    /// Whether `obj` names a live shared cell: the flavor the store
+    /// seams read to write in place instead of copying before the write.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live owning
+    /// container.
+    pub fn cell_shared(&mut self, obj: u32) -> Result<bool, Trap> {
+        let header = self.header_of(obj)?;
+        match self.heap.payload::<Object>(header) {
+            Object::Cell(data) => Ok(data.shared),
+            _ => Err(Trap::UnknownObject { obj }),
+        }
     }
 
     /// The held word span of owning container `obj`, as a borrowed
@@ -278,6 +310,45 @@ mod tests {
             .expect("the container's owner drops");
         assert!(current.take_fires().is_empty());
         assert!(current.is_empty());
+    }
+
+    /// The shared cell's store: at two aliases the in-place door answers
+    /// the receiver's own word, both aliases read the new span, and the
+    /// copies a plain box's shared-count store would mint never appear —
+    /// the flag, never the count, decides.
+    #[test]
+    fn the_shared_cell_stores_in_place_at_every_alias_count() {
+        let other = FiberId(1);
+        let mut current = Objects::new(FIBER_ROOT);
+        let cell = current.alloc_shared_cell(vec![Value::I64(1)]);
+        let mut pool = vec![Fiber::empty(FIBER_ROOT), Fiber::empty(other)];
+        let mut claims = vec![ClaimTable::new(FIBER_ROOT), ClaimTable::new(other)];
+        assert!(
+            current.cell_shared(cell).expect("the shared cell serves"),
+            "the shared flavor carries the flag"
+        );
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+        let word = RefId::new(FIBER_ROOT, cell);
+        heaps.inc(word).expect("the second alias shares");
+        let answer = heaps
+            .cell_shared_set(word, &[Value::I64(7)])
+            .expect("the in-place store serves at the shared count");
+        assert!(
+            matches!(answer, Value::Ref(id) if id == word),
+            "the answer is the receiver's own word"
+        );
+        assert_eq!(
+            heaps.cell_read(word).expect("the alias reads"),
+            ElementSpan::One(Value::I64(7)),
+            "the store landed in place"
+        );
+        // three counts walked: the birth claim, the alias's share, and
+        // the answer's own (the staged receiver's count dying at the
+        // call's window flush is the birth's door)
+        heaps.dec(word).expect("the answer drops");
+        heaps.dec(word).expect("the alias drops");
+        heaps.dec(word).expect("the receiver drops");
+        assert!(current.is_empty(), "the shared store left no edge behind");
     }
 
     /// The copy doors over a claimed held value: the copy-out and the

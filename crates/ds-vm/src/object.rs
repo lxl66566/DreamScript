@@ -203,10 +203,15 @@ enum Object {
 /// rides beside the span (code identity, no count and no ledger row):
 /// the container's death cascade fires it, the store fires the replaced
 /// value's, and the take's move-out drops it with the emptied container.
+/// `shared` names the fiber-confined shared flavor (`cell[t]`): its store
+/// writes in place at every alias count — the flag, never the count,
+/// decides — while the plain flavor stays `box[t]`'s copy-before-write
+/// value. A shared cell never carries a hook fact (its payload copies).
 #[derive(Debug)]
 pub(crate) struct CellData {
     pub(crate) words: Vec<Value>,
     pub(crate) hook: Option<ChanHook>,
+    pub(crate) shared: bool,
 }
 
 /// A channel's payload: the bound, the FIFO buffer, and the fibers

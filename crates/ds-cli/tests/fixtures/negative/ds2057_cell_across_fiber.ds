@@ -1,0 +1,55 @@
+// The shared cell's fiber domain: a spawned child may neither capture a
+// cell-carrying value nor carry one to another fiber on a channel
+// payload, on the join's answer, or on the nursery's failure payload —
+// the same seams a checked reference refuses, the cell's store writing
+// in place at every alias count on its owning fiber's store alone.
+
+tag int
+struct cell[t]
+impl[t] cell[t] {
+  fn get (self) -> t
+  fn set (self, move x: t) -> cell[t]
+}
+struct chan[t]
+impl[t] chan[t] {
+  fn send (self, move x: t) -> ()
+}
+extern fn cancel[t] (e: t) -> ()
+struct holder { c: cell[int] }
+
+fn use_holder(h: holder) -> int { 0 }
+
+fn capture(h: holder) -> int {
+  nursery {
+    spawn { use_holder(h) }
+  }
+  0
+}
+
+fn payload() -> int {
+  const c = cell[int](1)
+  const answers = chan[cell[int]](1)
+  answers.send(c)
+  0
+}
+
+fn answer() -> int {
+  const kids = nursery {
+    spawn {
+      const c = cell[int](1)
+      c.set(2)
+      c
+    }
+  }
+  0
+}
+
+fn fail() -> int {
+  nursery {
+    spawn {
+      const c = cell[int](1)
+      cancel(c)
+    }
+  }
+  0
+}

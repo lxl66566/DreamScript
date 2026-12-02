@@ -710,6 +710,19 @@ impl Bodies<'_> {
                 "immutable place",
             );
         }
+        // A cell binding never assigns: the handle copies and `set`
+        // replaces the held value in place — an assignment would rebind
+        // the name while every alias keeps the old object.
+        if crate::linearity::ty_mentions_cell(self.decls, declared) {
+            self.error(
+                ErrorCode::TypeMismatch,
+                "a cell binding never assigns: the handle copies and `set` replaces the held \
+                 value in place"
+                    .to_owned(),
+                left.span(),
+                "assignment to a cell binding",
+            );
+        }
         if op == ds_parse::AssignOp::Plain {
             let val = self.expr(right, Some(declared));
             self.expect_contains(val, declared, right.span(), "assignment");

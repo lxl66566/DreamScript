@@ -201,6 +201,11 @@ const CASES: &[Case] = &[
         json: include_str!("goldens/ds2057_reference_across_fiber.json"),
     },
     Case {
+        stem: "ds2057_cell_across_fiber",
+        human: include_str!("goldens/ds2057_cell_across_fiber.human"),
+        json: include_str!("goldens/ds2057_cell_across_fiber.json"),
+    },
+    Case {
         stem: "ds2058_reference_uncarriable",
         human: include_str!("goldens/ds2058_reference_uncarriable.human"),
         json: include_str!("goldens/ds2058_reference_uncarriable.json"),

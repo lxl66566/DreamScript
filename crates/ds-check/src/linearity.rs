@@ -35,7 +35,9 @@ mod state;
 mod walk;
 
 use copyable::*;
-pub(crate) use copyable::{ty_copyable, ty_mentions_reference, uncarriable_reference};
+pub(crate) use copyable::{
+    ConfinedWord, ty_copyable, ty_fiber_confined, ty_mentions_cell, uncarriable_reference,
+};
 use state::*;
 use walk::*;
 
@@ -461,13 +463,26 @@ fn moved_diag(name: &str, at: Span, moved_at: Span, copyable: bool) -> Diagnosti
     }
 }
 
-fn reference_fiber_diag(name: &str, at: Span, place: Place, package: &Package) -> Diagnostic {
-    Diagnostic::error(
-        ErrorCode::ReferenceAcrossFiber,
-        format!(
+fn reference_fiber_diag(
+    name: &str,
+    at: Span,
+    place: Place,
+    package: &Package,
+    word: ConfinedWord,
+) -> Diagnostic {
+    let what = match word {
+        ConfinedWord::Reference => {
             "value `{name}` carries a checked reference; a spawned child's capture would name a \
              foreign store's arena object"
-        ),
+        },
+        ConfinedWord::Cell => {
+            "value `{name}` carries a shared cell; a spawned child's capture would name a foreign \
+             store's object"
+        },
+    };
+    Diagnostic::error(
+        ErrorCode::ReferenceAcrossFiber,
+        what.replace("{name}", name),
     )
     .with_primary(at, "captured across a fiber boundary")
     .with_secondary(place.binder_span(package), "bound here")

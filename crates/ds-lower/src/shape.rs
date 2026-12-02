@@ -1641,6 +1641,14 @@ impl<'a> Shapes<'a> {
         self.heap_arg(ty, "box", 0)
     }
 
+    /// The element type of one whole-cell application: the construction
+    /// and the shared store's staging read it (the held value's whole
+    /// word span). `None` for any other type — a union of cells, a
+    /// non-cell application, a non-application.
+    pub(crate) fn cell_element(&self, ty: Ty) -> Option<Ty> {
+        self.heap_arg(ty, "cell", 0)
+    }
+
     /// Whether one declared atom is a whole-box application: the
     /// equality plan's box arm reads it (the container's Ref word
     /// answers the held span's content compare).

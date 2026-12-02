@@ -18,7 +18,7 @@
 // both families.
 
 #[derive(to_json)]
-struct cell { i: int, f: float, b: bool, s: string }
+struct cellrow { i: int, f: float, b: bool, s: string }
 
 #[derive(to_json)]
 struct inner { a: int }
@@ -101,8 +101,8 @@ fn solo_rows () -> () {
 }
 
 fn main() -> () {
-  const c = cell { i: 12, f: 2.5, b: true, s: "arch" }
-  println(cell.to_json(c).to_json())
+  const c = cellrow { i: 12, f: 2.5, b: true, s: "arch" }
+  println(cellrow.to_json(c).to_json())
   const full = outer { i: inner { a: 7 }, kind: "t", port: 9, xs: [4, 5], grid: [[1, 2], [3]] }
   println(outer.to_json(full).to_json())
   const bare = outer { i: inner { a: 7 }, kind: "t", port: none, xs: [], grid: [] }

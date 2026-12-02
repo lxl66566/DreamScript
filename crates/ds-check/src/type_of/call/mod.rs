@@ -1349,22 +1349,32 @@ impl Bodies<'_> {
         }
     }
 
-    /// Refuses one payload whose type transitively carries a checked
-    /// reference at a fiber seam: the words would name a foreign store's
-    /// arena object on the far side.
+    /// Refuses one payload whose type transitively carries a
+    /// fiber-confined word at a fiber seam: the words would name a
+    /// foreign store's object on the far side. The reference and the
+    /// shared cell share the discipline — each names an object on one
+    /// fiber's own store — and keep their own vocabulary here.
     pub(super) fn refuse_reference_payload(&mut self, ty: Ty, at: Span, seam: &str) -> bool {
-        if !crate::linearity::ty_mentions_reference(self.decls, ty) {
+        let Some(word) = crate::linearity::ty_fiber_confined(self.decls, ty) else {
             return false;
-        }
-        self.error(
-            ErrorCode::ReferenceAcrossFiber,
-            format!(
-                "{seam} carries a checked reference across a fiber boundary; a reference's domain \
-                 is the arena's owning fiber"
+        };
+        let (message, label) = match word {
+            crate::linearity::ConfinedWord::Reference => (
+                format!(
+                    "{seam} carries a checked reference across a fiber boundary; a reference's \
+                     domain is the arena's owning fiber"
+                ),
+                "reference across a fiber boundary",
             ),
-            at,
-            "reference across a fiber boundary",
-        );
+            crate::linearity::ConfinedWord::Cell => (
+                format!(
+                    "{seam} carries a shared cell across a fiber boundary; a cell's domain is its \
+                     owning fiber"
+                ),
+                "cell across a fiber boundary",
+            ),
+        };
+        self.error(ErrorCode::ReferenceAcrossFiber, message, at, label);
         true
     }
 
@@ -1395,6 +1405,32 @@ impl Bodies<'_> {
             let Some(res) = self.res.get(only.span).cloned() else {
                 continue;
             };
+            // A `mut` window over a shared cell refuses outright: no
+            // window ever hands out over the shared-handle domain — the
+            // single-fiber domain, not a count, makes each named member
+            // call exclusive, and `set` is the only write.
+            let cell_ty = match &res {
+                Res::Local { bind } => self.locals.get(*bind).map(|b| b.ty),
+                Res::Def(def) => Some(self.const_ty(*def, only.span).ty),
+                _ => None,
+            };
+            if let Some(ty) = cell_ty
+                && crate::linearity::ty_mentions_cell(self.decls, ty)
+            {
+                self.diags.push(
+                    Diagnostic::error(
+                        ErrorCode::TypeMismatch,
+                        format!(
+                            "`{}` carries a shared cell; a `mut` window never hands out over the \
+                             shared-handle domain — the single-fiber domain, not a count, makes \
+                             each named member call exclusive, and `set` is the only write",
+                            only.name
+                        ),
+                    )
+                    .with_primary(only.span, "`mut` window over a cell"),
+                );
+                continue;
+            }
             // A `mut` window over an enclosing for-in's iterated binding
             // refuses: the loop's element count froze at entry, so
             // the mid-loop mutation never joins this loop's walk — a

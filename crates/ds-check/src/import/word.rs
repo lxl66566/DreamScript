@@ -221,6 +221,16 @@ const HEAP_REFS: &[HeapRefWord] = &[
         slots: HeapRefSlots::Object,
         linked: false,
     },
+    // the shared mutable cell: one Ref word naming the shared object on
+    // its owning fiber's store, whose store writes in place at every
+    // alias count — so the word is fiber-confined exactly like the
+    // checked reference, and never a word the linked surface carries
+    HeapRefWord {
+        name: "cell",
+        args: 1,
+        slots: HeapRefSlots::Object,
+        linked: false,
+    },
     // the checked reference: two plain scalar slots, no runtime object and no
     // count of its own, and never a word the linked surface carries
     HeapRefWord {

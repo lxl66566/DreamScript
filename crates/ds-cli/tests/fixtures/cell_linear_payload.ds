@@ -1,0 +1,18 @@
+// purpose: the shared cell's Copyable-payload refusal: the store writes
+// in place at every alias count and answers no claim, so a
+// `~Copyable` value's claim has no cell story (take/update queue on a
+// measured pain).
+
+tag int
+tag string
+struct handle: ~Copyable {
+  fd: int
+  deinit { drop_handle(self.fd) }
+}
+extern fn drop_handle (fd: int) -> ()
+extern fn open_handle (p: string) -> handle
+
+fn main() -> int {
+  const c = cell[handle](open_handle("x"))
+  0
+}

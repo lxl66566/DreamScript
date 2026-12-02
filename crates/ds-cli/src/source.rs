@@ -1445,14 +1445,15 @@ mod tests {
     /// a generic impl body dispatching into the ambient over its
     /// elements (the runtime-resolved site), and an `int | none` entry
     /// parameter (the user-minted tag table).
-    const GATE: &str = "#[derive(show, hash, ord, clone, default)]\nstruct cell { n: int, label: \
-                        string }\n\ntrait echo { fn echo(self) -> string }\n\nimpl[t: show] echo \
-                        for list[t] {\nfn echo(self) -> string {\nvar acc = \"!\"\nfor x in self \
-                        {\nacc = \"${acc}${x.show()}\"\n}\nacc\n}\n}\n\nfn render[t: show](v: t) \
-                        -> string { v.show() }\n\nfn probe(port: int?) -> int { unwrap_or(port, \
-                        7) }\n\nfn main() -> () {\nconst c = cell { n: 3, label: \"x\" }\nconst d \
-                        = cell.default()\nprintln(\"${c.show()} ${c.label.hash()} ${c.compare(d)} \
-                        ${render(5)} ${[1, 2].echo()} ${probe(none)} ${(1).max(2)}\")\n}\n";
+    const GATE: &str = "#[derive(show, hash, ord, clone, default)]\nstruct cellrow { n: int, \
+                        label: string }\n\ntrait echo { fn echo(self) -> string }\n\nimpl[t: \
+                        show] echo for list[t] {\nfn echo(self) -> string {\nvar acc = \"!\"\nfor \
+                        x in self {\nacc = \"${acc}${x.show()}\"\n}\nacc\n}\n}\n\nfn render[t: \
+                        show](v: t) -> string { v.show() }\n\nfn probe(port: int?) -> int { \
+                        unwrap_or(port, 7) }\n\nfn main() -> () {\nconst c = cellrow { n: 3, \
+                        label: \"x\" }\nconst d = cellrow.default()\nprintln(\"${c.show()} \
+                        ${c.label.hash()} ${c.compare(d)} ${render(5)} ${[1, 2].echo()} \
+                        ${probe(none)} ${(1).max(2)}\")\n}\n";
 
     /// One compile over the gate program: the module bytes, the run
     /// output of `main` on a fresh VM (the ambient's world natives need

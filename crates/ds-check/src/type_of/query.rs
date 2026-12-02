@@ -114,15 +114,24 @@ impl Bodies<'_> {
         // back across the fiber boundary, so a reference-carrying answer
         // gives no join
         self.record_val(body.span, val);
-        if crate::linearity::ty_mentions_reference(self.decls, val.ty) {
-            self.error(
+        match crate::linearity::ty_fiber_confined(self.decls, val.ty) {
+            Some(crate::linearity::ConfinedWord::Reference) => self.error(
                 ErrorCode::ReferenceAcrossFiber,
                 "a spawned child's answer carries a checked reference; the nursery's join would \
                  deliver it to another fiber's store"
                     .to_owned(),
                 body.span,
                 "the fork-join answer carries a reference",
-            );
+            ),
+            Some(crate::linearity::ConfinedWord::Cell) => self.error(
+                ErrorCode::ReferenceAcrossFiber,
+                "a spawned child's answer carries a shared cell; the nursery's join would deliver \
+                 it to another fiber's store"
+                    .to_owned(),
+                body.span,
+                "the fork-join answer carries a cell",
+            ),
+            None => {},
         }
         if let Some(answers) = self.spawn_answers.last_mut() {
             answers.push(val);

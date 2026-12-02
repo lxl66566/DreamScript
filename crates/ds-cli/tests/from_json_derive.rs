@@ -37,7 +37,7 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
     out
 }
 
-/// One row per line: the scalar cell's happy read and each reader
+/// One row per line: the scalar cellrow's happy read and each reader
 /// kind's wrong shape, the outer target's happy walk (nested derive,
 /// optional, list, nested list) with its failure classes, the wide
 /// target's optional-member composition, the slack target's optional
@@ -53,7 +53,7 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
 /// the empty enum's unconditional parse_err rows (no member case can
 /// match, so every document refuses).
 const GOLDEN: &str = concat!(
-    "cell 12 2.5 true arch\n",
+    "cellrow 12 2.5 true arch\n",
     "parse_err\n",
     "parse_err\n",
     "parse_err\n",

@@ -50,7 +50,10 @@ impl<'a> FnLower<'a, '_, '_> {
             Callee::Builtin(native) if native.name == "arena_insert" => {
                 self.shapes.arena_element(ty)
             },
-            Callee::Builtin(native) if native.name == "box_set" => self.shapes.box_element(ty),
+            Callee::Builtin(native) if native.name == "box_set" => self
+                .shapes
+                .box_element(ty)
+                .or_else(|| self.shapes.cell_element(ty)),
             _ => None,
         }
     }
@@ -629,6 +632,77 @@ impl<'a> FnLower<'a, '_, '_> {
             self.rc.produced(boxed);
             return Ok(Place {
                 base: boxed,
+                shape: PlaceShape::Word(SlotType::Ref),
+            });
+        }
+        // the shared cell's construction `cell[t](v)`: the held value's
+        // whole word span stages to `box_new` under the trailing marker
+        // word — the reserved guarded-stamp discriminant no user tag
+        // mints and no box staging ends with — so the dispatch seam
+        // allocates the fiber-confined shared flavor, whose store writes
+        // in place at every alias count. The payload copies (the checker
+        // refuses `~Copyable` elements), so no hook fact ever stages;
+        // the belt below keeps that contract at the lowering's own door.
+        if one_param_fieldless && head.name.as_str() == "cell" {
+            let [value] = args else {
+                return Err(mismatch("the cell constructor's value"));
+            };
+            let elem = self.val(span)?.ty;
+            let elem = self
+                .shapes
+                .cell_element(elem)
+                .ok_or_else(|| mismatch("the cell constructor's element type"))?;
+            let incoming = self.value(&value.value)?;
+            if !self
+                .deinit_claims(incoming.ty, value.value.span())?
+                .is_empty()
+            {
+                return Err(
+                    LowerError::unsupported(
+                        value.value.span(),
+                        "a deinit-carrying cell value",
+                        "the cell's store writes in place at every alias count; the payload \
+                         copies,                      and a `~Copyable` value's claim has no cell \
+                         story",
+                    ),
+                );
+            }
+            let mut elem_slots: Vec<SlotType> = self.shapes.words(elem)?.to_vec();
+            // the shared flavor's marker: one trailing reserved-tag word
+            self.guard_staged_count(elem_slots.len() + 1)?;
+            elem_slots.push(SlotType::Tag);
+            self.overlay_site(&elem_slots, &[SlotType::Ref]);
+            let addrs = self.word_addrs(&incoming.place, incoming.ty)?;
+            self.rc.native_open();
+            for (index, word) in addrs.iter().enumerate() {
+                let at = u8::try_from(index).expect("the element span fits the overlay");
+                self.emit(Op::Mov {
+                    dst: Slot::overlay(at),
+                    src: Slot::body(word.slot),
+                });
+                self.rc.staged_native(word.slot, false);
+            }
+            let at = elem_slots.len() - 1;
+            self.emit(Op::TagNew {
+                dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                tag: ds_abi::native::HOOK_STAMP_GUARDED,
+            });
+            let native = crate::native::lookup("box_new")
+                .expect("the box surface is covered by the native table");
+            let kidx = self.pool(self.funcref_const(Callee::Builtin(native)));
+            self.emit(Op::Call {
+                callee: kidx,
+                nargs: u8::try_from(elem_slots.len()).expect("the element span fits a call"),
+            });
+            self.rc.native_done(&mut self.code);
+            let cell = self.temp_word(SlotType::Ref)?;
+            self.emit(Op::Mov {
+                dst: Slot::body(cell),
+                src: Slot::overlay(0),
+            });
+            self.rc.produced(cell);
+            return Ok(Place {
+                base: cell,
                 shape: PlaceShape::Word(SlotType::Ref),
             });
         }

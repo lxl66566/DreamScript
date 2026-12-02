@@ -125,7 +125,7 @@ fn derived_default_answers_through_the_type_keyed_surface() {
 fn the_synthesized_bodies_carry_no_dispatch_uop() {
     let lowered = lower_source("derive_default_probe", SOURCE);
     let body = lowered
-        .placed("cell#default")
+        .placed("cellrow#default")
         .unwrap_or_else(|| panic!("the member plans (table: {:?})", lowered.functions()));
     assert!(
         !body

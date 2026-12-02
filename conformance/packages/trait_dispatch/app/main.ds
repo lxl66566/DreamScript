@@ -7,7 +7,7 @@
 // main: stage: run
 
 import @std/io (println)
-import @shapes (pair, cell, shapey, make)
+import @shapes (pair, cellrow, shapey, make)
 
 fn weigh(p: pair) -> int {
   p.size()

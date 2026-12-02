@@ -434,10 +434,10 @@ fn main() -> () {
     // the block fn refuses exactly like the copy body's own.
     (
         "struct res: ~Copyable { id: int, deinit { println(\"d\") } }
-struct cell { v: int }
+struct cellrow { v: int }
 
 fn go(p: string) -> int {
-  for comptime f in fields(cell) {
+  for comptime f in fields(cellrow) {
     fn eat() -> int {
       const a = res { id: 1 }
       const b = a
@@ -457,7 +457,7 @@ fn main() -> () {
     ),
     (
         "struct res: ~Copyable { id: int, deinit { println(\"d\") } }
-struct cell { v: int }
+struct cellrow { v: int }
 
 fn probe[t](x: t) -> int {
   for comptime f in fields(t) {
@@ -473,7 +473,7 @@ fn probe[t](x: t) -> int {
 }
 
 fn main() -> () {
-  println(probe(cell { v: 1 }).show())
+  println(probe(cellrow { v: 1 }).show())
 }
 ",
         "is no longer usable",
@@ -827,11 +827,11 @@ fn the_copy_local_ord_seam_keys_its_own_instances() {
          compare(self, other: Self) -> int { other.w.compare(self.w) }\n}\n\nstruct si { v: \
          list[ia] }\nstruct sc { v: list[ca] }\n\nfn probe[t](p: t) -> t {\n  var q = p\n  for \
          comptime f in fields(t) {\n    q.[f.name] = q.[f.name].sort()\n  }\n  q\n}\n\nfn \
-         at_ia(xs: list[ia], i: int) -> int {\n  const cell = xs.get(i)\n  cell.ok((x: ia) => \
-         x.w).unwrap_or(-1)\n}\n\nfn at_ca(xs: list[ca], i: int) -> int {\n  const cell = \
-         xs.get(i)\n  cell.ok((x: ca) => x.w).unwrap_or(-1)\n}\n\nfn main() -> () {\n  const a = \
-         probe(si { v: [ia { w: 2 }, ia { w: 1 }] })\n  println(\"${at_ia(a.v, 0)}\")\n  const c \
-         = probe(sc { v: [ca { w: 2 }, ca { w: 1 }] })\n  println(\"${at_ca(c.v, 0)}\")\n}\n";
+         at_ia(xs: list[ia], i: int) -> int {\n  const cellrow = xs.get(i)\n  cellrow.ok((x: ia) \
+         => x.w).unwrap_or(-1)\n}\n\nfn at_ca(xs: list[ca], i: int) -> int {\n  const cellrow = \
+         xs.get(i)\n  cellrow.ok((x: ca) => x.w).unwrap_or(-1)\n}\n\nfn main() -> () {\n  const a \
+         = probe(si { v: [ia { w: 2 }, ia { w: 1 }] })\n  println(\"${at_ia(a.v, 0)}\")\n  const \
+         c = probe(sc { v: [ca { w: 2 }, ca { w: 1 }] })\n  println(\"${at_ca(c.v, 0)}\")\n}\n";
     for mode in ["", "--no-cache"] {
         let dir = workdir("ord-copy-key");
         let path = dir.join("ord_copy_key.ds");

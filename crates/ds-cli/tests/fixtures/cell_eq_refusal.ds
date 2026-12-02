@@ -1,0 +1,11 @@
+// purpose: the cell's equality refusal: a cell compares by identity
+// (the equality decision's carve-out), and the identity compare's word
+// row queues, so cell operands refuse at the check rather than lower a
+// wrong compare.
+
+fn main() -> int {
+  const a = cell[int](5)
+  const b = cell[int](5)
+  println("${a == b}")
+  0
+}

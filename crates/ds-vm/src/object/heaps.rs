@@ -636,6 +636,22 @@ impl<'a> Heaps<'a> {
         Ok(self.claimed_alloc(id))
     }
 
+    /// Allocates a fresh shared cell (`cell[t]`) over `words` on the
+    /// running fiber's store, the birth count claimed for the caller's
+    /// frame — [`Heaps::alloc_cell`]'s edge discipline over the shared
+    /// flavor, whose store writes in place at every alias count.
+    pub(crate) fn alloc_shared_cell(&mut self, words: &[Value]) -> Result<Value, Trap> {
+        let mut held = Vec::with_capacity(words.len());
+        for value in words {
+            if let Value::Ref(word) = value {
+                self.inc_edge(*word)?;
+            }
+            held.push(*value);
+        }
+        let id = self.current.alloc_shared_cell(held);
+        Ok(self.claimed_alloc(id))
+    }
+
     /// The held word span of owning container `cell`, borrowed: no count
     /// moves and no claim registers — the claimed held value's read seam
     /// (`box_read`), the container's hook fact owning the value's death.
@@ -685,6 +701,34 @@ impl<'a> Heaps<'a> {
         } else {
             self.cell_get(cell)
         }
+    }
+
+    /// Whether `cell` names a live shared cell, routed: the flavor the
+    /// store seams read to write in place instead of copying before the
+    /// write.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live owning
+    /// container.
+    pub(crate) fn cell_shared(&mut self, cell: RefId) -> Result<bool, Trap> {
+        self.store(cell)?.cell_shared(cell.id())
+    }
+
+    /// The shared cell's store door: writes the incoming span in place
+    /// at every alias count — the flavor, never the count, decides —
+    /// and answers the receiver's own word under one fresh count the
+    /// answer owns (the staged receiver's count dies at the call's
+    /// window flush). The payload copies, so no hook fact stages.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live shared
+    /// cell.
+    pub(crate) fn cell_shared_set(&mut self, cell: RefId, words: &[Value]) -> Result<Value, Trap> {
+        self.inc(cell)?;
+        self.cell_set(cell, words, None)?;
+        Ok(Value::Ref(cell))
     }
 
     /// Replaces owning container `cell`'s whole held span, routed: the

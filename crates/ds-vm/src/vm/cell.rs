@@ -55,6 +55,20 @@ impl Vm {
                 let mut words = (0..count)
                     .map(|index| control_word(&self.stack, fp, caller, index))
                     .collect::<Result<Vec<_>, Trap>>()?;
+                // the shared cell's mint (`cell[t](v)`): the trailing
+                // marker word — the reserved guarded-stamp discriminant
+                // no user tag mints and no box staging ends with — names
+                // the fiber-confined shared flavor. A cell payload never
+                // stages a hook fact (the checker admits `Copyable`
+                // elements alone), so the mint takes none.
+                if matches!(
+                    words.last(),
+                    Some(Value::Tag(tag)) if *tag == HOOK_STAMP_GUARDED
+                ) {
+                    words.pop();
+                    let held = self.heaps().alloc_shared_cell(&words)?;
+                    return Ok(NativeResult::Word(held));
+                }
                 let hook = take_hook_stamp(&mut words, version, module)?;
                 let held = self.heaps().alloc_cell(&words, hook)?;
                 Ok(NativeResult::Word(held))
@@ -68,6 +82,16 @@ impl Vm {
                     .map(|index| control_word(&self.stack, fp, caller, index))
                     .collect::<Result<Vec<_>, Trap>>()?;
                 let hook = take_hook_stamp(&mut words, version, module)?;
+                // the shared cell's store writes in place at every alias
+                // count — the flavor, never the count, decides — and
+                // answers the receiver's own word
+                if self.heaps().cell_shared(target)? {
+                    if hook.is_some() {
+                        return Err(Trap::UnknownObject { obj: target.id() });
+                    }
+                    let answer = self.heaps().cell_shared_set(target, &words)?;
+                    return Ok(NativeResult::Word(answer));
+                }
                 // the copy-before-write door answers a unique-count
                 // receiver's own word and refuses a claimed held value's
                 // shared-count copy before anything moves

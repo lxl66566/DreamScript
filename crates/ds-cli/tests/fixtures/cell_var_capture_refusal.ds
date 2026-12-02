@@ -1,0 +1,14 @@
+// purpose: the captured-`var` defect the cell retires: two bodies
+// capturing one mutable binding move it, and the second capture
+// refuses DS3001 — the composition the cell capture spells instead.
+
+fn main() -> int {
+  var x = 0
+  const f = () => {
+    x = x + 1
+  }
+  const g = () => {
+    x = x + 1
+  }
+  0
+}

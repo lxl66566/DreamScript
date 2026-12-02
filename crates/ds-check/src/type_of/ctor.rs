@@ -400,7 +400,18 @@ impl Bodies<'_> {
                     .get(&def)
                     .is_some_and(|shape| shape.params.len() == 1 && shape.fields.is_empty())
         };
-        if !is_list(self) && !is_chan(self) && !is_box(self) {
+        // the shared cell's construction: the one further type
+        // application carrying a value argument — the initial value,
+        // `cell[t](x)`
+        let is_cell = |this: &Self| {
+            head.name.as_str() == "cell"
+                && this
+                    .decls
+                    .structs
+                    .get(&def)
+                    .is_some_and(|shape| shape.params.len() == 1 && shape.fields.is_empty())
+        };
+        if !is_list(self) && !is_chan(self) && !is_box(self) && !is_cell(self) {
             // Construction is fixed per declaration; every type
             // application besides the collection surface is the
             // cross-spelling error.
@@ -456,7 +467,7 @@ impl Bodies<'_> {
             self.solve_reported = true;
             return Some(self.empty_val());
         }
-        if !args.is_empty() && !chan_bound && !is_box(self) {
+        if !args.is_empty() && !chan_bound && !is_box(self) && !is_cell(self) {
             self.error(
                 ErrorCode::TypeMismatch,
                 "the empty-list constructor takes no arguments; build with a list literal `[...]`"
@@ -525,6 +536,41 @@ impl Bodies<'_> {
             let val = self.expr(&value.value, None);
             self.expect_contains(val, elem, value.value.span(), "the box value");
             let ty = self.applied_box_ty(elem)?;
+            return Some(Val {
+                ty,
+                diverges: false,
+                poisoned: false,
+            });
+        }
+        // the shared cell's construction: the initial value stages
+        // against the written element type and moves in, and the payload
+        // copies — the store writes in place at every alias count, so a
+        // `~Copyable` value's claim has no cell story (`take`/`update`
+        // queue on a measured pain)
+        if is_cell(self) {
+            let [value] = args else {
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    "the cell constructor takes the value alone: `cell[t](x)`".to_owned(),
+                    span,
+                    "constructor arguments",
+                );
+                self.solve_reported = true;
+                return Some(self.empty_val());
+            };
+            let val = self.expr(&value.value, None);
+            self.expect_contains(val, elem, value.value.span(), "the cell value");
+            if !crate::linearity::ty_copyable(self.decls, elem, &self.linear_vars) {
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    "the cell payload copies: `set` replaces the held value in place at every \
+                     alias count, so a `~Copyable` value's claim has no cell story"
+                        .to_owned(),
+                    value.value.span(),
+                    "non-copyable cell payload",
+                );
+            }
+            let ty = self.applied_cell_ty(elem)?;
             return Some(Val {
                 ty,
                 diverges: false,
@@ -732,6 +778,14 @@ impl Bodies<'_> {
     /// The applied `box[t]` type over the element type.
     pub(super) fn applied_box_ty(&mut self, elem: Ty) -> Option<Ty> {
         let def = self.package.lookup_type("box")?;
+        let ctor = self.decls.atoms.get(&def).copied()?;
+        let atom = self.decls.universe.apply_atom(ctor, &[elem]).ok()?;
+        self.decls.universe.atom_ty(atom).ok()
+    }
+
+    /// The applied `cell[t]` type over the element type.
+    pub(super) fn applied_cell_ty(&mut self, elem: Ty) -> Option<Ty> {
+        let def = self.package.lookup_type("cell")?;
         let ctor = self.decls.atoms.get(&def).copied()?;
         let atom = self.decls.universe.apply_atom(ctor, &[elem]).ok()?;
         self.decls.universe.atom_ty(atom).ok()

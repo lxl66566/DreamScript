@@ -19,7 +19,7 @@
 // byte: stage: run
 // list: stage: run
 // map: stage: run
-// cell: stage: run
+// cellrow: stage: run
 // row: stage: run
 // opt: stage: run
 // mood: stage: run
@@ -49,7 +49,7 @@ impl char { fn default() -> char { '\0' } }
 impl byte { fn default() -> byte { b'\0' } }
 
 #[derive(default)]
-struct cell { n: int, s: string, f: float, b: bool, c: char, by: byte }
+struct cellrow { n: int, s: string, f: float, b: bool, c: char, by: byte }
 
 // the compound field shapes: the tuple constructs per element, the
 // optional answers none, the applications construct empty
@@ -88,7 +88,7 @@ fn tone_is(t: tone) -> int {
 }
 
 fn main() -> int {
-  const c = cell.default()
+  const c = cellrow.default()
   const m = mood.default()
   const t = tone.default()
   const r = row.default()

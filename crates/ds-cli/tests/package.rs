@@ -1472,10 +1472,11 @@ fn a_three_member_root_binds_a_cross_member_impl() {
     let root = work.join("root");
     let manifest = "name = \"app\"\nversion = \"0.1.0\"\n".to_owned();
     write_pkg(&root, &manifest, &[
-        ("cell.ds", "pub struct cell {\n  n: int,\n}\n"),
+        ("cellrow.ds", "pub struct cellrow {\n  n: int,\n}\n"),
         (
             "impls.ds",
-            "impl show for cell {\n  fn show(self) -> string {\n    \"cell ${self.n}\"\n  }\n}\n",
+            "impl show for cellrow {\n  fn show(self) -> string {\n    \"cellrow ${self.n}\"\n  \
+             }\n}\n",
         ),
         (
             "app.ds",
@@ -1483,7 +1484,7 @@ fn a_three_member_root_binds_a_cross_member_impl() {
                 "import @std/io\n",
                 "\n",
                 "fn main() -> int {\n",
-                "  const c = cell { n: 3 }\n",
+                "  const c = cellrow { n: 3 }\n",
                 "  println(\"${c.show()}\")\n",
                 "  c.show().len()\n",
                 "}\n",
@@ -1493,8 +1494,8 @@ fn a_three_member_root_binds_a_cross_member_impl() {
     let entry = root.join("app.ds");
     let entry = entry.to_str().expect("temp path is UTF-8");
     let (code, out, err) = ds_code(&["run", "--print-result", entry]);
-    assert_eq!(code, Some(6), "the run answers its verdict: {err}");
-    assert_eq!(out, "cell 3\n6\n", "the cross-member impl dispatches");
+    assert_eq!(code, Some(9), "the run answers its verdict: {err}");
+    assert_eq!(out, "cellrow 3\n9\n", "the cross-member impl dispatches");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
@@ -2039,7 +2040,7 @@ version = \"1.0.0\"
 "
     .to_owned();
     let member = concat!(
-        "pub struct cell {\n",
+        "pub struct cellrow {\n",
         "  n: int,\n",
         "  label: string,\n",
         "  tags: list[string],\n",
@@ -2052,17 +2053,17 @@ version = \"1.0.0\"
         "  a: int,\n",
         "  b: int,\n",
         "}\n",
-        "pub fn make(n: int) -> cell {\n",
-        "  cell { n: n, label: \"made\", tags: [\"a\", \"b\"], ratio: 0.5, on: true, initial: \
+        "pub fn make(n: int) -> cellrow {\n",
+        "  cellrow { n: n, label: \"made\", tags: [\"a\", \"b\"], ratio: 0.5, on: true, initial: \
          'm', code: b'm' }\n",
         "}\n",
-        "pub fn area(c: cell) -> int {\n",
+        "pub fn area(c: cellrow) -> int {\n",
         "  c.n * 2\n",
         "}\n",
-        "pub fn opt(n: int) -> cell? {\n",
+        "pub fn opt(n: int) -> cellrow? {\n",
         "  if n > 0 {\n",
-        "    cell { n: n, label: \"o\", tags: [], ratio: 0.5, on: true, initial: 'o', code: b'o' \
-         }\n",
+        "    cellrow { n: n, label: \"o\", tags: [], ratio: 0.5, on: true, initial: 'o', code: \
+         b'o' }\n",
         "  } else {\n",
         "    none\n",
         "  }\n",
@@ -2138,7 +2139,7 @@ version = \"1.0.0\"
         "  n: int,\n",
         "}\n",
         "pub struct nested {\n",
-        "  c: cell,\n",
+        "  c: cellrow,\n",
         "}\n",
         "pub struct spread {\n",
         "  xs: list[int]?,\n",
@@ -2166,16 +2167,16 @@ version = \"1.0.0\"
         "  head + s.grid.len() + keyed\n",
         "}\n",
         "pub struct fleet {\n",
-        "  head: cell,\n",
-        "  tail: list[cell],\n",
-        "  pick: cell?,\n",
-        "  index: map[string, cell],\n",
+        "  head: cellrow,\n",
+        "  tail: list[cellrow],\n",
+        "  pick: cellrow?,\n",
+        "  index: map[string, cellrow],\n",
         "  tint: shade,\n",
         "}\n",
         "pub fn fleet_of(n: int) -> fleet {\n",
-        "  var index = map[string, cell]()\n",
-        "  index.set(\"k\", cell { n: n, label: \"i\", tags: [], ratio: 0.5, on: true, initial: \
-         'i', code: b'i' })\n",
+        "  var index = map[string, cellrow]()\n",
+        "  index.set(\"k\", cellrow { n: n, label: \"i\", tags: [], ratio: 0.5, on: true, \
+         initial: 'i', code: b'i' })\n",
         "  fleet { head: make(n), tail: [make(1)], pick: opt(n), index: index, tint: pick(n + 1) \
          }\n",
         "}\n",
@@ -2194,7 +2195,7 @@ version = \"1.0.0\"
         "pub type chain = words\n",
         "pub type wide[k] = map[k, int]\n",
         "pub type either = int | string\n",
-        "pub type cells = list[cell]\n",
+        "pub type cells = list[cellrow]\n",
         "pub struct partisan {\n",
         "  pick: red | green,\n",
         "}\n",
@@ -2226,7 +2227,7 @@ version = \"1.0.0\"
         "    self.a + self.b\n",
         "  }\n",
         "}\n",
-        "impl shapey for cell {\n",
+        "impl shapey for cellrow {\n",
         "  fn size(self) -> int {\n",
         "    self.n\n",
         "  }\n",
@@ -2279,11 +2280,11 @@ fn linked_struct_facts_bind_and_run() {
         &root_manifest,
         concat!(
             "import @std/io\n",
-            "import @shapes (cell, make, area)\n",
+            "import @shapes (cellrow, make, area)\n",
             "\n",
-            "fn widen(n: int) -> cell? {\n",
+            "fn widen(n: int) -> cellrow? {\n",
             "  if n > 0 {\n",
-            "    cell { n: n, label: \"wide\", tags: [], ratio: 1.5, on: false, initial: 'w', \
+            "    cellrow { n: n, label: \"wide\", tags: [], ratio: 1.5, on: false, initial: 'w', \
              code: b'w' }\n",
             "  } else {\n",
             "    none\n",
@@ -2291,23 +2292,23 @@ fn linked_struct_facts_bind_and_run() {
             "}\n",
             "\n",
             "fn main() -> int {\n",
-            "  const c = cell { n: 3, label: \"x\", tags: [\"a\"], ratio: 0.5, on: true, initial: \
-             'd', code: b'x' }\n",
+            "  const c = cellrow { n: 3, label: \"x\", tags: [\"a\"], ratio: 0.5, on: true, \
+             initial: 'd', code: b'x' }\n",
             "  const made = make(10)\n",
             "  var total = c.n + area(c) + made.n + made.tags.len() + area(make(4))\n",
             // the linked struct's `tags: list[string]` field crosses the
             // packages: the structural `==` chain compares it through the
             // list content compare, the linked-type facts minting exactly
             // this collection field
-            "  const twin = cell { n: 3, label: \"x\", tags: [\"a\"], ratio: 0.5, on: true, \
+            "  const twin = cellrow { n: 3, label: \"x\", tags: [\"a\"], ratio: 0.5, on: true, \
              initial: 'd', code: b'x' }\n",
-            "  const other = cell { n: 3, label: \"x\", tags: [\"b\"], ratio: 0.5, on: true, \
+            "  const other = cellrow { n: 3, label: \"x\", tags: [\"b\"], ratio: 0.5, on: true, \
              initial: 'd', code: b'x' }\n",
             "  if c == twin { total = total + 1 }\n",
             "  if c == other { println(\"bad\") } else { total = total + 1 }\n",
             "  if made == make(10) { total = total + 1 }\n",
             "  const maybe = widen(2)\n",
-            "  if maybe is cell {\n",
+            "  if maybe is cellrow {\n",
             "    total = total + maybe.n\n",
             "  }\n",
             "  const back = match widen(-1) {\n",
@@ -2375,8 +2376,8 @@ fn linked_container_word_fields_bind_and_run() {
 
 /// A linked struct whose fields name another linked declared type of
 /// the same member binds and runs across the boundary: the Named
-/// word — a direct nested field, a `list[cell]`, a `cell?`, a
-/// `map[string, cell]`, and a field naming the member's enum — resolves
+/// word — a direct nested field, a `list[cellrow]`, a `cellrow?`, a
+/// `map[string, cellrow]`, and a field naming the member's enum — resolves
 /// onto the consumer's own mint for that same declaration, so the
 /// consumer constructs every field (the nested literal, a list literal
 /// of linked calls, the optional's absent side, the empty map), reads
@@ -2391,17 +2392,17 @@ fn linked_named_type_fields_bind_and_run() {
         &root_manifest,
         concat!(
             "import @std/io\n",
-            "import @shapes (cell, make, fleet, fleet_of, fleet_weight, green)\n",
+            "import @shapes (cellrow, make, fleet, fleet_of, fleet_weight, green)\n",
             "\n",
             "fn main() -> int {\n",
             "  const made = fleet_of(3)\n",
             "  var total = fleet_weight(made)\n",
             "  const own = fleet {\n",
-            "    head: cell { n: 5, label: \"x\", tags: [], ratio: 0.5, on: true, initial: 'd', \
-             code: b'x' },\n",
+            "    head: cellrow { n: 5, label: \"x\", tags: [], ratio: 0.5, on: true, initial: \
+             'd', code: b'x' },\n",
             "    tail: [make(1), make(2)],\n",
             "    pick: none,\n",
-            "    index: map[string, cell](),\n",
+            "    index: map[string, cellrow](),\n",
             "    tint: green,\n",
             "  }\n",
             "  total = total + fleet_weight(own)\n",
@@ -2641,7 +2642,7 @@ fn the_trait_impls_cross_and_run() {
         &root_manifest,
         concat!(
             "import @std/io\n",
-            "import @shapes (pair, cell, shapey, make)\n",
+            "import @shapes (pair, cellrow, shapey, make)\n",
             "\n",
             "fn weigh(p: pair) -> int {\n",
             "  p.size()\n",
@@ -5327,9 +5328,9 @@ fn the_uncarried_type_shapes_refuse() {
         (
             "local-collision",
             concat!(
-                "import @shapes (cell)\n",
+                "import @shapes (cellrow)\n",
                 "\n",
-                "struct cell {\n",
+                "struct cellrow {\n",
                 "  x: int,\n",
                 "}\n",
                 "\n",
@@ -5337,7 +5338,7 @@ fn the_uncarried_type_shapes_refuse() {
                 "7\n",
                 "}\n",
             ),
-            "this package already declares `cell`",
+            "this package already declares `cellrow`",
         ),
         (
             "case-of-colliding-enum",
@@ -5359,7 +5360,7 @@ fn the_uncarried_type_shapes_refuse() {
             concat!(
                 "import @shapes (make)\n",
                 "\n",
-                "struct cell {\n",
+                "struct cellrow {\n",
                 "  x: int,\n",
                 "}\n",
                 "\n",
@@ -5399,9 +5400,9 @@ fn an_impl_over_a_linked_type_dispatches() {
         &root_manifest,
         concat!(
             "import @std/io\n",
-            "import @shapes (cell, make)\n",
+            "import @shapes (cellrow, make)\n",
             "\n",
-            "impl cell {\n",
+            "impl cellrow {\n",
             "  fn bump(self) -> int {\n",
             "    self.n + 1\n",
             "  }\n",
@@ -5424,7 +5425,7 @@ fn an_impl_over_a_linked_type_dispatches() {
 
 /// The richer alias and union words cross: a
 /// linked alias whose body names a declared type of the same member
-/// (`cells = list[cell]`), an alias chain expanding through another
+/// (`cells = list[cellrow]`), an alias chain expanding through another
 /// alias (`chain = words`), a union-body alias (`either = int |
 /// string`), and a linked struct whose field holds a partial
 /// case-subset union (`partisan`'s `red | green`) — the consumer
@@ -5441,7 +5442,7 @@ fn the_alias_bodies_and_the_subset_union_cross() {
         &root_manifest,
         concat!(
             "import @std/io\n",
-            "import @shapes (cell, shade, red, green, make, chain, either, cells, head_of)\n",
+            "import @shapes (cellrow, shade, red, green, make, chain, either, cells, head_of)\n",
             "import @shapes (partisan, mk_partisan, tally)\n",
             "\n",
             "fn main() -> int {\n",
@@ -5490,7 +5491,7 @@ fn comptime_reflection_reads_a_linked_type() {
         &root_manifest,
         concat!(
             "import @std/io\n",
-            "import @shapes (cell, shade)\n",
+            "import @shapes (cellrow, shade)\n",
             "\n",
             "fn width(comptime t: type) -> int {\n",
             "  var n = 0\n",
@@ -5505,9 +5506,9 @@ fn comptime_reflection_reads_a_linked_type() {
             "}\n",
             "\n",
             "fn main() -> int {\n",
-            "  const fields_of_cell = width(cell)\n",
+            "  const fields_of_cell = width(cellrow)\n",
             "  const cases_of_shade = width(shade)\n",
-            "  const named = label(cell)\n",
+            "  const named = label(cellrow)\n",
             "  println(\"${named} ${fields_of_cell} ${cases_of_shade}\")\n",
             "  fields_of_cell + cases_of_shade\n",
             "}\n",
@@ -5517,9 +5518,9 @@ fn comptime_reflection_reads_a_linked_type() {
     let entry = entry.to_str().expect("temp path is UTF-8");
     let (code, out, err) = ds_code(&["run", "--print-result", entry]);
     assert_eq!(code, Some(10), "the run answers its verdict: {err}");
-    // cell carries seven fields; shade's entry carries one record per
+    // cellrow carries seven fields; shade's entry carries one record per
     // case (red, green, blue)
-    assert_eq!(out, "cell 7 3\n10\n");
+    assert_eq!(out, "cellrow 7 3\n10\n");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
@@ -5535,13 +5536,13 @@ fn the_linked_type_receiver_seam_refuses_at_the_check() {
     let (tag, source, refused) = (
         "linked-receiver-member",
         concat!(
-            "import @shapes (cell)\n",
+            "import @shapes (cellrow)\n",
             "\n",
             "fn main() -> int {\n",
-            "  cell.len()\n",
+            "  cellrow.len()\n",
             "}\n",
         ),
-        "type `cell` carries no member `len`",
+        "type `cellrow` carries no member `len`",
     );
     let root = write_root(&work, &root_manifest, source);
     let entry = root.join("app.ds");
@@ -6180,14 +6181,14 @@ fn a_linked_facts_root_serves_the_prefix_across_runs() {
     let shapes = work.join("shapes");
     let shapes_manifest = "name = \"@shapes\"\nversion = \"1.0.0\"\n".to_owned();
     let shapes_member = concat!(
-        "pub struct cell {\n",
+        "pub struct cellrow {\n",
         "  n: int,\n",
         "  label: string,\n",
         "}\n",
-        "pub fn make(n: int) -> cell {\n",
-        "  cell { n: n, label: \"made\" }\n",
+        "pub fn make(n: int) -> cellrow {\n",
+        "  cellrow { n: n, label: \"made\" }\n",
         "}\n",
-        "pub fn area(c: cell) -> int {\n",
+        "pub fn area(c: cellrow) -> int {\n",
         "  c.n * 2\n",
         "}\n",
         "pub enum tone {\n",
@@ -6222,7 +6223,7 @@ fn a_linked_facts_root_serves_the_prefix_across_runs() {
         concat!(
             "import @std/io\n",
             "import @facts (limit, bump)\n",
-            "import @shapes (cell, make, area, tone, quiet, loud, pick, score)\n",
+            "import @shapes (cellrow, make, area, tone, quiet, loud, pick, score)\n",
             "\n",
             "fn main() -> () {\n",
             "  const c = make(limit)\n",
@@ -7242,7 +7243,7 @@ fn a_pub_import_reexport_crosses_the_middle_package() {
 /// struct fields through its `pub import` rows, beside the private seed
 /// struct the negative leg names in a field.
 const NAMED_DEEP_MEMBER: &str = concat!(
-    "pub struct cell {\n",
+    "pub struct cellrow {\n",
     "  n: int,\n",
     "  label: string,\n",
     "}\n",
@@ -7253,10 +7254,10 @@ const NAMED_DEEP_MEMBER: &str = concat!(
     "pub struct seed {\n",
     "  k: int,\n",
     "}\n",
-    "pub fn make(n: int) -> cell {\n",
-    "  cell { n: n, label: \"made\" }\n",
+    "pub fn make(n: int) -> cellrow {\n",
+    "  cellrow { n: n, label: \"made\" }\n",
     "}\n",
-    "pub fn area(c: cell) -> int {\n",
+    "pub fn area(c: cellrow) -> int {\n",
     "  c.n * 2\n",
     "}\n",
     "pub fn score(s: shade) -> int {\n",
@@ -7276,12 +7277,12 @@ const NAMED_DEEP_MEMBER: &str = concat!(
 /// imported `seed`, the boundary the widening must keep refused.
 const NAMED_LIB_MEMBER: &str = concat!(
     "import @deep (make, area, score, seed)\n",
-    "pub import @deep (cell, shade, red, green)\n",
+    "pub import @deep (cellrow, shade, red, green)\n",
     "\n",
     "pub struct fleet {\n",
-    "  head: cell,\n",
-    "  tail: list[cell],\n",
-    "  pick: cell?,\n",
+    "  head: cellrow,\n",
+    "  tail: list[cellrow],\n",
+    "  pick: cellrow?,\n",
     "  tint: shade,\n",
     "}\n",
     "\n",
@@ -7323,13 +7324,13 @@ fn named_reexport_fixtures(tag: &str) -> (PathBuf, Hash128) {
 
 /// A `pub import`-re-exported type carries as the Named word (todo item
 /// 58's richer encoding): the middle package's `fleet` names the
-/// re-exported `cell` in every word spelling — a nested struct field, a
-/// `list[cell]`, a `cell?`, and the enum-typed field over the re-exported
+/// re-exported `cellrow` in every word spelling — a nested struct field, a
+/// `list[cellrow]`, a `cellrow?`, and the enum-typed field over the re-exported
 /// `shade` — so the fact crosses, and the consumer's mint resolves the
 /// word through its link table onto its own def for the re-exported
 /// entry, forcing the entry's install forward past def order; the
 /// consumer then constructs and moves whole `fleet` values, builds its
-/// own `cell` literals beside a local struct naming the re-exported
+/// own `cellrow` literals beside a local struct naming the re-exported
 /// type, and reads every field back through the middle package's own
 /// functions.
 #[test]
@@ -7338,18 +7339,18 @@ fn a_reexported_named_type_field_crosses_the_middle_package() {
     let root_manifest = root_manifest(lib_id, false);
     let source = concat!(
         "import @std/io\n",
-        "import @lib/helper (cell, shade, green, fleet, fleet_of, fleet_weight)\n",
+        "import @lib/helper (cellrow, shade, green, fleet, fleet_of, fleet_weight)\n",
         "\n",
         "struct wrap {\n",
-        "  c: cell,\n",
+        "  c: cellrow,\n",
         "}\n",
         "\n",
         "fn main() -> int {\n",
         "  const made = fleet_of(3)\n",
         "  var total = fleet_weight(made)\n",
         "  const own = fleet {\n",
-        "    head: cell { n: 5, label: \"x\" },\n",
-        "    tail: [cell { n: 1, label: \"a\" }],\n",
+        "    head: cellrow { n: 5, label: \"x\" },\n",
+        "    tail: [cellrow { n: 1, label: \"a\" }],\n",
         "    pick: none,\n",
         "    tint: green,\n",
         "  }\n",
@@ -7358,7 +7359,7 @@ fn a_reexported_named_type_field_crosses_the_middle_package() {
         "    none => 0,\n",
         "    other => other.n,\n",
         "  }\n",
-        "  const held = wrap { c: cell { n: 3, label: \"held\" } }\n",
+        "  const held = wrap { c: cellrow { n: 3, label: \"held\" } }\n",
         "  total = total + own.head.n + own.tail.len() + picked + held.c.n\n",
         "  println(\"${total}\")\n",
         "  total\n",
@@ -7979,7 +7980,7 @@ const LAYER_CELL: &str = concat!(
     "  fn greet(self) -> string\n",
     "}\n",
     "\n",
-    "pub struct cell {\n",
+    "pub struct cellrow {\n",
     "  n: int\n",
     "}\n",
     "\n",
@@ -8030,7 +8031,7 @@ fn the_root_package_impl_shadows_a_dependency_impl_with_a_warning() {
         "@lib",
         &[],
         &format!(
-            "{LAYER_CELL}impl greet for cell {{\n  fn greet(self) -> string {{\n    \"lib \
+            "{LAYER_CELL}impl greet for cellrow {{\n  fn greet(self) -> string {{\n    \"lib \
              ${{self.n}}\"\n  }}\n}}\n"
         ),
     );
@@ -8038,17 +8039,17 @@ fn the_root_package_impl_shadows_a_dependency_impl_with_a_warning() {
     write_pkg(&root, &layer_root_manifest(&["@lib"]), &[(
         "app.ds",
         concat!(
-            "import @lib (cell, greet)\n",
+            "import @lib (cellrow, greet)\n",
             "import @std/io (println)\n",
             "\n",
-            "impl greet for cell {\n",
+            "impl greet for cellrow {\n",
             "  fn greet(self) -> string {\n",
             "    \"root ${self.n}\"\n",
             "  }\n",
             "}\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 3 }.greet())\n",
+            "  println(cellrow { n: 3 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -8092,7 +8093,7 @@ fn an_origin_impl_shadows_a_third_party_impl() {
         "@base",
         &[],
         &format!(
-            "{LAYER_CELL}impl greet for cell {{\n  fn greet(self) -> string {{\n    \"base \
+            "{LAYER_CELL}impl greet for cellrow {{\n  fn greet(self) -> string {{\n    \"base \
              ${{self.n}}\"\n  }}\n}}\n"
         ),
     );
@@ -8101,9 +8102,9 @@ fn an_origin_impl_shadows_a_third_party_impl() {
         "@ext",
         &["@base"],
         concat!(
-            "pub import @base (cell, greet)\n",
+            "pub import @base (cellrow, greet)\n",
             "\n",
-            "impl greet for cell {\n",
+            "impl greet for cellrow {\n",
             "  fn greet(self) -> string {\n",
             "    \"ext ${self.n}\"\n",
             "  }\n",
@@ -8114,12 +8115,12 @@ fn an_origin_impl_shadows_a_third_party_impl() {
     write_pkg(&root, &layer_root_manifest(&["@base", "@ext"]), &[(
         "app.ds",
         concat!(
-            "import @base (cell, greet)\n",
+            "import @base (cellrow, greet)\n",
             "import @ext\n",
             "import @std/io (println)\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 3 }.greet())\n",
+            "  println(cellrow { n: 3 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -8156,8 +8157,8 @@ fn two_third_party_impls_refuse_the_link_naming_both() {
     write_layer_pkg(&work, "@base", &[], LAYER_CELL);
     for ext in ["@exta", "@extb"] {
         let body = format!(
-            "pub import @base (cell, greet)\n\nimpl greet for cell {{\n  fn greet(self) -> string \
-             {{\n    \"{ext} ${{self.n}}\"\n  }}\n}}\n"
+            "pub import @base (cellrow, greet)\n\nimpl greet for cellrow {{\n  fn greet(self) -> \
+             string {{\n    \"{ext} ${{self.n}}\"\n  }}\n}}\n"
         );
         write_layer_pkg(&work, ext, &["@base"], &body);
     }
@@ -8168,13 +8169,13 @@ fn two_third_party_impls_refuse_the_link_naming_both() {
         &[(
             "app.ds",
             concat!(
-                "import @base (cell, greet)\n",
+                "import @base (cellrow, greet)\n",
                 "import @exta\n",
                 "import @extb\n",
                 "import @std/io (println)\n",
                 "\n",
                 "fn main() -> () {\n",
-                "  println(cell { n: 3 }.greet())\n",
+                "  println(cellrow { n: 3 }.greet())\n",
                 "}\n",
             ),
         )],
@@ -8207,26 +8208,26 @@ fn an_exercised_impl_refuses_its_shadowing_naming_the_loser() {
     let cache = work.join("cache");
     fs::create_dir_all(&cache).expect("the private cache creates");
     let member = format!(
-        "{LAYER_CELL}impl greet for cell {{\n  fn greet(self) -> string {{\n    \"lib \
-         ${{self.n}}\"\n  }}\n}}\n\npub fn banner(c: cell) -> string {{\n  c.greet()\n}}\n"
+        "{LAYER_CELL}impl greet for cellrow {{\n  fn greet(self) -> string {{\n    \"lib \
+         ${{self.n}}\"\n  }}\n}}\n\npub fn banner(c: cellrow) -> string {{\n  c.greet()\n}}\n"
     );
     write_layer_pkg(&work, "@lib", &[], &member);
     let root = work.join("root");
     write_pkg(&root, &layer_root_manifest(&["@lib"]), &[(
         "app.ds",
         concat!(
-            "import @lib (banner, cell, greet)\n",
+            "import @lib (banner, cellrow, greet)\n",
             "import @std/io (println)\n",
             "\n",
-            "impl greet for cell {\n",
+            "impl greet for cellrow {\n",
             "  fn greet(self) -> string {\n",
             "    \"root ${self.n}\"\n",
             "  }\n",
             "}\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(banner(cell { n: 3 }))\n",
-            "  println(cell { n: 4 }.greet())\n",
+            "  println(banner(cellrow { n: 3 }))\n",
+            "  println(cellrow { n: 4 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -8244,7 +8245,7 @@ fn an_exercised_impl_refuses_its_shadowing_naming_the_loser() {
         "the refusal is the internal-exercise check's own code: {err}"
     );
     assert!(
-        err.contains("`@lib@1.0.0`'s impl of `greet` for `cell` cannot be shadowed"),
+        err.contains("`@lib@1.0.0`'s impl of `greet` for `cellrow` cannot be shadowed"),
         "the refusal names the loser: {err}"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
@@ -8261,7 +8262,7 @@ fn a_runtime_resolved_impl_shadows_with_a_warning() {
     let cache = work.join("cache");
     fs::create_dir_all(&cache).expect("the private cache creates");
     let member = format!(
-        "{LAYER_CELL}impl greet for cell {{\n  fn greet(self) -> string {{\n    \"lib \
+        "{LAYER_CELL}impl greet for cellrow {{\n  fn greet(self) -> string {{\n    \"lib \
          ${{self.n}}\"\n  }}\n}}\n\npub fn shout[t: greet](v: t) -> string {{\n  v.greet()\n}}\n"
     );
     write_layer_pkg(&work, "@lib", &[], &member);
@@ -8269,17 +8270,17 @@ fn a_runtime_resolved_impl_shadows_with_a_warning() {
     write_pkg(&root, &layer_root_manifest(&["@lib"]), &[(
         "app.ds",
         concat!(
-            "import @lib (cell, greet)\n",
+            "import @lib (cellrow, greet)\n",
             "import @std/io (println)\n",
             "\n",
-            "impl greet for cell {\n",
+            "impl greet for cellrow {\n",
             "  fn greet(self) -> string {\n",
             "    \"root ${self.n}\"\n",
             "  }\n",
             "}\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 4 }.greet())\n",
+            "  println(cellrow { n: 4 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -8310,8 +8311,9 @@ fn sealed_base_member() -> String {
     format!(
         "{}{}\n{}",
         "#[sealed]\npub trait greet {\n  fn greet(self) -> string\n}\n\n",
-        "pub struct cell {\n  n: int\n}\n",
-        "impl greet for cell {\n  fn greet(self) -> string {\n    \"base ${{self.n}}\"\n  }\n}\n"
+        "pub struct cellrow {\n  n: int\n}\n",
+        "impl greet for cellrow {\n  fn greet(self) -> string {\n    \"base ${{self.n}}\"\n  \
+         }\n}\n"
     )
 }
 
@@ -8328,11 +8330,11 @@ fn an_origin_impl_over_its_own_sealed_trait_serves_the_link() {
     write_pkg(&root, &layer_root_manifest(&["@base"]), &[(
         "app.ds",
         concat!(
-            "import @base (cell, greet)\n",
+            "import @base (cellrow, greet)\n",
             "import @std/io (println)\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 3 }.greet())\n",
+            "  println(cellrow { n: 3 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -8370,17 +8372,17 @@ fn a_consumer_impl_over_a_linked_sealed_trait_refuses() {
     write_pkg(&root, &layer_root_manifest(&["@base"]), &[(
         "app.ds",
         concat!(
-            "import @base (cell, greet)\n",
+            "import @base (cellrow, greet)\n",
             "import @std/io (println)\n",
             "\n",
-            "impl greet for cell {\n",
+            "impl greet for cellrow {\n",
             "  fn greet(self) -> string {\n",
             "    \"root ${self.n}\"\n",
             "  }\n",
             "}\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 3 }.greet())\n",
+            "  println(cellrow { n: 3 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -8421,9 +8423,9 @@ fn a_third_party_impl_over_a_sealed_trait_refuses_at_its_own_compile() {
         "@ext",
         &["@base"],
         concat!(
-            "pub import @base (cell, greet)\n",
+            "pub import @base (cellrow, greet)\n",
             "\n",
-            "impl greet for cell {\n",
+            "impl greet for cellrow {\n",
             "  fn greet(self) -> string {\n",
             "    \"ext ${self.n}\"\n",
             "  }\n",
@@ -8434,12 +8436,12 @@ fn a_third_party_impl_over_a_sealed_trait_refuses_at_its_own_compile() {
     write_pkg(&root, &layer_root_manifest(&["@base", "@ext"]), &[(
         "app.ds",
         concat!(
-            "import @base (cell, greet)\n",
+            "import @base (cellrow, greet)\n",
             "import @ext\n",
             "import @std/io (println)\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 3 }.greet())\n",
+            "  println(cellrow { n: 3 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -8476,7 +8478,7 @@ fn a_foreign_file_impl_over_a_local_sealed_trait_refuses() {
                 "  fn greet(self) -> string\n",
                 "}\n",
                 "\n",
-                "pub struct cell {\n",
+                "pub struct cellrow {\n",
                 "  n: int\n",
                 "}\n",
             ),
@@ -8484,7 +8486,7 @@ fn a_foreign_file_impl_over_a_local_sealed_trait_refuses() {
         (
             "impls.ds",
             concat!(
-                "impl greet for cell {\n",
+                "impl greet for cellrow {\n",
                 "  fn greet(self) -> string {\n",
                 "    \"local ${self.n}\"\n",
                 "  }\n",
@@ -8497,7 +8499,7 @@ fn a_foreign_file_impl_over_a_local_sealed_trait_refuses() {
                 "import @std/io (println)\n",
                 "\n",
                 "fn main() -> () {\n",
-                "  println(cell { n: 3 }.greet())\n",
+                "  println(cellrow { n: 3 }.greet())\n",
                 "}\n",
             ),
         ),
@@ -8709,7 +8711,7 @@ const HIDDEN_MEMBER: &str = concat!("pub fn hidden(v: int) -> int {\n", "  v\n",
 /// a per-instance expansion, its rows landing in the producer's own
 /// instance tables through the entering site `seed` walks.
 const SPREAD_MEMBER: &str = concat!(
-    "pub struct cell {\n",
+    "pub struct cellrow {\n",
     "  a: int,\n",
     "}\n",
     "\n",
@@ -8722,7 +8724,7 @@ const SPREAD_MEMBER: &str = concat!(
     "}\n",
     "\n",
     "fn seed() -> int {\n",
-    "  spread(cell { a: 5 })\n",
+    "  spread(cellrow { a: 5 })\n",
     "}\n",
 );
 
@@ -8830,10 +8832,10 @@ fn the_replay_refusal_classes_type_their_seams() {
         (
             "comptime-expansion",
             concat!(
-                "import @seam/spread (spread, cell)\n",
+                "import @seam/spread (spread, cellrow)\n",
                 "\n",
                 "fn main() -> int {\n",
-                "  spread(cell { a: 7 })\n",
+                "  spread(cellrow { a: 7 })\n",
                 "}\n",
             ),
             "DS4026",
@@ -9082,7 +9084,7 @@ fn the_double_imported_package_registers_its_inherent_facts_once() {
 /// needs, over the layering fixture's trait and type.
 fn layer_impl_member(body: &str) -> String {
     format!(
-        "{LAYER_CELL}impl greet for cell {{\n  fn greet(self) -> string {{\n    \"{body} \
+        "{LAYER_CELL}impl greet for cellrow {{\n  fn greet(self) -> string {{\n    \"{body} \
          ${{self.n}}\"\n  }}\n}}\n"
     )
 }
@@ -9090,11 +9092,11 @@ fn layer_impl_member(body: &str) -> String {
 /// The facade root's entry: imports the middle package alone and
 /// dispatches the re-exported pair.
 const FOLD_ROOT_SOURCE: &str = concat!(
-    "import @mid (cell, greet)\n",
+    "import @mid (cellrow, greet)\n",
     "import @std/io (println)\n",
     "\n",
     "fn main() -> () {\n",
-    "  println(cell { n: 3 }.greet())\n",
+    "  println(cellrow { n: 3 }.greet())\n",
     "}\n",
 );
 
@@ -9114,7 +9116,7 @@ fn a_facade_consumer_dispatches_the_folded_origin_impl() {
         &work,
         "@mid",
         &["@deep"],
-        "pub import @deep (cell, greet)\n",
+        "pub import @deep (cellrow, greet)\n",
     );
     let root = work.join("root");
     write_pkg(&root, &layer_root_manifest(&["@mid"]), &[(
@@ -9149,18 +9151,18 @@ fn a_double_import_of_origin_and_middle_dedupes_the_impl_row() {
         &work,
         "@mid",
         &["@deep"],
-        "pub import @deep (cell, greet)\n",
+        "pub import @deep (cellrow, greet)\n",
     );
     let root = work.join("root");
     write_pkg(&root, &layer_root_manifest(&["@deep", "@mid"]), &[(
         "app.ds",
         concat!(
-            "import @deep (cell)\n",
+            "import @deep (cellrow)\n",
             "import @mid (greet)\n",
             "import @std/io (println)\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 3 }.greet())\n",
+            "  println(cellrow { n: 3 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -9195,17 +9197,17 @@ fn a_surface_reaching_one_origin_twice_folds_it_once() {
         &work,
         "@facade",
         &["@deep", "@mid"],
-        "pub import @deep (cell)\npub import @mid (greet)\n",
+        "pub import @deep (cellrow)\npub import @mid (greet)\n",
     );
     let root = work.join("root");
     write_pkg(&root, &layer_root_manifest(&["@facade"]), &[(
         "app.ds",
         concat!(
-            "import @facade (cell, greet)\n",
+            "import @facade (cellrow, greet)\n",
             "import @std/io (println)\n",
             "\n",
             "fn main() -> () {\n",
-            "  println(cell { n: 3 }.greet())\n",
+            "  println(cellrow { n: 3 }.greet())\n",
             "}\n",
         ),
     )]);
@@ -9237,7 +9239,7 @@ fn an_unserved_origin_impl_refuses_naming_the_reexport_chain() {
         "@deep",
         &[],
         &format!(
-            "{LAYER_CELL}impl[t] greet for cell {{\n  fn greet(self) -> string {{\n    \"deep \
+            "{LAYER_CELL}impl[t] greet for cellrow {{\n  fn greet(self) -> string {{\n    \"deep \
              ${{self.n}}\"\n  }}\n}}\n"
         ),
     );
@@ -9245,7 +9247,7 @@ fn an_unserved_origin_impl_refuses_naming_the_reexport_chain() {
         &work,
         "@mid",
         &["@deep"],
-        "pub import @deep (cell, greet)\n",
+        "pub import @deep (cellrow, greet)\n",
     );
     let root = work.join("root");
     write_pkg(&root, &layer_root_manifest(&["@mid"]), &[(
@@ -9264,7 +9266,7 @@ fn an_unserved_origin_impl_refuses_naming_the_reexport_chain() {
         "the refusal is the unsatisfied constraint's own code: {err}"
     );
     assert!(
-        err.contains("this dispatch crossed re-exports (`greet` of `@deep`, `cell` of `@deep`)"),
+        err.contains("this dispatch crossed re-exports (`greet` of `@deep`, `cellrow` of `@deep`)"),
         "the note names the re-export chain's origin: {err}"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
@@ -9283,7 +9285,7 @@ fn the_folded_origin_impl_serves_warm_bytes_identical() {
         &work,
         "@mid",
         &["@deep"],
-        "pub import @deep (cell, greet)\n",
+        "pub import @deep (cellrow, greet)\n",
     );
     let root = work.join("root");
     write_pkg(&root, &layer_root_manifest(&["@mid"]), &[(

@@ -318,13 +318,14 @@ mod tests {
     /// generic inherent impl with a declared bound (the rebuilt
     /// inherent-bounds record), a conditional dispatch through it, and
     /// calls into ambient functions and derives.
-    const GATE: &str =
-        "#[derive(show, hash)]\nstruct cell { n: int, label: string }\n\ntrait keyed[t: show] \
-         {\nfn key(self, other: t) -> string { other.show() }\n}\n\nimpl[u: show] keyed[cell] for \
-         list[u] {\nfn key(self, other: cell) -> string { other.show() }\n}\n\nimpl[u: show] \
-         list[u] {\nfn shout(self) -> string {\nvar acc = \"!\"\nfor x in self {\nacc = \
-         \"${acc}${x.show()}\"\n}\nacc\n}\n}\n\nfn main() -> () {\nconst c = cell { n: 3, label: \
-         \"x\" }\nprintln(\"${[1, 2].shout()} ${[1, 2].key(c)} ${c.show()} ${(1).max(2)}\")\n}\n";
+    const GATE: &str = "#[derive(show, hash)]\nstruct cellrow { n: int, label: string }\n\ntrait \
+                        keyed[t: show] {\nfn key(self, other: t) -> string { other.show() \
+                        }\n}\n\nimpl[u: show] keyed[cellrow] for list[u] {\nfn key(self, other: \
+                        cellrow) -> string { other.show() }\n}\n\nimpl[u: show] list[u] {\nfn \
+                        shout(self) -> string {\nvar acc = \"!\"\nfor x in self {\nacc = \
+                        \"${acc}${x.show()}\"\n}\nacc\n}\n}\n\nfn main() -> () {\nconst c = \
+                        cellrow { n: 3, label: \"x\" }\nprintln(\"${[1, 2].shout()} ${[1, \
+                        2].key(c)} ${c.show()} ${(1).max(2)}\")\n}\n";
 
     /// A self-contained program (no ambient name, no primitive word —
     /// the scalars are ambient declarations): both the ambient and the

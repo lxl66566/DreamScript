@@ -169,19 +169,19 @@ fn nested_show_dispatch_inside_a_derived_body() {
 #[test]
 fn hand_written_impl_answers_and_the_hole_borrows() {
     let stdout = run_stdout(concat!(
-        "struct cell { v: int }\n",
-        "impl show for cell {\n",
-        "  fn show(self) -> string { \"cell(${self.v})\" }\n",
+        "struct cellrow { v: int }\n",
+        "impl show for cellrow {\n",
+        "  fn show(self) -> string { \"cellrow(${self.v})\" }\n",
         "}\n",
         "fn main() -> int {\n",
-        "  const c = cell { v: 5 }\n",
+        "  const c = cellrow { v: 5 }\n",
         "  println(\"one=$c\")\n",
         "  println(c.show())\n",
         "  println(\"two=$c\")\n",
         "  0\n",
         "}\n",
     ));
-    assert_eq!(stdout, "one=cell(5)\ncell(5)\ntwo=cell(5)\n");
+    assert_eq!(stdout, "one=cellrow(5)\ncellrow(5)\ntwo=cellrow(5)\n");
 }
 
 /// An inherent `show` member answers the hole through the same solved
@@ -271,9 +271,9 @@ fn one_word_struct_field_reads_stage_everywhere() {
 #[test]
 fn bound_receiver_hole_dispatches_on_runtime_evidence() {
     let stdout = run_stdout(concat!(
-        "struct cell { v: int }\n",
-        "impl show for cell {\n",
-        "  fn show(self) -> string { \"cell(${self.v})\" }\n",
+        "struct cellrow { v: int }\n",
+        "impl show for cellrow {\n",
+        "  fn show(self) -> string { \"cellrow(${self.v})\" }\n",
         "}\n",
         "impl show for int {\n",
         "  fn show(self) -> string { \"n=${self}\" }\n",
@@ -281,12 +281,15 @@ fn bound_receiver_hole_dispatches_on_runtime_evidence() {
         "fn shown[t: show](v: t) -> string { \"v=$v\" }\n",
         "fn relay[t: show](v: t) -> string { shown(v) }\n",
         "fn main() -> int {\n",
-        "  const c = cell { v: 5 }\n",
+        "  const c = cellrow { v: 5 }\n",
         "  println(shown(c))\n",
         "  println(shown(7))\n",
         "  println(relay(c))\n",
         "  0\n",
         "}\n",
     ));
-    assert_eq!(stdout, concat!("v=cell(5)\n", "v=n=7\n", "v=cell(5)\n",));
+    assert_eq!(
+        stdout,
+        concat!("v=cellrow(5)\n", "v=n=7\n", "v=cellrow(5)\n",)
+    );
 }

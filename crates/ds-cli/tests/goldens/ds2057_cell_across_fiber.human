@@ -1,0 +1,31 @@
+error[DS2057]: value `h` carries a shared cell; a spawned child's capture would name a foreign store's object
+ --> tests/fixtures/negative/ds2057_cell_across_fiber.ds:24:24
+   |
+24 |     spawn { use_holder(h) }
+   |                        ^ captured across a fiber boundary
+   |
+22 | fn capture(h: holder) -> int {
+   |            - bound here
+error[DS2057]: the channel payload carries a shared cell across a fiber boundary; a cell's domain is its owning fiber
+ --> tests/fixtures/negative/ds2057_cell_across_fiber.ds:32:3
+   |
+32 |   answers.send(c)
+   |   ^^^^^^^^^^^^^^^ cell across a fiber boundary
+error[DS2057]: a spawned child's answer carries a shared cell; the nursery's join would deliver it to another fiber's store
+ --> tests/fixtures/negative/ds2057_cell_across_fiber.ds:38:11
+   |
+38 |     spawn {
+   |           ^ the fork-join answer carries a cell
+39 |       const c = cell[int](1)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+40 |       c.set(2)
+   | ^^^^^^^^^^^^^^
+41 |       c
+   | ^^^^^^^
+42 |     }
+   | ^^^^^
+error[DS2057]: the nursery failure payload carries a shared cell across a fiber boundary; a cell's domain is its owning fiber
+ --> tests/fixtures/negative/ds2057_cell_across_fiber.ds:51:14
+   |
+51 |       cancel(c)
+   |              ^ cell across a fiber boundary

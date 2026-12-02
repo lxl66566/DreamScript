@@ -1,0 +1,9 @@
+// purpose: the assignment-to-a-cell-binding refusal: the handle copies
+// and `set` replaces the held value in place, so an assignment would
+// rebind the name while every alias keeps the old object.
+
+fn main() -> int {
+  var c = cell[int](5)
+  c = cell[int](6)
+  0
+}

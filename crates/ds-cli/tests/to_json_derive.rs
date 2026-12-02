@@ -41,7 +41,7 @@ fn run(command: &mut Command, dir: &PathBuf) -> Output {
     out
 }
 
-/// One row per line: the scalar cell's minified object, the outer
+/// One row per line: the scalar cellrow's minified object, the outer
 /// target's full and absent-optional rows (the nested derive, the list
 /// and nested-list walks, the absent member left out), the optional
 /// list field absent and present, the enum's two unit shapes and its

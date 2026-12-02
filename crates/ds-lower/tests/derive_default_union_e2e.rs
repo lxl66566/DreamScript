@@ -143,9 +143,9 @@ fn a_field_typing_the_annotated_union_answers_the_member() {
         "  #[default] loud { volume: int }\n",
         "}\n",
         "#[derive(show, default)]\n",
-        "struct cell { t: tone, u: quiet | loud }\n",
+        "struct cellrow { t: tone, u: quiet | loud }\n",
         "fn main() -> int {\n",
-        "  const c = cell.default()\n",
+        "  const c = cellrow.default()\n",
         "  println(c.t.show())\n",
         "  println(c.u.show())\n",
         "  0\n",
@@ -179,7 +179,7 @@ fn the_annotation_refusal_classes() {
         "  #[default] loud\n",
         "}\n",
         "#[derive(default)]\n",
-        "struct cell { t: tone }\n",
+        "struct cellrow { t: tone }\n",
     );
     let rendered = refusals(duplicate);
     let [one] = rendered.as_slice() else {
@@ -210,7 +210,7 @@ fn the_annotation_refusal_classes() {
     );
 
     // `#[default]` on an item: the annotation belongs to a case
-    let misplaced = concat!("tag int\n", "#[default]\n", "struct cell { t: int }\n",);
+    let misplaced = concat!("tag int\n", "#[default]\n", "struct cellrow { t: int }\n",);
     let rendered = refusals(misplaced);
     let [one] = rendered.as_slice() else {
         panic!("one misplaced-attribute refusal: {rendered:?}")

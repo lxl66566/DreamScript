@@ -85,14 +85,30 @@ fn atom_copyable(
     }
 }
 
-/// Which question the reference walk asks of an application head: the
-/// arena's own storage refusal or a bare mention of the word.
+/// Which confined word a walk found: the domain diagnostics name it, so
+/// a checked reference and a shared cell keep their own vocabulary at
+/// every refusal. A type carrying both names the reference — the two
+/// refuse at the same seams.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfinedWord {
+    /// The checked reference: two scalar words naming one arena object.
+    Reference,
+    /// The shared mutable cell: one Ref word whose store writes in
+    /// place at every alias count.
+    Cell,
+}
+
+/// Which question the confined walk asks of an application head: the
+/// arena's own storage refusal, a bare mention of the confined words,
+/// or the shared cell alone.
 #[derive(Clone, Copy)]
 enum RefWalk {
     /// A `ref` head over an element the arena cannot store.
     Uncarriable,
-    /// The reference word itself counts, whatever the element.
+    /// The confined words themselves count, whatever the element.
     Mentions,
+    /// The shared cell alone counts, whatever the element.
+    CellOnly,
 }
 
 /// Whether a solved type spells a checked reference over an element the
@@ -100,108 +116,141 @@ enum RefWalk {
 /// `~Copyable` or deinit-carrying value out of the arena's own edge,
 /// which owns counts and never claims.
 pub(crate) fn uncarriable_reference(decls: &Decls, ty: Ty) -> bool {
-    ty_refers_reference(decls, ty, RefWalk::Uncarriable, &mut Vec::new())
+    ty_refers_confined(decls, ty, RefWalk::Uncarriable, &mut Vec::new()).is_some()
 }
 
-/// Whether a solved type's transitive mention carries the checked
-/// reference: the type's members walk struct fields, enum case fields,
-/// tuple elements, and container arguments, so a record holding one — or
-/// a collection of them — counts like the bare word.
-pub(crate) fn ty_mentions_reference(decls: &Decls, ty: Ty) -> bool {
-    ty_refers_reference(decls, ty, RefWalk::Mentions, &mut Vec::new())
+/// Whether a solved type's transitive mention carries a fiber-confined
+/// word: the type's members walk struct fields, enum case fields, tuple
+/// elements, and container arguments, so a record holding one — or a
+/// collection of them — counts like the bare word. The reference and
+/// the shared cell share the discipline: each names an object on one
+/// fiber's own store, so a copy across a fiber seam would name a
+/// foreign store.
+pub(crate) fn ty_fiber_confined(decls: &Decls, ty: Ty) -> Option<ConfinedWord> {
+    ty_refers_confined(decls, ty, RefWalk::Mentions, &mut Vec::new())
 }
 
-fn ty_refers_reference(decls: &Decls, ty: Ty, mode: RefWalk, seen: &mut Vec<TypeId>) -> bool {
+/// Whether a solved type's transitive mention carries the shared cell:
+/// no `mut` window hands out over the shared-handle domain, whose
+/// single-fiber exclusivity the named member calls own.
+pub(crate) fn ty_mentions_cell(decls: &Decls, ty: Ty) -> bool {
+    ty_refers_confined(decls, ty, RefWalk::CellOnly, &mut Vec::new()).is_some()
+}
+
+fn ty_refers_confined(
+    decls: &Decls,
+    ty: Ty,
+    mode: RefWalk,
+    seen: &mut Vec<TypeId>,
+) -> Option<ConfinedWord> {
     decls
         .universe
         .members(ty)
         .iter()
-        .any(|atom| atom_refers_reference(decls, *atom, mode, seen))
+        .find_map(|atom| atom_refers_confined(decls, *atom, mode, seen))
 }
 
-fn atom_refers_reference(
+fn atom_refers_confined(
     decls: &Decls,
     atom: TypeId,
     mode: RefWalk,
     seen: &mut Vec<TypeId>,
-) -> bool {
+) -> Option<ConfinedWord> {
     // A cyclic type is illegal in v0; stopping on a revisit keeps the
     // recursion finite without deciding legality here.
     if seen.contains(&atom) {
-        return false;
+        return None;
     }
     seen.push(atom);
     let Ok(decl) = decls.universe.atom_decl(atom) else {
-        return false;
+        return None;
     };
     match &decl.kind {
-        AtomKind::Unit | AtomKind::Reserved | AtomKind::FnSig(..) => false,
+        AtomKind::Unit | AtomKind::Reserved | AtomKind::FnSig(..) => None,
         AtomKind::Struct(fields) => fields
             .iter()
-            .any(|field| expr_refers_reference(decls, &field.ty, mode, seen)),
-        AtomKind::Enum(cases) => cases.iter().any(|case| {
+            .find_map(|field| expr_refers_confined(decls, &field.ty, mode, seen)),
+        AtomKind::Enum(cases) => cases.iter().find_map(|case| {
             case.fields
                 .iter()
-                .any(|field| expr_refers_reference(decls, &field.ty, mode, seen))
+                .find_map(|field| expr_refers_confined(decls, &field.ty, mode, seen))
         }),
         AtomKind::Tuple(elements) => elements
             .iter()
-            .any(|element| atom_refers_reference(decls, *element, mode, seen)),
+            .find_map(|element| atom_refers_confined(decls, *element, mode, seen)),
         AtomKind::Apply(ctor, args) => {
-            let is_reference = decls
-                .universe
-                .atom_decl(*ctor)
-                .is_ok_and(|head| crate::import::is_reference_word(&head.name));
+            let head = decls.universe.atom_decl(*ctor).ok();
+            let is_reference =
+                head.is_some_and(|head| crate::import::is_reference_word(&head.name));
+            let is_cell = head.is_some_and(|head| {
+                crate::import::heap_ref(&head.name).is_some_and(|row| row.name == "cell")
+            });
             match mode {
                 // A heap word over an element the arena cannot store: a
                 // bare reference over copyable ones stays legal.
                 RefWalk::Uncarriable => {
-                    (is_reference
+                    let nested = args
+                        .iter()
+                        .find_map(|arg| ty_refers_confined(decls, *arg, mode, seen));
+                    if is_reference
                         && args
                             .iter()
-                            .any(|arg| !ty_copyable(decls, *arg, no_linear_vars())))
-                        || args
-                            .iter()
-                            .any(|arg| ty_refers_reference(decls, *arg, mode, seen))
+                            .any(|arg| !ty_copyable(decls, *arg, no_linear_vars()))
+                    {
+                        Some(nested.unwrap_or(ConfinedWord::Reference))
+                    } else {
+                        nested
+                    }
                 },
-                // the reference itself: a heap word whose `ref` head names
-                // the word, or a container over one
+                // the confined words themselves: a heap word whose head
+                // names one, or a container over one
                 RefWalk::Mentions => {
-                    is_reference
-                        || args
-                            .iter()
-                            .any(|arg| ty_refers_reference(decls, *arg, mode, seen))
+                    if is_reference {
+                        Some(ConfinedWord::Reference)
+                    } else if is_cell {
+                        Some(ConfinedWord::Cell)
+                    } else {
+                        args.iter()
+                            .find_map(|arg| ty_refers_confined(decls, *arg, mode, seen))
+                    }
+                },
+                RefWalk::CellOnly => {
+                    if is_cell {
+                        Some(ConfinedWord::Cell)
+                    } else {
+                        args.iter()
+                            .find_map(|arg| ty_refers_confined(decls, *arg, mode, seen))
+                    }
                 },
             }
         },
     }
 }
 
-/// Whether a written type expression mentions the checked reference.
-fn expr_refers_reference(
+/// Whether a written type expression mentions a confined word.
+fn expr_refers_confined(
     decls: &Decls,
     expr: &TypeExpr,
     mode: RefWalk,
     seen: &mut Vec<TypeId>,
-) -> bool {
+) -> Option<ConfinedWord> {
     match expr {
-        TypeExpr::Atom(atom) => atom_refers_reference(decls, *atom, mode, seen),
-        TypeExpr::Trait(id) => decls.universe.trait_decl(*id).is_ok_and(|decl| {
+        TypeExpr::Atom(atom) => atom_refers_confined(decls, *atom, mode, seen),
+        TypeExpr::Trait(id) => decls.universe.trait_decl(*id).ok().and_then(|decl| {
             decl.members
                 .iter()
-                .any(|atom| atom_refers_reference(decls, *atom, mode, seen))
+                .find_map(|atom| atom_refers_confined(decls, *atom, mode, seen))
         }),
-        TypeExpr::Not(_) | TypeExpr::Empty => false,
+        TypeExpr::Not(_) | TypeExpr::Empty => None,
         TypeExpr::Union(a, b) | TypeExpr::Inter(a, b) | TypeExpr::Diff(a, b) => {
-            expr_refers_reference(decls, a, mode, seen)
-                || expr_refers_reference(decls, b, mode, seen)
+            expr_refers_confined(decls, a, mode, seen)
+                .or_else(|| expr_refers_confined(decls, b, mode, seen))
         },
         TypeExpr::Tuple(elements) => elements
             .iter()
-            .any(|element| expr_refers_reference(decls, element, mode, seen)),
+            .find_map(|element| expr_refers_confined(decls, element, mode, seen)),
     }
 }
-
 /// The shared empty bound table for copyability probes outside generic
 /// scopes (field projections): one static map, never a fresh table per
 /// call.

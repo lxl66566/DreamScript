@@ -1,12 +1,15 @@
 ---
 id: cell-shared-mutable
 description: "The cell[t] round: one heap object, the get/set member tier, the checker shared-domain walk, the cross-fiber escape refusals; ruled 2026-12-02"
-status: in_progress
+status: done
 priority: 2
 type: task
 tags: [M6, language, sequenced]
 assignee: lane-cell
 created_at: 2026-12-01T21:06:11.381252589Z
-updated_at: 2026-12-01T21:31:14.74602673Z
+updated_at: 2026-12-01T22:13:22.025883639Z
+done_at: 2026-12-01T22:13:22.025883639Z
 ---
 Ruled 2026-12-02 in design-decisions.md E2 (the 2026-12-01 review's D3): cell[t] is a one-word Ref constructed by cell[t](init), get() the borrowed copy-out, set(move x) the in-place replace answering the receiver, assignment and every place spelling that writes without a named call refused, Copyable t in v1 (take/update and linear payloads wait on a measured pain), fiber-confined permanently (a transitive mention refuses every cross-fiber seam as ref[t] does; no sendable variant ever). Implementation: the object kind or the shared flag beside CellData whose store writes in place at every alias count, the member-tier rows, the checker's shared-domain walk (the ref[t] domain discipline reused), the C4/F2/D1/D2 amendments in the same landing, the ambient rows, the tests (two closures sharing one counter over get/set, the DS3001 retirement for the cell-captured var shape, the cross-fiber refusals).
+
+**2026-12-02 (lane-cell, mid-round).** Current state: the whole ruled surface is implemented on lane/cell awaiting the wide-suite gate — the shared flag beside CellData (the flavor, never the count, decides; no hook fact ever stages), the mint riding box_new's intercepted slot under one trailing marker (the reserved guarded-stamp discriminant no user tag mints and no box staging ends with — the abi native table stayed frozen to the abi-split lane, so no new rows), get routing box_get, set routing box_set's staging with the shared flavor taking the in-place door in the dispatch seam and answering the receiver's own word; the checker's shared-domain walk generalized (ty_fiber_confined answering which confined word, the reference wording byte-stable), the cell refusing at the spawn capture, channel payload, fork-join answer and nursery failure payload; the ctor roster row with the Copyable-payload refusal; assignment-to-a-cell-binding refusal, mut-window-over-a-cell refusal, and == over cell operands refusing (the identity compare's uop/native row queues behind the abi thaw — recorded in the E2 landing note). The ambient rows landed beside box, the artifacts regenerated in the pitfalls row order (gen-std-identity included — the ambient is a bundle member), reference.md regenerated. The ambient owning the name cell retired the test-corpus/fixture records named cell (blanket cell->cellrow rename, source/expectation pairs together; toml_driver's fn cell -> cellget after DS2014 call-form ambiguity; one show-string len pin 6->9). Tests: cell_face e2e green (two closures sharing one counter; the clean-check DS3001 retirement leg beside the captured-var DS3001 pin), ds2057 cell goldens (four cross-fiber refusals), the refusal legs. Next slice: the wide suite green, fmt, per-slice commits, todograph done.

@@ -1,0 +1,15 @@
+// purpose: the mut-window refusal over the shared-handle domain: the
+// single-fiber domain, not a count, makes each named member call
+// exclusive, so no `mut` window ever hands out and `set` is the only
+// write.
+
+fn poke(c: mut cell[int]) -> int {
+  c.set(2)
+  c.get()
+}
+
+fn main() -> int {
+  var c = cell[int](5)
+  poke(c)
+  0
+}

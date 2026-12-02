@@ -43,9 +43,9 @@ struct inner { a: int, b: int }
 
 struct outer { l: inner, r: inner }
 
-struct cell { v: int }
+struct cellrow { v: int }
 
-struct row2 { c1: cell, c2: cell }
+struct row2 { c1: cellrow, c2: cellrow }
 
 struct grid2 { r1: row2, r2: row2 }
 
@@ -483,8 +483,8 @@ fn main() -> () {
   println(nested_tags())
   println(nested_deep().show())
   println(nested_deep_keyed(grid2 {
-    r1: row2 { c1: cell { v: 1 }, c2: cell { v: 2 } },
-    r2: row2 { c1: cell { v: 3 }, c2: cell { v: 4 } },
+    r1: row2 { c1: cellrow { v: 1 }, c2: cellrow { v: 2 } },
+    r2: row2 { c1: cellrow { v: 3 }, c2: cellrow { v: 4 } },
   }).show())
   println(per_nested(outer { l: inner { a: 1, b: 2 }, r: inner { a: 3, b: 4 } }).show())
   println(per_nested(triple {

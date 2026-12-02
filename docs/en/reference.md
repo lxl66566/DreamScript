@@ -74,6 +74,15 @@ The owning container for one heap-held value.
 pub struct box[t] { }
 ```
 
+#### `cell`
+
+The shared mutable cell over one Copyable payload: `get` copies
+out, `set` replaces in place; confined to its owning fiber.
+
+```ds
+pub struct cell[t] { }
+```
+
 #### `chan`
 
 The bounded channel between fibers: send parks on a full
@@ -1619,6 +1628,12 @@ impl[t] box[t] {
   fn set(mut self, move x: t) -> box[t]
   fn unbox(move self) -> t
 }
+```
+
+The shared cell's member tier.
+
+```ds
+impl[t] cell[t] { fn get(self) -> t, fn set(self, move x: t) -> cell[t] }
 ```
 
 The channel's member tier.

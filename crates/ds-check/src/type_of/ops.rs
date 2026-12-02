@@ -514,6 +514,26 @@ impl Bodies<'_> {
                 "always unequal",
             );
         }
+        // A cell compares by identity (the equality decision's
+        // carve-out): the identity compare's own word row queues, so
+        // the operands refuse here rather than lower a wrong compare.
+        if crate::linearity::ty_mentions_cell(self.decls, left)
+            || crate::linearity::ty_mentions_cell(self.decls, right)
+        {
+            self.error(
+                ErrorCode::TypeMismatch,
+                "a cell compares by identity, never by its held value; the identity compare's \
+                 word row queues, so cell operands refuse for now"
+                    .to_owned(),
+                span,
+                "cell operand",
+            );
+            return Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: false,
+            };
+        }
         Val {
             ty: self.bool_ty(),
             diverges: false,

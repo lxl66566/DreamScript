@@ -133,16 +133,16 @@ fn the_optional_payload_field_narrows_over_the_binder() {
 #[test]
 fn the_union_spelled_optional_field_constructs_like_the_sugar() {
     let probe = concat!(
-        "struct cell { v: int | none }\n",
-        "fn spell(c: cell) -> string {\n",
+        "struct cellrow { v: int | none }\n",
+        "fn spell(c: cellrow) -> string {\n",
         "  match c.v {\n",
         "    none => { \"empty\" }\n",
         "    n => { \"full ${n}\" }\n",
         "  }\n",
         "}\n",
         "fn main() -> () {\n",
-        "  println(spell(cell { v: none }))\n",
-        "  println(spell(cell { v: 5 }))\n",
+        "  println(spell(cellrow { v: none }))\n",
+        "  println(spell(cellrow { v: 5 }))\n",
         "}\n",
     );
     assert_eq!(runs("opt_union_field", probe), "empty\nfull 5\n");

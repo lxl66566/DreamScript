@@ -324,6 +324,16 @@ impl FnLower<'_, '_, '_> {
             ("box", "get") => ("box_get", false, false),
             ("box", "unbox") => ("box_take", false, false),
             ("box", "set") => ("box_set", true, false),
+            // the shared cell's member tier: the read is the plain
+            // copy-out (the payload copies, so no claimed-held reroute
+            // ever fires) and the store rides `box_set`'s staging — the
+            // receiver's shared flavor takes the in-place door inside
+            // the dispatch seam, answering its own word. No window: the
+            // receiver is a shared handle whose single-fiber domain, not
+            // its count, makes the whole member call exclusive, so the
+            // answer lands as a plain produced word.
+            ("cell", "get") => ("box_get", false, false),
+            ("cell", "set") => ("box_set", false, false),
             // the moved list-combinator members: bodiless spellings over
             // the retired free seams, the receiver feeding the first
             // argument the free spelling took (cons the exception — the

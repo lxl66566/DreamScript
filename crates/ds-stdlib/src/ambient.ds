@@ -933,6 +933,21 @@ impl[t: show] show for box[t] {
   fn show(self) -> string { "box(${self.get().show()})" }
 }
 
+// The shared mutable cell's member tier: the read copies the held value
+// out (a borrowed read, no claim — the payload copies), the store
+// replaces the held value in place at every alias count and answers the
+// receiver. No `mut` window ever hands out: the receiver is a shared
+// handle whose single-fiber domain, not its count, makes the whole
+// member call exclusive, so the store takes plain `self` and two
+// closures may capture one cell.
+/// The shared cell's member tier.
+impl[t] cell[t] {
+  /// The held value, copied out (a borrowed read, no claim).
+  fn get (self) -> t
+  /// Replaces the held value in place, answering the receiver.
+  fn set (self, move x: t) -> cell[t]
+}
+
 /// The 64-bit signed integer type.
 pub tag int
 /// The 64-bit IEEE float type.
@@ -1029,6 +1044,23 @@ pub struct ref[t]
 // keeps the cyclic-field refusal.
 /// The owning container for one heap-held value.
 pub struct box[t]
+
+// The shared mutable cell: one same-fiber shared-mutation word — no
+// channel's native call, parking discipline and receive protocol for one
+// counter, and no captured-`var` move. One Ref word behind one heap
+// object on the owning fiber's store, constructed by the type
+// application `cell[t](init)` over a `Copyable` payload: `c.get()`
+// copies the held value out (a borrowed read, no claim), `c.set(move x)`
+// replaces it in place at every alias count and answers the receiver.
+// The checker refuses assignment to a cell binding, a `mut` window over
+// the cell, and every place spelling that writes without a named call —
+// the handle copies, `set` writes. Fiber-confined permanently: a type
+// whose transitive mention carries a cell refuses at every cross-fiber
+// seam exactly as a reference does, and no sendable variant ever enters
+// (the VM's reference counting stays non-atomic and thread-confined).
+/// The shared mutable cell over one Copyable payload: `get` copies
+/// out, `set` replaces in place; confined to its owning fiber.
+pub struct cell[t]
 
 // The json value family, the typed face over the JSON grammar: one case
 // per grammar shape, the number split kept faithful (a token with a

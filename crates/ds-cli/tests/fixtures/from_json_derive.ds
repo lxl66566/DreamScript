@@ -29,7 +29,7 @@ fn doc (text: string) -> json {
 }
 
 #[derive(from_json)]
-struct cell { i: int, f: float, b: bool, s: string }
+struct cellrow { i: int, f: float, b: bool, s: string }
 
 #[derive(from_json)]
 struct inner { a: int }
@@ -73,9 +73,9 @@ enum bearing { plain, paired(int, int), named { label: string } }
 enum nothing { }
 
 fn cell_row (text: string) -> () {
-  const c = cell.from_json(doc(text))
+  const c = cellrow.from_json(doc(text))
   if c is parse_err { println("parse_err") } else {
-    println("cell ${c.i} ${c.f} ${c.b} ${c.s}")
+    println("cellrow ${c.i} ${c.f} ${c.b} ${c.s}")
   }
 }
 

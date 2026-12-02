@@ -1,0 +1,48 @@
+// purpose: the shared mutable `cell[t]` through `ds run`: one heap
+// object behind one Ref word constructed by the type application over a
+// Copyable payload, `get` copying the held value out, `set` replacing
+// it in place and answering the receiver, two closures capturing one
+// cell sharing the count through those calls (the mutable-upvalue
+// channel no captured `var` could spell: a second capture of the var
+// refuses DS3001, the cell capture copies the handle), and the handle
+// riding a parameter and a list element as one Ref word.
+
+// the shared counter over a parameter: the same-fiber domain makes the
+// whole member call exclusive without a `mut` window
+fn bump(c: cell[int]) -> int {
+  c.set(c.get() + 1)
+  c.get()
+}
+
+struct point {
+  x: int
+  y: int
+}
+
+fn main() -> int {
+  const c = cell[int](5)
+  println("init ${c.get()}")
+  c.set(c.get() + 1)
+  println("bumped ${c.get()} via ${bump(c)}")
+  // two closures capture one cell: each capture copies the handle, the
+  // store writes in place at every alias count, and the count shares
+  const inc = () => c.set(c.get() + 1)
+  const inc2 = () => c.set(c.get() + 1)
+  inc()
+  inc()
+  inc2()
+  println("shared ${c.get()}")
+  // the store answers the receiver: the chain reads the replaced value
+  println("chain ${c.set(41).get()}")
+  // the handle rides the ordinary value positions, aliasing the object
+  const xs = [c, cell[int](1)]
+  println("list ${xs[0].get()} ${xs[1].get()}")
+  xs[0].set(7)
+  println("aliased ${c.get()}")
+  // a record payload copies the same way
+  const p = cell[point](point { x: 1, y: 2 })
+  println("point ${p.get().x} ${p.get().y}")
+  p.set(point { x: 5, y: 6 })
+  println("moved ${p.get().x} ${p.get().y}")
+  0
+}

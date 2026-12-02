@@ -802,9 +802,9 @@ fn the_deadline_cuts_a_generic_impl_one_body_tail_loop() {
     let (status, stdout, stderr) = run_source(
         r#"trait goer { fn go(self, n: int) -> int }
 
-struct cell { v: int }
+struct cellrow { v: int }
 
-impl goer for cell {
+impl goer for cellrow {
   fn go(self, n: int) -> int {
     if n <= 0 { 0 } else { self.go(n - 1) }
   }
@@ -820,7 +820,7 @@ impl[t: goer] goer for wrap[t] {
 
 fn main() -> () {
   const r = timeout(200000000) {
-    const w: wrap[wrap[cell]] = wrap { inner: wrap { inner: cell { v: 0 } } }
+    const w: wrap[wrap[cellrow]] = wrap { inner: wrap { inner: cellrow { v: 0 } } }
     const v = w.go(0)
     v
   }.err((e) => -1)
