@@ -100,13 +100,14 @@ struct Closure {
     func: FuncRef,
     /// The capture block: the moved-in binding words.
     captures: Vec<Value>,
-    /// A captured deinit-carrying value's hook fact: code identity
-    /// beside the capture block, no count and no ledger row. The
-    /// closure's death cascade fires it, releasing the captured edge
-    /// counts after the hook returns; the capture block is then the
-    /// hook's whole argument span. `None` for a closure whose captures
+    /// The captured deinit-carrying values' hook facts: code identity
+    /// beside the capture block, one fact per captured claim in capture
+    /// order, no count and no ledger row. The closure's death cascade
+    /// fires every fact, its held edge counts releasing after the last
+    /// hook returns; each fact's window stages its claim's own words
+    /// inside the capture block. Empty for a closure whose captures
     /// carry no claim.
-    hook: Option<ChanHook>,
+    hooks: Vec<ChanHook>,
 }
 
 /// A string object's live payload: the text plus the char-boundary map
@@ -248,14 +249,16 @@ pub(crate) struct ChanHook {
     /// The hook's function-table index in the sending module.
     pub(crate) func: u32,
     /// The payload span's word count (the fire's staleness gate; a
-    /// guarded fact stages the hook's arguments from its member window
-    /// alone).
+    /// guarded or windowed fact stages the hook's arguments from its
+    /// window alone).
     pub(crate) width: u8,
-    /// The guarded fact's member band: one member per union nesting level
-    /// the claim crosses, so the fire doors test every level's tag word
-    /// and stage the hook's arguments from the innermost member's own
-    /// words. `None` names a flat fact — the whole payload span is the
-    /// hook's arguments and no guard fires.
+    /// The fact's guard band: one member per union nesting level the
+    /// claim crosses, so the fire doors test every level's tag word and
+    /// stage the hook's arguments from the innermost member's own words.
+    /// `None` names a fact whose arguments are the whole payload span; a
+    /// band with no member names a flat fact's window inside a wider span
+    /// (a captured claim beside sibling captures) — no tag test, the
+    /// window alone.
     pub(crate) guard: Option<HookGuard>,
 }
 
@@ -263,7 +266,7 @@ pub(crate) struct ChanHook {
 /// union nesting level the claim crosses, outermost first, plus the hook's
 /// argument window inside the payload span (its offset plus width — the
 /// claim's own words, staged while the payload spans the whole
-/// tag-plus-region chain).
+/// tag-plus-region chain). An empty band carries the window alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HookGuard {
     /// The deinit members' tag ids beside the payload word index holding
@@ -278,18 +281,27 @@ pub(crate) struct HookGuard {
 impl HookGuard {
     /// The band's member count the window word declares: its spare byte
     /// holds the count minus one, so the single-member stamp stays the
-    /// width it was minted at. `None` names a mis-packed staging.
+    /// width it was minted at. The byte's top value names a band with no
+    /// member — a flat fact's window, the claim's own words inside a wider
+    /// payload span; no guard band mints it, one tag word per union nesting
+    /// level capping the band under that count. `None` names a mis-packed
+    /// staging.
     pub(crate) fn members_in(window: i64) -> Option<usize> {
         if !(0..=0xff_ffff).contains(&window) {
             return None;
         }
-        Some(usize::try_from((window >> 16) & 0xff).ok()? + 1)
+        let count = (window >> 16) & i64::from(u8::MAX);
+        if count == i64::from(u8::MAX) {
+            return Some(0);
+        }
+        Some(usize::try_from(count).ok()? + 1)
     }
 
     /// Decodes the stamp's band: one packed word per member (the tag
     /// with the payload word holding it, outermost first) then the
     /// window word (offset, width, and the member count's spare byte).
-    /// `None` names a mis-packed staging (a value outside the two bytes).
+    /// An empty band is a flat fact's window. `None` names a mis-packed
+    /// staging (a value outside the two bytes).
     pub(crate) fn decode(members: &[i64], window: i64) -> Option<Self> {
         let byte =
             |word: i64, shift: u32| -> Option<u8> { u8::try_from((word >> shift) & 0xff).ok() };
@@ -316,7 +328,8 @@ impl ChanHook {
     /// The hook's argument words inside `words`, or `None` when a guarded
     /// fact's member test misses: any level's tag word holds another arm
     /// (the error member), so no hook fires and the held edge counts
-    /// release alone. A flat fact answers the whole span.
+    /// release alone. A fact without a guard answers the whole span; an
+    /// empty band answers its window.
     pub(crate) fn member_args<'a>(&self, words: &'a [Value]) -> Option<&'a [Value]> {
         let Some(guard) = &self.guard else {
             return Some(words);

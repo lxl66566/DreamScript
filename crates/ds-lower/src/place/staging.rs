@@ -140,6 +140,14 @@ impl Placement {
     /// handing dups instead and the frame keeps its count for that
     /// window's flush.
     pub(crate) fn staged_local(&mut self, code: &mut Vec<Op>, src: u8) {
+        // a borrow parameter never carries the claim: a word anchoring
+        // this frame's claim keeps its entry (its hook fires at the
+        // owner's death) and the callee's counted parameter gets its own
+        // count — forwarding the entry here lost the hook
+        if self.has_claim(src) {
+            self.emit_inc(code, src);
+            return;
+        }
         if self.owned.contains_key(&src) {
             if self.dies_at(src) && self.enclosing_window_reads(src) {
                 self.emit_inc(code, src);

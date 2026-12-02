@@ -8,6 +8,7 @@
 //! are still alive; drops stay in ascending slot order); the refusal
 //! probes pin the positions a deinit value cannot inhabit yet.
 
+use ds_abi::uop::{Inst, Uop};
 use ds_check::analyze;
 use ds_diag::{Files, human};
 use ds_lower::lower;
@@ -23,6 +24,10 @@ const ATOMS: &str = concat!(
     "struct list[t]\n",
     "extern fn list_new[t] () -> list[t]\n",
     "extern fn list_push[t] (xs: mut list[t], x: t) -> ()\n",
+    "extern fn list_set[t] (xs: mut list[t], i: int, x: t) -> ()\n",
+    "extern fn list_insert[t] (xs: mut list[t], i: int, x: t) -> ()\n",
+    "struct map[k, v]\n",
+    "extern fn map_set[k, v] (m: mut map[k, v], key: k, value: v) -> ()\n",
     "extern fn println (msg: string) -> ()\n",
 );
 
@@ -466,13 +471,14 @@ fn a_scope_end_closure_fires_its_captured_hook() {
     );
 }
 
-/// A captured deinit value beside a sibling capture refuses: the flat
-/// hook fact's arguments are the capture block's whole span, and a
-/// captured value's own window inside a block with other bindings needs
-/// the flat stamp's window word.
+/// A deinit capture beside a scalar sibling fires its hook once: the
+/// flat stamp carries the claim's own window, so the fire stages the
+/// captured value's words alone and the sibling rides the block
+/// untouched.
 #[test]
-fn a_closure_capture_beside_a_sibling_capture_refuses() {
-    refused(
+fn a_closure_capture_beside_a_sibling_capture_fires_its_own_hook() {
+    acceptance(
+        "deinit_closure_sibling",
         &source(concat!(
             "fn main() -> int {\n",
             "  const a = 2\n",
@@ -482,27 +488,348 @@ fn a_closure_capture_beside_a_sibling_capture_refuses() {
             "  0\n",
             "}\n",
         )),
-        "a lambda capturing a deinit value beside other captures",
+        Value::I64(0),
+        b"dying 3\n5\n",
     );
 }
 
-/// A lambda capturing several claims refuses: the closure's hook fact
-/// names one claim, so each captured value carrying several needs one
-/// fact per claim.
+/// Two sibling captures beside the claim leave them untouched: the
+/// window names the claim's words alone, the hook fires once, and the
+/// string sibling's count releases with the closure object's death (the
+/// heap-empty acceptance).
 #[test]
-fn a_closure_capturing_two_claims_refuses() {
-    refused(
+fn a_closure_capture_beside_two_sibling_captures_fires_its_own_hook() {
+    acceptance(
+        "deinit_closure_siblings",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const s = \"alpha\"\n",
+            "  const a = 2\n",
+            "  const r = res { id: 3 }\n",
+            "  const f = () => {\n",
+            "    println(s)\n",
+            "    a + r.id\n",
+            "  }\n",
+            "  println(\"${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"alpha\ndying 3\n5\n",
+    );
+}
+
+/// A windowed claim whose own span carries a `Ref` word fires and
+/// releases it beside the sibling: the fire's argument hand-off rides the
+/// door and the window's words alone reach the hook, so the sibling's
+/// count and the label both release at the object's death (the heap-empty
+/// acceptance).
+#[test]
+fn a_windowed_capture_with_a_ref_word_fires_and_drains() {
+    let source = format!(
+        "{ATOMS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit {{ println(\"bye \
+         ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  const a = 2\n  const n = named {{ \
+         label: \"alpha\", id: 4 }}\n  const f = () => a + n.id\n  println(\"read ${{f()}}\")\n  \
+         0\n}}\n"
+    );
+    acceptance(
+        "deinit_closure_window_ref_word",
+        &source,
+        Value::I64(0),
+        b"bye alpha\nread 6\n",
+    );
+}
+
+/// A nested claim inside the captured value windows at its own word: the
+/// enclosing struct's sibling field drains with the object while the hook
+/// stages the inner value alone.
+#[test]
+fn a_windowed_capture_windows_a_nested_claim() {
+    let source = format!(
+        "{ATOMS}{RES}struct wrap: ~Copyable {{\n  note: string\n  inner: res\n}}\n\nfn main() -> \
+         int {{\n  const a = 2\n  const w = wrap {{ note: \"alpha\", inner: res {{ id: 3 }} }}\n  \
+         const f = () => a + w.inner.id\n  println(\"${{f()}}\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_closure_nested_window",
+        &source,
+        Value::I64(0),
+        b"dying 3\n5\n",
+    );
+}
+
+/// The flat fact's staging words: a claim whose span is the whole capture
+/// block stages the two-word stamp it always staged, while a sibling
+/// capture widens the block and the fact stages its window word ahead of
+/// the index under the guarded tag's empty band.
+#[test]
+fn the_flat_capture_stamp_gains_a_window_word_only_beside_a_sibling() {
+    let single = source(concat!(
+        "fn main() -> int {\n",
+        "  const r = res { id: 3 }\n",
+        "  const f = () => r.id\n",
+        "  println(\"${f()}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    let sibling = source(concat!(
+        "fn main() -> int {\n",
+        "  const r = res { id: 3 }\n",
+        "  const a = 2\n",
+        "  const f = () => r.id + a\n",
+        "  println(\"${f()}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    for (src, captures, tag, window) in [
+        // the single capture: one capture word and the stamp's index and
+        // tag, exactly the bytes the whole-block claim always staged
+        (&single, 3, ds_abi::native::HOOK_STAMP, None),
+        // the sibling widens the block past the claim's span (the claim
+        // first, the scalar second): two capture words, then the window
+        // word witnessing the claim's own offset and width
+        (
+            &sibling,
+            5,
+            ds_abi::native::HOOK_STAMP_GUARDED,
+            Some(i64::from(1) << 8 | i64::from(u8::MAX) << 16),
+        ),
+    ] {
+        let mut files = Files::new();
+        let id = files.add_source("closure_stamp.ds", src);
+        let asts = [parse(&files, id).expect("the probe parses")];
+        let analyzed = analyze(&files, &asts);
+        assert!(
+            analyzed.checked.diags.is_empty(),
+            "the probe checks clean: {}",
+            analyzed
+                .checked
+                .diags
+                .iter()
+                .map(|diag| human(diag, &files))
+                .collect::<String>()
+        );
+        let lowered = lower(
+            "closure_stamp",
+            Hash128::compute(src.as_bytes()),
+            &asts,
+            &analyzed,
+        )
+        .expect("the capture lowers");
+        let bytes = write(lowered.module());
+        let module = read(&bytes).expect("the module round-trips");
+        let main = &module.functions()
+            [lowered.function_index("main").expect("the entry planned") as usize];
+        let body = main
+            .code()
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(pc, word)| {
+                let pc = u32::try_from(pc).expect("the body fits the pc space");
+                Inst::decode(pc, word).expect("the body decodes")
+            })
+            .collect::<Vec<_>>();
+        let built = body
+            .iter()
+            .position(|inst| matches!(inst, Inst::Uop(Uop::ClosureNew { .. })))
+            .expect("the closure construction is staged");
+        let Inst::Uop(Uop::ClosureNew { n, .. }) = body[built] else {
+            unreachable!("the position names the construction")
+        };
+        assert_eq!(n, captures, "the staged capture count ({src})");
+        let Inst::Uop(Uop::TagNew { tag: stamp, .. }) = body[built - 1] else {
+            panic!("the stamp tag is the last staged word ({src})")
+        };
+        assert_eq!(stamp, tag, "the stamp tag ({src})");
+        let Some(window) = window else {
+            continue;
+        };
+        let Inst::Uop(Uop::Kimm { kidx, .. }) = body[built - 3] else {
+            panic!("the window word stands ahead of the index ({src})")
+        };
+        assert_eq!(
+            main.constants()[usize::from(kidx.0)],
+            ds_mod::Constant::I64(window),
+            "the window word names the claim's own offset and width ({src})"
+        );
+        assert!(
+            matches!(body[built - 2], Inst::Uop(Uop::Kimm { .. })),
+            "the index word stands directly ahead of the stamp ({src})"
+        );
+    }
+}
+
+/// A lambda capturing several claims fires every claim's hook at the
+/// closure's death: one fact per claim trails the capture block in
+/// capture order, so the object's cascade fires the first capture's hook
+/// then the second's, however many calls the body takes, and the heap
+/// drains.
+#[test]
+fn a_closure_capturing_two_claims_fires_each_hook_once() {
+    acceptance(
+        "deinit_closure_two_claims",
         &source(concat!(
             "fn main() -> int {\n",
             "  const a = res { id: 1 }\n",
             "  const b = res { id: 2 }\n",
-            "  const f = () => (a, b)\n",
-            "  println(\"built\")\n",
+            "  const f = () => a.id + b.id\n",
+            "  println(\"read ${f()} ${f()}\")\n",
             "  0\n",
             "}\n",
         )),
-        "a lambda capturing several deinit claims",
+        Value::I64(0),
+        b"dying 1\ndying 2\nread 3 3\n",
     );
+}
+
+/// The repeated facts name their own windows: a scalar sibling capture
+/// rides the block untouched while the two captured claims fire their
+/// hooks alone, in capture order.
+#[test]
+fn a_closure_capturing_two_claims_beside_a_sibling_fires_each_hook() {
+    acceptance(
+        "deinit_closure_two_claims_sibling",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const a = 2\n",
+            "  const r = res { id: 3 }\n",
+            "  const b = res { id: 4 }\n",
+            "  const f = () => a + r.id + b.id\n",
+            "  println(\"read ${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 3\ndying 4\nread 9\n",
+    );
+}
+
+/// Two captured claims each carrying a `Ref` word fire and release the
+/// block's counts once: the last fact's fire releases every captured
+/// edge count, so both labels live through both hooks and the heap
+/// drains.
+#[test]
+fn a_closure_capturing_two_claims_with_ref_words_drains() {
+    let source = format!(
+        "{ATOMS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit {{ println(\"bye \
+         ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  const n = named {{ label: \"alpha\", \
+         id: 1 }}\n  const m = named {{ label: \"beta\", id: 2 }}\n  const f = () => n.id + \
+         m.id\n  println(\"read ${{f()}}\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_closure_two_claims_ref_words",
+        &source,
+        Value::I64(0),
+        b"bye alpha\nbye beta\nread 3\n",
+    );
+}
+
+/// A guarded claim beside a flat claim composes: the guarded fact's member
+/// word selects the arm the captured union holds, so the handle arm fires
+/// both hooks in capture order and the error arm fires the flat claim
+/// alone, each run draining the heap.
+#[test]
+fn a_guarded_capture_beside_a_flat_claim_fires_on_its_own_arm() {
+    let guarded = |arm: &str| {
+        source(&format!(
+            "fn main() -> int {{\n  const x: res | oops = {arm}\n  const y = res {{ id: 5 }}\n  \
+             const f = () => match x {{\n    res {{ id }} => id,\n    oops => 0,\n  }} + y.id\n  \
+             println(\"read ${{f()}}\")\n  0\n}}\n"
+        ))
+    };
+    for (arm, stdout) in [
+        ("res { id: 4 }", b"dying 4\ndying 5\nread 9\n".as_slice()),
+        ("oops", b"dying 5\nread 5\n".as_slice()),
+    ] {
+        let (vm, got) = run_source("deinit_closure_guard_beside_flat", &guarded(arm));
+        assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+        assert_eq!(vm.captured_output(), stdout, "the golden stdout ({arm})");
+        assert!(
+            vm.objects().is_empty(),
+            "the heap drains ({} live, {arm})",
+            vm.objects().len()
+        );
+    }
+}
+
+/// The capture block carries one stamp pair per captured claim, in
+/// capture order: two windowed facts trail the two capture words, the
+/// second claim's window naming the block's second word.
+#[test]
+fn the_capture_stamp_repeats_per_claim() {
+    let src = source(concat!(
+        "fn main() -> int {\n",
+        "  const a = res { id: 1 }\n",
+        "  const b = res { id: 2 }\n",
+        "  const f = () => a.id + b.id\n",
+        "  println(\"${f()}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    let mut files = Files::new();
+    let id = files.add_source("closure_stamps.ds", &src);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the probe checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lowered = lower(
+        "closure_stamps",
+        Hash128::compute(src.as_bytes()),
+        &asts,
+        &analyzed,
+    )
+    .expect("the captures lower");
+    let bytes = write(lowered.module());
+    let module = read(&bytes).expect("the module round-trips");
+    let main =
+        &module.functions()[lowered.function_index("main").expect("the entry planned") as usize];
+    let body = main
+        .code()
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(pc, word)| {
+            let pc = u32::try_from(pc).expect("the body fits the pc space");
+            Inst::decode(pc, word).expect("the body decodes")
+        })
+        .collect::<Vec<_>>();
+    let built = body
+        .iter()
+        .position(|inst| matches!(inst, Inst::Uop(Uop::ClosureNew { .. })))
+        .expect("the closure construction is staged");
+    let Inst::Uop(Uop::ClosureNew { n, .. }) = body[built] else {
+        unreachable!("the position names the construction")
+    };
+    assert_eq!(n, 8, "two capture words and two three-word facts");
+    // the facts trail the block in capture order: the last stamp is the
+    // second claim's, the one four words ahead the first's
+    for (stamp, window, offset) in [(built - 1, built - 3, 1_i64), (built - 4, built - 6, 0_i64)] {
+        let Inst::Uop(Uop::TagNew { tag, .. }) = body[stamp] else {
+            panic!("the fact's stamp tag is its last staged word")
+        };
+        assert_eq!(
+            tag,
+            ds_abi::native::HOOK_STAMP_GUARDED,
+            "the flat windowed stamp"
+        );
+        let Inst::Uop(Uop::Kimm { kidx, .. }) = body[window] else {
+            panic!("the window word stands ahead of the index")
+        };
+        assert_eq!(
+            main.constants()[usize::from(kidx.0)],
+            ds_mod::Constant::I64(offset | (i64::from(1) << 8) | (i64::from(u8::MAX) << 16)),
+            "the fact's window names its claim's own word"
+        );
+    }
 }
 
 /// A deinit value in a union payload fires its hook on the arm it was
@@ -837,6 +1164,71 @@ fn a_deinit_value_staged_into_a_native_call_refuses() {
         )),
         "a deinit-carrying element's hook has no claim inside the list's edge retention",
     );
+}
+
+/// Every other collection element door refuses the same seam today: the
+/// list literal, the two element stores, the map's value and the
+/// iteration binder each name the collection's edge retention, so a
+/// landing lifts them together with the per-slot hook fact.
+#[test]
+fn a_deinit_element_refuses_at_every_collection_door() {
+    for (body, needle) in [
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  const r = res { id: 3 }\n",
+                "  const xs = [r]\n",
+                "  0\n",
+                "}\n",
+            ),
+            "a deinit-carrying element's hook has no claim inside the list's edge retention",
+        ),
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  var xs = list[res]()\n",
+                "  const r = res { id: 3 }\n",
+                "  xs.list_set(0, r)\n",
+                "  0\n",
+                "}\n",
+            ),
+            "a deinit-carrying element's hook has no claim inside the list's edge retention",
+        ),
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  var xs = list[res]()\n",
+                "  const r = res { id: 3 }\n",
+                "  xs.list_insert(0, r)\n",
+                "  0\n",
+                "}\n",
+            ),
+            "a deinit-carrying element's hook has no claim inside the list's edge retention",
+        ),
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  var m = map[string, res]()\n",
+                "  const r = res { id: 3 }\n",
+                "  m.map_set(\"k\", r)\n",
+                "  0\n",
+                "}\n",
+            ),
+            "a deinit-carrying element's hook has no claim inside the list's edge retention",
+        ),
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  const xs = list[res]()\n",
+                "  for x in xs { println(\"${x.id}\") }\n",
+                "  0\n",
+                "}\n",
+            ),
+            "the iteration binder would own a claim the list's edge retention cannot honor",
+        ),
+    ] {
+        refused(&source(body), needle);
+    }
 }
 
 /// The just-inside of the native-argument refusal: a trait dispatch
@@ -3057,49 +3449,75 @@ fn a_cut_payloaded_error_arm_fires_nothing() {
     );
 }
 
+/// A borrowed union parameter over an unnamed temporary: the temporary
+/// keeps its own claim (a borrow parameter never carries it), so the
+/// handle arm's hook fires at the temporary's death while the callee
+/// reads the member. The claim's anchor word is also the member's first
+/// payload word, so the argument's staging must not forward that entry
+/// to the callee.
 #[test]
-fn zz_var_match_store_probe() {
-    let mat = "  match v {\n    named { id } => println(\"v=${id}\")\n    timeout =>                println(\"vt\")\n    other { code, msg } => println(\"vo=${code} ${msg}\")\n                 }\n";
-    let cases = [
-        (
-            "zzA",
-            format!("  var v: named | err = pick(8)\n  v = pick(0)\n{mat}  v = pick(9)\n"),
-        ),
-        (
-            "zzB",
-            format!(
-                "  var v: named | err = pick(8)\n  v = err::other(code: 0, msg: \"zero\")\n{mat}  \
-                 v =                  pick(9)\n"
-            ),
-        ),
-        (
-            "zzC",
-            format!(
-                "  var v: named | err = named {{ label: \"a\", id: 8 }}\n  v = pick(0)\n{mat}  v \
-                 =                  named {{ label: \"b\", id: 9 }}\n"
-            ),
-        ),
-        (
-            "zzD",
-            "  var v: named | err = pick(8)\n  v = pick(0)\n  v = pick(9)\n".to_owned(),
-        ),
-        (
-            "zzE",
-            "  var v: named | err = pick(8)\n  v = pick(0)\n  match v {\n    named { label, id } \
-             => println(\"v=${label} ${id}\")\n    timeout => println(\"vt\")\n    other { code, \
-             msg } => println(\"vo=${code} ${msg}\")\n  }\n  v = pick(9)\n"
-                .to_owned(),
-        ),
-    ];
-    for (name, body) in cases {
-        let src = format!("{ATOMS}{RES}{PAYLOADED_ERR}fn main() -> int {{\n")
-            + &body
-            + "  println(\"built\")\n  0\n}\n";
-        let (vm, got) = run_source(name, &src);
-        eprintln!(
-            "{name}: got={got:?} stdout={:?} live={}",
-            String::from_utf8_lossy(vm.captured_output()),
-            vm.objects().len()
-        );
-    }
+fn a_borrowed_union_parameter_fires_the_handle_arm() {
+    let source = format!(
+        "{ATOMS}{RES}{PAYLOADED_ERR}fn look(u: named | err) -> int {{\n  match u {{\n    named {{ \
+         id }} => id\n    timeout => 0\n    other {{ code, msg }} => code\n  }}\n}}\n\nfn main() \
+         -> int {{\n  println(\"a=${{look(pick(7))}}\")\n  println(\"b=${{look(pick(0))}}\")\n  \
+         0\n}}\n"
+    );
+    acceptance(
+        "borrowed_union_param",
+        &source,
+        Value::I64(0),
+        b"a=7\nb=7\nbye live 7\n",
+    );
+}
+
+/// A `var` union re-store after a `match` over the same var: the match
+/// arm binds the handle's `Ref` field, which marks the member's first
+/// payload word as its own borrow — the very word the member claim
+/// anchors. The incoming handle's claim must still register at the
+/// store, so its hook fires once at the slot's death and its `label`
+/// drains.
+#[test]
+fn a_var_union_restore_after_a_match_fires_the_incoming_hook() {
+    let source = format!(
+        "{ATOMS}{RES}{PAYLOADED_ERR}fn main() -> int {{\n  var v: named | err = pick(7)\n  match \
+         v {{\n    named {{ label, id }} => println(\"v=${{label}} ${{id}}\")\n    timeout => \
+         println(\"vt\")\n    other {{ code, msg }} => println(\"vo=${{code}} ${{msg}}\")\n  }}\n  \
+         v = pick(9)\n  println(\"built\")\n  0\n}}\n"
+    );
+    acceptance(
+        "var_union_restore",
+        &source,
+        Value::I64(0),
+        b"v=live 7\nbye live 7\nbuilt\nbye live 9\n",
+    );
+}
+
+/// The same re-store over a bare `res | oops` union: no `Ref` payload
+/// word rides the arm binder, and the incoming hook still fires at the
+/// slot's death.
+#[test]
+fn a_var_union_restore_over_a_bare_union_fires_the_incoming_hook() {
+    let source = source(concat!(
+        "fn pick(n: int) -> res | oops {\n",
+        "  if n > 0 { res { id: n } } else { oops }\n",
+        "}\n",
+        "\n",
+        "fn main() -> int {\n",
+        "  var v: res | oops = pick(7)\n",
+        "  match v {\n",
+        "    res { id } => println(\"v=${id}\")\n",
+        "    oops => println(\"vo\")\n",
+        "  }\n",
+        "  v = pick(9)\n",
+        "  println(\"built\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    acceptance(
+        "var_bare_union_restore",
+        &source,
+        Value::I64(0),
+        b"v=7\ndying 7\nbuilt\ndying 9\n",
+    );
 }

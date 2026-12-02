@@ -18,9 +18,11 @@ pub const HOOK_STAMP: u8 = u8::MAX - 1;
 /// crosses, outermost first, then the window word holding the hook's argument window beside the
 /// band's member count) riding the words before the function-index word, which keeps its position
 /// directly ahead of the stamp. The window word's spare byte holds the count minus one, so a
-/// single-member band stages the pair the stamp was minted at. The fire doors test every level's
-/// tag word before firing: a payload staged on another arm (the error member) fires nothing and
-/// releases its held counts alone.
+/// single-member band stages the pair the stamp was minted at; its top value names a band with no
+/// member, the flat fact whose arguments are its own window inside a wider span (a captured claim
+/// beside sibling captures), so the window word stands alone ahead of the index. The fire doors
+/// test every level's tag word before firing: a payload staged on another arm (the error member)
+/// fires nothing and releases its held counts alone.
 pub const HOOK_STAMP_GUARDED: u8 = u8::MAX - 2;
 /// The shared cell's mint marker: the leading word of a `cell[t](v)` staging, naming the
 /// fiber-confined flavor `box_new` allocates. It reuses the guarded stamp's discriminant because

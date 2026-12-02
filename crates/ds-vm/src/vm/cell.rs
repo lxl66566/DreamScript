@@ -103,21 +103,18 @@ impl Vm {
     }
 }
 
-/// Strips the trailing hook-fact stamp off a staged span: the last word
+/// Strips one trailing hook-fact stamp off a staged span: the last word
 /// the stamp tag names the fact (the `$deinit` function-table index
-/// riding the word before it), the calling frame's version row and
-/// module id minting the fact. A guarded stamp carries its guard band
+/// riding the word before it). A guarded stamp carries its guard band
 /// ahead of the index — one packed member word per union nesting level
 /// (outermost first), then the window word holding the hook's argument
-/// window and the band's member count — decoded exactly the channel
-/// send's mint. A span without the stamp stages no fact — the stamp's
+/// window and the band's member count; a band with no member is a flat
+/// fact windowed inside a wider span. Decoded exactly the channel send's
+/// mint. A span without a trailing stamp stages no fact — the stamp's
 /// values are reserved platform discriminants no user tag mints, so the
-/// last staged word decides the staging's shape.
-pub(super) fn take_hook_stamp(
-    words: &mut Vec<Value>,
-    version: VersionIdx,
-    module: u32,
-) -> Result<Option<ChanHook>, Trap> {
+/// last staged word decides the staging's shape. The fact's width is the
+/// caller's read of what the strip leaves behind.
+fn strip_hook_stamp(words: &mut Vec<Value>) -> Result<Option<(u32, Option<HookGuard>)>, Trap> {
     let Some(Value::Tag(tag)) = words.last().copied() else {
         return Ok(None);
     };
@@ -147,6 +144,20 @@ pub(super) fn take_hook_stamp(
         None
     };
     let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+    Ok(Some((func, guard)))
+}
+
+/// Strips the trailing hook-fact stamp off a staged span, answering the
+/// fact the calling frame's version row and module id mint: the owning
+/// container's construction and store stages one fact.
+pub(super) fn take_hook_stamp(
+    words: &mut Vec<Value>,
+    version: VersionIdx,
+    module: u32,
+) -> Result<Option<ChanHook>, Trap> {
+    let Some((func, guard)) = strip_hook_stamp(words)? else {
+        return Ok(None);
+    };
     let width = u8::try_from(words.len()).map_err(|_| Trap::UnknownObject { obj: 0 })?;
     Ok(Some(ChanHook {
         version,
@@ -155,6 +166,35 @@ pub(super) fn take_hook_stamp(
         width,
         guard,
     }))
+}
+
+/// Enumerates every trailing hook fact a staged span carries, in the
+/// order the mint staged them: the closure object's capture block stages
+/// one fact per captured claim, each trailing the block, so the last
+/// staged word decides whether another fact stands ahead of the one the
+/// strip just took. Every fact's width is the span the strip leaves, the
+/// fire door's staleness gate.
+pub(super) fn take_hook_stamps(
+    words: &mut Vec<Value>,
+    version: VersionIdx,
+    module: u32,
+) -> Result<Vec<ChanHook>, Trap> {
+    let mut facts = Vec::new();
+    while let Some((func, guard)) = strip_hook_stamp(words)? {
+        facts.push((func, guard));
+    }
+    let width = u8::try_from(words.len()).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+    facts.reverse();
+    Ok(facts
+        .into_iter()
+        .map(|(func, guard)| ChanHook {
+            version,
+            module,
+            func,
+            width,
+            guard,
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -201,5 +241,66 @@ mod tests {
         assert_eq!(guard.members, vec![(4, 0), (7, 1)]);
         assert_eq!((guard.span, guard.width), (2, 1));
         assert_eq!(hook.width, 0, "no payload word stands before the band");
+    }
+
+    /// A flat fact inside a wider span stages its window word and the
+    /// index with no member word, the spare byte's top value naming the
+    /// empty band: the fire stages the window's own words while the span
+    /// stays the staleness gate's whole count.
+    #[test]
+    fn a_windowed_flat_stamp_decodes_its_window() {
+        let mut words = vec![
+            Value::I64(7),
+            Value::I64(9),
+            Value::I64(11),
+            Value::I64(i64::from(1) | (i64::from(1) << 8) | (i64::from(u8::MAX) << 16)),
+            Value::I64(3),
+            Value::Tag(HOOK_STAMP_GUARDED),
+        ];
+        let hook = take_hook_stamp(&mut words, VersionIdx(0), 0)
+            .expect("the stamp decodes")
+            .expect("the stamp names a fact");
+        assert_eq!(hook.func, 3);
+        assert_eq!(hook.width, 3, "the whole span the stamp stripped off");
+        let guard = hook.guard.clone().expect("a windowed fact carries a band");
+        assert_eq!(guard.members, Vec::new(), "no tag test");
+        assert_eq!((guard.span, guard.width), (1, 1));
+        assert_eq!(
+            hook.member_args(&words),
+            Some([Value::I64(9)].as_slice()),
+            "the hook's arguments are the window alone"
+        );
+    }
+
+    /// The closure's capture block stages one fact per claim: the
+    /// enumerating door strips every trailing stamp and answers the facts
+    /// in capture order, each width the block the strip leaves.
+    #[test]
+    fn the_capture_stamps_enumerate_every_claim() {
+        let mut words = vec![
+            Value::I64(7),
+            Value::I64(9),
+            Value::I64(i64::from(0) | (i64::from(1) << 8) | (i64::from(u8::MAX) << 16)),
+            Value::I64(3),
+            Value::Tag(HOOK_STAMP_GUARDED),
+            Value::I64(i64::from(1) | (i64::from(1) << 8) | (i64::from(u8::MAX) << 16)),
+            Value::I64(4),
+            Value::Tag(HOOK_STAMP_GUARDED),
+        ];
+        let hooks = take_hook_stamps(&mut words, VersionIdx(0), 0).expect("the stamps decode");
+        assert_eq!(
+            words,
+            [Value::I64(7), Value::I64(9)],
+            "two capture words remain"
+        );
+        assert_eq!(hooks.len(), 2, "one fact per claim");
+        assert_eq!((hooks[0].func, hooks[1].func), (3, 4), "capture order");
+        assert_eq!(hooks[0].width, 2, "each fact's span is the stripped block");
+        assert_eq!(hooks[1].width, 2);
+        assert_eq!(
+            hooks[1].member_args(&words),
+            Some([Value::I64(9)].as_slice()),
+            "the second claim's window names the block's second word"
+        );
     }
 }

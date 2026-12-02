@@ -458,29 +458,43 @@ impl Objects {
                 },
                 Object::Closure(closure) => {
                     // a fact-carrying closure holds its capture block back
-                    // from the plain dec: the captured value's hook fires
+                    // from the plain dec: the captured values' hooks fire
                     // under a hosted drive the cascade cannot host, the
-                    // fire releasing the block's captured edge counts after
-                    // the hook returns. The fact-free closure decs exactly
-                    // as before.
-                    match std::mem::take(&mut closure.hook) {
-                        Some(hook) => {
-                            let words = std::mem::take(&mut closure.captures);
-                            let mut held: Vec<Value> = words
-                                .iter()
-                                .filter(|word| matches!(word, Value::Ref(_)))
-                                .copied()
-                                .collect();
-                            retain_surviving_held(&mut held, collected);
+                    // fires releasing the block's captured edge counts after
+                    // the last hook returns. The fact-free closure decs
+                    // exactly as before.
+                    let hooks = std::mem::take(&mut closure.hooks);
+                    if hooks.is_empty() {
+                        std::mem::take(&mut closure.captures)
+                    } else {
+                        let mut words = std::mem::take(&mut closure.captures);
+                        let mut held: Vec<Value> = words
+                            .iter()
+                            .filter(|word| matches!(word, Value::Ref(_)))
+                            .copied()
+                            .collect();
+                        retain_surviving_held(&mut held, collected);
+                        let last = hooks.len() - 1;
+                        for (index, hook) in hooks.into_iter().enumerate() {
+                            // every fact reads the same block for its own
+                            // window: only the last fire releases the
+                            // block's counts, so no earlier hook borrows
+                            // a word the drive already dropped
+                            let span = if index == last {
+                                std::mem::take(&mut words)
+                            } else {
+                                words.clone()
+                            };
+                            let release =
+                                if index == last { std::mem::take(&mut held) } else { Vec::new() };
                             self.fires.push(ChanFire {
                                 hook,
-                                words,
-                                held,
+                                words: span,
+                                held: release,
                                 collected: collected.is_some(),
                             });
-                            Vec::new()
-                        },
-                        None => std::mem::take(&mut closure.captures),
+                        }
+                        Vec::new()
                     }
                 },
                 Object::Cell(data) => {
@@ -762,22 +776,23 @@ impl Objects {
     /// as-is: a moved-in `Ref` word keeps its count — the object owns it
     /// now — while copyable words are plain copies.
     pub fn alloc_closure(&mut self, func: FuncRef, captures: Vec<Value>) -> u32 {
-        self.alloc_closure_hooked(func, captures, None)
+        self.alloc_closure_hooked(func, captures, Vec::new())
     }
 
     /// [`alloc_closure`](Self::alloc_closure) with the captured
-    /// deinit-carrying value's hook fact: the fact fires at the object's
-    /// death cascade, its argument span the capture block.
+    /// deinit-carrying values' hook facts, one per claim in capture order:
+    /// every fact fires at the object's death cascade, its own window
+    /// naming its claim's words inside the capture block.
     pub(crate) fn alloc_closure_hooked(
         &mut self,
         func: FuncRef,
         captures: Vec<Value>,
-        hook: Option<ChanHook>,
+        hooks: Vec<ChanHook>,
     ) -> u32 {
         self.alloc(Object::Closure(Closure {
             func,
             captures,
-            hook,
+            hooks,
         }))
     }
 

@@ -124,8 +124,15 @@ impl Placement {
     /// firing the hook once.
     pub(crate) fn bound_borrowed(&mut self, binder: Span, base: u8, words: &[u8]) {
         // borrowed registrations never anchor this frame's claim, so the
-        // drop seam must not find them: an alias's death is its owner's
-        self.borrowed.insert(base);
+        // drop seam must not find them: an alias's death is its owner's.
+        // A word inside a claim this frame owns is that value's interior
+        // (a union member's first payload word is also its claim's
+        // anchor), so it stays anchorable or a later store re-arming the
+        // claim at that word would find it borrowed and skip the
+        // registration
+        if self.claim_base_of(base).is_none() {
+            self.borrowed.insert(base);
+        }
         self.bound(binder, words);
     }
 

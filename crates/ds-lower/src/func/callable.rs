@@ -149,41 +149,41 @@ impl FnLower<'_, '_, '_> {
         // A captured deinit value's hook fact stages beside the capture
         // block under the stamp pair the owning container mints: the
         // object's death cascade fires the hook, its argument span the
-        // claim's own words. The fact's argument window rides the stamp's
-        // guard words, so a union member's claim composes at its own
-        // block offset; a flat claim stages the stamp's index word alone
-        // and the fire's whole span is its arguments, which only the
-        // capture block's own claim spans.
-        let fact = match claims.as_slice() {
-            [] => None,
-            [(base, claim)] => {
-                let anchor = usize::from(*base) + usize::from(claim.offset);
-                // the fact's index word names the minting module's own
-                // function-table row: a linked producer's hook cannot
-                // ride it
-                if claim.hook.module != 0 {
-                    return Err(LowerError::unsupported(
-                        span,
-                        "a lambda capturing a linked deinit value",
-                        "the hook fact stamps the minting module's own function-table row, so a \
-                         linked producer's hook index cannot ride it",
-                    ));
-                }
-                let at = staged.len();
-                match claim.hook.guards.as_ref() {
-                    [] => {
-                        if *base != 0
-                            || claim.hook.span != 0
-                            || usize::from(claim.hook.width) != usize::from(block)
-                        {
-                            return Err(LowerError::unsupported(
-                                span,
-                                "a lambda capturing a deinit value beside other captures",
-                                "the flat hook fact's arguments are the capture block's whole \
-                                 span; a captured value's own window inside a block with sibling \
-                                 captures needs the flat stamp's window word",
-                            ));
-                        }
+        // claim's own words. One fact per claim, in capture order, each
+        // trailing the block: the object's cascade enumerates the stamps
+        // back to front and fires them in capture order. The fact's
+        // argument window rides the stamp's guard words, so a union
+        // member's claim composes at its own block offset; a flat claim
+        // whose words are the whole capture block stages the stamp's
+        // index word alone and the fire's whole span is its arguments,
+        // while a flat claim beside a sibling capture stages its window
+        // (the same guarded tag with a band of no member) and the fire
+        // stages the claim's own words alone.
+        for (base, claim) in &claims {
+            let anchor = usize::from(*base) + usize::from(claim.offset);
+            // the fact's index word names the minting module's own
+            // function-table row: a linked producer's hook cannot
+            // ride it
+            if claim.hook.module != 0 {
+                return Err(LowerError::unsupported(
+                    span,
+                    "a lambda capturing a linked deinit value",
+                    "the hook fact stamps the minting module's own function-table row, so a \
+                     linked producer's hook index cannot ride it",
+                ));
+            }
+            let at = staged.len();
+            match claim.hook.guards.as_ref() {
+                [] => {
+                    let args_at = anchor + usize::from(claim.hook.span);
+                    let width = usize::from(claim.hook.width);
+                    if args_at + width > usize::from(block) {
+                        return Err(mismatch("a captured claim's argument window"));
+                    }
+                    if claims.len() == 1 && args_at == 0 && width == usize::from(block) {
+                        // the claim's span is the whole block: the flat
+                        // stamp's two words, byte-identical however
+                        // many captures the block holds
                         self.guard_staged_count(at + 2)?;
                         staged.push(SlotType::I64);
                         staged.push(SlotType::Tag);
@@ -196,74 +196,92 @@ impl FnLower<'_, '_, '_> {
                             dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
                             tag: ds_abi::native::HOOK_STAMP,
                         });
-                    },
-                    &[(tag, back)] => {
-                        // the guard reads the member's tag word and the
-                        // window stages the member's own payload, both
-                        // inside the capture block
-                        let guard_word = anchor
-                            .checked_sub(usize::from(back))
-                            .ok_or_else(|| mismatch("a captured union claim's tag word"))?;
-                        let args_at = anchor + usize::from(claim.hook.span);
-                        if guard_word >= usize::from(block)
-                            || args_at + usize::from(claim.hook.width) > usize::from(block)
-                        {
-                            return Err(mismatch("a captured union claim's argument window"));
-                        }
-                        self.guard_staged_count(at + 4)?;
-                        for _ in 0..3 {
+                    } else {
+                        // sibling captures widen the block past the
+                        // claim's own span, so the fact stages the
+                        // window word (offset and width) under the
+                        // guarded tag's empty band
+                        self.guard_staged_count(at + 3)?;
+                        for _ in 0..2 {
                             staged.push(SlotType::I64);
                         }
                         staged.push(SlotType::Tag);
-                        let kidx = self.pool(Constant::I64(
-                            i64::from(tag)
-                                | (i64::from(
-                                    u8::try_from(guard_word).expect("overlay word fits u8"),
-                                ) << 8),
-                        ));
+                        let window =
+                            i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
+                                | (i64::from(claim.hook.width) << 8)
+                                | (i64::from(u8::MAX) << 16);
+                        let kidx = self.pool(Constant::I64(window));
                         self.emit(Op::Kimm {
                             dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
                             kidx,
                         });
-                        let kidx = self.pool(Constant::I64(
-                            i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
-                                | (i64::from(claim.hook.width) << 8),
-                        ));
+                        let kidx = self.pool(Constant::I64(i64::from(claim.hook.func)));
                         self.emit(Op::Kimm {
                             dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
                             kidx,
                         });
-                        let kidx = self.pool(Constant::I64(i64::from(claim.hook.func)));
-                        self.emit(Op::Kimm {
-                            dst: Slot::overlay(u8::try_from(at + 2).expect("overlay word fits u8")),
-                            kidx,
-                        });
                         self.emit(Op::TagNew {
-                            dst: Slot::overlay(u8::try_from(at + 3).expect("overlay word fits u8")),
+                            dst: Slot::overlay(u8::try_from(at + 2).expect("overlay word fits u8")),
                             tag: ds_abi::native::HOOK_STAMP_GUARDED,
                         });
-                    },
-                    _ => {
-                        return Err(LowerError::unsupported(
-                            span,
-                            "a lambda capturing a claim under several guards",
-                            "the capture staging emits one member guard word; a claim guarded at \
-                             two union nesting levels keeps the refusal until the capture staging \
-                             emits the stamp's band",
-                        ));
-                    },
-                }
-                Some((moves[anchor], usize::from(*base), claim))
-            },
-            _ => {
-                return Err(LowerError::unsupported(
-                    span,
-                    "a lambda capturing several deinit claims",
-                    "the closure's hook fact names one claim; a captured value carrying several \
-                     needs one fact per claim",
-                ));
-            },
-        };
+                    }
+                },
+                &[(tag, back)] => {
+                    // the guard reads the member's tag word and the
+                    // window stages the member's own payload, both
+                    // inside the capture block
+                    let guard_word = anchor
+                        .checked_sub(usize::from(back))
+                        .ok_or_else(|| mismatch("a captured union claim's tag word"))?;
+                    let args_at = anchor + usize::from(claim.hook.span);
+                    if guard_word >= usize::from(block)
+                        || args_at + usize::from(claim.hook.width) > usize::from(block)
+                    {
+                        return Err(mismatch("a captured union claim's argument window"));
+                    }
+                    self.guard_staged_count(at + 4)?;
+                    for _ in 0..3 {
+                        staged.push(SlotType::I64);
+                    }
+                    staged.push(SlotType::Tag);
+                    let kidx = self.pool(Constant::I64(
+                        i64::from(tag)
+                            | (i64::from(u8::try_from(guard_word).expect("overlay word fits u8"))
+                                << 8),
+                    ));
+                    self.emit(Op::Kimm {
+                        dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                        kidx,
+                    });
+                    let kidx = self.pool(Constant::I64(
+                        i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
+                            | (i64::from(claim.hook.width) << 8),
+                    ));
+                    self.emit(Op::Kimm {
+                        dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
+                        kidx,
+                    });
+                    let kidx = self.pool(Constant::I64(i64::from(claim.hook.func)));
+                    self.emit(Op::Kimm {
+                        dst: Slot::overlay(u8::try_from(at + 2).expect("overlay word fits u8")),
+                        kidx,
+                    });
+                    self.emit(Op::TagNew {
+                        dst: Slot::overlay(u8::try_from(at + 3).expect("overlay word fits u8")),
+                        tag: ds_abi::native::HOOK_STAMP_GUARDED,
+                    });
+                },
+                _ => {
+                    return Err(LowerError::unsupported(
+                        span,
+                        "a lambda capturing a claim under several guards",
+                        "the capture staging emits one member guard word; a claim guarded at two \
+                         union nesting levels keeps the refusal until the capture staging emits \
+                         the stamp's band",
+                    ));
+                },
+            }
+        }
         self.guard_staged_count(staged.len())?;
         self.overlay_site(&staged, &[]);
         let dst = self.temp_word(SlotType::Ref)?;
@@ -274,16 +292,19 @@ impl FnLower<'_, '_, '_> {
         });
         self.rc.produced(dst);
         self.fn_words.insert(dst, index);
-        // the claim's death moves to the closure object: the object's
-        // construction owns the hook, so the frame's establishment clears
-        // instead of firing it at the source's scope end. The object also
+        // every claim's death moves to the closure object: the object's
+        // construction owns the hooks, so the frame's establishment clears
+        // instead of firing them at the source's scope end. The object also
         // acquires its own count per staged `Ref` capture inside the op,
-        // so the source's counts die here — the binding is moved into the
-        // capture, and no later death site owns them.
-        if let Some((anchor, block_base, claim)) = fact
-            && self.rc.has_claim(anchor)
-        {
-            let staged_at = block_base + usize::from(claim.offset) + usize::from(claim.hook.span);
+        // so the source's counts die here — the bindings are moved into the
+        // captures, and no later death site owns them.
+        for (base, claim) in &claims {
+            let anchor = moves[usize::from(*base) + usize::from(claim.offset)];
+            if !self.rc.has_claim(anchor) {
+                continue;
+            }
+            let staged_at =
+                usize::from(*base) + usize::from(claim.offset) + usize::from(claim.hook.span);
             for &offset in claim.hook.refs.iter() {
                 let Some(&src) = moves.get(staged_at + usize::from(offset)) else {
                     return Err(mismatch("a captured claim's `Ref` word"));

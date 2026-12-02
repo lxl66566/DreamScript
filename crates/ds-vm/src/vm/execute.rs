@@ -1213,8 +1213,9 @@ impl Vm {
                         // mirror's structured-stop property pins it). A
                         // captured deinit-carrying value's hook fact trails the
                         // staged span under the stamp pair the native seams
-                        // mint, the fact dying with the object and firing at
-                        // its death cascade.
+                        // mint, one fact per captured claim in capture order;
+                        // the facts die with the object and fire at its death
+                        // cascade.
                         let funcref = match read_value(&self.stack, fp, func, slots, body_len)
                             .map_err(|e| (e, pc))?
                         {
@@ -1263,7 +1264,7 @@ impl Vm {
                             .registry
                             .module_id(self.registry.pinned(active.version).name())
                             .unwrap_or(u32::MAX);
-                        let hook = cell::take_hook_stamp(&mut captures, active.version, module)
+                        let hooks = cell::take_hook_stamps(&mut captures, active.version, module)
                             .map_err(|e| (e, pc))?;
                         for word in &captures {
                             if let Value::Ref(obj) = *word {
@@ -1275,7 +1276,7 @@ impl Vm {
                                 self.inc_edge(obj).map_err(|e| (e, pc))?;
                             }
                         }
-                        let obj = self.objects.alloc_closure_hooked(funcref, captures, hook);
+                        let obj = self.objects.alloc_closure_hooked(funcref, captures, hooks);
                         // the fresh closure's birth count is the caller's
                         // frame claim
                         let closure_word = RefId::new(self.current, obj);
