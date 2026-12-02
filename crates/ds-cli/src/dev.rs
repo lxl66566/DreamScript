@@ -93,7 +93,7 @@ use ds_vm::{
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
 };
 
-use crate::{package, repl, run, source, watch::FsWatch};
+use crate::{package, repl, run, scheduler::SchedulerArgs, source, watch::FsWatch};
 
 /// The `ds dev` surface: one .ds source, one entry, the watch loop.
 #[derive(Debug, Args)]
@@ -117,11 +117,8 @@ pub struct DevArgs {
     /// (the CLI process surface), staged verbatim on the session VM
     #[arg(long, num_args = 0.., value_name = "STRING")]
     args: Vec<String>,
-    /// On a host with no readiness driver, serve the completion-shaped
-    /// net ops through the threadpool bridge; where a driver answers,
-    /// the reactor takes the door and this flag is ignored
-    #[arg(long)]
-    threadpool_bridge: bool,
+    #[command(flatten)]
+    scheduler: SchedulerArgs,
 }
 
 /// What the loop watches and how a changed round recompiles: a bare
@@ -208,7 +205,7 @@ impl DevSession {
                 file,
             }
         };
-        let mut vm = repl::fresh_vm(args.threadpool_bridge);
+        let mut vm = repl::fresh_vm(&args.scheduler);
         // the process arguments stage once: every round's installed
         // version reads the same `args()` answer
         vm.set_argv(args.args.clone());

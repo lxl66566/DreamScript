@@ -39,6 +39,7 @@ use ds_vm::{
 use crate::{
     ambient_dsmod, package,
     run_cache::RunCache,
+    scheduler::SchedulerArgs,
     shutdown::ShutdownWatch,
     source,
     verdict::{EntryVerdict, EntryVerdicts},
@@ -62,8 +63,6 @@ fn provide_platform(registry: &mut ModuleRegistry) {
 
 /// The `ds run` surface: one module or source file, one entry name, and
 /// the string arguments the program reads through `args()`.
-// the boolean command flags are clap's own surface shape
-#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// Path to the .dsmod module file or the .ds source file
@@ -87,11 +86,8 @@ pub struct RunArgs {
     /// prints nothing either way)
     #[arg(long)]
     print_result: bool,
-    /// On a host with no readiness driver, serve the completion-shaped
-    /// net ops through the threadpool bridge; where a driver answers,
-    /// the reactor takes the door and this flag is ignored
-    #[arg(long)]
-    threadpool_bridge: bool,
+    #[command(flatten)]
+    scheduler: SchedulerArgs,
     /// The target triple whose artifact rows the run selects, overriding
     /// the host triple (the `DS_TARGET` spelling)
     #[arg(long, value_name = "TRIPLE")]
@@ -120,20 +116,11 @@ pub fn run(args: &RunArgs) -> Result<ExitCode> {
     // the process arguments stage on the VM once, the `args()` op
     // reading them verbatim whatever the entry
     prepared.vm.set_argv(args.args.clone());
-    // The scheduler's CLI half: the one-door install — the platform's
-    // readiness driver where one answers (the epoll driver on Linux,
-    // the tier-1 host), so the std platform's net face parks on a
-    // would-block instead of blocking the drive: the single-thread
-    // executor runs the next ready fiber and the reactor bridges the
-    // gap. Where no driver answers, the `--threadpool-bridge` ask
-    // serves the completion-shaped net ops through the bridge, and
-    // without it the blocking natives stand (the precedence the door
-    // itself owns, the embedder's choice). The REPL and dev hosts
-    // share the same door and pump the executor between their own
-    // waits (the prompt's reads, the watch windows).
-    prepared
-        .vm
-        .install_io_scheduler(ds_vm::reactor::platform_default(), args.threadpool_bridge);
+    // The scheduler asks install in the doors' one order (the executor
+    // opt-in arming the nursery drives beside the io scheduler door);
+    // this host pumps the executor between its own waits, a shape the
+    // REPL and dev hosts share (the prompt's reads, the watch windows).
+    args.scheduler.install(&mut prepared.vm);
     // the platform's own shutdown door: Linux's signalfd registers as
     // the reactor's own interest, every other host's helper flips the
     // blocking drive's stop flag

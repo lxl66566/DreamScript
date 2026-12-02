@@ -108,7 +108,7 @@ use ds_vm::{
     abi::CodePc, native, splice_park,
 };
 
-use crate::{run, source};
+use crate::{run, scheduler::SchedulerArgs, source};
 
 /// The session module's name (the reserved stems `builtin`/`std` are not
 /// taken).
@@ -125,11 +125,8 @@ const ANS: &str = "__repl_ans";
 /// The `ds repl` surface.
 #[derive(Debug, Args)]
 pub struct ReplArgs {
-    /// On a host with no readiness driver, serve the completion-shaped
-    /// net ops through the threadpool bridge; where a driver answers,
-    /// the reactor takes the door and this flag is ignored
-    #[arg(long)]
-    threadpool_bridge: bool,
+    #[command(flatten)]
+    scheduler: SchedulerArgs,
 }
 
 /// Runs the read-eval-print loop until `:quit` or end of input.
@@ -139,7 +136,7 @@ pub struct ReplArgs {
 /// Query-engine failures only (the engine's self-describing errors);
 /// language-level errors print as diagnostics and never end the session.
 pub fn repl(args: &ReplArgs) -> Result<ExitCode> {
-    let mut session = Session::new(args.threadpool_bridge);
+    let mut session = Session::new(args.scheduler.clone());
     println!(
         "DreamScript repl {} (:quit, :drop <name>, :reset)",
         env!("CARGO_PKG_VERSION")
@@ -213,10 +210,10 @@ struct Session {
     decls: Vec<String>,
     stmts: Vec<String>,
     vm: Vm,
-    /// The scheduler ask every fresh VM stages: the bridge serves the
-    /// driverless host's completion-shaped net ops
-    /// (`--threadpool-bridge`).
-    threadpool_bridge: bool,
+    /// The scheduler asks every fresh VM stages: the bridge serves the
+    /// driverless host's completion-shaped net ops, the executor ask
+    /// arms the nursery drives.
+    scheduler: SchedulerArgs,
     /// `main`'s binder spans to body slots, from the last committed
     /// round's lowering.
     binders: HashMap<Span, Vec<u8>>,
@@ -289,7 +286,7 @@ impl Session {
         text
     }
 
-    fn new(threadpool_bridge: bool) -> Self {
+    fn new(scheduler: SchedulerArgs) -> Self {
         let mut db = Db::with_declared_rows(source::session_rows().clone())
             .with_world_caps(ds_stdlib::world_caps().clone());
         // The ambient is a session package member: its definitions
@@ -304,8 +301,8 @@ impl Session {
             file,
             decls: Vec::new(),
             stmts: Vec::new(),
-            vm: fresh_vm(threadpool_bridge),
-            threadpool_bridge,
+            vm: fresh_vm(&scheduler),
+            scheduler,
             binders: HashMap::new(),
             drops: 0,
             in_flight: None,
@@ -387,7 +384,7 @@ impl Session {
                 // snapshot restores, and the session rebuilds from the
                 // next submission's fresh start
                 self.vm.repl_teardown();
-                self.vm = fresh_vm(self.threadpool_bridge);
+                self.vm = fresh_vm(&self.scheduler);
                 self.rollback(&flight.before)?;
                 println!("the entry frame completed instead of parking; the session rebuilt");
                 Ok(())
@@ -397,7 +394,7 @@ impl Session {
                 print!("{}", run::trap_error(&self.vm, &trap));
                 if let Err(rebuild) = self.vm.repl_rollback(MODULE, "main", CodePc(flight.at)) {
                     self.vm.repl_teardown();
-                    self.vm = fresh_vm(self.threadpool_bridge);
+                    self.vm = fresh_vm(&self.scheduler);
                     print!("{}", run::trap_error(&self.vm, &rebuild));
                 }
                 self.rollback(&flight.before)?;
@@ -570,7 +567,7 @@ impl Session {
                 // is a should-not-happen: the frame is gone, and the
                 // session rebuilds from the next submission's fresh start
                 self.vm.repl_teardown();
-                self.vm = fresh_vm(self.threadpool_bridge);
+                self.vm = fresh_vm(&self.scheduler);
                 println!("the entry frame completed instead of parking; the session rebuilt");
                 Err(Failure::Frame)
             },
@@ -579,7 +576,7 @@ impl Session {
                 print!("{}", run::trap_error(&self.vm, &trap));
                 if let Err(rebuild) = self.vm.repl_rollback(MODULE, "main", CodePc(at)) {
                     self.vm.repl_teardown();
-                    self.vm = fresh_vm(self.threadpool_bridge);
+                    self.vm = fresh_vm(&self.scheduler);
                     print!("{}", run::trap_error(&self.vm, &rebuild));
                     return Err(Failure::Frame);
                 }
@@ -718,7 +715,7 @@ impl Session {
                 self.binders.clear();
                 let empty = Self::text(&[], &[]);
                 self.db.set_file_content(self.file, &empty)?;
-                self.vm = fresh_vm(self.threadpool_bridge);
+                self.vm = fresh_vm(&self.scheduler);
                 println!("session reset");
                 Ok(true)
             },
@@ -917,12 +914,14 @@ pub(crate) fn query<T>(result: Result<T, QueryError>, pass: &str) -> Result<T> {
 
 /// A fresh VM with the default platform installed: the CLI is the
 /// provider, and the install validates pool FuncRefs against it. The
-/// scheduler door installs with it (the `ds run` precedent), so a
-/// session's world op parks on a would-block where a driver answers,
-/// serves the completion-shaped ops through the bridge where the ask
-/// stands on a driverless host, and keeps the blocking natives
-/// otherwise — the embedder's platform choice, never a language fact.
-pub(crate) fn fresh_vm(threadpool_bridge: bool) -> Vm {
+/// scheduler asks install with it, in the doors' one order (the `ds
+/// run` shape): a session's world op parks on a would-block where a
+/// driver answers, serves the completion-shaped ops through the bridge
+/// where the ask stands on a driverless host, and keeps the blocking
+/// natives otherwise — the embedder's platform choice, never a
+/// language fact; the executor ask arms the nursery drives beside the
+/// door.
+pub(crate) fn fresh_vm(scheduler: &SchedulerArgs) -> Vm {
     let mut registry = ModuleRegistry::new();
     registry.install_platform(Platform::std());
     let mut vm = Vm::new(registry);
@@ -930,7 +929,7 @@ pub(crate) fn fresh_vm(threadpool_bridge: bool) -> Vm {
     // error chain: the switch is the VM's debug face, armed here for
     // the session's whole life
     vm.set_trace_errors(true);
-    vm.install_io_scheduler(ds_vm::reactor::platform_default(), threadpool_bridge);
+    scheduler.install(&mut vm);
     vm
 }
 
@@ -1482,7 +1481,10 @@ mod read_tests {
     use anyhow::Result;
     use rustyline::history::History;
 
-    use super::{EditorInput, LineEvent, ReadOutcome, ReadsLines, Session, drive, read_submission};
+    use super::{
+        EditorInput, LineEvent, ReadOutcome, ReadsLines, SchedulerArgs, Session, drive,
+        read_submission,
+    };
 
     /// A scripted read layer: line events played in order, recording the
     /// completed submissions it is asked to recall. The injected
@@ -1566,7 +1568,7 @@ mod read_tests {
             LineEvent::Line(":quit".into()),
             LineEvent::Eof,
         ]);
-        let mut session = Session::new(false);
+        let mut session = Session::new(SchedulerArgs::default());
         let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert!(
@@ -1582,7 +1584,7 @@ mod read_tests {
             LineEvent::Line("1 + 1".into()),
             LineEvent::Eof,
         ]);
-        let mut session = Session::new(false);
+        let mut session = Session::new(SchedulerArgs::default());
         let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert_eq!(session.stmts, ["1 + 1"], "the next submission committed");
@@ -1612,7 +1614,7 @@ mod read_tests {
             LineEvent::Line("1 + 1".into()),
             LineEvent::Eof,
         ]);
-        let mut session = Session::new(false);
+        let mut session = Session::new(SchedulerArgs::default());
         let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert_eq!(
@@ -1665,7 +1667,7 @@ mod query_riding_tests {
     use ds_mod::Hash128;
     use ds_query::{Analyzed, Db, PackageId, PackageLinearity, QueryKey};
 
-    use super::{LineEvent, MODULE, ReadsLines, SESSION_FILE, Session, drive};
+    use super::{LineEvent, MODULE, ReadsLines, SESSION_FILE, SchedulerArgs, Session, drive};
 
     /// The session-shaped database over the ambient, the host provision,
     /// and one session file: the exact registration [`Session::new`]
@@ -1818,7 +1820,7 @@ mod query_riding_tests {
             .collect();
         events.push(LineEvent::Eof);
         let mut reader = Lines(events);
-        let mut session = Session::new(false);
+        let mut session = Session::new(SchedulerArgs::default());
         let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         let db = &session.db;

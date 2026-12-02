@@ -37,6 +37,7 @@ mod run;
 mod run_cache;
 mod save;
 mod scaffold;
+mod scheduler;
 mod shutdown;
 mod source;
 mod std_dsmod;
