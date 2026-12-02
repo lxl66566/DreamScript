@@ -353,8 +353,11 @@ impl Vm {
     /// whole-fiber ownership transfer, the scope living on a runner
     /// thread so the host stays free to pump. The bounded pump raises
     /// the per-cargo cancel and shutdown doors while the batch runs —
-    /// the host's flag door standing read one beat at a time, a
-    /// trapped sibling's published death turned into every sibling's
+    /// the host's flag door standing read one beat at a time, the
+    /// reactor interest's wake drained the same beat (the signalfd
+    /// host's one source, the quanta observation's own drain borrowed
+    /// for the batch's duration), a trapped sibling's published death
+    /// turned into every sibling's
     /// cancel — and a door-raised cargo parks its instruction
     /// Preempted at the next quanta edge and homes: the stop latency
     /// is one pump beat plus one quanta. The host-shadow bounce parks
@@ -403,6 +406,16 @@ impl Vm {
         let shutdown_woken = self.shutdown;
         let doors = Arc::new(crate::forkpool::BatchDoors::new(cargos.len()));
         self.worker_owned_drives += cargos.len();
+        // the pump's third raise source: the reactor interest's wake
+        // (the signalfd-shaped host arms no flag door), drained by the
+        // pump itself on its beat — the host drive is parked inside
+        // this call, so the reactor box has no other reader and the
+        // borrow is exclusive; the drive's quanta observation takes
+        // the box back after the batch lands, a standing wake still
+        // readable through its level-triggered drivers
+        let shutdown_probe = (!shutdown_woken && self.shutdown_interest)
+            .then(|| self.reactor.as_mut().map(InstalledReactor::driver))
+            .flatten();
         let returns = crate::forkpool::exec_batch(
             cargos,
             drive,
@@ -411,6 +424,7 @@ impl Vm {
             &doors,
             shutdown_flag.as_ref(),
             shutdown_woken,
+            shutdown_probe,
         );
         self.last_worker_thread = returns.last().map(|ret| ret.worker_thread);
         // the homecoming in spawn order: every fiber back in its own

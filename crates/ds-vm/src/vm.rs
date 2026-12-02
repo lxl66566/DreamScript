@@ -1165,15 +1165,10 @@ impl Vm {
                 let Some(mut installed) = self.reactor.take() else {
                     return;
                 };
-                let mut events = Vec::new();
-                let polled = installed.driver().poll(Some(Duration::ZERO), &mut events);
+                let woken = crate::reactor::poll_shutdown_wake(installed.driver());
                 self.reactor = Some(installed);
-                if polled.is_ok() {
-                    for event in events {
-                        if event.token == crate::reactor::SHUTDOWN_TOKEN {
-                            self.shutdown_raised();
-                        }
-                    }
+                if woken {
+                    self.shutdown_raised();
                 }
             }
         }

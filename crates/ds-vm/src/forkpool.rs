@@ -40,6 +40,7 @@ use crate::{
     fiber::{Fiber, FiberId, FiberState},
     module::CodeSnapshot,
     nursery::{ChildOutcome, Nursery, NurseryId},
+    reactor::Reactor,
     value::{Value, Word},
     vm::{DriveOutcome, Vm},
 };
@@ -278,11 +279,12 @@ pub(crate) fn exec_cargo(
 /// pump standing on the host thread. The scope lives on a runner thread
 /// — the pool injects its joining thread into the work, so the scope
 /// must not sit on the host's own stack — and the host stays free to
-/// pump: each beat it reads the host's flag door and any trapped
-/// sibling's notice and raises the per-cargo stop bits. Every ride
-/// stops at its next quanta edge after a raise, so cancel and shutdown
-/// latency is one beat plus one quanta. A worker panic is a VM bug: it
-/// propagates to the caller exactly a youpipe task's does
+/// pump: each beat it reads the host's flag door, the reactor
+/// interest's own zero-timeout drain (`shutdown_probe`), and any
+/// trapped sibling's notice, and raises the per-cargo stop bits. Every
+/// ride stops at its next quanta edge after a raise, so cancel and
+/// shutdown latency is one beat plus one quanta. A worker panic is a VM
+/// bug: it propagates to the caller exactly a youpipe task's does
 /// (`resume_panic`).
 pub(crate) fn exec_batch(
     cargos: Vec<ForkCargo>,
@@ -292,6 +294,7 @@ pub(crate) fn exec_batch(
     doors: &Arc<BatchDoors>,
     shutdown_flag: Option<&Arc<AtomicBool>>,
     shutdown_woken: bool,
+    mut shutdown_probe: Option<&mut dyn Reactor>,
 ) -> Vec<ForkReturn> {
     // a pre-raised interest never lets the batch start real driving
     if shutdown_woken {
@@ -315,7 +318,11 @@ pub(crate) fn exec_batch(
             if doors.done() == total || runner.is_finished() {
                 break;
             }
-            if shutdown_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            let probe_wake = match shutdown_probe.as_mut() {
+                Some(probe) => crate::reactor::poll_shutdown_wake(&mut **probe),
+                None => false,
+            };
+            if shutdown_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) || probe_wake {
                 doors.raise_shutdown_all();
             }
             if doors.take_trapped() {

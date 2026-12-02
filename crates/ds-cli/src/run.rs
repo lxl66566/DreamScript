@@ -1029,7 +1029,7 @@ fn describe_staged_site(site: &StagedSite) -> String {
 
 /// The frame slot classification's honest name: the report spells the
 /// word class in words, never the Debug spelling.
-fn slot_words(t: &SlotType) -> &'static str {
+fn slot_words(t: SlotType) -> &'static str {
     match t {
         SlotType::I32 => "an i32 word",
         SlotType::I64 => "an i64 word",
@@ -1043,7 +1043,7 @@ fn slot_words(t: &SlotType) -> &'static str {
 }
 
 /// The pool entry kind's honest name.
-fn const_words(k: &ConstKind) -> &'static str {
+fn const_words(k: ConstKind) -> &'static str {
     match k {
         ConstKind::I64 => "an i64 constant",
         ConstKind::F64 => "an f64 constant",
@@ -1055,29 +1055,29 @@ fn const_words(k: &ConstKind) -> &'static str {
 
 /// The decode refusal's cause in words: the uop stream's refusals spell
 /// their field facts, the RC major's the two shapes it holds.
-fn decode_words(cause: &InstDecodeError) -> String {
+fn decode_words(cause: InstDecodeError) -> String {
     match cause {
         InstDecodeError::Uop(cause) => decode_uop_words(cause),
         InstDecodeError::Rc(RcDecodeError::UnknownOpcode { major, minor }) => {
             format!("the opcode byte is not an RC op (major {major}, minor {minor})")
-        }
+        },
         InstDecodeError::Rc(RcDecodeError::ReservedField) => {
             "an unused field bit is nonzero".to_owned()
-        }
+        },
     }
 }
 
 /// The uop word's decode refusal in words.
-fn decode_uop_words(cause: &DecodeError) -> String {
+fn decode_uop_words(cause: DecodeError) -> String {
     match cause {
         DecodeError::UnknownOpcode { major, minor } => {
             format!("the opcode byte names no assigned pair (major {major}, minor {minor})")
-        }
+        },
         DecodeError::ReservedField => "an unused field bit is nonzero".to_owned(),
         DecodeError::JumpOutOfRange { .. } => "the jump offset names no instruction".to_owned(),
         DecodeError::FrameSlotsExceedCap { frame_slots } => {
             format!("the frame's {frame_slots} slots exceed the cap")
-        }
+        },
     }
 }
 
@@ -1091,7 +1091,10 @@ fn describe_build_error(error: &ModuleBuildError) -> String {
             format!("function `{func}`'s frame ({slots} slots) exceeds the u8 slot space")
         },
         ModuleBuildError::BodyDecode { func, pc, cause } => {
-            format!("word at pc {pc} in `{func}` does not decode ({})", decode_words(cause))
+            format!(
+                "word at pc {pc} in `{func}` does not decode ({})",
+                decode_words(*cause)
+            )
         },
         ModuleBuildError::FuncfMismatch {
             func,
@@ -1111,8 +1114,8 @@ fn describe_build_error(error: &ModuleBuildError) -> String {
         } => {
             format!(
                 "pool entry {kidx} in `{func}` is {}, the uop requires {}",
-                const_words(found),
-                const_words(expected)
+                const_words(*found),
+                const_words(*expected)
             )
         },
         ModuleBuildError::ChainIndex { chain, index } => {
@@ -1262,8 +1265,8 @@ fn describe_trap(trap: &Trap) -> String {
         } => {
             format!(
                 "slot {slot} holds {} where {} is required",
-                slot_words(actual),
-                slot_words(expected)
+                slot_words(*actual),
+                slot_words(*expected)
             )
         },
         Trap::SlotOutOfRange { slot, frame_slots } => {
@@ -1281,8 +1284,8 @@ fn describe_trap(trap: &Trap) -> String {
             } => {
                 format!(
                     "argument {index} is {}, the callee's layout requires {}",
-                    slot_words(staged),
-                    slot_words(expected)
+                    slot_words(*staged),
+                    slot_words(*expected)
                 )
             },
             SlideError::LengthMismatch { src_len, dst_len } => {
@@ -1308,11 +1311,14 @@ fn describe_trap(trap: &Trap) -> String {
             found,
         } => format!(
             "constant-pool entry {kidx} is {}, the uop requires {}",
-            const_words(found),
-            const_words(expected)
+            const_words(*found),
+            const_words(*expected)
         ),
         Trap::BadEncoding { pc, cause } => {
-            format!("word at pc {pc} does not decode ({})", decode_uop_words(cause))
+            format!(
+                "word at pc {pc} does not decode ({})",
+                decode_uop_words(*cause)
+            )
         },
         Trap::UnknownObject { obj } => {
             format!("reference {obj} names no heap object")
@@ -1331,8 +1337,8 @@ fn describe_trap(trap: &Trap) -> String {
              count; move the container (the take at its last use) instead"
         ),
         Trap::ForeignMapKey { obj, key } => format!(
-            "map object {obj} refuses a fresh row keyed by a foreign reference word (object \
-             {}): the key must live on the map's own heap for any content probe to find it",
+            "map object {obj} refuses a fresh row keyed by a foreign reference word (object {}): \
+             the key must live on the map's own heap for any content probe to find it",
             key.id()
         ),
         Trap::ListIndex { obj, index, len } => format!(

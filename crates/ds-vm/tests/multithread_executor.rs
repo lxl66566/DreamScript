@@ -776,6 +776,98 @@ fn the_shutdown_flag_cuts_a_running_batch() {
 }
 
 #[test]
+fn the_reactor_wake_cuts_a_running_batch() {
+    use ds_vm::reactor::{Direction, IoHandle, Reactor, ReactorError, TokenEvent};
+
+    // the signalfd host's stand-in: one externally flipped wake
+    // answering the reserved shutdown token, its registration rows
+    // no-ops because the pump and the drive's own drain read the
+    // wake alone
+    struct WakeReactor(Arc<AtomicBool>);
+
+    impl Reactor for WakeReactor {
+        fn register(
+            &mut self,
+            _handle: IoHandle,
+            _dir: Direction,
+            _token: u64,
+        ) -> Result<(), ReactorError> {
+            Ok(())
+        }
+
+        fn deregister(&mut self, _handle: IoHandle) -> Result<(), ReactorError> {
+            Ok(())
+        }
+
+        fn poll(
+            &mut self,
+            _timeout: Option<Duration>,
+            events: &mut Vec<TokenEvent>,
+        ) -> Result<(), ReactorError> {
+            events.clear();
+            if self.0.load(Ordering::Relaxed) {
+                events.push(TokenEvent {
+                    token: ds_vm::reactor::SHUTDOWN_TOKEN,
+                    read: true,
+                    write: false,
+                    hup: false,
+                });
+            }
+            Ok(())
+        }
+    }
+
+    // the reactor-only host: no flag door stands, the interest's wake
+    // is the one source, and it lands while the batch holds the host —
+    // only the pump's own drain can see it there
+    let wake = Arc::new(AtomicBool::new(false));
+    let mut vm = Vm::new(mx_registry());
+    vm.install_reactor(Box::new(WakeReactor(Arc::clone(&wake))));
+    vm.watch_shutdown(IoHandle(0))
+        .expect("the interest stands on the reactor");
+    vm.enable_multithread_executor();
+    let n = vm.open_root_nursery();
+    let c1 = vm
+        .spawn_fiber_in(n, "mx", "loop_forever", &[])
+        .expect("spawn c1");
+    let c2 = vm
+        .spawn_fiber_in(n, "mx", "loop_forever", &[])
+        .expect("spawn c2");
+    let setter_wake = Arc::clone(&wake);
+    let setter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        setter_wake.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    let outcome = vm.join_nursery(n);
+    let elapsed = started.elapsed();
+    setter.join().expect("the wake's setter lands");
+    assert_eq!(
+        outcome,
+        Ok(JoinOutcome::Failed(vec![
+            ChildOutcome::Cancelled,
+            ChildOutcome::Cancelled,
+        ]))
+    );
+    assert!(
+        vm.shutdown_observed(),
+        "the wake flowed through the host's observation"
+    );
+    assert_eq!(vm.worker_owned_drives(), 2, "the loopers rode one batch");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the pump bounds the shutdown batch: {elapsed:?}"
+    );
+    assert_eq!(vm.fiber_state(c1), Some(FiberState::Dead));
+    assert_eq!(vm.fiber_state(c2), Some(FiberState::Dead));
+    assert_eq!(
+        vm.nursery_state(n),
+        Some(NurseryState::Dead),
+        "the nursery consumed"
+    );
+}
+
+#[test]
 fn a_bouncing_sibling_and_a_computing_sibling_share_one_batch() {
     let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
         let n = vm.open_root_nursery();

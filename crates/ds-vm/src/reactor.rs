@@ -28,6 +28,20 @@ pub struct IoHandle(pub u64);
 /// collide.
 pub const SHUTDOWN_TOKEN: u64 = u64::MAX;
 
+/// One zero-timeout drain of the reserved shutdown token's wake: the
+/// drive's quanta observation and the fork-pool batch pump share this
+/// read. A refused poll reads as no wake. The drivers are
+/// level-triggered, so a standing wake stays readable after the drain
+/// and events under wait tokens are never consumed by it — whoever
+/// polls next answers them again.
+pub(crate) fn poll_shutdown_wake(driver: &mut dyn Reactor) -> bool {
+    let mut events = Vec::new();
+    if driver.poll(Some(Duration::ZERO), &mut events).is_err() {
+        return false;
+    }
+    events.iter().any(|event| event.token == SHUTDOWN_TOKEN)
+}
+
 /// The readiness direction one interest watches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Direction {
