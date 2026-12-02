@@ -284,6 +284,7 @@ const DERIVE_GOLDEN: &str = concat!(
     "mal:4\n",
     "leftu\n",
     "spin3s\n",
+    "times = 6\n\n",
     "cspin:4\n",
     "cnarrow\n",
     "cunit\n",
@@ -591,7 +592,8 @@ fn the_toml_derive_roundtrips_through_the_writer_and_reader() {
         &manifest,
         concat!(
             "import @toml (toml, parse_toml, to_toml)\n",
-            "import @tomluse (thing, shell, turn, run, enum_unit_round, enum_spin_round)\n",
+            "import @tomluse (thing, shell, turn, run, enum_unit_round, enum_spin_round, \
+             face_encode_round)\n",
             "\n",
             "fn case_pin () -> () {\n",
             "  const t: turn = turn::spin(times: 4)\n",
@@ -683,6 +685,7 @@ fn the_toml_derive_roundtrips_through_the_writer_and_reader() {
             "  edge_pin()\n",
             "  println(enum_unit_round())\n",
             "  println(enum_spin_round())\n",
+            "  println(face_encode_round())\n",
             "  case_pin()\n",
             "}\n",
         ),

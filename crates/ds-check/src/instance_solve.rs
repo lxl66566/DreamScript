@@ -450,8 +450,12 @@ pub fn evidence_bounds(
 /// own substitution rather than binding the generics freely. An argument
 /// still naming an unbound variable answers `None` in its position (the
 /// caller leaves that generic free, exactly as an impl spelling no
-/// arguments does); `None` overall when the head does not unify with the
-/// receiver (a covered union receiver).
+/// arguments does); `None` overall when the head serves no receiver
+/// member at all. A head that serves only part of a union receiver (the
+/// covered-union answer, one written head over an enum decomposed into
+/// per-branch rows) binds per branch: a written argument rewriting
+/// identically under every serving branch's own substitution names the
+/// site's type, and one the branches bind differently stays free.
 #[must_use]
 pub fn substituted_trait_args(
     universe: &mut Universe,
@@ -461,13 +465,58 @@ pub fn substituted_trait_args(
     recv: Ty,
 ) -> Option<Vec<Option<Ty>>> {
     let head = env.head(instance).ok()?;
-    let subst = pattern_substitution(universe, head, recv)?;
+    if let Some(subst) = pattern_substitution(universe, head, recv) {
+        let mut out = Vec::with_capacity(args.len());
+        for arg in args {
+            match rewrite_set(universe, &subst, *arg) {
+                Some(members) => out.push(Some(universe.set_ty(&members))),
+                None => out.push(None),
+            }
+        }
+        return Some(out);
+    }
+    // The per-branch form: the head pattern (one atom — a multi-atom
+    // head decomposed at declaration) against each receiver member it
+    // serves, each member under its own binding.
+    let [pattern] = universe.members(head) else {
+        return None;
+    };
+    let mut branch_substs: Vec<Vec<(TypeId, Vec<TypeId>)>> = Vec::new();
+    for &member in universe.members(recv) {
+        let mut subst = Vec::new();
+        if unify_atom(universe, &mut subst, *pattern, member) {
+            branch_substs.push(subst);
+        }
+    }
+    if branch_substs.is_empty() {
+        return None;
+    }
     let mut out = Vec::with_capacity(args.len());
     for arg in args {
-        match rewrite_set(universe, &subst, *arg) {
-            Some(members) => out.push(Some(universe.set_ty(&members))),
-            None => out.push(None),
+        let mut answered: Option<Vec<TypeId>> = None;
+        let mut agreed = true;
+        for subst in &branch_substs {
+            match rewrite_set(universe, subst, *arg) {
+                Some(members) => {
+                    // every branch's rewrite must name the same member set
+                    if let Some(seen) = &answered
+                        && seen != &members
+                    {
+                        agreed = false;
+                        break;
+                    }
+                    answered = Some(members);
+                },
+                None => {
+                    agreed = false;
+                    break;
+                },
+            }
         }
+        out.push(match (agreed, answered) {
+            (true, Some(members)) => Some(universe.set_ty(&members)),
+            _ => None,
+        });
     }
     Some(out)
 }

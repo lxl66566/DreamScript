@@ -546,6 +546,15 @@ impl InstanceEnv {
             .ok_or(Error::UnknownInstance(id))
     }
 
+    /// The trait application's arguments solved at declaration: the
+    /// applied face the row serves, empty for a bare trait reference.
+    pub fn trait_args(&self, id: InstanceId) -> Result<&[Ty], Error> {
+        self.instances
+            .get(id.index() as usize)
+            .map(|inst| inst.trait_args.as_slice())
+            .ok_or(Error::UnknownInstance(id))
+    }
+
     /// Declares an instance: solves and validates the head and conditions,
     /// decomposes union heads into per-branch instances (each branch
     /// keeping only the conditions whose variables its own head mentions),

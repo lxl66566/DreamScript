@@ -1152,3 +1152,52 @@ fn a_union_with_an_uncovered_member_still_refuses() {
         diag.message
     );
 }
+
+/// A union argument wider than a lone row's application: the refined
+/// substitution binds the trait's generic to the row's own face and the
+/// recheck loop then demands the argument stay within that face, so a
+/// binding wider than the row face cannot hold it. The row keyed on the
+/// narrower face must not be admitted, keeping the site's ambiguity
+/// report instead of a plain argument mismatch.
+const UNION_BINDING_AMBIGUITY_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "tag json\n",
+    "struct box_b { n: int }\n",
+    "trait encodes[d] {\n",
+    "  fn encode(self, doc: d) -> d\n",
+    "}\n",
+    "impl encodes[int] for box_b { fn encode(self, doc: int) -> int { doc } }\n",
+    "impl encodes[json] for box_b { fn encode(self, doc: json) -> json { doc } }\n",
+    "fn rows(b: box_b, u: int | string) -> () {\n",
+    "  b.encode(u)\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// A call whose generic argument binds a union keeps its instance
+/// ambiguity: no lone row's application holds the whole binding, so the
+/// dispatch stays the unresolved ambiguity it is.
+#[test]
+fn a_union_binding_wider_than_a_lone_row_keeps_the_ambiguity() {
+    let (_ast, analyzed) =
+        analyze_source("union_binding_ambiguity.ds", UNION_BINDING_AMBIGUITY_SOURCE);
+    let rendered: Vec<String> = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(
+        rendered
+            .iter()
+            .any(|m| m.contains("impls of `encodes` accept receiver")),
+        "the union binding keeps the site's ambiguity: {rendered:?}"
+    );
+    assert!(
+        !rendered
+            .iter()
+            .any(|m| m.contains("not contained in `int`")),
+        "no plain argument mismatch replaces the ambiguity: {rendered:?}"
+    );
+}

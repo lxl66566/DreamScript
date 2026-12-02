@@ -417,6 +417,50 @@ fn two_applied_faces_over_one_head_declare_beside_each_other() {
     assert_eq!(out.stdout, [] as [u8; 0]);
 }
 
+/// Two applied faces of one trait over one head dispatch at their call
+/// sites: each call's argument type picks the face the dispatch serves,
+/// the refined record the lowering stages — the declare-beside
+/// fixture's rows answering per application, the ambient json row over
+/// the same head staying out of the way, the qualified spelling
+/// refining the same way.
+#[test]
+fn two_applied_faces_dispatch_by_the_call_arguments() {
+    let dir = support::guarded_dir("ds-cli-check-two-faces-dispatch-");
+    let path = dir.join("two_faces_calls.ds");
+    fs::write(
+        &path,
+        concat!(
+            "enum doc_a { a_null }\n",
+            "enum doc_b { b_null }\n",
+            "\n",
+            "impl encodes[doc_a] for int {\n",
+            "  fn encode(self, doc: doc_a) -> doc_a { doc_a::a_null }\n",
+            "}\n",
+            "impl encodes[doc_b] for int {\n",
+            "  fn encode(self, doc: doc_b) -> doc_b { doc_b::b_null }\n",
+            "}\n",
+            "\n",
+            "fn probe(x: int, da: doc_a, db: doc_b) -> bool {\n",
+            "  x.encode(da) is doc_a::a_null && x.encode(db) is doc_b::b_null\n",
+            "}\n",
+            "\n",
+            "fn qualified(x: int, da: doc_a) -> bool {\n",
+            "  encodes::encode(x, da) is doc_a::a_null\n",
+            "}\n",
+        ),
+    )
+    .expect("the temp source writes");
+    let out = ds_check(&["check", path.to_str().expect("temp path is UTF-8")]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+    assert_eq!(
+        stderr, "",
+        "the argument-directed dispatches carry no diagnostics"
+    );
+    assert_eq!(out.stdout, [] as [u8; 0]);
+}
+
 /// The @std faces resolve implicitly: `ds check` registers the session
 /// composition — the run path's implicit-resolution shape — so a file
 /// using the migrated json and string faces with no import row checks

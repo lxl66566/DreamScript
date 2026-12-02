@@ -528,6 +528,7 @@ impl Bodies<'_> {
             let Some(sig) = self.member_sig(candidate) else {
                 continue;
             };
+            let sig = sig.clone();
             // the family's call shape: the receiver alone, `string` back —
             // the hole stages no argument and concatenates one string word
             let receiver_only = sig.params.len() == 1 && sig.params[0].name == "self";
@@ -550,7 +551,7 @@ impl Bodies<'_> {
                             survivors.push(candidate);
                         },
                         Resolution::Ambiguous(candidates) => {
-                            ambiguous = Some((trait_id, candidates));
+                            ambiguous = Some((*def, trait_id, candidates, sig.clone()));
                         },
                         Resolution::None | Resolution::BoundUnsat { .. } => {},
                     }
@@ -562,7 +563,9 @@ impl Bodies<'_> {
                 },
             }
         }
-        if let Some((trait_id, candidates)) = ambiguous {
+        if let Some((_def, trait_id, candidates, _sig)) = ambiguous {
+            // The hole stages no arguments, so the argument-directed
+            // refinement binds nothing and the ambiguity stands.
             self.instance_ambiguity(trait_id, ty, &candidates, span);
             return HoleShow::Reported;
         }

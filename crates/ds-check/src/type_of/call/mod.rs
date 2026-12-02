@@ -1245,13 +1245,17 @@ impl Bodies<'_> {
     }
 
     /// Checks filled slots against their parameter types and omitted ones
-    /// against their written literal defaults.
+    /// against their written literal defaults. The filled slots' walked
+    /// values return aligned with `slots` — a dispatch that must refine
+    /// an ambiguous receiver head reads the argument types off them
+    /// after the walk.
     pub(super) fn check_slots(
         &mut self,
         slots: &[Option<&Expr>],
         params: &[ParamSig],
         param_tys: &[Option<Ty>],
-    ) {
+    ) -> Vec<Option<Val>> {
+        let mut vals = Vec::with_capacity(slots.len());
         for ((slot, param), param_ty) in slots.iter().zip(params.iter()).zip(param_tys.iter()) {
             match (slot, param_ty) {
                 (Some(arg), Some(param_ty)) => {
@@ -1265,19 +1269,22 @@ impl Bodies<'_> {
                     let val = self.expr(arg, Some(*param_ty));
                     self.expected_ty_span = None;
                     self.expect_contains(val, *param_ty, arg.span(), "argument");
+                    vals.push(Some(val));
                 },
                 (Some(arg), None) => {
-                    self.expr(arg, None);
+                    vals.push(Some(self.expr(arg, None)));
                 },
                 (None, Some(param_ty)) => {
                     if let Some(default) = &param.default {
                         let val = self.expr(default, Some(*param_ty));
                         self.expect_contains(val, *param_ty, default.span(), "default value");
                     }
+                    vals.push(None);
                 },
-                (None, None) => {},
+                (None, None) => vals.push(None),
             }
         }
+        vals
     }
 
     /// The iterated iterable's binding identity when it is a bare name:

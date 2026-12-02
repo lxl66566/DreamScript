@@ -526,14 +526,32 @@ impl Bodies<'_> {
     /// for concrete receivers, or a generic head that unifies with the
     /// receiver under provable bounds. Diagnoses on failure.
     pub(super) fn trait_satisfied(&mut self, trait_id: TraitId, ty: Ty, span: Span) -> bool {
+        let mut open = None;
+        self.trait_satisfied_deferring(trait_id, ty, span, &mut open)
+    }
+
+    /// The same gate at a member-call dispatch whose arguments can
+    /// refine: an ambiguous receiver head (several applied faces over
+    /// one head, each row serving it) leaves the serving rows in `open`
+    /// instead of diagnosing — the call's own argument types decide
+    /// before the ambiguity errors, and a call that decides nothing
+    /// reports the ambiguity at its own span. Every other failure
+    /// diagnoses here as before.
+    pub(super) fn trait_satisfied_deferring(
+        &mut self,
+        trait_id: TraitId,
+        ty: Ty,
+        span: Span,
+        open: &mut Option<Vec<InstanceId>>,
+    ) -> bool {
         if self.assumption_covers(trait_id, ty) {
             return true;
         }
         match self.instance_resolution(trait_id, ty) {
             Resolution::Unique(_) | Resolution::Covered(_) => true,
             Resolution::Ambiguous(candidates) => {
-                self.instance_ambiguity(trait_id, ty, &candidates, span);
-                false
+                *open = Some(candidates);
+                true
             },
             Resolution::None => {
                 self.error(
@@ -552,6 +570,84 @@ impl Bodies<'_> {
                 self.report_bound_miss(trait_id, bound, &target, span);
                 false
             },
+        }
+    }
+
+    /// The ambiguous serving rows one call's arguments decide among: the
+    /// member's written parameters bind the trait's declared generics
+    /// from the argument types (the generic call's structural binding,
+    /// over already-typed arguments), and every row whose stored
+    /// application arguments disagree with a binding drops. A row
+    /// carrying no arguments (a bare trait reference) accepts every
+    /// application, a row whose own argument names its impl variable
+    /// accepts every binding, and a concrete row agrees when the binding
+    /// stays within the row's face (the refined site rebinds the generic
+    /// to the face itself and rechecks the argument against it). One
+    /// survivor refines the dispatch; any other answer keeps the original
+    /// ambiguity.
+    pub(super) fn refine_ambiguous(
+        &mut self,
+        trait_def: DefId,
+        candidates: &[InstanceId],
+        sig: &FnSig,
+        arg_vals: &[Option<Val>],
+    ) -> Option<InstanceId> {
+        let names = self.decls.trait_generics.get(&trait_def)?.clone();
+        if names.is_empty() {
+            return None;
+        }
+        let skip = usize::from(sig.params.first().is_some_and(|p| p.name == "self"));
+        let params: Vec<GenericParam> = names
+            .iter()
+            .map(|name| GenericParam {
+                name: name.clone(),
+                span: sig
+                    .params
+                    .first()
+                    .map_or(Span::new(FileId::new(0), 0, 0), |p| p.span),
+                bound: None,
+            })
+            .collect();
+        let mut subst = FxHashMap::default();
+        for (param, val) in sig.params.iter().skip(skip).zip(arg_vals.iter()) {
+            let (Some(written), Some(val)) = (&param.ty, val) else {
+                continue;
+            };
+            self.match_param(written, val.ty, &params, &mut subst);
+        }
+        if subst.is_empty() {
+            return None;
+        }
+        let mut kept = Vec::with_capacity(candidates.len());
+        for &id in candidates {
+            let Ok(row_args) = self.decls.instances.trait_args(id) else {
+                continue;
+            };
+            let agrees = row_args.is_empty()
+                || row_args.iter().enumerate().all(|(index, &row_arg)| {
+                    let Some(name) = names.get(index) else {
+                        return true;
+                    };
+                    let Some(&bound) = subst.get(name) else {
+                        return true;
+                    };
+                    let universe = &self.decls.universe;
+                    let free = matches!(universe.members(row_arg), [only]
+                        if crate::instance_solve::is_var(universe, *only));
+                    // The refined site rebinds the generic to the row's own
+                    // face and rechecks the argument against it, so the
+                    // binding must stay within that face; a binding the
+                    // row's face sits inside would pass the recheck into a
+                    // plain argument mismatch and keep the row out.
+                    free || universe.contains(row_arg, bound)
+                });
+            if agrees {
+                kept.push(id);
+            }
+        }
+        match kept.as_slice() {
+            [only] => Some(*only),
+            _ => None,
         }
     }
 

@@ -66,6 +66,24 @@ fn run_round(r: run) -> string {
   }
 }
 
+/// The target-tier delegation: the codec face's encode dispatch over
+/// the linked document type, the deriving package's own row beside the
+/// json face's rows over the shared scalar heads.
+impl encodes[toml] for turn {
+  fn encode(self, doc: toml) -> toml { turn.to_toml(self) }
+}
+
+/// The codec face's dispatch over the linked document type: the
+/// delegation answers the same sectioned text the walker's own writer
+/// does.
+pub fn face_encode_round() -> string {
+  const v = run { pick: spin(times: 6), note: "f" }
+  match to_toml(v.pick.encode(toml.default())) {
+    parse_err { pos } => "w_err${pos}"
+    text => text
+  }
+}
+
 /// The unit case's full round trip through the writer and reader.
 pub fn enum_unit_round() -> string {
   run_round(run { pick: left, note: "u" })

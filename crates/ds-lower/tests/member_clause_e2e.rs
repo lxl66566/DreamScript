@@ -119,7 +119,9 @@ fn a_members_own_generic_clause_lowers_per_solved_shape() {
         "one fold body per solved head-plus-clause shape (table: {:?})",
         lowered.functions()
     );
-    let trait_side = instances_of(&lowered, "foldy#list[t]#foldy");
+    // the impl's trait reference spells the face `t`, so the face joins
+    // the mangle
+    let trait_side = instances_of(&lowered, "foldy#t#list[t]#foldy");
     assert_eq!(
         trait_side.len(),
         1,

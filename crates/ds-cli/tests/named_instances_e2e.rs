@@ -164,3 +164,45 @@ fn all_unnamed_packages_keep_the_plain_resolution() {
     assert!(out.status.success(), "the run failed: {out:?}");
     assert_eq!(text(&out.stdout), "plain plain\n");
 }
+
+/// Two applied faces of one trait over one head: the plain dot-call
+/// dispatches by the argument's face — each call's argument picks its
+/// own impl body through the checker's refined record — and the two
+/// answers run, the ambient json row over the same head never asked.
+#[test]
+fn two_applied_faces_dispatch_by_the_call_arguments() {
+    let source = concat!(
+        "enum doc_a { a_null }\n",
+        "enum doc_b { b_null }\n",
+        "\n",
+        "impl encodes[doc_a] for int {\n",
+        "  fn encode(self, doc: doc_a) -> doc_a { doc_a::a_null }\n",
+        "}\n",
+        "impl encodes[doc_b] for int {\n",
+        "  fn encode(self, doc: doc_b) -> doc_b { doc_b::b_null }\n",
+        "}\n",
+        "\n",
+        "fn probe(x: int, da: doc_a, db: doc_b) -> string {\n",
+        "  if x.encode(da) is doc_a::a_null { \"a:${str(x)}\" } else { \"wrong_a\" }\n",
+        "}\n",
+        "\n",
+        "fn probe2(x: int, da: doc_a, db: doc_b) -> string {\n",
+        "  if x.encode(db) is doc_b::b_null { \"b:${str(x)}\" } else { \"wrong_b\" }\n",
+        "}\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  println(probe(42, doc_a::a_null, doc_b::b_null))\n",
+        "  println(probe2(42, doc_a::a_null, doc_b::b_null))\n",
+        "}\n",
+    );
+    let out = run_source("faces_dispatch", source);
+    assert!(
+        out.status.success(),
+        "the two-face dispatch run exits 0: {out:?}"
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "a:42\nb:42\n",
+        "each call's argument picks its own face"
+    );
+}

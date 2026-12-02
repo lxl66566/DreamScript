@@ -216,12 +216,22 @@ impl Bodies<'_> {
         // the member call; the unselected spelling keeps the default
         // vocabulary's gate and resolution.
         let mut selected = None;
+        let mut open: Option<Vec<InstanceId>> = None;
         if let Some(trait_id) = trait_id {
             if let Some(selection) = selection {
                 let resolution =
                     self.instance_in_slot(trait_id, recv_val.ty, Some(selection.name.as_str()));
                 match resolution {
-                    Resolution::Unique(_) | Resolution::Covered(_) => {},
+                    Resolution::Unique(_) | Resolution::Covered(_) => selected = Some(resolution),
+                    // Several applied faces serve the selected slot: the
+                    // call's own arguments decide before the ambiguity
+                    // errors (a member with its own generic clause keeps
+                    // the unresolved refusal — its solving reads the
+                    // written clause, not the trait's substitution).
+                    Resolution::Ambiguous(ref candidates) if sig.generics.is_empty() => {
+                        open = Some(candidates.clone());
+                        selected = Some(resolution);
+                    },
                     Resolution::Ambiguous(candidates) => {
                         self.instance_ambiguity(trait_id, recv_val.ty, &candidates, span);
                         for arg in args.iter().skip(1) {
@@ -256,16 +266,19 @@ impl Bodies<'_> {
                         };
                     },
                 }
-                selected = Some(resolution);
-            } else if !self.trait_satisfied(trait_id, recv_val.ty, span) {
-                for arg in args.iter().skip(1) {
-                    self.expr(&arg.value, None);
+            } else {
+                let mut open_here = None;
+                if !self.trait_satisfied_deferring(trait_id, recv_val.ty, span, &mut open_here) {
+                    for arg in args.iter().skip(1) {
+                        self.expr(&arg.value, None);
+                    }
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: false,
+                    };
                 }
-                return Val {
-                    ty: self.empty(),
-                    diverges: false,
-                    poisoned: false,
-                };
+                open = open_here.filter(|_| sig.generics.is_empty());
             }
         } else if let Some(selection) = selection {
             self.selection_without_dispatch(
@@ -275,7 +288,9 @@ impl Bodies<'_> {
             );
         }
         let selected = selected.as_ref();
-        if trait_id.is_some() {
+        // A deferred ambiguity records inside the member call, over the
+        // face the arguments refine to.
+        if trait_id.is_some() && open.is_none() {
             self.record_solved_dispatch(method, recv_val.ty, selected, span);
         }
         let val = self.member_call(
@@ -287,6 +302,7 @@ impl Bodies<'_> {
             trailing,
             span,
             selected,
+            open.as_deref(),
         );
         self.seed_member_instance(method, recv_val.ty, span, &sig, selected);
         val
@@ -875,7 +891,9 @@ impl Bodies<'_> {
                 self.record_inherent_bounds(span, bounds);
             }
         }
-        self.member_call(method, &sig, owner_ty, None, args, trailing, span, None)
+        self.member_call(
+            method, &sig, owner_ty, None, args, trailing, span, None, None,
+        )
     }
 
     /// Method-candidate selection: candidates narrow by receiver
@@ -1110,6 +1128,27 @@ impl Bodies<'_> {
             );
         }
         self.method_selections.insert(name.span, method);
+        // Several applied faces over one receiver head: the survivor
+        // carries the serving rows and the member call decides among
+        // them by the call's own arguments, recording and seeding over
+        // the refined face (a member with its own generic clause keeps
+        // the unresolved refusal — its solving reads the written clause,
+        // not the trait's substitution).
+        if let Some(Resolution::Ambiguous(candidates)) = resolution.as_ref()
+            && sig.generics.is_empty()
+        {
+            return self.member_call(
+                method,
+                &sig,
+                recv_val.ty,
+                Some(recv),
+                args,
+                trailing,
+                span,
+                resolution.as_ref(),
+                Some(candidates),
+            );
+        }
         self.record_solved_dispatch(method, recv_val.ty, resolution.as_ref(), span);
         let val = self.member_call(
             method,
@@ -1120,6 +1159,7 @@ impl Bodies<'_> {
             trailing,
             span,
             resolution.as_ref(),
+            None,
         );
         self.seed_member_instance(method, recv_val.ty, span, &sig, resolution.as_ref());
         val
@@ -1530,7 +1570,10 @@ impl Bodies<'_> {
     /// same mut-window exclusivity gate as a free call's fed argument.
     /// The dot-call's selected resolution arrives from
     /// selection (the pair solved once there); the other call spellings
-    /// pass `None` and solve here.
+    /// pass `None` and solve here. An `open` row set arrives from a gate
+    /// that deferred an ambiguous receiver head: the arguments walk
+    /// once, their types pick the serving face, and the call proceeds
+    /// exactly as the refined face's own dispatch.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::type_of) fn member_call(
         &mut self,
@@ -1542,30 +1585,22 @@ impl Bodies<'_> {
         trailing: Option<&Expr>,
         span: Span,
         resolution: Option<&Resolution>,
+        open: Option<&[InstanceId]>,
     ) -> Val {
         let self_ty = self.self_binding(method, recv_ty, resolution);
         let mut vars = FxHashMap::from_iter([("Self".to_owned(), self_ty)]);
-        if let MethodOwner::Trait(def) = &self.package.method(method).owner
-            && let Some(&trait_id) = self.decls.traits.get(def)
+        let owner_trait = match &self.package.method(method).owner {
+            MethodOwner::Trait(def) => Some((*def, self.decls.traits.get(def).copied())),
+            _ => None,
+        };
+        if let Some((def, Some(trait_id))) = owner_trait
             && let Some(instance) = match resolution {
                 Some(resolution) => Resolution::solved(resolution),
                 None => self.instance_resolution(trait_id, recv_ty).solved(),
             }
-            && let Some(&site) = self.decls.instance_impls.get(&instance)
-            && let Some(decl_args) = self.decls.trait_impl_args.get(&site)
-            && let Some(names) = self.decls.trait_generics.get(def)
-            && let Some(substituted) = crate::instance_solve::substituted_trait_args(
-                &mut self.decls.universe,
-                &self.decls.instances,
-                instance,
-                decl_args,
-                recv_ty,
-            )
         {
-            for (name, ty) in names.iter().zip(substituted) {
-                if let Some(ty) = ty {
-                    vars.insert(name.clone(), ty);
-                }
+            for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
+                vars.insert(name, ty);
             }
         }
         // A generic inherent impl's head pattern binds its variables at
@@ -1637,6 +1672,77 @@ impl Bodies<'_> {
         {
             self.check_mut_window_args(&[Some(recv)], &sig.params[..1]);
         }
+        // The deferred ambiguity decides here: the arguments walk once
+        // and their types bind the trait's declared generics, the rows
+        // whose stored application disagrees with a binding drop, and a
+        // sole survivor re-enters the flow as its own dispatch — record,
+        // substitution, signature, return. A call the arguments decide
+        // nothing for reports the ambiguity at its own span, as the
+        // unresolved dispatch it is. A member with its own generic clause
+        // never arrives (its callers keep the unresolved refusal).
+        let mut walked: Option<(Vec<Option<Val>>, Vec<bool>, Vec<Option<&Expr>>)> = None;
+        let mut refined: Option<InstanceId> = None;
+        if let Some(candidates) = open
+            && let Some((def, Some(trait_id))) = owner_trait
+        {
+            match self.arg_slots(None, skip, args, trailing, &sig.params, span) {
+                Some(slots) => {
+                    let vals =
+                        self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
+                    let solved_then: Vec<bool> =
+                        param_tys[skip..].iter().map(Option::is_some).collect();
+                    refined = self.refine_ambiguous(def, candidates, sig, &vals);
+                    match refined {
+                        Some(instance) => {
+                            self.type_vars.pop();
+                            let solved = Resolution::Unique(instance);
+                            self.record_solved_dispatch(method, recv_ty, Some(&solved), span);
+                            let self_ty = self.self_binding(method, recv_ty, Some(&solved));
+                            let mut vars = FxHashMap::from_iter([("Self".to_owned(), self_ty)]);
+                            for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
+                                vars.insert(name, ty);
+                            }
+                            self.type_vars.push(vars);
+                            param_tys = Vec::with_capacity(sig.params.len());
+                            for (index, param) in sig.params.iter().enumerate() {
+                                param_tys.push(match param.ty.as_ref() {
+                                    Some(t) => self.solve_here(t),
+                                    None if index < skip => Some(self_ty),
+                                    None => None,
+                                });
+                            }
+                            if param_tys.iter().all(Option::is_some) {
+                                self.record_member_params(
+                                    span,
+                                    param_tys.iter().filter_map(|ty| *ty).collect(),
+                                );
+                            }
+                            walked = Some((vals, solved_then, slots));
+                        },
+                        None => {
+                            self.instance_ambiguity(trait_id, recv_ty, candidates, span);
+                            self.type_vars.pop();
+                            return Val {
+                                ty: self.empty(),
+                                diverges: false,
+                                poisoned: false,
+                            };
+                        },
+                    }
+                },
+                None => {
+                    // the arity refused on its own; the dispatch reports
+                    // as the unresolved ambiguity it stayed
+                    self.instance_ambiguity(trait_id, recv_ty, candidates, span);
+                    self.type_vars.pop();
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: false,
+                    };
+                },
+            }
+        }
         if !sig.generics.is_empty() {
             // A member's own generic clause solves at its call sites like
             // a free fn's: the receiver and the impl's variables are
@@ -1647,7 +1753,24 @@ impl Bodies<'_> {
             self.type_vars.pop();
             return val;
         }
-        if let Some(slots) = self.arg_slots(None, skip, args, trailing, &sig.params, span) {
+        if let Some((vals, solved_then, slots)) = &walked {
+            // The containment checks the walk could not run: a
+            // parameter whose written type only solves once the refined
+            // substitution holds typed its argument without an
+            // expectation.
+            for (((slot, val), param_ty), solved_then) in slots[skip..]
+                .iter()
+                .zip(vals.iter())
+                .zip(param_tys[skip..].iter())
+                .zip(solved_then.iter())
+            {
+                if let (Some(arg), Some(val), Some(ty)) = (slot, *val, *param_ty)
+                    && !*solved_then
+                {
+                    self.expect_contains(val, ty, arg.span(), "argument");
+                }
+            }
+        } else if let Some(slots) = self.arg_slots(None, skip, args, trailing, &sig.params, span) {
             self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
         }
         let ret = sig
@@ -1656,11 +1779,52 @@ impl Bodies<'_> {
             .and_then(|r| self.solve_here(r))
             .unwrap_or_else(|| self.unit());
         self.type_vars.pop();
+        if let Some(instance) = refined {
+            // the refined site seeds like the callers do (their own seed
+            // ran on the unresolved ambiguity)
+            let solved = Resolution::Unique(instance);
+            self.seed_member_instance(method, recv_ty, span, sig, Some(&solved));
+        }
         Val {
             ty: ret,
             diverges: self.decls.universe.is_empty(ret),
             poisoned: false,
         }
+    }
+
+    /// The trait's own generics bound at one dispatch: the solved
+    /// instance's impl spelling rewritten against the receiver, each
+    /// declared name carrying its site type (a name the substitution
+    /// leaves free carries none).
+    fn trait_generic_bindings(
+        &mut self,
+        def: DefId,
+        instance: InstanceId,
+        recv_ty: Ty,
+    ) -> Vec<(String, Ty)> {
+        let Some(&site) = self.decls.instance_impls.get(&instance) else {
+            return Vec::new();
+        };
+        let Some(decl_args) = self.decls.trait_impl_args.get(&site).cloned() else {
+            return Vec::new();
+        };
+        let Some(names) = self.decls.trait_generics.get(&def).cloned() else {
+            return Vec::new();
+        };
+        let Some(substituted) = crate::instance_solve::substituted_trait_args(
+            &mut self.decls.universe,
+            &self.decls.instances,
+            instance,
+            &decl_args,
+            recv_ty,
+        ) else {
+            return Vec::new();
+        };
+        names
+            .iter()
+            .zip(substituted)
+            .filter_map(|(name, ty)| ty.map(|ty| (name.clone(), ty)))
+            .collect()
     }
 
     /// One member call over a signature carrying its own generic
