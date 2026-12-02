@@ -548,6 +548,11 @@ pub(super) fn resolve_rows(
                         ))
                     })
                     .collect::<Result<Vec<_>, _>>()?,
+                trait_args: row
+                    .trait_args
+                    .iter()
+                    .map(|index| solved(index, &tys))
+                    .collect::<Result<Vec<_>, _>>()?,
             })
         })
         .collect();

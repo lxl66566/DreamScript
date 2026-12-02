@@ -714,6 +714,7 @@ pub(super) fn instance_row_data(
             .iter()
             .map(|cond| (names.trait_ref(universe, cond.trait_id), cond.ty.index()))
             .collect(),
+        trait_args: row.trait_args.iter().map(|ty| ty.index()).collect(),
     }
 }
 

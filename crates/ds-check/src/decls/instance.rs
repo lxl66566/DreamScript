@@ -211,12 +211,31 @@ pub(super) fn declare_instance(
     // coherence probes and call-site resolution run per slot, so a named
     // impl coexists with an unnamed one over the same head.
     let name = imp.name.as_ref().map(|n| Arc::from(n.name.as_str()));
+    let mut written_args = Vec::with_capacity(trait_ref.args.len());
+    for arg in &trait_ref.args {
+        let Some(arg_expr) = conv_node(package, arg, &vars, decls) else {
+            diags.push(
+                Diagnostic::error(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "impl trait argument `{}` does not name atoms the type core can check",
+                        render_type(arg)
+                    ),
+                )
+                .with_primary(arg.span(), "unsupported impl trait argument"),
+            );
+            return;
+        };
+        written_args.push(arg_expr);
+    }
+
     // The membership gate reads the declared bounds before the
     // declaration consumes them: an unconditional declaration is the
     // only one whose branches record trait members.
     let memberships = conditions.is_empty();
     let decl = InstanceDecl::new(trait_id, head)
         .with_name(name)
+        .with_trait_args(written_args)
         .with_conditions(conditions);
     match decls.instances.declare(&mut decls.universe, &decl) {
         Ok(ids) => {

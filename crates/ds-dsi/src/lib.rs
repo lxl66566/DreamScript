@@ -71,7 +71,7 @@ const HEADER: usize = 32;
 /// bumps it; the decode refuses a mismatch by name, and a payload an
 /// unversioned format wrote reads a garbage byte there and refuses the
 /// same way.
-pub const PAYLOAD_VERSION: u8 = 1;
+pub const PAYLOAD_VERSION: u8 = 2;
 
 /// The drift gates' comparable views: one run's facts rendered to
 /// plain data, so a served run and a fresh run deep-compare without
@@ -563,6 +563,7 @@ mod tests {
             written: 0,
             condition_exprs: Vec::new(),
             conditions: Vec::new(),
+            trait_args: Vec::new(),
         }];
         let Err(drift) = resolve(&artifact) else {
             panic!("a crafted head index must be a drift refusal");

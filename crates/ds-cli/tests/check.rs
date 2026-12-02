@@ -384,6 +384,38 @@ fn a_derived_members_call_checks_clean() {
     assert_eq!(out.stdout, [] as [u8; 0]);
 }
 
+/// Two applied faces of one trait over one head declare beside each
+/// other: the coherence gate keys the trait application's arguments
+/// beside the self head, so the ambient json row and a user type's two
+/// rows never collide. No call site dispatches them here — the member
+/// solve's argument agreement stays a later slice.
+#[test]
+fn two_applied_faces_over_one_head_declare_beside_each_other() {
+    let dir = support::guarded_dir("ds-cli-check-two-faces-");
+    let path = dir.join("two_faces.ds");
+    fs::write(
+        &path,
+        concat!(
+            "enum doc_a { a_null }\n",
+            "enum doc_b { b_null }\n",
+            "\n",
+            "impl encodes[doc_a] for int {\n",
+            "  fn encode(self, doc: doc_a) -> doc_a { doc_a::a_null }\n",
+            "}\n",
+            "impl encodes[doc_b] for int {\n",
+            "  fn encode(self, doc: doc_b) -> doc_b { doc_b::b_null }\n",
+            "}\n",
+        ),
+    )
+    .expect("the temp source writes");
+    let out = ds_check(&["check", path.to_str().expect("temp path is UTF-8")]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+    assert_eq!(stderr, "", "the two applied faces carry no diagnostics");
+    assert_eq!(out.stdout, [] as [u8; 0]);
+}
+
 /// The @std faces resolve implicitly: `ds check` registers the session
 /// composition — the run path's implicit-resolution shape — so a file
 /// using the migrated json and string faces with no import row checks

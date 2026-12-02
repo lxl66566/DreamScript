@@ -519,6 +519,9 @@ pub struct InstanceRowData {
     pub condition_exprs: Vec<(TraitRef, TypeExprData)>,
     /// The kept conditions solved: `(trait, intern index)`.
     pub conditions: Vec<(TraitRef, u32)>,
+    /// The trait application's arguments solved, raw intern indexes
+    /// into the sets table; empty for a bare trait reference.
+    pub trait_args: Vec<u32>,
 }
 
 /// A struct's declared shape: generic parameters as written plus the

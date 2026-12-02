@@ -1014,6 +1014,7 @@ fn indexed_solve_answers_and_row_order_match_the_scan() {
             written: int_head,
             condition_exprs: Vec::new(),
             conditions: Vec::new(),
+            trait_args: Vec::new(),
         },
         ServedInstance {
             trait_id: f.json,
@@ -1023,6 +1024,7 @@ fn indexed_solve_answers_and_row_order_match_the_scan() {
             written: string_head,
             condition_exprs: Vec::new(),
             conditions: Vec::new(),
+            trait_args: Vec::new(),
         },
     ]);
     let fresh = f.declare(f.json, TypeExpr::atom(f.boolean)).unwrap();

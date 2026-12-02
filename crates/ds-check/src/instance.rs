@@ -201,6 +201,12 @@ pub struct ServedInstance {
     pub condition_exprs: Vec<Condition<TypeExpr>>,
     /// The kept conditions solved at declaration.
     pub conditions: Vec<Condition<Ty>>,
+    /// The trait application's arguments solved at declaration, the
+    /// applied face the row serves (`impl encodes[json] for int`
+    /// carries `[json]`). Empty for a bare trait reference; coherence
+    /// compares the rows' arguments, so two applications over one head
+    /// stay distinct instances.
+    pub trait_args: Vec<Ty>,
 }
 
 /// A declared instance as written: the trait implemented, the head (a
@@ -216,6 +222,9 @@ pub struct InstanceDecl {
     pub head: TypeExpr,
     /// Conditions; empty for an unconditional instance.
     pub conditions: Vec<Condition<TypeExpr>>,
+    /// The trait application's arguments as written; empty for a bare
+    /// trait reference.
+    pub trait_args: Vec<TypeExpr>,
     /// Opaque body payload.
     pub body: InstanceBody,
 }
@@ -229,6 +238,7 @@ impl InstanceDecl {
             name: None,
             head,
             conditions: Vec::new(),
+            trait_args: Vec::new(),
             body: InstanceBody,
         }
     }
@@ -245,6 +255,14 @@ impl InstanceDecl {
     #[must_use]
     pub fn with_conditions(mut self, conditions: Vec<Condition<TypeExpr>>) -> Self {
         self.conditions = conditions;
+        self
+    }
+
+    /// Attaches the trait application's arguments as written, splitting
+    /// the coherence vocabulary per applied face.
+    #[must_use]
+    pub fn with_trait_args(mut self, trait_args: Vec<TypeExpr>) -> Self {
+        self.trait_args = trait_args;
         self
     }
 }
@@ -270,6 +288,16 @@ struct Instance {
     /// Conditions as written, re-solved alongside the head at link time.
     condition_exprs: Vec<Condition<TypeExpr>>,
     conditions: Vec<Condition<Ty>>,
+    /// The trait application's arguments solved at declaration: rows
+    /// over one head but distinct applications never probe each other.
+    trait_args: Vec<Ty>,
+}
+
+/// Whether two instance rows share one applied face: a row carrying no
+/// arguments (a bare trait reference) probes against everything, two
+/// argued rows probe only over equal arguments.
+fn trait_args_agree(a: &[Ty], b: &[Ty]) -> bool {
+    a.is_empty() || b.is_empty() || a == b
 }
 
 /// The condition-edge view the cycle probe evaluates against: heads and
@@ -534,6 +562,10 @@ impl InstanceEnv {
         decl: &InstanceDecl,
     ) -> Result<Vec<InstanceId>, Error> {
         universe.trait_decl(decl.trait_id)?;
+        let mut trait_args = Vec::with_capacity(decl.trait_args.len());
+        for arg in &decl.trait_args {
+            trait_args.push(universe.solve(arg)?);
+        }
         let mut conditions = Vec::with_capacity(decl.conditions.len());
         for cond in &decl.conditions {
             universe.trait_decl(cond.trait_id)?;
@@ -607,6 +639,7 @@ impl InstanceEnv {
                     .contains(&u32::try_from(index).expect("instance count fits u32"))
                     && inst.trait_id == decl.trait_id
                     && inst.name == decl.name
+                    && trait_args_agree(&inst.trait_args, &trait_args)
                     && let Some(outcome) = overlap_error(
                         universe,
                         self,
@@ -652,6 +685,7 @@ impl InstanceEnv {
                 written,
                 condition_exprs: kept_exprs,
                 conditions: kept,
+                trait_args: trait_args.clone(),
             });
         }
         let ids: Vec<InstanceId> = (first..self.instances.len())
@@ -718,6 +752,7 @@ impl InstanceEnv {
                 written: row.written,
                 condition_exprs: row.condition_exprs,
                 conditions: row.conditions,
+                trait_args: row.trait_args,
             });
         }
         for (trait_id, ids) in fresh {
@@ -740,6 +775,7 @@ impl InstanceEnv {
             written: inst.written,
             condition_exprs: inst.condition_exprs.clone(),
             conditions: inst.conditions.clone(),
+            trait_args: inst.trait_args.clone(),
         })
     }
 
@@ -811,7 +847,7 @@ impl InstanceEnv {
                     continue;
                 }
                 let (a, b) = (&self.instances[i], &self.instances[j]);
-                if a.trait_id == b.trait_id {
+                if a.trait_id == b.trait_id && trait_args_agree(&a.trait_args, &b.trait_args) {
                     // The instantiation probe re-runs only for pairs no
                     // declaration concluded disjoint (pairs the probe left
                     // open, and pairs a merge first put together); the
@@ -1054,4 +1090,54 @@ fn overlap_error(
         witness,
         later,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Error, InstanceDecl, InstanceEnv, TypeExpr, Universe};
+
+    #[test]
+    fn applications_over_one_head_stay_distinct() -> Result<(), Error> {
+        let mut u = Universe::new();
+        let encodes = u.declare_trait("encodes")?;
+        let int = u.declare_tag("int")?;
+        let json = u.declare_tag("json")?;
+        let toml = u.declare_tag("toml")?;
+
+        let mut env = InstanceEnv::new();
+        env.declare(
+            &mut u,
+            &InstanceDecl::new(encodes, TypeExpr::atom(int))
+                .with_trait_args(vec![TypeExpr::atom(json)]),
+        )?;
+        env.declare(
+            &mut u,
+            &InstanceDecl::new(encodes, TypeExpr::atom(int))
+                .with_trait_args(vec![TypeExpr::atom(toml)]),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_same_application_over_one_head_still_overlaps() -> Result<(), Error> {
+        let mut u = Universe::new();
+        let encodes = u.declare_trait("encodes")?;
+        let int = u.declare_tag("int")?;
+        let json = u.declare_tag("json")?;
+
+        let mut env = InstanceEnv::new();
+        env.declare(
+            &mut u,
+            &InstanceDecl::new(encodes, TypeExpr::atom(int))
+                .with_trait_args(vec![TypeExpr::atom(json)]),
+        )?;
+        let Err(Error::InstanceOverlap { .. }) = env.declare(
+            &mut u,
+            &InstanceDecl::new(encodes, TypeExpr::atom(int))
+                .with_trait_args(vec![TypeExpr::atom(json)]),
+        ) else {
+            panic!("the same application over one head must overlap");
+        };
+        Ok(())
+    }
 }
