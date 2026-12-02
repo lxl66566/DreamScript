@@ -16,6 +16,11 @@
 //! - the homecoming tails: a child trapping on the worker homes through the fork-pool tails — the
 //!   death walk, the ledger write, the first-failure flag — and a looping sibling stops at its
 //!   first back edge exactly the sequential pin's shape.
+//! - the walk shapes: a cyclic entry graph, a shared object two entry words reach, and every owned
+//!   payload kind (closure captures, map rows, a cell's held span, arena slots) pass the gate like
+//!   a plain own-store word.
+//! - the bounce markers beyond the channel: the cell construction and an installed platform's op
+//!   each park on the worker and re-enter host-side whole.
 //! - default off: without the opt-in the same programs read zero drives and the single-thread
 //!   executor's own answers.
 
@@ -29,8 +34,9 @@ use std::{
 };
 
 use ds_vm::{
-    ChildOutcome, Const, ConstFuncRef, FiberState, FrameAnswer, FunctionDef, JoinOutcome,
-    ModuleRegistry, ModuleVersion, NurseryState, ReentrancyDoor, Trap, Value, Vm,
+    Capability, ChildOutcome, Const, ConstFuncRef, FiberState, FrameAnswer, FunctionDef,
+    JoinOutcome, ModuleRegistry, ModuleVersion, NurseryState, Platform, ReentrancyDoor, Trap,
+    Value, Vm,
     abi::{
         BuiltinInstance, ConstIdx, FrameLayout, SlotType,
         SlotType::{Bool, I64, Raw, Ref},
@@ -38,9 +44,11 @@ use ds_vm::{
     },
     assemble,
     native::{
+        BUILTIN_ARENA_INSERT, BUILTIN_ARENA_NEW, BUILTIN_BOX_GET, BUILTIN_BOX_NEW,
         BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND, BUILTIN_LIST_NEW,
-        BUILTIN_LIST_PUSH, BUILTIN_MAP,
+        BUILTIN_LIST_PUSH, BUILTIN_MAP, BUILTIN_MAP_NEW, BUILTIN_MAP_SET,
     },
+    platform::OP_UTC_OFFSET,
 };
 
 fn k(idx: u16) -> ConstIdx {
@@ -461,8 +469,213 @@ fn map_park_child_def() -> FunctionDef {
     )
 }
 
+/// `() -> ref`: builds a one-element list holding the list itself — the
+/// entry word an own-store cycle hangs off.
+fn self_list_maker_def() -> FunctionDef {
+    def(
+        "self_list_maker",
+        &[Ref, Raw, Raw],
+        0,
+        2,
+        vec![builtin(BUILTIN_LIST_NEW), builtin(BUILTIN_LIST_PUSH)],
+        &[
+            Uop::Funcf { frame_slots: 3 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // the fresh list overlays the arg area's word 0
+            Uop::Mov { dst: 0, src: 1 }, // hold the list
+            Uop::Mov { dst: 1, src: 0 }, // list_push: (list, element)
+            Uop::Mov { dst: 2, src: 0 }, // the element is the list itself
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            },
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
+/// `(w: ref) -> ref`: builds a closure over `plain` with `w` as its one
+/// capture — the closure payload's capture edge.
+fn closure_holder_def() -> FunctionDef {
+    def(
+        "closure_holder",
+        &[Ref, Raw, Raw, Raw],
+        1,
+        2,
+        vec![mx_ref(5)],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Kconst { dst: 1, kidx: k(0) }, // the wrapped function
+            Uop::Mov { dst: 2, src: 0 },        // the capture, at arg word 0
+            Uop::ClosureNew {
+                dst: 0,
+                func: 1,
+                n: 1,
+            },
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
+/// `(w: ref) -> ref`: builds a map holding an integer key beside `w` as
+/// its one value — the map's row edges. The key stays local: a foreign
+/// key word refuses at the store.
+fn map_holder_def() -> FunctionDef {
+    def(
+        "map_holder",
+        &[Ref, Ref, Raw, Raw, Raw],
+        1,
+        3,
+        vec![
+            builtin(BUILTIN_MAP_NEW),
+            builtin(BUILTIN_MAP_SET),
+            Const::I64(1),
+        ],
+        &[
+            Uop::Funcf { frame_slots: 5 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // the fresh map overlays the arg area's word 0
+            Uop::Mov { dst: 1, src: 2 }, // hold the map
+            Uop::Mov { dst: 2, src: 1 }, // map_set: (map, key, value)
+            Uop::Kimm { dst: 3, kidx: k(2) },
+            Uop::Mov { dst: 4, src: 0 }, // the value is `w`
+            Uop::Call {
+                callee: k(1),
+                nargs: 3,
+            },
+            Uop::Ret { src: 1 },
+        ],
+    )
+}
+
+/// `(w: ref) -> ref`: builds a cell holding `w` — the held span's edge.
+/// The construction is the dispatcher's step, so this holder bounces home
+/// mid-fiber.
+fn cell_holder_def() -> FunctionDef {
+    def(
+        "cell_holder",
+        &[Ref, Raw, Raw],
+        1,
+        2,
+        vec![builtin(BUILTIN_BOX_NEW)],
+        &[
+            Uop::Funcf { frame_slots: 3 },
+            Uop::Mov { dst: 1, src: 0 }, // the held span, at arg word 0
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }, // the cell word overlays arg word 0
+            Uop::Mov { dst: 0, src: 1 },
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
+/// `(w: ref) -> ref`: builds an arena with `w` as its one live slot — the
+/// arena's slot edge.
+fn arena_holder_def() -> FunctionDef {
+    def(
+        "arena_holder",
+        &[Ref, Ref, Raw, Raw],
+        1,
+        2,
+        vec![builtin(BUILTIN_ARENA_NEW), builtin(BUILTIN_ARENA_INSERT)],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // the arena overlays the arg area's word 0
+            Uop::Mov { dst: 1, src: 2 }, // hold the arena
+            Uop::Mov { dst: 2, src: 1 }, // arena_insert: (arena, element)
+            Uop::Mov { dst: 3, src: 0 }, // the element is `w`
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            },
+            Uop::Ret { src: 1 },
+        ],
+    )
+}
+
+/// `(a: ref, b: ref) -> int`: the reader of two entry words — no body
+/// work, so whatever the gate decides is the whole pin.
+fn ref_pair_child_def() -> FunctionDef {
+    def(
+        "ref_pair_child",
+        &[Ref, Ref, I64],
+        2,
+        0,
+        vec![Const::I64(7)],
+        &[
+            Uop::Funcf { frame_slots: 3 },
+            Uop::Kimm { dst: 2, kidx: k(0) },
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// `(v: int) -> int`: `box_new(v)` then `box_get(cell)` — the round trip
+/// a cell construction answers, and the seam that parks a worker.
+fn cell_child_def() -> FunctionDef {
+    def(
+        "cell_child",
+        &[I64, Raw, Raw],
+        1,
+        2,
+        vec![builtin(BUILTIN_BOX_NEW), builtin(BUILTIN_BOX_GET)],
+        &[
+            Uop::Funcf { frame_slots: 3 },
+            Uop::Mov { dst: 1, src: 0 }, // stage the held word
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }, // the cell word overlays arg word 0
+            Uop::Call {
+                callee: k(1),
+                nargs: 1,
+            }, // the held word overlays arg word 0
+            Uop::Mov { dst: 0, src: 1 },
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
+/// `(t: int) -> int`: the installed platform's `utc_offset(t)` — the
+/// world table a worker cannot resolve, so the call parks and the host
+/// re-executes it.
+fn platform_child_def() -> FunctionDef {
+    def(
+        "platform_child",
+        &[I64, Raw],
+        1,
+        1,
+        vec![Const::FuncRef(ConstFuncRef::Named {
+            module: "probe".into(),
+            func: OP_UTC_OFFSET,
+        })],
+        &[
+            Uop::Funcf { frame_slots: 2 },
+            Uop::Mov { dst: 1, src: 0 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            },
+            Uop::Mov { dst: 0, src: 1 },
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
 fn mx_registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
+    // one time-capability platform installed beside the fixture module:
+    // the world table the sender's own name addresses
+    reg.install_platform(Platform::new("probe", &[Capability::Time]));
     reg.install(
         ModuleVersion::new("mx", vec![
             spin_down_def(),
@@ -477,19 +690,27 @@ fn mx_registry() -> ModuleRegistry {
             buffered_recv_child_def(),
             parking_lambda_def(),
             map_park_child_def(),
+            self_list_maker_def(),
+            closure_holder_def(),
+            map_holder_def(),
+            cell_holder_def(),
+            arena_holder_def(),
+            ref_pair_child_def(),
+            cell_child_def(),
+            platform_child_def(),
         ])
         .expect("valid fixture module"),
     );
     reg
 }
 
-/// Round one of the recycled-slot construction: the maker completes with
-/// a word from its own store and its slot dies; the caller's next spawn
+/// Round one of the recycled-slot construction: `func` completes with a
+/// word from its own store and its slot dies; the caller's next spawn
 /// reuses the slot, and the host-held word then names that child's own
 /// store.
-fn own_store_word(vm: &mut Vm, module: &str) -> Value {
+fn recycled_slot_word(vm: &mut Vm, func: &str, args: &[Value]) -> Value {
     let n = vm.open_root_nursery();
-    vm.spawn_fiber_in(n, module, "own_str_maker", &[])
+    vm.spawn_fiber_in(n, "mx", func, args)
         .expect("spawn the maker");
     match vm.join_nursery(n) {
         Ok(JoinOutcome::Joined(spans)) => spans[0].as_slice()[0],
@@ -909,7 +1130,7 @@ fn a_bouncing_sibling_and_a_computing_sibling_share_one_batch() {
 #[test]
 fn an_own_store_ref_entry_child_rides_the_batch() {
     let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
-        let word = own_store_word(vm, "mx");
+        let word = recycled_slot_word(vm, "own_str_maker", &[]);
         let n = vm.open_root_nursery();
         vm.spawn_fiber_in(n, "mx", "own_ref_child", &[word])
             .expect("spawn the rider");
@@ -941,7 +1162,7 @@ fn an_own_store_ref_entry_child_rides_the_batch() {
 #[test]
 fn a_mixed_frame_ships_the_own_store_children_and_gates_the_foreign_one() {
     let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
-        let word = own_store_word(vm, "mx");
+        let word = recycled_slot_word(vm, "own_str_maker", &[]);
         let foreign = vm.intern_str("hello");
         let n = vm.open_root_nursery();
         // the rider spawns first: the recycled slot is the first dead
@@ -1021,5 +1242,223 @@ fn an_own_store_word_with_a_foreign_edge_inside_stays_on_the_host() {
         on.worker_owned_drives(),
         0,
         "the walk refuses the foreign edge and the sequential drive takes both children"
+    );
+}
+
+/// The walk's cycle safety: the entry word names a list holding itself,
+/// so a walk without a seen set never terminates. The child must ride —
+/// neither hang nor refuse — and answer the sequential run's own word.
+#[test]
+fn a_cyclic_entry_graph_rides_the_batch() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let word = recycled_slot_word(vm, "self_list_maker", &[]);
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "mx", "ref_child", &[word])
+            .expect("spawn the rider");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    assert_eq!(off_answers, vec![FrameAnswer::one(Value::I64(7))]);
+    assert_eq!(on_answers, off_answers, "the cycle's ride is invisible");
+    assert_eq!(on.worker_owned_drives(), 2, "the maker and the rider rode");
+}
+
+/// The walk's diamond: two entry words name one object, so the walk
+/// reaches it twice. The second visit must neither re-walk the graph nor
+/// refuse the child.
+#[test]
+fn a_shared_object_reached_by_two_entry_words_rides_the_batch() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let word = recycled_slot_word(vm, "self_list_maker", &[]);
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "mx", "ref_pair_child", &[word, word])
+            .expect("spawn the rider");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    assert_eq!(off_answers, vec![FrameAnswer::one(Value::I64(7))]);
+    assert_eq!(
+        on_answers, off_answers,
+        "the shared root's ride is invisible"
+    );
+    assert_eq!(on.worker_owned_drives(), 2, "the maker and the rider rode");
+}
+
+/// The walk's per-kind descent, the accepting direction: a closure's
+/// captures, a map's rows, a cell's held span, and an arena's live slots
+/// each hold an own-store `Ref` edge, so the holder's word must pass the
+/// gate and ride exactly like the chan-element and string pins.
+#[test]
+fn the_walk_descends_every_owned_payload_kind() {
+    for kind in [
+        "closure_holder",
+        "map_holder",
+        "cell_holder",
+        "arena_holder",
+    ] {
+        let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+            let own = recycled_slot_word(vm, "own_str_maker", &[]);
+            // the holder takes the slot the word names, so `own` is its
+            // own store's word
+            let held = recycled_slot_word(vm, kind, &[own]);
+            let n = vm.open_root_nursery();
+            vm.spawn_fiber_in(n, "mx", "ref_child", &[held])
+                .expect("spawn the rider");
+            match vm.join_nursery(n) {
+                Ok(JoinOutcome::Joined(spans)) => spans,
+                outcome => panic!("the join joins: {outcome:?}"),
+            }
+        };
+
+        let mut off = Vm::new(mx_registry());
+        let off_answers = program(&mut off);
+        assert_eq!(off.worker_owned_drives(), 0);
+
+        let mut on = Vm::new(mx_registry());
+        on.enable_multithread_executor();
+        let on_answers = program(&mut on);
+
+        assert_eq!(off_answers, vec![FrameAnswer::one(Value::I64(7))], "{kind}");
+        assert_eq!(on_answers, off_answers, "{kind}: the ride is invisible");
+        assert_eq!(
+            on.worker_owned_drives(),
+            3,
+            "{kind}: the maker, the holder, and the rider rode"
+        );
+    }
+}
+
+/// The walk's per-kind descent, the refusing direction: the same four
+/// payload kinds holding a foreign word keep the rider on the host — the
+/// walk must reach the edge inside the payload, not only the payload's own
+/// word.
+#[test]
+fn the_walk_refuses_a_foreign_edge_inside_every_owned_payload_kind() {
+    for kind in [
+        "closure_holder",
+        "map_holder",
+        "cell_holder",
+        "arena_holder",
+    ] {
+        let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+            // the holder's own entry word is the foreign one, so it stays
+            // on the host; its answer still names the recycled slot the
+            // rider then takes
+            let foreign = vm.intern_str("hello");
+            let held = recycled_slot_word(vm, kind, &[foreign]);
+            let n = vm.open_root_nursery();
+            vm.spawn_fiber_in(n, "mx", "ref_child", &[held])
+                .expect("spawn the rider");
+            match vm.join_nursery(n) {
+                Ok(JoinOutcome::Joined(spans)) => spans,
+                outcome => panic!("the join joins: {outcome:?}"),
+            }
+        };
+
+        let mut off = Vm::new(mx_registry());
+        let off_answers = program(&mut off);
+        assert_eq!(off.worker_owned_drives(), 0);
+
+        let mut on = Vm::new(mx_registry());
+        on.enable_multithread_executor();
+        let on_answers = program(&mut on);
+
+        assert_eq!(off_answers, vec![FrameAnswer::one(Value::I64(7))], "{kind}");
+        assert_eq!(on_answers, off_answers, "{kind}: the ride is invisible");
+        assert_eq!(
+            on.worker_owned_drives(),
+            0,
+            "{kind}: the walk refuses the edge inside the payload"
+        );
+    }
+}
+
+/// The cell seam's bounce: the construction is the dispatcher's own step,
+/// so a worker parks it and the host re-executes it — the round trip
+/// answers whole, never a worker-side cell.
+#[test]
+fn a_cell_construction_bounces_home_whole() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "mx", "cell_child", &[Value::I64(41)])
+            .expect("spawn");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    // non-vacuous: the answer is the word the construction took, read
+    // back out of the cell
+    assert_eq!(off_answers, vec![FrameAnswer::one(Value::I64(41))]);
+    assert_eq!(on_answers, off_answers, "the bounce re-entry is invisible");
+    assert_eq!(on.worker_owned_drives(), 1, "the child rode once");
+}
+
+/// The world surface's bounce: a worker holds no platform table, so the
+/// call's resolution parks and the host re-executes it — the op answers
+/// whole, the sequential run's own word.
+#[test]
+fn a_platform_native_bounces_home_whole() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let n = vm.open_root_nursery();
+        // the epoch: a fixed instant, so both drives read the one host
+        // offset
+        vm.spawn_fiber_in(n, "mx", "platform_child", &[Value::I64(0)])
+            .expect("spawn");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    assert_eq!(on_answers, off_answers, "the bounce re-entry is invisible");
+    assert_eq!(on.worker_owned_drives(), 1, "the child rode once");
+    // non-vacuous: the answer is a real UTC offset, not a stale word
+    let offset = match off_answers[0].as_slice()[0] {
+        Value::I64(offset) => offset,
+        other => panic!("utc_offset answers an int: {other:?}"),
+    };
+    assert!(
+        (-14 * 3600..=14 * 3600).contains(&offset),
+        "the answer is a UTC offset: {offset}"
     );
 }

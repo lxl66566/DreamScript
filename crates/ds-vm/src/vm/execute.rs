@@ -1489,6 +1489,19 @@ impl Vm {
                         // (never inside a teardown drive — its door's own
                         // second pass drains them)
                         if !self.teardown_drive && self.chan_fires_pending() {
+                            // a worker-owned drive arrives here with
+                            // nothing queued: every hook-minting seam (the
+                            // cell construction and store, the channel
+                            // facts) answers a host-shadow bounce, so a
+                            // cargo that never bounces mints no fact and
+                            // one that bounces continues host-side, while
+                            // a recycled slot's inherited fires drain
+                            // host-side at the recycle door's teardown
+                            // passes
+                            debug_assert!(
+                                !self.shadow_dispatch,
+                                "a worker-owned drive queues no hook fire"
+                            );
                             self.drain_chan_fires().map_err(|e| (e, pc))?;
                         }
                         let caller = CallerAt {
@@ -3124,10 +3137,14 @@ impl Vm {
                             ));
                         }
                         // the fires' boundary beside the call's: a queued
-                        // hook fires before the program ends (never inside
-                        // a teardown drive — its door's own second pass
-                        // drains them)
+                        // hook fires before the program ends, and a
+                        // worker-owned drive arrives with nothing queued
+                        // (no bounce-free run mints a hook fact)
                         if !self.teardown_drive && self.chan_fires_pending() {
+                            debug_assert!(
+                                !self.shadow_dispatch,
+                                "a worker-owned drive queues no hook fire"
+                            );
                             self.drain_chan_fires().map_err(|e| (e, pc))?;
                         }
                         match self.complete_current(value) {
