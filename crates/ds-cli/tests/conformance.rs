@@ -300,6 +300,21 @@ fn the_string_view_surface_holds_cursors_into_a_shared_base() {
 }
 
 #[test]
+fn the_tagless_application_crosses_every_position_and_compares() {
+    // a single-case generic enum application's tagless span read off a
+    // struct field, handed through a return, and destructured out of a
+    // tuple, the wider union's tagless member dispatch on both sides
+    // (the application beside a non-member answer), and a generic
+    // application atom comparing bare, as a struct field, as a tuple
+    // element, and as a list element — every position's differing word
+    // answering unequal
+    run_golden(
+        "tagless_application.ds",
+        "field 6\nreturn 4\ntuple 15\nunion 9 0\nequality true\n",
+    );
+}
+
+#[test]
 fn the_place_chains_store_and_the_compound_operator_folds_through_them() {
     // the assignment sugar's whole surface through the binary: the field
     // paths, the subscript stores, the nestings, the map's key/value

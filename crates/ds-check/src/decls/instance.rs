@@ -256,7 +256,14 @@ pub(super) fn declare_instance(
                     item: item.span,
                     trait_def: owner,
                     head: branch_head,
-                    assumptions: kept.iter().map(|cond| (cond.trait_id, cond.ty)).collect(),
+                    assumptions: kept
+                        .iter()
+                        .map(|cond| crate::instance_solve::Assumption {
+                            trait_id: cond.trait_id,
+                            ty: cond.ty,
+                            args: Vec::new(),
+                        })
+                        .collect(),
                     branches: ids.clone(),
                     memberships,
                 });

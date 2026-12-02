@@ -248,8 +248,9 @@ pub struct SuperObligation {
     /// The branch's solved head.
     pub head: Ty,
     /// The branch's kept bounds, solved: the assumptions the super
-    /// resolution proves under.
-    pub assumptions: Vec<(TraitId, Ty)>,
+    /// resolution proves under. The conditions carry the trait and its
+    /// type alone, so no assumption stages an application.
+    pub assumptions: Vec<crate::instance_solve::Assumption>,
     /// The impl's instance rows: shadowed when an obligation misses, so
     /// an unmet supertrait withdraws the impl's evidence.
     pub branches: Vec<InstanceId>,

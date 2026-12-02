@@ -1,0 +1,73 @@
+// source: the single-case generic application round 2026-12-02 (the tagless layout) and the generic application equality plan round 2026-12-02
+// purpose: a single-case generic enum application lays out as its sole case's shape across a return, a struct field, a tuple element, and the wider union's tagless member, and a generic application atom compares through `==`/`!=` bare, as a struct field, as a tuple element, and as a list element
+// items:
+// wrapped: stage: run
+// slot: stage: run
+// holder: stage: run
+// payload_of: stage: run
+// wrap: stage: run
+// widen: stage: run
+// tuple_head: stage: run
+// equality: stage: run
+// main: stage: run
+
+enum wrapped[t] {
+  only(t)
+}
+
+struct slot[t] {
+  head: int
+  body: t
+}
+
+struct holder {
+  w: wrapped[int]
+}
+
+fn payload_of(w: wrapped[int]) -> int {
+  match w { only(m) => m }
+}
+
+fn wrap(n: int) -> wrapped[int] {
+  only(n)
+}
+
+fn widen(u: wrapped[int] | int) -> int {
+  match u {
+    only(m) => m
+    _ => 0
+  }
+}
+
+fn tuple_head(p: (wrapped[int], int)) -> int {
+  const (w, n) = p
+  payload_of(w) + n
+}
+
+fn equality() -> bool {
+  const bare: wrapped[int] = only(1)
+  const bare_same: wrapped[int] = only(1)
+  const bare_diff: wrapped[int] = only(2)
+  const single: slot[int] = slot { head: 1, body: 2 }
+  const single_same: slot[int] = slot { head: 1, body: 2 }
+  const single_diff: slot[int] = slot { head: 1, body: 3 }
+  const field_one = holder { w: only(3) }
+  const field_same = holder { w: only(3) }
+  const field_diff = holder { w: only(4) }
+  const tuple_one: (wrapped[int], int) = (only(5), 6)
+  const tuple_same: (wrapped[int], int) = (only(5), 6)
+  const tuple_diff: (wrapped[int], int) = (only(5), 7)
+  const list_one: list[slot[int]] = [single]
+  const list_same: list[slot[int]] = [single_same]
+  const list_diff: list[slot[int]] = [single_diff]
+  bare == bare_same && bare != bare_diff && single == single_same && single != single_diff && field_one == field_same && field_one != field_diff && tuple_one == tuple_same && tuple_one != tuple_diff && list_one == list_same && list_one != list_diff
+}
+
+fn main() -> () {
+  const h = holder { w: only(6) }
+  println("field ${payload_of(h.w)}")
+  println("return ${payload_of(wrap(4))}")
+  println("tuple ${tuple_head((only(7), 8))}")
+  println("union ${widen(only(9))} ${widen(12)}")
+  println("equality ${equality()}")
+}

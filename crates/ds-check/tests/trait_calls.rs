@@ -1201,3 +1201,89 @@ fn a_union_binding_wider_than_a_lone_row_keeps_the_ambiguity() {
         "no plain argument mismatch replaces the ambiguity: {rendered:?}"
     );
 }
+
+const BOUND_APPLICATION_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "tag doc\n",
+    "struct wrap[t] { v: t }\n",
+    "trait encodes[d] {\n",
+    "  fn encode(self, doc: d) -> d\n",
+    "}\n",
+    "impl[t: encodes[doc]] encodes[doc] for wrap[t] {\n",
+    "  fn encode(self, doc: doc) -> doc {\n",
+    "    self.v.encode(doc)\n",
+    "  }\n",
+    "}\n",
+);
+
+/// The first call expression's span inside an impl member body, callee and
+/// arguments walked first.
+fn impl_body_call_span(ast: &Ast) -> Option<Span> {
+    fn walk(e: &Expr, out: &mut Option<Span>) {
+        if let Expr::Call {
+            span, callee, args, ..
+        } = e
+        {
+            walk(callee, out);
+            for arg in args {
+                walk(&arg.value, out);
+            }
+            out.get_or_insert(*span);
+            return;
+        }
+        if let Expr::Field { recv, .. } = e {
+            walk(recv, out);
+        }
+    }
+    for item in ast.blocks.iter().flat_map(|b| b.items.iter()) {
+        let ItemKind::Impl(imp) = &item.kind else {
+            continue;
+        };
+        for f in &imp.fns {
+            let Some(body) = &f.body else { continue };
+            for stmt in &body.stmts {
+                if let ds_parse::StmtKind::Expr(e) = &stmt.kind {
+                    let mut out = None;
+                    walk(e, &mut out);
+                    if out.is_some() {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// A member call over a generic impl's bound variable types through the
+/// bound's own trait application: `t: encodes[doc]` binds `encodes`'s
+/// declared generic at the body's dispatch, so `self.v.encode(doc)` answers
+/// the document instead of the uninferred unit. No instance serves the
+/// variable, so the site records no solved dispatch — the runtime-resolved
+/// evidence form the lowering re-instantiates per entered shape.
+#[test]
+fn a_bound_variable_dispatches_through_its_applied_bound() {
+    let (ast, analyzed) = analyze_source("bound_application.ds", BOUND_APPLICATION_SOURCE);
+    let rendered: Vec<String> = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(
+        rendered.is_empty(),
+        "the bound's application types the dispatch: {rendered:?}"
+    );
+    let span = impl_body_call_span(&ast).expect("the impl body calls the bound variable's member");
+    let val = &analyzed.checked.expr_types[&span];
+    assert_eq!(
+        analyzed.decls.universe.render(val.ty),
+        "doc",
+        "the call answers the bound's applied argument"
+    );
+    assert!(
+        !analyzed.checked.trait_calls.contains_key(&span),
+        "the assumption-only site records no solved instance"
+    );
+}

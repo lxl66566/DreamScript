@@ -61,6 +61,22 @@ use crate::{
     universe::{Ty, Universe, is_subset},
 };
 
+/// One in-scope generic bound's evidence (`[t: encodes[json]]`): the
+/// trait, the type it is assumed to hold over, and the trait
+/// application's solved arguments when the bound spells them — a dispatch
+/// over the bound variable binds the trait's declared generics through
+/// those arguments, the instance row's stored application read instead
+/// when one serves.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Assumption {
+    /// The bound trait.
+    pub trait_id: TraitId,
+    /// The type the bound holds over, a minted variable at a body walk.
+    pub ty: Ty,
+    /// The application's solved arguments, empty for a bare trait bound.
+    pub args: Vec<Ty>,
+}
+
 /// Cap on bound-satisfaction recursion (one level per nested generic
 /// instance a proof consumes).
 const MAX_DEPTH: u8 = 8;
@@ -119,7 +135,7 @@ impl Resolution {
 pub fn resolve(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     trait_id: TraitId,
     target: Ty,
     selection: Option<&str>,
@@ -151,7 +167,7 @@ fn slot_rows(env: &InstanceEnv, trait_id: TraitId, selection: Option<&str>) -> V
 pub fn named_servers(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     trait_id: TraitId,
     target: Ty,
 ) -> Vec<InstanceId> {
@@ -177,7 +193,7 @@ pub fn named_servers(
 fn resolve_members(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     trait_id: TraitId,
     members: &[TypeId],
     selection: Option<&str>,
@@ -229,7 +245,7 @@ fn resolve_members(
 fn covered_branches(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     trait_id: TraitId,
     members: &[TypeId],
     selection: Option<&str>,
@@ -276,7 +292,7 @@ fn covered_branches(
 fn serves(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     id: InstanceId,
     target: &[TypeId],
     depth: u8,
@@ -293,7 +309,7 @@ fn serves(
 fn serves_head(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     head: Ty,
     conditions: &[Condition<Ty>],
     target: &[TypeId],
@@ -674,7 +690,7 @@ fn carries_var(universe: &Universe, ty: Ty, want: &str) -> bool {
 fn nearest_miss(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     id: InstanceId,
     target: &[TypeId],
 ) -> Option<Resolution> {
@@ -823,7 +839,7 @@ pub(crate) fn is_var(universe: &Universe, atom: TypeId) -> bool {
 fn conditions_hold(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     conditions: &[Condition<Ty>],
     subst: &[(TypeId, Vec<TypeId>)],
     depth: u8,
@@ -857,7 +873,7 @@ fn substitute(subst: &[(TypeId, Vec<TypeId>)], members: &[TypeId]) -> Vec<TypeId
 fn trait_holds(
     universe: &Universe,
     env: &InstanceEnv,
-    assumptions: &[(TraitId, Ty)],
+    assumptions: &[Assumption],
     trait_id: TraitId,
     target: &[TypeId],
     depth: u8,
@@ -867,7 +883,7 @@ fn trait_holds(
     }
     if assumptions
         .iter()
-        .any(|(t, assumed)| *t == trait_id && is_subset(target, universe.members(*assumed)))
+        .any(|a| a.trait_id == trait_id && is_subset(target, universe.members(a.ty)))
     {
         return true;
     }

@@ -828,21 +828,7 @@ impl Bodies<'_> {
             .map(|p| self.mint_var(&p.name))
             .collect();
         let mut subst: FxHashMap<String, Ty> = FxHashMap::default();
-        let assumption_mark = self.assumptions.len();
-        for (index, param) in sig.generics.iter().enumerate() {
-            if let Ok(ty) = self.decls.universe.atom_ty(var_atoms[index]) {
-                if param.bound.as_ref().is_some_and(decls::linear_marker) {
-                    self.linear_vars.insert(var_atoms[index], false);
-                }
-                if let Some(bound) = &param.bound {
-                    let mut arms = Vec::new();
-                    self.bound_traits(bound, &mut arms);
-                    for trait_id in arms {
-                        self.assumptions.push((trait_id, ty));
-                    }
-                }
-            }
-        }
+        let assumption_mark = self.stage_clause_evidence(&sig.generics, &var_atoms);
         // Pass one: non-lambda arguments bind variables structurally,
         // then check against the solved parameter type: a
         // constructor mismatch binds nothing silently otherwise.

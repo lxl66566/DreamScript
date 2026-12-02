@@ -2,22 +2,19 @@
 //! the per-target walker bodies in ds source over the driver face's own
 //! `enc_*`/`dec_*` members and the type-keyed recursion — the walk the
 //! value-tier codec face (`encodes[d]`/`decodes[d]`, the serialization
-//! face's own traits) generalizes once the applied-trait instance
-//! identity lands. Today's shared-face routes were built and measured,
-//! then held: a face impl over one scalar head collides with a second
-//! driver's across the disjoint-instance gate (the instance identity
-//! keys the trait declaration and the self head, never the trait
-//! application's arguments), the parameterized `t: encodes[d]` bound
-//! dispatches no member, and a target-tier `encode` dispatch whose
-//! trait argument is a linked type types as `()` at the call — the
-//! three seams the face's walker integration reopens behind. A
-//! hand-implemented target spells the face impls where the derived
-//! shape is wrong; the `to_<driver>`/`from_<driver>` call spellings
-//! stay the inherent members' own. The driver argument is data, never
-//! an engine: the document type's obligation (a declared type carrying
-//! `default()` and the face impls) discharges at the check through the
-//! driver's own declaration, and the failure side stays the shared
-//! taxonomy's `parse_err` for every driver.
+//! face's own traits) generalizes. The face's identity carries the trait
+//! application's arguments, so two drivers' face impls over one scalar
+//! head declare beside each other and a bound variable's member dispatch
+//! types through the bound's application. The walkers still spell the
+//! driver face's own `enc_*`/`dec_*` tokens: their rows through the
+//! shared face land with the per-driver row sets. A hand-implemented
+//! target spells the face impls where the derived shape is wrong; the
+//! `to_<driver>`/`from_<driver>` call spellings stay the inherent
+//! members' own. The driver argument is data, never an engine: the
+//! document type's obligation (a declared type carrying `default()` and
+//! the face impls) discharges at the check through the driver's own
+//! declaration, and the failure side stays the shared taxonomy's
+//! `parse_err` for every driver.
 
 use super::{mint::*, *};
 

@@ -675,13 +675,53 @@ impl Bodies<'_> {
         );
     }
 
+    /// Stages one written bound as in-scope evidence: every trait the bound
+    /// names, assumed over `ty`, carrying the trait application's arguments
+    /// solved in the declaring scope. A dispatch over the bound variable
+    /// binds the trait's generics through them; an unapplied or unsolvable
+    /// application stages none.
+    pub(super) fn push_bound_evidence(
+        &mut self,
+        bound: &Type,
+        ty: Ty,
+        subst: &FxHashMap<String, Ty>,
+    ) {
+        match bound {
+            Type::Intersect { left, right, .. } => {
+                self.push_bound_evidence(left, ty, subst);
+                self.push_bound_evidence(right, ty, subst);
+            },
+            other => {
+                let Some(trait_id) = self.trait_of_type(other) else {
+                    return;
+                };
+                let args = match other {
+                    Type::Path { args, .. } => args
+                        .iter()
+                        .map(|arg| self.solve_with(arg, subst, &[]))
+                        .collect::<Option<Vec<Ty>>>()
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                self.assumptions.push(Assumption { trait_id, ty, args });
+            },
+        }
+    }
+
     /// Whether an in-scope generic bound (`[t: json]`) assumes the trait
     /// for the type.
     pub(super) fn assumption_covers(&self, trait_id: TraitId, ty: Ty) -> bool {
+        self.covering_assumption(trait_id, ty).is_some()
+    }
+
+    /// The innermost in-scope bound assuming the trait for the type: a
+    /// dispatch the environment resolves no instance for binds the trait's
+    /// generics from the evidence's application.
+    pub(super) fn covering_assumption(&self, trait_id: TraitId, ty: Ty) -> Option<&Assumption> {
         self.assumptions
             .iter()
             .rev()
-            .any(|(t, assumed)| *t == trait_id && self.decls.universe.contains(*assumed, ty))
+            .find(|a| a.trait_id == trait_id && self.decls.universe.contains(a.ty, ty))
     }
 
     /// The environment's call-site resolution: the instance whose
@@ -768,15 +808,42 @@ impl Bodies<'_> {
                     self.linear_vars.insert(var, false);
                 }
                 if let Some(bound) = &param.bound {
-                    let mut arms = Vec::new();
-                    self.bound_traits(bound, &mut arms);
-                    for trait_id in arms {
-                        self.assumptions.push((trait_id, ty));
-                    }
+                    self.push_bound_evidence(bound, ty, &scope);
                 }
             }
         }
         self.type_vars.push(scope);
+    }
+
+    /// Stages one call clause's declared bounds before its arguments walk:
+    /// each clause name bound to its minted variable, every bound's trait
+    /// evidence assumed with the application's solved arguments, and the
+    /// `linear` markers recorded. Answers the assumption mark the call
+    /// truncates to.
+    pub(super) fn stage_clause_evidence(
+        &mut self,
+        generics: &[GenericParam],
+        atoms: &[TypeId],
+    ) -> usize {
+        let mark = self.assumptions.len();
+        let mut scope: FxHashMap<String, Ty> = FxHashMap::default();
+        for (param, atom) in generics.iter().zip(atoms.iter()) {
+            if let Ok(ty) = self.decls.universe.atom_ty(*atom) {
+                scope.insert(param.name.clone(), ty);
+            }
+        }
+        for (index, param) in generics.iter().enumerate() {
+            let Ok(ty) = self.decls.universe.atom_ty(atoms[index]) else {
+                continue;
+            };
+            if param.bound.as_ref().is_some_and(decls::linear_marker) {
+                self.linear_vars.insert(atoms[index], false);
+            }
+            if let Some(bound) = &param.bound {
+                self.push_bound_evidence(bound, ty, &scope);
+            }
+        }
+        mark
     }
 
     pub(super) fn pop_generics(&mut self) {

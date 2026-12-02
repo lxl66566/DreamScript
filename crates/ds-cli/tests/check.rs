@@ -222,6 +222,11 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // non-diverging value against the never return, and the retired
     // wildcard return
     assert_corpus_clean("never_refusal.ds", 7);
+    // zero noise — a single-case generic enum application's tagless span
+    // reads off a struct field, a return, a tuple element, and the wider
+    // union's tagless member, and a generic application atom compares in
+    // every position (the whole-file run golden sits beside)
+    assert_corpus_clean("tagless_application.ds", 0);
 }
 
 /// The two-file visibility package: `pub(pkg)` and `pub` names answer a
@@ -458,6 +463,37 @@ fn two_applied_faces_dispatch_by_the_call_arguments() {
         stderr, "",
         "the argument-directed dispatches carry no diagnostics"
     );
+    assert_eq!(out.stdout, [] as [u8; 0]);
+}
+
+/// A member call over a generic impl's bound variable types through the
+/// bound's own trait application: `t: encodes[json]` stages the
+/// application at the impl head, so the body's `self.v.encode(doc)`
+/// binds `encodes`'s declared generic and answers the document. The
+/// receiver is the variable itself, so no instance serves it — the
+/// per-shape copies resolve the served row.
+#[test]
+fn a_bound_variable_dispatches_through_its_bound_application() {
+    let dir = support::guarded_dir("ds-cli-check-bound-application-");
+    let path = dir.join("bound.ds");
+    fs::write(
+        &path,
+        concat!(
+            "struct wrap[t] { v: t }\n",
+            "\n",
+            "impl[t: encodes[json]] encodes[json] for wrap[t] {\n",
+            "  fn encode (self, doc: json) -> json {\n",
+            "    self.v.encode(doc)\n",
+            "  }\n",
+            "}\n",
+        ),
+    )
+    .expect("the temp source writes");
+    let out = ds_check(&["check", path.to_str().expect("temp path is UTF-8")]);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
+    assert_eq!(stderr, "", "the bound's dispatch carries no diagnostics");
     assert_eq!(out.stdout, [] as [u8; 0]);
 }
 

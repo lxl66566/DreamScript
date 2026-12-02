@@ -61,7 +61,7 @@ use crate::{
     error::Error,
     extraction::Extraction,
     instance::{Condition, InstanceId},
-    instance_solve::Resolution,
+    instance_solve::{Assumption, Resolution},
     resolve::{DefId, DefKind, DotRes, MethodId, MethodOwner, Package, Res, Resolutions, nearest},
     universe::Ty,
 };
@@ -1910,7 +1910,7 @@ struct Bodies<'a> {
     type_vars: Vec<FxHashMap<String, Ty>>,
     /// In-scope trait assumptions from generic bounds (`[t: json]`), with
     /// per-scope truncation marks.
-    assumptions: Vec<(TraitId, Ty)>,
+    assumptions: Vec<Assumption>,
     assumption_marks: Vec<usize>,
     /// The enclosing return union; `None` outside function bodies.
     ret: Option<Ty>,

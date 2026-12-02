@@ -1,14 +1,16 @@
 ---
 id: release-020
-description: "The 0.2.0 release: correctness and seam gates closed, benchmarks with C baselines, the corpus green, version bump and tag (push owner-approved)"
+description: "The 0.2.0 release: every gate closed and v0.2.0 tagged locally at af1d9fbb; only the owner-approved push and its verification remain"
 status: open
 priority: 1
 type: milestone
 deps: ["76", "69", "53", "58", "172", 76-6, fmt-bare-case-docs, linked-enum-cycle, ci-macos, bench-c-baseline, corpus-real-programs]
 tags: [M9, release]
 created_at: 2026-11-29T12:16:00.196330379Z
-updated_at: 2026-12-01T22:56:13.976130592Z
+updated_at: 2026-12-02T14:01:00.000000000Z
 ---
+Current state (audited 2026-12-02, lane-board): the release is cut — the workspace reads 0.2.0, every hard dep is done, and tag v0.2.0 exists locally at af1d9fbb (an ancestor of main). The only work left is the owner-approved push and its post-push verification (release.yml builds the eight targets off the tag); the 2026-12-02 audit recorded the remote carrying v0.1.0 alone, so the milestone stays open until the push lands. The dated entries below are the history.
+
 0.2.0, cut against the 2026-11-27 roadmap's stage-0 and stage-1 exit criteria.
 
 Hard gates (the deps): the correctness cards closed (76-6's stale-artifact mis-dispatch investigation, fmt-bare-case-docs, linked-enum-cycle); the optional-over-linear union chain complete (76's slices, 69's consumer signatures, 53's library-boundary phasing); the cross-package json/error-box member rows crossed (58, 172, DS4021 retired); the macOS CI leg green; the benchmark tables refreshed with C baselines; the real-program corpus passing on all three platforms.

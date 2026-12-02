@@ -51,7 +51,11 @@ impl Bodies<'_> {
                     .lookup_type(&t.name.name)
                     .and_then(|def| self.decls.traits.get(&def).copied());
                 if let Some(trait_id) = self_trait {
-                    self.assumptions.push((trait_id, self_ty));
+                    self.assumptions.push(Assumption {
+                        trait_id,
+                        ty: self_ty,
+                        args: Vec::new(),
+                    });
                 }
                 for member in &t.members {
                     if let TraitMember::Fn(f) = member {

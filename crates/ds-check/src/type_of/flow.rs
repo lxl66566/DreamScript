@@ -524,7 +524,7 @@ impl Bodies<'_> {
         let Some(body) = &member.body else {
             return;
         };
-        let (generics, head_len, self_ty) = match decl {
+        let (generics, head_len, self_ty, decl_subst) = match decl {
             MemberDecl::Impl { imp, .. } => {
                 if args.len() < imp.generics.len() {
                     return;
@@ -538,7 +538,7 @@ impl Bodies<'_> {
                 let Some(self_ty) = self.solve_with(&imp.target, &subst, &[]) else {
                     return;
                 };
-                (&imp.generics, imp.generics.len(), self_ty)
+                (&imp.generics, imp.generics.len(), self_ty, subst)
             },
             MemberDecl::Trait { tr, .. } => {
                 if args.len() != tr.generics.len() + 1 || !member.generics.is_empty() {
@@ -547,7 +547,13 @@ impl Bodies<'_> {
                 let Some(&self_ty) = args.first() else {
                     return;
                 };
-                (&tr.generics, tr.generics.len() + 1, self_ty)
+                let subst: FxHashMap<String, Ty> = tr
+                    .generics
+                    .iter()
+                    .zip(args[1..].iter())
+                    .map(|(param, ty)| (param.name.name.clone(), *ty))
+                    .collect();
+                (&tr.generics, tr.generics.len() + 1, self_ty, subst)
             },
         };
         // The member's own clause sits behind the declaring item's
@@ -566,12 +572,12 @@ impl Bodies<'_> {
             );
         }
         self.type_vars.push(scope);
+        let mut clause_scope = FxHashMap::default();
         if !clause.is_empty() {
-            let mut clause_scope = FxHashMap::default();
             for (param, ty) in member.generics.iter().zip(clause) {
                 clause_scope.insert(param.name.name.clone(), *ty);
             }
-            self.type_vars.push(clause_scope);
+            self.type_vars.push(clause_scope.clone());
         }
         // The declared bounds hold for the substituted arguments: the
         // declaring item's over its own segment, a trait default body's
@@ -584,28 +590,24 @@ impl Bodies<'_> {
                 .lookup_type(&tr.name.name)
                 .and_then(|def| self.decls.traits.get(&def).copied())
         {
-            self.assumptions.push((trait_id, self_ty));
+            self.assumptions.push(Assumption {
+                trait_id,
+                ty: self_ty,
+                args: Vec::new(),
+            });
         }
         for (index, param) in generics.iter().enumerate() {
             let Some(bound) = &param.bound else {
                 continue;
             };
             let ty = args[index + head_len - generics.len()];
-            let mut arms = Vec::new();
-            self.bound_traits(bound, &mut arms);
-            for trait_id in arms {
-                self.assumptions.push((trait_id, ty));
-            }
+            self.push_bound_evidence(bound, ty, &decl_subst);
         }
         for (param, ty) in member.generics.iter().zip(clause) {
             let Some(bound) = &param.bound else {
                 continue;
             };
-            let mut arms = Vec::new();
-            self.bound_traits(bound, &mut arms);
-            for trait_id in arms {
-                self.assumptions.push((trait_id, *ty));
-            }
+            self.push_bound_evidence(bound, *ty, &clause_scope);
         }
         let saved = self.snapshot();
         for (index, param) in member.params.iter().enumerate() {

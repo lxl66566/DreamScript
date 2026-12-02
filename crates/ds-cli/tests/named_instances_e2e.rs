@@ -206,3 +206,37 @@ fn two_applied_faces_dispatch_by_the_call_arguments() {
         "each call's argument picks its own face"
     );
 }
+
+/// A member call over a generic impl's bound variable: the impl head's
+/// `t: encodes[json]` stages the trait application, so the body's
+/// `self.v.encode(doc)` types, and the per-shape copy dispatches through
+/// the served `encodes[json] for int` row — the run answers the encoded
+/// value.
+#[test]
+fn a_bound_variable_dispatches_through_its_bound_application() {
+    let source = concat!(
+        "struct wrap[t] { v: t }\n",
+        "\n",
+        "impl[t: encodes[json]] encodes[json] for wrap[t] {\n",
+        "  fn encode (self, doc: json) -> json {\n",
+        "    self.v.encode(doc)\n",
+        "  }\n",
+        "}\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  const w: wrap[int] = wrap { v: 7 }\n",
+        "  const d = w.encode(json::json_int(value: 1))\n",
+        "  if d is json_int { println(str(d.value)) } else { println(\"wrong\") }\n",
+        "}\n",
+    );
+    let out = run_source("bound_application", source);
+    assert!(
+        out.status.success(),
+        "the bound's dispatch run exits 0: {out:?}"
+    );
+    assert_eq!(
+        text(&out.stdout),
+        "7\n",
+        "the per-shape copy dispatches through the served int row"
+    );
+}

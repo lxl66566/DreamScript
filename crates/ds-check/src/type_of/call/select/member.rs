@@ -85,14 +85,26 @@ impl Bodies<'_> {
             MethodOwner::Trait(def) => Some((*def, self.decls.traits.get(def).copied())),
             MethodOwner::Inherent(_) => None,
         };
-        if let Some((def, Some(trait_id))) = owner_trait
-            && let Some(instance) = match resolution {
+        if let Some((def, Some(trait_id))) = owner_trait {
+            match match resolution {
                 Some(resolution) => Resolution::solved(resolution),
                 None => self.instance_resolution(trait_id, recv_ty).solved(),
-            }
-        {
-            for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
-                vars.insert(name, ty);
+            } {
+                Some(instance) => {
+                    for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
+                        vars.insert(name, ty);
+                    }
+                },
+                // A generic impl body's dispatch over its own bound
+                // variable: no instance serves the variable, so the bound's
+                // trait application stages the trait's generics.
+                None => {
+                    if let Some(bound) = self.covering_assumption(trait_id, recv_ty) {
+                        for (name, ty) in self.bound_generic_bindings(def, &bound.args) {
+                            vars.insert(name, ty);
+                        }
+                    }
+                },
             }
         }
         // A generic inherent impl's head pattern binds its variables at
@@ -313,6 +325,16 @@ impl Bodies<'_> {
             .collect()
     }
 
+    /// The trait's declared generics bound by an in-scope bound's written
+    /// application: each name carries the argument the bound spells, and a
+    /// short list binds the common prefix alone.
+    fn bound_generic_bindings(&self, def: DefId, args: &[Ty]) -> Vec<(String, Ty)> {
+        let Some(names) = self.decls.trait_generics.get(&def) else {
+            return Vec::new();
+        };
+        names.iter().cloned().zip(args.iter().copied()).collect()
+    }
+
     /// One member call over a signature carrying its own generic
     /// clause: the free-fn call's solving mirrored onto the member —
     /// non-lambda arguments bind variables structurally, lambda
@@ -337,21 +359,7 @@ impl Bodies<'_> {
             .map(|p| self.mint_var(&p.name))
             .collect();
         let mut subst: FxHashMap<String, Ty> = FxHashMap::default();
-        let assumption_mark = self.assumptions.len();
-        for (index, param) in sig.generics.iter().enumerate() {
-            if let Ok(ty) = self.decls.universe.atom_ty(var_atoms[index]) {
-                if param.bound.as_ref().is_some_and(decls::linear_marker) {
-                    self.linear_vars.insert(var_atoms[index], false);
-                }
-                if let Some(bound) = &param.bound {
-                    let mut arms = Vec::new();
-                    self.bound_traits(bound, &mut arms);
-                    for trait_id in arms {
-                        self.assumptions.push((trait_id, ty));
-                    }
-                }
-            }
-        }
+        let assumption_mark = self.stage_clause_evidence(&sig.generics, &var_atoms);
         let slots = self.arg_slots(None, skip, args, trailing, &sig.params, span);
         // Pass one: non-lambda arguments bind variables structurally,
         // then check against the solved parameter type.

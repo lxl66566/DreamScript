@@ -1,13 +1,15 @@
 ---
 id: r3-design-batch
-description: D2 @std seam names squat the namespace; D3 no shared cell; D4 demo residue; D6 trap texts; D7 checker state; D8 type vars; D9 comptime budget; D10 LSP
+description: "Review item D7 remains: one undo discipline for checker state (the B4 fixes are the symptom); D2-D4 and D6-D10 landed"
 status: open
 priority: 2
 type: task
 tags: [review-2026-12-01, design]
 created_at: 2026-11-30T21:41:46.178565982Z
-updated_at: 2026-12-01T23:50:16.533382142Z
+updated_at: 2026-12-02T14:01:00.000000000Z
 ---
+Current state (audited 2026-12-02, lane-board): only D7 remains — one undo discipline for checker state, today `crates/ds-check/src/type_of/scope.rs`'s undo log beside the linearity walk's `StateUndo` (crates/ds-check/src/linearity/state.rs:77). D2, D3, D4, D6, D8, D9 and D10 landed; B15's select half landed and its zip half rides rev-substitute-sentinel-span. The dated entries below are the history.
+
 Review 2026-12-01 items D2/D3/D4/D6/D7/D8/D9/D10 + B15. Each needs a design-decisions ruling before code: D2 prefix the private @std seam names (str_trim precedent) + duplicate diagnostics pointing at the member form; D3 a shared mutable cell[t] (VM already has Object::Cell; needs an F2 revision and a DS3001 note fix - currently it misreports int vars as ~Copyable); D4 retire the config/response/urls demo face (reference.md rows go with it); D6 split Trap::ReentrancyRefused's ten gates into honest variants and stop Debug-printing SlideError in Trap::CallLayout; align bridge unknown-handle mapping with the reactor's net_other; D7 one undo discipline for checker state (the B4 fixes are the symptom); D8 mint type variables as a tagged variant, killing the starts_with('$') checks (linearity/copyable.rs:63, type_of/expect.rs:91); D9 record the comptime/derive complexity-budget clause; D10 LSP signatureHelp, the member-face unification with the checker's selection, positionEncoding negotiation, didChange bounds rejection. B15: thunks.select cannot distinguish an honest timed_out from race expiry; zip's rejection cites the sentinel span std/ambient.ds:1:1.
 
 Landed 2026-12-01 (lane D): D6's code was already in base (4557c2b7: `ReentrancyDoor` with eight honest causes over nine construction sites, `SlideError` rendered in words, the bridge's unknown handle flooring on `net_other` with a both-floors e2e). This round audited it, re-ran the pins, and landed the missing dated ruling in design-decisions.md plus the runtime-memory.md refresh. D6 closed. Remaining slices: D3 (shared mutable `cell[t]`), D4 (`response`/`urls` demo residue in std_members.ds), D7 (two checker undo disciplines), B15 (`thunks.select` honest timed_out vs race expiry; zip's sentinel span); D2/D8/D9/D10 already landed.

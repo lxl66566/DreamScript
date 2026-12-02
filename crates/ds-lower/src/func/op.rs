@@ -838,18 +838,15 @@ impl FnLower<'_, '_, '_> {
                 };
                 self.atom_word_plan(*atom)
             },
-            Shape::Union(u) => u
-                .words
-                .iter()
-                .map(|slot| Ok(WordEq::Scalar(eq_op(*slot)?)))
-                .collect(),
+            Shape::Union(u) => slot_word_plan(&u.words),
         }
     }
 
     /// The per-word compare plan of one atom's own value span: a
     /// collection atom (the bytes word, a list/map heap application)
     /// plans that collection's content compare; a struct or tuple atom
-    /// flattens its declared fields' plans; every other atom is its one
+    /// flattens its declared fields' plans; a generic application plans
+    /// the span its own shape lays out; every other atom is its one
     /// word's kind (the uop, or its refusal).
     pub(super) fn atom_word_plan(&mut self, atom: TypeId) -> Result<Vec<WordEq>, LowerError> {
         match &self
@@ -861,12 +858,57 @@ impl FnLower<'_, '_, '_> {
             .kind
         {
             AtomKind::Struct(_) | AtomKind::Tuple(_) => self.payload_word_plan(atom),
-            _ => {
-                if let Some(word) = self.collection_atom_word(atom)? {
-                    return Ok(vec![word]);
-                }
-                self.span_word_plan(atom)
+            AtomKind::Apply(..) => match self.apply_word_plan(atom)? {
+                Some(plan) => Ok(plan),
+                None => self.plain_word_plan(atom),
             },
+            _ => self.plain_word_plan(atom),
+        }
+    }
+
+    /// The compare plan one heap-reference application or any other atom
+    /// outside the struct, tuple, and application kinds takes: a
+    /// collection atom plans its content compare, every other atom its
+    /// own bare word span.
+    fn plain_word_plan(&mut self, atom: TypeId) -> Result<Vec<WordEq>, LowerError> {
+        if let Some(word) = self.collection_atom_word(atom)? {
+            return Ok(vec![word]);
+        }
+        self.span_word_plan(atom)
+    }
+
+    /// The per-word compare plan of one user-declared generic
+    /// application atom's own span: a single-case enum application plans
+    /// its sole case's shape (no tag word names it), a struct
+    /// application its solved field rows (`apply_fields_of`, the rows the
+    /// shape layer lays out), and a multi-case enum application its
+    /// tag-plus-region words — the tag word refusing exactly as a
+    /// union-typed field's does. `None` for every other application atom
+    /// (the heap-reference containers and the checked reference), which
+    /// keeps its own word plan.
+    fn apply_word_plan(&mut self, atom: TypeId) -> Result<Option<Vec<WordEq>>, LowerError> {
+        if let Some(case) = self.shapes.sole_case_atom(atom) {
+            return self.atom_word_plan(case).map(Some);
+        }
+        let shape = self.shapes.atom_shape(atom)?;
+        match &*shape {
+            Shape::Struct(_) => {
+                let Some(fields) = self.shapes.apply_fields_of(atom) else {
+                    return Err(mismatch("an equality plan"));
+                };
+                // a part-less application is its one reserved I64 word,
+                // the same word the shape layer lays out for it
+                if fields.is_empty() {
+                    return Ok(Some(vec![WordEq::Scalar(eq_op(SlotType::I64)?)]));
+                }
+                let mut plan = Vec::new();
+                for field in fields.iter() {
+                    plan.extend(self.eq_word_plan(field.ty)?);
+                }
+                Ok(Some(plan))
+            },
+            Shape::Union(u) => Ok(Some(slot_word_plan(&u.words)?)),
+            _ => Ok(None),
         }
     }
 
@@ -1036,10 +1078,7 @@ impl FnLower<'_, '_, '_> {
                     .shapes
                     .members_shape(&members, 0)
                     .map_err(|_| mismatch("an equality plan"))?;
-                shape_words(&shape)
-                    .iter()
-                    .map(|slot| Ok(WordEq::Scalar(eq_op(*slot)?)))
-                    .collect()
+                slot_word_plan(&shape_words(&shape))
             },
             TypeExpr::Tuple(elements) => {
                 let mut plan = Vec::new();
@@ -1383,6 +1422,16 @@ pub(super) enum WordEq {
     /// held value never read (the equality decision's carve-out over
     /// mutable cells).
     Cell,
+}
+
+/// The compare plan one flattened span's word kinds take: each word's own
+/// scalar uop, a kind with no uop refusing exactly as the slot-kind chain
+/// refused (a union's tag word included).
+fn slot_word_plan(slots: &[SlotType]) -> Result<Vec<WordEq>, LowerError> {
+    slots
+        .iter()
+        .map(|slot| Ok(WordEq::Scalar(eq_op(*slot)?)))
+        .collect()
 }
 
 /// The single identifier of a one-segment path expression, if it is one.
