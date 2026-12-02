@@ -59,5 +59,13 @@ postcard                 = { workspace = true }
 # the build identity the cache key folds (see build.rs)
 blake3 = { workspace = true }
 
+[features]
+# the shipped flavor: the release workflow passes `--features relaxed-slots`,
+# and the cargo CLI can only name features of the built package, so this
+# passthrough carries ds-vm's elided slot-check profile into the tagged ds
+# binaries. Default off everywhere else: dev, the fuzz mirrors, and the
+# differential profile test run the checked build.
+relaxed-slots = ["ds-vm/relaxed-slots"]
+
 [lints]
 workspace = true

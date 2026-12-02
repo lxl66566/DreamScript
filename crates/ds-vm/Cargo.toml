@@ -43,14 +43,15 @@ tempfile.workspace  = true
 [features]
 # The RC balance tripwires: ds-rt's hard asserts on rc underflow/overflow
 # (the ds-rt diag layer) arm through this feature.
-diag = ["ds-rt/diag"]
+diag          = ["ds-rt/diag"]
 # The elided slot-check profile: the dispatch arms' per-access bounds and
 # write type checks become debug assertions, while the staging boundary
 # (entry checks, capture staging, inter-frame staged reads, capture-range
 # checks, and load-time body validation) keeps its runtime checks. The
 # elision is sound for validate_body-admitted installs and placed bodies
 # only; hand-assembled bodies get wrong values, never unsafety. Default
-# off (dev/CI measure the checked build); the pin host turns it on.
+# off (dev/CI measure the checked build); the pin host and the shipped
+# release build turn it on.
 relaxed-slots = []
 
 [lints]

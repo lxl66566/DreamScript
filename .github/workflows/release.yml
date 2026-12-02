@@ -24,6 +24,10 @@ jobs:
           # ds-abi (a lib) under the crates/* glob, not the ds binary
           package: ds-cli
           files_to_pack: README.md,LICENSE-MIT,LICENSE-APACHE
+          # the shipped flavor: ds-cli's passthrough feature carries the
+          # elided slot-check profile into every tagged ds binary; the
+          # checked profile stays the dev/CI/fuzz default
+          features: relaxed-slots
           targets: |
             aarch64-unknown-linux-gnu
             aarch64-unknown-linux-musl

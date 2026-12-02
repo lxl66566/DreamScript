@@ -46,6 +46,8 @@ The C column compiles `kernels/<name>.c` once per invocation into a private temp
 
 Committed tables are dated single-sample snapshots; refresh one with `bench --json > results/<date>-kernels.jsonl`, `startup.sh bench --json > results/<date>-startup.jsonl`, and rewrite the tables here from that run.
 
+Flavor: the release workflow passes `relaxed-slots` to the shipped binaries, so a released ds runs the elided slot-check profile while this suite's `cargo build -p ds-cli --release` stays at the default checked build — the standing tables below describe the checked build until the next refresh re-measures the elided build.
+
 2026-12-01, Linux x64 (32 cores), exclusive flock, ds 0.1.0, gcc (GCC) 16.2.0 (-O2 -std=c11 -Wall), Python 3.14.8, node v24.21.0, lua absent. Milliseconds, one run per cell.
 
 | Kernel | ds | c | python | node |
