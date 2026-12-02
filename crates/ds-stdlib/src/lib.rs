@@ -234,10 +234,11 @@ pub const JSON_FILE: &str = "std/json.ds";
 pub const JSON_SOURCE: &str = include_str!("json.ds");
 
 /// The @std serialization driver face's file name: the two traits every
-/// format driver implements over its document type, the derive
-/// synthesis's closed target. Rides as the bundle's own member and
-/// composes into the merged ambient (a tail append — the mint
-/// order of existing declarations stays untouched).
+/// format driver implements over its document type. Rides as the
+/// bundle's own member and composes into the merged ambient (a tail
+/// append — the mint order of existing declarations stays untouched);
+/// the value-tier face the derivation routes through is
+/// ambient-declared (`encodes`/`decodes`).
 pub const CODEC_FILE: &str = "std/codec.ds";
 
 /// The @std serialization driver face's text: the `encoder`/`decoder`
@@ -619,7 +620,8 @@ mod tests {
         for name in ["row", "config", "response"] {
             assert!(
                 package.lookup_type(name).is_none(),
-                "`{name}` left the ambient (the demo face is gone, the corpus files carrying their own)"
+                "`{name}` left the ambient (the demo face is gone, the corpus files carrying \
+                 their own)"
             );
         }
         assert_eq!(
@@ -990,7 +992,8 @@ mod tests {
         for name in ["row", "config", "response"] {
             assert!(
                 pkg_package.lookup_type(name).is_none(),
-                "`{name}` left the @std members' source (the demo face is gone, the corpus files carrying their own)"
+                "`{name}` left the @std members' source (the demo face is gone, the corpus files \
+                 carrying their own)"
             );
         }
         assert!(

@@ -5,12 +5,12 @@
 //! face's own traits) generalizes. The face's identity carries the trait
 //! application's arguments, so two drivers' face impls over one scalar
 //! head declare beside each other and a bound variable's member dispatch
-//! types through the bound's application. The encode walkers' scalar
-//! rows route through the value-tier face's own `encode`, so the
-//! driver's document type carries the scalar constructions through its
-//! `encodes[<driver>]` row set; the decode walker keeps the driver
-//! face's `dec_*` reads, its body holding no target seed to hand
-//! `decode`. A hand-implemented
+//! types through the bound's application. The walkers spell the driver
+//! face's own `enc_*`/`dec_*` members — the construction vocabulary
+//! every driver's declared obligation carries, so the synthesized bodies
+//! depend on no row set — and the derived target's delegating
+//! `encodes[<driver>]`/`decodes[<driver>]` impls hand call sites the
+//! value-tier spellings. A hand-implemented
 //! target spells the face impls where the derived shape is wrong; the
 //! `to_<driver>`/`from_<driver>` call spellings stay the inherent
 //! members' own. The driver argument is data, never an engine: the
@@ -509,10 +509,11 @@ fn member_rows(
 }
 
 /// One part's encode keyed by its written type: a scalar writes its
-/// value-tier row over the walk's seed (`<value>.encode(<seed>)`), or
-/// application type dispatches its own `to_<driver>` member (a type
-/// carrying none failing at the synthesized call with the standard
-/// missing-member diagnostic); a `list[t]` part walks one element per
+/// driver-face construction over the walk's seed
+/// (`<seed>.enc_<scalar>(<value>)`), a bare-name or application type
+/// dispatches its own `to_<driver>` member (a type carrying none failing
+/// at the synthesized call with the standard missing-member diagnostic);
+/// a `list[t]` part walks one element per
 /// position into a fresh accumulator, a `t?` element narrowing at its
 /// push, absence skipping the element (the decode mirror). Every other
 /// shape refuses at the attribute; an optional reaching here directly
@@ -563,14 +564,16 @@ fn encode_part(
                 );
             }
             if args.is_empty() {
-                // The value-tier face's own row: every scalar and width
-                // writes `<value>.encode(<seed>)`, the driver's row set
-                // carrying the construction; every other bare name — a
-                // nested target — encodes through its own
-                // `to_<driver>` member.
+                // The driver face's constructions: every scalar and
+                // width writes through one `enc_*` member over the
+                // walk's seed — the vocabulary a driver's declared
+                // obligation carries, so the walk needs no row set of
+                // its own; every other bare name — a nested target —
+                // encodes through its own `to_<driver>` member.
                 if SCALARS.contains(&only.name.as_str()) {
                     let seed = path_expr(SEED, mint.span());
-                    return Some((Vec::new(), member_call(source, "encode", vec![seed], mint)));
+                    let enc = scalar_writer(&only.name);
+                    return Some((Vec::new(), member_call(seed, enc, vec![source], mint)));
                 }
                 let recv = path_expr(&only.name, mint.span());
                 return Some((Vec::new(), type_keyed_encode(mint, &recv, source, driver)));
@@ -734,7 +737,7 @@ fn enum_encode_body(
                 EnumPayload::None => {
                     let name = key_literal(mint, &case.name.name);
                     let seed = path_expr(SEED, mint.span());
-                    member_call(name, "encode", vec![seed], mint)
+                    member_call(seed, "enc_string", vec![name], mint)
                 },
                 EnumPayload::Struct(fields) => {
                     let map = fresh_binder(fresh, "m");
@@ -939,6 +942,22 @@ fn field_rows(
 const SCALARS: &[&str] = &[
     "int", "float", "bool", "string", "byte", "u32", "char", "bytes",
 ];
+
+/// The scalar's driver-face construction name, `scalar_reader`
+/// mirrored: both directions spell the one driver face.
+fn scalar_writer(scalar: &str) -> &'static str {
+    match scalar {
+        "int" => "enc_int",
+        "float" => "enc_float",
+        "bool" => "enc_bool",
+        "string" => "enc_string",
+        "byte" => "enc_byte",
+        "u32" => "enc_u32",
+        "char" => "enc_char",
+        "bytes" => "enc_bytes",
+        _ => unreachable!("the SCALARS table names the writers"),
+    }
+}
 
 /// The scalar's driver-face reader name.
 fn scalar_reader(scalar: &str) -> &'static str {

@@ -8,7 +8,7 @@
 
 use std::{
     env, fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
 
@@ -29,7 +29,7 @@ fn script(tag: &str, text: &str) -> PathBuf {
     file
 }
 
-fn run(file: &PathBuf) -> Output {
+fn run(file: &Path) -> Output {
     ds().args(["run", file.to_str().expect("script path is UTF-8")])
         .output()
         .expect("the binary runs")

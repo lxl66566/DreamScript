@@ -64,8 +64,8 @@ fn assert_corpus_clean(file: &str, noise: usize) {
 ///   `to_u32_le` refuses at lowering) and `u32`'s distinct width (the `.err` fallback meets
 ///   `lens.len()`'s int); the epoch suppresses the `empty`-typed follow-ons.
 /// * effects_nursery: zero noise — the net failure taxonomy is ambient, the fetch union's record
-///   and main's url list are the file's own, and the fetch/retry matches use member-test arms
-///   plus the leftover page binder.
+///   and main's url list are the file's own, and the fetch/retry matches use member-test arms plus
+///   the leftover page binder.
 /// * range_for: zero noise — the for-over-range and `in` membership items are self-contained under
 ///   the ambient.
 /// * pattern_dispatch: the one error is the file's own reject item (a value-tested member arm

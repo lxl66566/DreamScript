@@ -1987,3 +1987,33 @@ pub fn try_wait (p: proc_handle) -> int | none {
   const status = proc_try_wait(p.id)
   status
 }
+
+// The codec face's value-tier traits: the per-type face the serialization
+// derive pair routes its target tier through, one impl per value shape
+// answering its own read or construction through a driver's document (the
+// drivers' row sets live beside their driver faces — json's in the json
+// face's own source). The compiler-required derive traits sit in the
+// ambient, so a derived `impl encodes[<driver>] for T` resolves in every
+// reading; the drivers' `encoder`/`decoder` face stays the reserved
+// package's own member. The heads stay concrete — a generic head over the
+// element variable overlaps every scalar head under the disjoint-instance
+// rule — so the rows land over the document carriers the driver rows
+// themselves name.
+/// The value-tier encode face: `self` the value, `doc` the seed
+/// document the driver may thread state through (json ignores it),
+/// the answer the constructed document.
+pub trait encodes[d] {
+  /// Encodes the value into the seed document, answering the
+  /// constructed one.
+  fn encode (self, doc: d) -> d
+}
+
+/// The value-tier decode face: `self` the target seed — a value of
+/// the decoded type a stateful driver threads through, the base
+/// impls ignore it — and `doc` the document read, a wrong shape
+/// answering `parse_err`.
+pub trait decodes[d] {
+  /// Decodes the document against the target seed, answering the
+  /// decoded value or `parse_err` over a wrong shape.
+  fn decode (self, doc: d) -> Self | parse_err
+}

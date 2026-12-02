@@ -1,15 +1,18 @@
 // The @std serialization driver face: the two
-// traits every format driver implements over its own document type,
-// the derive synthesis's closed target — one derivation serving every
-// format, the json face the first driver (its impls live in the json
-// member's own source), toml/yaml later arriving as ordinary packages
-// implementing this face. A driver's document type answers `default()`
+// traits every format driver implements over its own document type —
+// one derivation serving every format, the json face the first driver
+// (its impls live in the json member's own source), toml/yaml later
+// arriving as ordinary packages implementing this face. A driver's
+// document type answers `default()`
 // with its empty document (the encode walk's seed, the receiver every
 // construction consumes), implements `decoder` for its typed reads (a
 // wrong shape answering `parse_err`, the failure taxonomy the ambient
 // owns), and implements `encoder` for its constructions (each member
 // consuming one seed document and answering the constructed one — a
-// driver may thread state through the seed; json ignores it).
+// driver may thread state through the seed; json ignores it). The
+// value-tier face the derive pair routes through is ambient-declared
+// (`encodes`/`decodes`); a driver's rows over it land beside its own
+// face impls.
 /// The encode half of a serialization driver: one construction
 /// member per value shape, consuming the seed document and
 /// answering the constructed one.
@@ -61,32 +64,4 @@ pub trait decoder {
   fn dec_char (self) -> char | parse_err
   /// Reads the document as bytes, or parse_err.
   fn dec_bytes (self) -> bytes | parse_err
-}
-
-// The codec face's two traits: the per-type value-tier face the
-// serialization derive pair routes its target tier through, one impl
-// per value shape answering its own read or construction through a
-// driver's document (the drivers' row sets live beside their driver
-// faces — json's in the json face's own source). The heads stay
-// concrete — a generic head over the element variable overlaps every
-// scalar head under the disjoint-instance rule, and a parameterized
-// bound dispatches no member yet — so the rows land over the document
-// carriers the driver rows themselves name.
-/// The value-tier encode face: `self` the value, `doc` the seed
-/// document the driver may thread state through (json ignores it),
-/// the answer the constructed document.
-pub trait encodes[d] {
-  /// Encodes the value into the seed document, answering the
-  /// constructed one.
-  fn encode (self, doc: d) -> d
-}
-
-/// The value-tier decode face: `self` the target seed — a value of
-/// the decoded type a stateful driver threads through, the base
-/// impls ignore it — and `doc` the document read, a wrong shape
-/// answering `parse_err`.
-pub trait decodes[d] {
-  /// Decodes the document against the target seed, answering the
-  /// decoded value or `parse_err` over a wrong shape.
-  fn decode (self, doc: d) -> Self | parse_err
 }

@@ -219,7 +219,7 @@ fn main() -> int {
 /// The flat (unguarded) payload's staging is unchanged: the held span,
 /// then the two-word stamp — one load of the hook's function-table index
 /// and the stamp tag — ahead of the construction call. The op stream is
-/// the record taken before the guarded stamp landed on the same path.
+/// the one the flat path staged before the guarded stamp took it.
 #[test]
 fn the_flat_payload_stages_the_same_words() {
     let src = source(

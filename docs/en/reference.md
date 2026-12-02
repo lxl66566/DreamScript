@@ -27,6 +27,27 @@ duplicate; `#[derive(clone)]` synthesizes the impl.
 pub trait clone { fn clone(self) -> Self }
 ```
 
+#### `decodes`
+
+The value-tier decode face: `self` the target seed — a value of
+the decoded type a stateful driver threads through, the base
+impls ignore it — and `doc` the document read, a wrong shape
+answering `parse_err`.
+
+```ds
+pub trait decodes[d] { fn decode(self, doc: d) -> Self | parse_err }
+```
+
+#### `encodes`
+
+The value-tier encode face: `self` the value, `doc` the seed
+document the driver may thread state through (json ignores it),
+the answer the constructed document.
+
+```ds
+pub trait encodes[d] { fn encode(self, doc: d) -> d }
+```
+
 #### `hash`
 
 The hashing face: one member answering the content hash,
@@ -1720,17 +1741,6 @@ pub trait decoder {
 }
 ```
 
-#### `decodes`
-
-The value-tier decode face: `self` the target seed — a value of
-the decoded type a stateful driver threads through, the base
-impls ignore it — and `doc` the document read, a wrong shape
-answering `parse_err`.
-
-```ds
-pub trait decodes[d] { fn decode(self, doc: d) -> Self | parse_err }
-```
-
 #### `encoder`
 
 The encode half of a serialization driver: one construction
@@ -1750,16 +1760,6 @@ pub trait encoder {
   fn enc_array(self, items: list[Self]) -> Self
   fn enc_object(self, fields: map[string, Self]) -> Self
 }
-```
-
-#### `encodes`
-
-The value-tier encode face: `self` the value, `doc` the seed
-document the driver may thread state through (json ignores it),
-the answer the constructed document.
-
-```ds
-pub trait encodes[d] { fn encode(self, doc: d) -> d }
 ```
 
 ### Structs

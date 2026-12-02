@@ -197,10 +197,7 @@ fn generated_programs_answer_their_oracle() {
     );
     assert!(total.std_graphs > 0, "@std declaration graphs are drawn");
     assert!(total.cycles > 0, "cyclic graph shapes are drawn");
-    assert!(
-        total.std_alias > 0,
-        "the alias's keyed map value is drawn"
-    );
+    assert!(total.std_alias > 0, "the alias's keyed map value is drawn");
     assert!(
         total.std_record > 0,
         "the record's construction and presence read are drawn"
