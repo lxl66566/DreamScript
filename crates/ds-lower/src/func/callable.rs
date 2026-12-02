@@ -101,6 +101,19 @@ impl FnLower<'_, '_, '_> {
             };
             self.guard_staged_count(moves.len())?;
             let base = u8::try_from(moves.len()).expect("capture block fits u8");
+            // a borrow source carrying a deinit claim stages no stamp
+            // of its own: the claim belongs to the owning frame, whose
+            // drop fires the hook once — a minted fact here would fire
+            // it again at the closure object's death and its decs would
+            // release the owner's words early. The provenance test is
+            // the one every other borrow-copy shape reads, so an owning
+            // capture (a moved-in or owned value) still rides the fact.
+            self.refuse_unowned_claim(
+                place.base,
+                ty,
+                span,
+                "a deinit-carrying value captured from a borrow",
+            )?;
             for claim in self.deinit_claims(ty, span)? {
                 claims.push((base, claim));
             }
@@ -151,14 +164,14 @@ impl FnLower<'_, '_, '_> {
         // object's death cascade fires the hook, its argument span the
         // claim's own words. One fact per claim, in capture order, each
         // trailing the block: the object's cascade enumerates the stamps
-        // back to front and fires them in capture order. The fact's
-        // argument window rides the stamp's guard words, so a union
-        // member's claim composes at its own block offset; a flat claim
-        // whose words are the whole capture block stages the stamp's
-        // index word alone and the fire's whole span is its arguments,
-        // while a flat claim beside a sibling capture stages its window
-        // (the same guarded tag with a band of no member) and the fire
-        // stages the claim's own words alone.
+        // back to front and fires them in capture order. A guarded claim
+        // stages one member word per union nesting level, so the fire
+        // tests every level's tag. A flat claim whose words are the whole
+        // capture block stages the stamp's index word alone and the
+        // fire's whole span is its arguments, while a flat claim beside a
+        // sibling capture stages its window (the same guarded tag with a
+        // band of no member) and the fire stages the claim's own words
+        // alone.
         for (base, claim) in &claims {
             let anchor = usize::from(*base) + usize::from(claim.offset);
             // the fact's index word names the minting module's own
@@ -226,59 +239,76 @@ impl FnLower<'_, '_, '_> {
                         });
                     }
                 },
-                &[(tag, back)] => {
-                    // the guard reads the member's tag word and the
-                    // window stages the member's own payload, both
-                    // inside the capture block
-                    let guard_word = anchor
-                        .checked_sub(usize::from(back))
-                        .ok_or_else(|| mismatch("a captured union claim's tag word"))?;
+                guards => {
+                    // one member word per union nesting level (the tag
+                    // beside the capture block word holding it,
+                    // outermost first), then the window word (the hook's
+                    // argument window plus the band's member count in
+                    // its spare byte), the index and the guarded tag:
+                    // the shared `take_hook_stamps` decode and the fire
+                    // door's member test read the band the channel and
+                    // box stamps stage
+                    let mut band = Vec::with_capacity(guards.len());
+                    for &(tag, back) in guards {
+                        // every level's tag word sits before the claim's
+                        // anchor, read backward inside the capture block
+                        let guard_word = anchor
+                            .checked_sub(usize::from(back))
+                            .ok_or_else(|| mismatch("a captured union claim's tag word"))?;
+                        if guard_word >= usize::from(block) {
+                            return Err(mismatch("a captured union claim's tag word"));
+                        }
+                        band.push(
+                            i64::from(tag)
+                                | (i64::from(
+                                    u8::try_from(guard_word).expect("overlay word fits u8"),
+                                ) << 8),
+                        );
+                    }
                     let args_at = anchor + usize::from(claim.hook.span);
-                    if guard_word >= usize::from(block)
-                        || args_at + usize::from(claim.hook.width) > usize::from(block)
-                    {
+                    if args_at + usize::from(claim.hook.width) > usize::from(block) {
                         return Err(mismatch("a captured union claim's argument window"));
                     }
-                    self.guard_staged_count(at + 4)?;
-                    for _ in 0..3 {
+                    let words = guards.len() + 3;
+                    self.guard_staged_count(at + words)?;
+                    for _ in 0..words - 1 {
                         staged.push(SlotType::I64);
                     }
                     staged.push(SlotType::Tag);
-                    let kidx = self.pool(Constant::I64(
-                        i64::from(tag)
-                            | (i64::from(u8::try_from(guard_word).expect("overlay word fits u8"))
-                                << 8),
-                    ));
+                    for (level, member) in band.iter().enumerate() {
+                        let kidx = self.pool(Constant::I64(*member));
+                        self.emit(Op::Kimm {
+                            dst: Slot::overlay(
+                                u8::try_from(at + level).expect("overlay word fits u8"),
+                            ),
+                            kidx,
+                        });
+                    }
+                    let extra = u8::try_from(guards.len() - 1)
+                        .expect("the guard band fits the window byte");
+                    let window = i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
+                        | (i64::from(claim.hook.width) << 8)
+                        | (i64::from(extra) << 16);
+                    let kidx = self.pool(Constant::I64(window));
                     self.emit(Op::Kimm {
-                        dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
-                        kidx,
-                    });
-                    let kidx = self.pool(Constant::I64(
-                        i64::from(u8::try_from(args_at).expect("overlay word fits u8"))
-                            | (i64::from(claim.hook.width) << 8),
-                    ));
-                    self.emit(Op::Kimm {
-                        dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
+                        dst: Slot::overlay(
+                            u8::try_from(at + guards.len()).expect("overlay word fits u8"),
+                        ),
                         kidx,
                     });
                     let kidx = self.pool(Constant::I64(i64::from(claim.hook.func)));
                     self.emit(Op::Kimm {
-                        dst: Slot::overlay(u8::try_from(at + 2).expect("overlay word fits u8")),
+                        dst: Slot::overlay(
+                            u8::try_from(at + guards.len() + 1).expect("overlay word fits u8"),
+                        ),
                         kidx,
                     });
                     self.emit(Op::TagNew {
-                        dst: Slot::overlay(u8::try_from(at + 3).expect("overlay word fits u8")),
+                        dst: Slot::overlay(
+                            u8::try_from(at + guards.len() + 2).expect("overlay word fits u8"),
+                        ),
                         tag: ds_abi::native::HOOK_STAMP_GUARDED,
                     });
-                },
-                _ => {
-                    return Err(LowerError::unsupported(
-                        span,
-                        "a lambda capturing a claim under several guards",
-                        "the capture staging emits one member guard word; a claim guarded at two \
-                         union nesting levels keeps the refusal until the capture staging emits \
-                         the stamp's band",
-                    ));
                 },
             }
         }
@@ -303,8 +333,7 @@ impl FnLower<'_, '_, '_> {
             if !self.rc.has_claim(anchor) {
                 continue;
             }
-            let staged_at =
-                usize::from(*base) + usize::from(claim.offset) + usize::from(claim.hook.span);
+            let staged_at = usize::from(*base) + usize::from(claim.offset);
             for &offset in claim.hook.refs.iter() {
                 let Some(&src) = moves.get(staged_at + usize::from(offset)) else {
                     return Err(mismatch("a captured claim's `Ref` word"));

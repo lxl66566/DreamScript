@@ -5,6 +5,32 @@
 
 use super::*;
 
+/// Routes one fact write by the scope: the body-wide `table` at
+/// `span`, or the `slot` of the written copy / the per-instance copy.
+macro_rules! record_fact {
+    ($self:ident, $span:ident, $table:ident, $slot:ident, $value:ident) => {
+        match $self.record_scope() {
+            RecordScope::Body => {
+                $self.$table.insert($span, $value);
+            },
+            RecordScope::Written(path) => {
+                $self
+                    .comptime_records
+                    .entry((path, $span))
+                    .or_default()
+                    .$slot = Some($value);
+            },
+            RecordScope::Instance(id, args, path) => {
+                $self
+                    .comptime_instance_records
+                    .entry((id, args, path, $span))
+                    .or_default()
+                    .$slot = Some($value);
+            },
+        }
+    };
+}
+
 impl Bodies<'_> {
     pub(super) fn record_scope(&self) -> RecordScope {
         if self.comptime_path.is_empty() {
@@ -18,40 +44,11 @@ impl Bodies<'_> {
     }
 
     pub(super) fn record_val(&mut self, span: Span, val: Val) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.expr_types.insert(span, val);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records.entry((path, span)).or_default().val = Some(val);
-            },
-            RecordScope::Instance(def, args, path) => {
-                self.comptime_instance_records
-                    .entry((def, args, path, span))
-                    .or_default()
-                    .val = Some(val);
-            },
-        }
+        record_fact!(self, span, expr_types, val, val);
     }
 
     pub(super) fn record_binder(&mut self, span: Span, fact: crate::linearity::BinderFact) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.binders.insert(span, fact);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .binder = Some(fact);
-            },
-            RecordScope::Instance(def, args, path) => {
-                self.comptime_instance_records
-                    .entry((def, args, path, span))
-                    .or_default()
-                    .binder = Some(fact);
-            },
-        }
+        record_fact!(self, span, binders, binder, fact);
     }
 
     pub(super) fn record_generic_call(&mut self, def: DefId, span: Span, solved: Vec<Ty>) {
@@ -60,244 +57,50 @@ impl Bodies<'_> {
         // reachable here, the walk mode never hiding it.
         self.comptime_sites
             .insert(span, (InstanceBody::Fn(def), solved.clone()));
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.generic_calls.insert(span, solved);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .generic_call = Some(solved);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .generic_call = Some(solved);
-            },
-        }
+        record_fact!(self, span, generic_calls, generic_call, solved);
     }
 
     pub(super) fn record_generic_bounds(&mut self, span: Span, bounds: GenericCallBounds) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.generic_call_bounds.insert(span, bounds);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .generic_bounds = Some(bounds);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .generic_bounds = Some(bounds);
-            },
-        }
+        record_fact!(self, span, generic_call_bounds, generic_bounds, bounds);
     }
 
     pub(super) fn record_trait_call(&mut self, span: Span, call: TraitCall) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.trait_calls.insert(span, call);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .trait_call = Some(call);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .trait_call = Some(call);
-            },
-        }
+        record_fact!(self, span, trait_calls, trait_call, call);
     }
 
     pub(super) fn record_inherent_call(&mut self, span: Span, method: MethodId) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.inherent_calls.insert(span, method);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .inherent_call = Some(method);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .inherent_call = Some(method);
-            },
-        }
+        record_fact!(self, span, inherent_calls, inherent_call, method);
     }
 
     pub(super) fn record_inherent_bounds(&mut self, span: Span, bounds: InherentCallBounds) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.inherent_call_bounds.insert(span, bounds);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .inherent_bounds = Some(bounds);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .inherent_bounds = Some(bounds);
-            },
-        }
+        record_fact!(self, span, inherent_call_bounds, inherent_bounds, bounds);
     }
 
     pub(super) fn record_is_test(&mut self, span: Span, ty: Ty) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.is_tests.insert(span, ty);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .is_test = Some(ty);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .is_test = Some(ty);
-            },
-        }
+        record_fact!(self, span, is_tests, is_test, ty);
     }
 
     pub(super) fn record_directed_tag(&mut self, span: Span, atom: TypeId) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.directed_tags.insert(span, atom);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .directed_tag = Some(atom);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .directed_tag = Some(atom);
-            },
-        }
+        record_fact!(self, span, directed_tags, directed_tag, atom);
     }
 
     pub(super) fn record_handler_handled(&mut self, span: Span, ty: Ty) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.handler_handled.insert(span, ty);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .handler_handled = Some(ty);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .handler_handled = Some(ty);
-            },
-        }
+        record_fact!(self, span, handler_handled, handler_handled, ty);
     }
 
     pub(super) fn record_hole_show(&mut self, span: Span, method: MethodId) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.hole_show_dispatches.insert(span, method);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .hole_show = Some(method);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .hole_show = Some(method);
-            },
-        }
+        record_fact!(self, span, hole_show_dispatches, hole_show, method);
     }
 
     pub(super) fn record_member_params(&mut self, span: Span, params: Vec<Ty>) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.member_call_params.insert(span, params);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .member_params = Some(params);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .member_params = Some(params);
-            },
-        }
+        record_fact!(self, span, member_call_params, member_params, params);
     }
 
     pub(super) fn record_member_clause(&mut self, span: Span, solved: Vec<Ty>) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.member_call_clauses.insert(span, solved);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .member_clause = Some(solved);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .member_clause = Some(solved);
-            },
-        }
+        record_fact!(self, span, member_call_clauses, member_clause, solved);
     }
 
     pub(super) fn record_place_store(&mut self, span: Span, store: PlaceStore) {
-        match self.record_scope() {
-            RecordScope::Body => {
-                self.place_stores.insert(span, store);
-            },
-            RecordScope::Written(path) => {
-                self.comptime_records
-                    .entry((path, span))
-                    .or_default()
-                    .place_store = Some(store);
-            },
-            RecordScope::Instance(id, args, path) => {
-                self.comptime_instance_records
-                    .entry((id, args, path, span))
-                    .or_default()
-                    .place_store = Some(store);
-            },
-        }
+        record_fact!(self, span, place_stores, place_store, store);
     }
-
-    // ---- expressions ----------------------------------------------------------
 }

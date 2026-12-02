@@ -39,9 +39,26 @@ const RES: &str = concat!(
     "\n",
 );
 
+/// A struct whose field is a union of its own: a claim on the field
+/// crosses the outer union's tag word beside the field union's.
+const NESTED: &str = concat!(
+    "struct pairing {\n",
+    "  inner: res | oops\n",
+    "}\n",
+    "\n",
+    "type nested = pairing | oops\n",
+    "\n",
+);
+
 /// The declared-struct preamble plus one body.
 fn source(body: &str) -> String {
     format!("{ATOMS}{RES}{body}")
+}
+
+/// The declared-struct preamble, the two-guard declarations, and one
+/// body.
+fn nested_source(body: &str) -> String {
+    format!("{ATOMS}{RES}{NESTED}{body}")
 }
 
 /// Runs one source end to end: parse -> check -> lower -> write -> read
@@ -750,6 +767,217 @@ fn a_guarded_capture_beside_a_flat_claim_fires_on_its_own_arm() {
             "the heap drains ({} live, {arm})",
             vm.objects().len()
         );
+    }
+}
+
+/// A captured claim a second union guards fires on its member arm at
+/// every level: the handle arm fires once at the closure's death, while
+/// the outer and the inner error arm each fire nothing, their held
+/// counts releasing bare.
+#[test]
+fn a_captured_claim_under_two_guards_fires_on_its_member_arm() {
+    let guarded = |arm: &str| {
+        nested_source(&format!(
+            "fn main() -> int {{\n  const v: nested = {arm}\n  const f = () => match v {{\n    \
+             pairing {{ inner }} => match inner {{\n      res {{ id }} => id,\n      oops => 0,\n    \
+             }}\n    oops => 0,\n  }}\n  println(\"read ${{f()}}\")\n  0\n}}\n"
+        ))
+    };
+    for (arm, stdout) in [
+        (
+            "pairing { inner: res { id: 4 } }",
+            b"dying 4\nread 4\n".as_slice(),
+        ),
+        ("pairing { inner: oops }", b"read 0\n".as_slice()),
+        ("oops", b"read 0\n".as_slice()),
+    ] {
+        let (vm, got) = run_source("deinit_closure_two_guards", &guarded(arm));
+        assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+        assert_eq!(vm.captured_output(), stdout, "the golden stdout ({arm})");
+        assert!(
+            vm.objects().is_empty(),
+            "the heap drains ({} live, {arm})",
+            vm.objects().len()
+        );
+    }
+}
+
+/// A claim a second union guards beside a flat claim composes: the banded
+/// fact's members select the arm the captured union holds while the flat
+/// fact stays its whole-block window, so the handle arm fires both hooks
+/// in capture order and the outer error arm fires the flat claim alone.
+#[test]
+fn a_banded_capture_beside_a_flat_claim_fires_each_hook() {
+    let guarded = |arm: &str| {
+        nested_source(&format!(
+            "fn main() -> int {{\n  const v: nested = {arm}\n  const y = res {{ id: 5 }}\n  const \
+             f = () => match v {{\n    pairing {{ inner }} => match inner {{\n      res {{ id }} \
+             => id,\n      oops => 0,\n    }}\n    oops => 0,\n  }} + y.id\n  println(\"read \
+             ${{f()}}\")\n  0\n}}\n"
+        ))
+    };
+    for (arm, stdout) in [
+        (
+            "pairing { inner: res { id: 4 } }",
+            b"dying 4\ndying 5\nread 9\n".as_slice(),
+        ),
+        ("oops", b"dying 5\nread 5\n".as_slice()),
+    ] {
+        let (vm, got) = run_source("deinit_closure_band_beside_flat", &guarded(arm));
+        assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+        assert_eq!(vm.captured_output(), stdout, "the golden stdout ({arm})");
+        assert!(
+            vm.objects().is_empty(),
+            "the heap drains ({} live, {arm})",
+            vm.objects().len()
+        );
+    }
+}
+
+/// The guarded capture stamp grows one member word per union nesting
+/// level: the single-guard fact keeps the four words it always staged (its
+/// window's spare byte clear), and a claim a second union guards prepends
+/// one packed member word beside the band byte that counts it.
+#[test]
+fn the_guarded_capture_stamp_grows_one_word_per_level() {
+    let single = source(concat!(
+        "fn main() -> int {\n",
+        "  const v: res | oops = res { id: 3 }\n",
+        "  const f = () => match v {\n",
+        "    res { id } => id,\n",
+        "    oops => 0,\n",
+        "  }\n",
+        "  println(\"${f()}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    let nested = nested_source(concat!(
+        "fn main() -> int {\n",
+        "  const v: nested = pairing { inner: res { id: 3 } }\n",
+        "  const f = () => match v {\n",
+        "    pairing { inner } => match inner {\n",
+        "      res { id } => id,\n",
+        "      oops => 0,\n",
+        "    }\n",
+        "    oops => 0,\n",
+        "  }\n",
+        "  println(\"${f()}\")\n",
+        "  0\n",
+        "}\n",
+    ));
+    // the capture block's words, then the fact: one member word per level
+    // (outermost first), the window word, the index and the guarded tag
+    for (src, captures, window) in [
+        (&single, 2, 1_i64 | (1_i64 << 8)),
+        (&nested, 3, 2_i64 | (1_i64 << 8) | (1_i64 << 16)),
+    ] {
+        let mut files = Files::new();
+        let id = files.add_source("closure_guard_stamp.ds", src);
+        let asts = [parse(&files, id).expect("the probe parses")];
+        let analyzed = analyze(&files, &asts);
+        assert!(
+            analyzed.checked.diags.is_empty(),
+            "the probe checks clean: {}",
+            analyzed
+                .checked
+                .diags
+                .iter()
+                .map(|diag| human(diag, &files))
+                .collect::<String>()
+        );
+        let lowered = lower(
+            "closure_guard_stamp",
+            Hash128::compute(src.as_bytes()),
+            &asts,
+            &analyzed,
+        )
+        .expect("the capture lowers");
+        let bytes = write(lowered.module());
+        let module = read(&bytes).expect("the module round-trips");
+        let main = &module.functions()
+            [lowered.function_index("main").expect("the entry planned") as usize];
+        let body = main
+            .code()
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(pc, word)| {
+                let pc = u32::try_from(pc).expect("the body fits the pc space");
+                Inst::decode(pc, word).expect("the body decodes")
+            })
+            .collect::<Vec<_>>();
+        let built = body
+            .iter()
+            .position(|inst| matches!(inst, Inst::Uop(Uop::ClosureNew { .. })))
+            .expect("the closure construction is staged");
+        let band = usize::try_from(window >> 16).expect("the band byte") + 1;
+        let Inst::Uop(Uop::ClosureNew { n, .. }) = body[built] else {
+            unreachable!("the position names the construction")
+        };
+        assert_eq!(
+            usize::from(n),
+            captures + band + 3,
+            "the capture block beside one member word per level and the three fixed words ({src})"
+        );
+        let Inst::Uop(Uop::TagNew { tag, .. }) = body[built - 1] else {
+            panic!("the stamp tag is the last staged word ({src})")
+        };
+        assert_eq!(tag, ds_abi::native::HOOK_STAMP_GUARDED, "the guarded stamp");
+        let Inst::Uop(Uop::Kimm { kidx, .. }) = body[built - 2] else {
+            panic!("the index word stands directly ahead of the stamp ({src})")
+        };
+        assert!(
+            matches!(
+                main.constants()[usize::from(kidx.0)],
+                ds_mod::Constant::I64(_)
+            ),
+            "the fact's function index ({src})"
+        );
+        let Inst::Uop(Uop::Kimm { kidx, .. }) = body[built - 3] else {
+            panic!("the window word stands ahead of the index ({src})")
+        };
+        assert_eq!(
+            main.constants()[usize::from(kidx.0)],
+            ds_mod::Constant::I64(window),
+            "the window word names the member's payload and the band's count ({src})"
+        );
+        // every member word packs its tag beside the capture block word
+        // holding that level's tag: the claim's anchor sits at the
+        // window's own offset
+        let anchor = window & 0xff;
+        let mut band_words = Vec::new();
+        for level in 0..band {
+            let Inst::Uop(Uop::Kimm { kidx, .. }) = body[built - 3 - band + level] else {
+                panic!("the band's member word ({src})")
+            };
+            let level_tag = match &main.constants()[usize::from(kidx.0)] {
+                ds_mod::Constant::I64(word) => *word,
+                other => panic!("the member word is a constant ({other:?})"),
+            };
+            assert_eq!(
+                level_tag >> 8,
+                anchor - i64::try_from(band).expect("the band fits")
+                    + i64::try_from(level).expect("the level fits"),
+                "the member word names the level's tag word inside the block ({src})"
+            );
+            band_words.push(level_tag & 0xff);
+        }
+        if band == 1 {
+            assert_eq!(
+                band_words,
+                [i64::from(module.tag_id("res").expect("res carries a tag"))],
+                "the single guard tests the member's own tag word"
+            );
+        } else {
+            assert_eq!(
+                band_words,
+                [
+                    i64::from(module.tag_id("pairing").expect("pairing carries a tag")),
+                    i64::from(module.tag_id("res").expect("res carries a tag")),
+                ],
+                "the band tests the outer level then the field union's"
+            );
+        }
     }
 }
 
@@ -3519,5 +3747,90 @@ fn a_var_union_restore_over_a_bare_union_fires_the_incoming_hook() {
         &source,
         Value::I64(0),
         b"v=7\ndying 7\nbuilt\ndying 9\n",
+    );
+}
+
+/// A lambda capturing a borrowed deinit value refuses at lowering: the
+/// capture stages the closure's hook fact unconditionally, so a borrow
+/// source (a plain parameter, a pattern alias) would mint a stamp for a
+/// claim this frame never owned — the closure object's death would
+/// fire the hook beside the owning frame's own drop, and its decs
+/// would release the owner's words early. A guarded capture of a
+/// borrowed union refuses the same way, and a closure escaping its
+/// owner's frame is the same refusal a fortiori.
+#[test]
+fn a_borrowed_capture_of_a_deinit_value_refuses() {
+    refused(
+        &source(concat!(
+            "fn keep(x: res) -> int {\n",
+            "  const f = () => x.id\n",
+            "  println(\"got ${f()}\")\n",
+            "  0\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(\"kept ${keep(res { id: 7 })}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying value captured from a borrow",
+    );
+    refused(
+        &source(concat!(
+            "fn keep(x: res | oops) -> int {\n",
+            "  const f = () => match x {\n",
+            "    res { id } => id,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "  println(\"got ${f()}\")\n",
+            "  0\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(\"kept ${keep(res { id: 7 })}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying value captured from a borrow",
+    );
+    refused(
+        &source(concat!(
+            "fn leak(x: res) -> fn() -> int {\n",
+            "  () => x.id\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const r = res { id: 7 }\n",
+            "  const f = leak(r)\n",
+            "  println(\"leaked ${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying value captured from a borrow",
+    );
+}
+
+/// An owning capture from a consuming parameter fires the hook exactly
+/// once: the `move` parameter's own claim rides the closure's hook
+/// fact, the closure's death fires it inside the callee's frame, and
+/// the caller's value never fires again.
+#[test]
+fn a_move_parameter_capture_fires_its_hook_once() {
+    acceptance(
+        "deinit_closure_move_param",
+        &source(concat!(
+            "fn hold(move r: res) -> int {\n",
+            "  const f = () => r.id\n",
+            "  println(\"read ${f()}\")\n",
+            "  0\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  println(\"held ${hold(res { id: 7 })}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 7\nread 7\nheld 0\n",
     );
 }
