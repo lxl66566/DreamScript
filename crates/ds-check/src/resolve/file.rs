@@ -1386,6 +1386,20 @@ impl FileResolver<'_> {
                 return;
             }
         }
+        // A linked fn is a free fn outside the package's own value
+        // namespace, reaching the file through its import selection
+        // alone: the dot position reads that binding like the package's
+        // own tier, and the checker's containment decides between it
+        // and a same-named member exactly as it does for a local fn.
+        if let Some(func) = self
+            .import_binding(&name.name)
+            .filter(|&def| self.package.def(def).kind == DefKind::Fn)
+        {
+            self.enforce_vis(name.span, func);
+            self.uses
+                .push((name.span, Res::Dot(DotRes::Free { func, fed_param: 0 })));
+            return;
+        }
         let candidates: Vec<MethodId> = self.package.method_candidates(&name.name).collect();
         if candidates.is_empty() {
             // No member answers the name: a privatized free fn keeps

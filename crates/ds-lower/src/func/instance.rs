@@ -1167,7 +1167,7 @@ fn callee_key_digest(
 /// key, so the identities join the key unshared — the ord seam's
 /// precedent — and the rows sort by copy path and span, keeping the
 /// key (and the instance names it digests) deterministic run to run. A
-/// body with no expansion scope (the ONE body, a member body) lowers
+/// body with no expansion scope (the ONE Raw-word body alone) lowers
 /// its per-instance copies as a refusal, so nothing bakes and the fold
 /// reads none.
 fn copy_dispatch_keys(
@@ -1226,11 +1226,10 @@ fn copy_dispatch_keys(
 /// key unshared — the ord seam's and the copy dispatch's precedent.
 /// Rows the callee demands nothing for stay out: their served ids bake
 /// nothing, and folding them would split shapes the sharing pins hold
-/// together. A body with no expansion scope (the ONE body, a member
-/// body) reads none — a member body carries no expansion rows at all,
-/// its per-instance copies refusing at lowering. Rows sort by copy
-/// path and span, keeping the key (and the instance names it digests)
-/// deterministic run to run.
+/// together. A body with no expansion scope (the ONE Raw-word body
+/// alone) reads none — its per-instance copies refuse at lowering.
+/// Rows sort by copy path and span, keeping the key (and the instance
+/// names it digests) deterministic run to run.
 fn copy_bound_keys(
     plan: &Plan,
     found: &mut Discovery<'_, '_>,

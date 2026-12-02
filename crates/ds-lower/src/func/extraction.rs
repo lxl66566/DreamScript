@@ -771,10 +771,11 @@ impl FnLower<'_, '_, '_> {
             Shape::Word(SlotType::Tag) => true,
             _ => false,
         };
-        // the containment proof belongs to the function that owns the
-        // nursery the fiber cancels into: the parent's spawn site checks
-        // a spawned body's payloads against its own return union, so a
-        // child frame skips the check here
+        // a direct cancel aborts this fiber, so its payload surfaces as
+        // the fiber's error identity and only the return-union membership
+        // proves here; the boundary join's own containment proof (the
+        // union return included) lives at the parent's spawn site, where
+        // the delivered member re-spans — a child frame skips both
         if !self.spawn_child && !set_diff(payload_members, self.members(self.ret_ty)).is_empty() {
             return Err(LowerError::unsupported(
                 operand.span(),

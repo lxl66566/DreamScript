@@ -580,6 +580,63 @@ fn main() -> () {
     assert_eq!(out, "kept 7\n");
 }
 
+/// A nursery ended early carries its marker out through the return
+/// union: the child's `cancel(flag)` re-spans into `bool | none` at the
+/// join even though the fn's own tail answers the union's `none`
+/// member, so both deliveries read as the cancelled marker.
+#[test]
+fn an_early_ended_nursery_unions_its_marker_out() {
+    let (_, out) = run_main(
+        r#"
+fn marker(flag: bool) -> bool | none {
+  nursery {
+    spawn {
+      cancel(flag)
+    }
+  }
+  none
+}
+
+fn main() -> () {
+  match marker(true) {
+    none => println("clean")
+    b => println("cancelled ${b}")
+  }
+  match marker(false) {
+    none => println("clean")
+    b => println("cancelled ${b}")
+  }
+}
+"#,
+        false,
+    );
+    assert_eq!(out, "cancelled true\ncancelled false\n");
+}
+
+/// A `cancel` payload whose owning function returns no union refuses at
+/// its own site: the boundary has no tag word to union the payload out
+/// through, so a clean check would otherwise trap `NurseryUncontained`.
+#[test]
+fn a_cancel_outside_the_boundary_channel_refuses() {
+    refused(
+        r#"
+fn f(n: int) -> int {
+  nursery {
+    spawn {
+      cancel(n)
+    }
+  }
+  n
+}
+
+fn main() -> () {
+  println("kept ${f(3)}")
+}
+"#,
+        "the enclosing function's return is not a union",
+    );
+}
+
 /// A payloaded member cancels end to end: the child stages the struct
 /// member's whole flat span behind its tag, the boundary delivers it,
 /// the fail path gathers the payload words into the return union's

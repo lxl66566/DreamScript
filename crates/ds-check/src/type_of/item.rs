@@ -120,7 +120,7 @@ impl Bodies<'_> {
         self.pop_generics();
     }
 
-    pub(super) fn impl_item(&mut self, item: &Item, imp: &ds_parse::ImplDecl) {
+    pub(super) fn impl_item(&mut self, item: &Item, imp: &ImplDecl) {
         let _ = item;
         let generics: Vec<GenericParam> = imp.generics.iter().map(generic_of).collect();
         self.push_generics(&generics);
@@ -209,7 +209,7 @@ impl Bodies<'_> {
     /// could not be spelled in the impl's scope at all.
     pub(super) fn trait_arg_subst(
         &mut self,
-        imp: &ds_parse::ImplDecl,
+        imp: &ImplDecl,
         trait_def: Option<DefId>,
     ) -> Option<FxHashMap<String, Type>> {
         let reference = imp.trait_ref.as_ref()?;

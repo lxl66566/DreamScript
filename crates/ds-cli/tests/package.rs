@@ -4896,6 +4896,45 @@ fn the_json_face_binds_at_the_std_declaring_root() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The derive pair's source the std-declaring readings run: the derive
+/// over the root's own struct, the round trip through the driver's
+/// typed readers and its serializer, the driver seed's static call, and
+/// the free serializer's dot spelling over a shared-typed receiver.
+const JSON_DERIVE_APP: &str = concat!(
+    "import @std (json, parse_json, to_json)\n",
+    "\n",
+    "#[derive(to_json, from_json, show)]\n",
+    "struct point {\n",
+    "  x: int,\n",
+    "  label: string,\n",
+    "}\n",
+    "\n",
+    "fn roundtrip(text: string) -> string | parse_err {\n",
+    "  const doc = parse_json(text)\n",
+    "  match doc {\n",
+    "    parse_err { pos } => parse_err(pos: pos),\n",
+    "    j => {\n",
+    "      const back = point.from_json(j)\n",
+    "      match back {\n",
+    "        parse_err { pos } => parse_err(pos: pos),\n",
+    "        b => point.to_json(b).to_json(),\n",
+    "      }\n",
+    "    },\n",
+    "  }\n",
+    "}\n",
+    "\n",
+    "fn main() -> () {\n",
+    "  const p = point { x: 3, label: \"hi\" }\n",
+    "  println(point.to_json(p).to_json())\n",
+    "  match roundtrip(\"{\\\"x\\\":7,\\\"label\\\":\\\"yo\\\"}\") {\n",
+    "    parse_err { pos } => println(\"err ${pos}\"),\n",
+    "    s => println(s),\n",
+    "  }\n",
+    "  println(json.default().to_json())\n",
+    "  println(json_int(value: 3).to_json())\n",
+    "}\n",
+);
+
 /// The derive pair reaches the json driver's synthesis at a
 /// std-declaring root: `#[derive(to_json, from_json, show)]` over the
 /// root's own struct synthesizes over the shared `json` head and the
@@ -4906,52 +4945,80 @@ fn the_json_face_binds_at_the_std_declaring_root() {
 fn the_json_derive_synthesizes_at_the_std_declaring_root() {
     let work = temp_dir("std-json-derive");
     let file = work.join("app.ds");
-    fs::write(
-        &file,
-        concat!(
-            "import @std (json, parse_json, to_json)\n",
-            "\n",
-            "#[derive(to_json, from_json, show)]\n",
-            "struct point {\n",
-            "  x: int,\n",
-            "  label: string,\n",
-            "}\n",
-            "\n",
-            "fn roundtrip(text: string) -> string | parse_err {\n",
-            "  const doc = parse_json(text)\n",
-            "  match doc {\n",
-            "    parse_err { pos } => parse_err(pos: pos),\n",
-            "    j => {\n",
-            "      const back = point.from_json(j)\n",
-            "      match back {\n",
-            "        parse_err { pos } => parse_err(pos: pos),\n",
-            "        b => point.to_json(b).to_json(),\n",
-            "      }\n",
-            "    },\n",
-            "  }\n",
-            "}\n",
-            "\n",
-            "fn main() -> () {\n",
-            "  const p = point { x: 3, label: \"hi\" }\n",
-            "  println(point.to_json(p).to_json())\n",
-            "  match roundtrip(\"{\\\"x\\\":7,\\\"label\\\":\\\"yo\\\"}\") {\n",
-            "    parse_err { pos } => println(\"err ${pos}\"),\n",
-            "    s => println(s),\n",
-            "  }\n",
-            "  println(json.default().to_json())\n",
-            "}\n",
-        ),
-    )
-    .expect("the script writes");
+    fs::write(&file, JSON_DERIVE_APP).expect("the script writes");
     let entry = file.to_str().expect("temp path is UTF-8");
     let (ok, out, err) = ds(&["run", "--print-result", entry]);
     assert!(ok, "the derive run exits 0 (stderr: {err})");
-    // the derive's own encode, the round trip's re-encode, and the
-    // driver seed the ambient's own impl carries (json_null)
+    // the derive's own encode, the round trip's re-encode, the driver
+    // seed the ambient's own impl carries (json_null), and the free
+    // serializer's dot spelling over the shared head
     assert_eq!(
-        out, "{\"x\":3,\"label\":\"hi\"}\n{\"x\":7,\"label\":\"yo\"}\nnull\n",
+        out, "{\"x\":3,\"label\":\"hi\"}\n{\"x\":7,\"label\":\"yo\"}\nnull\n3\n",
         "the derive pair answers over the shared face"
     );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The same derive pair at a package root over the shrunk ambient core:
+/// the ambient's own inherent seed row crosses onto the root's registry
+/// over the shared owner (`json.default()` answers), the linked driver
+/// traits serve the synthesize walk, the round trip re-encodes, and the
+/// free serializer's dot spelling keeps its containment over the shared
+/// head the linked signature spells.
+#[test]
+fn the_json_derive_synthesizes_at_the_std_declaring_package_root() {
+    let work = temp_dir("std-json-derive-pkg");
+    let (_package, std_id, ver) = std_package_facts();
+    let root = write_root(
+        &work,
+        &std_root_manifest(&ver, &std_id.to_string()),
+        JSON_DERIVE_APP,
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&work.join("cache"), None, &["run", "--print-result", entry]);
+    assert!(ok, "the package-root derive run exits 0 (stderr: {err})");
+    assert_eq!(
+        out, "{\"x\":3,\"label\":\"hi\"}\n{\"x\":7,\"label\":\"yo\"}\nnull\n3\n",
+        "the derive pair answers over the linked face"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A root's own inherent member over the shared driver head wins the
+/// name under the root-over-deps layering, named like every other root
+/// shadow: the linked seed row loses its row with the DS2052 warning
+/// naming the action, the root's body serves the static call, and the
+/// face's other rows keep crossing beside it.
+#[test]
+fn a_root_impl_member_over_the_shared_head_shadows_with_the_warning() {
+    let work = temp_dir("std-json-shadow");
+    let (_package, std_id, ver) = std_package_facts();
+    let root = write_root(
+        &work,
+        &std_root_manifest(&ver, &std_id.to_string()),
+        concat!(
+            "import @std (json, to_json)\n",
+            "\n",
+            "impl json {\n",
+            "  fn default() -> json { json_int(value: 9) }\n",
+            "}\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(json.default().to_json())\n",
+            "  println(json_int(value: 4).to_json())\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&work.join("cache"), None, &["run", "--print-result", entry]);
+    assert!(ok, "the shadowing run exits 0 (stderr: {err})");
+    assert!(
+        err.contains("DS2052") && err.contains("shadows") && err.contains("@std"),
+        "the root shadow is named with the linked row's package: {err}"
+    );
+    assert_eq!(out, "9\n4\n", "the root's body serves the static call");
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 

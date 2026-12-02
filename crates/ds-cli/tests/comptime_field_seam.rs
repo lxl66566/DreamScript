@@ -22,8 +22,10 @@
 //! them) while a lambda, a spawn child, and a nursery inside a copy
 //! lower from the mint site's copy path (the synthesized body's
 //! records descend it), a per-instance loop over a generic impl
-//! member's own variable lowers only per shape (the ONE body refuses),
-//! and the loop lives only in runtime code over a resolvable projection
+//! member's own variable unrolls under each concrete entering shape
+//! (the member's ONE Raw-word body, a variable written receiver's,
+//! refuses), and the loop lives only in runtime code over a resolvable
+//! projection
 //! (a comptime fn and a non-`fields` iterable refuse). The nested rows
 //! pin the copy record's `type` member: `fields(f.type)` projects the
 //! enclosing copy's own field type at check time, unrolling one nested
@@ -478,10 +480,46 @@ fn main() -> () {
     ),
 ];
 
-/// The lowering doors: the checker accepts each source, and the lowering
-/// must refuse it — a generic impl member's ONE body lowers over its
-/// variables, and a per-instance loop over the impl's own type variable
-/// projects only per concrete entering shape, none existing here.
+/// The member walker's passing rows: a generic impl member whose body
+/// holds a per-instance loop over the impl's own variable, entered by
+/// two concrete shapes — each shape's own expansion unrolls the loop
+/// under its field set, so its copies' `name` constants concatenate per
+/// shape.
+const RUN_PASSES: &[(&str, &str)] = &[(
+    "struct na { a: int, b: int }
+struct ca { w: int }
+trait name_rows { fn names(self) -> string }
+impl name_rows for na { fn names(self) -> string { \"\" } }
+impl name_rows for ca { fn names(self) -> string { \"\" } }
+
+struct box2[t] { item: t }
+
+impl [t: name_rows] name_rows for box2[t] {
+  fn names(self) -> string {
+    var out = \"\"
+    for comptime f in fields(t) {
+      out += f.name
+    }
+    out
+  }
+}
+
+fn main() -> () {
+  const a: box2[na] = box2 { item: na { a: 1, b: 2 } }
+  const c: box2[ca] = box2 { item: ca { w: 3 } }
+  println(a.names())
+  println(c.names())
+}
+",
+    "ab\nw\n",
+)];
+
+/// The run-stage refusal rows: a member body's ONE Raw-word body — the
+/// shape a site still naming a variable enters, here through a free
+/// generic wrapper's parameter — lowers over the impl's type variable,
+/// so its per-instance loop has no shape to project. A design boundary,
+/// not the member door: a concrete entering shape plans its own instance
+/// body and carries the expansion scope (`RUN_PASSES`).
 const RUN_PINS: &[(&str, &str)] = &[(
     "struct box2[t] { item: t }
 struct pt {}
@@ -546,7 +584,7 @@ fn the_seam_refusals_hold_their_doors_and_the_keyed_write_passes_clean() {
         }
     }
     for (index, (source, expected)) in RUN_PINS.iter().enumerate() {
-        let path = dir.join(format!("run-pin{index}.ds"));
+        let path = dir.join(format!("one-body-pin{index}.ds"));
         fs::write(&path, source).expect("the pin fixture writes");
         let out = Command::new(env!("CARGO_BIN_EXE_ds"))
             .arg("check")
@@ -568,11 +606,31 @@ fn the_seam_refusals_hold_their_doors_and_the_keyed_write_passes_clean() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             !out.status.success(),
-            "run pin {index}: the lowering refuses (stderr: {stderr})"
+            "run pin {index}: the ONE body refuses (stderr: {stderr})"
         );
         assert!(
             stderr.contains(expected),
-            "run pin {index}: the refusal names its door (stderr: {stderr})"
+            "run pin {index}: the refusal names its seam (stderr: {stderr})"
+        );
+    }
+    for (index, (source, expected)) in RUN_PASSES.iter().enumerate() {
+        let path = dir.join(format!("run-pin{index}.ds"));
+        fs::write(&path, source).expect("the pin fixture writes");
+        let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", &cache)
+            .output()
+            .expect("the binary runs");
+        assert!(
+            out.status.success(),
+            "run pin {index}: the member walker lowers (stderr: {})",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            *expected,
+            "run pin {index}: each entering shape's expansion answers its own copies"
         );
     }
     let _ = fs::remove_dir_all(dir);

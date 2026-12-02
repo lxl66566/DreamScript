@@ -1,16 +1,18 @@
 //! The member instance machinery the per-instance member copies (card
-//! 145-5) ride: a generic impl member entered by two concrete shapes
-//! plans one instance body per solved shape today — the instance keyed
-//! by the impl item, the member name, and the entering shape — so the
-//! per-instance loop inside a member body is the one missing fact, not
-//! the instance planning. The refusal pin holds the door in the trait
-//! default body's class: a `for comptime` loop over the trait's own
-//! `Self` variable inside a declared default body checks clean (the
-//! once-check never instantiates it) and refuses at the ONE body's
-//! lowering, the same door the impl member's pin in the seam suite
-//! holds — the default body's per-shape story runs over the trait's
-//! `Self` variable, so its expansion key names the trait's own
-//! declaration, not a walked fn's definition.
+//! 145-5) ride: a generic impl member entered by a concrete shape plans
+//! one instance body for its shape key — keyed by the impl item, the
+//! member name, and the entering shape — and the pushed body carries the
+//! expansion scope the checker seeded for the site, so a per-instance
+//! `for comptime` loop inside the member body unrolls under each
+//! entering shape. The walker pin answers such a body over two shapes,
+//! once through the served artifacts and once bypassing every cache. The
+//! refusal pin holds the remaining door in the trait default body's
+//! class: a `for comptime` loop over the trait's own `Self` variable
+//! inside a declared default body checks clean (the once-check never
+//! instantiates it) and refuses at the default body's own ONE Raw-word
+//! entry, which every trait plans for the runtime dispatch table and
+//! lowers over the trait's variables — its per-shape instance plans and
+//! carries the scope too, but the entry ahead of it refuses first.
 
 use std::{
     env, fs,
@@ -69,11 +71,52 @@ fn member_instances_plan_per_shape_bodies() {
     }
 }
 
+/// A generic impl member whose body holds a per-instance `for comptime`
+/// loop over the impl's own variable, entered by two concrete shapes:
+/// each shape's expansion unrolls the loop under its own field set, so
+/// the runs answer each shape's count through the served artifacts and
+/// bypassing every cache alike.
+#[test]
+fn the_member_bodys_per_instance_loop_answers_per_shape() {
+    let source = "struct na { a: int, b: int }\nstruct ca { w: int }\ntrait counts { fn \
+                  count(self) -> string }\nimpl counts for na { fn count(self) -> string { \"na\" \
+                  } }\nimpl counts for ca { fn count(self) -> string { \"ca\" } }\n\nstruct \
+                  box2[t] { item: t }\n\nimpl [t: counts] counts for box2[t] {\n  fn count(self) \
+                  -> string {\n    var n = 0\n    for comptime f in fields(t) {\n      n += 1\n    \
+                  }\n    n.show()\n  }\n}\n\nfn main() -> () {\n  const a: box2[na] = box2 { \
+                  item: na { a: 1, b: 2 } }\n  const c: box2[ca] = box2 { item: ca { w: 3 } }\n  \
+                  println(a.count())\n  println(c.count())\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("per-instance-loop");
+        let path = dir.join("member_body_loop.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the two-shape member loop run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "2\n1\n",
+            "each entering shape's expansion unrolls its own field set ({mode})"
+        );
+    }
+}
+
 /// A trait's declared default body holding a `for comptime` loop over
 /// `Self`: the check accepts it (the once-check walks the body over
-/// the trait's variable) and the run refuses — the ONE body lowers
-/// over its variables, the concrete entering shape's expansion being
-/// the fact the door waits on.
+/// the trait's variable) and the run refuses at the default body's ONE
+/// entry — the trait's runtime dispatch table plans that entry always
+/// and it lowers over the trait's variables, so the concrete entering
+/// shape's expansion cannot reach the lowering there.
 #[test]
 fn the_default_bodys_per_instance_loop_holds_the_door() {
     let source = "trait counts { fn how_many(self) -> int {\n  var total = 0\n  for comptime f in \
@@ -107,4 +150,43 @@ fn the_default_bodys_per_instance_loop_holds_the_door() {
         "the refusal names its door: {stderr}"
     );
     let _ = fs::remove_dir_all(dir);
+}
+
+/// A generic impl member's per-instance loop unrolls at the check under
+/// the entering site's concrete shape, so a body error only the unrolled
+/// copy reaches reports once: the nested `fields(f.type)` projection
+/// walks the concrete field's type, which the once-check never reaches
+/// (it leaves the per-instance loop unexpanded).
+#[test]
+fn the_member_bodys_expansion_reports_once_at_the_check() {
+    let source = "struct pt { v: int }\n\ntrait shows { fn show(self) -> string }\nimpl shows for \
+                  pt { fn show(self) -> string { \"p\" } }\n\nstruct box2[t] { item: t }\n\nimpl \
+                  [t: shows] shows for box2[t] {\n  fn show(self) -> string {\n    for comptime f \
+                  in fields(t) {\n      for comptime g in fields(f.type) {\n        \
+                  println(f.name)\n      }\n    }\n    self.item.show()\n  }\n}\n\nfn main() -> \
+                  () {\n  const b: box2[pt] = box2 { item: pt { v: 1 } }\n  println(b.show())\n}\n";
+    let dir = workdir("member-body-error");
+    let path = dir.join("member_body_error.ds");
+    fs::write(&path, source).expect("the fixture writes");
+    let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("check")
+        .arg(&path)
+        .env("DS_CACHE", dir.join("cache"))
+        .output()
+        .expect("the binary runs");
+    let _ = fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the expansion refusal fires: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("error[").count(),
+        1,
+        "the concrete shape's single copy reports once: {stderr}"
+    );
+    assert!(
+        stderr.contains("this field's type is `int`"),
+        "the refusal names the concrete field type: {stderr}"
+    );
 }

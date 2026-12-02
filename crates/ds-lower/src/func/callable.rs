@@ -440,11 +440,43 @@ impl FnLower<'_, '_, '_> {
         Ok(word)
     }
 
+    /// The boundary join's containment proof for one `cancel` payload in
+    /// a spawned body: the join re-spans the delivered member into the
+    /// owning function's return union, so a payload crosses only when
+    /// that return is a union holding every payload member. A non-union
+    /// return has no tag word to re-span into (its mask is zero), and
+    /// the payload would reach the join as an uncontained value behind a
+    /// clean check.
+    pub(super) fn prove_cancel_contained(
+        &mut self,
+        members: &[TypeId],
+        site: Span,
+    ) -> Result<(), LowerError> {
+        if !matches!(&*self.shapes.shape(self.ret_ty)?, Shape::Union(_)) {
+            return Err(LowerError::unsupported(
+                site,
+                "a `cancel` payload",
+                "the enclosing function's return is not a union, so the nursery boundary has no \
+                 tag word to union the payload out through; spell the return with a success \
+                 member (`t | none`)",
+            ));
+        }
+        if !set_diff(members, self.members(self.ret_ty)).is_empty() {
+            return Err(LowerError::unsupported(
+                site,
+                "a `cancel` payload",
+                "the error member is not contained in the enclosing function's return union; the \
+                 nursery boundary unions child errors out through the return",
+            ));
+        }
+        Ok(())
+    }
+
     /// The join's containment mask: one bit per bare member of the
     /// function's return union plus one per payloaded member a spawned
     /// body can cancel — exactly the members a `cancel` payload can be
-    /// through this boundary. A non-union return keeps the zero mask
-    /// (every cancel site refused statically at its own span).
+    /// through this boundary. A non-union return keeps the zero mask:
+    /// the containment proof refused every cancel site at its own span.
     pub(super) fn boundary_mask(
         &mut self,
         span: Span,
@@ -553,14 +585,7 @@ impl FnLower<'_, '_, '_> {
         for operand in operands {
             let ty = self.val(operand)?.ty;
             let members = self.members(ty);
-            if !set_diff(members, self.members(self.ret_ty)).is_empty() {
-                return Err(LowerError::unsupported(
-                    operand,
-                    "a `cancel` payload",
-                    "the error member is not contained in the enclosing function's return union; \
-                     the nursery boundary unions child errors out through the return",
-                ));
-            }
+            self.prove_cancel_contained(members, operand)?;
         }
         // The child record itself is the plan's: the plan-time discovery
         // minted it for this span with the answer type and evidence the

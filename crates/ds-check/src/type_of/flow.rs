@@ -510,6 +510,139 @@ impl Bodies<'_> {
         self.type_vars.pop();
     }
 
+    /// One per-instance expansion's member entry: the declaring item's
+    /// generic names bound to the entering site's solved head arguments
+    /// with `Self` its target under them (a declared default body binds
+    /// `Self` to the receiver the site solved), the declared bounds as
+    /// in-scope assumptions over the solved arguments, the member's own
+    /// clause names behind them, then the declared parameters and body
+    /// under `fn_decl`'s frame discipline. Mirrors `instance_fn_body`:
+    /// no variable is minted, the concrete arguments solve their own
+    /// instances.
+    pub(super) fn instance_member_body(&mut self, decl: &MemberDecl<'_>, args: &[Ty]) {
+        let member = decl.fn_decl();
+        let Some(body) = &member.body else {
+            return;
+        };
+        let (generics, head_len, self_ty) = match decl {
+            MemberDecl::Impl { imp, .. } => {
+                if args.len() < imp.generics.len() {
+                    return;
+                }
+                let subst: FxHashMap<String, Ty> = imp
+                    .generics
+                    .iter()
+                    .zip(args.iter())
+                    .map(|(param, ty)| (param.name.name.clone(), *ty))
+                    .collect();
+                let Some(self_ty) = self.solve_with(&imp.target, &subst, &[]) else {
+                    return;
+                };
+                (&imp.generics, imp.generics.len(), self_ty)
+            },
+            MemberDecl::Trait { tr, .. } => {
+                if args.len() != tr.generics.len() + 1 || !member.generics.is_empty() {
+                    return;
+                }
+                let Some(&self_ty) = args.first() else {
+                    return;
+                };
+                (&tr.generics, tr.generics.len() + 1, self_ty)
+            },
+        };
+        // The member's own clause sits behind the declaring item's
+        // segment, in `sig.generics` declaration order.
+        let clause = &args[head_len..];
+        if clause.len() != member.generics.len() {
+            return;
+        }
+        let pushed = self.type_vars.len();
+        let mut scope = FxHashMap::default();
+        scope.insert("Self".to_owned(), self_ty);
+        for (index, param) in generics.iter().enumerate() {
+            scope.insert(
+                param.name.name.clone(),
+                args[index + head_len - generics.len()],
+            );
+        }
+        self.type_vars.push(scope);
+        if !clause.is_empty() {
+            let mut clause_scope = FxHashMap::default();
+            for (param, ty) in member.generics.iter().zip(clause) {
+                clause_scope.insert(param.name.name.clone(), *ty);
+            }
+            self.type_vars.push(clause_scope);
+        }
+        // The declared bounds hold for the substituted arguments: the
+        // declaring item's over its own segment, a trait default body's
+        // own trait for `Self`, and the member's clause bounds over the
+        // clause segment.
+        let mark = self.assumptions.len();
+        if let MemberDecl::Trait { tr, .. } = decl
+            && let Some(trait_id) = self
+                .package
+                .lookup_type(&tr.name.name)
+                .and_then(|def| self.decls.traits.get(&def).copied())
+        {
+            self.assumptions.push((trait_id, self_ty));
+        }
+        for (index, param) in generics.iter().enumerate() {
+            let Some(bound) = &param.bound else {
+                continue;
+            };
+            let ty = args[index + head_len - generics.len()];
+            let mut arms = Vec::new();
+            self.bound_traits(bound, &mut arms);
+            for trait_id in arms {
+                self.assumptions.push((trait_id, ty));
+            }
+        }
+        for (param, ty) in member.generics.iter().zip(clause) {
+            let Some(bound) = &param.bound else {
+                continue;
+            };
+            let mut arms = Vec::new();
+            self.bound_traits(bound, &mut arms);
+            for trait_id in arms {
+                self.assumptions.push((trait_id, *ty));
+            }
+        }
+        let saved = self.snapshot();
+        for (index, param) in member.params.iter().enumerate() {
+            if index == 0 && param.name.name == "self" {
+                self.bind_local(param.name.span, Binding {
+                    ty: self_ty,
+                    mutable: param_is_mut(param),
+                });
+                continue;
+            }
+            if let Some(solved) = param.ty.as_ref().and_then(|t| self.solve_here(t)) {
+                self.bind_local(param.name.span, Binding {
+                    ty: solved,
+                    mutable: param_is_mut(param),
+                });
+            }
+        }
+        let declared_ret = member.ret.as_ref().and_then(|r| self.solve_here(r));
+        let old_ret = self.ret;
+        self.ret = declared_ret;
+        let frame = self.enter_frame();
+        let outer_answers = std::mem::take(&mut self.spawn_answers);
+        self.value_pos = false;
+        let body_val = self.block_expected(body, self.ret);
+        self.spawn_answers = outer_answers;
+        self.exit_frame(frame);
+        if let Some(r) = declared_ret
+            && !body_val.diverges
+        {
+            self.expect_contains(body_val, r, body.span, "member body");
+        }
+        self.ret = old_ret;
+        self.restore(saved);
+        self.assumptions.truncate(mark);
+        self.type_vars.truncate(pushed);
+    }
+
     /// The projected field names of a `for comptime` loop's iterable:
     /// exactly `fields(T)` over one written parameter-less struct type.
     /// The iterable never walks as an expression — its argument is a

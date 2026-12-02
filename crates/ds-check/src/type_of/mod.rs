@@ -48,9 +48,9 @@ use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use ds_diag::{Diagnostic, ErrorCode, FileId, Files, LabelStyle, Span};
 use ds_parse::{
-    Ast, BinaryOp, BlockExpr, Delim, EnumPayload, Expr, FnDecl, Ident, Item, ItemKind, Literal,
-    LocalDecl, MatchArm, Param, Path, Pattern, Stmt, StrPart, TraitMember, Type, TypeParam,
-    UnaryOp,
+    Ast, BinaryOp, BlockExpr, Delim, EnumPayload, Expr, FnDecl, Ident, ImplDecl, Item, ItemKind,
+    Literal, LocalDecl, MatchArm, Param, Path, Pattern, Stmt, StrPart, TraitDecl, TraitMember,
+    Type, TypeParam, UnaryOp,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -957,6 +957,7 @@ where
     for (ast, res) in trees.iter().zip(resolutions) {
         let mut bodies = Bodies {
             files,
+            trees: &trees[..],
             package,
             res,
             resolutions,
@@ -1029,6 +1030,7 @@ where
         let no_files = FilePositions(Vec::new());
         let mut bodies = Bodies {
             files,
+            trees: &trees[..],
             package,
             res: &empty_res,
             resolutions: &empty_tables,
@@ -1255,20 +1257,82 @@ fn fn_lambda<'a>(trees: &[&'a Ast], package: &Package, def: DefId) -> Option<(&'
     by_name.map(|lambda| (ast, lambda))
 }
 
+/// One member body's declaring item: the generic scope its body walks
+/// under, plus the member fn itself.
+enum MemberDecl<'a> {
+    Impl {
+        imp: &'a ImplDecl,
+        fn_decl: &'a FnDecl,
+    },
+    Trait {
+        tr: &'a TraitDecl,
+        fn_decl: &'a FnDecl,
+    },
+}
+
+impl<'a> MemberDecl<'a> {
+    fn fn_decl(&self) -> &'a FnDecl {
+        match self {
+            Self::Impl { fn_decl, .. } | Self::Trait { fn_decl, .. } => fn_decl,
+        }
+    }
+
+    fn body(&self) -> Option<&'a BlockExpr> {
+        self.fn_decl().body.as_ref()
+    }
+}
+
+/// The body one expansion walk enters: a free generic fn's lambda, or a
+/// generic member's declared body.
+enum WalkBody<'a> {
+    Fn(&'a Expr),
+    Member(MemberDecl<'a>),
+}
+
+/// The member body one `InstanceBody::Member` key names: the impl item at
+/// `impl_site` (or the trait whose own name span keys a declared default
+/// body), its member fn by name. The body block rides the fn
+/// declaration.
+fn member_lambda<'a>(
+    trees: &[&'a Ast],
+    positions: &FilePositions,
+    impl_site: Span,
+    member: &str,
+) -> Option<(&'a Ast, MemberDecl<'a>)> {
+    let ast = trees[positions.get(impl_site.file)?];
+    for item in ast.blocks.iter().flat_map(|block| &block.items) {
+        match &item.kind {
+            ItemKind::Impl(imp) if item.span == impl_site => {
+                let fn_decl = imp.fns.iter().find(|f| f.name.name == member)?;
+                return Some((ast, MemberDecl::Impl { imp, fn_decl }));
+            },
+            ItemKind::Trait(tr) if tr.name.span == impl_site => {
+                let fn_decl = tr.members.iter().find_map(|entry| match entry {
+                    TraitMember::Fn(f) if f.name.name == member && f.body.is_some() => Some(&**f),
+                    _ => None,
+                })?;
+                return Some((ast, MemberDecl::Trait { tr, fn_decl }));
+            },
+            _ => {},
+        }
+    }
+    None
+}
+
 /// The per-instance `for comptime` expansions: every solved call site
-/// entering a fn whose body holds a loop over the fn's own type
-/// variable re-walks that body under the site's substitution, the
-/// copies' checked facts landing in the instance tables keyed by the
-/// walked fn's definition and solved arguments. The worklist takes the
-/// nested sites each walk re-records (a generic callee entered through
-/// the walked body), so instances compose. A walk's body-wide facts run
-/// to scratch tables — the once-check's variable-typed rows are the
-/// ones every instance reads through the lowering's lens — and a
-/// written loop inside the walked body records its copies into the
-/// instance tables too, its projection never having depended on the
-/// walked variable. The walks' diagnostics dedupe by (code, primary
-/// span) across sites, first wins: two instances checking the same
-/// source line re-derive the same refusal.
+/// entering a body whose own per-instance loop walks a type variable
+/// re-walks that body under the site's substitution, the copies' checked
+/// facts landing in the instance tables keyed by the walked body's
+/// identity (a free fn's definition, or an impl member's item span plus
+/// name) and solved arguments. The worklist takes the nested sites each
+/// walk re-records (a generic callee entered through the walked body), so
+/// instances compose. A walk's body-wide facts run to scratch tables —
+/// the once-check's variable-typed rows are the ones every instance reads
+/// through the lowering's lens — and a written loop inside the walked
+/// body records its copies into the instance tables too, its projection
+/// never having depended on the walked variable. The walks' diagnostics
+/// dedupe by (code, primary span) across sites, first wins: two
+/// instances checking the same source line re-derive the same refusal.
 #[allow(clippy::too_many_arguments)]
 fn expand_comptime_instances(
     files: &Files,
@@ -1317,20 +1381,27 @@ fn expand_comptime_instances(
     while at < queue.len() {
         let (body, args) = queue[at].clone();
         at += 1;
-        let InstanceBody::Fn(def) = body else {
-            // Nothing seeds a member body yet; its walk lands with the
-            // member-site seeding.
-            debug_assert!(
-                false,
-                "a member instance body has no walk yet: nothing seeds the Member arm"
-            );
+        let (ast, walk) = match &body {
+            InstanceBody::Fn(def) => {
+                let Some((ast, lambda)) = fn_lambda(trees, package, *def) else {
+                    continue;
+                };
+                (ast, WalkBody::Fn(lambda))
+            },
+            InstanceBody::Member { impl_site, member } => {
+                let Some((ast, decl)) = member_lambda(trees, &positions, *impl_site, member) else {
+                    continue;
+                };
+                (ast, WalkBody::Member(decl))
+            },
+        };
+        let Some(body_span) = (match &walk {
+            WalkBody::Fn(lambda) => Some(lambda.span()),
+            WalkBody::Member(decl) => decl.body().map(|body| body.span),
+        }) else {
             continue;
         };
-        let Some((ast, lambda)) = fn_lambda(trees, package, def) else {
-            continue;
-        };
-        let body_span = lambda.span();
-        // Only fns whose own body holds a per-instance loop expand.
+        // Only bodies holding a per-instance loop expand.
         if !per_instance.iter().any(|&span| {
             span.file == body_span.file
                 && span.start >= body_span.start
@@ -1394,6 +1465,7 @@ fn expand_comptime_instances(
             .collect();
         let mut bodies = Bodies {
             files,
+            trees,
             package,
             res,
             resolutions,
@@ -1450,11 +1522,14 @@ fn expand_comptime_instances(
             expected_ty_span: None,
             comptime: ComptimeCtx::default(),
             instance: Some(InstanceRun {
-                body: InstanceBody::Fn(def),
+                body: body.clone(),
                 args: Rc::clone(&args),
             }),
         };
-        bodies.instance_fn_body(lambda, &args);
+        match &walk {
+            WalkBody::Fn(lambda) => bodies.instance_fn_body(lambda, &args),
+            WalkBody::Member(decl) => bodies.instance_member_body(decl, &args),
+        }
         let mut walk_diags = std::mem::take(&mut bodies.diags);
         // The nested sites the walk re- solved (a span whose solved
         // arguments changed counts), in walk order.
@@ -1606,6 +1681,9 @@ enum DirectedLabel {
 /// The body checker over one file.
 struct Bodies<'a> {
     files: &'a Files,
+    /// The package's trees, aligned with the resolutions by position: a
+    /// member dispatch site reads its declaring impl item here.
+    trees: &'a [&'a Ast],
     package: &'a Package,
     res: &'a Resolutions,
     /// Every file's resolutions, aligned with the trees by position; a

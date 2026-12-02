@@ -6,9 +6,9 @@
 //! byte-identical round trip and a decode that hands back the same facts
 //! the producer's walk recorded.
 
-use ds_check::Analyzed;
+use ds_check::{Analyzed, type_of::InstanceBody};
 use ds_diag::{Files, Span};
-use ds_dsi::{decode_records, encode_body_records, encode_records};
+use ds_dsi::{body_records, decode_records, encode_body_records, encode_records};
 use ds_parse::{Expr, ItemKind, Pattern, parse};
 
 /// One generic body with a trait dispatch, a local binder, and the
@@ -187,5 +187,140 @@ fn a_body_with_no_records_still_carries_its_version_byte() {
             &analyzed.decls.instances
         ),
         bytes
+    );
+}
+
+/// One generic member body and one free generic body, both holding a
+/// per-instance loop: the expansion writes rows for both, keyed by each
+/// body's own identity.
+const MEMBER_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "struct list[t]\n",
+    "struct field { name: string, type: type, tag: string }\n",
+    "extern fn fields (t: type) -> list[field]\n",
+    "\n",
+    "struct pt { v: int }\n",
+    "\n",
+    "trait counts {\n",
+    "  fn count(self) -> int\n",
+    "}\n",
+    "\n",
+    "impl counts for pt {\n",
+    "  fn count(self) -> int {\n",
+    "    1\n",
+    "  }\n",
+    "}\n",
+    "\n",
+    "struct box2[t] { item: t }\n",
+    "\n",
+    "impl [t: counts] counts for box2[t] {\n",
+    "  fn count(self) -> int {\n",
+    "    var total = 0\n",
+    "    for comptime f in fields(t) {\n",
+    "      total += 1\n",
+    "    }\n",
+    "    total\n",
+    "  }\n",
+    "}\n",
+    "\n",
+    "fn wrap[u](x: u) -> int {\n",
+    "  var total = 0\n",
+    "  for comptime f in fields(u) {\n",
+    "    total += 1\n",
+    "  }\n",
+    "  total\n",
+    "}\n",
+    "\n",
+    "fn main() -> int {\n",
+    "  const b: box2[pt] = box2 { item: pt { v: 1 } }\n",
+    "  b.count() + wrap(pt { v: 1 })\n",
+    "}\n",
+);
+
+/// The analyzed member probe, the free generic body's span, and the
+/// member body's own span.
+fn member_probe() -> (Analyzed, Span, Span) {
+    let mut files = Files::new();
+    let id = files.add_source("records_member_probe.ds", MEMBER_SOURCE);
+    let ast = parse(&files, id).expect("the probe parses");
+    let analyzed = ds_check::analyze(&files, std::slice::from_ref(&ast));
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the probe checks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| ds_diag::human(diag, &files))
+            .collect::<String>()
+    );
+    let mut free = None;
+    let mut member = None;
+    for block in &ast.blocks {
+        for item in &block.items {
+            match &item.kind {
+                ItemKind::Local(local) => {
+                    let Pattern::Binding { name, .. } = &local.pat else {
+                        continue;
+                    };
+                    if name.name == "wrap" {
+                        free = Some(local.init.span());
+                    }
+                },
+                ItemKind::Impl(imp) => {
+                    for f in &imp.fns {
+                        if f.name.name == "count"
+                            && let Some(body) = &f.body
+                        {
+                            member = Some(body.span);
+                        }
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    (
+        analyzed,
+        free.expect("the probe declares `wrap`"),
+        member.expect("the probe declares the member body"),
+    )
+}
+
+/// The checked-records bundle filters every table to the encoded body's
+/// own span, so a free body's bytes carry no member-scope row: a member
+/// body's rows sit inside its impl item, outside every free body. The
+/// encoder asserts the same invariant, so the filter alone keeps a
+/// member row out of a bundle.
+#[test]
+fn a_free_bodys_records_carry_no_member_scope_rows() {
+    let (analyzed, free_body, member_body) = member_probe();
+    let member_rows = analyzed
+        .checked
+        .comptime_instance_records
+        .iter()
+        .filter(|((body, _, _, at), _)| {
+            matches!(body, InstanceBody::Member { .. })
+                && at.file == member_body.file
+                && at.start >= member_body.start
+                && at.end <= member_body.end
+        })
+        .count();
+    assert!(
+        member_rows > 0,
+        "the member expansion lands its per-copy rows under the member key"
+    );
+    let records = body_records(&analyzed, free_body);
+    assert!(
+        !records.comptime_instance_records.is_empty(),
+        "the free body's own expansion rows ride its bundle"
+    );
+    assert!(
+        records
+            .comptime_instance_records
+            .keys()
+            .all(|(body, ..)| matches!(body, InstanceBody::Fn(_))),
+        "no member-scope row enters a free body's bundle"
     );
 }

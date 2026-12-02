@@ -547,8 +547,11 @@ impl Plan {
     /// arguments plus the member's own clause segment — shared with
     /// every site whose solved list takes the same shape, the site
     /// lookup keyed by the receiver type and the clause's tail segment.
-    /// `site` is the entering call's span, which a substitution refusal
-    /// names.
+    /// The pushed body carries the expansion scope the checker seeded
+    /// for the same site (the impl item plus the member name, and the
+    /// same solved argument types), so its per-instance copies read the
+    /// instance tables the checker's member walk wrote. `site` is the
+    /// entering call's span, which a substitution refusal names.
     fn member_instance(
         &mut self,
         found: &mut Discovery<'_, '_>,
@@ -572,9 +575,14 @@ impl Plan {
         for &ty in body.iter() {
             found.types.substitute(&subst, ty, site)?;
         }
-        // No expansion scope rides a member body: its per-instance copies
-        // refuse at lowering, so no copy dispatch can bake and the fold
-        // reads none.
+        // The expansion scope the checker seeded for this site: the same
+        // impl item plus member name and the same solved argument types
+        // it walked the member body under, so the per-instance copies,
+        // their dispatch rows, and their bound rows answer this body.
+        let scope = ds_check::type_of::InstanceBody::Member {
+            impl_site: generic.impl_site,
+            member: generic.member.clone(),
+        };
         let key = instance::instance_key(
             self,
             found,
@@ -582,7 +590,7 @@ impl Plan {
             &body,
             generic.body.span(),
             &generic.body,
-            None,
+            Some(&(scope.clone(), args)),
             None,
         )?;
         let mut planned = false;
@@ -664,7 +672,7 @@ impl Plan {
                     params: params.into(),
                 })),
                 subst: Some(subst),
-                comptime_instance: None,
+                comptime_instance: Some(Rc::new((scope, Rc::new(args.to_vec())))),
                 comptime_path: Vec::new(),
                 comptime_stack: Vec::new(),
                 replay: None,
