@@ -1,12 +1,13 @@
 ---
 id: nested-generic-expansion
 description: A generic callee entered from inside a walked generic body never re-queues for expansion, so it checks clean and refuses at lowering
-status: open
+status: in_progress
 priority: 2
 type: task
 tags: [M6, correctness, review]
+assignee: lane-nested
 created_at: 2026-12-01T14:30:10.933266314Z
-updated_at: 2026-12-01T14:30:10.933266314Z
+updated_at: 2026-12-01T21:00:06.765842083Z
 ---
 Finding 2 of the 2026-12-01 round review (lane X), medium, pre-existing (inherited by the member pass, not introduced by it). Invariant (`crates/ds-check/src/type_of/mod.rs`): the expansion worklist takes the nested sites each walk re-records, so instances compose. Contradiction: a generic body calling another generic fn whose own body holds a `for comptime f in fields(u)` loop checks clean and refuses at lowering (`the checker expanded no per-instance fields for this instance` at the nested loop).
 
