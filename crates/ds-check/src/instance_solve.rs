@@ -496,21 +496,18 @@ pub fn substituted_trait_args(
         let mut answered: Option<Vec<TypeId>> = None;
         let mut agreed = true;
         for subst in &branch_substs {
-            match rewrite_set(universe, subst, *arg) {
-                Some(members) => {
-                    // every branch's rewrite must name the same member set
-                    if let Some(seen) = &answered
-                        && seen != &members
-                    {
-                        agreed = false;
-                        break;
-                    }
-                    answered = Some(members);
-                },
-                None => {
+            if let Some(members) = rewrite_set(universe, subst, *arg) {
+                // every branch's rewrite must name the same member set
+                if let Some(seen) = &answered
+                    && seen != &members
+                {
                     agreed = false;
                     break;
-                },
+                }
+                answered = Some(members);
+            } else {
+                agreed = false;
+                break;
             }
         }
         out.push(match (agreed, answered) {

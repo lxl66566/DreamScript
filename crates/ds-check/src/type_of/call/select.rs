@@ -8,6 +8,10 @@ use ds_diag::Suggestion;
 use super::super::*;
 use crate::{atom::AtomKind, type_of::place::FieldLookup};
 
+/// A deferred ambiguity's argument walk: the staged slot values, which
+/// parameters already solved, and the walked arguments.
+type ArgWalk<'a> = (Vec<Option<Val>>, Vec<bool>, Vec<Option<&'a Expr>>);
+
 impl Bodies<'_> {
     /// DS2050: a call site's `as` selection where no trait dispatch
     /// carries an instance vocabulary to select from. The call still
@@ -1591,7 +1595,7 @@ impl Bodies<'_> {
         let mut vars = FxHashMap::from_iter([("Self".to_owned(), self_ty)]);
         let owner_trait = match &self.package.method(method).owner {
             MethodOwner::Trait(def) => Some((*def, self.decls.traits.get(def).copied())),
-            _ => None,
+            MethodOwner::Inherent(_) => None,
         };
         if let Some((def, Some(trait_id))) = owner_trait
             && let Some(instance) = match resolution {
@@ -1680,59 +1684,43 @@ impl Bodies<'_> {
         // nothing for reports the ambiguity at its own span, as the
         // unresolved dispatch it is. A member with its own generic clause
         // never arrives (its callers keep the unresolved refusal).
-        let mut walked: Option<(Vec<Option<Val>>, Vec<bool>, Vec<Option<&Expr>>)> = None;
+        let mut walked: Option<ArgWalk<'_>> = None;
         let mut refined: Option<InstanceId> = None;
         if let Some(candidates) = open
             && let Some((def, Some(trait_id))) = owner_trait
         {
-            match self.arg_slots(None, skip, args, trailing, &sig.params, span) {
-                Some(slots) => {
-                    let vals =
-                        self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
-                    let solved_then: Vec<bool> =
-                        param_tys[skip..].iter().map(Option::is_some).collect();
-                    refined = self.refine_ambiguous(def, candidates, sig, &vals);
-                    match refined {
-                        Some(instance) => {
-                            self.type_vars.pop();
-                            let solved = Resolution::Unique(instance);
-                            self.record_solved_dispatch(method, recv_ty, Some(&solved), span);
-                            let self_ty = self.self_binding(method, recv_ty, Some(&solved));
-                            let mut vars = FxHashMap::from_iter([("Self".to_owned(), self_ty)]);
-                            for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
-                                vars.insert(name, ty);
-                            }
-                            self.type_vars.push(vars);
-                            param_tys = Vec::with_capacity(sig.params.len());
-                            for (index, param) in sig.params.iter().enumerate() {
-                                param_tys.push(match param.ty.as_ref() {
-                                    Some(t) => self.solve_here(t),
-                                    None if index < skip => Some(self_ty),
-                                    None => None,
-                                });
-                            }
-                            if param_tys.iter().all(Option::is_some) {
-                                self.record_member_params(
-                                    span,
-                                    param_tys.iter().filter_map(|ty| *ty).collect(),
-                                );
-                            }
-                            walked = Some((vals, solved_then, slots));
-                        },
-                        None => {
-                            self.instance_ambiguity(trait_id, recv_ty, candidates, span);
-                            self.type_vars.pop();
-                            return Val {
-                                ty: self.empty(),
-                                diverges: false,
-                                poisoned: false,
-                            };
-                        },
+            if let Some(slots) = self.arg_slots(None, skip, args, trailing, &sig.params, span) {
+                let checked =
+                    self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
+                let solved_then: Vec<bool> =
+                    param_tys[skip..].iter().map(Option::is_some).collect();
+                refined = self.refine_ambiguous(def, candidates, sig, &checked);
+                if let Some(instance) = refined {
+                    self.type_vars.pop();
+                    let solved = Resolution::Unique(instance);
+                    self.record_solved_dispatch(method, recv_ty, Some(&solved), span);
+                    let self_ty = self.self_binding(method, recv_ty, Some(&solved));
+                    let mut vars = FxHashMap::from_iter([("Self".to_owned(), self_ty)]);
+                    for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
+                        vars.insert(name, ty);
                     }
-                },
-                None => {
-                    // the arity refused on its own; the dispatch reports
-                    // as the unresolved ambiguity it stayed
+                    self.type_vars.push(vars);
+                    param_tys = Vec::with_capacity(sig.params.len());
+                    for (index, param) in sig.params.iter().enumerate() {
+                        param_tys.push(match param.ty.as_ref() {
+                            Some(t) => self.solve_here(t),
+                            None if index < skip => Some(self_ty),
+                            None => None,
+                        });
+                    }
+                    if param_tys.iter().all(Option::is_some) {
+                        self.record_member_params(
+                            span,
+                            param_tys.iter().filter_map(|ty| *ty).collect(),
+                        );
+                    }
+                    walked = Some((checked, solved_then, slots));
+                } else {
                     self.instance_ambiguity(trait_id, recv_ty, candidates, span);
                     self.type_vars.pop();
                     return Val {
@@ -1740,7 +1728,17 @@ impl Bodies<'_> {
                         diverges: false,
                         poisoned: false,
                     };
-                },
+                }
+            } else {
+                // the arity refused on its own; the dispatch reports
+                // as the unresolved ambiguity it stayed
+                self.instance_ambiguity(trait_id, recv_ty, candidates, span);
+                self.type_vars.pop();
+                return Val {
+                    ty: self.empty(),
+                    diverges: false,
+                    poisoned: false,
+                };
             }
         }
         if !sig.generics.is_empty() {
@@ -1753,14 +1751,14 @@ impl Bodies<'_> {
             self.type_vars.pop();
             return val;
         }
-        if let Some((vals, solved_then, slots)) = &walked {
+        if let Some((checked, solved_then, slots)) = &walked {
             // The containment checks the walk could not run: a
             // parameter whose written type only solves once the refined
             // substitution holds typed its argument without an
             // expectation.
             for (((slot, val), param_ty), solved_then) in slots[skip..]
                 .iter()
-                .zip(vals.iter())
+                .zip(checked.iter())
                 .zip(param_tys[skip..].iter())
                 .zip(solved_then.iter())
             {

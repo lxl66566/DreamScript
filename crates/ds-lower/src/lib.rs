@@ -1132,7 +1132,7 @@ fn plan_impl(
         let face = trait_ref
             .args
             .iter()
-            .map(|arg| render_type(arg))
+            .map(render_type)
             .collect::<Vec<_>>()
             .join("#");
         let name = mangled_name(

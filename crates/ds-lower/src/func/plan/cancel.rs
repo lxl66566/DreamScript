@@ -123,7 +123,7 @@ pub(super) fn cancel_operands_expr(
         | Expr::Unary { expr: inner, .. }
         | Expr::Is { expr: inner, .. }
         | Expr::Try { expr: inner, .. } => {
-            cancel_operands_expr(inner, out, through_spawns, callees, seen)
+            cancel_operands_expr(inner, out, through_spawns, callees, seen);
         },
         Expr::Binary { left, right, .. }
         | Expr::Range {
@@ -159,14 +159,14 @@ pub(super) fn cancel_operands_expr(
                 match &*body {
                     // a planned fn's body is its lambda's block
                     Expr::Lambda { body: inner, .. } => {
-                        cancel_operands_expr(inner, out, through_spawns, callees, seen)
+                        cancel_operands_expr(inner, out, through_spawns, callees, seen);
                     },
                     other => cancel_operands_expr(other, out, through_spawns, callees, seen),
                 }
             }
         },
         Expr::Field { recv, .. } | Expr::FieldKey { recv, .. } | Expr::Index { recv, .. } => {
-            cancel_operands_expr(recv, out, through_spawns, callees, seen)
+            cancel_operands_expr(recv, out, through_spawns, callees, seen);
         },
         Expr::MapApply { key, value, .. } => {
             cancel_operands_expr(key, out, through_spawns, callees, seen);
