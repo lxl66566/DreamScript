@@ -5,7 +5,7 @@
 //! the transfer, and the transfer leaves no position for it — the
 //! historical miscompile slid the member's words onto the caller's
 //! union region and the caller read a payload word as the union's tag
-//! (`slot N holds Bool where Tag is required`). Such tails lower in
+//! (`slot N holds a bool word where a tag word is required`). Such tails lower in
 //! place through the value walk, and the probes pin the member, the
 //! sub-union, and the still-transferring shapes.
 

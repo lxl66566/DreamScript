@@ -1,24 +1,36 @@
-//! Multithread-executor fixtures: the host opt-in and one
-//! worker-owned fiber over the host nursery face
-//! (`open_root_nursery`/`spawn_fiber_in`/`join_nursery`). What the
-//! fixtures pin:
+//! Multithread-executor fixtures: the host opt-in and worker-owned
+//! fibers over the host nursery face
+//! (`open_root_nursery`/`spawn_fiber_in`/`join_nursery`). The opt-in
+//! rides every gate-passing Ready child of a frame in one batch — one
+//! youpipe scope, the bounded pump carrying the per-cargo cancel and
+//! shutdown doors. What the fixtures pin:
 //!
 //! - the ride: a scalar-entry child runs on a worker thread (the drive counter's non-vacuity, the
 //!   returned thread's identity), comes home, and joins with the answer the sequential drive
 //!   produces — byte-identical to the opt-in-off run of the same program.
 //! - the shadow door: a child that reaches a channel seam parks the instruction Preempted on the
 //!   worker, homes, and the host re-executes it; the child then completes host-side, whole.
-//! - the gate: a child whose entry frame holds a `Ref` word never rides (zero drives) — the
-//!   sequential drive takes it, byte-identically.
+//! - the gate: a child whose entry words name another fiber's store never rides (zero drives) — the
+//!   sequential drive takes it, byte-identically — while a child whose `Ref` entry words name its
+//!   own store, their store-reachable edges included, rides like any scalar-entry child.
 //! - the homecoming tails: a child trapping on the worker homes through the fork-pool tails — the
 //!   death walk, the ledger write, the first-failure flag — and a looping sibling stops at its
 //!   first back edge exactly the sequential pin's shape.
 //! - default off: without the opt-in the same programs read zero drives and the single-thread
 //!   executor's own answers.
 
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
 use ds_vm::{
     ChildOutcome, Const, ConstFuncRef, FiberState, FrameAnswer, FunctionDef, JoinOutcome,
-    ModuleRegistry, ModuleVersion, Trap, Value, Vm,
+    ModuleRegistry, ModuleVersion, NurseryState, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
         SlotType::{Bool, I64, Raw, Ref},
@@ -58,6 +70,10 @@ fn def(
 /// How many loop iterations the spin child runs: real work for a ride
 /// (the ride is the point; its length stays in the milliseconds).
 const SPIN_N: i64 = 100_000;
+
+/// The overlap witness's spin bound: long enough that the batch wall
+/// separates max-of-two from sum-of-two above scheduler noise.
+const OVERLAP_N: i64 = 3_000_000;
 
 /// The sum a `spin_down` child with bound `n` answers: `sum(0 .. n-1)`.
 fn spin_answer(n: i64) -> i64 {
@@ -176,9 +192,9 @@ fn chan_child_def() -> FunctionDef {
     )
 }
 
-/// `(_secret: ref) -> int`: a child whose entry frame holds a `Ref`
-/// word — the scalar-entry gate refuses it and the sequential drive
-/// takes it, whatever the opt-in says.
+/// `(_foreign: ref) -> int`: a child whose entry frame holds a `Ref`
+/// word naming the spawner's store — the sendability gate refuses it
+/// and the sequential drive takes it, whatever the opt-in says.
 fn ref_child_def() -> FunctionDef {
     def("ref_child", &[Ref, I64], 1, 0, vec![Const::I64(7)], &[
         Uop::Funcf { frame_slots: 2 },
@@ -233,6 +249,133 @@ fn plain_def() -> FunctionDef {
     ])
 }
 
+/// `() -> ref`: loads its own-heap string const and completes with the
+/// word — the word that makes a later spawn into this fiber's recycled
+/// slot hold an own-store `Ref` entry word (the slot's store persists
+/// across pool reuse, the count surviving the host's never-release
+/// delivery).
+fn own_str_maker_def() -> FunctionDef {
+    def(
+        "own_str_maker",
+        &[Ref],
+        0,
+        0,
+        vec![Const::Str("own-store".into())],
+        &[
+            Uop::Funcf { frame_slots: 1 },
+            Uop::Kstr { dst: 0, kidx: k(0) },
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
+/// `(s: ref) -> bool`: reads its entry word's heap content-equal against
+/// its own fresh copy (`EqStr` routes the word worker-side), then runs a
+/// channel round trip — the shadow door bounces the ride at `chan_new`
+/// and the host re-executes it. The entry word is the recycled slot's
+/// own-store string, so the whole body routes the moved store.
+fn own_ref_child_def() -> FunctionDef {
+    def(
+        "own_ref_child",
+        &[Ref, Raw, Ref, Bool, Raw, Raw],
+        1,
+        2,
+        vec![
+            Const::Str("own-store".into()), // k0
+            builtin(BUILTIN_CHAN_NEW),      // k1
+            builtin(BUILTIN_CHAN_SEND),     // k2
+            builtin(BUILTIN_CHAN_RECV),     // k3
+            Const::I64(1),                  // k4: the cap
+        ],
+        &[
+            Uop::Funcf { frame_slots: 6 },
+            Uop::Kstr { dst: 2, kidx: k(0) },
+            Uop::EqStr {
+                dst: 3,
+                lhs: 0,
+                rhs: 2,
+            },
+            Uop::Kimm { dst: 4, kidx: k(4) }, // stage cap
+            Uop::Call {
+                callee: k(1),
+                nargs: 1,
+            }, /* chan_new parks this call on the worker; the
+                                               * chan overlays slot 4 */
+            Uop::Mov { dst: 1, src: 4 }, // hold the chan in the body
+            Uop::Mov { dst: 5, src: 3 }, // stage send arg2: the eq word
+            Uop::Call {
+                callee: k(2),
+                nargs: 2,
+            }, // send's unit overlays slot 4
+            Uop::Mov { dst: 4, src: 1 }, // re-stage the chan
+            Uop::Call {
+                callee: k(3),
+                nargs: 1,
+            }, // recv's payload overlays slot 4
+            Uop::Ret { src: 3 },         // the eq result rides home whole
+        ],
+    )
+}
+
+/// `(f: ref) -> ref`: builds a chan on its own heap around the foreign
+/// word `f` — send stocks the buffer with it — and completes with the
+/// chan word, so a later spawn into this recycled slot holds an
+/// own-store `Ref` word whose store-reachable graph reaches a foreign
+/// edge. The gate's walk must refuse that child.
+fn chan_holder_def() -> FunctionDef {
+    def(
+        "chan_holder",
+        &[Ref, Raw, Raw, Raw],
+        1,
+        2,
+        vec![
+            builtin(BUILTIN_CHAN_NEW),  // k0
+            builtin(BUILTIN_CHAN_SEND), // k1
+            builtin(BUILTIN_CHAN_RECV), // k2
+            Const::I64(1),              // k3: the cap
+        ],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Kimm { dst: 2, kidx: k(3) }, // stage cap
+            Uop::Call {
+                callee: k(0),
+                nargs: 1,
+            }, // the chan is this store's own object
+            Uop::Mov { dst: 1, src: 2 },      // hold the chan
+            Uop::Mov { dst: 3, src: 0 },      // stage send arg2: f
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            }, // the foreign word stocks the buffer
+            Uop::Mov { dst: 2, src: 1 },      // re-stage the chan
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// `(c: ref) -> int`: drains the buffered word and answers a constant —
+/// the drainer whose entry word names its own store while the buffered
+/// word inside names the host's, the walk-refusal fixture.
+fn buffered_recv_child_def() -> FunctionDef {
+    def(
+        "buffered_recv_child",
+        &[Ref, Raw, Raw],
+        1,
+        1,
+        vec![Const::I64(7), builtin(BUILTIN_CHAN_RECV)], // k0, k1
+        &[
+            Uop::Funcf { frame_slots: 3 },
+            Uop::Mov { dst: 2, src: 0 }, // stage c
+            Uop::Call {
+                callee: k(1),
+                nargs: 1,
+            }, // the buffered word overlays slot 2
+            Uop::Kimm { dst: 2, kidx: k(0) },
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
 fn mx_registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
     reg.install(
@@ -243,10 +386,28 @@ fn mx_registry() -> ModuleRegistry {
             trap_child_def(),
             loop_forever_def(),
             plain_def(),
+            own_str_maker_def(),
+            own_ref_child_def(),
+            chan_holder_def(),
+            buffered_recv_child_def(),
         ])
         .expect("valid fixture module"),
     );
     reg
+}
+
+/// Round one of the recycled-slot construction: the maker completes with
+/// a word from its own store and its slot dies; the caller's next spawn
+/// reuses the slot, and the host-held word then names that child's own
+/// store.
+fn own_store_word(vm: &mut Vm, module: &str) -> Value {
+    let n = vm.open_root_nursery();
+    vm.spawn_fiber_in(n, module, "own_str_maker", &[])
+        .expect("spawn the maker");
+    match vm.join_nursery(n) {
+        Ok(JoinOutcome::Joined(spans)) => spans[0].as_slice()[0],
+        outcome => panic!("the maker joins: {outcome:?}"),
+    }
 }
 
 #[test]
@@ -285,7 +446,7 @@ fn a_scalar_entry_child_rides_a_worker_and_joins_identically() {
     // driving — the rides are strictly sequential)
     assert_eq!(on.worker_owned_drives(), 2);
     let worker = on.last_worker_thread().expect("a worker drove");
-    assert_ne!(worker, std::thread::current().id(), "a worker thread drove");
+    assert_ne!(worker, thread::current().id(), "a worker thread drove");
 }
 
 #[test]
@@ -355,10 +516,14 @@ fn a_worker_trap_homes_through_the_death_tails() {
         .expect("spawn looper");
     on.spawn_fiber_in(n, "mx", "plain", &[Value::I64(7)])
         .expect("spawn lander");
-    // the trapping child rides, dies trapped on the worker, and homes
-    // through the tails: the ledger write, the flag raise, the death
-    // walk. The looper stops at its first back edge under the flag;
-    // the lander lands (its straight-line work).
+    // the trapping child dies trapped in the batch and the batch pump
+    // turns its published death into every running sibling's cancel:
+    // the looper stops at the next quanta edge after the raise and the
+    // sweep cuts it at its resume point; the lander has no back edge,
+    // so it never observes a door and lands (its straight-line work).
+    // The whole honest deadlock answers in the bounded time — the pump
+    // is the only path out of a batch holding an infinite looper.
+    let started = Instant::now();
     assert_eq!(
         on.join_nursery(n),
         Ok(JoinOutcome::Failed(vec![
@@ -367,7 +532,273 @@ fn a_worker_trap_homes_through_the_death_tails() {
             ChildOutcome::Completed(FrameAnswer::one(Value::I64(7))),
         ]))
     );
-    assert_eq!(on.worker_owned_drives(), 1);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the pump bounds the trapped batch: {elapsed:?}"
+    );
+    assert_eq!(
+        on.worker_owned_drives(),
+        3,
+        "the whole frame rode one batch"
+    );
     assert_eq!(on.fiber_state(looper), Some(FiberState::Dead));
     assert_eq!(on.nursery_cancelled(n), Some(true), "the flag stays up");
+}
+
+#[test]
+fn two_compute_siblings_overlap_in_one_batch() {
+    // the baseline: one child's batched ride alone
+    let single = |vm: &mut Vm| {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "mx", "spin_down", &[Value::I64(OVERLAP_N)])
+            .expect("spawn");
+        let started = Instant::now();
+        vm.join_nursery(n).expect("the single ride joins");
+        started.elapsed()
+    };
+    let mut vm = Vm::new(mx_registry());
+    vm.enable_multithread_executor();
+    let t1 = single(&mut vm);
+    assert_eq!(vm.worker_owned_drives(), 1);
+    // the sequential baseline: a second single ride back-to-back, both
+    // walls measured under the same load the batch's wall reads — the
+    // comparison never spans a load change between its two sides
+    let t_seq = t1 + single(&mut vm);
+
+    // two identical children batch together: the wall is the siblings'
+    // max, not their sum — the batch must beat the sequential pair by
+    // a factor a strictly sequential scheduler cannot reach under any
+    // load, with headroom on both sides of the line
+    let mut vm = Vm::new(mx_registry());
+    vm.enable_multithread_executor();
+    let n = vm.open_root_nursery();
+    vm.spawn_fiber_in(n, "mx", "spin_down", &[Value::I64(OVERLAP_N)])
+        .expect("spawn c1");
+    vm.spawn_fiber_in(n, "mx", "spin_down", &[Value::I64(OVERLAP_N)])
+        .expect("spawn c2");
+    let started = Instant::now();
+    let answers = match vm.join_nursery(n) {
+        Ok(JoinOutcome::Joined(spans)) => spans,
+        outcome => panic!("the join joins: {outcome:?}"),
+    };
+    let t2 = started.elapsed();
+    assert_eq!(answers, vec![
+        FrameAnswer::one(Value::I64(spin_answer(OVERLAP_N))),
+        FrameAnswer::one(Value::I64(spin_answer(OVERLAP_N))),
+    ]);
+    assert_eq!(vm.worker_owned_drives(), 2, "one batch, two rides");
+    assert!(
+        t2 * 3 < t_seq * 2,
+        "the siblings overlapped: two sequential rides {t_seq:?}, the batch {t2:?}"
+    );
+}
+
+#[test]
+fn the_shutdown_flag_cuts_a_running_batch() {
+    let mut vm = Vm::new(mx_registry());
+    vm.enable_multithread_executor();
+    let stop = Arc::new(AtomicBool::new(false));
+    vm.set_shutdown_flag(Arc::clone(&stop));
+    let n = vm.open_root_nursery();
+    let c1 = vm
+        .spawn_fiber_in(n, "mx", "loop_forever", &[])
+        .expect("spawn c1");
+    let c2 = vm
+        .spawn_fiber_in(n, "mx", "loop_forever", &[])
+        .expect("spawn c2");
+    // the flag flips while the batch holds the host: the pump reads the
+    // host's own door, raises the per-cargo shutdown bits, the rides
+    // park at their next quanta edge, and the sweep's standing door
+    // observation cuts the homed loopers — the whole answer bounded
+    let setter_stop = Arc::clone(&stop);
+    let setter = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        setter_stop.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    let outcome = vm.join_nursery(n);
+    let elapsed = started.elapsed();
+    setter.join().expect("the flag's setter lands");
+    assert_eq!(
+        outcome,
+        Ok(JoinOutcome::Failed(vec![
+            ChildOutcome::Cancelled,
+            ChildOutcome::Cancelled,
+        ]))
+    );
+    assert!(
+        vm.shutdown_observed(),
+        "the observation is the host's to read"
+    );
+    assert_eq!(vm.worker_owned_drives(), 2, "the loopers rode one batch");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "the pump bounds the shutdown batch: {elapsed:?}"
+    );
+    assert_eq!(vm.fiber_state(c1), Some(FiberState::Dead));
+    assert_eq!(vm.fiber_state(c2), Some(FiberState::Dead));
+    assert_eq!(
+        vm.nursery_state(n),
+        Some(NurseryState::Dead),
+        "the nursery consumed"
+    );
+    assert_eq!(vm.nursery_cancelled(n), Some(true), "the flag stays up");
+}
+
+#[test]
+fn a_bouncing_sibling_and_a_computing_sibling_share_one_batch() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "mx", "chan_child", &[Value::I64(5)])
+            .expect("spawn chan");
+        vm.spawn_fiber_in(n, "mx", "spin_down", &[Value::I64(SPIN_N)])
+            .expect("spawn spin");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    assert_eq!(off_answers, vec![
+        FrameAnswer::one(Value::I64(1100)),
+        FrameAnswer::one(Value::I64(spin_answer(SPIN_N))),
+    ]);
+    assert_eq!(
+        on_answers, off_answers,
+        "the batched bounce's re-entry is invisible"
+    );
+    assert_eq!(
+        on.worker_owned_drives(),
+        2,
+        "both children rode the one batch"
+    );
+    let worker = on.last_worker_thread().expect("a worker drove");
+    assert_ne!(worker, thread::current().id(), "a worker thread drove");
+}
+
+#[test]
+fn an_own_store_ref_entry_child_rides_the_batch() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let word = own_store_word(vm, "mx");
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "mx", "own_ref_child", &[word])
+            .expect("spawn the rider");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    // the default-off run: the single-thread executor, zero rides
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    assert_eq!(off_answers, vec![FrameAnswer::one(Value::Bool(true))]);
+    assert_eq!(on_answers, off_answers, "the ride is invisible");
+    // the maker (scalar entry) and the rider (own-store `Ref` entry,
+    // its heap read routing the moved store worker-side before the
+    // channel seam bounces it home) both rode
+    assert_eq!(on.worker_owned_drives(), 2);
+    let worker = on.last_worker_thread().expect("a worker drove");
+    assert_ne!(worker, thread::current().id(), "a worker thread drove");
+}
+
+#[test]
+fn a_mixed_frame_ships_the_own_store_children_and_gates_the_foreign_one() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let word = own_store_word(vm, "mx");
+        let foreign = vm.intern_str("hello");
+        let n = vm.open_root_nursery();
+        // the rider spawns first: the recycled slot is the first dead
+        // slot, and the own-store word names exactly that slot
+        vm.spawn_fiber_in(n, "mx", "own_ref_child", &[word])
+            .expect("spawn c1");
+        vm.spawn_fiber_in(n, "mx", "spin_down", &[Value::I64(SPIN_N)])
+            .expect("spawn c2");
+        vm.spawn_fiber_in(n, "mx", "ref_child", &[foreign])
+            .expect("spawn c3");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    assert_eq!(off_answers, vec![
+        FrameAnswer::one(Value::Bool(true)),
+        FrameAnswer::one(Value::I64(spin_answer(SPIN_N))),
+        FrameAnswer::one(Value::I64(7)),
+    ]);
+    assert_eq!(on_answers, off_answers);
+    // the maker, then the one batch carrying the two gate-passing
+    // children of the mixed frame; the foreign-word child the sweep
+    // drives sequentially
+    assert_eq!(on.worker_owned_drives(), 3);
+    let worker = on.last_worker_thread().expect("a worker drove");
+    assert_ne!(worker, thread::current().id(), "a worker thread drove");
+}
+
+#[test]
+fn an_own_store_word_with_a_foreign_edge_inside_stays_on_the_host() {
+    let program = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        // stage one: the holder builds an own-store chan around the
+        // foreign word — the send stocks the buffer, the holder
+        // completes with the chan word, its slot dies
+        let foreign = vm.intern_str("hello");
+        let n1 = vm.open_root_nursery();
+        vm.spawn_fiber_in(n1, "mx", "chan_holder", &[foreign])
+            .expect("spawn the holder");
+        let chan = match vm.join_nursery(n1) {
+            Ok(JoinOutcome::Joined(spans)) => spans[0].as_slice()[0],
+            outcome => panic!("the holder joins: {outcome:?}"),
+        };
+        // stage two: the drainer at the recycled slot holds the
+        // own-store chan word, but the store-reachable graph reaches the
+        // buffered foreign edge — the walk refuses it (a worker-runnable
+        // block read would hand the foreign word into its possession)
+        let n2 = vm.open_root_nursery();
+        vm.spawn_fiber_in(n2, "mx", "buffered_recv_child", &[chan])
+            .expect("spawn the drainer");
+        match vm.join_nursery(n2) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_answers = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_answers = program(&mut on);
+
+    assert_eq!(off_answers, vec![FrameAnswer::one(Value::I64(7))]);
+    assert_eq!(on_answers, off_answers);
+    assert_eq!(
+        on.worker_owned_drives(),
+        0,
+        "the walk refuses the foreign edge and the sequential drive takes both children"
+    );
 }

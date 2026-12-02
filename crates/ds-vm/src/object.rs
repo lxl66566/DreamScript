@@ -750,6 +750,65 @@ impl Hasher for InternHasher {
     }
 }
 
+impl Objects {
+    /// The `Ref` words of object `id`'s payload: the owned-edge words whose
+    /// counts the object holds — a list's elements, a closure's captures, a
+    /// map's key and value words, a cell's held span, a chan's buffered
+    /// words, an arena container's live slots — and an empty span for the
+    /// wordless kinds (a string, a bytes payload). A parked sender's staged
+    /// span stays the parked frame's own words (the chan holds no count on
+    /// it), so it is not an edge here, exactly the death cascade's buffer
+    /// alone. The eligibility gate's worker-locality walk reads it as a
+    /// pure borrow: no count moves, nothing queues. `None` names no live
+    /// object (a free or absent id).
+    pub(crate) fn payload_ref_words(&self, id: u32) -> Option<Vec<Value>> {
+        let words: Vec<Value> = match self.payload_of(id)? {
+            Object::List(data) if data.holds_ref => data
+                .elems
+                .iter()
+                .filter(|word| matches!(word, Value::Ref(_)))
+                .copied()
+                .collect(),
+            Object::Closure(closure) => closure
+                .captures
+                .iter()
+                .filter(|word| matches!(word, Value::Ref(_)))
+                .copied()
+                .collect(),
+            Object::Map(data) => data
+                .keys
+                .iter()
+                .chain(data.values.iter())
+                .filter(|word| matches!(word, Value::Ref(_)))
+                .copied()
+                .collect(),
+            Object::Cell(data) => data
+                .words
+                .iter()
+                .filter(|word| matches!(word, Value::Ref(_)))
+                .copied()
+                .collect(),
+            Object::Chan(data) => data
+                .elems
+                .iter()
+                .filter(|word| matches!(word, Value::Ref(_)))
+                .copied()
+                .collect(),
+            Object::Arena(data) => data
+                .slots
+                .iter()
+                .filter_map(|slot| slot.words.as_ref())
+                .flatten()
+                .filter(|word| matches!(word, Value::Ref(_)))
+                .copied()
+                .collect(),
+            // a wordless kind, or a list the holds-a-`Ref` fact clears
+            _ => Vec::new(),
+        };
+        Some(words)
+    }
+}
+
 /// The heap: the id table over ds-rt's counted blocks, the table's free
 /// list threading freed ids, and the string intern map.
 ///

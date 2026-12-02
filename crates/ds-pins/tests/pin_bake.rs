@@ -131,26 +131,26 @@ const KERNELS: &[Kernel] = &[
 /// [`KERNELS`] entry must appear here exactly once — a kernel without
 /// a pin or a pin without a kernel fails the gate.
 const PINS: &[(&str, u64)] = &[
-    ("scalar_loop::scalar_loop::scalar_dispatch", 4_988_563_708),
-    ("strcat_temp::strcat_temp::serving_cats", 7_586_054_001),
-    ("strcat_temp::strcat_temp::claiming_cats", 14_281_054_542),
-    ("string_temp::string_temp::borrowing_loads", 3_911_049_582),
-    ("string_temp::string_temp::claiming_loads", 17_416_047_355),
+    ("scalar_loop::scalar_loop::scalar_dispatch", 4_993_566_879),
+    ("strcat_temp::strcat_temp::serving_cats", 7_571_057_243),
+    ("strcat_temp::strcat_temp::claiming_cats", 14_266_057_754),
+    ("string_temp::string_temp::borrowing_loads", 3_901_052_824),
+    ("string_temp::string_temp::claiming_loads", 17_416_050_597),
     (
         "loop_claims::loop_claims::reset_held_to_overwrite",
-        4_111_047_790,
+        4_116_051_056,
     ),
     (
         "loop_claims::loop_claims::reset_released_at_use",
-        9_091_047_790,
+        9_096_051_086,
     ),
     (
         "loop_claims::loop_claims::rebuild_held_to_overwrite",
-        10_451_055_050,
+        10_451_058_376,
     ),
     (
         "loop_claims::loop_claims::rebuild_released_at_use",
-        10_451_053_982,
+        10_451_057_243,
     ),
 ];
 

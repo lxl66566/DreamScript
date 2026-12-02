@@ -21,13 +21,18 @@
 //! the world surface never reaches a worker (the snapshot strips the
 //! platform tables, so a world call refuses with the standard
 //! unresolved-callee trap — the pool's purity contract), and a child
-//! whose entry frame holds a `Ref` word (a foreign heap the worker
-//! cannot route) never pools — the host drive takes the sequential
-//! interlock for it, byte-identical by construction.
+//! whose entry frame holds a `Ref` word naming another slot (a heap
+//! that did not move with the cargo) never pools — the host drive takes
+//! the sequential interlock for it, byte-identical by construction.
 
 use std::{
     cell::RefCell,
-    sync::atomic::{AtomicU64, Ordering},
+    collections::HashSet,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use crate::{
@@ -83,20 +88,160 @@ pub(crate) struct ForkReturn {
 }
 
 /// Whether a fresh fork child may pool: its entry frame's whole segment
-/// must hold exclusively scalar words — a `Ref` word would name a heap
-/// the worker cannot route (the spawn-side count crossings stay
-/// host-side, but any in-flight op on the word is a foreign dec), and an
-/// arena word cannot exist at spawn. A fresh child's segment words are
-/// exactly its parameters and captures (the rest zero-initialized), so
-/// the scan is the sendability gate.
-pub(crate) fn poolable(fiber: &Fiber) -> bool {
-    (0..fiber.segment.len()).all(|at| {
-        !matches!(
-            fiber.segment.get(at),
-            Some(Word::Slot(Value::Ref(_) | Value::Arena(_)))
-        )
-    })
+/// must hold words the worker can route — the scalars, plus a `Ref`
+/// word naming the child's own store, never an arena word (one cannot
+/// exist at spawn). The store rides the cargo, so an own-store word's
+/// routing lands worker-side; a word naming another slot routes to a
+/// store that did not move — a foreign read or dec the protocol
+/// refuses. The proof is the closed world: every `Ref` word reachable
+/// from the entry words through the child's own store names the child's
+/// own slot too, because a block read is the one non-bounce way a ride
+/// acquires a word — a worker-runnable block copy (a list's elements, a
+/// map's rows, a closure's captures, a cell's held span) hands the
+/// inner word into the child's possession, while every delivery seam
+/// (the channel, the control and cell natives, a fork result) bounces
+/// home before it stages. A fresh child's segment words are exactly its
+/// parameters and captures (the rest zero-initialized), so the scan is
+/// the sendability gate; the walk refuses an unresolvable id — the
+/// sequential drive takes that child and answers exactly what it
+/// always answered.
+pub(crate) fn poolable(fiber: &Fiber, self_id: FiberId) -> bool {
+    let mut pending: Vec<u32> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+    for at in 0..fiber.segment.len() {
+        match fiber.segment.get(at) {
+            Some(Word::Slot(Value::Ref(word))) => {
+                if word.fiber() != self_id {
+                    return false;
+                }
+                pending.push(word.id());
+            },
+            Some(Word::Slot(Value::Arena(_))) => return false,
+            _ => {},
+        }
+    }
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(words) = fiber.objects.payload_ref_words(id) else {
+            return false;
+        };
+        for word in words {
+            if let Value::Ref(word) = word {
+                if word.fiber() != self_id {
+                    return false;
+                }
+                pending.push(word.id());
+            }
+        }
+    }
+    true
 }
+
+/// One cargo's stop bits: the pump raises, the worker's quanta cadence
+/// reads. Relaxed is the whole contract — the doors decide when a ride
+/// stops, never what an outcome is; every observable crosses the
+/// batch's thread join, where coherence is free.
+#[derive(Default, Debug)]
+struct CargoBits {
+    cancel: AtomicBool,
+    shutdown: AtomicBool,
+}
+
+/// The batch's shared door set: per-cargo stop bits (the protocol's
+/// per-cargo flags), a trapped sibling's published death, and the done
+/// count the pump's wake answers. The pump is the host's raising arm —
+/// it reads the host's own doors and raises the per-cargo bits, never
+/// touching the VM; the workers read only their own bits.
+#[derive(Debug)]
+pub(crate) struct BatchDoors {
+    bits: Vec<CargoBits>,
+    trapped: AtomicBool,
+    done: AtomicUsize,
+    /// The pump's wait guard: the workers take it around their notify so
+    /// a raise landing between the pump's done check and its wait can
+    /// never be missed.
+    wake: Mutex<()>,
+    signal: Condvar,
+}
+
+impl BatchDoors {
+    pub(crate) fn new(cargos: usize) -> Self {
+        Self {
+            bits: (0..cargos).map(|_| CargoBits::default()).collect(),
+            trapped: AtomicBool::new(false),
+            done: AtomicUsize::new(0),
+            wake: Mutex::new(()),
+            signal: Condvar::new(),
+        }
+    }
+
+    /// Whether cargo `at`'s stop door stands raised.
+    #[inline]
+    pub(crate) fn fired(&self, at: usize) -> bool {
+        let bits = &self.bits[at];
+        bits.cancel.load(Ordering::Relaxed) || bits.shutdown.load(Ordering::Relaxed)
+    }
+
+    /// Raises every cargo's cancel bit: a trapped sibling's death (the
+    /// batch's first-failure discipline propagating mid-flight) or the
+    /// pump's own judgment.
+    pub(crate) fn raise_cancel_all(&self) {
+        for bits in &self.bits {
+            bits.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Raises every cargo's shutdown bit: the host's shutdown interest
+    /// standing while the batch runs.
+    pub(crate) fn raise_shutdown_all(&self) {
+        for bits in &self.bits {
+            bits.shutdown.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// A worker's trapped death, published for the pump to turn into
+    /// every sibling's cancel raise.
+    pub(crate) fn publish_trapped(&self) {
+        self.trapped.store(true, Ordering::Relaxed);
+    }
+
+    /// The pump consumes a trapped notice.
+    fn take_trapped(&self) -> bool {
+        self.trapped.swap(false, Ordering::Relaxed)
+    }
+
+    /// A cargo came home.
+    pub(crate) fn mark_done(&self) {
+        self.done.fetch_add(1, Ordering::Relaxed);
+        // the lock-paired notify: the pump checks done under the lock
+        // before waiting, so a notify without it could slip that gap
+        let _guard = self.wake.lock().expect("the pump's wake mutex");
+        self.signal.notify_all();
+    }
+
+    /// The cargos home so far.
+    fn done(&self) -> usize {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    /// The pump's beat: bounded sleep, woken early by a homecoming.
+    fn wait_beat(&self, beat: Duration) {
+        let guard = self.wake.lock().expect("the pump's wake mutex");
+        if self.done() < self.bits.len() {
+            let _ = self.signal.wait_timeout(guard, beat);
+        }
+    }
+}
+
+/// The bounded pump's beat: the poll granularity of the host's raise
+/// paths (the flag door's standing read, a trapped sibling's published
+/// death) while the batch runs. The stop bound is one beat plus one
+/// quanta — a ride parks at its next cadence edge after the raise — and
+/// the beat only ever costs a batch that outlives it: a finished batch
+/// breaks before the first wait.
+const PUMP_BEAT: Duration = Duration::from_millis(1);
 
 /// Runs one cargo on this thread's worker VM (building or re-keying the
 /// context against the drive's snapshot first): place the fiber at its
@@ -108,40 +253,76 @@ pub(crate) fn poolable(fiber: &Fiber) -> bool {
 /// host-shadow dispatcher mode: a multithread-executor cargo parks the
 /// host-owned seams Preempted for the host to re-execute instead of
 /// running them worker-side (the fork pool's cargos keep the purity
-/// contract, which needs no park).
+/// contract, which needs no park). `door` arms the batch pump's stop
+/// bits: a raised door parks the ride at its next quanta edge.
 pub(crate) fn exec_cargo(
     cargo: ForkCargo,
     drive: u64,
     code: &CodeSnapshot,
     limit: usize,
     shadow: bool,
+    door: Option<&(Arc<BatchDoors>, usize)>,
 ) -> ForkReturn {
     WORKER_VM.with_borrow_mut(|slot| {
         if slot.as_ref().is_none_or(|(id, _)| *id != drive) {
             *slot = Some((drive, Vm::with_limit(code.to_registry(), limit)));
         }
         let vm = &mut slot.as_mut().expect("the slot was just keyed").1;
-        run_on_worker(vm, cargo, shadow)
+        run_on_worker(vm, cargo, shadow, door)
     })
 }
 
-/// Runs one multithread-executor cargo on a dedicated worker thread and
-/// blocks the caller until the cargo comes home. Slice 1's single-cargo
-/// ride: youpipe's serial shortcut would run a one-item batch inline on
-/// the calling thread (no worker thread at all), so the ride owns its
-/// thread; the batch pump (the protocol's next element) replaces it with
-/// the pooled dispatch. A worker panic is a VM bug: it propagates to the
-/// caller exactly a youpipe task's does (`resume_panic`).
-pub(crate) fn exec_cargo_on_thread(
-    cargo: ForkCargo,
+/// Ships one batch of cargos through a youpipe scope with the bounded
+/// pump standing on the host thread. The scope lives on a runner thread
+/// — the pool injects its joining thread into the work, so the scope
+/// must not sit on the host's own stack — and the host stays free to
+/// pump: each beat it reads the host's flag door and any trapped
+/// sibling's notice and raises the per-cargo stop bits. Every ride
+/// stops at its next quanta edge after a raise, so cancel and shutdown
+/// latency is one beat plus one quanta. A worker panic is a VM bug: it
+/// propagates to the caller exactly a youpipe task's does
+/// (`resume_panic`).
+pub(crate) fn exec_batch(
+    cargos: Vec<ForkCargo>,
     drive: u64,
     code: &CodeSnapshot,
     limit: usize,
-) -> ForkReturn {
+    doors: &Arc<BatchDoors>,
+    shutdown_flag: Option<&Arc<AtomicBool>>,
+    shutdown_woken: bool,
+) -> Vec<ForkReturn> {
+    // a pre-raised interest never lets the batch start real driving
+    if shutdown_woken {
+        doors.raise_shutdown_all();
+    }
+    let total = cargos.len();
+    let indexed: Vec<(usize, ForkCargo)> = cargos.into_iter().enumerate().collect();
     std::thread::scope(|scope| {
-        let handle = scope.spawn(move || exec_cargo(cargo, drive, code, limit, true));
-        match handle.join() {
-            Ok(ret) => ret,
+        let runner = scope.spawn(|| {
+            youpipe::scope(|s| {
+                s.pipe(indexed)
+                    .map(|(at, cargo)| {
+                        let door = (Arc::clone(doors), at);
+                        exec_cargo(cargo, drive, code, limit, true, Some(&door))
+                    })
+                    .collect()
+            })
+        });
+        // the bounded pump: the host's raising arm while the batch runs
+        loop {
+            if doors.done() == total || runner.is_finished() {
+                break;
+            }
+            if shutdown_flag.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                doors.raise_shutdown_all();
+            }
+            if doors.take_trapped() {
+                doors.raise_cancel_all();
+            }
+            doors.wait_beat(PUMP_BEAT);
+        }
+        match runner.join() {
+            Ok(returns) => returns,
             Err(payload) => std::panic::resume_unwind(payload),
         }
     })
@@ -152,18 +333,24 @@ pub(crate) fn exec_cargo_on_thread(
 /// reuses the slot) and the nurseries to a fresh stub that takes the
 /// child's record; the fiber's nursery link is pointed at the stub — the
 /// host restores its own at reinsertion.
-fn run_on_worker(vm: &mut Vm, cargo: ForkCargo, shadow: bool) -> ForkReturn {
+fn run_on_worker(
+    vm: &mut Vm,
+    cargo: ForkCargo,
+    shadow: bool,
+    door: Option<&(Arc<BatchDoors>, usize)>,
+) -> ForkReturn {
     let child = cargo.child;
-    // the host-shadow dispatcher mode is per cargo run: the cached
-    // worker VM serves both cargo flavors on one thread, so the flag
-    // always states the cargo's own contract
+    // the host-shadow dispatcher mode and the stop door are per cargo
+    // run: the cached worker VM serves both cargo flavors on one thread,
+    // so the flags always state the cargo's own contract
     vm.shadow_dispatch = shadow;
+    vm.cargo_door = door.cloned();
     while vm.pool.len() <= child.index() {
         let id = FiberId(u32::try_from(vm.pool.len()).expect("pool index fits u32"));
         vm.pool.push(Fiber::empty(id));
     }
     while vm.claims.len() < vm.pool.len() {
-        let id = FiberId(u32::try_from(vm.claims.len()).expect("pool index fits u32"));
+        let id = FiberId(u32::try_from(vm.claims.len()).expect("claim index fits u32"));
         vm.claims.push(ClaimTable::new(id));
     }
     let stub = NurseryId(u32::try_from(vm.nurseries.len()).expect("nursery count fits u32"));
@@ -181,9 +368,10 @@ fn run_on_worker(vm: &mut Vm, cargo: ForkCargo, shadow: bool) -> ForkReturn {
         }
         let (active, pc) = vm.switch_in(child, Value::Tag(crate::native::PLATFORM_NONE));
         match vm.execute_host_step::<false>(active, pc, usize::MAX) {
-            // the host-shadow bounce: every host-owned seam parks the
-            // instruction Preempted in shadow mode (nothing else parks),
-            // so the ride ends and the host re-executes the instruction
+            // the host-shadow bounce and the pump's raised door: the
+            // host-owned seams and the stop door park the instruction
+            // Preempted in shadow mode (nothing else parks), so the ride
+            // ends and the host re-executes the instruction
             Ok(DriveOutcome::Yielded(_)) if shadow => break,
             // a quiet end: the fiber died (the loop's head sees Dead) or
             // parked at the host (the bounce back in, exactly the
@@ -204,7 +392,13 @@ fn run_on_worker(vm: &mut Vm, cargo: ForkCargo, shadow: bool) -> ForkReturn {
             Err((trap, _at)) => {
                 // the trapped child keeps its frames: the host's death
                 // walk fires the hooks and drains the ledger, exactly
-                // the sequential trapped-child tail
+                // the sequential trapped-child tail. The death is
+                // published for the pump: the siblings' stop doors rise
+                // within a beat, the batch's first failure cutting its
+                // running siblings mid-flight
+                if let Some((flags, _)) = &door {
+                    flags.publish_trapped();
+                }
                 vm.host_release();
                 vm.trap_child(child, &trap);
                 break;
@@ -216,6 +410,10 @@ fn run_on_worker(vm: &mut Vm, cargo: ForkCargo, shadow: bool) -> ForkReturn {
     let fiber = std::mem::replace(&mut vm.pool[child.index()], Fiber::empty(child));
     let claims = std::mem::replace(&mut vm.claims[child.index()], ClaimTable::new(child));
     vm.shadow_dispatch = false;
+    vm.cargo_door = None;
+    if let Some((flags, _)) = &door {
+        flags.mark_done();
+    }
     ForkReturn {
         fiber,
         claims,
@@ -239,5 +437,6 @@ mod tests {
         assert_send::<ForkReturn>();
         assert_send::<Fiber>();
         assert_send::<ClaimTable>();
+        assert_send::<Arc<BatchDoors>>();
     }
 }

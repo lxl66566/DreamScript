@@ -155,6 +155,13 @@ impl Vm {
                                 // cadence: a pure compute loop's one
                                 // observation point
                                 self.observe_shutdown_door();
+                                // the batch pump's stop door rides the
+                                // same cadence: the raise parks the
+                                // instruction Preempted and ends the
+                                // ride, the stop bound one quanta
+                                if self.cargo_door_fired() {
+                                    return Ok(self.park_preempted(&active, pc));
+                                }
                             }
                         }
                         if t <= pc.0 && self.cancel_requested() {
@@ -236,6 +243,13 @@ impl Vm {
                             // cadence: a self-recursive loop's one
                             // observation point
                             self.observe_shutdown_door();
+                            // the batch pump's stop door rides the
+                            // same cadence: the raise parks the
+                            // transfer Preempted and ends the ride,
+                            // the stop bound one quanta
+                            if self.cargo_door_fired() {
+                                return Ok(self.park_preempted(&active, pc));
+                            }
                         }
                         if self.cancel_requested() {
                             if self.teardown_drive {
@@ -1539,7 +1553,7 @@ impl Vm {
                                 // genuinely unknown callee traps there
                                 // identically
                                 Err(_e) if self.shadow_dispatch => {
-                                    return Ok(self.park_host_shadow(&active, pc));
+                                    return Ok(self.park_preempted(&active, pc));
                                 },
                                 Err(e) => return Err((e, pc)),
                             },
@@ -1548,7 +1562,7 @@ impl Vm {
                         // commit: a worker-owned fiber runs only its own
                         // code and the builtin core's pure natives
                         if self.shadow_dispatch && self.shadow_bounce(&resolved) {
-                            return Ok(self.park_host_shadow(&active, pc));
+                            return Ok(self.park_preempted(&active, pc));
                         }
                         match resolved {
                             Resolved::Uop {
@@ -1762,7 +1776,7 @@ impl Vm {
                                 // the shadow door covers the resolution
                                 // itself, exactly the CALL arm's
                                 Err(_e) if self.shadow_dispatch => {
-                                    return Ok(self.park_host_shadow(&active, pc));
+                                    return Ok(self.park_preempted(&active, pc));
                                 },
                                 Err(e) => return Err((e, pc)),
                             };
@@ -1770,7 +1784,7 @@ impl Vm {
                         // commit: the tail site parks Preempted at the
                         // transfer instruction and the host re-executes it
                         if self.shadow_dispatch && self.shadow_bounce(&resolved) {
-                            return Ok(self.park_host_shadow(&active, pc));
+                            return Ok(self.park_preempted(&active, pc));
                         }
                         let result = match resolved {
                             Resolved::Uop {
@@ -2431,7 +2445,7 @@ impl Vm {
                         // shadow fiber parks Preempted at the dispatch and
                         // the host runs the combinator whole
                         if self.shadow_dispatch && crate::native::is_fork_join(module, func) {
-                            return Ok(self.park_host_shadow(&active, pc));
+                            return Ok(self.park_preempted(&active, pc));
                         }
                         // a fork-join combinator parks its call site; a
                         // teardown-hook drive must return to its driver,

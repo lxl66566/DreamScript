@@ -3,8 +3,8 @@
 // result union (the MapErr contract `fn(e) -> e2` answering `t | e2`):
 // the recorded type once named the remainder alone, so the inlined arm
 // wrote its Ref or Tag answer word into an I64-typed result slot and the
-// firing handler trapped the VM (`slot N holds Ref where I64 is
-// required`) behind a clean check, while every committed kernel's
+// firing handler trapped the VM (`slot N holds a reference word where
+// an i64 word is required`) behind a clean check, while every committed kernel's
 // handler answered inside the remainder and never tripped it. Each
 // answer shape fires beside its ok-path flow: a payloaded enum case over
 // a captured string, a captured bare string, a unit enum case, a struct
