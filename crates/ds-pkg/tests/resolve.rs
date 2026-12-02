@@ -1043,10 +1043,7 @@ fn transitive_path_deps_resolve_against_their_own_directories() {
     assert_eq!(resolved.deps().len(), 2);
     assert_eq!(
         resolved.path_dirs(),
-        vec![
-            canonicalize_bare(&deep),
-            canonicalize_bare(&lib)
-        ],
+        vec![canonicalize_bare(&deep), canonicalize_bare(&lib)],
         "the watch set is the transitive path closure, ascending"
     );
 }

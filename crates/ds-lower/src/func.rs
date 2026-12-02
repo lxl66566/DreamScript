@@ -446,6 +446,18 @@ struct WordAddr {
     slot_ty: SlotType,
 }
 
+/// One union member's placement inside its span: the tag tests that
+/// select it, in span order, and where its payload fields sit.
+struct MemberRead {
+    /// One (word offset from the span base, tag atom) per tag word the
+    /// member's selection tests.
+    tags: Vec<(u8, TypeId)>,
+    /// Word offset of the member's first payload field.
+    fields_at: u8,
+    /// The member's payload fields.
+    fields: Vec<MemberField>,
+}
+
 /// The word addresses of one field's whole span at `base`: one address
 /// per word, the field's name on its base word alone so grouped lists
 /// stay name-addressable.

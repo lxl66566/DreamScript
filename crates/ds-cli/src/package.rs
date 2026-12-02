@@ -165,18 +165,39 @@ pub(crate) struct Graph {
 /// script and prefix cache keys fold. [`resolve_identities`] answers
 /// these alone, so a cache probe pays no dep bundle load, no artifact
 /// install, and no graph assembly.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct GraphKeys {
     /// Each resolved dep's recorded identity.
     pub(crate) identities: BTreeMap<String, Hash128>,
     /// Each declared native artifact's content pin, name-keyed.
     pub(crate) artifact_pins: BTreeMap<String, Hash128>,
-    /// Each resolved path dep's package directory, link-name keyed: the
-    /// root a served member's recorded member paths join against, the
-    /// declaring files a cross-package rename reads and edits. A
-    /// registry-served dep records none — its members live inside the
-    /// installed bundle, and no disk file answers them.
-    pub(crate) dirs: BTreeMap<String, PathBuf>,
+    /// The resolution the two folds above were read off: a path dep's
+    /// declaring directory — the root a served member's recorded member
+    /// paths join against — answers here, so no derived map carries it.
+    /// A registry-served dep records none, its members living inside the
+    /// installed bundle.
+    pub(crate) resolved: std::sync::Arc<ds_pkg::Resolved>,
+}
+
+impl PartialEq for GraphKeys {
+    fn eq(&self, other: &Self) -> bool {
+        self.identities == other.identities
+            && self.artifact_pins == other.artifact_pins
+            && dep_dirs(&self.resolved).eq(dep_dirs(&other.resolved))
+    }
+}
+
+impl Eq for GraphKeys {}
+
+/// Each resolved dep's link name beside its declaring directory, in name
+/// order: the pair the memo compares so a path dep moved to another
+/// directory re-addresses every surface it serves even though its
+/// content identity — and every key map entry — holds.
+fn dep_dirs(resolved: &ds_pkg::Resolved) -> impl Iterator<Item = (&str, Option<&Path>)> {
+    resolved
+        .deps()
+        .iter()
+        .map(|(name, package)| (name.as_str(), package.dir.as_deref()))
 }
 
 /// The resolution front `open` and [`resolve_identities`] share: the
@@ -323,19 +344,6 @@ fn identities_of(resolved: &ds_pkg::Resolved) -> Identities {
         .collect()
 }
 
-/// The resolved graph's path-dep directories, link-name keyed: the
-/// same record the identity map folds, the declaring-file roots the
-/// LSP's linked surface joins the artifact's recorded member paths
-/// onto. A registry-served package carries none, its bundle members
-/// answering no disk path.
-fn dirs_of(resolved: &ds_pkg::Resolved) -> BTreeMap<String, PathBuf> {
-    resolved
-        .deps()
-        .iter()
-        .filter_map(|(name, package)| package.dir.clone().map(|dir| (name.clone(), dir)))
-        .collect()
-}
-
 /// The resolved graph's dep versions, keyed by link name: the identity
 /// strings (`name@version`) the link layering's diagnostics spell.
 fn versions_of(resolved: &ds_pkg::Resolved) -> BTreeMap<String, String> {
@@ -367,10 +375,12 @@ pub(crate) fn resolve_identities(entry: &Path) -> Result<Option<GraphKeys>> {
     let Some(front) = resolve_front(entry)? else {
         return Ok(None);
     };
+    let identities = identities_of(&front.resolved);
+    let artifact_pins = artifact_pins_of(front.resolved.artifacts());
     Ok(Some(GraphKeys {
-        identities: identities_of(&front.resolved),
-        artifact_pins: artifact_pins_of(front.resolved.artifacts()),
-        dirs: dirs_of(&front.resolved),
+        identities,
+        artifact_pins,
+        resolved: std::sync::Arc::new(front.resolved),
     }))
 }
 
@@ -1838,9 +1848,11 @@ pub(crate) fn validate_links(
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::BTreeMap, sync::Arc};
+
     use ds_mod::Hash128;
 
-    use super::{Member, member_identity};
+    use super::{GraphKeys, Member, identities_of, member_identity};
 
     fn member(path: &str, text: &str) -> Member {
         Member {
@@ -1963,6 +1975,56 @@ mod tests {
             .expect("the fixture members fold"),
             "the member fold is not the row's identity"
         );
+    }
+
+    /// The provider memo's key equality reads each resolved dep's
+    /// directory: a path dep moved to another directory re-addresses
+    /// every surface it serves, so two resolutions whose key maps agree
+    /// still differ when their directories do.
+    #[test]
+    fn graph_keys_compare_each_deps_directory() {
+        let here = path_keys("here");
+        let there = path_keys("there");
+        assert_ne!(here, there, "a moved path dep answers other member paths");
+        assert_eq!(here, path_keys("here"), "one resolution, one key");
+    }
+
+    /// One fabricated resolution over a single path dep read below
+    /// `tag`: the tag is the only variation between two calls.
+    fn path_keys(tag: &str) -> GraphKeys {
+        let root = ds_pkg::Manifest::parse(
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@lib]\npath = \"../lib\"\n",
+            ds_diag::FileId::new(0),
+        )
+        .expect("the root manifest parses");
+        let dep = ds_pkg::Manifest::parse(
+            "name = \"@lib\"\nversion = \"1.0.0\"\n",
+            ds_diag::FileId::new(0),
+        )
+        .expect("the dep manifest parses");
+        let provided = ds_pkg::ProvidedPackage {
+            manifest: dep.clone(),
+            content_hash: Hash128::compute(b"lib content"),
+            member_identity: Hash128::compute(b"lib members"),
+            bundle: ds_pkg::Package::new(&dep, [(
+                "lib.ds".to_owned(),
+                b"pub fn pick() -> int {\n1\n}\n".to_vec(),
+            )])
+            .expect("the dep bundle builds"),
+        };
+        let declaring = std::env::temp_dir().join(tag).join("app");
+        let resolved = ds_pkg::resolve(&root, &declaring, |_, demand| match demand {
+            ds_pkg::Demand::Path { .. } => ds_pkg::Fetched::Found(provided.clone()),
+            ds_pkg::Demand::Registry { .. } => {
+                unreachable!("the graph declares one path dep")
+            },
+        })
+        .expect("the fabricated graph resolves");
+        GraphKeys {
+            identities: identities_of(&resolved),
+            artifact_pins: BTreeMap::new(),
+            resolved: Arc::new(resolved),
+        }
     }
 
     /// The resolution fingerprint keys the consumed inputs' content: a

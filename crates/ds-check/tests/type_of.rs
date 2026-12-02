@@ -1434,6 +1434,78 @@ fn match_arm_tuple_patterns_type_each_element() {
     );
 }
 
+/// An arm's tuple pattern matches the distributed tuple members each
+/// element sub-pattern selects: a union scrutinee solves the tuple
+/// product as one member per element combination, so a case test inside
+/// an element names that element type's members instead of refusing
+/// against every other member's atom.
+#[test]
+fn distributed_tuple_members_match_their_element_tests() {
+    // the case tests narrow the distribution and the remainder walk
+    // closes the match: each tested position leaves only its own members
+    clean(concat!(
+        "enum inner { duo, mono }\n",
+        "fn f(x: (inner, int) | none) -> int {\n",
+        "  match x {\n",
+        "    (duo, n) => n,\n",
+        "    (mono, n) => n,\n",
+        "    none => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // both positions distribute independently
+    clean(concat!(
+        "enum inner { duo, mono }\n",
+        "fn f(x: (inner, inner)) -> int {\n",
+        "  match x {\n",
+        "    (duo, _) => 1,\n",
+        "    (mono, duo) => 2,\n",
+        "    (mono, mono) => 3,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a nested tuple element distributes the same way
+    clean(concat!(
+        "enum inner { duo, mono }\n",
+        "enum mark { red, blue }\n",
+        "fn f(x: ((inner, int), mark) | none) -> int {\n",
+        "  match x {\n",
+        "    ((duo, n), red) => n,\n",
+        "    ((_, _), _) => 0,\n",
+        "    none => 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a foreign case in an element test reports once, against the
+    // element type's own members
+    assert_eq!(
+        check(concat!(
+            "enum inner { duo, mono }\n",
+            "enum other { alien }\n",
+            "fn f(x: (inner, int) | none) -> int {\n",
+            "  match x {\n",
+            "    (alien, n) => n,\n",
+            "    _ => 0,\n",
+            "  }\n",
+            "}\n",
+        )),
+        ["DS2045 a bare `alien` names no member of `duo | mono`"]
+    );
+    // a pattern whose arity names no member still refuses once
+    assert_eq!(
+        check(concat!(
+            "enum inner { duo, mono }\n",
+            "fn f(x: inner | none) -> int {\n",
+            "  match x {\n",
+            "    (a, b) => 0,\n",
+            "    _ => 1,\n",
+            "  }\n",
+            "}\n",
+        )),
+        ["DS2001 tuple pattern of 2 element(s) matches no member of `none | duo | mono`"]
+    );
+}
+
 /// Tuple construction is bidirectional against an expected tuple type:
 /// each element receives its expected type, so the expected-consuming
 /// forms infer inside a tuple the way they do in a return position.

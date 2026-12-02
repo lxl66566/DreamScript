@@ -310,39 +310,48 @@ impl Bodies<'_> {
         self.single_apply_of(*only)
     }
 
-    /// The applied enum head of a scrutinee type with its minted case
-    /// atoms: `(head atom, case atoms, any unminted case)` — the head
-    /// atom is the application itself, the member a catchall covers.
-    /// Applications stay opaque to the set algebra, so case patterns
-    /// over an enum application cover it case-wise — a non-generic
-    /// head's minted case atoms, a generic head's per-application
-    /// case atoms (a bare case's shared unit atom among them), and an
-    /// application whose derivation refused leaving every case
-    /// unminted, so nothing covers it. `None` when the scrutinee is
-    /// not one application of a declared enum head.
-    pub(super) fn applied_enum_head(&mut self, scrut: Ty) -> Option<(TypeId, Vec<TypeId>, bool)> {
-        let [only] = self.decls.universe.members(scrut) else {
-            return None
-        };
-        let only = *only;
-        let (ctor, _) = self.single_apply_of(only)?;
+    /// The applied enum heads among a whole type's members, each with
+    /// its derived case atoms (`None` when the derivation refuses, so
+    /// no case atom covers it). Applications stay opaque to the set
+    /// algebra, so case patterns and case-wise exhaustiveness read these
+    /// atoms instead of the application's own member. The case labels of
+    /// a non-generic head are the enum's own written members: they
+    /// resolve under the enum's declaring file through the case
+    /// namespace, never the use site's shadow map.
+    pub(super) fn applied_enum_case_sets(&mut self, ty: Ty) -> Vec<(TypeId, Option<Vec<TypeId>>)> {
+        let apps: Vec<TypeId> = self
+            .decls
+            .universe
+            .members(ty)
+            .iter()
+            .copied()
+            .filter(|&member| {
+                self.single_apply_of(member)
+                    .and_then(|(ctor, _)| self.decls.defs_of_atoms.get(&ctor).copied())
+                    .is_some_and(|def| self.decls.enums.contains_key(&def))
+            })
+            .collect();
+        apps.into_iter()
+            .map(|app| {
+                let cases = self.applied_enum_case_set(app);
+                (app, cases)
+            })
+            .collect()
+    }
+
+    /// One application's derived case atoms.
+    fn applied_enum_case_set(&mut self, app: TypeId) -> Option<Vec<TypeId>> {
+        let (ctor, _) = self.single_apply_of(app)?;
         let enum_def = self.decls.defs_of_atoms.get(&ctor).copied()?;
         let shape = self.decls.enums.get(&enum_def)?.clone();
         if !shape.params.is_empty() {
-            let cases = decls::applied_enum_cases(self.package, self.decls, only);
-            let atoms = cases.map(|cases| cases.iter().map(|case| case.atom).collect::<Vec<_>>());
-            return match atoms {
-                Some(atoms) => Some((only, atoms, false)),
-                None => Some((only, Vec::new(), true)),
-            };
+            return decls::applied_enum_cases(self.package, self.decls, app)
+                .map(|cases| cases.iter().map(|case| case.atom).collect());
         }
-        // the case labels are the enum's own written members: they
-        // resolve under the enum's declaring file through the case
-        // namespace, never the use site's shadow map
         let decl_file = self.package.def(enum_def).span.file;
-        let (atoms, unminted) = self.with_file(decl_file, |this| {
-            let mut atoms = Vec::with_capacity(shape.cases.len());
-            let mut unminted = false;
+        let mut atoms = Vec::with_capacity(shape.cases.len());
+        let mut unminted = false;
+        self.with_file(decl_file, |this| {
             for (name, ..) in &shape.cases {
                 match this
                     .case_def_of(name)
@@ -353,9 +362,8 @@ impl Bodies<'_> {
                     None => unminted = true,
                 }
             }
-            (atoms, unminted)
         });
-        Some((only, atoms, unminted))
+        (!unminted).then_some(atoms)
     }
 
     pub(super) fn decompose_fn(&mut self, ty: Ty) -> Option<(Vec<Ty>, Ty)> {

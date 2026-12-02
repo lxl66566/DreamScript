@@ -91,8 +91,35 @@ enum Command {
     Lsp(lsp::LspArgs),
 }
 
+impl Command {
+    /// Whether the subcommand drives the run path that installs the
+    /// host's shutdown door: `ds test` installs one only in its
+    /// per-test re-entry, the runner itself spawning children that
+    /// carry their own.
+    fn owns_shutdown_door(&self) -> bool {
+        match self {
+            Self::Run(_) => true,
+            Self::Test(args) => args.runs_one_entry(),
+            _ => false,
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // The run paths install the shutdown door on the thread that runs
+    // them, and a signal mask is per-thread: the block must already
+    // stand on this process's own main thread before the CLI body thread
+    // spawns, or a process-directed SIGINT/SIGTERM lands here under the
+    // default disposition and the door never observes the event. The
+    // other subcommands leave the signals alone so Ctrl-C interrupts
+    // them as ever.
+    if cli.command.owns_shutdown_door()
+        && let Err(error) = shutdown::block_host_signals()
+    {
+        eprintln!("{error:#}");
+        return ExitCode::FAILURE;
+    }
     // nested container drives recurse through the host's Rust frames,
     // and the structured reentry bound must answer before the platform's
     // stack probing aborts the process (the spawned default reserve is
@@ -100,24 +127,22 @@ fn main() -> ExitCode {
     // explicit large reserve — the same discipline a hosted embedder picks
     let body = std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
-        .spawn(move || {
-            match cli.command {
-                Command::Check(args) => check::check(&args),
-                Command::Run(args) => run::run(&args),
-                Command::Test(args) => test::test(&args),
-                Command::Build(args) => build::build(&args).map(|()| ExitCode::SUCCESS),
-                Command::Save(args) => save::save(&args).map(|()| ExitCode::SUCCESS),
-                Command::Init(args) => scaffold::init(&args).map(|()| ExitCode::SUCCESS),
-                Command::New(args) => scaffold::new(&args).map(|()| ExitCode::SUCCESS),
-                Command::Link(args) => scaffold::link(&args).map(|()| ExitCode::SUCCESS),
-                Command::Info(args) => info::info(&args).map(|()| ExitCode::SUCCESS),
-                Command::Doc(args) => doc::doc(&args).map(|()| ExitCode::SUCCESS),
-                Command::Bind(args) => bind::bind(&args).map(|()| ExitCode::SUCCESS),
-                Command::Fmt(args) => Ok(fmt::fmt(&args)),
-                Command::Dev(args) => dev::dev(&args),
-                Command::Repl(args) => repl::repl(&args),
-                Command::Lsp(args) => lsp::lsp(&args),
-            }
+        .spawn(move || match cli.command {
+            Command::Check(args) => check::check(&args),
+            Command::Run(args) => run::run(&args),
+            Command::Test(args) => test::test(&args),
+            Command::Build(args) => build::build(&args).map(|()| ExitCode::SUCCESS),
+            Command::Save(args) => save::save(&args).map(|()| ExitCode::SUCCESS),
+            Command::Init(args) => scaffold::init(&args).map(|()| ExitCode::SUCCESS),
+            Command::New(args) => scaffold::new(&args).map(|()| ExitCode::SUCCESS),
+            Command::Link(args) => scaffold::link(&args).map(|()| ExitCode::SUCCESS),
+            Command::Info(args) => info::info(&args).map(|()| ExitCode::SUCCESS),
+            Command::Doc(args) => doc::doc(&args).map(|()| ExitCode::SUCCESS),
+            Command::Bind(args) => bind::bind(&args).map(|()| ExitCode::SUCCESS),
+            Command::Fmt(args) => Ok(fmt::fmt(&args)),
+            Command::Dev(args) => dev::dev(&args),
+            Command::Repl(args) => repl::repl(&args),
+            Command::Lsp(args) => lsp::lsp(&args),
         })
         .expect("the CLI body thread spawns");
     let result = body.join().unwrap_or_else(|_| {

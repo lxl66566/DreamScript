@@ -181,21 +181,19 @@ impl FnLower<'_, '_, '_> {
                 let Some(atom) = self.pattern_head_atom(path) else {
                     return Ok(());
                 };
-                let layout = self.shapes.shape(scrut.ty)?;
-                let fields = layout
-                    .member_fields(atom)
-                    .ok_or_else(|| mismatch("a union member read"))?;
-                for (arg, field) in args.iter().zip(fields.iter()) {
+                let read = self.union_member_read(scrut.ty, atom)?;
+                for (arg, field) in args.iter().zip(read.fields.iter()) {
+                    let at = scrut.place.base + read.fields_at + field.word;
                     // a struct-typed payload's nested struct sub-pattern
                     // tests its fields at the payload's own offsets
                     if let Pattern::Struct { .. } = arg {
-                        self.emit_struct_sub_tests(arg, scrut.place.base + field.word, fail)?;
+                        self.emit_struct_sub_tests(arg, at, fail)?;
                         continue;
                     }
                     if Self::word_sub_kind(arg, "a case payload test")? == ValueArmKind::Tested {
                         let addr = WordAddr {
                             name: field.name.clone(),
-                            slot: scrut.place.base + field.word,
+                            slot: at,
                             slot_ty: field.slot(),
                         };
                         self.emit_word_tests(arg, &addr, fail)?;
@@ -207,20 +205,19 @@ impl FnLower<'_, '_, '_> {
                 let Some(atom) = self.pattern_head_atom(path) else {
                     return Ok(());
                 };
-                let layout = self.shapes.shape(scrut.ty)?;
                 let atom = self.pattern_member_atom(scrut, atom, pattern_span(pat))?;
-                let member_fields = layout
-                    .member_fields(atom)
-                    .ok_or_else(|| mismatch("a union member read"))?;
+                let read = self.union_member_read(scrut.ty, atom)?;
                 for (name, sub) in fields {
-                    let Some(field) = member_fields
+                    let Some(field) = read
+                        .fields
                         .iter()
                         .find(|f| f.name.as_deref() == Some(name.name.as_str()))
                     else {
                         return Err(mismatch("a pattern field"));
                     };
+                    let at = scrut.place.base + read.fields_at + field.word;
                     if let Some(inner @ Pattern::Struct { .. }) = sub {
-                        self.emit_struct_sub_tests(inner, scrut.place.base + field.word, fail)?;
+                        self.emit_struct_sub_tests(inner, at, fail)?;
                         continue;
                     }
                     if let Some(sub) = sub
@@ -228,7 +225,7 @@ impl FnLower<'_, '_, '_> {
                     {
                         let addr = WordAddr {
                             name: field.name.clone(),
-                            slot: scrut.place.base + field.word,
+                            slot: at,
                             slot_ty: field.slot(),
                         };
                         self.emit_word_tests(sub, &addr, fail)?;
@@ -1267,16 +1264,15 @@ impl FnLower<'_, '_, '_> {
                 // value chain emits them — both test positions skip what
                 // the chain already tested
                 let layout = self.shapes.shape(underlying)?;
-                let (member_fields, value_chain): (&[MemberField], bool) = match &*layout {
-                    Shape::Union(_) => (
-                        layout
-                            .member_fields(atom)
-                            .ok_or_else(|| mismatch("a union member read"))?,
-                        false,
-                    ),
-                    Shape::Struct(s) => (s.fields.as_slice(), true),
-                    _ => return Err(mismatch("a struct pattern's scrutinee")),
-                };
+                let (member_fields, fields_at, value_chain): (Vec<MemberField>, u8, bool) =
+                    match &*layout {
+                        Shape::Union(_) => {
+                            let read = self.union_member_read(underlying, atom)?;
+                            (read.fields, read.fields_at, false)
+                        },
+                        Shape::Struct(s) => (s.fields.clone(), 0, true),
+                        _ => return Err(mismatch("a struct pattern's scrutinee")),
+                    };
                 for (name, sub) in fields {
                     let field = member_fields
                         .iter()
@@ -1287,7 +1283,10 @@ impl FnLower<'_, '_, '_> {
                     // the same vocabulary one level deeper (both chains
                     // share it)
                     if let Some(inner @ Pattern::Struct { .. }) = sub {
-                        self.bind_struct_sub_pattern(inner, scrut.place.base + field.word)?;
+                        self.bind_struct_sub_pattern(
+                            inner,
+                            scrut.place.base + fields_at + field.word,
+                        )?;
                         continue;
                     }
                     // the binder the field names: punning binds the field's
@@ -1378,7 +1377,7 @@ impl FnLower<'_, '_, '_> {
                     let Some(bind) = bind else {
                         continue;
                     };
-                    let base = scrut.place.base + field.word;
+                    let base = scrut.place.base + fields_at + field.word;
                     // a span-shaped field (a struct, a union, a
                     // generic enum's application) binds the span its
                     // checked type names, however many words it spans;
@@ -1404,30 +1403,30 @@ impl FnLower<'_, '_, '_> {
                     return Err(mismatch("a struct pattern on a scalar"));
                 };
                 let span_layout = self.shapes.shape(underlying)?;
-                let scrut_layout = self.shapes.shape(scrut.ty)?;
-                let member_fields: &[MemberField] = if self.members(scrut.ty) == [atom] {
-                    // the scrutinee's own type is the named member alone,
-                    // so its span holds the member's words: the payload at
-                    // the atom's own consecutive offsets when the span is
-                    // the member's, at the union region's offsets when the
-                    // scrutinee refined out of a wider span
-                    match &*span_layout {
-                        Shape::Union(_) => span_layout
-                            .member_fields(atom)
-                            .ok_or_else(|| mismatch("a union member read"))?,
-                        Shape::Struct(s) if self.members(underlying) == [atom] => {
-                            s.fields.as_slice()
-                        },
-                        _ => return Err(mismatch("a case pattern's scrutinee")),
-                    }
-                } else {
-                    if !matches!(&*span_layout, Shape::Union(_)) {
-                        return Err(mismatch("a case pattern's scrutinee"));
-                    }
-                    scrut_layout
-                        .member_fields(atom)
-                        .ok_or_else(|| mismatch("a union member read"))?
-                };
+                let (member_fields, fields_at): (Vec<MemberField>, u8) =
+                    if self.members(scrut.ty) == [atom] {
+                        // the scrutinee's own type is the named member alone,
+                        // so its span holds the member's words: the payload at
+                        // the atom's own consecutive offsets when the span is
+                        // the member's, at the union region's offsets when the
+                        // scrutinee refined out of a wider span
+                        match &*span_layout {
+                            Shape::Union(_) => {
+                                let read = self.union_member_read(underlying, atom)?;
+                                (read.fields, read.fields_at)
+                            },
+                            Shape::Struct(s) if self.members(underlying) == [atom] => {
+                                (s.fields.clone(), 0)
+                            },
+                            _ => return Err(mismatch("a case pattern's scrutinee")),
+                        }
+                    } else {
+                        if !matches!(&*span_layout, Shape::Union(_)) {
+                            return Err(mismatch("a case pattern's scrutinee"));
+                        }
+                        let read = self.union_member_read(scrut.ty, atom)?;
+                        (read.fields, read.fields_at)
+                    };
                 if member_fields.len() != args.len() {
                     return Err(mismatch("a case pattern's arity"));
                 }
@@ -1438,7 +1437,10 @@ impl FnLower<'_, '_, '_> {
                         // own offsets, the same vocabulary one level
                         // deeper
                         Pattern::Struct { .. } => {
-                            self.bind_struct_sub_pattern(arg, scrut.place.base + field.word)?;
+                            self.bind_struct_sub_pattern(
+                                arg,
+                                scrut.place.base + fields_at + field.word,
+                            )?;
                         },
                         // the section tested literals and or-ladders at
                         // the claimed offsets already, and `_` skips;
@@ -1452,7 +1454,7 @@ impl FnLower<'_, '_, '_> {
                             // literal ladders tested in the section
                             if let Some(Pattern::Binding { span, name }) = pats.last().map(last_alt)
                             {
-                                let base = scrut.place.base + field.word;
+                                let base = scrut.place.base + fields_at + field.word;
                                 let fact = self.binder_fact(*span)?;
                                 let shape = match fact {
                                     Some(fact) if self.span_typed(fact.ty) => {
@@ -1484,7 +1486,7 @@ impl FnLower<'_, '_, '_> {
                                      so it binds nothing; a payload binder needs a plain name",
                                 ));
                             }
-                            let base = scrut.place.base + field.word;
+                            let base = scrut.place.base + fields_at + field.word;
                             // a span-shaped payload (a struct, a union, a
                             // generic enum's application) binds the span
                             // its checked type names, however many words

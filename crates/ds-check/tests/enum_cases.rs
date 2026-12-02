@@ -289,6 +289,194 @@ fn unit_cases_of_a_generic_enum_test_over_the_applied_head() {
     );
 }
 
+/// A generic enum application held as one member of a union scrutinee
+/// matches its cases: the applied head stays opaque to the set algebra,
+/// so membership reads every application the scrutinee's members carry,
+/// not only a scrutinee that is the application alone.
+#[test]
+fn a_generic_enum_application_inside_a_union_matches_its_cases() {
+    // a payloaded case arm resolves over the application beside the
+    // element union's own cases
+    clean(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "fn f(x: outer[inner] | inner) -> int {\n",
+        "  match x {\n",
+        "    foo(_) => 1,\n",
+        "    _ => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // the qualified spelling takes the same membership
+    clean(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "fn f(x: outer[inner] | inner) -> int {\n",
+        "  match x {\n",
+        "    outer::foo(_) => 1,\n",
+        "    _ => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // an application's unit case is a member of the union too
+    clean(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "fn f(x: outer[inner] | int) -> int {\n",
+        "  match x {\n",
+        "    bar => 1,\n",
+        "    _ => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a case of an enum the scrutinee does not apply keeps its refusal
+    let found = codes(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "enum other { alien }\n",
+        "fn f(x: outer[inner] | inner) -> int {\n",
+        "  match x {\n",
+        "    alien => 1,\n",
+        "    _ => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|(code, msg)| *code == "DS2045" && msg.contains("names no member")),
+        "a foreign case remains a non-member: {found:?}"
+    );
+}
+
+/// Case-wise exhaustiveness reads every generic-enum application the
+/// scrutinee's members hold: a union must cover each application's
+/// derived case set beside its element enum's own cases, and a missing
+/// case refuses naming the remainder.
+#[test]
+fn a_union_holding_an_application_closes_case_wise() {
+    // the application and its element enum both covered
+    clean(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "fn f(x: outer[inner] | inner) -> int {\n",
+        "  match x {\n",
+        "    foo(_) => 1,\n",
+        "    bar => 2,\n",
+        "    duo => 3,\n",
+        "    mono => 4,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a missing element case names only the remainder
+    let found = codes(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "fn f(x: outer[inner] | inner) -> int {\n",
+        "  match x {\n",
+        "    foo(_) => 1,\n",
+        "    bar => 2,\n",
+        "    duo => 3,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|(code, msg)| *code == "DS2003" && msg.ends_with("missing: `mono`")),
+        "{found:?}"
+    );
+    // a missing application case keeps the whole application opaque
+    let found = codes(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "fn f(x: outer[inner] | inner) -> int {\n",
+        "  match x {\n",
+        "    bar => 2,\n",
+        "    duo => 3,\n",
+        "    mono => 4,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found.iter().any(|(code, msg)| {
+            *code == "DS2003" && msg.ends_with("missing: `outer[duo | mono]`")
+        }),
+        "{found:?}"
+    );
+    // two present applications close only together
+    clean(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "enum alt[t] { hi(t), lo }\n",
+        "fn f(x: outer[inner] | alt[inner]) -> int {\n",
+        "  match x {\n",
+        "    foo(_) => 1,\n",
+        "    bar => 2,\n",
+        "    hi(_) => 3,\n",
+        "    lo => 4,\n",
+        "  }\n",
+        "}\n",
+    ));
+    let found = codes(concat!(
+        "tag int\n",
+        "enum inner { duo, mono }\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "enum alt[t] { hi(t), lo }\n",
+        "fn f(x: outer[inner] | alt[inner]) -> int {\n",
+        "  match x {\n",
+        "    foo(_) => 1,\n",
+        "    bar => 2,\n",
+        "    hi(_) => 3,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found.iter().any(|(code, msg)| {
+            *code == "DS2003" && msg.ends_with("missing: `alt[duo | mono]`")
+        }),
+        "{found:?}"
+    );
+    // two applications of one head share the unit case and stay
+    // ambiguous to a bare payloaded spelling, so only a catchall closes
+    // both
+    clean(concat!(
+        "tag int\n",
+        "tag bool\n",
+        "enum opt[t] { some(t), nada }\n",
+        "fn f(x: opt[int] | opt[bool]) -> int {\n",
+        "  match x {\n",
+        "    nada => 0,\n",
+        "    _ => 1,\n",
+        "  }\n",
+        "}\n",
+    ));
+    let found = codes(concat!(
+        "tag int\n",
+        "tag bool\n",
+        "enum opt[t] { some(t), nada }\n",
+        "fn f(x: opt[int] | opt[bool]) -> int {\n",
+        "  match x {\n",
+        "    nada => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found.iter().any(|(code, msg)| {
+            *code == "DS2003" && msg.ends_with("missing: `opt[int] | opt[bool]`")
+        }),
+        "{found:?}"
+    );
+}
+
 /// `none` is the predeclared unit atom, so a payloaded case named
 /// `none` claims no atom of its own: the construction refuses at its own
 /// seam instead of typing the binding empty and surfacing the nonsense

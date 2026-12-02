@@ -16,10 +16,10 @@
 //! - the entry frame's own tail park on a sleep delivers the unit word as the run's result.
 //! - parked-sleep cancellation: a sibling's trap cuts the sleeping child, its wait dropped from the
 //!   wheel's table without a reactor interest to deregister.
-//! - no reactor installed: the identical program parks the same way — the timer-only wait rides
-//!   the deadline wheel on every host, so the span is waited and cut without a driver. The
-//!   parking-shape tests early-return on a host with no reactor driver — the Linux path is
-//!   primary, the gap recorded in the docs.
+//! - no reactor installed: the identical program parks the same way — the timer-only wait rides the
+//!   deadline wheel on every host, so the span is waited and cut without a driver. The
+//!   parking-shape tests early-return on a host with no reactor driver — the Linux path is primary,
+//!   the gap recorded in the docs.
 
 use std::time::{Duration, Instant};
 

@@ -551,9 +551,8 @@ fn a_bare_only_application_enters_the_one_body_through_evidence() {
 
 /// An answer union over an application rides its word-member door: the
 /// generic fn's `t | none` answer carries the application as one
-/// member, and the `none` arm plus a catchall discriminate — while a
-/// case arm over the outer union keeps its checker refusal (the case
-/// names the head's own tag, not the outer union's member).
+/// member, and both a catchall and the application's own case arm
+/// discriminate over it.
 #[test]
 fn an_answer_union_over_an_application_keeps_its_doors() {
     run_pins(
@@ -587,10 +586,15 @@ fn an_answer_union_over_an_application_keeps_its_doors() {
         ),
         b"none\n1\n" as &[u8],
     );
-    check_refuses(
+    run_pins(
         "enum_answer_case_arm",
         concat!(
             "tag int\n",
+            "tag string\n",
+            "tag bool\n",
+            "tag none\n",
+            "extern fn println (s: string) -> ()\n",
+            "extern fn str_int (x: int) -> string\n",
             "enum opt[t] {\n",
             "  some(t)\n",
             "  nada\n",
@@ -601,12 +605,14 @@ fn an_answer_union_over_an_application_keeps_its_doors() {
             "fn main() -> int {\n",
             "  const o: opt[int] = some(1)\n",
             "  match find(true, o) {\n",
-            "    some(n) => n\n",
-            "    none => 0\n",
+            "    some(n) => println(str_int(n))\n",
+            "    nada => println(\"nada\")\n",
+            "    none => println(\"none\")\n",
             "  }\n",
+            "  0\n",
             "}\n",
         ),
-        "is not a member",
+        b"1\n" as &[u8],
     );
 }
 

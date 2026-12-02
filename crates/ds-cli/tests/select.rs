@@ -1,5 +1,5 @@
 //! The bounded thunk race through `ds run`: `thunks.select(nanos)` answers the first arrival
-//! under one deadline, the deadline the io taxonomy's own `timed_out` member. Each candidate runs
+//! under one deadline, or the race's own `race_err` when none lands in time. Each candidate runs
 //! as its own racer under that deadline, the first settled one deposits its answer into the
 //! bounded answers channel and ends the race by the nursery's first-failure door, and the
 //! deadline-cut losers are cut at their parks with their kept deinits firing. What the fixtures
@@ -9,6 +9,8 @@
 //!   wins, the parked loser never runs on, and its kept deinit fires exactly once.
 //! - a deadline that wins: the one candidate parks past the deadline, so the call answers the
 //!   failure member and the cut candidate's kept deinit fires exactly once.
+//! - the two causes apart: a candidate answering the io taxonomy's `timed_out` itself keeps that
+//!   member, and only the race's own expiry answers `race_err`.
 //! - the past deadline: `select(0)` answers the failure member at once and no candidate runs.
 //! - the empty candidate set: the zero-bound answers channel's plain receive parks with no fiber to
 //!   serve it, the stall guard answering the honest deadlock (the empty race's own shape).
@@ -168,6 +170,46 @@ fn the_empty_candidate_set_parks_the_honest_deadlock() {
     assert!(
         stderr.contains("nothing runnable"),
         "the stall guard reports: {stderr}"
+    );
+}
+
+#[test]
+fn an_honest_answer_keeps_its_own_member_apart_from_the_race_expiry() {
+    let (status, stdout, stderr) = run_source(
+        r#"fn honest() -> int | io_err::timed_out {
+  io_err::timed_out
+}
+
+fn late() -> int | io_err::timed_out {
+  sleep(2000000000)
+  9
+}
+
+fn main() -> int {
+  const kept = [honest].select(500000000)
+  if kept is race_err {
+    println("honest read as the race's expiry")
+  } else {
+    println("honest kept")
+  }
+  const cut = [late].select(20000000)
+  if cut is race_err {
+    println("expired")
+  } else {
+    println("expiry read as a candidate's")
+  }
+  0
+}
+"#,
+    );
+    assert!(status.success(), "both races exit clean: {stderr}");
+    assert!(
+        stdout.contains("honest kept"),
+        "a candidate answering the deadline's member is no race expiry: {stdout}"
+    );
+    assert!(
+        stdout.contains("expired"),
+        "the deadline's own class answers the cut: {stdout}"
     );
 }
 

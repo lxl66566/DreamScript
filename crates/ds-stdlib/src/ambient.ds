@@ -718,7 +718,15 @@ impl[r] list[list[r]] {
 // kind). The empty race parks the zero-bound answers channel with no
 // fiber left to serve it, the stall guard answering the honest
 // deadlock; the thunk's answer type rides the channel's element
-// stride, so a wider answer crosses whole.
+// stride, so a wider answer crosses whole. The bounded race's own
+// failure class sits beside the pair: a candidate's answer rides `t`
+// verbatim, so a thunk that honestly answers a failure member of its
+// own keeps it, apart from the race's expiry.
+/// The bounded race's own failure: no candidate settled before the
+/// deadline, so the race cut its losers at their parks. A candidate's
+/// own answer is no such failure — a thunk answering `io_err::timed_out`
+/// keeps that member inside `t`.
+pub tag race_err
 /// The thunk-list race pair: the first arrival and the arrival-order
 /// collection.
 impl[t] list[fn() -> t] {
@@ -749,43 +757,55 @@ impl[t] list[fn() -> t] {
     }
     out
   }
-  /// The race under one deadline: the first arrival, or the deadline's
-  /// `timed_out` when no candidate answers in time. The losers are cut
-  /// at their parks with their kept deinits firing; an empty candidate
-  /// set parks the answers channel into the honest deadlock.
-  fn select (self, nanos: int) -> t | io_err::timed_out {
+  /// The race under one deadline: the first arrival, or `race_err` when
+  /// no candidate answer lands in time. The losers are cut at their
+  /// parks with their kept deinits firing; an empty candidate set parks
+  /// the answers channel into the honest deadlock.
+  fn select (self, nanos: int) -> t | race_err {
     const candidates = self.len()
     const answers = chan[t](candidates)
     if candidates == 0 {
       return answers.recv()
     }
-    const _ = select_race(self, answers, nanos)
-    answers.recv_deadline(0)
+    if nanos <= 0 {
+      return race_err
+    }
+    // the marker rides the bool member: a settled race's answer is
+    // buffered before its cancel lands, so the fallback reads the
+    // deadline's own class
+    const settled = select_race(self, answers, nanos)
+    if settled.unwrap_or(false) {
+      answers.recv()
+    } else {
+      race_err
+    }
   }
 }
 
 // The bounded race's shared body: every candidate runs as its own racer
-// under the deadline; the first to settle deposits its answer into the
-// bounded answers channel and ends the race through the nursery's
-// first-failure door, which cuts the siblings at their parks with their
-// kept deinits firing; a candidate that outlives the deadline ends the
-// race through the same door carrying no answer. The cancel payload is a
-// bare marker — the answer rides the channel — carried on the ambient
-// `bool` member so the race needs no tag of its own; a free fn holds the
-// body because an impl member's body cannot match over its head
-// variable.
+// and the first to settle deposits its answer into the bounded answers
+// channel, ending the race through the nursery's first-failure door,
+// which cuts the siblings at their parks with their kept deinits firing;
+// a deadline child ends the race through the same door when it fires
+// first. The cancel payload sizes the marker — true for a settled
+// answer, false for the deadline — carried on the ambient `bool` member
+// so the race needs no declaration of its own; the answer itself rides
+// the channel, so the candidate's own failure members never read as the
+// race's. The `none` tail is the empty race's honest answer, and the
+// return union's second member is what lets the boundary contain the
+// marker at all. A free fn holds the body because an impl member's body
+// cannot match over its head variable.
 fn select_race[t] (thunks: list[fn() -> t], answers: chan[t], nanos: int) -> bool | none {
-  const _ = nursery {
+  nursery {
     for x in thunks {
       spawn {
-        match timeout(nanos, x) {
-          timed_out => cancel(true)
-          v => {
-            answers.send(v)
-            cancel(true)
-          }
-        }
+        answers.send(x())
+        cancel(true)
       }
+    }
+    spawn {
+      sleep(nanos)
+      cancel(false)
     }
   }
   none

@@ -339,44 +339,70 @@ impl Bodies<'_> {
                     );
                     return;
                 }
-                let mut matched = Vec::new();
+                // The members this arity names: a union scrutinee solves
+                // the tuple product as one member per element combination,
+                // so one position's candidates are those members' element
+                // atoms, never each member's single atom alone.
+                let mut matching: Vec<(TypeId, Vec<TypeId>)> = Vec::new();
                 for member in &members {
                     if let Some(elements) = self.tuple_elements(*member)
                         && elements.len() == pats.len()
                     {
-                        matched.push(*member);
-                        for (sub, element) in pats.iter().zip(elements.iter()) {
-                            let element_ty = self
-                                .decls
-                                .universe
-                                .atom_ty(*element)
-                                .unwrap_or_else(|_| self.empty());
-                            self.pattern_walk(
-                                sub,
-                                element_ty,
-                                None,
-                                covered,
-                                binders,
-                                failing,
-                                depth + 1,
-                                arm,
-                            );
-                        }
+                        matching.push((*member, elements));
                     }
                 }
-                if matched.is_empty() && !members.is_empty() {
-                    self.error(
-                        ErrorCode::TypeMismatch,
-                        format!(
-                            "tuple pattern of {} element(s) matches no member of `{}`",
-                            pats.len(),
-                            self.decls.universe.render(scrut)
-                        ),
-                        *span,
-                        "arity mismatch",
-                    );
+                if matching.is_empty() {
+                    if !members.is_empty() {
+                        self.error(
+                            ErrorCode::TypeMismatch,
+                            format!(
+                                "tuple pattern of {} element(s) matches no member of `{}`",
+                                pats.len(),
+                                self.decls.universe.render(scrut)
+                            ),
+                            *span,
+                            "arity mismatch",
+                        );
+                    }
+                    return;
                 }
-                covered.extend(matched);
+                // Each element sub-pattern walks once against the union
+                // of its position's candidates: the case labels it tests
+                // are that element type's own members, and its binders
+                // carry the union rather than one member's atom.
+                let mut position_covered: Vec<Vec<TypeId>> = Vec::with_capacity(pats.len());
+                for (position, sub) in pats.iter().enumerate() {
+                    let candidates: Vec<TypeId> = matching
+                        .iter()
+                        .map(|(_, elements)| elements[position])
+                        .collect();
+                    let element_ty = self.decls.universe.set_ty(&candidates);
+                    let mut sub_covered = Vec::new();
+                    self.pattern_walk(
+                        sub,
+                        element_ty,
+                        None,
+                        &mut sub_covered,
+                        binders,
+                        failing,
+                        depth + 1,
+                        arm,
+                    );
+                    position_covered.push(sub_covered);
+                }
+                // A member belongs to this arm when every position's own
+                // element atom is covered by that position's sub-pattern;
+                // a tested position leaves the other members to the later
+                // arms instead of refusing per member.
+                for (member, elements) in matching {
+                    if elements
+                        .iter()
+                        .zip(position_covered.iter())
+                        .all(|(element, covered)| covered.contains(element))
+                    {
+                        covered.push(member);
+                    }
+                }
             },
             Pattern::Or { span, pats } => {
                 let mut alternative: Option<Vec<String>> = None;
@@ -649,9 +675,13 @@ impl Bodies<'_> {
     /// Whether the case atom belongs to the scrutinee's applied enum
     /// head: a unit case's atom carries no substitution, so it tests over
     /// every application of its enum. Applied heads stay opaque to the
-    /// set algebra, so the membership reads the head's case atoms.
+    /// set algebra, so the membership reads the head's case atoms, and a
+    /// union scrutinee holding an application beside other members is no
+    /// different from one that is the application alone.
     fn case_of_applied_head(&mut self, atom: TypeId, scrut: Ty) -> bool {
-        matches!(self.applied_enum_head(scrut), Some((_, atoms, _)) if atoms.contains(&atom))
+        self.applied_enum_case_sets(scrut)
+            .into_iter()
+            .any(|(_, cases)| cases.is_some_and(|cases| cases.contains(&atom)))
     }
 
     /// The per-application case atom one enum case def names over a

@@ -223,19 +223,36 @@ impl FnLower<'_, '_, '_> {
                     }
                 }
             }
+            let base = self.tag_addr(&scrut.place)?;
             for atom in atoms {
-                let cond = self.temp_word(SlotType::Bool)?;
-                let src = self.tag_addr(&scrut.place)?;
-                let tag = self.shapes.tag_id(*atom)?;
-                self.emit(Op::TagTest {
-                    dst: Slot::body(cond),
-                    src: Slot::body(src),
-                    tag,
-                });
-                self.emit(Op::Jmpif {
-                    cond: Slot::body(cond),
-                    target: labels[index],
-                });
+                // an applied head's case atom sits one tag deeper: the
+                // application member's own tag first, the case's at the
+                // application's region word. Every test must pass, so a
+                // failed one slides to the next atom's first test, and
+                // only the last matching word jumps into the arm.
+                let tags = self.union_member_read(scrut.ty, *atom)?.tags;
+                let slide = self.label();
+                for (pos, (at, tag_atom)) in tags.iter().enumerate() {
+                    let cond = self.temp_word(SlotType::Bool)?;
+                    let tag = self.shapes.tag_id(*tag_atom)?;
+                    self.emit(Op::TagTest {
+                        dst: Slot::body(cond),
+                        src: Slot::body(base + at),
+                        tag,
+                    });
+                    if pos + 1 == tags.len() {
+                        self.emit(Op::Jmpif {
+                            cond: Slot::body(cond),
+                            target: labels[index],
+                        });
+                    } else {
+                        self.emit(Op::JmpifNot {
+                            cond: Slot::body(cond),
+                            target: slide,
+                        });
+                    }
+                }
+                self.bind_label(slide);
             }
         }
         self.bind_label(entries[arms.len()]);

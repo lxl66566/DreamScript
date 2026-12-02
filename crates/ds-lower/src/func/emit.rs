@@ -202,6 +202,9 @@ pub(super) fn mismatch(what: &'static str) -> LowerError {
     )
 }
 
+/// The sentinel a type-keyed shape read carries: the refusal names no node
+/// of its own, so its caller re-points it at the node it observes
+/// (`LowerError::respanned`), or the enclosing function's span stands in.
 pub(super) fn no_span() -> Span {
     Span::new(FileId::new(0), 0, 0)
 }

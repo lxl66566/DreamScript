@@ -41,9 +41,7 @@ pub mod resolve;
 pub mod store;
 pub mod version;
 
-pub use dir::{
-    DirError, MANIFEST_FILE, canonicalize_bare, dir_package, walk_sources,
-};
+pub use dir::{DirError, MANIFEST_FILE, canonicalize_bare, dir_package, walk_sources};
 pub use manifest::{
     ArtifactBound, ArtifactModel, DepBound, Manifest, valid_dep_path, valid_name, valid_target,
 };

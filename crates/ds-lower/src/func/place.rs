@@ -145,6 +145,86 @@ impl FnLower<'_, '_, '_> {
         }
     }
 
+    /// One union span's member read: the member's tag tests in span
+    /// order and where its payload fields sit. A direct member answers
+    /// its own tag alone; an applied enum head's case atom resolves
+    /// through the application member that derives it (the checker's
+    /// directed-tag record names the case's per-application atom), so
+    /// the application's own tag is tested first and the case's at the
+    /// application's region word, whose own span offsets the case's
+    /// payload fields. An application laid out as its single case's
+    /// shape carries no tag of its own, so the case's tag is the
+    /// application member's alone.
+    pub(super) fn union_member_read(
+        &mut self,
+        span: Ty,
+        atom: TypeId,
+    ) -> Result<MemberRead, LowerError> {
+        let shape = self.shapes.shape(span)?;
+        let Shape::Union(union) = &*shape else {
+            return Err(mismatch("a union member read"));
+        };
+        if let Some(member) = union.member(atom) {
+            return Ok(MemberRead {
+                tags: vec![(0, atom)],
+                fields_at: 0,
+                fields: member.fields.clone(),
+            });
+        }
+        for member in &union.members {
+            if !self.shapes.is_enum_application(member.atom) {
+                continue;
+            }
+            let [field] = member.fields.as_slice() else {
+                return Err(mismatch("a union member read"));
+            };
+            let app = self.shapes.atom_shape(member.atom)?;
+            match &*app {
+                Shape::Union(app) => {
+                    let Some(case) = app.member(atom) else {
+                        continue;
+                    };
+                    return Ok(MemberRead {
+                        tags: vec![(0, member.atom), (field.word, atom)],
+                        fields_at: field.word,
+                        fields: case.fields.clone(),
+                    });
+                },
+                // the application lays out as its sole case's shape: no
+                // tag word of its own, the fields at the member's region
+                Shape::Struct(s) | Shape::Tuple(s) => {
+                    if !self.case_atoms_hold(member.atom, atom) {
+                        continue;
+                    }
+                    return Ok(MemberRead {
+                        tags: vec![(0, member.atom)],
+                        fields_at: field.word,
+                        fields: s.fields.clone(),
+                    });
+                },
+                Shape::Word(_) => {
+                    if !self.case_atoms_hold(member.atom, atom) {
+                        continue;
+                    }
+                    return Ok(MemberRead {
+                        tags: vec![(0, member.atom)],
+                        fields_at: field.word,
+                        fields: Vec::new(),
+                    });
+                },
+            }
+        }
+        Err(mismatch("a union member read"))
+    }
+
+    /// Whether one of an enum application's derived case atoms is this
+    /// atom: the case sets the checker minted per application.
+    fn case_atoms_hold(&self, app: TypeId, atom: TypeId) -> bool {
+        self.shapes
+            .apply_cases_of(app)
+            .is_some_and(|cases| cases.iter().any(|case| case.atom == atom))
+    }
+
     /// Moves one field's whole word span from `srcs` (the source value's
     /// word addresses, in span order) into the words at `base +
     /// field.word`: a Mov per word, an RC copy per counted word (Ref, or

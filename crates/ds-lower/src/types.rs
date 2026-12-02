@@ -19,6 +19,7 @@
 use std::{collections::HashMap, rc::Rc};
 
 use ds_check::{AtomKind, Ty, TypeExpr, TypeId, Universe};
+use ds_diag::Span;
 use rustc_hash::FxHashMap;
 
 use crate::{error::LowerError, shape::is_var_atom};
@@ -221,6 +222,7 @@ impl<'a> Types<'a> {
         applied: TypeId,
         ctor: TypeId,
         subst: &Subst,
+        site: Span,
     ) -> Result<(), LowerError> {
         if self.apply_structs.contains_key(&applied) {
             return Ok(());
@@ -232,7 +234,7 @@ impl<'a> Types<'a> {
         for field in fields.iter() {
             derived.push(ds_check::decls::SolvedField {
                 name: field.name.clone(),
-                ty: self.substitute(subst, field.ty)?,
+                ty: self.substitute(subst, field.ty, site)?,
             });
         }
         self.apply_structs.insert(applied, derived.into());
@@ -253,6 +255,7 @@ impl<'a> Types<'a> {
         applied: TypeId,
         source_app: TypeId,
         subst: &Subst,
+        site: Span,
     ) -> Result<(), LowerError> {
         let Some(source) = self.apply_cases(source_app) else {
             return Ok(());
@@ -262,7 +265,7 @@ impl<'a> Types<'a> {
         } else if let Some(cases) = self.analyzed_apply_enums.get(&applied).cloned() {
             cases
         } else {
-            let cases = self.derive_enum_cases(&source, subst)?;
+            let cases = self.derive_enum_cases(&source, subst, site)?;
             self.apply_enums.insert(applied, cases.clone());
             cases
         };
@@ -278,6 +281,7 @@ impl<'a> Types<'a> {
         &mut self,
         source: &Rc<[ds_check::decls::AppliedCase]>,
         subst: &Subst,
+        site: Span,
     ) -> Result<Rc<[ds_check::decls::AppliedCase]>, LowerError> {
         let mut cases = Vec::with_capacity(source.len());
         for case in source.iter() {
@@ -295,7 +299,7 @@ impl<'a> Types<'a> {
             for slot in slots.iter() {
                 solved.push(ds_check::decls::AppliedSlot {
                     name: slot.name.clone(),
-                    ty: self.substitute(subst, slot.ty)?,
+                    ty: self.substitute(subst, slot.ty, site)?,
                 });
             }
             let label = self
@@ -366,21 +370,31 @@ impl<'a> Types<'a> {
     /// One tuple element under `subst`: substitute the element's singleton
     /// type recursively, then keep its one atom. A solved union has no one
     /// atom and keeps the tuple-product refusal.
-    fn element_under(&mut self, subst: &Subst, element: TypeId) -> Result<TypeId, LowerError> {
+    fn element_under(
+        &mut self,
+        subst: &Subst,
+        element: TypeId,
+        site: Span,
+    ) -> Result<TypeId, LowerError> {
         let ty = self
             .universe_mut()
             .atom_ty(element)
-            .map_err(|_| unsubstituted())?;
-        let substituted = self.substitute(subst, ty)?;
+            .map_err(|_| unsubstituted(site))?;
+        let substituted = self.substitute(subst, ty, site)?;
         let [only] = self.universe().members(substituted) else {
-            return Err(unsubstituted());
+            return Err(unsubstituted(site));
         };
         Ok(*only)
     }
 
-    fn args_under(&mut self, subst: &Subst, args: &[Ty]) -> Result<Vec<Ty>, LowerError> {
+    fn args_under(
+        &mut self,
+        subst: &Subst,
+        args: &[Ty],
+        site: Span,
+    ) -> Result<Vec<Ty>, LowerError> {
         args.iter()
-            .map(|&arg| self.substitute(subst, arg))
+            .map(|&arg| self.substitute(subst, arg, site))
             .collect()
     }
 
@@ -389,8 +403,15 @@ impl<'a> Types<'a> {
     /// substituted members — a variable expands to its type's whole member
     /// set, and an application, a tuple, or a function type carrying a
     /// variable is replaced by the structural atom over the substituted
-    /// arguments (minted when the package never solved it).
-    pub(crate) fn substitute(&mut self, subst: &Subst, ty: Ty) -> Result<Ty, LowerError> {
+    /// arguments (minted when the package never solved it). `site` is the
+    /// source position the refusal names: a caller holding a call or
+    /// binding span passes it, since no default site exists.
+    pub(crate) fn substitute(
+        &mut self,
+        subst: &Subst,
+        ty: Ty,
+        site: Span,
+    ) -> Result<Ty, LowerError> {
         if let Some(&hit) = self.minted.get(&(subst.id, ty)) {
             return Ok(hit);
         }
@@ -406,19 +427,19 @@ impl<'a> Types<'a> {
             }
             let kind = match self.universe().atom_decl(atom) {
                 Ok(decl) => decl.kind.clone(),
-                Err(_) => return Err(unsubstituted()),
+                Err(_) => return Err(unsubstituted(site)),
             };
             let structural = match &kind {
                 AtomKind::Apply(ctor, args)
                     if args.iter().any(|&arg| subst.mentions(self.universe(), arg)) =>
                 {
-                    let args = self.args_under(subst, args)?;
+                    let args = self.args_under(subst, args, site)?;
                     let applied = self
                         .universe_mut()
                         .apply_atom(*ctor, &args)
-                        .map_err(|_| unsubstituted())?;
-                    self.derive_apply_fields(applied, *ctor, subst)?;
-                    self.derive_apply_enum_cases(applied, atom, subst)?;
+                        .map_err(|_| unsubstituted(site))?;
+                    self.derive_apply_fields(applied, *ctor, subst, site)?;
+                    self.derive_apply_enum_cases(applied, atom, subst, site)?;
                     Some(applied)
                 },
                 AtomKind::Tuple(elements)
@@ -428,12 +449,12 @@ impl<'a> Types<'a> {
                 {
                     let elements = elements
                         .iter()
-                        .map(|&element| self.element_under(subst, element))
+                        .map(|&element| self.element_under(subst, element, site))
                         .collect::<Result<Vec<_>, _>>()?;
                     Some(
                         self.universe_mut()
                             .tuple_atom(&elements)
-                            .map_err(|_| unsubstituted())?,
+                            .map_err(|_| unsubstituted(site))?,
                     )
                 },
                 AtomKind::FnSig(params, ret)
@@ -442,12 +463,12 @@ impl<'a> Types<'a> {
                             .iter()
                             .any(|&param| subst.mentions(self.universe(), param)) =>
                 {
-                    let params = self.args_under(subst, params)?;
-                    let ret = self.substitute(subst, *ret)?;
+                    let params = self.args_under(subst, params, site)?;
+                    let ret = self.substitute(subst, *ret, site)?;
                     Some(
                         self.universe_mut()
                             .fn_atom(&params, ret)
-                            .map_err(|_| unsubstituted())?,
+                            .map_err(|_| unsubstituted(site))?,
                     )
                 },
                 _ => None,
@@ -472,10 +493,11 @@ pub(crate) fn has_variables(universe: &Universe, ty: Ty) -> bool {
 
 /// The one refusal of a substitution that cannot complete: a member no
 /// declaration backs, or a tuple element over a variable whose solved type
-/// is a union.
-fn unsubstituted() -> LowerError {
+/// is a union. `site` is the span the caller's substitution serves, so the
+/// refusal names the source position that asked for it.
+fn unsubstituted(site: Span) -> LowerError {
     LowerError::unsupported(
-        ds_diag::Span::new(ds_diag::FileId::new(0), 0, 0),
+        site,
         "a substituted type",
         "one of its members has no declaration, or a tuple element's solved type is a union, \
          which names no single atom",
@@ -511,15 +533,16 @@ mod tests {
         let empty_enum_apply = FxHashMap::default();
         let mut types = Types::new(&universe, &empty_apply, &empty_enum_apply);
         let subst = types.subst(HashMap::from([(var, point_ty)]));
+        let site = Span::new(ds_diag::FileId::new(1), 4, 9);
         // a type naming no substituted variable is itself, and nothing
         // minted yet
-        assert_eq!(types.substitute(&subst, io_ty), Ok(io_ty));
+        assert_eq!(types.substitute(&subst, io_ty, site), Ok(io_ty));
         assert!(types.minted().is_empty());
         // the variable becomes its solved type
-        assert_eq!(types.substitute(&subst, var_ty), Ok(point_ty));
+        assert_eq!(types.substitute(&subst, var_ty, site), Ok(point_ty));
         // the union over it solves over the substituted members
         let solved = types
-            .substitute(&subst, optional)
+            .substitute(&subst, optional, site)
             .expect("the union substitutes");
         assert_eq!(types.universe().members(solved), universe.members(expected));
         // the analyzed registry is untouched, and the frozen read answers
@@ -527,5 +550,33 @@ mod tests {
         assert_eq!(universe.members(optional), [io, var]);
         assert_eq!(types.substituted(&subst, optional), Some(solved));
         assert_eq!(types.substituted(&subst, io_ty), None);
+    }
+
+    /// A substitution that cannot complete names the site it was asked
+    /// for: a tuple element whose solved type is a union refuses at the
+    /// caller's span, never at an ambient sentinel.
+    #[test]
+    fn an_unsubstitutable_tuple_element_refuses_at_the_site_it_was_asked_for() {
+        let mut universe = Universe::new();
+        let left = universe.declare_tag("left_err").expect("left_err declares");
+        let right = universe
+            .declare_tag("right_err")
+            .expect("right_err declares");
+        let var = universe.mint_tag("$t#1");
+        let tuple = universe.tuple_atom(&[var]).expect("the tuple mints");
+        let tuple_ty = universe.atom_ty(tuple).expect("the tuple solves");
+        let left_ty = universe.atom_ty(left).expect("left_err solves");
+        let right_ty = universe.atom_ty(right).expect("right_err solves");
+        let both = universe.union(left_ty, right_ty);
+
+        let empty_apply = FxHashMap::default();
+        let empty_enum_apply = FxHashMap::default();
+        let mut types = Types::new(&universe, &empty_apply, &empty_enum_apply);
+        let subst = types.subst(HashMap::from([(var, both)]));
+        let site = Span::new(ds_diag::FileId::new(3), 21, 33);
+        let err = types
+            .substitute(&subst, tuple_ty, site)
+            .expect_err("the union element refuses");
+        assert_eq!(err.span(), Some(site), "the refusal names the site: {err}");
     }
 }

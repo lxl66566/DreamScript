@@ -54,6 +54,15 @@ pub struct TestArgs {
     run_one: Option<PathBuf>,
 }
 
+impl TestArgs {
+    /// Whether this invocation is the runner's per-test re-entry, the
+    /// one `ds test` shape that runs a module and owns the shutdown
+    /// door; the runner itself only spawns re-entries.
+    pub(crate) fn runs_one_entry(&self) -> bool {
+        self.run_one.is_some()
+    }
+}
+
 /// Runs the root's tests.
 ///
 /// # Errors

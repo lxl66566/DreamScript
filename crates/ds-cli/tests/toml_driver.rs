@@ -262,11 +262,13 @@ fn the_toml_reader_crosses_the_driver_package() {
 /// The derive rows: the flat struct's writer text and round trip, the
 /// nested struct's sectioned text (the scalars before the sub-table's
 /// header, the optional member absent) and round trip, the writer's
-/// non-table root refusal, the malformed row's parse_err offset, and
-/// the enum legs both ways through text (the unit case's string
-/// spelling, the payloaded case's one-member object rendering as a
-/// nested section) — the linked payloaded case living in the producer
-/// fn the consumer drives.
+/// non-table root refusal, the malformed row's parse_err offset, the
+/// enum legs both ways through text (the unit case's string spelling,
+/// the payloaded case's one-member object rendering as a nested
+/// section) spelled in the producer fn, and the consumer's own enum
+/// case surface: constructing the payloaded and unit cases through the
+/// imported head, matching every case, narrowing by `is`, and carrying
+/// a consumer-constructed case through the crossed derive pair.
 const DERIVE_GOLDEN: &str = concat!(
     "n = 3\n",
     "label = \"hi\"\n",
@@ -282,6 +284,10 @@ const DERIVE_GOLDEN: &str = concat!(
     "mal:4\n",
     "leftu\n",
     "spin3s\n",
+    "cspin:4\n",
+    "cnarrow\n",
+    "cunit\n",
+    "cpick_spin:4:c\n",
 );
 
 /// The grammar extensions' doc: two `[[fruit]]` elements with one
@@ -557,8 +563,12 @@ const EXT_GOLDEN: &str = concat!(
 /// the crossed member, writes through the driver's own writer, reads
 /// back through the reader, and decodes through the crossed member
 /// again with the fields asserted equal — the writer's output feeding
-/// the reader's input with no other hand. A warm run serves the cold
-/// run's bytes and a cache bypassing run agrees with both.
+/// the reader's input with no other hand. The consumer also drives the
+/// linked enum's case surface itself (constructing, matching, and
+/// narrowing the payloaded and unit cases, and carrying one through
+/// the pair), and an impossible case construction refuses at the check.
+/// A warm run serves the cold run's bytes and a cache bypassing run
+/// agrees with both.
 #[test]
 fn the_toml_derive_roundtrips_through_the_writer_and_reader() {
     let work = temp_dir("derive");
@@ -581,7 +591,39 @@ fn the_toml_derive_roundtrips_through_the_writer_and_reader() {
         &manifest,
         concat!(
             "import @toml (toml, parse_toml, to_toml)\n",
-            "import @tomluse (thing, shell, enum_unit_round, enum_spin_round)\n",
+            "import @tomluse (thing, shell, turn, run, enum_unit_round, enum_spin_round)\n",
+            "\n",
+            "fn case_pin () -> () {\n",
+            "  const t: turn = turn::spin(times: 4)\n",
+            "  match t {\n",
+            "    turn::left => println(\"cleft\")\n",
+            "    turn::right => println(\"cright\")\n",
+            "    turn::spin { times } => println(\"cspin:${str(times)}\")\n",
+            "  }\n",
+            "  if t is turn::spin { println(\"cnarrow\") } else { println(\"cno\") }\n",
+            "  const u: turn = turn::left\n",
+            "  match u {\n",
+            "    turn::left => println(\"cunit\")\n",
+            "    turn::right => println(\"cright2\")\n",
+            "    turn::spin { times } => println(\"cspin2:${str(times)}\")\n",
+            "  }\n",
+            "  const r = run { pick: t, note: \"c\" }\n",
+            "  match to_toml(run.to_toml(r)) {\n",
+            "    parse_err { pos } => println(\"cpick_werr:${pos}\")\n",
+            "    text => match parse_toml(text) {\n",
+            "      parse_err { pos } => println(\"cpick_rerr:${pos}\")\n",
+            "      d => match run.from_toml(d) {\n",
+            "        parse_err { pos } => println(\"cpick_derr:${pos}\")\n",
+            "        back => match back.pick {\n",
+            "          turn::left => println(\"cpick_left\")\n",
+            "          turn::right => println(\"cpick_right\")\n",
+            "          turn::spin { times } => \
+             println(\"cpick_spin:${str(times)}:${back.note}\")\n",
+            "        }\n",
+            "      }\n",
+            "    }\n",
+            "  }\n",
+            "}\n",
             "\n",
             "fn thing_pin () -> () {\n",
             "  const t = thing { n: 3, label: \"hi\" }\n",
@@ -641,6 +683,7 @@ fn the_toml_derive_roundtrips_through_the_writer_and_reader() {
             "  edge_pin()\n",
             "  println(enum_unit_round())\n",
             "  println(enum_spin_round())\n",
+            "  case_pin()\n",
             "}\n",
         ),
     );
@@ -662,5 +705,32 @@ fn the_toml_derive_roundtrips_through_the_writer_and_reader() {
     assert_eq!(
         fresh_out, out,
         "the cache-bypassing run answers the same bytes"
+    );
+    // An impossible construction of the linked payloaded case refuses
+    // at the check over the crossed field signature, never at the VM.
+    let bad = work.join("bad");
+    write_pkg(&bad, &manifest, &[(
+        "app.ds",
+        concat!(
+            "import @tomluse (turn)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  const t = turn::spin(times: \"x\")\n",
+            "}\n",
+        ),
+    )]);
+    let bad_entry = bad.join("app.ds");
+    let (bad_ok, _, bad_err) = ds_env(&cache, &[
+        "run",
+        "--print-result",
+        bad_entry.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(
+        !bad_ok,
+        "the impossible construction refuses (stderr: {bad_err})"
+    );
+    assert!(
+        bad_err.contains("DS2001") && bad_err.contains("not contained in `int`"),
+        "the refusal names the payload field type (stderr: {bad_err})"
     );
 }

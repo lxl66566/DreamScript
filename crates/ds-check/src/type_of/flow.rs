@@ -177,17 +177,16 @@ impl Bodies<'_> {
             // refusal.
             covered.push(bool_atom);
         }
-        let missing = match self.applied_enum_head(scrut_ty) {
-            Some((head_atom, case_atoms, unminted)) => {
-                if covered.contains(&head_atom)
-                    || (!unminted && case_atoms.iter().all(|atom| covered.contains(atom)))
-                {
-                    self.empty()
-                } else {
-                    scrut_ty
+        let missing = {
+            let mut closed = covered.clone();
+            for (app, cases) in self.applied_enum_case_sets(scrut_ty) {
+                let case_wise =
+                    cases.is_some_and(|cases| cases.iter().all(|atom| covered.contains(atom)));
+                if case_wise || closed.contains(&app) {
+                    closed.push(app);
                 }
-            },
-            None => self.missing_ty(scrut_ty, &covered),
+            }
+            self.missing_ty(scrut_ty, &closed)
         };
         if !self.decls.universe.members(missing).is_empty() {
             let scrut_text = self.decls.universe.render(scrut_ty);

@@ -1566,7 +1566,7 @@ pub(super) fn captures_under(
     };
     captures
         .into_iter()
-        .map(|(span, ty)| Ok((span, found.types.substitute(subst, ty)?)))
+        .map(|(span, ty)| Ok((span, found.types.substitute(subst, ty, span)?)))
         .collect()
 }
 
@@ -1900,7 +1900,7 @@ pub(super) fn discover_expr(
                 return Ok(()); // no checked answer: the walk's own refusal owns the site
             };
             let ret = match &ctx.subst {
-                Some(subst) => found.types.substitute(subst, ret)?,
+                Some(subst) => found.types.substitute(subst, ret, *span)?,
                 None => ret,
             };
             let evidence = mint_evidence(plan, found.analyzed, ctx, &Expr::Block(body.clone()));

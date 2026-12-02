@@ -4,10 +4,11 @@
 // the enum with unit and payloaded cases, and the struct carrying the
 // enum so the enum round trips through TOML text (a lone unit case
 // encodes as a bare string, and TOML's top level is a table alone).
-// The two round fns spell the enum legs inside this package: a linked
-// enum's payloaded cases are neither constructible nor matchable at a
-// consumer, so the payloaded leg's assertions live here while the
-// consumer drives them.
+// The two round fns spell the enum legs inside this package, where the
+// enum is declared, while the consumer pins the linked case surface
+// directly: it constructs the payloaded and unit cases through the
+// imported head, matches them, narrows them, and carries one through
+// the crossed derive pair.
 
 import @toml (toml, parse_toml, to_toml)
 

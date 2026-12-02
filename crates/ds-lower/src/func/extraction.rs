@@ -562,6 +562,10 @@ impl FnLower<'_, '_, '_> {
         };
         let fields = match &*self.shapes.shape(src_ty)? {
             Shape::Union(u) => u.member(member).map(|m| m.fields.clone()),
+            // the source type is the member itself: a payloaded tag's own
+            // value (`parse_err(pos: 7)`) reaches the tail without an
+            // enclosing union, and its fields are the type's own
+            Shape::Struct(s) if self.members(src_ty) == [member] => Some(s.fields.clone()),
             _ => None,
         }
         .unwrap_or_default();
@@ -585,6 +589,11 @@ impl FnLower<'_, '_, '_> {
             },
             // the parse position renders through the int renderer
             [field] => {
+                // the renderer's argument stages on the outgoing overlay:
+                // the word's type joins the overlay's set like every call
+                // site's, which also reserves the word — a frame whose only
+                // call is this renderer has no other site to reserve it
+                self.overlay_site(&[SlotType::I64], &[]);
                 self.emit(Op::Mov {
                     dst: Slot::overlay(0),
                     src: Slot::body(src.base + field.word),
@@ -627,6 +636,9 @@ impl FnLower<'_, '_, '_> {
                 self.rc.produced_strcat(text);
             },
         }
+        // the println argument stages on the same overlay word the answer
+        // staging may have typed Tag: the mixed set reads Raw
+        self.overlay_site(&[SlotType::Ref], &[]);
         self.emit(Op::Mov {
             dst: Slot::overlay(0),
             src: Slot::body(text),

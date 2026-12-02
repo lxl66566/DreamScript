@@ -909,6 +909,8 @@ pub(crate) fn timeout_err(
 /// parked twin the two halves: one read of at most `max_bytes` bytes
 /// (clamped to [`PROC_CAP`]), the parking discipline answering the
 /// park request on a would-block where a Linux reactor stands.
+// Only the off-Linux polling twin answers the shutdown trap.
+#[cfg_attr(target_os = "linux", allow(clippy::unnecessary_wraps))]
 fn read_step(
     heaps: &mut Heaps,
     out: &mut OutputSink,

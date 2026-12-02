@@ -379,7 +379,7 @@ pub(super) fn enter_member_site(
             (Some(subst), Some(solved)) => Some(
                 solved
                     .iter()
-                    .map(|&ty| found.types.substitute(subst, ty))
+                    .map(|&ty| found.types.substitute(subst, ty, call_span))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             (None, Some(solved)) => Some(solved),
@@ -402,7 +402,7 @@ pub(super) fn enter_member_site(
                     if let Some(solved) = clause {
                         args.extend(solved);
                     }
-                    plan.member_instance(found, &generic, &args, recv)?
+                    plan.member_instance(found, &generic, &args, recv, call_span)?
                 }
             },
             None => plan.member_one_body(analyzed, &generic),
@@ -547,12 +547,15 @@ impl Plan {
     /// arguments plus the member's own clause segment — shared with
     /// every site whose solved list takes the same shape, the site
     /// lookup keyed by the receiver type and the clause's tail segment.
+    /// `site` is the entering call's span, which a substitution refusal
+    /// names.
     fn member_instance(
         &mut self,
         found: &mut Discovery<'_, '_>,
         generic: &Rc<GenericMember>,
         args: &[Ty],
         recv: Ty,
+        site: Span,
     ) -> Result<(u32, bool), LowerError> {
         let key_args: MemberSiteKey = (
             generic.impl_site,
@@ -567,7 +570,7 @@ impl Plan {
         let mut_vars = member_vars(found.analyzed, generic, args);
         let subst = found.types.subst(mut_vars);
         for &ty in body.iter() {
-            found.types.substitute(&subst, ty)?;
+            found.types.substitute(&subst, ty, site)?;
         }
         // No expansion scope rides a member body: its per-instance copies
         // refuse at lowering, so no copy dispatch can bake and the fold

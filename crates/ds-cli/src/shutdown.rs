@@ -1,10 +1,10 @@
 //! The CLI host's shutdown door: the
 //! process's SIGINT/SIGTERM translate into one shutdown event handed to
 //! the run, and the language never sees a Unix signal. The signals are
-//! blocked on the main thread before anything else runs — mask
-//! inheritance carries the block to every thread the run later spawns
-//! (the fork-join workers, the resolver helper), so the default
-//! disposition dies nowhere inside the process.
+//! blocked on the process's own main thread before the CLI body thread
+//! spawns — mask inheritance carries the block to every thread the run
+//! later spawns (the body, the fork-join workers, the resolver helper),
+//! so the default disposition dies nowhere inside the process.
 //!
 //! The Linux shape is a signalfd over the OS's own C symbols (no
 //! signal crate): the fd registers as the reactor's own interest, its wake IS the shutdown event,
@@ -17,6 +17,8 @@
 //! The exit code is the host's own per the die split: Unix answers
 //! 128+signum, Windows the failed-run row (no signum exists for a
 //! console event).
+
+use anyhow::Result;
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -57,20 +59,14 @@ mod imp {
     }
 
     impl ShutdownWatch {
-        /// Blocks SIGINT/SIGTERM on this thread and opens the signalfd:
-        /// call before any other thread spawns — every later thread
-        /// inherits the block, so no thread can receive the default
-        /// disposition.
+        /// Blocks SIGINT/SIGTERM on this thread and opens the signalfd.
+        /// The process's own main thread must already carry the block
+        /// ([`super::block_host_signals`]) — a mask inherits only to
+        /// threads spawned after it — and this call extends it to the
+        /// run's own threads.
         pub fn install() -> Result<Self> {
             let mask = SigSet::blocked(&[SIGINT, SIGTERM]);
-            // SAFETY: the mask outlives the call; the block lands on
-            // this thread and every thread it later spawns
-            if unsafe { super::unix_imp::block_signals(&mask) } != 0 {
-                return Err(anyhow!(
-                    "cannot block SIGINT/SIGTERM: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
+            super::block_host_signals()?;
             // SAFETY: the fresh fd (-1), the same blocked mask, and no
             // flags — the wrapper owns the conversion
             let fd = unsafe { signalfd(-1, &raw const mask, 0) };
@@ -140,7 +136,7 @@ mod imp {
         },
     };
 
-    use anyhow::{Result, anyhow};
+    use anyhow::Result;
 
     use super::unix_imp::{SIGINT, SIGTERM, SigSet};
 
@@ -159,17 +155,12 @@ mod imp {
 
     impl ShutdownWatch {
         /// Blocks SIGINT/SIGTERM on this thread and spawns the sigwait
-        /// helper, which inherits the block: call before any other
-        /// thread spawns so no thread receives the default disposition.
+        /// helper, which inherits the block. The process's own main
+        /// thread must already carry it
+        /// ([`super::block_host_signals`]).
         pub fn install() -> Result<Self> {
             let mask = SigSet::blocked(&[SIGINT, SIGTERM]);
-            // SAFETY: the mask outlives the call
-            if unsafe { super::unix_imp::block_signals(&mask) } != 0 {
-                return Err(anyhow!(
-                    "cannot block SIGINT/SIGTERM: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
+            super::block_host_signals()?;
             let stop = Arc::new(AtomicBool::new(false));
             let signum = Arc::new(AtomicI32::new(0));
             let worker_stop = Arc::clone(&stop);
@@ -258,8 +249,7 @@ mod imp {
         /// Registers the console-control handler. The handler's flag
         /// publishes BEFORE the handler registers, so a console event
         /// arriving between the two is never swallowed (the handler
-        /// reporting handled over a null flag would drop it); call
-        /// before any other thread spawns.
+        /// reporting handled over a null flag would drop it).
         pub fn install() -> Result<Self> {
             let stop = Arc::new(AtomicBool::new(false));
             // the leaked flag lives for the process's lifetime; the
@@ -354,6 +344,41 @@ mod unix_imp {
         // SAFETY: the mask outlives the call; no old set is requested
         unsafe { pthread_sigmask(SIG_BLOCK, mask, std::ptr::null_mut()) }
     }
+}
+
+/// Blocks the host's shutdown signals on the calling thread. A signal
+/// mask is per-thread and inherits to threads spawned afterwards, so the
+/// process's own main thread must carry the block before the CLI body
+/// thread spawns: a process-directed SIGINT/SIGTERM delivered to an
+/// unblocked main thread takes that thread's default disposition, ending
+/// the process before the host's door ever observes the event.
+///
+/// # Errors
+///
+/// The platform's refusal to set the calling thread's mask.
+#[cfg(unix)]
+pub fn block_host_signals() -> Result<()> {
+    let mask = unix_imp::SigSet::blocked(&[unix_imp::SIGINT, unix_imp::SIGTERM]);
+    // SAFETY: the mask outlives the call; the block lands on this thread
+    // and every thread it later spawns
+    if unsafe { unix_imp::block_signals(&mask) } != 0 {
+        return Err(anyhow::anyhow!(
+            "cannot block SIGINT/SIGTERM: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+/// The console-control handler is process-wide and carries no thread
+/// mask, so there is nothing to block before the body thread spawns.
+///
+/// # Errors
+///
+/// Never: the Windows shape has no per-thread mask.
+#[cfg(windows)]
+pub fn block_host_signals() -> Result<()> {
+    Ok(())
 }
 
 pub use imp::ShutdownWatch;

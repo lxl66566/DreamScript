@@ -239,7 +239,7 @@ pub(super) fn enter_site(
     let args = match &ctx.subst {
         Some(subst) => solved
             .iter()
-            .map(|&ty| found.types.substitute(subst, ty))
+            .map(|&ty| found.types.substitute(subst, ty, call_span))
             .collect::<Result<Vec<_>, _>>()?,
         None => solved,
     };
@@ -247,8 +247,11 @@ pub(super) fn enter_site(
         && args
             .iter()
             .all(|&ty| !crate::types::has_variables(found.types.universe(), ty));
-    let (index, planned) =
-        if concrete { plan.instance(found, &generic, &args)? } else { plan.one_body(&generic) };
+    let (index, planned) = if concrete {
+        plan.instance(found, &generic, &args, call_span)?
+    } else {
+        plan.one_body(&generic)
+    };
     if planned {
         walk_entry(plan, found, index)?;
     }
@@ -598,11 +601,14 @@ impl Plan {
     /// the body lowered over that shape, shared with every site whose
     /// argument types take the same shape. The body's recorded types are
     /// substituted here in full, so the walk's reads are cache hits.
+    /// `site` is the entering call's span, which a substitution refusal
+    /// names.
     fn instance(
         &mut self,
         found: &mut Discovery<'_, '_>,
         generic: &Rc<GenericFn>,
         args: &[Ty],
+        site: Span,
     ) -> Result<(u32, bool), LowerError> {
         if let Some(&index) = self.instance_args.get(&(generic.def, args.to_vec())) {
             return Ok((index, false));
@@ -611,7 +617,7 @@ impl Plan {
         let body = self.generic_body_types(found.analyzed, generic);
         let subst = found.types.subst(body_vars(found.analyzed, generic, args));
         for &ty in body.iter() {
-            found.types.substitute(&subst, ty)?;
+            found.types.substitute(&subst, ty, site)?;
         }
         let key = instance_key(
             self,
@@ -1010,7 +1016,7 @@ fn call_callee_keys(
             }
             let mut args = Vec::with_capacity(solved.len());
             for &ty in solved {
-                args.push(found.types.substitute(subst, ty)?);
+                args.push(found.types.substitute(subst, ty, *at)?);
             }
             sites.push((*at, args));
         }
@@ -1021,7 +1027,7 @@ fn call_callee_keys(
             }
             let mut args = Vec::with_capacity(solved.len());
             for &ty in solved {
-                args.push(found.types.substitute(subst, ty)?);
+                args.push(found.types.substitute(subst, ty, *at)?);
             }
             sites.push((*at, args));
         }
@@ -1418,10 +1424,7 @@ fn ord_seam_instance(
     at: Span,
     out: &mut Vec<u32>,
 ) -> Result<(), LowerError> {
-    let ty = found
-        .types
-        .substitute(subst, ty)
-        .map_err(|err| err.respanned(at))?;
+    let ty = found.types.substitute(subst, ty, at)?;
     if crate::types::has_variables(universe, ty) {
         return Ok(());
     }

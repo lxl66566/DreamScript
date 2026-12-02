@@ -187,7 +187,10 @@ fn dep_surface(keys: &crate::package::GraphKeys, link: &str) -> Option<ds_lsp::L
             &decoded,
             &prefix,
             band.leading,
-            keys.dirs.get(link).map(PathBuf::as_path),
+            keys.resolved
+                .deps()
+                .get(link)
+                .and_then(|package| package.dir.as_deref()),
         ),
     })
 }
@@ -316,8 +319,24 @@ mod tests {
         GraphKeys {
             identities: BTreeMap::new(),
             artifact_pins: BTreeMap::new(),
-            dirs: BTreeMap::new(),
+            resolved: empty_resolved(),
         }
+    }
+
+    /// An empty resolved graph: the provider's seams here carry no dep,
+    /// so the memo's directory comparison reads none.
+    fn empty_resolved() -> Arc<ds_pkg::Resolved> {
+        let manifest = ds_pkg::Manifest::parse(
+            "name = \"app\"\nversion = \"0.1.0\"\n",
+            ds_diag::FileId::new(0),
+        )
+        .expect("the empty manifest parses");
+        Arc::new(
+            ds_pkg::resolve(&manifest, Path::new("."), |_, _| {
+                unreachable!("a dep-free graph fetches nothing")
+            })
+            .expect("the empty graph resolves"),
+        )
     }
 
     /// One generation's keys: a single dep identity, so a re-resolve
@@ -326,7 +345,7 @@ mod tests {
         GraphKeys {
             identities: BTreeMap::from([("@lib".to_owned(), identity)]),
             artifact_pins: BTreeMap::new(),
-            dirs: BTreeMap::new(),
+            resolved: empty_resolved(),
         }
     }
 

@@ -1,0 +1,8 @@
+// purpose: the script boundary's bare failure tail: the last top-level
+// statement hands back a pure failure union without a `?`, so the folded
+// entry halts on it exactly as a propagated member does — the failure line
+// on stdout, the armed trace, the host's unhandled-failure note, exit 1.
+fn cleanup() -> io_err {
+  io_err::not_found(path: "script_tail_absent.cfg")
+}
+cleanup()

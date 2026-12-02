@@ -347,6 +347,17 @@ A parse failure carrying the offset it gave up at.
 pub tag parse_err { pos: int }
 ```
 
+#### `race_err`
+
+The bounded race's own failure: no candidate settled before the
+deadline, so the race cut its losers at their parks. A candidate's
+own answer is no such failure — a thunk answering `io_err::timed_out`
+keeps that member inside `t`.
+
+```ds
+pub tag race_err
+```
+
 #### `string`
 
 The UTF-8 text type: one immutable counted block behind one word.
@@ -1628,7 +1639,7 @@ collection.
 impl[t] list[fn() -> t] {
   fn firstof(self) -> t
   fn interleave(self) -> list[t]
-  fn select(self, nanos: int) -> t | io_err::timed_out
+  fn select(self, nanos: int) -> t | race_err
 }
 ```
 
