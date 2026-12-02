@@ -1212,9 +1212,15 @@ fn both_native_modules_are_installed_and_resolvable() {
         reg.resolve_native("builtin", 125).is_some(),
         "the map count's reserved seat (125)"
     );
+    // the shared cell's identity compare (126): the `==` chain's row
+    // over cell operands, the words' object identity the answer
     assert!(
-        reg.resolve_native("builtin", 126).is_none(),
-        "126 table entries: the core's, the list block, the fiber pair, the push, the map
+        reg.resolve_native("builtin", 126).is_some(),
+        "the shared cell's identity compare (126)"
+    );
+    assert!(
+        reg.resolve_native("builtin", 127).is_none(),
+        "127 table entries: the core's, the list block, the fiber pair, the push, the map
  block, the generic container closes, the reentrant combinators, the nursery seams, the
  join, the partition, the fork-join combinator, the fork-join fold, the float sort key,
  the string, char, and byte sort keys, the string, float, and char content hashes, the
@@ -1230,7 +1236,7 @@ fn both_native_modules_are_installed_and_resolvable() {
  the owning container's construct/read/store/take/compare quintet, the comparator sort's
  sort_by seat, the generic minimum's reserved seat, the checked reference's mint and
  borrowed deref, the owning container's claimed-read seam, the numeric width bridges,
- the counting twins' reserved seats"
+ the counting twins' reserved seats, the shared cell's identity compare"
     );
     // the installed platform handler: the dense world-call ABI, every op
     // served by the default platform

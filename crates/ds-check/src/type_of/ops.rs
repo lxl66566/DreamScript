@@ -515,15 +515,21 @@ impl Bodies<'_> {
             );
         }
         // A cell compares by identity (the equality decision's
-        // carve-out): the identity compare's own word row queues, so
-        // the operands refuse here rather than lower a wrong compare.
-        if crate::linearity::ty_mentions_cell(self.decls, left)
-            || crate::linearity::ty_mentions_cell(self.decls, right)
+        // carve-out): two whole-cell operands ride the identity
+        // compare's row — the words name the same heap object or they
+        // do not, the held values never read. Every other
+        // cell-mentioning shape refuses: a cell beside a non-cell
+        // operand already answered the disjointness error when the
+        // types share no member, and a cell reached through a record,
+        // collection, or union side rides no flattened cell word yet.
+        if (crate::linearity::ty_mentions_cell(self.decls, left)
+            || crate::linearity::ty_mentions_cell(self.decls, right))
+            && !(self.whole_cell_typed(left) && self.whole_cell_typed(right))
         {
             self.error(
                 ErrorCode::TypeMismatch,
-                "a cell compares by identity, never by its held value; the identity compare's \
-                 word row queues, so cell operands refuse for now"
+                "a cell compares by identity, never by its held value; whole cells compare (`c1 \
+                 == c2`), a cell beside a non-cell operand refusing"
                     .to_owned(),
                 span,
                 "cell operand",

@@ -1607,4 +1607,15 @@ pub const NATIVES: &[Native] = &[
         variadic: false,
         shape: NativeShape::Checked,
     },
+    // the shared cell's identity compare: the two words name the same object or they do not,
+    // the held values never read (the equality decision's identity carve-out over mutable cells)
+    Native {
+        name: "cell_eq",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_CELL_EQ,
+        params: &[SlotType::Ref, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::Bool),
+    },
 ];

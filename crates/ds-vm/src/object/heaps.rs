@@ -1330,6 +1330,16 @@ impl<'a> Heaps<'a> {
                     }
                 },
                 (Some(ContentFace::Cell), Some(ContentFace::Cell)) => {
+                    // the shared cell's flavor compares by identity (the
+                    // equality decision's carve-out): equal words already
+                    // answered at the word_eq gate, so distinct shared
+                    // cells are unequal however their held values read.
+                    // The owning box keeps the held span's content
+                    // compare; a box/cell pair's types are disjoint, so
+                    // checked code never stages one and the pair refuses.
+                    if self.store(a)?.cell_shared(a.id())? || self.store(b)?.cell_shared(b.id())? {
+                        return Ok(false);
+                    }
                     // the held spans compare word for word through the
                     // same walk; a held span cannot name its own
                     // container (the held value exists before the box),

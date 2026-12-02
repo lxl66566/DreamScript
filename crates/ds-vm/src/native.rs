@@ -96,7 +96,7 @@
 //! outcomes are the host API's ([`crate::Vm::join_nursery`]); an
 //! in-language surface over them lands with the checker/lowerer rounds.
 
-use cell::{box_eq_fn, box_get_fn, box_read_fn, box_seam_fn, box_take_fn};
+use cell::{box_eq_fn, box_get_fn, box_read_fn, box_seam_fn, box_take_fn, cell_eq_fn};
 /// The reserved native modules, the row indices, and the discriminants: the one vocabulary the
 /// lowering and this VM read.
 pub use ds_abi::native::BUILTIN_MODULE;
@@ -568,7 +568,7 @@ const BUILTIN_BODIES: [NativeFn; BUILTIN_TABLE_LEN as usize] = [
     chan_refuse_fn, chan_refuse_fn, list_contains_fn, str_char_fn, box_seam_fn,
     box_get_fn, box_seam_fn, builtin_reserved_115, builtin_reserved_116,
     box_take_fn, box_eq_fn, arena_ref_fn, ref_deref_fn, box_read_fn,
-    to_float_fn, to_int_fn, builtin_reserved_124, builtin_reserved_125,
+    to_float_fn, to_int_fn, builtin_reserved_124, builtin_reserved_125, cell_eq_fn,
 ];
 
 /// How the dispatcher intercepts a slot ahead of its body.

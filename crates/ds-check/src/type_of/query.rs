@@ -408,6 +408,30 @@ impl Bodies<'_> {
             .any(|atom| self.decls.universe.fn_sig(*atom).is_some())
     }
 
+    /// Whether one solved type is one whole shared-cell application:
+    /// the identity compare's operand shape. A cell reached through a
+    /// record, collection element, or union side answers false — the
+    /// flattened plans those shapes compare ride no cell word yet.
+    pub(super) fn whole_cell_typed(&self, ty: Ty) -> bool {
+        let [only] = self.decls.universe.members(ty) else {
+            return false;
+        };
+        let Ok(decl) = self.decls.universe.atom_decl(*only) else {
+            return false;
+        };
+        matches!(
+            &decl.kind,
+            AtomKind::Apply(ctor, args) if args.len() == 1 && {
+                self.decls
+                    .universe
+                    .atom_decl(*ctor)
+                    .is_ok_and(|head| {
+                        crate::import::heap_ref(&head.name).is_some_and(|row| row.name == "cell")
+                    })
+            }
+        )
+    }
+
     /// The per-element expected types of one expected tuple type: the
     /// expectation must be a single tuple atom of the construction's
     /// arity (a union of tuples or a wider member set carries no

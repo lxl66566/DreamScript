@@ -103,3 +103,18 @@ pub(super) fn box_eq_fn(
         heaps.content_eq(ref_arg(args, 0)?, ref_arg(args, 1)?)?,
     )))
 }
+
+/// The shared cell's identity compare: the two words answer whether they
+/// name the same object, the held values never read. Both operands stay
+/// borrowed — no count moves — and the answer is total (a fiber-confined
+/// word's identity is its own word, so no store consult rides).
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn cell_eq_fn(
+    _heaps: &mut Heaps,
+    _out: &mut OutputSink,
+    args: &[Value],
+) -> Result<NativeResult, Trap> {
+    let l = ref_arg(args, 0)?;
+    let r = ref_arg(args, 1)?;
+    Ok(NativeResult::Word(Value::Bool(l == r)))
+}

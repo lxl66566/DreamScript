@@ -76,11 +76,35 @@ fn the_cell_face_shares_one_counter_over_get_and_set() {
     );
 }
 
+/// The identity compare's golden: `==` over cell operands answers the
+/// two words' object identity (the equality decision's carve-out), the
+/// held values never read — aliases stay equal across mutations,
+/// distinct cells stay unequal while their held values read equal, and
+/// the membership walk answers the same way.
+#[test]
+fn the_cell_identity_compare_answers_by_object() {
+    let dir = workdir("identity");
+    let out = run(ds_in(&dir).arg("run").arg(fixture("cell_eq.ds")), &dir);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        concat!(
+            "identity true false true\n",
+            "mutated true false 5 7\n",
+            "contains true false\n",
+        ),
+        "the cell identity compare's golden stdout drifted"
+    );
+}
+
 /// The refusal legs: the `~Copyable` payload (the in-place store
 /// answers no claim), the assignment to a cell binding (the handle
-/// copies, `set` writes), and the `mut` window over the shared-handle
+/// copies, `set` writes), the `mut` window over the shared-handle
 /// domain (the single-fiber domain, not a count, makes each named
-/// member call exclusive).
+/// member call exclusive), the cell beside a non-cell operand (the
+/// types share no member, the comparison would be constant), and the
+/// union side carrying a cell (the identity compare admits whole
+/// cells alone).
 #[test]
 fn the_cell_refusals_stay() {
     let legs = [
@@ -99,8 +123,9 @@ fn the_cell_refusals_stay() {
             "never hands out over the shared-handle domain",
             "`mut` window over a cell",
         ),
+        ("cell_eq_refusal.ds", "share no member", "always unequal"),
         (
-            "cell_eq_refusal.ds",
+            "cell_eq_mixed_refusal.ds",
             "a cell compares by identity",
             "cell operand",
         ),

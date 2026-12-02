@@ -483,8 +483,13 @@ pub const BUILTIN_LIST_COUNT: u32 = 124;
 /// each row's key and value span through the predicate, the accepted row count the one-word
 /// answer, total and pure.
 pub const BUILTIN_MAP_COUNT: u32 = 125;
+/// `cell_eq(a, b: cell) -> bool` — the shared cell's identity compare: the two reference words
+/// naming the same heap object answer true, two distinct objects false, the held values never
+/// read. The `==`/`!=` chain over cell operands dispatches here — the equality decision's
+/// identity carve-out (a mutable cell compares by identity, never by its held value).
+pub const BUILTIN_CELL_EQ: u32 = 126;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_MAP_COUNT + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_CELL_EQ + 1;
 
 // The comptime reflection module's rows.
 

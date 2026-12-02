@@ -1,0 +1,21 @@
+// purpose: the cell's identity compare golden: `==` over cell operands
+// answers whether the two words name the same heap object (the
+// equality decision's identity carve-out), the held values never read
+// — two aliases of one cell compare true across mutations, two
+// distinct cells compare false even while their held values read
+// equal, and the membership walk answers the same way.
+
+fn main() -> int {
+  const a = cell[int](5)
+  const b = a
+  const c = cell[int](5)
+  println("identity ${a == b} ${a == c} ${a != c}")
+  // mutation moves no identity: the aliases stay equal, the distinct
+  // cells stay unequal
+  c.set(7)
+  println("mutated ${a == b} ${a == c} ${a.get()} ${c.get()}")
+  // the membership walk shares the identity answer
+  const xs = [a, c]
+  println("contains ${xs.contains(b)} ${xs.contains(cell[int](7))}")
+  0
+}

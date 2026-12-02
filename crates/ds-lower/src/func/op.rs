@@ -777,6 +777,7 @@ impl FnLower<'_, '_, '_> {
             WordEq::List => "list_eq",
             WordEq::Map => "map_eq",
             WordEq::Box => "box_eq",
+            WordEq::Cell => "cell_eq",
             WordEq::Scalar(_) => return Err(mismatch("a content compare")),
         };
         let native = crate::native::lookup(name).ok_or_else(|| mismatch("the content compare"))?;
@@ -906,6 +907,10 @@ impl FnLower<'_, '_, '_> {
                 self.eq_word_plan(element).map_err(|_| box_eq_refusal())?;
                 Ok(Some(WordEq::Box))
             },
+            // the shared cell: the word's object identity answers, the
+            // held value never read — the held type's own plan gates
+            // nothing here
+            None if self.shapes.cell_element(ty).is_some() => Ok(Some(WordEq::Cell)),
             _ => Ok(None),
         }
     }
@@ -917,7 +922,12 @@ impl FnLower<'_, '_, '_> {
         &mut self,
         atom: TypeId,
     ) -> Result<Option<WordEq>, LowerError> {
-        // the owning container first: a box atom carries no builtin
+        // the shared cell first: a cell atom carries no builtin
+        // instance either, and its word compares by identity
+        if self.shapes.atom_is_cell(atom) {
+            return Ok(Some(WordEq::Cell));
+        }
+        // the owning container: a box atom carries no builtin
         // instance, so the instance gate would hide it behind the None
         // and the field would fall through to the string uop
         if self.shapes.atom_is_box(atom) {
@@ -1080,8 +1090,10 @@ impl FnLower<'_, '_, '_> {
                     cond
                 },
                 // a collection word dispatches its content compare,
-                // staged keep-mode (the chain's merged exits release)
-                WordEq::Bytes | WordEq::List | WordEq::Map | WordEq::Box => {
+                // staged keep-mode (the chain's merged exits release);
+                // the cell word dispatches the identity compare the
+                // same way — one CALL, the operands borrowed
+                WordEq::Bytes | WordEq::List | WordEq::Map | WordEq::Box | WordEq::Cell => {
                     self.content_eq_slots(kind, pair.0.slot, pair.1.slot, false)?
                 },
             };
@@ -1349,7 +1361,8 @@ pub(super) fn map_refusal() -> LowerError {
 /// reads string objects alone. The chain selects per field type, never
 /// per slot kind, so a bytes-, list-, or map-typed struct, tuple, or
 /// union field, and a membership element over any of them, dispatch the
-/// content compare.
+/// content compare; a cell-typed word dispatches the identity compare
+/// instead, the held value never read.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WordEq {
     /// The scalar word's equality uop.
@@ -1365,6 +1378,11 @@ pub(super) enum WordEq {
     /// native call, the walk descending into the held value's own
     /// reference words.
     Box,
+    /// One cell-typed word: the identity compare through the native
+    /// call — the two words name the same object or they do not, the
+    /// held value never read (the equality decision's carve-out over
+    /// mutable cells).
+    Cell,
 }
 
 /// The single identifier of a one-segment path expression, if it is one.

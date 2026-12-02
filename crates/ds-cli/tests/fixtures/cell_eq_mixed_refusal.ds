@@ -1,0 +1,17 @@
+// purpose: the identity compare admits whole cells alone: a cell
+// reached through a union side rides no flattened cell word yet, so
+// the non-disjoint pair (the union shares the `none` member with the
+// right operand) refuses at the check rather than lower a partial
+// compare.
+
+fn pick(c: cell[int] | none) -> int {
+  if c == none {
+    0
+  } else {
+    1
+  }
+}
+
+fn main() -> int {
+  pick(cell[int](5))
+}

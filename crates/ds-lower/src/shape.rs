@@ -1666,6 +1666,23 @@ impl<'a> Shapes<'a> {
         )
     }
 
+    /// Whether one declared atom is a whole-cell application: the
+    /// equality plan's cell arm reads it (the word's object identity
+    /// answers the compare, the held value never read).
+    pub(crate) fn atom_is_cell(&self, atom: TypeId) -> bool {
+        let universe = &self.universe;
+        let Ok(decl) = universe.atom_decl(atom) else {
+            return false;
+        };
+        matches!(
+            &decl.kind,
+            ds_check::AtomKind::Apply(ctor, _)
+                if universe.atom_decl(*ctor).is_ok_and(|ctor| {
+                    ds_check::import::heap_ref(&ctor.name).is_some_and(|row| row.name == "cell")
+                })
+        )
+    }
+
     /// Whether one declared atom is a checked-reference application: the
     /// mint's answer aliases an arena object, so the placement keeps the
     /// arena word it read live for the frame.
