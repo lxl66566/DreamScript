@@ -247,7 +247,11 @@ impl FnLower<'_, '_, '_> {
         let mut payloaded: Vec<(TypeId, u8, &[MemberField])> = Vec::new();
         if let Shape::Union(u) = &*layout {
             let mut operand_spans = Vec::new();
-            spawned_cancel_operands(body, &mut operand_spans);
+            {
+                let mut callee_body = self.cancel_callee_body();
+                let mut seen = HashSet::new();
+                spawned_cancel_operands(body, &mut operand_spans, &mut callee_body, &mut seen);
+            }
             let mut reachable: Vec<TypeId> = Vec::new();
             for operand in &operand_spans {
                 let ty = self.val(*operand)?.ty;
@@ -579,9 +583,15 @@ impl FnLower<'_, '_, '_> {
         }
         // the body's `cancel` payloads union out through THIS function's
         // return at the enclosing nursery's join: prove the containment
-        // at the spawn site, where the return union is in scope
+        // at the spawn site, where the return union is in scope — the
+        // walk follows the planned bodies of same-package callees, whose
+        // cancel sites reach this boundary off the child's own fiber
         let mut operands = Vec::new();
-        cancel_operands(body, &mut operands);
+        {
+            let mut callee_body = self.cancel_callee_body();
+            let mut seen = HashSet::new();
+            cancel_operands(body, &mut operands, &mut callee_body, &mut seen);
+        }
         for operand in operands {
             let ty = self.val(operand)?.ty;
             let members = self.members(ty);

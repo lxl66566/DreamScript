@@ -1017,28 +1017,46 @@ pub(super) fn stray_exit(block: &BlockExpr) -> Option<Span> {
     })
 }
 
+/// The same-package callee resolver the cancel walks take: one plain
+/// path callee's planned body, keyed by its function-table index — the
+/// walk's visited set cuts recursion through it.
+pub(super) type CalleeBody<'a> = &'a mut dyn FnMut(&Expr) -> Option<(u32, Rc<Expr>)>;
+
 /// Every `cancel` call's operand span inside one block's statements:
 /// the payload sites a spawned body hands the boundary, collected for the
-/// spawn site's containment proof. Lambdas and nested spawned blocks are
-/// separate frames and stay skipped (their own sites answer their own
-/// boundaries).
-pub(super) fn cancel_operands(block: &BlockExpr, out: &mut Vec<Span>) {
-    cancel_operands_walk(block, out, false);
+/// spawn site's containment proof. The walk follows a plain path callee's
+/// planned same-package body — the callee runs on the calling fiber, so
+/// its own cancel sites answer the same boundary. Lambdas and nested
+/// spawned blocks are separate frames and stay skipped (their own sites
+/// answer their own boundaries).
+pub(super) fn cancel_operands(
+    block: &BlockExpr,
+    out: &mut Vec<Span>,
+    callees: CalleeBody<'_>,
+    seen: &mut HashSet<u32>,
+) {
+    cancel_operands_walk(block, out, false, callees, seen);
 }
 
 /// The spawn-site containment proof's walk: a spawned block's own cancel
 /// sites, recursing through nested nursery blocks (an over-conservative
 /// proof is legal — a false site only adds a redundant check) but not
 /// through nested spawns (their cancels answer their own boundary).
-pub(super) fn cancel_operands_walk(block: &BlockExpr, out: &mut Vec<Span>, through_spawns: bool) {
+pub(super) fn cancel_operands_walk(
+    block: &BlockExpr,
+    out: &mut Vec<Span>,
+    through_spawns: bool,
+    callees: CalleeBody<'_>,
+    seen: &mut HashSet<u32>,
+) {
     for stmt in &block.stmts {
         match &stmt.kind {
             StmtKind::Local(local) => {
-                cancel_operands_expr(&local.init, out, through_spawns);
+                cancel_operands_expr(&local.init, out, through_spawns, callees, seen);
             },
             // a block-local `fn` body's cancels answer the fn's own frame
             StmtKind::Fn(_) => {},
-            StmtKind::Expr(expr) => cancel_operands_expr(expr, out, through_spawns),
+            StmtKind::Expr(expr) => cancel_operands_expr(expr, out, through_spawns, callees, seen),
         }
     }
 }
@@ -1048,11 +1066,22 @@ pub(super) fn cancel_operands_walk(block: &BlockExpr, out: &mut Vec<Span>, throu
 /// spawned child cancels into this nursery) but not into nested nursery
 /// blocks (their cancels answer their own boundary, and their failures
 /// re-raise as the child's completion value, never as a payload).
-pub(super) fn spawned_cancel_operands(block: &BlockExpr, out: &mut Vec<Span>) {
-    cancel_operands_walk(block, out, true);
+pub(super) fn spawned_cancel_operands(
+    block: &BlockExpr,
+    out: &mut Vec<Span>,
+    callees: CalleeBody<'_>,
+    seen: &mut HashSet<u32>,
+) {
+    cancel_operands_walk(block, out, true, callees, seen);
 }
 
-pub(super) fn cancel_operands_expr(e: &Expr, out: &mut Vec<Span>, through_spawns: bool) {
+pub(super) fn cancel_operands_expr(
+    e: &Expr,
+    out: &mut Vec<Span>,
+    through_spawns: bool,
+    callees: CalleeBody<'_>,
+    seen: &mut HashSet<u32>,
+) {
     if let Expr::Call { callee, args, .. } = e
         && let Expr::Path { path, .. } = &**callee
         && path.segments.len() == 1
@@ -1069,7 +1098,9 @@ pub(super) fn cancel_operands_expr(e: &Expr, out: &mut Vec<Span>, through_spawns
         Expr::Paren { inner, .. }
         | Expr::Unary { expr: inner, .. }
         | Expr::Is { expr: inner, .. }
-        | Expr::Try { expr: inner, .. } => cancel_operands_expr(inner, out, through_spawns),
+        | Expr::Try { expr: inner, .. } => {
+            cancel_operands_expr(inner, out, through_spawns, callees, seen)
+        },
         Expr::Binary { left, right, .. }
         | Expr::Range {
             start: left,
@@ -1077,83 +1108,100 @@ pub(super) fn cancel_operands_expr(e: &Expr, out: &mut Vec<Span>, through_spawns
             ..
         }
         | Expr::Assign { left, right, .. } => {
-            cancel_operands_expr(left, out, through_spawns);
-            cancel_operands_expr(right, out, through_spawns);
+            cancel_operands_expr(left, out, through_spawns, callees, seen);
+            cancel_operands_expr(right, out, through_spawns, callees, seen);
         },
         Expr::Str { parts, .. } => {
             for part in parts {
                 if let StrPart::Expr { expr, .. } = part {
-                    cancel_operands_expr(expr, out, through_spawns);
+                    cancel_operands_expr(expr, out, through_spawns, callees, seen);
                 }
             }
         },
         Expr::Call { callee, args, .. } => {
-            cancel_operands_expr(callee, out, through_spawns);
+            cancel_operands_expr(callee, out, through_spawns, callees, seen);
             for arg in args {
-                cancel_operands_expr(&arg.value, out, through_spawns);
+                cancel_operands_expr(&arg.value, out, through_spawns, callees, seen);
+            }
+            // the callee's planned body runs on this frame's fiber: its
+            // own cancel sites answer the same boundary, so the walk
+            // follows it once per collection (the visited set cuts
+            // recursion). The resolver keeps generic, instance, and
+            // replayed bodies out — their payload facts read under a
+            // lens the calling frame cannot substitute.
+            if let Some((index, body)) = callees(callee)
+                && seen.insert(index)
+            {
+                match &*body {
+                    // a planned fn's body is its lambda's block
+                    Expr::Lambda { body: inner, .. } => {
+                        cancel_operands_expr(inner, out, through_spawns, callees, seen)
+                    },
+                    other => cancel_operands_expr(other, out, through_spawns, callees, seen),
+                }
             }
         },
         Expr::Field { recv, .. } | Expr::FieldKey { recv, .. } | Expr::Index { recv, .. } => {
-            cancel_operands_expr(recv, out, through_spawns);
+            cancel_operands_expr(recv, out, through_spawns, callees, seen)
         },
         Expr::MapApply { key, value, .. } => {
-            cancel_operands_expr(key, out, through_spawns);
-            cancel_operands_expr(value, out, through_spawns);
+            cancel_operands_expr(key, out, through_spawns, callees, seen);
+            cancel_operands_expr(value, out, through_spawns, callees, seen);
         },
         Expr::Struct { fields, .. } => {
             for (_, value) in fields {
                 if let Some(value) = value {
-                    cancel_operands_expr(value, out, through_spawns);
+                    cancel_operands_expr(value, out, through_spawns, callees, seen);
                 }
             }
         },
         Expr::Tuple { items, .. } | Expr::List { items, .. } => {
             for item in items {
-                cancel_operands_expr(item, out, through_spawns);
+                cancel_operands_expr(item, out, through_spawns, callees, seen);
             }
         },
         Expr::If {
             cond, then, else_, ..
         } => {
-            cancel_operands_expr(cond, out, through_spawns);
-            cancel_operands_walk(then, out, through_spawns);
+            cancel_operands_expr(cond, out, through_spawns, callees, seen);
+            cancel_operands_walk(then, out, through_spawns, callees, seen);
             if let Some(else_) = else_ {
-                cancel_operands_expr(else_, out, through_spawns);
+                cancel_operands_expr(else_, out, through_spawns, callees, seen);
             }
         },
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            cancel_operands_expr(scrutinee, out, through_spawns);
+            cancel_operands_expr(scrutinee, out, through_spawns, callees, seen);
             for arm in arms {
                 if let Some(guard) = &arm.guard {
-                    cancel_operands_expr(guard, out, through_spawns);
+                    cancel_operands_expr(guard, out, through_spawns, callees, seen);
                 }
-                cancel_operands_expr(&arm.body, out, through_spawns);
+                cancel_operands_expr(&arm.body, out, through_spawns, callees, seen);
             }
         },
         Expr::While { cond, body, .. } => {
-            cancel_operands_expr(cond, out, through_spawns);
-            cancel_operands_walk(body, out, through_spawns);
+            cancel_operands_expr(cond, out, through_spawns, callees, seen);
+            cancel_operands_walk(body, out, through_spawns, callees, seen);
         },
         Expr::For { iter, body, .. } => {
-            cancel_operands_expr(iter, out, through_spawns);
-            cancel_operands_expr(body, out, through_spawns);
+            cancel_operands_expr(iter, out, through_spawns, callees, seen);
+            cancel_operands_expr(body, out, through_spawns, callees, seen);
         },
         // the two traversal modes split exactly here: the proof walk
         // skips nested spawns and recurses into nurseries, the boundary
         // walk recurses into spawns and skips nurseries
         Expr::Nursery { body, .. } => {
             if !through_spawns {
-                cancel_operands_walk(body, out, through_spawns);
+                cancel_operands_walk(body, out, through_spawns, callees, seen);
             }
         },
         Expr::Spawn { body, .. } => {
             if through_spawns {
-                cancel_operands_walk(body, out, through_spawns);
+                cancel_operands_walk(body, out, through_spawns, callees, seen);
             }
         },
-        Expr::Block(block) => cancel_operands_walk(block, out, through_spawns),
+        Expr::Block(block) => cancel_operands_walk(block, out, through_spawns, callees, seen),
         Expr::Literal { .. }
         | Expr::RawStr { .. }
         | Expr::Path { .. }

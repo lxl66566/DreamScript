@@ -637,6 +637,108 @@ fn main() -> () {
     );
 }
 
+/// A spawned body cancelling through a same-package callee refuses at
+/// the spawn site's containment proof: the callee's own frame proves
+/// only return-union membership (its return may be the whole payload
+/// type), and the boundary's channel — the spawning function's return
+/// union — names no member for the payload, so a clean check would
+/// otherwise trap `NurseryUncontained` at the run.
+#[test]
+fn a_callee_mediated_cancel_refuses_at_the_spawn_site() {
+    refused(
+        r#"
+tag bail
+
+fn h(e: bail) -> bail {
+  cancel(e)
+  e
+}
+
+fn main() -> () {
+  nursery {
+    spawn {
+      h(bail)
+    }
+  }
+  println("done")
+}
+"#,
+        "the enclosing function's return is not a union",
+    );
+}
+
+/// A spawned body cancelling through a callee delivers when the
+/// spawning function's return union carries the payload member: the
+/// proof walk follows the planned callee body and admits the site, and
+/// the boundary's bare-member mask admits the delivery.
+#[test]
+fn a_callee_mediated_cancel_unions_out_through_the_boundary() {
+    let (_, out) = run_main(
+        r#"
+tag bail
+
+fn h(e: bail) -> bail | none {
+  cancel(e)
+  none
+}
+
+fn owner() -> bail | none {
+  nursery {
+    spawn {
+      h(bail)
+    }
+  }
+  none
+}
+
+fn main() -> () {
+  match owner() {
+    none => println("clean")
+    _ => println("cancelled")
+  }
+}
+"#,
+        false,
+    );
+    assert_eq!(out, "cancelled\n");
+}
+
+/// A payloaded member cancelled through a callee crosses whole: the
+/// boundary's walk follows the planned callee body too, so the mask
+/// admits the member and the join dispatches its flat span into the
+/// return union's claimed offsets.
+#[test]
+fn a_payloaded_member_cancelled_through_a_callee_crosses() {
+    let (_, out) = run_main(
+        r#"
+struct fail { code: int, reason: string }
+
+fn h(e: fail) -> fail | none {
+  cancel(e)
+  none
+}
+
+fn f() -> fail | none {
+  nursery {
+    spawn {
+      h(fail { code: 5, reason: "callee" })
+    }
+  }
+  none
+}
+
+fn main() -> () {
+  match f() {
+    none => println("clean")
+    e => println("code ${e.code} reason ${e.reason}")
+  }
+}
+"#,
+        false,
+    );
+    assert_eq!(out, "code 5 reason callee\n");
+}
+
 /// A payloaded member cancels end to end: the child stages the struct
 /// member's whole flat span behind its tag, the boundary delivers it,
 /// the fail path gathers the payload words into the return union's

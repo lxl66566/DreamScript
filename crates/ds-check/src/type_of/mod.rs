@@ -1259,6 +1259,91 @@ fn fn_lambda<'a>(trees: &[&'a Ast], package: &Package, def: DefId) -> Option<(&'
     by_name.map(|lambda| (ast, lambda))
 }
 
+/// The span one expansion key's body occupies: a free fn's lambda, or a
+/// member's declared body block.
+fn walked_body_span(
+    trees: &[&Ast],
+    positions: &FilePositions,
+    package: &Package,
+    body: &InstanceBody,
+) -> Option<Span> {
+    match body {
+        InstanceBody::Fn(def) => fn_lambda(trees, package, *def).map(|(_, lambda)| lambda.span()),
+        InstanceBody::Member { impl_site, member } => {
+            member_lambda(trees, positions, *impl_site, member)
+                .and_then(|(_, decl)| decl.body())
+                .map(|body| body.span)
+        },
+    }
+}
+
+/// The bodies the expansion worklist walks for reachability alone: every
+/// body holding a per-instance loop, plus every body whose span contains
+/// a recorded site into one of those (transitive through generic calls).
+/// A transit body's walk holds no expansion of its own; it re-records its
+/// nested sites under the entering shape's substitution, which is what
+/// the fresh-site diff queues the nested expansion from. Member dispatch
+/// sites record only under concrete shapes, so a chain whose only link is
+/// such a site inside a not-yet-walked body stays outside this set until
+/// a walk of its own records the edge.
+fn transit_walk_bodies(
+    trees: &[&Ast],
+    positions: &FilePositions,
+    package: &Package,
+    sites: &FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
+    per_instance: &[Span],
+) -> FxHashSet<InstanceBody> {
+    // Every distinct recorded callee resolves to its span once; the sort
+    // keeps the edge scan independent of the table's iteration order.
+    let mut candidates: Vec<(InstanceBody, Span)> = Vec::new();
+    let mut resolved: FxHashSet<InstanceBody> = FxHashSet::default();
+    for (body, _) in sites.values() {
+        if resolved.insert(body.clone())
+            && let Some(span) = walked_body_span(trees, positions, package, body)
+        {
+            candidates.push((body.clone(), span));
+        }
+    }
+    candidates.sort_by_key(|(_, span)| (span.file.as_u32(), span.start, span.end));
+    let holds_loop = |span: Span| {
+        per_instance.iter().any(|&loop_span| {
+            loop_span.file == span.file
+                && loop_span.start >= span.start
+                && loop_span.end <= span.end
+        })
+    };
+    // Reverse edges, callee to caller: a site's caller is the innermost
+    // candidate body containing its span.
+    let mut callers: FxHashMap<InstanceBody, Vec<InstanceBody>> = FxHashMap::default();
+    for (span, (callee, _)) in sites.iter() {
+        let owner = candidates
+            .iter()
+            .filter(|(_, at)| span.file == at.file && span.start >= at.start && span.end <= at.end)
+            .max_by_key(|(_, at)| (at.start, std::cmp::Reverse(at.end)));
+        if let Some((owner, _)) = owner {
+            callers
+                .entry(callee.clone())
+                .or_default()
+                .push(owner.clone());
+        }
+    }
+    let mut transit: FxHashSet<InstanceBody> = FxHashSet::default();
+    let mut spread: Vec<InstanceBody> = Vec::new();
+    for (body, span) in &candidates {
+        if holds_loop(*span) && transit.insert(body.clone()) {
+            spread.push(body.clone());
+        }
+    }
+    while let Some(needed) = spread.pop() {
+        for caller in callers.get(&needed).into_iter().flatten() {
+            if transit.insert(caller.clone()) {
+                spread.push(caller.clone());
+            }
+        }
+    }
+    transit
+}
+
 /// One member body's declaring item: the generic scope its body walks
 /// under, plus the member fn itself.
 #[derive(Clone, Copy)]
@@ -1397,6 +1482,15 @@ fn expand_comptime_instances(
         }
     }
     let positions = FilePositions::new(trees);
+    // The transit walks: a body holding no per-instance loop of its own
+    // can still enter one through a call its body makes, and only a walk
+    // under the entry's substitution re-records that nested site with the
+    // arguments the fresh-site diff queues the real expansion from.
+    // Reverse reachability over the recorded sites' static edges (each
+    // site span sits in its enclosing walked body) picks the set, so a
+    // chain of generic wrappers composes while a recursion the loop never
+    // reaches plans no walk.
+    let transit = transit_walk_bodies(trees, &positions, package, sites, &per_instance);
     let mut diags: Vec<Diagnostic> = Vec::new();
     let mut seen_diags: HashSet<(ErrorCode, Option<Span>)> = HashSet::new();
     let mut walked = 0usize;
@@ -1424,12 +1518,18 @@ fn expand_comptime_instances(
         }) else {
             continue;
         };
-        // Only bodies holding a per-instance loop expand.
+        // Only bodies holding a per-instance loop expand; a transit body
+        // walks so its nested sites re-record under the entry's
+        // substitution and the diff queues the real expansion. The
+        // containment test stays first: it also serves loop-holding
+        // bodies the reachability above never saw (a walk-discovered
+        // member site's callee).
         if !per_instance.iter().any(|&span| {
             span.file == body_span.file
                 && span.start >= body_span.start
                 && span.end <= body_span.end
-        }) {
+        }) && !transit.contains(&body)
+        {
             continue;
         }
         walked += 1;

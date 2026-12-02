@@ -117,6 +117,46 @@ fn the_member_bodys_per_instance_loop_answers_per_shape() {
     }
 }
 
+/// A generic impl member whose body only calls a free generic wrapper
+/// holding the per-instance loop: the member seeds its own expansion per
+/// entering shape, and that walk re-records the wrapper's call under the
+/// shape, which re-queues the wrapper's own expansion — the run answers
+/// each shape's count through the served artifacts and bypassing every
+/// cache alike.
+#[test]
+fn the_member_bodys_generic_call_expands_the_callees_per_instance_loop() {
+    let source = "struct pt { v: int, w: int }\nstruct tri { a: int, b: int, c: int }\n\nstruct \
+                  box2[t] { item: t }\n\nfn wrap[u](x: u) -> int {\n  var total = 0\n  for \
+                  comptime f in fields(u) {\n    total += 1\n  }\n  total\n}\n\nimpl [t] box2[t] \
+                  {\n  fn total(self) -> int {\n    wrap(self.item) * 100 + wrap(self.item)\n  \
+                  }\n}\n\nfn main() -> () {\n  const b: box2[pt] = box2 { item: pt { v: 1, w: 2 } \
+                  }\n  const c: box2[tri] = box2 { item: tri { a: 1, b: 2, c: 3 } }\n  \
+                  println(\"${b.total()} ${c.total()}\")\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("nested-wrapper");
+        let path = dir.join("member_nested_wrapper.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the member wrapper run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "202 303\n",
+            "the walk re-queues the wrapper's own expansion per shape ({mode})"
+        );
+    }
+}
+
 /// A generic impl's `show` body holding a per-instance loop, entered
 /// only through an interpolation hole: the hole's implicit dispatch
 /// seeds the expansion like a written `.show()` site, so each entering

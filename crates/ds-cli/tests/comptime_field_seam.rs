@@ -743,6 +743,76 @@ fn the_generic_callees_transitive_key_keys_the_staged_callee_bodies() {
     }
 }
 
+/// The loop-free caller composes: `wrap` holds the per-instance loop and
+/// `outer` holds only its calls, so `outer`'s own transit walk re-records
+/// the nested sites under each entering shape and the fresh-site diff
+/// queues `wrap`'s expansion — two shapes answer their own counts. The
+/// refusal row keeps the once-report: the same wrapper entered through
+/// `outer` and directly from `main` reports the nested projection's
+/// error once.
+#[test]
+fn the_loopless_callers_walk_requeues_the_nested_expansion() {
+    let run_source =
+        "struct pt { v: int, w: int }\nstruct tri { a: int, b: int, c: int }\n\nfn wrap[u](x: u) \
+         -> int {\n  var total = 0\n  for comptime f in fields(u) {\n    total += 1\n  }\n  \
+         total\n}\n\nfn outer[v](x: v, y: v) -> int {\n  wrap(x) + wrap(y)\n}\n\nfn main() -> () \
+         {\n  println(outer(pt { v: 1, w: 2 }, pt { v: 3, w: 4 }).show())\n  println(outer(tri { \
+         a: 1, b: 2, c: 3 }, tri { a: 4, b: 5, c: 6 }).show())\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("loopless-caller");
+        let path = dir.join("loopless_caller.ds");
+        fs::write(&path, run_source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the loop-free caller's run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "4\n6\n",
+            "each entering shape re-queues its own nested expansion ({mode})"
+        );
+    }
+    let refuse_source = "struct pt { v: int, w: int }\n\nfn wrap[u](x: u) -> string {\n  var out \
+                         = \"\"\n  for comptime f in fields(u) {\n    for comptime g in \
+                         fields(f.type) {\n      out += g.name\n    }\n  }\n  out\n}\n\nfn \
+                         outer[v](x: v) -> string {\n  wrap(x)\n}\n\nfn main() -> () {\n  \
+                         println(outer(pt { v: 1, w: 2 }))\n  println(wrap(pt { v: 1, w: 2 \
+                         }))\n}\n";
+    let dir = workdir("loopless-caller-refusal");
+    let path = dir.join("loopless_caller_refusal.ds");
+    fs::write(&path, refuse_source).expect("the fixture writes");
+    let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("check")
+        .arg(&path)
+        .env("DS_CACHE", dir.join("cache"))
+        .output()
+        .expect("the binary runs");
+    let _ = fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the nested projection's refusal fires: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("error[").count(),
+        1,
+        "the copies share their spans and report once: {stderr}"
+    );
+    assert!(
+        stderr.contains("this field's type is `int`"),
+        "the refusal names the concrete field type: {stderr}"
+    );
+}
+
 /// The ord seam inside a per-instance copy keys its own instance: two
 /// entering shapes whose lists hold same-shaped elements (one integer
 /// word each) carry different ord impls, and the copy-local `.sort()`

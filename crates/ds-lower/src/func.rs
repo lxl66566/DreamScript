@@ -980,6 +980,41 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             None => &self.res,
         }
     }
+
+    /// The cancel walks' same-package callee resolver: one plain path
+    /// callee's planned body, keyed by the function-table index for the
+    /// walk's visited set. A generic fn's ONE body, an instance, a
+    /// replayed body, and every read inside an active `for comptime`
+    /// copy stay out: their payload facts live under a lens or in
+    /// per-copy tables the calling frame cannot substitute, so the walk
+    /// skips them instead of proving over a misread type.
+    pub(super) fn cancel_callee_body(&self) -> impl FnMut(&Expr) -> Option<(u32, Rc<Expr>)> + '_ {
+        move |callee: &Expr| {
+            let Expr::Path { path, .. } = callee else {
+                return None;
+            };
+            if path.segments.len() != 1 || !self.comptime_path.is_empty() {
+                return None;
+            }
+            let Res::Def(def) = self.res().get(callee.span())? else {
+                return None;
+            };
+            let index = self.plan.index_of(*def)?;
+            let planned = self.plan.function(usize::try_from(index).ok()?)?;
+            if planned.is_generic_body()
+                || planned.subst.is_some()
+                || planned.replay.is_some()
+                || planned.spawn_child
+            {
+                return None;
+            }
+            let body = match &planned.decl {
+                Some(decl) => Rc::clone(&decl.body),
+                None => Rc::clone(&planned.lambda),
+            };
+            Some((index, body))
+        }
+    }
 }
 
 /// Strips parentheses around an expression (for-in iterables and
