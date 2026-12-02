@@ -30,7 +30,10 @@ use tower_lsp::{
     },
 };
 
-use crate::{RenameAnswer, Request, convert, spawn_worker};
+use crate::{
+    convert,
+    worker::{RenameAnswer, Request, spawn_worker},
+};
 
 /// The trailing window coalescing rapid change and save notifications:
 /// the memoized queries recompute at most once per window. Editor

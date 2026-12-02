@@ -3,7 +3,7 @@
 //! use resolution decides the tier (a plain definition, a qualified
 //! trait member, a dot-call's free tier, a type-keyed or instance
 //! member), and the recorded type-directed selection — the shared
-//! [`crate::member_selection`] seam the rename reads too — decides
+//! [`crate::worker::member_selection`] seam the rename reads too — decides
 //! which member a dot-call selected. Nothing here re-decides a
 //! selection: a call whose selection the checker did not settle answers
 //! the whole candidate union, so the failure stays visible in the
@@ -15,7 +15,11 @@ use ds_parse::{Expr, ItemKind};
 use ds_query::{Analyzed, PackageId, ParseFile, QueryError, Resolve};
 use tower_lsp::lsp_types as lsp;
 
-use crate::{MemberSelection, Session, convert, features::member_decl, member_selection};
+use crate::{
+    Session, convert,
+    features::member_decl,
+    worker::{MemberSelection, member_selection},
+};
 
 /// One rendered signature: the protocol face plus the written parameter
 /// count the active index folds against.

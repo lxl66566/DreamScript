@@ -17,8 +17,8 @@ use rustc_hash::FxHashSet;
 use tower_lsp::lsp_types as lsp;
 
 use crate::{
-    HoverAnswer, LinkedKind, MemberSelection, RenameAnswer, Session, Target, autoimport,
-    completion, convert, member_selection, tokens,
+    LinkedKind, Session, autoimport, completion, convert, tokens,
+    worker::{HoverAnswer, MemberSelection, RenameAnswer, Target, member_selection},
 };
 
 /// The member `fn` declaration of one registered method: the trait
