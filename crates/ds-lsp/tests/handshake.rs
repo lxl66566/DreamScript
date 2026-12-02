@@ -848,14 +848,15 @@ async fn completion_offers_auto_imports_over_the_wire() {
 }
 
 /// The std-member wire: the composed candidate set's member half answers
-/// over the wire — the `@std` package's own member (`urls`, the members'
-/// table's name riding inside the merged ambient's own item) behind an
-/// unresolved typed prefix, carrying the fresh `@std` row.
+/// over the wire — the members' table's name (the json face's
+/// `json_as_int`, the composed half riding inside the merged ambient's
+/// own item) behind an unresolved typed prefix, carrying the fresh
+/// `@std` row.
 #[tokio::test]
 async fn completion_offers_the_std_members_over_the_wire() {
     timeout(Duration::from_secs(120), async {
         let uri = document_uri("ds_lsp_std_member");
-        let source = "fn probe() -> list[string] {\n  url\n}\n";
+        let source = "fn probe(t: string) -> int {\n  json_as_i\n}\n";
         let (server, mut client) = tokio::io::duplex(16 << 10);
         let (stdin, stdout) = tokio::io::split(server);
         tokio::spawn(async move {
@@ -896,8 +897,8 @@ async fn completion_offers_the_std_members_over_the_wire() {
                 "textDocument/completion",
                 &json!({
                     "textDocument": {"uri": uri},
-                    // The cursor sits right after the typed prefix `url`.
-                    "position": {"line": 1, "character": 5},
+                    // The cursor sits right after the typed prefix `json_as_i`.
+                    "position": {"line": 1, "character": 12},
                 }),
             ),
         )
@@ -908,7 +909,7 @@ async fn completion_offers_the_std_members_over_the_wire() {
             .expect("completion answers a list");
         let item = items
             .iter()
-            .find(|item| item["label"] == "urls")
+            .find(|item| item["label"] == "json_as_int")
             .expect("the std member answers");
         let edit = item["additionalTextEdits"]
             .as_array()
@@ -919,7 +920,7 @@ async fn completion_offers_the_std_members_over_the_wire() {
             json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}),
             "{edit}"
         );
-        assert_eq!(edit["newText"], "import @std (urls)\n\n", "{edit}");
+        assert_eq!(edit["newText"], "import @std (json_as_int)\n\n", "{edit}");
 
         send(
             &mut client,

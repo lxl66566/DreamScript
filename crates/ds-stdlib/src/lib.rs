@@ -188,8 +188,9 @@ pub const AMBIENT_FILE: &str = "std/ambient.ds";
 pub const AMBIENT_CORE_SOURCE: &str = include_str!("ambient.ds");
 
 /// The migrated `@std` members' file name inside the default package:
-/// the demo residue (`row`, `config`, `response`, `urls`), the un-merge's
-/// first migrants.
+/// the un-merge's first members' home (the demo face that migrated here
+/// first left the file, its dependents re-seated on their own
+/// declarations; the file currently declares nothing).
 pub const STD_MEMBERS_FILE: &str = "std/std_members.ds";
 
 /// The migrated `@std` members' text: the data-shaped declarations that
@@ -604,19 +605,22 @@ mod tests {
             "map",
             "ord",
             "hash",
-            "row",
-            "config",
             "io_err",
             "parse_err",
             "net_err",
             "Copyable",
-            "response",
             "file_handle",
             "net_handle",
             "net_listener",
             "proc_handle",
         ] {
             assert!(package.lookup_type(name).is_some(), "`{name}` is ambient");
+        }
+        for name in ["row", "config", "response"] {
+            assert!(
+                package.lookup_type(name).is_none(),
+                "`{name}` left the ambient (the demo face is gone, the corpus files carrying their own)"
+            );
         }
         assert_eq!(
             package.def(package.lookup_type("map").unwrap()).kind,
@@ -985,13 +989,13 @@ mod tests {
         );
         for name in ["row", "config", "response"] {
             assert!(
-                pkg_package.lookup_type(name).is_some(),
-                "`{name}` lives in the @std members' source beside the core"
+                pkg_package.lookup_type(name).is_none(),
+                "`{name}` left the @std members' source (the demo face is gone, the corpus files carrying their own)"
             );
         }
         assert!(
-            pkg_package.lookup_value("urls").is_some(),
-            "`urls` lives in the @std members' source beside the core"
+            pkg_package.lookup_value("urls").is_none(),
+            "`urls` left the @std members' source (the demo face is gone)"
         );
         for name in ["enumerate", "take", "drop", "flatten", "sum"] {
             assert!(
@@ -1107,8 +1111,9 @@ mod tests {
             );
         }
 
-        // the declaring graph's ambient shape: the core alone, the demo
-        // residue's, the json face's, and the ordering pair's names gone
+        // the declaring graph's ambient shape: the core alone, the
+        // members' file's, the json face's, and the ordering pair's names
+        // gone
         let mut core_files = ds_diag::Files::new();
         let core_only = core_files.add_source(AMBIENT_FILE, AMBIENT_CORE_SOURCE);
         let core_only_ast = ds_parse::parse(&core_files, core_only)
@@ -1370,13 +1375,23 @@ mod tests {
         );
         for name in ["row", "config", "response"] {
             assert!(
+                package.lookup_type(name).is_none(),
+                "the merged reading carries no `{name}` (the demo face is gone)"
+            );
+        }
+        assert!(
+            package.lookup_value("urls").is_none(),
+            "the merged reading carries no `urls` (the demo face is gone)"
+        );
+        for name in ["datetime", "any_err", "box_err"] {
+            assert!(
                 package.lookup_type(name).is_some(),
                 "the merged reading keeps `{name}` (every front end composes it)"
             );
         }
         assert!(
-            package.lookup_value("urls").is_some(),
-            "the merged reading keeps `urls`"
+            package.lookup_value("utc_datetime").is_some(),
+            "the merged reading keeps the datetime face's constructor"
         );
         for name in ["enumerate", "take", "drop", "flatten", "sum"] {
             assert!(

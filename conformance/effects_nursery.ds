@@ -3,6 +3,7 @@
 // items:
 // url: stage: typecheck
 // page: stage: typecheck
+// response: stage: typecheck
 // fetch: stage: typecheck
 // consume: stage: typecheck
 // die: stage: typecheck
@@ -15,8 +16,10 @@
 type url = string
 struct page { url: url, body: string }
 
-// the response record and the demo urls list ride the merged ambient's
-// own (the opaque record, the two demo urls)
+// the opaque record and the demo page list are file-owned: the review
+// residue they once rode in the merged ambient retired, so the fetch
+// union's record and main's url list spell here
+struct response
 
 // the fetch/consume/die seams, file-owned since the ambient shed its dead
 // declarations: fetch and consume keep no answering native, so their bodies
@@ -88,9 +91,11 @@ fn with_retry(n: int, url: url) -> page | net_err {
   }
 }
 
-// main adds the ambient urls const (top-level values do not lower yet)
-// and the hosted map/reduce members, the sequential contract spelling
+// main adds the file's url list (top-level values do not lower yet, so
+// the list binds inside main) and the hosted map/reduce members, the
+// sequential contract spelling
 fn main() -> () | net_err {
+  const urls = ["https://ds.dev", "https://example.org"]
   const pages = fetch_all(urls).err((e: net_err) => die("all fetches failed"))
   print("total: ${str(pages.map((p) => p.body.len()).reduce(0, (a, b) => a + b))}")
 }

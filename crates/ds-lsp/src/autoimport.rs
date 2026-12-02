@@ -439,30 +439,27 @@ mod tests {
     }
 
     #[test]
-    fn the_std_members_table_carries_the_exported_members() {
-        // The tree's own members: the demo residue's four names, kinds
-        // and all — the table the composed candidate set reads.
+    fn the_std_members_table_reads_the_members_file_and_the_composed_faces() {
+        // The tree's own members' file: empty since the demo face
+        // left the members file, so the file half carries no
+        // rows — the
+        // table the composed candidate set reads.
         let members = exported_std_members(
             ds_stdlib::AMBIENT_CORE_SOURCE,
             ds_stdlib::STD_MEMBERS_SOURCE,
         );
-        let rows: Vec<(&str, DefKind)> = members
-            .iter()
-            .map(|member| (member.name.as_str(), member.kind))
-            .collect();
-        assert_eq!(rows, [
-            ("row", DefKind::TypeAlias),
-            ("config", DefKind::Struct),
-            ("response", DefKind::Struct),
-            ("urls", DefKind::Const),
-        ]);
+        assert!(
+            members.is_empty(),
+            "the members' file declares nothing: {}",
+            members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ")
+        );
         // The table the tier reads composes the members' file with the
-        // migrated face: every half's names ride it.
+        // migrated face: the composed half's names ride it.
         let names: Vec<&str> = std_members()
             .iter()
             .map(|member| member.name.as_str())
             .collect();
-        for name in ["urls", "parse_json"] {
+        for name in ["encoder", "parse_json"] {
             assert!(names.contains(&name), "`{name}` rides the table");
         }
     }

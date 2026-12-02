@@ -501,7 +501,7 @@ fn an_absent_entry_names_the_module_from_the_hit_path() {
 #[test]
 fn both_writers_record_the_dep_list_a_walk_resolves() {
     const IMPORT_MAIN: &str =
-        "import @std (println)\nimport @std (urls)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
+        "import @std (println)\nimport @std (datetime)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
     let cache = cache_dir("deps");
     let source = source_file("deps", IMPORT_MAIN);
 
@@ -599,7 +599,7 @@ fn both_writers_record_the_dep_list_a_walk_resolves() {
 #[test]
 fn a_bit_rotten_dep_prefix_is_not_reclaimed() {
     const IMPORT_MAIN: &str =
-        "import @std (println)\nimport @std (urls)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
+        "import @std (println)\nimport @std (datetime)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
     let cache = cache_dir("dsi-rot");
     let source = source_file("rot", IMPORT_MAIN);
 
@@ -653,7 +653,7 @@ fn a_bit_rotten_dep_prefix_is_not_reclaimed() {
 #[test]
 fn a_warm_walk_backfills_a_lost_dep_prefix() {
     const IMPORT_MAIN: &str =
-        "import @std (println)\nimport @std (urls)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
+        "import @std (println)\nimport @std (datetime)\n\nfn main() -> () {\n  println(\"7\")\n}\n";
     let cache = cache_dir("dsi-refill");
     let source = source_file("refill", IMPORT_MAIN);
 

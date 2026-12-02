@@ -98,15 +98,16 @@
 //! staying in the bindable vocabulary — the extern face: a two-word
 //! concat under a drawn case transform and the trimmed word, every call
 //! answered by the natives the consumer's own lowering wires by name —
-//! beside the migrated members' shapes: the `row` alias annotating a
-//! keyed map value, the `config` record constructing and reading
-//! through the presence-tag word (the port's presence drawn), and the
-//! `urls` list const embedding its elements over the list seam, its
-//! trip count the const's own two elements. A drawn refusal variant
-//! keeps the honest boundary in the set: `response`'s name binds in the
-//! import row while its value use keeps the local spelling's own
-//! contract refusal at lowering, the episode's compile refusing exactly
-//! once and never running. The parser-budget episode draws the chain
+//! beside the members file's shape classes spelled under episode-local
+//! names (the real members file shed its demo face): the
+//! `entry` alias annotating a keyed map value, the `session` record
+//! constructing and reading through the presence-tag word (the port's
+//! presence drawn), and the `seeds` list const embedding its elements
+//! over the list seam, its trip count the const's own two elements. A
+//! drawn refusal variant keeps the honest boundary in the set:
+//! `token`'s name binds in the import row while its value use keeps the
+//! local spelling's own contract refusal at lowering, the episode's
+//! compile refusing exactly once and never running. The parser-budget episode draws the chain
 //! and depth shapes at both sides of the parser's budgets: long type
 //! chains (a `?` postfix run, an `|`/`&` chain) written into a helper's
 //! parameter, return, and binding annotations beside near-budget
@@ -265,18 +266,18 @@ pub struct Drawn {
     /// a core-shaped ambient with the reserved package's linked extern
     /// face answering.
     pub std_graphs: u32,
-    /// The `row` alias's bindable shape drawn: a keyed map value
+    /// The alias's bindable shape drawn: a keyed map value
     /// annotated through the linked alias fact and read by length.
-    pub std_rows: u32,
-    /// The `config` record's bindable shape drawn: an optional-field
+    pub std_alias: u32,
+    /// The record's bindable shape drawn: an optional-field
     /// struct constructed through the linked struct fact, the port's
     /// presence drawn, and read through the presence-tag word.
-    pub std_configs: u32,
-    /// The `urls` const's bindable shape drawn: the plain-literal list
+    pub std_record: u32,
+    /// The const's bindable shape drawn: the plain-literal list
     /// fact embedding its elements over the list seam, iterated and
     /// read by length.
-    pub std_url_consts: u32,
-    /// The `response` member's honest boundary drawn: the opaque
+    pub std_const: u32,
+    /// The opaque member's honest boundary drawn: the bodiless struct's name binding while its value use keeps the
     /// bodiless struct's name binding while its value use keeps the
     /// contract refusal at lowering, the episode refusing exactly once
     /// and never running.
@@ -336,7 +337,7 @@ pub struct Program {
     /// beside the core, its declarations extracted into the linked
     /// surface's link facts.
     pub std_members: String,
-    /// Whether the @std episode drew the `response` value-use refusal:
+    /// Whether the @std episode drew the `token` value-use refusal:
     /// the opaque member's name binds while the value use keeps the
     /// contract refusal at lowering, the module refusing and never
     /// running.
@@ -423,8 +424,8 @@ const SHORTS: [&str; 4] = ["al", "be", "ga", "ox"];
 
 /// The @std episode's shrunk core: the ambient member a declaring
 /// compile registers ahead of its own source — the word-shaped atoms the
-/// linked signatures spell, the collection words the migrated members'
-/// bodies spell in (`row`'s map body, `urls`'s list body), and the extern
+/// linked signatures spell, the collection words the members file's
+/// shape classes spell in (the alias's map body, the const's list body), and the extern
 /// face the reserved package's surface serves (the episode's model of the
 /// landed split: the compiler-required face stays ambient while the
 /// members migrate into the package's own ds source, the extern face
@@ -448,21 +449,23 @@ const STD_CORE: &str = concat!(
     "pub extern fn list_len[t] (xs: list[t]) -> int\n",
 );
 
-/// The @std episode's model of the migrated members' source: the demo
-/// residue's spellings exactly as the reserved package's own members file
-/// carries them — the map alias, the optional-field record, the opaque
-/// bodiless struct, and the plain-literal list const — analyzed beside the
-/// core as the package's second member so the episode's linked surface
+/// The @std episode's model of the members' source: the link
+/// vocabulary's shape classes — the map alias, the optional-field
+/// record, the opaque bodiless struct, and the plain-literal list const
+/// — spelled under episode-local names (the reserved package's own
+/// members file shed its demo face, so the model keeps the
+/// shape coverage without mirroring its text), analyzed beside the core
+/// as the package's second member so the episode's linked surface
 /// extracts their link facts the same way the real exports carry them.
 /// Fixed, not drawn; the drawn programs stay in the bindable vocabulary.
 const STD_MEMBERS: &str = concat!(
-    "pub type row = map[string, string]\n",
+    "pub type entry = map[string, string]\n",
     "\n",
-    "pub struct config { host: string, port: int?, retries: int }\n",
+    "pub struct session { host: string, port: int?, retries: int }\n",
     "\n",
-    "pub struct response\n",
+    "pub struct token\n",
     "\n",
-    "pub const urls = [\"https://ds.dev\", \"https://example.org\"]\n",
+    "pub const seeds = [\"https://ds.dev\", \"https://example.org\"]\n",
 );
 
 /// The payload word kinds the linked-enum episode draws over: the
@@ -606,7 +609,7 @@ struct Gen<'a> {
     std_core: String,
     /// The @std episode's model of the migrated members' source.
     std_members: String,
-    /// Whether the @std episode drew the `response` value-use refusal.
+    /// Whether the @std episode drew the `token` value-use refusal.
     std_opaque: bool,
     /// The @std episode's consumer source, built by the episode.
     std_source: String,
@@ -1792,7 +1795,7 @@ impl Gen<'_> {
             },
             extra = match self.pub_variant {
                 PubVariant::Private => "import @olib (bump as quiet)\n",
-                PubVariant::Std => "pub import @std (row)\n",
+                PubVariant::Std => "pub import @std (entry)\n",
                 _ => "",
             },
             own = match self.pub_variant {
@@ -1839,17 +1842,17 @@ impl Gen<'_> {
     /// serving its externs and the migrated members through the linked
     /// surface carrying the std identity — the drawn selections staying
     /// in the bindable vocabulary (the extern face: a two-word concat
-    /// under a drawn case transform, and the trimmed word; the migrated
-    /// members: the `row` alias annotating a keyed map value, the
-    /// `config` record constructing and reading through the presence-tag
-    /// word with the port's presence drawn, and the `urls` const
-    /// embedding its elements over the list seam), every extern call
-    /// answered by the natives the consumer's own lowering wires by name.
-    /// A drawn refusal variant keeps the honest boundary in the set:
-    /// `response`'s name binds in the import row while its value use
-    /// keeps the local spelling's own contract refusal, the episode's
-    /// compile refusing exactly once and never running (the oracle
-    /// staying empty).
+    /// under a drawn case transform, and the trimmed word; the members
+    /// file's shape classes under episode-local names: the `entry` alias
+    /// annotating a keyed map value, the `session` record constructing
+    /// and reading through the presence-tag word with the port's
+    /// presence drawn, and the `seeds` const embedding its elements over
+    /// the list seam), every extern call answered by the natives the
+    /// consumer's own lowering wires by name. A drawn refusal variant
+    /// keeps the honest boundary in the set: `token`'s name binds in the
+    /// import row while its value use keeps the local spelling's own
+    /// contract refusal, the episode's compile refusing exactly once and
+    /// never running (the oracle staying empty).
     fn ep_std_graph(&mut self) {
         self.std_core = String::from(STD_CORE);
         self.std_members = String::from(STD_MEMBERS);
@@ -1877,14 +1880,14 @@ impl Gen<'_> {
         let mut body = String::new();
         let _ = writeln!(body, "  println({case_fn}(str_concat(\"{a}\", \"{b}\")))");
         let _ = writeln!(body, "  println(str_trim(\" {w2} \"))");
-        // the migrated members' bindable shapes: the alias annotates the
+        // the members' bindable shapes: the alias annotates the
         // keyed map value, the record constructs and reads through the
         // presence-tag word, the list const embeds over the list seam
-        let _ = writeln!(body, "  var rows: row = map[string, string]()");
+        let _ = writeln!(body, "  var rows: entry = map[string, string]()");
         let _ = writeln!(body, "  map_set(rows, \"{rk}\", \"{rv}\")");
         let _ = writeln!(
             body,
-            "  const cfg = config {{ host: \"{host}\", port: {}, retries: {retries} }}",
+            "  const cfg = session {{ host: \"{host}\", port: {}, retries: {retries} }}",
             if port_present { port.to_string() } else { "none".to_owned() }
         );
         let _ = writeln!(body, "  const port = cfg.port");
@@ -1893,21 +1896,21 @@ impl Gen<'_> {
         let _ = writeln!(body, "  }} else {{");
         let _ = writeln!(body, "    println(\"port ${{port}}\")");
         let _ = writeln!(body, "  }}");
-        let _ = writeln!(body, "  for u in urls {{");
+        let _ = writeln!(body, "  for u in seeds {{");
         let _ = writeln!(body, "    println(u)");
         let _ = writeln!(body, "  }}");
         let _ = writeln!(
             body,
-            "  println(\"${{map_len(rows)}} ${{list_len(urls)}} ${{cfg.host}} ${{cfg.retries}}\")"
+            "  println(\"${{map_len(rows)}} ${{list_len(seeds)}} ${{cfg.host}} ${{cfg.retries}}\")"
         );
         // the closer: a constant-string argument keeps the final tail
         // transfer count-free, so the heap-drain assert holds for this
         // root frame too
         let _ = writeln!(body, "  println(\"done\")");
         let mut import_row =
-            format!("import @std (str_concat, {case_fn}, str_trim, row, config, urls");
+            format!("import @std (str_concat, {case_fn}, str_trim, entry, session, seeds");
         if self.std_opaque {
-            import_row.push_str(", response");
+            import_row.push_str(", token");
         }
         import_row.push_str(")\n");
         let mut source = import_row;
@@ -1915,14 +1918,14 @@ impl Gen<'_> {
             // the opaque member's honest boundary: the name binds in the
             // import row while the value use keeps the contract
             // refusal, the local spelling's own pass-through spelling
-            source.push_str("\nfn pass(r: response) -> response {\n  r\n}\n");
+            source.push_str("\nfn pass(r: token) -> token {\n  r\n}\n");
         }
         let _ = write!(source, "\nfn main() -> () {{\n{body}}}\n");
         self.std_source = source;
         self.drawn.std_graphs += 1;
-        self.drawn.std_rows += 1;
-        self.drawn.std_configs += 1;
-        self.drawn.std_url_consts += 1;
+        self.drawn.std_alias += 1;
+        self.drawn.std_record += 1;
+        self.drawn.std_const += 1;
         if self.std_opaque {
             // the module refuses at lowering and never runs, so its
             // oracle stays empty — only the clean draws answer
@@ -2501,7 +2504,7 @@ fn std_surface(pkg: &ds_check::Analyzed, map: &HashMap<FileId, FileId>) -> Membe
         let sig = pkg.decls.fns.get(&def).map(|sig| rebase_sig(sig, map));
         entry(name, def, ForeignKind::Fn, sig, None, None);
     }
-    for name in ["row", "config", "response"] {
+    for name in ["entry", "session", "token"] {
         let def = pkg
             .package
             .lookup_type(name)
@@ -2509,17 +2512,17 @@ fn std_surface(pkg: &ds_check::Analyzed, map: &HashMap<FileId, FileId>) -> Membe
         let ty = facts.get(&def).cloned();
         entry(name, def, ForeignKind::Type, None, None, ty);
     }
-    let urls = pkg
+    let seeds = pkg
         .package
-        .lookup_value("urls")
+        .lookup_value("seeds")
         .expect("the members file declares the const");
     let value = pkg
         .decls
         .consts
-        .get(&urls)
+        .get(&seeds)
         .filter(|local| !local.mutable)
         .and_then(|local| ConstFact::of_expr(&local.init));
-    entry("urls", urls, ForeignKind::Binding, None, value, None);
+    entry("seeds", seeds, ForeignKind::Binding, None, value, None);
     MemberSurface {
         templates: Vec::new(),
         entries,
@@ -2699,7 +2702,7 @@ fn pub_chain(program: &Program) -> Option<PubChain> {
 /// then the declaring compile registers the same texts at fresh
 /// registry ids ahead of the episode's consumer — the core as the
 /// ambient member, the members file beside it — while the @std row
-/// binds through the linked surface over both. The drawn `response`
+/// binds through the linked surface over both. The drawn `token`
 /// refusal variant (the opaque member's name binding while its value
 /// use keeps the contract refusal) refuses at the consumer's own
 /// lowering — asserted at its seam — so a refusal answers `None` and
@@ -2782,7 +2785,7 @@ fn std_chain(program: &Program) -> Option<Module> {
             // consumer's own file exactly once
             assert_eq!(
                 span.file, std_id,
-                "the response value use refuses inside the std consumer"
+                "the token value use refuses inside the std consumer"
             );
             return None;
         },
@@ -2822,7 +2825,7 @@ fn std_chain(program: &Program) -> Option<Module> {
 /// linked surface serving the extern face beside the migrated members'
 /// shapes, run as its own module entry after the first. The conflict
 /// variant refuses at lowering and the drawn pub refusal variants and
-/// the drawn `response` value-use refusal refuse at their own compile
+/// the drawn `token` value-use refusal refuse at their own compile
 /// seams, none ever running.
 /// Returns the draw census for the mirror's coverage asserts.
 /// Drives one input through generation and the whole chain, the entry
@@ -3111,7 +3114,7 @@ pub fn exercise_program(program: Program) -> ProgramOutcome {
     let consumer = back;
     let Some(std_back) = std_chain(&program) else {
         // the drawn opaque refusal already asserted its seam (the
-        // `response` value use refusing the consumer's own lowering), so
+        // `token` value use refusing the consumer's own lowering), so
         // the input never runs
         return ProgramOutcome {
             drawn: program.drawn,

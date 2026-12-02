@@ -273,11 +273,11 @@ fn effects_nursery_rows_match_the_record() {
     let effects = corpus("effects_nursery.ds");
     // row-bearing definitions are the four functions plus the file's own
     // fetch/consume/die externs (the ambient shed its dead declarations,
-    // and the demo residue — the response record and the urls const —
-    // rides the merged ambient's own); the file's two type declarations
-    // carry none (the net failure taxonomy is the ambient's).
+    // and the file's own response record and url list stay
+    // declaration-only); the file's two type declarations carry none
+    // (the net failure taxonomy is the ambient's).
     assert_eq!(effects.defs().len(), 7);
-    assert_eq!(effects.def_count(), 9);
+    assert_eq!(effects.def_count(), 10);
     assert_eq!(effects.of_name("url"), None);
     assert_eq!(effects.of_name("page"), None);
     assert_eq!(row_of(&effects, "fetch_body").render(), "error");

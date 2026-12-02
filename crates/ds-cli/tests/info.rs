@@ -150,18 +150,20 @@ fn a_missing_or_empty_target_refuses() {
     fs::remove_dir_all(&root).expect("the scratch root removes");
 }
 
-/// The `.dsi` over the repo's own stdlib surface — the surface carrying
-/// `pub const urls`, whose bare-spelling line a DS1002 refusal would
-/// poison with every line behind it — re-parses clean through `ds check`:
-/// the document contract checked end to end.
+/// The `.dsi` over the repo's own stdlib surface re-parses clean through
+/// `ds check`: the document contract checked end to end. The
+/// initialized-const line the surface once carried (`pub const urls`,
+/// whose bare spelling a DS1002 refusal would have poisoned with every
+/// line behind it) left with the demo face, so the witness here is the
+/// full surface's own reparse.
 #[test]
 fn the_stdlib_surface_reparses_clean() {
     let stdlib = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../crates/ds-stdlib/src");
     let (ok, out, err) = ds_info(&stdlib);
     assert!(ok, "info succeeds (stderr: {err})");
     assert!(
-        out.contains("pub const urls = "),
-        "the initialized const spells its initializer: {out}"
+        out.contains("pub struct datetime"),
+        "the surface spells its declarations: {out}"
     );
     let root = temp("reparse");
     let surface = root.join("surface.dsi");

@@ -54,7 +54,7 @@ enum parse_error { bad_number(string), missing_field(string) }
 type entry = map[string, string]
 ```
 
-The ambient predeclares the fallible-read taxonomy — `io_err` and `net_err` as declaration-keyed enums whose cases are the failure classes (`io_err { not_found { path: string }, permission_denied { path: string }, already_exists { path: string }, timed_out, unexpected_eof, io_other { msg: string } }`, the path classes carrying the path they failed on and the OS message string riding the `*_other` floors alone), `parse_err` carrying its position payload, `utf8_err` one bare tag — beside `none`, the `json` family, and the `config` record the extraction example uses; redeclaring one is a duplicate-definition error.
+The ambient predeclares the fallible-read taxonomy — `io_err` and `net_err` as declaration-keyed enums whose cases are the failure classes (`io_err { not_found { path: string }, permission_denied { path: string }, already_exists { path: string }, timed_out, unexpected_eof, io_other { msg: string } }`, the path classes carrying the path they failed on and the OS message string riding the `*_other` floors alone), `parse_err` carrying its position payload, `utf8_err` one bare tag — beside `none` and the `json` family; redeclaring one is a duplicate-definition error.
 
 Construction is fixed per declaration: structs brace form only, enum cases call form only, unit tags bare, cross-spellings checker errors, and struct braces support punning.
 
@@ -206,6 +206,8 @@ Expected failures are union members of return types: storable data, one predicte
 ```ts
 enum parse_error { bad_number(string), missing_field(string) }
 
+struct config { host: string, port: int?, retries: int }   // the extraction example's own record
+
 fn parse_config(text: string) -> config | parse_error { config { host: text, port: none, retries: 3 } }
 fn load_config(path: string) -> config | io_err | parse_error {
   const text = read_file(path)?          // non-members of config return early
@@ -222,6 +224,8 @@ Every path-face spelling answers the union: `read_file(path)` `string | io_err`,
 
 ```ts
 enum parse_error { bad_number(string), missing_field(string) }
+
+struct config { host: string, port: int?, retries: int }   // the extraction example's own record
 
 fn parse_config(text: string) -> config | parse_error { config { host: text, port: none, retries: 3 } }
 fn load_config(path: string) -> config | io_err | parse_error {
@@ -542,7 +546,7 @@ for row in rows {
 }
 ```
 
-`ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (the ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, and the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, and a union body among them), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021). `@std` is itself a package split between the shrunk core and the members moved into its own ds source (the json face, the demo residue, and the bodied PRNG and fork-join seams); the collection member tier, the string face, the format family, the zero-copy view, the race triple, and the ordering pair are the core's own member tiers: a package compile whose graph declares the dep registers the shrunk core and binds the linked face through its `@std` imports, while every entry session — `ds run`, `ds check`, `ds dev`, the REPL, and the LSP — composes the merged ambient, the one reading where every migrated name (`config` included, the extraction example above) resolves bare and `import @std (...)` binds the ambient's own defs. `ds run`/`ds build` resolve the default bundle ahead of the compile either way; the csv row above refuses at the import itself in every front end, naming the member the bundle does not carry.
+`ds run` folds an entry file's top-level statements into a synthesized `main`; `ds build` records the declared imports into the link table; an `@std` import's selections validate against the exported surface. A linked import binds callables, plain-literal consts, flat struct types over the link vocabulary (the ambient scalar and `bytes` words, the list/map/optional containers and positional tuples over it, and the member's own linked or re-exported types, a partial case-subset union field included), non-generic enums and aliases (a body over the same vocabulary, an alias chain, and a union body among them), and bodiless structs, seeding the consumer's tag table; a computed or mutable const, a deeper foreign type, a trait member, an impl body, and a generic or defaulted function refuse as the unbindable shape (DS4021). `@std` is itself a package split between the shrunk core and the members moved into its own ds source (the json face and the bodied PRNG and fork-join seams; the demo face that first migrated there retired 2026-12-02); the collection member tier, the string face, the format family, the zero-copy view, the race triple, and the ordering pair are the core's own member tiers: a package compile whose graph declares the dep registers the shrunk core and binds the linked face through its `@std` imports, while every entry session — `ds run`, `ds check`, `ds dev`, the REPL, and the LSP — composes the merged ambient, the one reading where every migrated name resolves bare and `import @std (...)` binds the ambient's own defs (the extraction example's `config` being the example's own declaration now). `ds run`/`ds build` resolve the default bundle ahead of the compile either way; the csv row above refuses at the import itself in every front end, naming the member the bundle does not carry.
 
 `ds repl` appends declarations as their own blocks and folds statements into a REPL-owned `main`, each submission printing the value, its inferred type, and its effect row. The frame parks between submissions and resumes at the new statement, so prior statements run once; a trapping line rolls back without committing, its deinit-carrying bindings firing once on the drain. `:drop <name>` fires one live binding's deinit, `:reset` clears the session, `:quit` leaves.
 

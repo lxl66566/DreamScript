@@ -2,6 +2,7 @@
 // purpose: config parser exercising enum-minted cases, set-typed errors, is-narrowing, bare return, ?, .err, structural ==
 // items:
 // cfg_err: stage: typecheck
+// config: stage: typecheck
 // log: stage: typecheck
 // default_config: stage: typecheck
 // get: stage: typecheck
@@ -23,8 +24,9 @@ enum cfg_err {
   bad_port { got: int }
 }
 
-// the config record rides the merged ambient's own (host, the optional
-// port, the retry budget)
+// the config record is the file's own (host, the optional port, the
+// retry budget): the merged ambient stopped carrying the demo face
+struct config { host: string, port: int?, retries: int }
 
 // the config fallback's seams, file-owned since the ambient shed its dead
 // declarations (no native answers these callees; the uses keep their

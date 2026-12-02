@@ -240,26 +240,11 @@ fn auto_import_serves_the_session_registration_like_the_run_path() {
         session.diagnostics(file).expect("the pass runs").is_empty(),
         "the face's row validates against the session namespace"
     );
-    // The data-shaped members stay link-bound: the tier offers them
-    // as their own items behind a typed prefix, the edit the import
-    // row a declaring graph's link pass binds.
-    let file = open(
-        &mut session,
-        "d.ds",
-        "fn probe_urls() -> list[string] {\n  url\n}\n",
-    );
-    let items = session.completion(file, 1, 5).expect("the pass runs");
-    let item = items
-        .iter()
-        .find(|item| item.label == "urls")
-        .expect("the members' table offers the link-bound name");
-    assert_eq!(
-        item.additional_text_edits
-            .as_ref()
-            .expect("the offer imports")[0]
-            .new_text,
-        "import @std (urls)\n\n"
-    );
+    // The link-bound offer the demo residue's data shapes once drew
+    // is gone with the face: no data-shaped member remains in the
+    // reserved package, so a merged session's prefix answer lists the
+    // resolved scope alone (the next test pins the members' table over
+    // the core, where the composed faces still offer behind a row).
 }
 
 /// The core-shaped registration (a declaring graph's ambient) carries
@@ -275,33 +260,34 @@ fn auto_import_serves_the_session_registration_like_the_run_path() {
 fn auto_import_offers_the_std_members_over_the_core_ambient() {
     let mut session = Session::over_core_ambient();
     // The exact spelling is the widening's own case: over the core
-    // `row` is unknown bare, so the tier fires and offers the member.
-    let file = open(&mut session, "a.ds", "fn probe(x: row) -> int {\n  1\n}\n");
-    // The cursor sits right after `row` in the parameter's type.
-    let items = session.completion(file, 0, 15).expect("the pass runs");
+    // `encoder` is unknown bare, so the tier fires and offers the
+    // codec face's trait behind the typed prefix.
+    let file = open(&mut session, "a.ds", "fn probe(x: encode) -> int {\n  1\n}\n");
+    // The cursor sits right after `encode` in the parameter's type.
+    let items = session.completion(file, 0, 19).expect("the pass runs");
     let item = items
         .iter()
-        .find(|item| item.label == "row")
+        .find(|item| item.label == "encoder")
         .expect("the members' table offers the unknown name");
     let edits = item
         .additional_text_edits
         .as_ref()
         .expect("the offer imports");
-    assert_eq!(edits[0].new_text, "import @std (row)\n\n");
-    // The member's own kind rides the item: an alias renders through
-    // the protocol's struct kind.
-    assert_eq!(item.kind, Some(lsp::CompletionItemKind::STRUCT));
+    assert_eq!(edits[0].new_text, "import @std (encoder)\n\n");
+    // The member's own kind rides the item: a trait renders through
+    // the protocol's interface kind.
+    assert_eq!(item.kind, Some(lsp::CompletionItemKind::INTERFACE));
     // The value-namespace member joins at a bare-name position the
     // same way, its fresh row opening the document.
     let file = open(
         &mut session,
         "b.ds",
-        "fn probe() -> list[string] {\n  url\n}\n",
+        "fn probe(t: string) -> int {\n  json_as_i\n}\n",
     );
-    let items = session.completion(file, 1, 5).expect("the pass runs");
+    let items = session.completion(file, 1, 12).expect("the pass runs");
     let item = items
         .iter()
-        .find(|item| item.label == "urls")
+        .find(|item| item.label == "json_as_int")
         .expect("the value member offers");
     let edits = item
         .additional_text_edits
@@ -311,17 +297,17 @@ fn auto_import_offers_the_std_members_over_the_core_ambient() {
         edits[0].range,
         lsp::Range::new(lsp::Position::new(0, 0), lsp::Position::new(0, 0))
     );
-    assert_eq!(edits[0].new_text, "import @std (urls)\n\n");
+    assert_eq!(edits[0].new_text, "import @std (json_as_int)\n\n");
     // A row that already selects the member answers no edit: the
     // file imports it, the graph's link pass owning the binding.
     let file = open(
         &mut session,
         "c.ds",
-        "import @std (row)\n\nfn probe(x: row) -> int {\n  1\n}\n",
+        "import @std (encoder)\n\nfn probe(x: encoder) -> int {\n  1\n}\n",
     );
-    let items = session.completion(file, 2, 15).expect("the pass runs");
+    let items = session.completion(file, 2, 20).expect("the pass runs");
     assert!(
-        items.iter().all(|item| item.label != "row"),
+        items.iter().all(|item| item.label != "encoder"),
         "an already-selected member offers nothing: {items:?}"
     );
     // The json face's members ride the composed half.

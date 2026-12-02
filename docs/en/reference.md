@@ -1764,24 +1764,6 @@ pub trait encodes[d] { fn encode(self, doc: d) -> d }
 
 ### Structs
 
-#### `config`
-
-The config record: an optional port field beside plain ones.
-
-```ds
-pub struct config {
-  host: string
-  port: int?
-  retries: int
-}
-```
-
-- `host`: The host the record names.
-
-- `port`: The optional port; absent when the default serves.
-
-- `retries`: The retry budget beside the defaults.
-
 #### `datetime`
 
 The civil calendar parts; `weekday` is the ISO day, 1
@@ -1797,14 +1779,6 @@ pub struct datetime {
   second: int
   weekday: int
 }
-```
-
-#### `response`
-
-An opaque response value.
-
-```ds
-pub struct response { }
 ```
 
 ### Tags
@@ -1826,14 +1800,6 @@ The box's payload set: the whole failure taxonomy's union.
 
 ```ds
 pub type any_err = io_err | net_err | parse_err | utf8_err
-```
-
-#### `row`
-
-A text row: keyed lookup over strings.
-
-```ds
-pub type row = map[string, string]
 ```
 
 ### Functions
@@ -2075,16 +2041,6 @@ The UTC calendar parts for a unix-seconds word.
 
 ```ds
 pub fn utc_datetime(unix_seconds: int) -> datetime
-```
-
-### Values
-
-#### `urls`
-
-The nursery demo's fixed page list.
-
-```ds
-pub const urls = ["https://ds.dev", "https://example.org"]
 ```
 
 ### Impls

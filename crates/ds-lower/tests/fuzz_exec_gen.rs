@@ -30,12 +30,13 @@
 //! refusing the merged-ambient seam — and the @std declaration-graph
 //! legs: a second consumer compiling over a core-shaped ambient with
 //! the reserved package's linked surface answering through the `std`
-//! identity — the extern face beside the migrated members' bindable
-//! shapes (the map alias annotating a keyed map value, the optional-field
-//! record constructing and reading through the presence-tag word, the
-//! list const embedding its elements over the list seam) and the drawn
-//! refusal variant whose `response` value use still refuses at
-//! lowering) — and the parser-budget episode: long type
+//! identity — the extern face beside the members file's bindable
+//! shape classes under episode-local names (the map alias annotating a
+//! keyed map value, the optional-field record constructing and reading
+//! through the presence-tag word, the list const embedding its elements
+//! over the list seam) and the drawn refusal variant whose `token`
+//! value use still refuses at lowering) — and the parser-budget episode:
+//! long type
 //! chains (a `?` postfix run, an `|`/`&` chain) in a helper's
 //! parameter, return, and binding annotations beside near-budget typed
 //! lambda chains and paren nesting (checking clean, erasing at
@@ -118,9 +119,9 @@ fn generated_programs_answer_their_oracle() {
         total.pub_std_refusals += drawn.pub_std_refusals;
         total.std_graphs += drawn.std_graphs;
         total.cycles += drawn.cycles;
-        total.std_rows += drawn.std_rows;
-        total.std_configs += drawn.std_configs;
-        total.std_url_consts += drawn.std_url_consts;
+        total.std_alias += drawn.std_alias;
+        total.std_record += drawn.std_record;
+        total.std_const += drawn.std_const;
         total.std_opaque_refusals += drawn.std_opaque_refusals;
         total.type_chain_oks += drawn.type_chain_oks;
         total.type_chain_over += drawn.type_chain_over;
@@ -197,20 +198,20 @@ fn generated_programs_answer_their_oracle() {
     assert!(total.std_graphs > 0, "@std declaration graphs are drawn");
     assert!(total.cycles > 0, "cyclic graph shapes are drawn");
     assert!(
-        total.std_rows > 0,
-        "the `row` alias's keyed map value is drawn"
+        total.std_alias > 0,
+        "the alias's keyed map value is drawn"
     );
     assert!(
-        total.std_configs > 0,
-        "the `config` record's construction and presence read are drawn"
+        total.std_record > 0,
+        "the record's construction and presence read are drawn"
     );
     assert!(
-        total.std_url_consts > 0,
-        "the `urls` list const's element embed is drawn"
+        total.std_const > 0,
+        "the list const's element embed is drawn"
     );
     assert!(
         total.std_opaque_refusals > 0,
-        "the `response` value use's M3 contract refusal is drawn"
+        "the token value use's M3 contract refusal is drawn"
     );
     assert!(
         total.type_chain_oks > 0,

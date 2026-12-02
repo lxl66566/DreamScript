@@ -19,8 +19,9 @@ use ds_parse::{Ast, Item, ItemKind, parse};
 
 /// Ambient stdlib stubs for types_hybrid.ds: signatures only (extern), the
 /// stdlib owns the bodies. The failure taxonomy (io_err) mirrors the shared
-/// ambient's ownership of it; the config record rides the merged ambient's
-/// own, and the log/default_config/get externs are the corpus file's own.
+/// ambient's ownership of it; the config record is the corpus file's own
+/// (the merged ambient stopped carrying the demo face), and the
+/// log/default_config/get externs are the corpus file's own too.
 const TYPES_AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag float\n",
@@ -30,7 +31,6 @@ const TYPES_AMBIENT: &str = concat!(
     "pub trait Copyable { }\n",
     "pub struct list[t]\n",
     "pub struct map[k, v]\n",
-    "pub struct config { host: string, port: int?, retries: int }\n",
     "pub struct field { name: string, type: type, tag: string }\n",
     "pub extern fn fields (t: type) -> list[field]\n",
     "pub extern fn type_name (t: type) -> string\n",
@@ -135,10 +135,10 @@ const GENERICS_AMBIENT: &str = concat!(
     "pub extern fn type_name (t: type) -> string\n",
 );
 
-/// Ambient for pattern_dispatch: the primitives, println, the merged
-/// ambient's own config record the file's parse_config spellings ride,
-/// and the success-typed read_file against the ambient-owned failure
-/// taxonomy (the net cases feed the file's or-pattern demo).
+/// Ambient for pattern_dispatch: the primitives, println, the file's own
+/// config record its parse_config spellings ride, and the success-typed
+/// read_file against the ambient-owned failure taxonomy (the net cases
+/// feed the file's or-pattern demo).
 const PATTERN_DISPATCH_AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag string\n",
@@ -159,7 +159,6 @@ const PATTERN_DISPATCH_AMBIENT: &str = concat!(
     "  net_other { msg: string }\n",
     "}\n",
     "pub trait Copyable { }\n",
-    "pub struct config { host: string, port: int?, retries: int }\n",
     "pub extern fn read_file (path: string) -> string | io_err\n",
     "pub extern fn println (msg: string) -> ()\n",
 );
@@ -271,8 +270,8 @@ const MAPS_AMBIENT: &str = concat!(
     "impl[t] list[t] {\n  fn len (self) -> int\n}\n",
 );
 /// Ambient for extraction_family: the primitives, the collection member
-/// reads, the family's own extern spellings, and the ambient-owned
-/// config the b14 spellings extract over.
+/// reads, the family's own extern spellings, and the file's own config
+/// record the b14 spellings extract over.
 const EXTRACTION_AMBIENT: &str = concat!(
     "pub tag int\n",
     "pub tag string\n",
@@ -281,7 +280,6 @@ const EXTRACTION_AMBIENT: &str = concat!(
     "pub trait Copyable { }\n",
     "pub struct list[t]\n",
     "pub struct map[k, v]\n",
-    "pub struct config { host: string, port: int?, retries: int }\n",
     "pub extern fn println (msg: string) -> ()\n",
     "pub extern fn unwrap_or[t] (x: t?, y: t) -> t\n",
     "pub extern fn unwrap_or_else[t] (x: t?, f: fn() -> t) -> t\n",

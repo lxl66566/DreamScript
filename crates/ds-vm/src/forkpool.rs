@@ -193,8 +193,10 @@ impl BatchDoors {
         }
     }
 
-    /// Raises every cargo's shutdown bit: the host's shutdown interest
-    /// standing while the batch runs.
+    /// Raises every cargo's shutdown bit: the pump's only mid-batch
+    /// shutdown sources are the flag door's standing read and a
+    /// pre-dispatch wake — the reactor interest's wake is the
+    /// sequential drive's quanta observation and has no pump here.
     pub(crate) fn raise_shutdown_all(&self) {
         for bits in &self.bits {
             bits.shutdown.store(true, Ordering::Relaxed);

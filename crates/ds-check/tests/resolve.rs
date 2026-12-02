@@ -33,7 +33,6 @@ const AMBIENT: &str = concat!(
     "}\n",
     "pub struct list[t]\n",
     "pub struct map[k, v]\n",
-    "pub struct config { host: string, port: int?, retries: int }\n",
     "pub fn read_file(path: string) -> string { \"\" }\n",
     "pub fn parse_json(text: string) -> json { json_null }\n",
 );
@@ -1383,22 +1382,22 @@ fn a_linked_type_registers_before_selections_validate() {
 /// A linked zero-field struct binds through its empty word layout:
 /// an `pub struct x { }` fact carries no fields yet mints the def an
 /// annotation, a return position, and an empty construction answer
-/// exactly like a local declaration. The un-merge's first migrants' own
-/// wider shapes — the alias, the optional-field struct, the opaque
-/// bodiless struct, the list-initialized const — bind through the wider
-/// vocabulary the next test's rows pin; the e2e pins them end to end
-/// over the real surface.
+/// exactly like a local declaration. The wider linked shapes — the
+/// alias, the optional-field struct, the opaque bodiless struct, the
+/// list-initialized const — bind through the wider vocabulary the next
+/// test's rows pin; the CLI package suite's shapes leg pins them end to
+/// end over the real surface's surviving faces.
 #[test]
 fn a_linked_zero_field_struct_binds_through_its_empty_layout() {
     let mut files = Files::new();
     let source = concat!(
-        "import @std (response)\n",
+        "import @std (ticket)\n",
         "\n",
-        "pub fn make() -> response {\n",
-        "  response { }\n",
+        "pub fn make() -> ticket {\n",
+        "  ticket { }\n",
         "}\n",
         "\n",
-        "pub fn take(r: response) -> response {\n",
+        "pub fn take(r: ticket) -> ticket {\n",
         "  r\n",
         "}\n",
     );
@@ -1411,7 +1410,7 @@ fn a_linked_zero_field_struct_binds_through_its_empty_layout() {
         impls: Vec::new(),
         inherent: Vec::new(),
         entries: vec![ds_check::ForeignEntry {
-            name: "response".to_owned(),
+            name: "ticket".to_owned(),
             origin: None,
             vis: ds_check::Vis::Pub,
             kind: ds_check::ForeignKind::Type,
@@ -1448,25 +1447,25 @@ fn a_linked_zero_field_struct_binds_through_its_empty_layout() {
     let (&def, _) = package
         .foreign()
         .iter()
-        .find(|(_, entry)| entry.name == "response")
+        .find(|(_, entry)| entry.name == "ticket")
         .unwrap_or_else(|| panic!("the zero-field struct registers"));
     assert_eq!(package.def(def).kind, DefKind::Struct);
     let index = UseIndex::build(&resolutions);
-    let ret = span_in(source, file, "pub fn make() -> response {", 0, "response");
-    let brace_head = span_in(source, file, "  response { }", 0, "response");
-    let take_line = "pub fn take(r: response) -> response {";
-    let annotation = span_in(source, file, take_line, 0, "response");
+    let ret = span_in(source, file, "pub fn make() -> ticket {", 0, "ticket");
+    let brace_head = span_in(source, file, "  ticket { }", 0, "ticket");
+    let take_line = "pub fn take(r: ticket) -> ticket {";
+    let annotation = span_in(source, file, take_line, 0, "ticket");
     // the return spelling is the line's second occurrence: derive its span
     // from the line's own bounds
     let ctx = span_of(source, file, take_line, 0);
     let text = &source[ctx.start as usize..ctx.end as usize];
     let at = text
-        .rfind("response")
+        .rfind("ticket")
         .expect("the line carries two spellings");
     let take_ret = Span::new(
         file,
         ctx.start + u32::try_from(at).unwrap(),
-        ctx.start + u32::try_from(at + "response".len()).unwrap(),
+        ctx.start + u32::try_from(at + "ticket".len()).unwrap(),
     );
     assert_eq!(
         index.def_uses(def),
@@ -1488,9 +1487,9 @@ fn the_widened_link_shapes_bind_at_the_walk() {
         "pub tag int\n",
         "pub tag string\n",
         "pub struct map[k, v]\n",
-        "import @std (row, config, response, urls, ping, hollow)\n",
+        "import @std (entry, session, token, seeds, ping, hollow)\n",
         "\n",
-        "fn take(c: config, r: response) -> int {\n",
+        "fn take(c: session, r: token) -> int {\n",
         "  1\n",
         "}\n",
         "\n",
@@ -1498,15 +1497,15 @@ fn the_widened_link_shapes_bind_at_the_walk() {
         "  p\n",
         "}\n",
         "\n",
-        "fn keys() -> row {\n",
+        "fn keys() -> entry {\n",
         "  map[string, string]()\n",
         "}\n",
         "\n",
         "fn main() -> int {\n",
-        "  take(config { host: \"h\", port: 8080, retries: 1 }, response { })\n",
+        "  take(session { host: \"h\", port: 8080, retries: 1 }, token { })\n",
         "}\n",
         "\n",
-        "const seen = urls\n",
+        "const seen = seeds\n",
     );
     let file = files.add_source("t.ds", source);
     let ast = parse(&files, file).expect("the source parses");
@@ -1541,7 +1540,7 @@ fn the_widened_link_shapes_bind_at_the_walk() {
         inherent: Vec::new(),
         entries: vec![
             entry(
-                "row",
+                "entry",
                 Some(ds_check::TypeFact::Alias(Box::new(
                     ds_check::import::TypeWord::Map(
                         Box::new(ds_check::import::TypeWord::Scalar(
@@ -1555,7 +1554,7 @@ fn the_widened_link_shapes_bind_at_the_walk() {
                 None,
             ),
             entry(
-                "config",
+                "session",
                 Some(ds_check::TypeFact::Struct {
                     fields: vec![
                         ds_check::import::TypeField {
@@ -1584,7 +1583,7 @@ fn the_widened_link_shapes_bind_at_the_walk() {
                 }),
                 None,
             ),
-            entry("response", Some(ds_check::TypeFact::Opaque), None),
+            entry("token", Some(ds_check::TypeFact::Opaque), None),
             entry("ping", Some(ds_check::TypeFact::Tag), None),
             entry(
                 "hollow",
@@ -1595,7 +1594,7 @@ fn the_widened_link_shapes_bind_at_the_walk() {
                 None,
             ),
             entry(
-                "urls",
+                "seeds",
                 None,
                 Some(ds_check::ConstFact::List(vec![
                     ds_check::ConstFact::Str("https://ds.dev".to_owned()),
@@ -1625,31 +1624,31 @@ fn the_widened_link_shapes_bind_at_the_walk() {
             .unwrap_or_else(|| panic!("{name} registers"));
         package.def(def).kind
     };
-    assert_eq!(kind_of("row"), DefKind::TypeAlias);
-    assert_eq!(kind_of("config"), DefKind::Struct);
-    assert_eq!(kind_of("response"), DefKind::Struct);
-    assert_eq!(kind_of("urls"), DefKind::Const);
+    assert_eq!(kind_of("entry"), DefKind::TypeAlias);
+    assert_eq!(kind_of("session"), DefKind::Struct);
+    assert_eq!(kind_of("token"), DefKind::Struct);
+    assert_eq!(kind_of("seeds"), DefKind::Const);
     assert_eq!(kind_of("ping"), DefKind::Tag);
     assert_eq!(kind_of("hollow"), DefKind::Enum);
     let index = UseIndex::build(&resolutions);
-    let (&row_def, _) = package
+    let (&entry_def, _) = package
         .foreign()
         .iter()
-        .find(|(_, entry)| entry.name == "row")
-        .expect("row registers");
+        .find(|(_, entry)| entry.name == "entry")
+        .expect("the alias registers");
     assert_eq!(
-        index.def_uses(row_def),
-        [span_in(source, file, "fn keys() -> row {", 0, "row")],
+        index.def_uses(entry_def),
+        [span_in(source, file, "fn keys() -> entry {", 0, "entry")],
         "the alias's annotation resolves onto the alias def"
     );
-    let (&urls_def, _) = package
+    let (&seeds_def, _) = package
         .foreign()
         .iter()
-        .find(|(_, entry)| entry.name == "urls")
-        .expect("urls registers");
+        .find(|(_, entry)| entry.name == "seeds")
+        .expect("the const registers");
     assert_eq!(
-        index.def_uses(urls_def),
-        [span_in(source, file, "const seen = urls", 0, "urls")],
+        index.def_uses(seeds_def),
+        [span_in(source, file, "const seen = seeds", 0, "seeds")],
         "the list const's use resolves onto the const def"
     );
     let (&ping_def, _) = package

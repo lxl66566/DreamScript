@@ -6492,15 +6492,14 @@ fn a_declared_std_dep_serves_the_default_install() {
 }
 
 /// The un-merge's reading switch: a graph declaring the @std dep
-/// compiles over the shrunk ambient core (the demo residue's names gone
-/// from its namespace — a bare use is an unknown name), the extern face
-/// still binds through the linked surface, and the migrated shapes bind
-/// through the widened link vocabulary — the map alias annotates and
-/// constructs, the optional-field record constructs and reads through
-/// the presence-tag word, the list-literal const embeds its elements
-/// over the same `list_new`/`list_push` seam a local literal lowers
-/// through, and the opaque bodiless struct binds its name in the type
-/// namespace while every value use keeps the local spelling's own
+/// compiles over the shrunk ambient core (the demo face's names gone
+/// from every namespace since the face left the members file — a bare
+/// use is an unknown name), the
+/// extern face still binds through the linked surface, and the linked
+/// shapes bind through the widened link vocabulary — the failure-taxonomy
+/// alias annotates a taxonomy value, the datetime record constructs and
+/// reads, the box tag constructs through its static member and narrows,
+/// and a file-owned bodiless struct keeps the local spelling's own
 /// contract refusal (no construction lowers, no witness exists).
 #[test]
 fn a_declared_std_dep_compiles_over_the_shrunk_core() {
@@ -6528,28 +6527,24 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         "the ambient band's member answers over the core"
     );
 
-    // the migrated residue binds through the linked surface: the alias
-    // annotates a map construction, the optional-field record constructs
-    // and narrows, the list const embeds, and the opaque selection binds
-    // (its name resolving is the pin — the pre-widening vocabulary
-    // refused the selection itself at the walk)
+    // the linked shapes bind through the linked surface: the taxonomy
+    // alias annotates a taxonomy value, the datetime record constructs
+    // and reads through its linked constructor, the box tag constructs
+    // through its static member and narrows (the pre-widening vocabulary
+    // refused the selection itself at the walk; the pin survives on the
+    // faces the reserved package still carries)
     let residue = concat!(
-        "import @std (row, config, response, urls)\n",
+        "import @std (any_err, datetime, box_err, utc_datetime)\n",
         "\n",
         "fn main() -> () {\n",
-        "  var rows: row = map[string, string]()\n",
-        "  rows.set(\"a\", \"1\")\n",
-        "  const c = config { host: \"localhost\", port: 8080, retries: 3 }\n",
-        "  const port = c.port\n",
-        "  if port is none {\n",
-        "    println(\"no port\")\n",
-        "  } else {\n",
-        "    println(\"port ${port}\")\n",
+        "  var last: any_err = io_err::unexpected_eof\n",
+        "  const t = utc_datetime(0)\n",
+        "  println(\"year ${t.year}\")\n",
+        "  const boxed = box_err.of(last, \"unreadable\")\n",
+        "  if boxed is box_err {\n",
+        "    println(\"boxed ${boxed.msg}\")\n",
         "  }\n",
-        "  for u in urls {\n",
-        "    println(u)\n",
-        "  }\n",
-        "  println(\"${c.host} ${c.retries} ${rows.len()} ${urls.len()}\")\n",
+        "  println(\"done\")\n",
         "}\n",
     );
     let root = write_root(
@@ -6564,14 +6559,8 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         ok,
         "the migrated residue binds through the link (stderr: {err})"
     );
-    let expected = concat!(
-        "port 8080\n",
-        "https://ds.dev\n",
-        "https://example.org\n",
-        "localhost 3 1 2\n",
-        "",
-    );
-    assert_eq!(out, expected, "the four migrated shapes answer end to end");
+    let expected = concat!("year 1970\nboxed unreadable\ndone\n", "");
+    assert_eq!(out, expected, "the linked shapes answer end to end");
 
     // the warm run: the debug observable proves the warm serve — the
     // root and the @std member's dsmods read from disk — where
@@ -6582,7 +6571,7 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
     // prefix (the composed prefix serves a dsmod miss's compile and
     // `ds info`'s file target, the dep `.dsi` only the `ds lsp` hover)
     let (ok, warm, warm_err) = ds_both_debug(&cache, &["run", "--print-result", entry]);
-    assert!(ok, "the warm residue run exits 0 (stderr: {warm_err})");
+    assert!(ok, "the warm shapes run exits 0 (stderr: {warm_err})");
     assert_eq!(warm, expected, "the warm run answers the same bytes");
     assert!(
         warm_err.contains("ds run cache: hit"),
@@ -6600,16 +6589,16 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         "the warm run compiles nothing in-process: {warm_err}"
     );
 
-    // the opaque shape's honest boundary: the name binds, but every
-    // value use keeps the local spelling's own contract refusal —
+    // the bodiless shape's honest boundary: the file-owned record's
+    // every value use keeps the local spelling's own contract refusal —
     // the parameter spelling here, the construction spelling below
     let root = write_root(
         &work,
         &std_root_manifest(&ver, &std_id.to_string()),
         concat!(
-            "import @std (response)\n",
+            "struct ticket\n",
             "\n",
-            "fn pass(r: response) -> response {\n",
+            "fn pass(r: ticket) -> ticket {\n",
             "  r\n",
             "}\n",
             "\n",
@@ -6636,10 +6625,10 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         &work,
         &std_root_manifest(&ver, &std_id.to_string()),
         concat!(
-            "import @std (response)\n",
+            "struct ticket\n",
             "\n",
             "fn main() -> int {\n",
-            "  const r = response { }\n",
+            "  const r = ticket { }\n",
             "  0\n",
             "}\n",
         ),
@@ -6654,10 +6643,9 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
         "the checker accepted the construction; the lowerer owns the refusal (stderr: {err})"
     );
 
-    // the shrunk core really is the declaring graph's ambient: the demo
-    // residue's names are unknown bare (their @std selections bind —
-    // this test's residue leg — but a use without the import row never
-    // resolves)
+    // the shrunk core really is the declaring graph's ambient: the
+    // demo face's names are unknown bare (the face left the bundle, so
+    // not even an @std selection binds them — a use never resolves)
     let root = write_root(
         &work,
         &std_root_manifest(&ver, &std_id.to_string()),
@@ -6711,19 +6699,17 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     fs::write(
         &script,
         concat!(
-            "import @std (row, config, response)\n",
+            "import @std (any_err, datetime, box_err, utc_datetime)\n",
             "\n",
             "fn main() -> () {\n",
-            "  var rows: row = map[string, string]()\n",
-            "  rows.set(\"a\", \"1\")\n",
-            "  const c = config { host: \"localhost\", port: 8080, retries: 3 }\n",
-            "  const port = c.port\n",
-            "  if port is none {\n",
-            "    println(\"no port\")\n",
-            "  } else {\n",
-            "    println(\"port ${port}\")\n",
+            "  var last: any_err = io_err::unexpected_eof\n",
+            "  const t = utc_datetime(0)\n",
+            "  println(\"year ${t.year}\")\n",
+            "  const boxed = box_err.of(last, \"unreadable\")\n",
+            "  if boxed is box_err {\n",
+            "    println(\"boxed ${boxed.msg}\")\n",
             "  }\n",
-            "  println(\"${c.host} ${c.retries} ${rows.len()}\")\n",
+            "  println(\"done\")\n",
             "}\n",
         ),
     )
@@ -6731,44 +6717,15 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     let entry = script.to_str().expect("temp path is UTF-8");
     let cache = work.join("cache");
 
-    // the migrated type shapes bind the ambient's own defs over the
-    // implicit resolution, answering exactly the declaring-graph bytes
+    // the linked shapes bind the ambient's own defs over the implicit
+    // resolution, answering exactly the declaring-graph bytes
     let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
     assert!(
         ok,
         "the implicit-resolution script run exits 0 (stderr: {err})"
     );
-    let expected = concat!("port 8080\n", "localhost 3 1\n", "");
-    assert_eq!(out, expected, "the migrated shapes answer end to end");
-
-    // the ambient const's honest boundary: the name resolves bare under
-    // the merged ambient, and a value use refuses at lowering
-    // (the ambient's data values never lower)
-    let urls_script = script_dir.join("urls.ds");
-    fs::write(
-        &urls_script,
-        concat!(
-            "import @std (urls)\n",
-            "\n",
-            "fn main() -> () {\n",
-            "  for u in urls {\n",
-            "    println(u)\n",
-            "  }\n",
-            "}\n",
-        ),
-    )
-    .expect("the urls script writes");
-    let (ok, urls_out, urls_err) = ds_env(&cache, None, &[
-        "run",
-        "--print-result",
-        urls_script.to_str().expect("temp path is UTF-8"),
-    ]);
-    assert!(!ok, "the ambient const's value use refuses");
-    assert_eq!(urls_out, "");
-    assert!(
-        urls_err.contains("outside the M3 lowering contract"),
-        "the refusal is the lowering contract's own (stderr: {urls_err})"
-    );
+    let expected = concat!("year 1970\nboxed unreadable\ndone\n", "");
+    assert_eq!(out, expected, "the linked shapes answer end to end");
 
     // the warm run serves the root and the @std dep member from the
     // cached artifacts, answering byte-identically
@@ -6776,16 +6733,15 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
     assert!(ok, "the warm script run exits 0 (stderr: {err})");
     assert_eq!(warm, expected, "the warm run answers the same bytes");
 
-    // the opaque shape's honest boundary: the name binds through the
-    // link, but every value use keeps the local spelling's contract
-    // refusal
+    // the bodiless shape's honest boundary: the file-owned record's
+    // every value use keeps the local spelling's contract refusal
     let opq = script_dir.join("opq.ds");
     fs::write(
         &opq,
         concat!(
-            "import @std (response)\n",
+            "struct ticket\n",
             "\n",
-            "fn pass(r: response) -> response {\n",
+            "fn pass(r: ticket) -> ticket {\n",
             "  r\n",
             "}\n",
             "\n",
@@ -6852,23 +6808,21 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
 }
 
 /// A graph that does not declare the @std dep keeps the merged-ambient
-/// reading exactly as before the un-merge: the demo residue stays bare
-/// (a row-typed binding constructing through the map face, the config
-/// record), and an `@std` import's selections validate against the merged
-/// namespace (the opaque response names a merged declaration) — and the
-/// same source as a manifest-free script answers identically, the one
-/// composition serving both readings.
+/// reading exactly as before the un-merge: the migrated members stay
+/// bare (the datetime record constructing through its linked
+/// constructor, the failure taxonomy beside it), and an `@std` import's
+/// selections validate against the merged namespace (the datetime struct
+/// names a merged declaration) — and the same source as a manifest-free
+/// script answers identically, the one composition serving both readings.
 #[test]
 fn an_undeclaring_graph_keeps_the_merged_ambient_reading() {
     let work = temp_dir("std-merged");
     let source = concat!(
-        "import @std (response)\n",
+        "import @std (datetime, utc_datetime)\n",
         "\n",
         "fn main() -> () {\n",
-        "  const cfg = config { host: \"localhost\", port: 8080, retries: 3 }\n",
-        "  var rows: row = map[string, string]()\n",
-        "  rows.set(\"a\", \"1\")\n",
-        "  println(\"${cfg.host} ${cfg.retries} ${rows.len()}\")\n",
+        "  const t = utc_datetime(0)\n",
+        "  println(\"epoch ${t.year}\")\n",
         "}\n",
     );
     let root = write_root(&work, "name = \"app\"\nversion = \"0.1.0\"\n", source);
@@ -6878,10 +6832,10 @@ fn an_undeclaring_graph_keeps_the_merged_ambient_reading() {
 
     let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
     assert!(ok, "the merged-reading package run exits 0 (stderr: {err})");
-    let expected = "localhost 3 1\n";
+    let expected = "epoch 1970\n";
     assert_eq!(
         out, expected,
-        "the demo residue answers bare through the merged ambient"
+        "the migrated members answer bare through the merged ambient"
     );
 
     // the same source as a plain script (no manifest beside it) takes
@@ -6978,8 +6932,9 @@ fn a_std_demand_above_the_tree_s_offering_refuses() {
 /// `json | parse_err` binds through the shared identity (the same
 /// declaration by construction), a signature naming the ambient's own
 /// `file_handle` bare binds the shared def (the handle's fact crossing
-/// beside its close hook), and the migrated demo residue binds
-/// through the widened vocabulary (the shrunk-core test's residue leg).
+/// beside its close hook), and the linked surface's alias and record
+/// shapes bind through the widened vocabulary (the shrunk-core test's
+/// shapes leg).
 #[test]
 fn the_std_linked_surface_tiers_refuse() {
     let work = temp_dir("std-tiers");
