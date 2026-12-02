@@ -1,0 +1,95 @@
+use super::*;
+
+/// Every module's rows are one-to-one with their reserved indices, in index order, with unique
+/// names.
+#[test]
+fn the_rows_are_dense_and_unique() {
+    for module in [
+        NativeModule::Builtin,
+        NativeModule::Platform,
+        NativeModule::Comptime,
+    ] {
+        let table: Vec<&Native> = rows(module).collect();
+        assert!(!table.is_empty(), "{module:?} carries rows");
+        for pair in table.windows(2) {
+            assert!(
+                pair[0].index < pair[1].index,
+                "{} and {} are not in index order",
+                pair[0].name,
+                pair[1].name
+            );
+        }
+        for row in &table {
+            assert_eq!(
+                table.iter().filter(|other| other.name == row.name).count(),
+                1,
+                "{} is tabled once",
+                row.name
+            );
+            // a lowered name resolves onto its row; an installed-only
+            // one never does, so the lowering cannot route a splice
+            match row.routing {
+                NativeRouting::Lowered => {
+                    let found = lookup(row.name).expect("a lowered row resolves");
+                    assert_eq!(found.index, row.index, "{}'s index", row.name);
+                },
+                NativeRouting::Installed => {
+                    assert!(lookup(row.name).is_none(), "{} stays unrouted", row.name);
+                },
+            }
+        }
+    }
+    // the platform rows are the whole fixed run, densely indexed: an
+    // op outside it would be unservable, a gap inside it unaddressable
+    let platform: Vec<&Native> = rows(NativeModule::Platform).collect();
+    assert_eq!(platform.len(), OP_COUNT as usize);
+    for (at, row) in platform.iter().enumerate() {
+        assert_eq!(row.index as usize, at, "{}'s op index", row.name);
+    }
+}
+
+/// The generic rows address the builtin core alone, and no generic row shares its slot with a
+/// lowered row: the slot a CALLG site addresses must stay a trap.
+#[test]
+fn the_generic_rows_stay_on_reserved_builtin_slots() {
+    for row in GENERIC_NATIVES {
+        assert_eq!(row.module, NativeModule::Builtin, "{}'s surface", row.name);
+        let found = lookup_generic(row.name).expect("a generic row resolves");
+        assert_eq!(found.index, row.index, "{}'s index", row.name);
+        assert!(
+            rows(NativeModule::Builtin).all(|other| other.index != row.index),
+            "{}'s slot carries a monomorphic row",
+            row.name
+        );
+    }
+}
+
+/// A fallible row's failure word is its class's own: the io, net, and utf8 classes carry a
+/// message `Ref`, the parse reader and the deadline an inert number, and every fallible answer
+/// spans the two-word platform span.
+#[test]
+fn the_failure_words_match_their_classes() {
+    for row in NATIVES {
+        let (NativeShape::Fallible {
+            family,
+            fail_payload,
+            ..
+        }
+        | NativeShape::FallibleByResultType {
+            family,
+            fail_payload,
+        }) = row.shape
+        else {
+            continue;
+        };
+        let want = match family {
+            FailureClasses::Io
+            | FailureClasses::Net
+            | FailureClasses::Utf8
+            | FailureClasses::NetUtf8 => SlotType::Ref,
+            FailureClasses::Parse | FailureClasses::TimedOut => SlotType::I64,
+        };
+        assert_eq!(fail_payload, want, "{}'s failure word", row.name);
+        assert_eq!(row.shape.result_words(), 2, "{}'s span", row.name);
+    }
+}
