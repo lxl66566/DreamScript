@@ -1527,10 +1527,29 @@ impl Vm {
                         }
                         let resolved = match call_native(site) {
                             Some((table, index)) => Resolved::Native { table, index },
-                            None => self
+                            None => match self
                                 .resolve_site(pool, caller, &f.layout, pc.0, callee, nargs)
-                                .map_err(|e| (e, pc))?,
+                            {
+                                Ok(resolved) => resolved,
+                                // the shadow door covers the resolution
+                                // itself: a platform or bound callee names
+                                // no table on the worker (the snapshot
+                                // strips both), so the bounce hands the
+                                // whole resolution to the host — a
+                                // genuinely unknown callee traps there
+                                // identically
+                                Err(_e) if self.shadow_dispatch => {
+                                    return Ok(self.park_host_shadow(&active, pc));
+                                },
+                                Err(e) => return Err((e, pc)),
+                            },
                         };
+                        // the host-shadow bounce, before any staging or
+                        // commit: a worker-owned fiber runs only its own
+                        // code and the builtin core's pure natives
+                        if self.shadow_dispatch && self.shadow_bounce(&resolved) {
+                            return Ok(self.park_host_shadow(&active, pc));
+                        }
                         match resolved {
                             Resolved::Uop {
                                 version,
@@ -1737,9 +1756,22 @@ impl Vm {
                             pc = CodePc(0);
                             continue 'transfer;
                         }
-                        let resolved = self
-                            .resolve_site(pool, caller, &f.layout, pc.0, callee, nargs)
-                            .map_err(|e| (e, pc))?;
+                        let resolved =
+                            match self.resolve_site(pool, caller, &f.layout, pc.0, callee, nargs) {
+                                Ok(resolved) => resolved,
+                                // the shadow door covers the resolution
+                                // itself, exactly the CALL arm's
+                                Err(_e) if self.shadow_dispatch => {
+                                    return Ok(self.park_host_shadow(&active, pc));
+                                },
+                                Err(e) => return Err((e, pc)),
+                            };
+                        // the host-shadow bounce, before any staging or
+                        // commit: the tail site parks Preempted at the
+                        // transfer instruction and the host re-executes it
+                        if self.shadow_dispatch && self.shadow_bounce(&resolved) {
+                            return Ok(self.park_host_shadow(&active, pc));
+                        }
                         let result = match resolved {
                             Resolved::Uop {
                                 version,
@@ -2392,6 +2424,15 @@ impl Vm {
                             },
                             pc,
                         ))?;
+                        // the generic tier's arm of the host-shadow
+                        // bounce: the fork-join combinators' spawn phase
+                        // is a nursery seam, and the nursery seams belong
+                        // host-side on the multithread executor — the
+                        // shadow fiber parks Preempted at the dispatch and
+                        // the host runs the combinator whole
+                        if self.shadow_dispatch && crate::native::is_fork_join(module, func) {
+                            return Ok(self.park_host_shadow(&active, pc));
+                        }
                         // a fork-join combinator parks its call site; a
                         // teardown-hook drive must return to its driver,
                         // so the fork refuses before its spawn phase runs
@@ -2691,6 +2732,11 @@ impl Vm {
                             },
                             pc,
                         ))?;
+                        // this refusal is the tail arm's own shadow-door
+                        // half: a fork generic is the arm's only
+                        // host-shadow class and it refuses before its
+                        // spawn phase, every other generic being
+                        // worker-local code (pure bodies, hosted lambdas)
                         if crate::native::is_fork_join(module, func) {
                             return Err((Trap::TailForkJoin, pc));
                         }

@@ -385,6 +385,31 @@ pub(super) fn dynamic_facts(cache: &[Option<CallSite>], at: usize) -> &SiteFacts
 }
 
 impl Vm {
+    /// The host-shadow bounce's callee classification (the store-privacy
+    /// protocol's shadow door, E2's 2026-12-02 ruling): which resolutions
+    /// a worker-owned fiber may not run, parking the instruction
+    /// Preempted for the host to re-execute. A uop callee is the fiber's
+    /// own code — never a bounce; a native bounces when the dispatcher
+    /// intercepts it (the channel, timer, control and cell seams commit
+    /// waiters or mutate host tables) or when its table is not the
+    /// builtin core (the world/platform surface, or an embedder's own
+    /// module — the tables are the host's); a bound callee bounces (the
+    /// foreign call pins the fiber and runs on the host alone).
+    pub(super) fn shadow_bounce(&self, resolved: &Resolved) -> bool {
+        match resolved {
+            Resolved::Uop { .. } => false,
+            Resolved::Native { table, index } => {
+                let nf = &table[*index as usize];
+                (nf.control.is_some()
+                    || nf.channel.is_some()
+                    || nf.timer.is_some()
+                    || nf.cell.is_some())
+                    || !Arc::ptr_eq(table, &self.builtin_table)
+            },
+            Resolved::Bound { .. } => true,
+        }
+    }
+
     /// The current-table index a pool FuncRef's uop target resolves to for
     /// a caller running `caller_row`: the verbatim index unless the caller
     /// runs one of the target module's retiring rows and names its own

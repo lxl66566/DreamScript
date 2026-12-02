@@ -304,7 +304,7 @@ impl Vm {
         let limit = self.limit;
         let returns = youpipe::scope(|s| {
             s.pipe(cargos)
-                .map(|cargo| crate::forkpool::exec_cargo(cargo, drive, &code, limit))
+                .map(|cargo| crate::forkpool::exec_cargo(cargo, drive, &code, limit, false))
                 .collect()
         });
         // the homecoming's first half, in spawn order (the scoped collect
@@ -343,6 +343,75 @@ impl Vm {
         }
         frame.cursor = frame.children.len();
         true
+    }
+
+    /// The multithread executor's one-fiber ride on the worker pool (the
+    /// store-privacy protocol, E2's 2026-12-02 ruling): the child —
+    /// gate-checked Ready, its slot vacated — transfers to a dedicated
+    /// worker thread and drives there over the code snapshot. The
+    /// host-shadow bounce parks a host-owned seam Preempted at the
+    /// instruction, and the ride ends at the first one; the host
+    /// re-executes the instruction against its own state from here on.
+    /// A death home runs the fork-pool tails on the host — the kept
+    /// frames' death walk, the ledger write, the first-failure flag —
+    /// in the sequential drive's own order, and answers `None` (the
+    /// child is Dead, the sweep's walk below sees it). A bounce answers
+    /// the re-entry step: the fiber, back in its own host slot with its
+    /// host slot index kept (a `RefId` owner axis and a worker-local
+    /// channel's waiter row still name the fiber at home), entered at
+    /// its parked instruction.
+    fn ship_child_to_worker(
+        &mut self,
+        child: FiberId,
+        nursery: NurseryId,
+        joiner: Option<FiberId>,
+    ) -> Option<(Active, CodePc)> {
+        // the vacated slot must not hold the live context's words: a
+        // Ready child was never entered, so `current` can only name its
+        // id through a recycled slot, and the drive that recycled it
+        // released the context at its next switch
+        debug_assert!(!(self.ctx_live && self.current == child));
+        let fiber = std::mem::replace(&mut self.pool[child.index()], Fiber::empty(child));
+        let claims = std::mem::replace(&mut self.claims[child.index()], ClaimTable::new(child));
+        let cargo = crate::forkpool::ForkCargo {
+            fiber,
+            claims,
+            child,
+        };
+        let code = self.registry.code_snapshot();
+        let drive = crate::forkpool::next_drive_id();
+        let limit = self.limit;
+        self.worker_owned_drives += 1;
+        let ret = crate::forkpool::exec_cargo_on_thread(cargo, drive, &code, limit);
+        self.last_worker_thread = Some(ret.worker_thread);
+        // the homecoming's first half: the fiber back in its own slot
+        // with its ledger and its nursery link restored, before any
+        // count routes through the pool
+        let mut fiber = ret.fiber;
+        fiber.nursery = Some(nursery);
+        self.pool[child.index()] = fiber;
+        self.claims[child.index()] = ret.claims;
+        if let Some(outcome) = ret.outcome {
+            // the fork-pool tails, in the sequential drive's order:
+            // the death walk for the kept frames (a trapped child's
+            // hooks fire host-side, its payload words held back),
+            // the ledger write, and the first-failure flag
+            if self.pool[child.index()].state != FiberState::Dead {
+                let held = Self::payload_words(&outcome);
+                self.child_death_walk(child, &held, joiner);
+            }
+            if matches!(outcome, ChildOutcome::Trapped(_)) {
+                self.nurseries[nursery.index()].cancelled = true;
+                self.refresh_cancel_armed();
+            }
+            self.nurseries[nursery.index()].record(child, outcome);
+            None
+        } else {
+            // the bounce: the instruction Preempted with itself as
+            // the resume point; the host re-executes it now
+            debug_assert_eq!(self.pool[child.index()].state, FiberState::Preempted);
+            Some(self.switch_in(child, Value::Tag(PLATFORM_NONE)))
+        }
     }
 
     /// The `Ref` words a trapped outcome's cancel payload carries — the
@@ -485,6 +554,28 @@ impl Vm {
                                 self.trap_child(child, &trap);
                                 None
                             },
+                        }
+                    } else if self.multithread_executor
+                        && state == FiberState::Ready
+                        && !cancelled
+                        && crate::forkpool::poolable(&self.pool[child.index()])
+                    {
+                        // the multithread executor's ride: a first-entry
+                        // child whose whole entry segment is scalar (the
+                        // fork pool's own sendability gate) runs on a
+                        // worker thread once, whole-fiber ownership
+                        // transfer, and comes home at its first
+                        // host-owned seam — or at its death. The
+                        // sequential drive then takes it over entirely
+                        // (a ride is one per child; a bounced child is
+                        // Preempted, never Ready again).
+                        match self.ship_child_to_worker(
+                            child,
+                            frame.nursery,
+                            frame.joiner.map(|(fiber, _)| fiber),
+                        ) {
+                            Some(step) => Some(step),
+                            None => break,
                         }
                     } else {
                         Some(self.switch_in(child, Value::Tag(PLATFORM_NONE)))

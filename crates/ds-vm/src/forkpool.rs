@@ -71,12 +71,15 @@ pub(crate) struct ForkCargo {
 
 /// The cargo's homecoming: the fiber as the worker left it (Dead for a
 /// completed run, frames kept for a trapped one — the host runs the
-/// death walk), the ledger, and the outcome the worker's stub recorded.
+/// death walk, a Preempted one resumes at its parked instruction), the
+/// ledger, the outcome the worker's stub recorded, and the identity of
+/// the thread that drove the fiber (the ran-on-a-worker witness).
 pub(crate) struct ForkReturn {
     pub(crate) fiber: Fiber,
     pub(crate) claims: ClaimTable,
     pub(crate) child: FiberId,
     pub(crate) outcome: Option<ChildOutcome>,
+    pub(crate) worker_thread: std::thread::ThreadId,
 }
 
 /// Whether a fresh fork child may pool: its entry frame's whole segment
@@ -101,19 +104,46 @@ pub(crate) fn poolable(fiber: &Fiber) -> bool {
 /// sequential drive's inner loop minus the cancel flag (a pooled child
 /// has no siblings on the worker; a nested combinator's failure raises
 /// its own worker-local nursery's flag, never the stub's) — then stash
-/// and extract the cargo for the ride home.
+/// and extract the cargo for the ride home. `shadow` arms the
+/// host-shadow dispatcher mode: a multithread-executor cargo parks the
+/// host-owned seams Preempted for the host to re-execute instead of
+/// running them worker-side (the fork pool's cargos keep the purity
+/// contract, which needs no park).
 pub(crate) fn exec_cargo(
     cargo: ForkCargo,
     drive: u64,
     code: &CodeSnapshot,
     limit: usize,
+    shadow: bool,
 ) -> ForkReturn {
     WORKER_VM.with_borrow_mut(|slot| {
         if slot.as_ref().is_none_or(|(id, _)| *id != drive) {
             *slot = Some((drive, Vm::with_limit(code.to_registry(), limit)));
         }
         let vm = &mut slot.as_mut().expect("the slot was just keyed").1;
-        run_on_worker(vm, cargo)
+        run_on_worker(vm, cargo, shadow)
+    })
+}
+
+/// Runs one multithread-executor cargo on a dedicated worker thread and
+/// blocks the caller until the cargo comes home. Slice 1's single-cargo
+/// ride: youpipe's serial shortcut would run a one-item batch inline on
+/// the calling thread (no worker thread at all), so the ride owns its
+/// thread; the batch pump (the protocol's next element) replaces it with
+/// the pooled dispatch. A worker panic is a VM bug: it propagates to the
+/// caller exactly a youpipe task's does (`resume_panic`).
+pub(crate) fn exec_cargo_on_thread(
+    cargo: ForkCargo,
+    drive: u64,
+    code: &CodeSnapshot,
+    limit: usize,
+) -> ForkReturn {
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(move || exec_cargo(cargo, drive, code, limit, true));
+        match handle.join() {
+            Ok(ret) => ret,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     })
 }
 
@@ -122,8 +152,12 @@ pub(crate) fn exec_cargo(
 /// reuses the slot) and the nurseries to a fresh stub that takes the
 /// child's record; the fiber's nursery link is pointed at the stub — the
 /// host restores its own at reinsertion.
-fn run_on_worker(vm: &mut Vm, cargo: ForkCargo) -> ForkReturn {
+fn run_on_worker(vm: &mut Vm, cargo: ForkCargo, shadow: bool) -> ForkReturn {
     let child = cargo.child;
+    // the host-shadow dispatcher mode is per cargo run: the cached
+    // worker VM serves both cargo flavors on one thread, so the flag
+    // always states the cargo's own contract
+    vm.shadow_dispatch = shadow;
     while vm.pool.len() <= child.index() {
         let id = FiberId(u32::try_from(vm.pool.len()).expect("pool index fits u32"));
         vm.pool.push(Fiber::empty(id));
@@ -147,6 +181,10 @@ fn run_on_worker(vm: &mut Vm, cargo: ForkCargo) -> ForkReturn {
         }
         let (active, pc) = vm.switch_in(child, Value::Tag(crate::native::PLATFORM_NONE));
         match vm.execute_host_step::<false>(active, pc, usize::MAX) {
+            // the host-shadow bounce: every host-owned seam parks the
+            // instruction Preempted in shadow mode (nothing else parks),
+            // so the ride ends and the host re-executes the instruction
+            Ok(DriveOutcome::Yielded(_)) if shadow => break,
             // a quiet end: the fiber died (the loop's head sees Dead) or
             // parked at the host (the bounce back in, exactly the
             // sequential drive's re-entry)
@@ -177,11 +215,13 @@ fn run_on_worker(vm: &mut Vm, cargo: ForkCargo) -> ForkReturn {
     vm.host_release();
     let fiber = std::mem::replace(&mut vm.pool[child.index()], Fiber::empty(child));
     let claims = std::mem::replace(&mut vm.claims[child.index()], ClaimTable::new(child));
+    vm.shadow_dispatch = false;
     ForkReturn {
         fiber,
         claims,
         child,
         outcome,
+        worker_thread: std::thread::current().id(),
     }
 }
 

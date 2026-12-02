@@ -513,6 +513,31 @@ pub struct Vm {
     /// run that answers every fork sequentially through the gate's
     /// fallback reads zero).
     fork_pool_drives: usize,
+    /// The multithread-executor opt-in (the store-privacy protocol's
+    /// host door): off by default — the single-thread executor drives
+    /// every fiber — and when on, a nursery child that passes the
+    /// scalar-entry gate rides a worker thread once, bouncing home at
+    /// the first host-owned seam. The single-thread drive stays
+    /// byte-identical while this is off.
+    multithread_executor: bool,
+    /// How many nursery children this VM shipped to a worker under the
+    /// multithread-executor opt-in: the ride's non-vacuity witness,
+    /// the fork pool's own counter's twin.
+    worker_owned_drives: usize,
+    /// The thread that last drove a worker-owned fiber for this VM (the
+    /// ran-on-a-worker witness, the drive counter's identity half).
+    last_worker_thread: Option<std::thread::ThreadId>,
+    /// The builtin core native table's shared handle, captured at
+    /// construction: the host-shadow bounce's one cheap table test — a
+    /// native resolved from any other table is a world/platform (or an
+    /// embedder's) surface the host alone serves.
+    builtin_table: Arc<Vec<NativeFunction>>,
+    /// The dispatcher's host-shadow mode, set on a worker VM while it
+    /// drives a multithread-executor cargo: the CALL/CALLT/CALLG/CALLTG
+    /// arms park host-owned seams Preempted at the instruction instead
+    /// of running them (the store-privacy protocol's shadow door).
+    /// False on every host VM and every fork-pool cargo drive.
+    pub(crate) shadow_dispatch: bool,
     /// The installed reactor: `None`
     /// keeps the blocking natives — blocking semantics stay an
     /// embedder's platform choice, never a language fact. The box rides
@@ -651,6 +676,11 @@ impl Vm {
             crate::native::BUILTIN_MODULE,
             crate::native::builtin_module(),
         );
+        let builtin_table = Arc::clone(
+            registry
+                .native_table(crate::native::BUILTIN_MODULE)
+                .expect("the builtin module was just installed"),
+        );
         Self {
             registry,
             objects: Objects::new(FIBER_ROOT),
@@ -694,6 +724,11 @@ impl Vm {
             fuel: 0,
             fork_pool: false,
             fork_pool_drives: 0,
+            multithread_executor: false,
+            worker_owned_drives: 0,
+            last_worker_thread: None,
+            builtin_table,
+            shadow_dispatch: false,
             reactor: None,
             sched: SchedState::default(),
             shutdown: false,
@@ -724,6 +759,36 @@ impl Vm {
     /// trap, the pool's purity contract.
     pub fn enable_fork_pool(&mut self) {
         self.fork_pool = true;
+    }
+
+    /// How many nursery children this VM shipped to a worker under the
+    /// multithread-executor opt-in: the ride's non-vacuity witness (an
+    /// opt-in run whose every child rides the sequential drive through
+    /// the gate's fallback reads zero).
+    #[must_use]
+    pub fn worker_owned_drives(&self) -> usize {
+        self.worker_owned_drives
+    }
+
+    /// The thread that last drove a worker-owned fiber for this VM:
+    /// `None` before the first ride, and never the calling thread's own
+    /// id (the ride owns its thread).
+    #[must_use]
+    pub fn last_worker_thread(&self) -> Option<std::thread::ThreadId> {
+        self.last_worker_thread
+    }
+
+    /// Opts this VM's nursery drives into the multithread executor (the
+    /// store-privacy protocol, E2's 2026-12-02 ruling): a nursery child
+    /// that passes the scalar-entry gate (`forkpool::poolable`) rides a
+    /// worker thread once, whole-fiber ownership transfer, and comes
+    /// home at its first host-owned seam — the channel, timer, control
+    /// and cell natives, the platform natives, and bound callees park
+    /// the instruction Preempted on the worker and the host re-executes
+    /// it. Default off: the single-thread executor drives every fiber,
+    /// byte-identically, while the opt-in stands off.
+    pub fn enable_multithread_executor(&mut self) {
+        self.multithread_executor = true;
     }
 
     /// Opts this VM's completion-shaped net ops — `net_accept`, `net_recv`, `net_send`, and
@@ -1246,6 +1311,25 @@ impl Vm {
     /// Parks the running fiber at `resume_pc` (the instruction after the
     /// call that is switching): only the resume point is recorded; segment
     /// and call chain are untouched.
+    /// Parks the running fiber at `pc` Preempted with the instruction
+    /// itself as the resume point: the host-shadow bounce's park. The
+    /// dispatcher reached a host-owned seam on a worker (a channel,
+    /// timer, control, cell, or platform native, a bound callee, or a
+    /// resolution only the host's tables can answer) before any staging
+    /// or commit, so the cargo comes home and the host re-executes the
+    /// instruction against its own state — the breakpoint park's shape,
+    /// whose resume re-takes the parked pc.
+    fn park_host_shadow(&mut self, active: &Active, pc: CodePc) -> DriveOutcome {
+        let fiber = &mut self.pool[self.current.index()];
+        fiber.resume = Some(ResumePoint {
+            version: active.version,
+            func: active.func,
+            pc,
+        });
+        fiber.state = FiberState::Preempted;
+        DriveOutcome::Yielded(Value::Tag(PLATFORM_NONE))
+    }
+
     fn park_current(&mut self, active: &Active, resume_pc: CodePc) {
         let fiber = &mut self.pool[self.current.index()];
         fiber.resume = Some(ResumePoint {
