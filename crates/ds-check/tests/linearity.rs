@@ -1646,3 +1646,83 @@ fn a_per_instance_copys_block_fn_reads_its_expansions_records() {
     assert_eq!(diag.code.as_str(), "DS3001");
     assert_eq!(diag.message, "value `h` is no longer usable");
 }
+
+#[test]
+fn a_var_binding_copies_no_linear_borrow() {
+    // A `var` owns a fresh re-storable slot, so the initializer copies a
+    // borrowed `~Copyable` value out of its window. The plain alias
+    // convention covers a `const` binder alone; the mutable one refuses.
+    let source = format!("{PRELUDE}fn take(h: handle) -> int {{\n  var y = h\n  0\n}}\n");
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(
+        diag.message,
+        "value `h` is borrowed for this call; a `~Copyable` value cannot escape its window"
+    );
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+    assert_eq!(diag.labels[1].label, "borrowed here");
+}
+
+#[test]
+fn a_constant_alias_of_a_borrowed_linear_stays_legal() {
+    // The alias convention is the borrow-copy discipline: a `const`
+    // binder reads the owner's words, so no second claim anchors and the
+    // hook stays with the owning frame.
+    let source = format!("{PRELUDE}fn take(h: handle) -> int {{\n  const v = h\n  v.fd\n}}\n");
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
+#[test]
+fn a_constructor_element_copies_no_linear_borrow() {
+    // The tuple construction owns a fresh span per element, so a
+    // borrowed `~Copyable` element is the same copy the `var` slot
+    // refuses.
+    let source = format!("{PRELUDE}fn take(h: handle) -> int {{\n  const t = (h, 1)\n  0\n}}\n");
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(diag.labels[0].label, "escape of a borrowed value");
+}
+
+#[test]
+fn a_generic_borrowed_answer_refuses_a_linear_argument() {
+    // The generic body's walk reads the unconstrained variable as
+    // copyable, so only the site's solved type shows that the callee
+    // would copy the borrow out through its answer.
+    let source = format!(
+        "{PRELUDE}fn id[t](x: t) -> t {{ x }}\nfn go(p: string) -> int {{\n  const h = \
+         open_handle(p)\n  const g = id(h)\n  g.fd\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+    assert_eq!(
+        diag.labels[0].label,
+        "the borrow would escape the callee's window"
+    );
+    assert_eq!(diag.labels[1].label, "borrowed by the call");
+}
+
+#[test]
+fn a_consuming_generic_identity_transfers_the_claim() {
+    // A `move` parameter owns the value, so the same identity is legal:
+    // the callee's registration carries the claim and no second one
+    // anchors in the caller.
+    let source = format!(
+        "{PRELUDE}fn id[t](move x: t) -> t {{ x }}\nfn go(p: string) -> int {{\n  const h = \
+         open_handle(p)\n  const g = id(h)\n  g.fd\n}}\n"
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    // the caller hands `h` to the call, whose answer `g` owns the claim
+    // to its own scope end: one move, one drop
+    assert_eq!(lin.moves.len(), 1, "{:#?}", lin.moves);
+    assert_eq!(lin.drops.len(), 1, "{:#?}", lin.drops);
+}

@@ -8099,6 +8099,90 @@ fn an_origin_impl_shadows_a_third_party_impl() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// A dependent package's own inherent impl over a linked (non-ambient)
+/// type serves that package's own call sites: the middle package's body
+/// wins each member name it spells inside its own compile, the
+/// root-over-deps layering warning DS2052 names the origin's shadowed
+/// row, the origin's bodies keep their behavior in its own functions,
+/// and the origin's rows cross to the consumer beside the middle
+/// package's exported functions.
+#[test]
+fn a_dependent_package_impl_over_a_linked_type_serves_its_own_call_sites() {
+    let work = temp_dir("layer-dependent");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@base",
+        &[],
+        concat!(
+            "pub struct pair {\n",
+            "  a: int,\n",
+            "  b: int,\n",
+            "}\n",
+            "impl pair {\n",
+            "  fn size(self) -> int {\n",
+            "    self.a + self.b\n",
+            "  }\n",
+            "}\n",
+            "pub fn base(p: pair) -> int {\n",
+            "  p.size()\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@base"],
+        concat!(
+            "pub import @base (pair, base)\n",
+            "\n",
+            "impl pair {\n",
+            "  fn size(self) -> int {\n",
+            "    self.a * self.b\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "pub fn mid(p: pair) -> int {\n",
+            "  p.size()\n",
+            "}\n",
+        ),
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@base", "@mid"]), &[(
+        "app.ds",
+        concat!(
+            "import @base (pair, base)\n",
+            "import @mid (mid)\n",
+            "import @std/io (println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  const p = pair { a: 3, b: 4 }\n",
+            "  println(\"${base(p)} ${mid(p)} ${p.size()}\")\n",
+            "}\n",
+        ),
+    )]);
+    let (ok, out, err) = ds_env(&cache, None, &[
+        "run",
+        "--print-result",
+        root.join("app.ds").to_str().expect("UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the dependent's own impl compiles and the run stands (stderr: {err})"
+    );
+    assert_eq!(
+        out, "7 12 7\n",
+        "the middle package's body serves its own call site and the origin's rows serve the \
+         consumer"
+    );
+    assert!(
+        err.contains("DS2052") && err.contains("shadows") && err.contains("`size`"),
+        "the middle package's own impl wins the name with the layering warning: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// Two third-party impls of one trait over one head refuse the link
 /// naming both `name@version`: no package-identity layer separates
 /// them, so the link takes neither and the run refuses.

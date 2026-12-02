@@ -63,8 +63,8 @@ fn def(
 }
 
 /// The observer hook `res$deinit`: one borrowed `Ref` parameter (the
-/// dying value's span), printed through the platform console, its
-/// hand-off count balanced at the exit, answering a scalar word.
+/// dying value's span), printed through the platform console — the fire
+/// door spends the drive's hand-off — answering a scalar word.
 fn observer_deinit() -> FunctionDef {
     let mut hook = def(
         "res$deinit",
@@ -80,7 +80,6 @@ fn observer_deinit() -> FunctionDef {
                 nargs: 1,
             }
             .into(),
-            RcOp::Dec { src: 0 }.into(),
             Uop::Kconst { dst: 1, kidx: k(1) }.into(),
             Uop::Ret { src: 1 }.into(),
         ],

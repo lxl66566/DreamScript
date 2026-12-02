@@ -39,6 +39,32 @@ impl Vm {
         self.call_hosted_in(callee, args, None)
     }
 
+    /// Drives one synthesized `$deinit` hook for a fire or teardown door
+    /// and spends the drive's argument hand-off: [`Vm::call_hosted_in`]
+    /// acquires one count per `Ref` argument (a callee's placement owns
+    /// its parameters), while a hook's `self` is a borrow — the lowered
+    /// drop site stages the span and decs it after its own call — so the
+    /// door that owns the span releases the hand-off counts once the
+    /// hook returns, before its own edge counts drop. A trapped drive
+    /// keeps those counts with the kept frames, the trap path's
+    /// accounting.
+    pub(crate) fn call_hook_hosted(
+        &mut self,
+        row: VersionIdx,
+        callee: FuncRef,
+        args: &[Value],
+    ) -> Result<(), Trap> {
+        let driven = self.call_hosted_in(Value::Fn(callee), args, Some(row));
+        if driven.is_ok() {
+            for &arg in args {
+                if let Value::Ref(word) = arg {
+                    self.dec_ref(word)?;
+                }
+            }
+        }
+        driven.map(|_| ())
+    }
+
     /// The hosted call seam's owner-explicit half: the teardown pass
     /// names the dying frame's version row itself (the hook's owning
     /// frame may sit deep in the dying chain, not at its innermost entry),

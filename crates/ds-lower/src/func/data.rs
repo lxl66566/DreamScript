@@ -176,6 +176,14 @@ impl FnLower<'_, '_, '_> {
             // and re-armed at the field's own words by the literal's
             // registration.
             let claims = self.deinit_claims(v.ty, value_span)?;
+            if !claims.is_empty() {
+                self.refuse_unowned_claim(
+                    v.place.base,
+                    v.ty,
+                    value_span,
+                    "a deinit-carrying struct field from a borrow",
+                )?;
+            }
             if !claims.is_empty() && addrs.len() == field.width() {
                 self.transfer_claims(target.base + field.word, v.place.base, v.ty)?;
             }
@@ -340,6 +348,12 @@ impl FnLower<'_, '_, '_> {
         for (index, item) in items.iter().enumerate() {
             let field = &s.fields[index];
             let v = self.value(item)?;
+            self.refuse_unowned_claim(
+                v.place.base,
+                v.ty,
+                item.span(),
+                "a deinit-carrying tuple element from a borrow",
+            )?;
             let mut addrs = self.word_addrs(&v.place, v.ty)?;
             // A fn-typed element holds the closure Ref word: a proven
             // scalar fn value wraps into its static closure object, an

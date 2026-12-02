@@ -165,10 +165,7 @@ impl Vm {
         }
         self.teardown_drive = true;
         for (row, callee, words, release) in drives {
-            if self
-                .call_hosted_in(Value::Fn(callee), &words, Some(row))
-                .is_err()
-            {
+            if self.call_hook_hosted(row, callee, &words).is_err() {
                 break;
             }
             for word in &release {

@@ -1,22 +1,41 @@
-// purpose: the owning container over a deinit-carrying union value — a
-// guarded member keeps the construction's refusal: the box's hook fact
-// names one flat payload span, so a guarded union payload waits for the
-// box's own guarded round (the channel send's guarded stamp owns the
-// encoding). The union element crosses through a generic fn (the
-// call-position bracket spells single types alone).
+// purpose: the owning container over a deinit-carrying union value — the
+// member's claim rides the container as the guarded hook fact (one packed
+// tag word per union nesting level beside the member's argument window),
+// so the fire doors test the payload's tag word: the held member fires
+// once at the container's death and at the store's replaced value, the
+// error arm of the same type fires nothing, and the member read borrows.
+// The union element crosses through a generic fn (the call-position
+// bracket spells single types alone).
 
 struct handle: ~Copyable {
   id: int
   deinit { println("handle ${self.id} closed") }
 }
 
-fn boxit[t](x: t) -> box[t] {
+type outcome = handle | io_err
+
+fn boxit[t](move x: t) -> box[t] {
   box[t](x)
 }
 
 fn main() -> int {
-  const h: handle | io_err = handle { id: 1 }
+  const h: outcome = handle { id: 1 }
   const b = boxit(h)
   println("boxed")
+  const h2: outcome = handle { id: 2 }
+  b.set(h2)
+  println("set")
+  const seen = match b.get() {
+    handle { id } => id,
+    io_err::not_found { path } => 0 - 1,
+    io_err::permission_denied { path } => 0 - 2,
+    io_err::already_exists { path } => 0 - 3,
+    io_err::timed_out => 0 - 4,
+    io_err::unexpected_eof => 0 - 5,
+    io_err::io_other { msg } => 0 - 6,
+  }
+  println("read ${seen}")
+  const e: outcome = io_err::not_found(path: "gone")
+  const be = boxit(e)
   0
 }

@@ -387,12 +387,13 @@ impl Vm {
     /// after the payload span, so the last staged word decides the
     /// staging's shape — the mint point of the channel hook fact (code
     /// identity beside the buffer's edge counts; no count, no ledger
-    /// row). A guarded payload stages two guard words ahead of the
-    /// index: the member tag packed with the payload word holding the
-    /// union's tag, then the hook's argument window (offset plus width)
-    /// packed the same way — the fire doors test the tag word and stage
-    /// the hook's arguments from the member window. The stamp words
-    /// strip off the payload span the doors read.
+    /// row). A guarded payload stages its guard band ahead of the index:
+    /// one packed member word per union nesting level (the member tag
+    /// with the payload word holding it, outermost first), then the
+    /// window word packing the hook's argument window (offset plus width)
+    /// beside the band's member count — the fire doors test every level's
+    /// tag word and stage the hook's arguments from the innermost member's
+    /// window. The stamp words strip off the payload span the doors read.
     fn chan_hook_stamp(
         &mut self,
         mut payload: Vec<Value>,
@@ -419,13 +420,23 @@ impl Vm {
                 })
             },
             Value::Tag(tag) if tag == HOOK_STAMP_GUARDED => {
-                let idx = control_i64(&self.stack, fp, caller, usize::from(nargs) - 2)?;
-                let window = control_i64(&self.stack, fp, caller, usize::from(nargs) - 3)?;
-                let guard = control_i64(&self.stack, fp, caller, usize::from(nargs) - 4)?;
-                payload.pop();
-                payload.pop();
-                payload.pop();
-                payload.pop();
+                let window_at = usize::from(nargs)
+                    .checked_sub(3)
+                    .ok_or(Trap::UnknownObject { obj: 0 })?;
+                let window = control_i64(&self.stack, fp, caller, window_at)?;
+                let count = HookGuard::members_in(window).ok_or(Trap::UnknownObject { obj: 0 })?;
+                let band_at = window_at
+                    .checked_sub(count)
+                    .ok_or(Trap::UnknownObject { obj: 0 })?;
+                let idx = control_i64(&self.stack, fp, caller, window_at + 1)?;
+                // the band stages outermost first, directly after the payload
+                let mut members = Vec::with_capacity(count);
+                for level in band_at..window_at {
+                    members.push(control_i64(&self.stack, fp, caller, level)?);
+                }
+                for _ in 0..count + 3 {
+                    payload.pop();
+                }
                 let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
                 Some(ChanHook {
                     version,
@@ -434,7 +445,8 @@ impl Vm {
                     width: u8::try_from(payload.len())
                         .map_err(|_| Trap::UnknownObject { obj: 0 })?,
                     guard: Some(
-                        HookGuard::decode(guard, window).ok_or(Trap::UnknownObject { obj: 0 })?,
+                        HookGuard::decode(&members, window)
+                            .ok_or(Trap::UnknownObject { obj: 0 })?,
                     ),
                 })
             },
@@ -545,10 +557,10 @@ impl Vm {
                 continue;
             };
             self.teardown_drive = true;
-            let hook_result = self.call_hosted_in(
-                Value::Fn(FuncRef::new(fire.hook.module, fire.hook.func)),
+            let hook_result = self.call_hook_hosted(
+                fire.hook.version,
+                FuncRef::new(fire.hook.module, fire.hook.func),
                 args,
-                Some(fire.hook.version),
             );
             self.teardown_drive = false;
             hook_result?;

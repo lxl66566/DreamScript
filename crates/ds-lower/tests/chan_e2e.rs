@@ -11,6 +11,9 @@
 //! payload rides the guarded stamp — the payload's tag word naming the
 //! member at the fire doors, the hook staging the member's own words —
 //! so the error arm of the same channel type fires nothing at any door.
+//! A claim a second union guards stages one member word per nesting
+//! level and the doors test every level's tag word, so a nested union
+//! payload fires once on its member arm and never on either error arm.
 //! The standing seams keep their refusals (the list's element slot, the
 //! arena's slot).
 
@@ -79,6 +82,23 @@ const ATOMS: &str = concat!(
 /// The declared preamble plus one body.
 fn source(body: &str) -> String {
     format!("{ATOMS}{body}")
+}
+
+/// A payload whose member holds a union of its own: the member's claim
+/// crosses the outer union's tag word and the field union's.
+const NESTED: &str = concat!(
+    "struct pairing {\n",
+    "  inner: res | oops\n",
+    "}\n",
+    "\n",
+    "type nested = pairing | oops\n",
+    "\n",
+);
+
+/// The declared preamble plus the two-guard payload declarations and one
+/// body.
+fn nested(body: &str) -> String {
+    format!("{ATOMS}{NESTED}{body}")
 }
 
 /// Runs one source end to end: parse -> check -> lower -> install -> run,
@@ -248,6 +268,34 @@ fn main() -> int {
 "#,
         ),
         "dying 3\nsent\n",
+    );
+}
+
+/// A buffered payload whose span carries a `Ref` word: the fire door
+/// hands the hook its argument span, the synthesized `$deinit` borrows
+/// its `self`, so the door spends the drive's argument hand-off itself —
+/// the label string dies with the payload and the heap drains.
+#[test]
+fn a_ref_word_payload_fires_and_releases_its_label_at_the_buffered_death() {
+    acceptance(
+        "chan_ref_word_payload",
+        &source(
+            r#"
+struct wordy: ~Copyable {
+  label: string
+  deinit { println("wordy ${self.label}") }
+}
+
+fn main() -> int {
+  const ch = chan[wordy](1)
+  const w = wordy { label: "alpha" }
+  ch.send(w)
+  println("sent")
+  0
+}
+"#,
+        ),
+        "wordy alpha\nsent\n",
     );
 }
 
@@ -621,29 +669,175 @@ fn main() -> int {
 }
 
 /// A payload type whose member holds a nested union field claims under
-/// two guards — the outer member's tag and the field union's own — which
-/// the guarded stamp's one (tag, word) pair cannot name; the send
-/// refuses at the mint until the stamp's guard band generalizes.
+/// two guards — the outer member's tag and the field union's own — so
+/// the guarded stamp stages one member word per nesting level. The
+/// delivery still fires once at the receiver's death, every level's tag
+/// word tested at the fire.
 #[test]
-fn a_nested_union_payload_claim_refuses() {
-    refused(
-        &source(
+fn a_nested_union_payload_fires_once_at_the_receivers_death() {
+    acceptance(
+        "chan_nested_delivered",
+        &nested(
             r#"
-struct pairing {
-  inner: res | oops
-}
-
-type nested = pairing | oops
-
 fn main() -> int {
   const ch = chan[nested](1)
   const u: nested = pairing { inner: res { id: 4 } }
+  ch.send(u)
+  const got = ch.recv()
+  match got {
+    pairing { inner } => match inner {
+      res { id } => println("got ${id}")
+      oops { note } => println("inner oops ${note}")
+    }
+    oops { note } => println("outer oops ${note}")
+  }
+  0
+}
+"#,
+        ),
+        "got 4\nres 4 gone\n",
+    );
+}
+
+/// Either error arm of the two-guard payload fires nothing: the outer
+/// member's tag word and the inner union's own tag word are both
+/// tested at every door, and a miss on either releases the held counts
+/// alone. The outer arm never reaches the inner test and the inner arm
+/// misses the second level.
+#[test]
+fn a_nested_union_payloads_error_arms_fire_nothing() {
+    acceptance(
+        "chan_nested_outer_error",
+        &nested(
+            r#"
+fn main() -> int {
+  const ch = chan[nested](1)
+  const e: nested = oops { note: "boom" }
+  ch.send(e)
+  println("sent")
+  0
+}
+"#,
+        ),
+        "sent\n",
+    );
+    acceptance(
+        "chan_nested_inner_error",
+        &nested(
+            r#"
+fn main() -> int {
+  const ch = chan[nested](1)
+  const u: nested = pairing { inner: oops { note: "inner" } }
+  ch.send(u)
+  const got = ch.recv()
+  match got {
+    pairing { inner } => match inner {
+      res { id } => println("got ${id}")
+      oops { note } => println("inner oops ${note}")
+    }
+    oops { note } => println("outer oops ${note}")
+  }
+  0
+}
+"#,
+        ),
+        "inner oops inner\n",
+    );
+}
+
+/// A never-delivered two-guard element fires at the channel's own death:
+/// the buffer's fire door tests both levels and fires the member arm's
+/// hook once.
+#[test]
+fn a_never_delivered_nested_payload_fires_at_the_channels_death() {
+    acceptance(
+        "chan_nested_never_delivered",
+        &nested(
+            r#"
+fn main() -> int {
+  const ch = chan[nested](1)
+  const u: nested = pairing { inner: res { id: 3 } }
   ch.send(u)
   println("sent")
   0
 }
 "#,
         ),
-        "the hook fact's guarded stamp names one member tag",
+        "res 3 gone\nsent\n",
+    );
+}
+
+/// A parked sender carrying the two-guard payload, cut at the cancel:
+/// the lease sweep takes the entry and the teardown drive fires the kept
+/// fact once, both levels' tag words read on the queued span.
+#[test]
+fn a_cut_parked_sender_fires_the_nested_hook() {
+    let (vm, got) = run_source(
+        "chan_nested_cut_sender",
+        &nested(
+            r#"
+fn main() -> int | net_err {
+  const ch = chan[nested](0)
+  const joined = nursery {
+    spawn { cancel(timeout) }
+    spawn {
+      const h: nested = pairing { inner: res { id: 7 } }
+      ch.send(h)
+      0
+    }
+  }
+  println("joined ${list_len(joined)}")
+  0
+}
+"#,
+        ),
+    );
+    assert!(
+        matches!(
+            &got,
+            Ok(FrameAnswer::Words { head, n: 2 }) if head[0] == Value::Tag(1)
+        ),
+        "the failure span answers: {got:?}"
+    );
+    assert_eq!(vm.captured_output(), "res 7 gone\n".as_bytes());
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// The deadline twin of the two-guard payload: the parked send expires
+/// at the wheel and the removed entry's fact fires both levels' test
+/// once, while a deadline send that deposits delivers through the
+/// deadline recv's ok answer.
+#[test]
+fn a_deadline_cut_sender_fires_the_nested_hook() {
+    acceptance(
+        "chan_nested_deadline",
+        &nested(
+            r#"
+fn main() -> int {
+  const cut = chan[nested](0)
+  const h: nested = pairing { inner: res { id: 9 } }
+  cut.send_deadline(50000000, h)
+  println("cut")
+  const live = chan[nested](1)
+  const m: nested = pairing { inner: res { id: 4 } }
+  live.send_deadline(5000000000, m)
+  const got = live.recv_deadline(5000000000)
+  match got {
+    pairing { inner } => match inner {
+      res { id } => println("got ${id}")
+      oops { note } => println("inner oops ${note}")
+    }
+    oops { note } => println("outer oops ${note}")
+    timed_out => println("never")
+  }
+  0
+}
+"#,
+        ),
+        "res 9 gone\ncut\ngot 4\nres 4 gone\n",
     );
 }

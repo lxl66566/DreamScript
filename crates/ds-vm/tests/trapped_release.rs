@@ -13,10 +13,7 @@
 use ds_vm::{
     Const, ConstFuncRef, FiberId, FiberState, FrameAnswer, FunctionDef, LoadError, ModuleRegistry,
     ModuleVersion, Platform, StagedSite, Trap, Value, Vm,
-    abi::{
-        ConstIdx, FrameLayout, Inst, SlotType,
-        uop::{RcOp, Uop},
-    },
+    abi::{ConstIdx, FrameLayout, Inst, SlotType, uop::Uop},
     assemble, native,
 };
 
@@ -41,9 +38,9 @@ fn def(
 }
 
 /// The observer hook `res$deinit`: one borrowed `Ref` parameter (the
-/// dying value's span), printed through the platform console, its
-/// hand-off count balanced at the exit — the same fixture the teardown
-/// suites drive.
+/// dying value's span), printed through the platform console — the fire
+/// door spends the drive's hand-off, the body decs nothing — the same
+/// fixture the teardown suites drive.
 fn observer_deinit() -> FunctionDef {
     def(
         "res$deinit",
@@ -65,7 +62,6 @@ fn observer_deinit() -> FunctionDef {
                 nargs: 1,
             }
             .into(),
-            RcOp::Dec { src: 0 }.into(),
             Uop::Kconst { dst: 1, kidx: k(1) }.into(),
             Uop::Ret { src: 1 }.into(),
         ],

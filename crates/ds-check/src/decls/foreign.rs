@@ -345,8 +345,8 @@ pub(super) fn origin_positions_of(
     decls: &Decls,
     trait_def: DefId,
     solved_head: Ty,
-) -> rustc_hash::FxHashSet<u32> {
-    let mut positions = rustc_hash::FxHashSet::default();
+) -> FxHashSet<u32> {
+    let mut positions = FxHashSet::default();
     if let Some(entry) = package.foreign().get(&trait_def) {
         positions.insert(entry.link);
     }

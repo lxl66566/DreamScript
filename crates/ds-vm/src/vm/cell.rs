@@ -9,7 +9,7 @@
 //! container while the answer's own claim registration owns the hook
 //! from there.
 
-use ds_abi::native::{HOOK_STAMP, HOOK_STAMP_GUARDED};
+use ds_abi::native::{CELL_SHARED_STAMP, HOOK_STAMP, HOOK_STAMP_GUARDED};
 
 use super::*;
 
@@ -55,17 +55,17 @@ impl Vm {
                 let mut words = (0..count)
                     .map(|index| control_word(&self.stack, fp, caller, index))
                     .collect::<Result<Vec<_>, Trap>>()?;
-                // the shared cell's mint (`cell[t](v)`): the trailing
-                // marker word — the reserved guarded-stamp discriminant
-                // no user tag mints and no box staging ends with — names
-                // the fiber-confined shared flavor. A cell payload never
-                // stages a hook fact (the checker admits `Copyable`
-                // elements alone), so the mint takes none.
+                // the shared cell's mint (`cell[t](v)`): the leading
+                // marker word — a reserved tag no payload word opens
+                // with and no hook stamp writes (a stamp trails its
+                // span) — names the fiber-confined shared flavor. A cell
+                // payload never stages a hook fact (the checker admits
+                // `Copyable` elements alone), so the mint takes none.
                 if matches!(
-                    words.last(),
-                    Some(Value::Tag(tag)) if *tag == HOOK_STAMP_GUARDED
+                    words.first(),
+                    Some(Value::Tag(tag)) if *tag == CELL_SHARED_STAMP
                 ) {
-                    words.pop();
+                    words.remove(0);
                     let held = self.heaps().alloc_shared_cell(&words)?;
                     return Ok(NativeResult::Word(held));
                 }
@@ -106,12 +106,13 @@ impl Vm {
 /// Strips the trailing hook-fact stamp off a staged span: the last word
 /// the stamp tag names the fact (the `$deinit` function-table index
 /// riding the word before it), the calling frame's version row and
-/// module id minting the fact. A guarded stamp carries its guard pair
-/// ahead of the index — the member tag with its payload word, then the
-/// hook's argument window — decoded exactly the channel send's mint.
-/// A span without the stamp stages no fact — the stamp's values are
-/// reserved platform discriminants no user tag mints, so the last staged
-/// word decides the staging's shape.
+/// module id minting the fact. A guarded stamp carries its guard band
+/// ahead of the index — one packed member word per union nesting level
+/// (outermost first), then the window word holding the hook's argument
+/// window and the band's member count — decoded exactly the channel
+/// send's mint. A span without the stamp stages no fact — the stamp's
+/// values are reserved platform discriminants no user tag mints, so the
+/// last staged word decides the staging's shape.
 pub(super) fn take_hook_stamp(
     words: &mut Vec<Value>,
     version: VersionIdx,
@@ -132,10 +133,16 @@ pub(super) fn take_hook_stamp(
         let Value::I64(window) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
             return Err(Trap::UnknownObject { obj: 0 });
         };
-        let Value::I64(guard) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
-            return Err(Trap::UnknownObject { obj: 0 });
-        };
-        Some(HookGuard::decode(guard, window).ok_or(Trap::UnknownObject { obj: 0 })?)
+        let count = HookGuard::members_in(window).ok_or(Trap::UnknownObject { obj: 0 })?;
+        let mut members = Vec::with_capacity(count);
+        for _ in 0..count {
+            let Value::I64(member) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
+                return Err(Trap::UnknownObject { obj: 0 });
+            };
+            members.push(member);
+        }
+        members.reverse();
+        Some(HookGuard::decode(&members, window).ok_or(Trap::UnknownObject { obj: 0 })?)
     } else {
         None
     };
@@ -148,4 +155,51 @@ pub(super) fn take_hook_stamp(
         width,
         guard,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The single-member stamp is the four words the guarded mint always
+    /// staged: the member word (tag with the payload word holding it), the
+    /// window word, the index, and the stamp tag.
+    #[test]
+    fn a_single_member_guard_stamp_decodes() {
+        let mut words = vec![
+            Value::I64(3),
+            Value::I64(i64::from(4) | (i64::from(6) << 8)),
+            Value::I64(i64::from(1) | (i64::from(2) << 8)),
+            Value::I64(9),
+            Value::Tag(HOOK_STAMP_GUARDED),
+        ];
+        let hook = take_hook_stamp(&mut words, VersionIdx(0), 0)
+            .expect("the stamp decodes")
+            .expect("the stamp names a fact");
+        assert_eq!(hook.func, 9);
+        assert_eq!(hook.width, 1, "the payload span excludes the stamp");
+        let guard = hook.guard.expect("a guarded fact");
+        assert_eq!(guard.members, vec![(4, 6)], "the single member's pair");
+        assert_eq!((guard.span, guard.width), (1, 2));
+    }
+
+    /// A claim a second union guards stages one member word per level,
+    /// outermost first, the window word's spare byte counting them.
+    #[test]
+    fn a_nested_guard_stamp_decodes_its_band() {
+        let mut words = vec![
+            Value::I64(i64::from(4) | (i64::from(0) << 8)),
+            Value::I64(i64::from(7) | (i64::from(1) << 8)),
+            Value::I64(i64::from(2) | (i64::from(1) << 8) | (i64::from(1) << 16)),
+            Value::I64(9),
+            Value::Tag(HOOK_STAMP_GUARDED),
+        ];
+        let hook = take_hook_stamp(&mut words, VersionIdx(0), 0)
+            .expect("the stamp decodes")
+            .expect("the stamp names a fact");
+        let guard = hook.guard.expect("a guarded fact");
+        assert_eq!(guard.members, vec![(4, 0), (7, 1)]);
+        assert_eq!((guard.span, guard.width), (2, 1));
+        assert_eq!(hook.width, 0, "no payload word stands before the band");
+    }
 }

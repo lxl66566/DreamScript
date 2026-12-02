@@ -251,25 +251,24 @@ pub(crate) struct ChanHook {
     /// guarded fact stages the hook's arguments from its member window
     /// alone).
     pub(crate) width: u8,
-    /// The guarded fact's member window: the union member the claim
-    /// names, so the fire doors test the payload's tag word and stage
-    /// the hook's arguments from the member's own words. `None` names a
-    /// flat fact — the whole payload span is the hook's arguments and no
-    /// guard fires.
+    /// The guarded fact's member band: one member per union nesting level
+    /// the claim crosses, so the fire doors test every level's tag word
+    /// and stage the hook's arguments from the innermost member's own
+    /// words. `None` names a flat fact — the whole payload span is the
+    /// hook's arguments and no guard fires.
     pub(crate) guard: Option<HookGuard>,
 }
 
-/// A guarded fact's member window: the tag id the fire doors test
-/// against the payload's tag word, the payload word index holding that
-/// tag, and the hook's argument window inside the payload span (its
-/// offset plus width — the member's own words, staged from the claim's
-/// anchor while the payload spans the union's whole tag-plus-region).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A guarded fact's member band: one `(tag id, payload word)` pair per
+/// union nesting level the claim crosses, outermost first, plus the hook's
+/// argument window inside the payload span (its offset plus width — the
+/// claim's own words, staged while the payload spans the whole
+/// tag-plus-region chain).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HookGuard {
-    /// The deinit member's tag id.
-    pub(crate) tag: u8,
-    /// The payload word index holding the union's tag.
-    pub(crate) word: u8,
+    /// The deinit members' tag ids beside the payload word index holding
+    /// each one's tag, outermost first.
+    pub(crate) members: Vec<(u8, u8)>,
     /// The hook's argument window's offset inside the payload span.
     pub(crate) span: u8,
     /// The hook's argument window's width.
@@ -277,19 +276,36 @@ pub(crate) struct HookGuard {
 }
 
 impl HookGuard {
-    /// Decodes the stamp's two packed guard words: the member tag with
-    /// the payload word holding it, then the hook's argument window
-    /// (offset plus width). `None` names a mis-packed staging (a value
-    /// outside the two bytes).
-    pub(crate) fn decode(guard: i64, window: i64) -> Option<Self> {
-        let byte =
-            |word: i64, shift: u32| -> Option<u8> { u8::try_from((word >> shift) & 0xff).ok() };
-        if !(0..=0xffff).contains(&guard) || !(0..=0xffff).contains(&window) {
+    /// The band's member count the window word declares: its spare byte
+    /// holds the count minus one, so the single-member stamp stays the
+    /// width it was minted at. `None` names a mis-packed staging.
+    pub(crate) fn members_in(window: i64) -> Option<usize> {
+        if !(0..=0xff_ffff).contains(&window) {
             return None;
         }
+        Some(usize::try_from((window >> 16) & 0xff).ok()? + 1)
+    }
+
+    /// Decodes the stamp's band: one packed word per member (the tag
+    /// with the payload word holding it, outermost first) then the
+    /// window word (offset, width, and the member count's spare byte).
+    /// `None` names a mis-packed staging (a value outside the two bytes).
+    pub(crate) fn decode(members: &[i64], window: i64) -> Option<Self> {
+        let byte =
+            |word: i64, shift: u32| -> Option<u8> { u8::try_from((word >> shift) & 0xff).ok() };
+        let count = Self::members_in(window)?;
+        if members.len() != count {
+            return None;
+        }
+        let mut band = Vec::with_capacity(count);
+        for member in members {
+            if !(0..=0xffff).contains(member) {
+                return None;
+            }
+            band.push((byte(*member, 0)?, byte(*member, 8)?));
+        }
         Some(Self {
-            tag: byte(guard, 0)?,
-            word: byte(guard, 8)?,
+            members: band,
             span: byte(window, 0)?,
             width: byte(window, 8)?,
         })
@@ -297,17 +313,20 @@ impl HookGuard {
 }
 
 impl ChanHook {
-    /// The hook's argument words inside `words`, or `None` when the
-    /// guarded fact's member test misses: the payload carries another
-    /// arm (the error member), so no hook fires and the held edge
-    /// counts release alone. A flat fact answers the whole span.
+    /// The hook's argument words inside `words`, or `None` when a guarded
+    /// fact's member test misses: any level's tag word holds another arm
+    /// (the error member), so no hook fires and the held edge counts
+    /// release alone. A flat fact answers the whole span.
     pub(crate) fn member_args<'a>(&self, words: &'a [Value]) -> Option<&'a [Value]> {
         let Some(guard) = &self.guard else {
             return Some(words);
         };
-        let armed = matches!(words.get(usize::from(guard.word)), Some(Value::Tag(tag)) if *tag == guard.tag);
-        if !armed {
-            return None;
+        for &(tag, word) in &guard.members {
+            let armed =
+                matches!(words.get(usize::from(word)), Some(Value::Tag(level)) if *level == tag);
+            if !armed {
+                return None;
+            }
         }
         let span = usize::from(guard.span);
         let end = span + usize::from(guard.width);
@@ -2719,5 +2738,34 @@ mod tests {
         assert!(buffer.is_empty(), "a pooled span arrives cleared");
         buffer.push(Value::I64(9));
         assert_eq!(buffer, vec![Value::I64(9)]);
+    }
+
+    /// A guarded fact's band tests every level's tag word: the member arm
+    /// answers the innermost member's window, and a mismatch on either the
+    /// outer or the inner level answers none (the error arm releases its
+    /// held counts alone).
+    #[test]
+    fn a_nested_guard_band_tests_every_level() {
+        let fact = ChanHook {
+            version: VersionIdx(0),
+            module: 0,
+            func: 0,
+            width: 3,
+            guard: Some(HookGuard {
+                members: vec![(4, 0), (7, 1)],
+                span: 2,
+                width: 1,
+            }),
+        };
+        let member = [Value::Tag(4), Value::Tag(7), Value::I64(1)];
+        assert_eq!(
+            fact.member_args(&member),
+            Some(&[Value::I64(1)][..]),
+            "both levels hold"
+        );
+        let outer = [Value::Tag(4), Value::Tag(9), Value::I64(1)];
+        assert_eq!(fact.member_args(&outer), None, "the inner level misses");
+        let inner = [Value::Tag(9), Value::Tag(7), Value::I64(1)];
+        assert_eq!(fact.member_args(&inner), None, "the outer level misses");
     }
 }

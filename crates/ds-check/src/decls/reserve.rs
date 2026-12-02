@@ -409,6 +409,9 @@ pub(super) fn reserve_item(
             }
         },
         ItemKind::Fn(f) | ItemKind::ExternFn(f) => {
+            if f.body.is_some() {
+                decls.bodied_fns.insert(def);
+            }
             if !is_served(decls, def) {
                 decls.fns.insert(def, Arc::new(FnSig::of(f)));
             }
@@ -485,6 +488,7 @@ pub(super) fn reserve_local(package: &Package, local: &LocalDecl, decls: &mut De
             sig.ret.clone_from(&local.ty);
         }
         decls.fns.insert(def, Arc::new(sig));
+        decls.bodied_fns.insert(def);
     }
 }
 
@@ -533,7 +537,7 @@ fn super_trait_name(ty: &Type) -> Option<String> {
 /// every obligation resolution and membership walk over the graph, so
 /// the declaration refuses.
 fn super_cycle(package: &Package, decls: &Decls, def: DefId) -> bool {
-    let mut seen = rustc_hash::FxHashSet::default();
+    let mut seen = FxHashSet::default();
     let mut stack = vec![def];
     while let Some(current) = stack.pop() {
         let Some(names) = decls.trait_supers.get(&current) else {

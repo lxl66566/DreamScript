@@ -54,10 +54,10 @@ fn builtin(index: u32) -> Const {
 }
 
 /// The observer hook `res$deinit`: prints the borrowed span's one word,
-/// its hand-off count balanced at the exit — the trapped_release fixture
-/// verbatim.
+/// the fire door spending the drive's hand-off — the trapped_release
+/// fixture verbatim.
 fn observer_deinit() -> FunctionDef {
-    use ds_vm::abi::{Inst, uop::RcOp};
+    use ds_vm::abi::Inst;
     def::<Inst>(
         "res$deinit",
         &[SlotType::Ref, SlotType::Bool, SlotType::Raw],
@@ -78,7 +78,6 @@ fn observer_deinit() -> FunctionDef {
                 nargs: 1,
             }
             .into(),
-            RcOp::Dec { src: 0 }.into(),
             Uop::Kconst { dst: 1, kidx: k(1) }.into(),
             Uop::Ret { src: 1 }.into(),
         ],

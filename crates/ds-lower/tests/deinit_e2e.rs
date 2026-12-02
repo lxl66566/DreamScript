@@ -325,21 +325,52 @@ fn a_var_capture_moves_a_deinit_value_into_the_closure() {
     );
 }
 
-/// A captured value whose claim spans a `Ref` word refuses: the
-/// closure's hook fires through the hosted drive, whose argument
-/// hand-off leaks the captured `Ref` word's count — the container and
-/// channel hook facts share the door.
+/// A captured value whose claim spans a `Ref` word fires and releases
+/// it: the hosted fire's argument hand-off rides the door, which spends
+/// the counts its drive acquired.
 #[test]
-fn a_closure_capture_with_a_ref_word_refuses() {
-    refused(
-        &format!(
-            "{ATOMS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit {{ \
-             println(\"bye ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  const n = named {{ \
-             label: \"alpha\", id: 4 }}\n  const f = () => n.id\n  println(\"read ${{f()}}\")\n  \
-             0\n}}\n"
-        ),
-        "a lambda capturing a deinit value with a `Ref` word",
+fn a_closure_capture_with_a_ref_word_fires_and_drains() {
+    let source = format!(
+        "{ATOMS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit {{ println(\"bye \
+         ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  const n = named {{ label: \"alpha\", \
+         id: 4 }}\n  const f = () => n.id\n  println(\"read ${{f()}}\")\n  0\n}}\n"
     );
+    acceptance(
+        "deinit_closure_ref_word",
+        &source,
+        Value::I64(0),
+        b"bye alpha\nread 4\n",
+    );
+}
+
+/// A guarded capture whose member carries a `Ref` word: the fact's
+/// window stages the member's own arguments, the construction releases
+/// the captured source counts, and the hook fires on the arm the value
+/// holds alone.
+#[test]
+fn a_guarded_closure_capture_with_a_ref_word_fires_on_its_own_arm() {
+    let guarded = |arm: &str| {
+        format!(
+            "{ATOMS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit {{ \
+             println(\"bye ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  const v: named | \
+             oops = {arm}\n  const f = () => match v {{\n    named {{ id }} => id,\n    oops => \
+             0,\n  }}\n  println(\"read ${{f()}}\")\n  0\n}}\n"
+        )
+    };
+    for (arm, stdout) in [
+        (
+            "named { label: \"alpha\", id: 4 }",
+            b"bye alpha\nread 4\n".as_slice(),
+        ),
+        ("oops", b"read 0\n".as_slice()),
+    ] {
+        acceptance(
+            "deinit_closure_guard_ref_word",
+            &guarded(arm),
+            Value::I64(0),
+            stdout,
+        );
+    }
 }
 
 /// A closure moved into a struct field keeps the captured hook: the
@@ -415,14 +446,12 @@ fn a_guarded_closure_capture_fires_on_its_own_arm() {
 }
 
 /// A closure whose only use is its own construction dies at the frame's
-/// scope end and fires the captured hook there. The heap assertion
-/// stays out: a hook driven from the program-end fire boundary leaks the
-/// body's minted string on this VM path, a pre-existing seam the channel
-/// and container facts share (their deaths at the frame's scope end
-/// carry it too).
+/// scope end and fires the captured hook there — the fire boundary runs
+/// after the death door released the store's intern pins, so the door
+/// that drives it releases the pins its hook body minted.
 #[test]
 fn a_scope_end_closure_fires_its_captured_hook() {
-    let (vm, got) = run_source(
+    acceptance(
         "deinit_closure_scope_end",
         &source(concat!(
             "fn main() -> int {\n",
@@ -432,12 +461,8 @@ fn a_scope_end_closure_fires_its_captured_hook() {
             "  0\n",
             "}\n",
         )),
-    );
-    assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
-    assert_eq!(
-        vm.captured_output(),
+        Value::I64(0),
         b"built\ndying 8\n",
-        "the golden stdout"
     );
 }
 
@@ -2846,4 +2871,235 @@ fn an_err_handler_over_the_adopted_race_union_keeps_the_kept_member() {
         Value::I64(0),
         concat!("kept 7\n", "mapped\n", "dying 7\n",).as_bytes(),
     );
+}
+
+/// A `var` copy of a deinit value read out of a borrow refuses at the
+/// lowering: the checker's alias model records the pattern binder as
+/// owned, while the placement knows the word is the owner's, so a second
+/// claim would fire the hook twice.
+#[test]
+fn a_var_binding_over_a_match_alias_refuses_the_borrow_copy() {
+    refused(
+        &source(concat!(
+            "fn take_match(b: res) -> int {\n",
+            "  match b {\n",
+            "    v => {\n",
+            "      var y = v\n",
+            "      y.id\n",
+            "    },\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int { 0 }\n",
+        )),
+        "copied out of a borrow",
+    );
+}
+
+/// The consuming twin transfers the claim: a `move` parameter owns the
+/// value, so the `var` slot takes the claim and the hook fires exactly
+/// once at that slot's death.
+#[test]
+fn a_var_binding_over_a_move_parameter_fires_the_hook_once() {
+    acceptance(
+        "deinit_move_var",
+        &source(concat!(
+            "fn take(move x: res) -> int {\n",
+            "  var y = x\n",
+            "  y.id\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const r = res { id: 7 }\n",
+            "  println(\"got ${take(r)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 7\ngot 7\n",
+    );
+}
+
+/// The payloaded error arm's fixture: a `~Copyable` handle beside an
+/// enum whose payloaded case carries words of its own — the shape
+/// `net_handle | net_err` spells. The shape layer reserves the handle's
+/// whole payload span exclusively and the error side's words claim the
+/// shared region outside it, so the union's width covers both and the
+/// claim anchors the handle's own word alone.
+const PAYLOADED_ERR: &str = concat!(
+    "enum err {\n",
+    "  timeout\n",
+    "  other { code: int, msg: string }\n",
+    "}\n",
+    "\n",
+    "struct named: ~Copyable {\n",
+    "  label: string\n",
+    "  id: int\n",
+    "  deinit { println(\"bye ${self.label} ${self.id}\") }\n",
+    "}\n",
+    "\n",
+    "fn pick(n: int) -> named | err {\n",
+    "  if n > 0 { named { label: \"live\", id: n } } else { err::other(code: 7, msg: \"bad\") }\n",
+    "}\n",
+    "\n",
+);
+
+/// A payloaded error arm beside the handle: construction on either arm,
+/// both sides' match arms, and the handle arm's hook firing once at the
+/// value's death while the error arm's payload words release bare. The
+/// error arm's `msg` stays a live `Ref` word the union's own tracked
+/// spans dec — the claim's decs name the handle's words alone.
+#[test]
+fn a_payloaded_error_arm_fires_on_the_handle_arm_alone() {
+    let source = format!(
+            "{ATOMS}{RES}{PAYLOADED_ERR}fn main() -> int {{\n  const a = pick(7)\n  const b = \
+             pick(0)\n  match a {{\n    named {{ label, id }} => println(\"h=${{label}} \
+             ${{id}}\")\n    timeout => println(\"t\")\n    other {{ code, msg }} => \
+             println(\"o=${{code}} ${{msg}}\")\n  }}\n  match b {{\n    named {{ label, id }} => \
+             println(\"h=${{label}} ${{id}}\")\n    timeout => println(\"t\")\n    other {{ code, \
+             msg }} => println(\"o=${{code}} ${{msg}}\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+        );
+    acceptance(
+        "payloaded_error_arm",
+        &source,
+        Value::I64(0),
+        b"h=live 7\no=7 bad\nbuilt\nbye live 7\n",
+    );
+}
+
+/// The payloaded error arm crosses every hand-off: the returned handle
+/// fires in the receiving frame, a `var` re-store fires the replaced
+/// handle at the store and re-arms the incoming one, and a consuming
+/// union parameter carries whichever member's claim into the callee —
+/// the error arm fires no hook on any path and its `msg` drains.
+#[test]
+fn a_payloaded_error_arm_crosses_the_hand_offs() {
+    let source = format!(
+        "{ATOMS}{RES}{PAYLOADED_ERR}fn take(move u: named | err) -> int {{\n  match u {{\n    \
+         named {{ id }} => id\n    timeout => 0\n    other {{ code, msg }} => code\n  \
+         }}\n}}\n\nfn main() -> int {{\n  const kept = take(pick(7))\n  const dropped = \
+         take(pick(0))\n  println(\"kept=${{kept}} dropped=${{dropped}}\")\n  var v: named | err \
+         = pick(8)\n  v = pick(0)\n  v = pick(9)\n  println(\"built\")\n  0\n}}\n"
+    );
+    acceptance(
+        "payloaded_error_handoffs",
+        &source,
+        Value::I64(0),
+        b"bye live 7\nkept=7 dropped=7\nbye live 8\nbuilt\nbye live 9\n",
+    );
+}
+
+/// `.err` over the payloaded failure side: the handler's answer carries
+/// its own payload word, the kept handle re-spans under the answer's
+/// registration and fires once at the answer's death, and the handled
+/// arm's answer fires no hook.
+#[test]
+fn a_payloaded_error_arm_extracts_through_err() {
+    let source = format!(
+        "{ATOMS}{RES}{PAYLOADED_ERR}fn main() -> int {{\n  const kept = pick(7).err((e: err) => \
+         err::other(code: 1, msg: \"handled\"))\n  const handled = pick(0).err((e: err) => \
+         err::other(code: 1, msg: \"handled\"))\n  match kept {{\n    named {{ label, id }} => \
+         println(\"k=${{label}} ${{id}}\")\n    other {{ code, msg }} => println(\"ko=${{code}} \
+         ${{msg}}\")\n  }}\n  match handled {{\n    named {{ label, id }} => \
+         println(\"h=${{label}} ${{id}}\")\n    other {{ code, msg }} => println(\"ho=${{code}} \
+         ${{msg}}\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+    );
+    acceptance(
+        "payloaded_error_err",
+        &source,
+        Value::I64(0),
+        b"k=live 7\nho=1 handled\nbuilt\nbye live 7\n",
+    );
+}
+
+/// `?` over the payloaded failure side: the error members are the return
+/// union, so each propagates with its own payload words while the handle
+/// stays in the value and fires at the callee's scope end.
+#[test]
+fn a_payloaded_error_arm_propagates_through_try() {
+    let source = format!(
+        "{ATOMS}{RES}{PAYLOADED_ERR}fn fetch(n: int) -> string | err {{\n  if n > 0 {{ \"ok\" }} \
+         else {{err::other(code: 7, msg: \"bad\") }}\n}}\n\nfn keep(n: int) -> err {{\n  const s \
+         = fetch(n)?\n  println(\"kept ${{s}}\")\n  err::timeout\n}}\n\nfn main() -> int {{\n  \
+         const k = keep(7)\n  const d = keep(0)\n  match k {{\n    timeout => println(\"kt\")\n    \
+         other {{ code, msg }} => println(\"ko=${{code}} ${{msg}}\")\n  }}\n  match d {{\n    \
+         timeout => println(\"dt\")\n    other {{ code, msg }} => println(\"do=${{code}} \
+         ${{msg}}\")\n  }}\n  println(\"built\")\n  0\n}}\n"
+    );
+    acceptance(
+        "payloaded_error_try",
+        &source,
+        Value::I64(0),
+        b"kept ok\nkt\ndo=7 bad\nbuilt\n",
+    );
+}
+
+/// The cut door over a payloaded error arm: the cancelled frame's band
+/// was spent by the registration's tag guard, so the cut fires no hook
+/// and the arm's `msg` word releases with the frame's own drain.
+#[test]
+fn a_cut_payloaded_error_arm_fires_nothing() {
+    let preamble = format!("{ATOMS}{PAYLOADED_ERR}pub extern fn cancel[t] (e: t) -> ()\n");
+    let source = format!(
+            "{preamble}fn spun() -> int | oops {{\n  nursery {{\n    spawn {{\n      \
+             cancel(oops)\n    }}\n    spawn {{\n      const v: named | err = err::other(code: 3, \
+             msg: \"bad\")\n      var i = 0\n      while i < 1000000 {{\n        i = i + 1\n      \
+             }}\n      i\n    }}\n  }}\n  0\n}}\n\nfn main() -> int {{\n  match spun() {{\n    \
+             oops => println(\"cancelled\"),\n    n => println(\"kept ${{n}}\"),\n  }}\n  0\n}}\n"
+        );
+    let (vm, got) = run_source("payloaded_error_cut", &source);
+    assert_eq!(got, Ok(FrameAnswer::one(Value::I64(0))), "the run result");
+    assert_eq!(vm.captured_output(), b"cancelled\n", "the golden stdout");
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains after the cut ({} live)",
+        vm.objects().len()
+    );
+}
+
+#[test]
+fn zz_var_match_store_probe() {
+    let mat = "  match v {\n    named { id } => println(\"v=${id}\")\n    timeout =>                println(\"vt\")\n    other { code, msg } => println(\"vo=${code} ${msg}\")\n                 }\n";
+    let cases = [
+        (
+            "zzA",
+            format!("  var v: named | err = pick(8)\n  v = pick(0)\n{mat}  v = pick(9)\n"),
+        ),
+        (
+            "zzB",
+            format!(
+                "  var v: named | err = pick(8)\n  v = err::other(code: 0, msg: \"zero\")\n{mat}  \
+                 v =                  pick(9)\n"
+            ),
+        ),
+        (
+            "zzC",
+            format!(
+                "  var v: named | err = named {{ label: \"a\", id: 8 }}\n  v = pick(0)\n{mat}  v \
+                 =                  named {{ label: \"b\", id: 9 }}\n"
+            ),
+        ),
+        (
+            "zzD",
+            "  var v: named | err = pick(8)\n  v = pick(0)\n  v = pick(9)\n".to_owned(),
+        ),
+        (
+            "zzE",
+            "  var v: named | err = pick(8)\n  v = pick(0)\n  match v {\n    named { label, id } \
+             => println(\"v=${label} ${id}\")\n    timeout => println(\"vt\")\n    other { code, \
+             msg } => println(\"vo=${code} ${msg}\")\n  }\n  v = pick(9)\n"
+                .to_owned(),
+        ),
+    ];
+    for (name, body) in cases {
+        let src = format!("{ATOMS}{RES}{PAYLOADED_ERR}fn main() -> int {{\n")
+            + &body
+            + "  println(\"built\")\n  0\n}\n";
+        let (vm, got) = run_source(name, &src);
+        eprintln!(
+            "{name}: got={got:?} stdout={:?} live={}",
+            String::from_utf8_lossy(vm.captured_output()),
+            vm.objects().len()
+        );
+    }
 }

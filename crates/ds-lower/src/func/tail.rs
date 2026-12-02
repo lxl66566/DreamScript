@@ -272,6 +272,12 @@ impl FnLower<'_, '_, '_> {
     }
 
     fn emit_return_inner(&mut self, place: &Place, src_ty: Ty) -> Result<(), LowerError> {
+        self.refuse_unowned_claim(
+            place.base,
+            src_ty,
+            no_span(),
+            "a deinit-carrying return of a borrowed value",
+        )?;
         // the tail's value end is the exit boundary: the last entry of
         // the resumed-frame seam's per-statement record
         self.note_value_end();
@@ -675,6 +681,12 @@ impl FnLower<'_, '_, '_> {
         src: &TypedPlace,
         span: Span,
     ) -> Result<(), LowerError> {
+        self.refuse_unowned_claim(
+            src.place.base,
+            src.ty,
+            span,
+            "a deinit-carrying value copied out of a borrow",
+        )?;
         // the site's band is allocated ahead of the claim's transfer: every
         // arm landing the destination's claim re-anchors it here, so the
         // branch join's intersection keeps it whatever source band the arm

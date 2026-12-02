@@ -169,23 +169,9 @@ impl FnLower<'_, '_, '_> {
                          linked producer's hook index cannot ride it",
                     ));
                 }
-                // the closure's hook fires through the hosted drive: its
-                // argument hand-off acquires one count per staged `Ref`
-                // word no door releases (the frame's own drop path
-                // balances the same staging), so a claim whose span
-                // carries a `Ref` word keeps the refusal
-                if !claim.hook.refs.is_empty() {
-                    return Err(LowerError::unsupported(
-                        span,
-                        "a lambda capturing a deinit value with a `Ref` word",
-                        "the hosted fire's argument hand-off leaks the captured `Ref` word's \
-                         count (the container and channel hook facts share the door); a \
-                         scalar-word claim carries no count to leak",
-                    ));
-                }
                 let at = staged.len();
-                match claim.hook.guard {
-                    None => {
+                match claim.hook.guards.as_ref() {
+                    [] => {
                         if *base != 0
                             || claim.hook.span != 0
                             || usize::from(claim.hook.width) != usize::from(block)
@@ -211,12 +197,12 @@ impl FnLower<'_, '_, '_> {
                             tag: ds_abi::native::HOOK_STAMP,
                         });
                     },
-                    Some(tag) => {
+                    &[(tag, back)] => {
                         // the guard reads the member's tag word and the
                         // window stages the member's own payload, both
                         // inside the capture block
                         let guard_word = anchor
-                            .checked_sub(usize::from(claim.hook.guard_back))
+                            .checked_sub(usize::from(back))
                             .ok_or_else(|| mismatch("a captured union claim's tag word"))?;
                         let args_at = anchor + usize::from(claim.hook.span);
                         if guard_word >= usize::from(block)
@@ -257,8 +243,17 @@ impl FnLower<'_, '_, '_> {
                             tag: ds_abi::native::HOOK_STAMP_GUARDED,
                         });
                     },
+                    _ => {
+                        return Err(LowerError::unsupported(
+                            span,
+                            "a lambda capturing a claim under several guards",
+                            "the capture staging emits one member guard word; a claim guarded at \
+                             two union nesting levels keeps the refusal until the capture staging \
+                             emits the stamp's band",
+                        ));
+                    },
                 }
-                Some((moves[anchor], claim))
+                Some((moves[anchor], usize::from(*base), claim))
             },
             _ => {
                 return Err(LowerError::unsupported(
@@ -281,10 +276,22 @@ impl FnLower<'_, '_, '_> {
         self.fn_words.insert(dst, index);
         // the claim's death moves to the closure object: the object's
         // construction owns the hook, so the frame's establishment clears
-        // instead of firing it at the source's scope end
-        if let Some((anchor, _)) = fact
+        // instead of firing it at the source's scope end. The object also
+        // acquires its own count per staged `Ref` capture inside the op,
+        // so the source's counts die here — the binding is moved into the
+        // capture, and no later death site owns them.
+        if let Some((anchor, block_base, claim)) = fact
             && self.rc.has_claim(anchor)
         {
+            let staged_at = block_base + usize::from(claim.offset) + usize::from(claim.hook.span);
+            for &offset in claim.hook.refs.iter() {
+                let Some(&src) = moves.get(staged_at + usize::from(offset)) else {
+                    return Err(mismatch("a captured claim's `Ref` word"));
+                };
+                self.emit(Op::RcDec {
+                    src: Slot::body(src),
+                });
+            }
             self.rc.spend_claim(&mut self.code, anchor);
         }
         Ok((dst, SlotType::Ref))

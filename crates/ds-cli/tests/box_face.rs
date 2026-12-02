@@ -6,9 +6,8 @@
 //! through the held value, and dies with the wrapper's deinit firing
 //! while the branch cascade frees the tree. The refusal legs pin the
 //! classes the suite keeps: the cyclic-field refusal refusing at the
-//! check for the spellings without `box` (the run never lowers it), a guarded union member refusing
-//! the hook fact at the lowering, a claimed held value's unbox refusing under a
-//! surviving receiver at the check (the container itself being
+//! check for the spellings without `box` (the run never lowers it), a claimed held value's unbox
+//! refusing under a surviving receiver at the check (the container itself being
 //! `~Copyable`), and a callable held value refusing the structural
 //! equality at the plan.
 
@@ -131,13 +130,14 @@ fn the_claimed_held_value_fires_once_per_death_door() {
     );
 }
 
-/// A guarded union member refuses the construction at the lowering:
-/// the box's hook fact names one flat payload span, so a guarded union
-/// payload keeps the refusal until the box's own guarded pass — the
-/// channel send's guarded stamp owns the encoding (the check stays
-/// clean, the refusal is the lowerer's own).
+/// A guarded union member rides the container's hook fact: the claim
+/// spends at the construction's and the store's staging, and the fire
+/// doors test the payload's tag word, so the member arm fires once at
+/// the store's replaced value and once at the container's death, the
+/// member read borrows, and the error arm of the same box type fires
+/// nothing.
 #[test]
-fn a_guarded_union_member_refuses_the_hook_fact() {
+fn the_guarded_union_payload_rides_the_hook_fact() {
     let dir = workdir("guard");
     let checked = run(
         ds_in(&dir).arg("check").arg(fixture("box_guard_union.ds")),
@@ -152,11 +152,18 @@ fn a_guarded_union_member_refuses_the_hook_fact() {
         ds_in(&dir).arg("run").arg(fixture("box_guard_union.ds")),
         &dir,
     );
-    assert!(!executed.status.success(), "{executed:?}");
-    let stderr = String::from_utf8_lossy(&executed.stderr);
-    assert!(
-        stderr.contains("one flat payload span"),
-        "the run refuses the guarded payload: {stderr}"
+    assert!(executed.status.success(), "{executed:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&executed.stdout),
+        concat!(
+            "boxed\n",
+            "handle 1 closed\n",
+            "set\n",
+            "handle 2 closed\n",
+            "read 2\n",
+        ),
+        "the guarded payload's golden stdout drifted: {}",
+        String::from_utf8_lossy(&executed.stderr)
     );
 }
 

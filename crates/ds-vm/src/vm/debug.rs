@@ -434,7 +434,17 @@ impl Vm {
                     // scope's drop sequence — fires before the host
                     // takes the answer
                     if self.chan_fires_pending() {
-                        self.drain_chan_fires()?;
+                        let drained = self.drain_chan_fires();
+                        // the death door released the store's intern pins
+                        // (the canonical copies a borrow load names)
+                        // before this drive, whose hook bodies pin fresh
+                        // copies of their own literals: no frame of this
+                        // store runs again, so the fire door runs the same
+                        // idempotent release and drops the intern rows the
+                        // drive reopened
+                        self.objects.release_pins();
+                        self.reclaim_fiber_kstr_rows(self.current);
+                        drained?;
                     }
                     self.host_release();
                     // the completed root's whole answer span crosses to

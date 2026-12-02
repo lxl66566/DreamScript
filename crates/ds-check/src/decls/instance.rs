@@ -70,7 +70,7 @@ pub(crate) fn resolve_trait_def(package: &Package, decls: &Decls, name: &str) ->
             .or_else(|| package.foreign_type_def(name))
     };
     let mut def = def_for(name)?;
-    let mut visited = rustc_hash::FxHashSet::default();
+    let mut visited = FxHashSet::default();
     while package.def(def).kind == DefKind::TypeAlias {
         let (_, body) = decls.aliases.get(&def)?;
         let Type::Path { path, .. } = body else {
@@ -363,7 +363,7 @@ fn first_unmet_super(package: &Package, decls: &Decls, ob: &SuperObligation) -> 
 /// declaration refuses them).
 fn super_ids_of(package: &Package, decls: &Decls, trait_def: DefId) -> Vec<TraitId> {
     let mut out = Vec::new();
-    let mut seen = rustc_hash::FxHashSet::default();
+    let mut seen = FxHashSet::default();
     let mut stack = vec![trait_def];
     while let Some(current) = stack.pop() {
         let Some(names) = decls.trait_supers.get(&current) else {

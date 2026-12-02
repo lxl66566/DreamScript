@@ -189,6 +189,82 @@ impl<'a> FnLower<'a, '_, '_> {
         Ok(())
     }
 
+    /// The staged word count one claim's hook-fact stamp occupies: the
+    /// flat fact's function-table index and tag, or a guarded claim's
+    /// member band, window word, index and guarded tag.
+    pub(in crate::func) fn hook_stamp_words(hook: &Hook) -> usize {
+        if hook.guards.is_empty() { 2 } else { hook.guards.len() + 3 }
+    }
+
+    /// Emits one claim's hook-fact stamp onto the overlay at `at` (its
+    /// slots already reserved): the flat fact's function-table index
+    /// and stamp tag, or the guarded fact's band — one packed member
+    /// word per union nesting level (the member tag beside the payload
+    /// word holding it, outermost first), then the window word (the
+    /// hook's argument window plus the band's member count in its spare
+    /// byte) — beside the index and the guarded stamp tag. `offset` is
+    /// the claim's anchor word inside the payload span; the shared
+    /// `take_hook_stamp` decode reads the same shape at every fire door.
+    pub(in crate::func) fn stage_hook_stamp(
+        &mut self,
+        at: usize,
+        offset: u8,
+        hook: &Hook,
+    ) -> Result<(), LowerError> {
+        let at_word = u8::try_from(at).expect("overlay word fits u8");
+        let func = self.pool(Constant::I64(i64::from(hook.func)));
+        let band = hook.guards.len();
+        if band == 0 {
+            self.emit(Op::Kimm {
+                dst: Slot::overlay(at_word),
+                kidx: func,
+            });
+            self.emit(Op::TagNew {
+                dst: Slot::overlay(at_word + 1),
+                tag: ds_abi::native::HOOK_STAMP,
+            });
+            return Ok(());
+        }
+        // every tag word sits before the claim's anchor: the union's
+        // own tag word, a member element's read backward from its
+        // payload word
+        for (level, (tag, guard_back)) in hook.guards.iter().enumerate() {
+            let guard_word = offset
+                .checked_sub(*guard_back)
+                .ok_or_else(|| mismatch("a guarded payload's tag word"))?;
+            let kidx = self.pool(Constant::I64(
+                i64::from(*tag) | (i64::from(guard_word) << 8),
+            ));
+            let level_word = u8::try_from(at + level).expect("overlay word fits u8");
+            self.emit(Op::Kimm {
+                dst: Slot::overlay(level_word),
+                kidx,
+            });
+        }
+        let args_at = offset
+            .checked_add(hook.span)
+            .ok_or_else(|| mismatch("a guarded payload's argument window"))?;
+        let extra = u8::try_from(band - 1).expect("the guard band fits the window byte");
+        let kidx = self.pool(Constant::I64(
+            i64::from(args_at) | (i64::from(hook.width) << 8) | (i64::from(extra) << 16),
+        ));
+        let window_word = u8::try_from(at + band).expect("overlay word fits u8");
+        self.emit(Op::Kimm {
+            dst: Slot::overlay(window_word),
+            kidx,
+        });
+        let func_word = u8::try_from(at + band + 1).expect("overlay word fits u8");
+        self.emit(Op::Kimm {
+            dst: Slot::overlay(func_word),
+            kidx: func,
+        });
+        self.emit(Op::TagNew {
+            dst: Slot::overlay(func_word + 1),
+            tag: ds_abi::native::HOOK_STAMP_GUARDED,
+        });
+        Ok(())
+    }
+
     /// One call argument's single scalar word kind, when its checked
     /// type is one I64/F64 word and its parameter neither re-spans the
     /// value (a union parameter takes the member's whole region) nor
@@ -528,7 +604,7 @@ impl<'a> FnLower<'a, '_, '_> {
     /// the frame owns — the element type never reaching the code,
     /// every box one Ref word. A deinit-carrying held value spends
     /// its claim at the staging and rides the construction as a
-    /// hook fact: two trailing stamp words beside the span, fired at
+    /// hook fact: the claim's stamp beside the span, fired at
     /// whichever door ends the held value's life
     fn box_ctor(&mut self, args: &[CallArg], span: Span) -> Result<Place, LowerError> {
         let [value] = args else {
@@ -541,23 +617,19 @@ impl<'a> FnLower<'a, '_, '_> {
             .ok_or_else(|| mismatch("the box constructor's element type"))?;
         let incoming = self.value(&value.value)?;
         let deinit = self.deinit_claims(incoming.ty, value.value.span())?;
-        // the hook fact names one flat payload span: a tuple's
-        // per-element claim anchors inside the span, and a guarded
-        // union payload keeps the refusal until the box's own
-        // guarded pass (the channel send's guarded stamp owns the
-        // encoding)
-        let guarded_payload = self.members(incoming.ty).len() > 1
-            || matches!(&*self.shapes.shape(incoming.ty)?, Shape::Tuple(_))
-            || deinit.iter().any(|claim| !claim.hook.guards.is_empty());
+        // a tuple's per-element claims anchor inside the span, so one
+        // fact cannot name them; every other claim rides the stamp, a
+        // guarded claim's band carrying its member tag per nesting
+        // level
+        let tuple_payload = matches!(&*self.shapes.shape(incoming.ty)?, Shape::Tuple(_));
         let claim = match deinit.as_slice() {
             [] => None,
-            [claim] if guarded_payload => {
+            _ if tuple_payload => {
                 return Err(LowerError::unsupported(
                     value.value.span(),
-                    "a deinit-carrying union payload",
-                    "the box's hook fact names one flat payload span; a guarded union payload \
-                     keeps the refusal until the box's own guarded round (the channel send's \
-                     guarded stamp owns the encoding)",
+                    "a deinit-carrying tuple payload",
+                    "the hook fact names one payload span: a tuple's per-element claims anchor \
+                     inside the span; per-span deinit claims own the seam",
                 ));
             },
             [claim] => Some((claim.offset, claim.hook.clone())),
@@ -570,6 +642,32 @@ impl<'a> FnLower<'a, '_, '_> {
                 ));
             },
         };
+        // the construction mints a hook fact, so its payload must be the
+        // frame's own value: a borrowed one would arm a second claim
+        if claim.is_some() {
+            self.refuse_unowned_claim(
+                incoming.place.base,
+                incoming.ty,
+                value.value.span(),
+                "a deinit-carrying box payload from a borrow",
+            )?;
+        }
+        // the flat stamp names the payload's whole span as its argument
+        // window: a claim anchored inside the span has no door at the
+        // fire, and the guarded stamp's window encoding owns that shape
+        let payload_width = self.shapes.words(incoming.ty)?.len();
+        if let Some((offset, hook)) = claim.as_ref()
+            && hook.guards.is_empty()
+            && (usize::from(*offset) != 0 || usize::from(hook.width) != payload_width)
+        {
+            return Err(LowerError::unsupported(
+                value.value.span(),
+                "a deinit-carrying box payload's nested claim",
+                "the hook fact's flat stamp names the payload's whole span as its argument \
+                 window; a claim anchored inside the span needs the guarded stamp's window \
+                 encoding",
+            ));
+        }
         // the construction stamps the minting module's own
         // function-table row: a linked producer's hook index names
         // a body the minting module cannot resolve, so the mint
@@ -604,15 +702,24 @@ impl<'a> FnLower<'a, '_, '_> {
             };
         }
         let mut elem_slots: Vec<SlotType> = self.shapes.words(elem)?.to_vec();
-        // the hook fact's stamp: a deinit-carrying held value stages
-        // two trailing words — the value's `$deinit` function-table
-        // index, then the reserved stamp tag — so the dispatch
-        // seam mints the fact from the calling frame's context
-        if claim.is_some() {
-            self.guard_staged_count(elem_slots.len() + 2)?;
-            elem_slots.push(SlotType::I64);
-            elem_slots.push(SlotType::Tag);
-        }
+        // the hook fact's stamp words trail the held span — the flat
+        // index-and-tag pair, or a guarded claim's member band, window
+        // word, index and guarded tag — so the call's last staged word
+        // decides the staging's shape and the dispatch seam mints the
+        // fact from the calling frame's context
+        let stamp_at = match claim.as_ref() {
+            Some((_, hook)) => {
+                let words = Self::hook_stamp_words(hook);
+                self.guard_staged_count(elem_slots.len() + words)?;
+                let at = elem_slots.len();
+                for _ in 0..words - 1 {
+                    elem_slots.push(SlotType::I64);
+                }
+                elem_slots.push(SlotType::Tag);
+                Some(at)
+            },
+            None => None,
+        };
         self.overlay_site(&elem_slots, &[SlotType::Ref]);
         let addrs = self.word_addrs(&incoming.place, incoming.ty)?;
         self.rc.native_open();
@@ -635,17 +742,8 @@ impl<'a> FnLower<'a, '_, '_> {
                 self.rc.staged_native(word.slot, false);
             }
         }
-        if let Some((_, hook)) = claim.as_ref() {
-            let at = elem_slots.len() - 2;
-            let kidx = self.pool(Constant::I64(i64::from(hook.func)));
-            self.emit(Op::Kimm {
-                dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
-                kidx,
-            });
-            self.emit(Op::TagNew {
-                dst: Slot::overlay(u8::try_from(at + 1).expect("overlay word fits u8")),
-                tag: ds_abi::native::HOOK_STAMP,
-            });
+        if let (Some((offset, hook)), Some(at)) = (claim.as_ref(), stamp_at) {
+            self.stage_hook_stamp(at, *offset, hook)?;
         }
         let native = crate::native::lookup("box_new")
             .expect("the box surface is covered by the native table");
@@ -668,14 +766,15 @@ impl<'a> FnLower<'a, '_, '_> {
     }
 
     /// The shared cell's construction `cell[t](v)`: the held value's
-    /// whole word span stages to `box_new` under the trailing marker
-    /// word — the reserved guarded-stamp discriminant no user tag
-    /// mints and no box staging ends with — so the dispatch seam
-    /// allocates the fiber-confined shared flavor, whose store writes
-    /// in place at every alias count. The payload copies (the checker
-    /// refuses `~Copyable` elements), so no hook fact ever stages;
-    /// the belt at the type-application refusal keeps that contract at
-    /// the lowering's own door.
+    /// whole word span stages to `box_new` behind a leading marker
+    /// word, so the dispatch seam allocates the fiber-confined shared
+    /// flavor, whose store writes in place at every alias count. The
+    /// marker leads the span because a hook fact's stamp trails its
+    /// payload (the last staged word decides the staging's shape), and
+    /// no payload word opens with a reserved tag. The payload copies
+    /// (the checker refuses `~Copyable` elements), so no hook fact ever
+    /// stages; the belt at the type-application refusal keeps that
+    /// contract at the lowering's own door.
     fn cell_ctor(&mut self, args: &[CallArg], span: Span) -> Result<Place, LowerError> {
         let [value] = args else {
             return Err(mismatch("the cell constructor's value"));
@@ -701,24 +800,23 @@ impl<'a> FnLower<'a, '_, '_> {
             );
         }
         let mut elem_slots: Vec<SlotType> = self.shapes.words(elem)?.to_vec();
-        // the shared flavor's marker: one trailing reserved-tag word
+        // the shared flavor's marker: one leading reserved-tag word
         self.guard_staged_count(elem_slots.len() + 1)?;
-        elem_slots.push(SlotType::Tag);
+        elem_slots.insert(0, SlotType::Tag);
         self.overlay_site(&elem_slots, &[SlotType::Ref]);
         let addrs = self.word_addrs(&incoming.place, incoming.ty)?;
         self.rc.native_open();
         for (index, word) in addrs.iter().enumerate() {
-            let at = u8::try_from(index).expect("the element span fits the overlay");
+            let at = u8::try_from(index + 1).expect("the element span fits the overlay");
             self.emit(Op::Mov {
                 dst: Slot::overlay(at),
                 src: Slot::body(word.slot),
             });
             self.rc.staged_native(word.slot, false);
         }
-        let at = elem_slots.len() - 1;
         self.emit(Op::TagNew {
-            dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
-            tag: ds_abi::native::HOOK_STAMP_GUARDED,
+            dst: Slot::overlay(0),
+            tag: ds_abi::native::CELL_SHARED_STAMP,
         });
         let native = crate::native::lookup("box_new")
             .expect("the box surface is covered by the native table");

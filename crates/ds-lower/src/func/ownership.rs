@@ -440,6 +440,34 @@ impl FnLower<'_, '_, '_> {
         self.deinit_claims(ty, span).map(|_| ())
     }
 
+    /// Refuses to copy or hand out a claim-carrying value whose source
+    /// word anchors no claim of this frame: a borrow parameter, or a
+    /// pattern or const alias over one, carries the owning frame's claim,
+    /// so a fresh span or a return would arm a second claim and fire the
+    /// deinit twice. An owned word stays admissible even when its live
+    /// union member carries no claim (the copied guarded claim reads the
+    /// runtime tag), so the borrowed set is the provenance test.
+    pub(super) fn refuse_unowned_claim(
+        &mut self,
+        base: u8,
+        ty: Ty,
+        span: Span,
+        what: &'static str,
+    ) -> Result<(), LowerError> {
+        if self.rc.has_claim(base) || self.rc.anchors_claim(base) {
+            return Ok(());
+        }
+        if self.deinit_claims(ty, span)?.is_empty() {
+            return Ok(());
+        }
+        Err(LowerError::unsupported(
+            span,
+            what,
+            "a `~Copyable` value cannot be copied out of a borrow: its deinit claim belongs to \
+             the owning frame, so a second claim here would fire the hook twice",
+        ))
+    }
+
     /// The words one claim's `Ref` decs name, in the claim's base frame:
     /// a fold over them never touches a word outside the claim, so a value
     /// whose base word anchors a field's claim keeps its other fields'

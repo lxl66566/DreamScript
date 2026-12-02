@@ -33,7 +33,7 @@ use ds_parse::{
     Ast, Delim, EnumPayload, Expr, FieldDecl, FnDecl, Ident, ImplDecl, Item, ItemKind, LocalDecl,
     ParamMode, Pattern, StructMember, TraitMember, Type, TypeParam,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     TypeExpr,
@@ -298,6 +298,11 @@ pub struct Decls {
     /// the handle per lookup and `ParamSig::default` carries an AST
     /// subtree — a per-call deep clone dominated the checker's hot path.
     pub fns: IdTable<DefId, Arc<FnSig>>,
+    /// The named functions whose declaration carries a body. A generic
+    /// body's reads are the caller's instantiation facts, so a call-site
+    /// substitution rule reads this set to tell a local template from a
+    /// bodiless extern.
+    pub bodied_fns: FxHashSet<DefId>,
     /// Trait member signatures keyed by their registered method id.
     pub members: IdTable<MethodId, Arc<FnSig>>,
     /// Member names of each trait, for impl signature matching.

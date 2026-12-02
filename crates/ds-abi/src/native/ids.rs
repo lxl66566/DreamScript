@@ -14,12 +14,20 @@ pub const PLATFORM_IO_OK: u8 = u8::MAX;
 /// value, so the last staged word decides the staging's shape.
 pub const HOOK_STAMP: u8 = u8::MAX - 1;
 /// The guarded hook fact's stamp: the trailing word a guarded union payload stages after its
-/// payload span — the guard pair (the member tag plus the payload word holding it, then the hook's
-/// argument window) riding the words before the function-index word, which keeps its position
-/// directly ahead of the stamp. The fire doors test the payload's tag word before firing: a
-/// payload staged on another arm (the error member) fires nothing and releases its held counts
-/// alone.
+/// payload span — the guard band (one packed member word per union nesting level the claim
+/// crosses, outermost first, then the window word holding the hook's argument window beside the
+/// band's member count) riding the words before the function-index word, which keeps its position
+/// directly ahead of the stamp. The window word's spare byte holds the count minus one, so a
+/// single-member band stages the pair the stamp was minted at. The fire doors test every level's
+/// tag word before firing: a payload staged on another arm (the error member) fires nothing and
+/// releases its held counts alone.
 pub const HOOK_STAMP_GUARDED: u8 = u8::MAX - 2;
+/// The shared cell's mint marker: the leading word of a `cell[t](v)` staging, naming the
+/// fiber-confined flavor `box_new` allocates. It reuses the guarded stamp's discriminant because
+/// the reserved run holds no free id, and the two never read each other's shape: a hook fact's
+/// stamp always trails its payload span, so a marker that leads the span cannot be mistaken for
+/// one (and no payload word opens with a reserved tag).
+pub const CELL_SHARED_STAMP: u8 = HOOK_STAMP_GUARDED;
 /// The parse reader's failure discriminant; the payload word carries the position it gave up at.
 pub const PLATFORM_PARSE_ERR: u8 = u8::MAX - 3;
 /// The predeclared `none` atom's tag id: every checked read's miss answer and every optional

@@ -719,8 +719,27 @@ impl<'a> Lin<'a> {
         self.bind_binder(f.name.span, &f.name.name, copyable, true);
     }
 
+    /// Walks one constructor-literal element: the element becomes part of
+    /// a fresh owned span, so a borrowed `~Copyable` read here escapes its
+    /// window instead of aliasing the owner.
+    fn owning_read(&mut self, item: &'a Expr) {
+        let outer = self.escaping;
+        self.escaping = true;
+        self.expr(item, true);
+        self.escaping = outer;
+    }
+
     fn local(&mut self, local: &'a LocalDecl) {
+        // A `var` binder owns a fresh re-storable span, so its initializer
+        // copies the value in: a borrowed `~Copyable` read would duplicate
+        // an ownership the window does not hold. The `const` alias keeps
+        // the borrow-copy discipline (it binds the owner's words).
+        let outer = self.escaping;
+        if local.mutable {
+            self.escaping = true;
+        }
         self.expr(&local.init, true);
+        self.escaping = outer;
         self.bind_pattern(&local.pat);
     }
 
@@ -763,21 +782,25 @@ impl<'a> Lin<'a> {
             },
             Expr::Paren { inner, .. } => self.expr(inner, consuming),
             // A list literal's items move into the constructed list, like
-            // a tuple's.
+            // a tuple's: the construction owns a fresh span per element, so
+            // a borrowed `~Copyable` read here would copy it out of its
+            // window.
             Expr::List { items, .. } | Expr::Tuple { items, .. } => {
                 for item in items {
-                    self.expr(item, true);
+                    self.owning_read(item);
                 }
                 false
             },
             Expr::Struct { fields, .. } => {
                 for (name, value) in fields {
-                    match value {
-                        Some(expr) => {
-                            self.expr(expr, true);
-                        },
+                    if let Some(expr) = value {
+                        self.owning_read(expr);
+                    } else {
                         // Punning is a value use of the name.
-                        None => self.name_use(name, true),
+                        let outer = self.escaping;
+                        self.escaping = true;
+                        self.name_use(name, true);
+                        self.escaping = outer;
                     }
                 }
                 false
@@ -1374,7 +1397,8 @@ impl<'a> Lin<'a> {
                         self.res.and_then(|res| res.get(only.span)).cloned()
                         && let Some(sig) = self.decls.fns.get(&def).cloned()
                     {
-                        let _ = self.sig_call(&sig, None, args, trailing.as_deref());
+                        let bodied = self.decls.bodied_fns.contains(&def);
+                        let _ = self.sig_call(&sig, None, args, trailing.as_deref(), bodied);
                         return self.expr_diverges(e.span());
                     }
                 },
@@ -1383,7 +1407,7 @@ impl<'a> Lin<'a> {
                         self.res.and_then(|res| res.get(method.span)).cloned()
                         && let Some(sig) = self.member_sig(method_id)
                     {
-                        let _ = self.sig_call(&sig, None, args, trailing.as_deref());
+                        let _ = self.sig_call(&sig, None, args, trailing.as_deref(), false);
                         return self.expr_diverges(e.span());
                     }
                 },
@@ -1449,7 +1473,14 @@ impl<'a> Lin<'a> {
             },
             Res::Dot(DotRes::Free { func, fed_param }) => {
                 if let Some(sig) = self.decls.fns.get(&func).cloned() {
-                    self.sig_call(&sig, (fed_param == 0).then_some(recv), args, trailing)
+                    let bodied = self.decls.bodied_fns.contains(&func);
+                    self.sig_call(
+                        &sig,
+                        (fed_param == 0).then_some(recv),
+                        args,
+                        trailing,
+                        bodied,
+                    )
                 } else {
                     self.expr(recv, false);
                     self.borrow_args(args, trailing);
@@ -1477,7 +1508,7 @@ impl<'a> Lin<'a> {
                 // `move` parameter consumes, or the use-after-move behind it
                 // stays live and the scope exit double-drops.
                 if let Some(sig) = candidates.first().and_then(|id| self.member_sig(*id)) {
-                    self.sig_call(&sig, None, args, trailing)
+                    self.sig_call(&sig, None, args, trailing, false)
                 } else {
                     self.borrow_args(args, trailing);
                     false
@@ -1516,6 +1547,7 @@ impl<'a> Lin<'a> {
         fed: Option<&'a Expr>,
         args: &'a [CallArg],
         trailing: Option<&'a Expr>,
+        bodied: bool,
     ) -> bool {
         let slots = Self::slots(fed, 0, args, trailing, sig);
         for (slot, param) in slots.iter().zip(sig.params.iter()) {
@@ -1527,9 +1559,64 @@ impl<'a> Lin<'a> {
                 }
                 self.expr(arg, consume);
                 self.escaping = outer;
+                self.refuse_borrowed_var_answer(sig, param, arg, bodied);
             }
         }
         false
+    }
+
+    /// A callee that borrows a bare type parameter and answers that same
+    /// parameter hands the borrow out of its own window, while the body's
+    /// walk reads the unconstrained variable as copyable. The argument's
+    /// solved type is a site fact, so a `~Copyable` argument refuses
+    /// here: the instantiation would copy the value out of a window that
+    /// owns no claim. A `~Copyable`-bound parameter, a consuming mode, or
+    /// a bodiless extern owns (or never reads) the value and stays
+    /// admissible.
+    fn refuse_borrowed_var_answer(
+        &mut self,
+        sig: &FnSig,
+        param: &crate::decls::ParamSig,
+        arg: &'a Expr,
+        bodied: bool,
+    ) {
+        if !bodied || !matches!(param.mode, ParamMode::Borrow) {
+            return;
+        }
+        let Some(var) = bare_unconstrained_var(param.ty.as_ref(), &sig.generics) else {
+            return;
+        };
+        if sig.ret.as_ref().and_then(bare_type_var) != Some(var) {
+            return;
+        }
+        let Some(val) = self.expr_types.get(&arg.span()) else {
+            return;
+        };
+        if ty_copyable(self.decls, val.ty, no_linear_vars()) {
+            return;
+        }
+        let place = self.place_of(arg);
+        let name = place
+            .and_then(|place| self.info.get(&place).map(|info| info.name))
+            .unwrap_or("the argument");
+        let diag = Diagnostic::error(
+            ErrorCode::BorrowEscapes,
+            format!(
+                "value `{name}` is `~Copyable`; the callee borrows it and answers its `{var}`, so \
+                 the value would leave the callee's window"
+            ),
+        )
+        .with_primary(arg.span(), "the borrow would escape the callee's window");
+        let diag = match place {
+            Some(place) => {
+                diag.with_secondary(place.binder_span(self.package), "borrowed by the call")
+            },
+            None => diag,
+        };
+        match place {
+            Some(place) => self.report_once(place, arg.span(), diag),
+            None => self.out.diags.push(diag),
+        }
     }
 
     /// Maps arguments to parameters like the type walk does (fed receiver,
@@ -1574,4 +1661,48 @@ impl<'a> Lin<'a> {
         }
         slots
     }
+}
+
+/// The name of a written bare type parameter the callee does not declare
+/// `~Copyable`: a generic parameter with no bound, or a bound other than
+/// the linear marker. A `~Copyable`-bound variable is the body's own
+/// linear fact, so its borrow reads already refuse at the walk.
+fn bare_unconstrained_var<'g>(
+    ty: Option<&ds_parse::Type>,
+    generics: &'g [crate::decls::GenericParam],
+) -> Option<&'g str> {
+    let ds_parse::Type::Path { path, args, .. } = ty? else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let [only] = path.segments.as_slice() else {
+        return None;
+    };
+    generics
+        .iter()
+        .find(|param| param.name.as_str() == only.name.as_str())
+        .filter(|param| {
+            param
+                .bound
+                .as_ref()
+                .is_none_or(|bound| !linear_marker(bound))
+        })
+        .map(|param| param.name.as_str())
+}
+
+/// The name a written type spells when it is one bare path with no
+/// generic arguments: the form a type parameter's own type takes.
+fn bare_type_var(ty: &ds_parse::Type) -> Option<&str> {
+    let ds_parse::Type::Path { path, args, .. } = ty else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    let [only] = path.segments.as_slice() else {
+        return None;
+    };
+    Some(only.name.as_str())
 }

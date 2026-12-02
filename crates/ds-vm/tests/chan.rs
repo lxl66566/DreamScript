@@ -15,6 +15,10 @@
 //!   sentinel, the wake completing the fiber with the received word as its answer.
 //! - cross-heap payloads: a child's own-heap string deposits into the parent-owned buffer (the
 //!   foreign-post funnel's edge count) and the receiving fiber reads it back content-equal.
+//! - the guarded stamp strip: a guarded send stages its guard band, window word, deinit index, and
+//!   guarded tag after the value span, and the strip leaves exactly the value span — the recv's
+//!   answer stops at the value's last word, a tight overlay frame taking it with no spare word and
+//!   the word past a wider overlay area keeping its own content.
 //! - the stall guard: a recv with no live sender is the honest deadlock (`SchedulerDeadlock`), and
 //!   `chan_new` refuses a bound below one.
 //! - cancellation: a channel-parked child under a sibling's first failure is cut at the
@@ -29,6 +33,7 @@ use ds_vm::{
     abi::{
         ConstIdx, FrameLayout, SlotType,
         SlotType::{I64, Raw, Ref},
+        native::HOOK_STAMP_GUARDED,
         uop::Uop,
     },
     assemble,
@@ -594,6 +599,215 @@ fn a_parked_rendezvous_multi_word_span_crosses_whole() {
         },
         other @ JoinOutcome::Failed(_) => panic!("a clean join: {other:?}"),
     }
+}
+
+/// The guarded-stamp fixtures' pool: the channel seams beside the stamp's
+/// staged words — the member value, the band's packed member word, the
+/// window word, the deinit index, the sentinel staged past the value span,
+/// and the fold's radix.
+fn guard_pool() -> Vec<Const> {
+    vec![
+        builtin(BUILTIN_CHAN_NEW),  // k0
+        builtin(BUILTIN_CHAN_SEND), // k1
+        builtin(BUILTIN_CHAN_RECV), // k2
+        Const::I64(41),             // k3: the member value's payload word
+        Const::I64(7),              // k4: the member word (tag 7 at word 0)
+        Const::I64(257),            // k5: the window word (span 1, width 1, one member)
+        Const::I64(3),              // k6: the deinit index
+        Const::I64(99),             // k7: the sentinel past the value span
+        Const::I64(100),            // k8: the fold's radix
+    ]
+}
+
+/// `guarded_sender(ch: Ref) -> int`: one guarded send of the two-word
+/// member value `[tag 7, 41]` — the stamp stages the member word, the
+/// window word, the deinit index, and the guarded tag after the value
+/// span, the lowering's own staging order (the delivery discards the
+/// fact, so the deinit index names no real function).
+fn guarded_sender_def() -> FunctionDef {
+    eager_def(
+        "guarded_sender",
+        &[Ref, Raw, Raw, Raw, Raw, Raw, Raw, Raw],
+        1,
+        7,
+        guard_pool(),
+        &[
+            Uop::Funcf { frame_slots: 8 },
+            Uop::Mov { dst: 1, src: 0 },
+            Uop::TagNew { dst: 2, tag: 7 },
+            Uop::Kimm { dst: 3, kidx: k(3) },
+            Uop::Kimm { dst: 4, kidx: k(4) },
+            Uop::Kimm { dst: 5, kidx: k(5) },
+            Uop::Kimm { dst: 6, kidx: k(6) },
+            Uop::TagNew {
+                dst: 7,
+                tag: HOOK_STAMP_GUARDED,
+            },
+            Uop::Call {
+                callee: k(1),
+                nargs: 7,
+            },
+            Uop::Ret { src: 1 },
+        ],
+    )
+}
+
+/// `nested_sender(ch: Ref) -> int`: one guarded send of the two-word
+/// value `[5, 6]` under a two-member band — each union nesting level
+/// stages its own member word, so the strip must drop one word per
+/// level beside the window, index, and tag.
+fn nested_sender_def() -> FunctionDef {
+    eager_def(
+        "nested_sender",
+        &[Ref, Raw, Raw, Raw, Raw, Raw, Raw, Raw, Raw],
+        1,
+        8,
+        vec![
+            builtin(BUILTIN_CHAN_NEW),            // k0
+            builtin(BUILTIN_CHAN_SEND),           // k1
+            builtin(BUILTIN_CHAN_RECV),           // k2
+            Const::I64(5),                        // k3: the value's first word
+            Const::I64(6),                        // k4: the value's second word
+            Const::I64(7),                        // k5: the outer member word (tag 7 at word 0)
+            Const::I64(8 | (1 << 8)),             // k6: the inner member word (tag 8 at word 1)
+            Const::I64(2 | (2 << 8) | (1 << 16)), // k7: the window (span 2, width 2, two members)
+            Const::I64(3),                        // k8: the deinit index
+        ],
+        &[
+            Uop::Funcf { frame_slots: 9 },
+            Uop::Mov { dst: 1, src: 0 },
+            Uop::Kimm { dst: 2, kidx: k(3) },
+            Uop::Kimm { dst: 3, kidx: k(4) },
+            Uop::Kimm { dst: 4, kidx: k(5) },
+            Uop::Kimm { dst: 5, kidx: k(6) },
+            Uop::Kimm { dst: 6, kidx: k(7) },
+            Uop::Kimm { dst: 7, kidx: k(8) },
+            Uop::TagNew {
+                dst: 8,
+                tag: HOOK_STAMP_GUARDED,
+            },
+            Uop::Call {
+                callee: k(1),
+                nargs: 8,
+            },
+            Uop::Ret { src: 1 },
+        ],
+    )
+}
+
+/// `wide_recv(ch: Ref) -> int`: one recv into an overlay area one word
+/// wider than the value span — the word past the span stages a sentinel
+/// the answer must leave alone, the fold reading the delivered width.
+fn wide_recv_def() -> FunctionDef {
+    eager_def(
+        "wide_recv",
+        &[Ref, Raw, Raw, Raw, Raw],
+        1,
+        4,
+        guard_pool(),
+        &[
+            Uop::Funcf { frame_slots: 5 },
+            Uop::Mov { dst: 1, src: 0 },
+            Uop::Kimm { dst: 3, kidx: k(7) },
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            },
+            // the element lands at slots 1..2; the sentinel at slot 3
+            // keeps its own word: payload * 100 + sentinel = 4199
+            Uop::Kimm { dst: 4, kidx: k(8) },
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 4,
+            },
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 3,
+            },
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// `tight_recv(ch: Ref) -> int`: one recv into an overlay area sized
+/// exactly to the value span — an element one word too wide refuses
+/// the overlay write, the trap the e2e's scratch words always swallowed.
+fn tight_recv_def() -> FunctionDef {
+    eager_def("tight_recv", &[Ref, Raw, Raw], 1, 2, guard_pool(), &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::Call {
+            callee: k(2),
+            nargs: 1,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
+#[test]
+fn a_guarded_send_strips_its_stamp_to_the_value_span() {
+    let mut vm = Vm::new(registry(vec![
+        make_def(),
+        guarded_sender_def(),
+        wide_recv_def(),
+    ]));
+    let ch = channel_of(&mut vm, 1);
+    assert_eq!(
+        vm.run("ch", "guarded_sender", &[ch]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the guarded send answered the unit word"
+    );
+    // the strip leaves exactly the value span: the recv's answer stops
+    // at the value's last word, the sentinel past it untouched
+    assert_eq!(
+        vm.run("ch", "wide_recv", &[ch]),
+        Ok(FrameAnswer::one(Value::I64(4199))),
+        "the delivered element spans the two-word value exactly"
+    );
+}
+
+#[test]
+fn a_guarded_send_receives_into_a_tight_frame() {
+    let mut vm = Vm::new(registry(vec![
+        make_def(),
+        guarded_sender_def(),
+        tight_recv_def(),
+    ]));
+    let ch = channel_of(&mut vm, 1);
+    assert_eq!(
+        vm.run("ch", "guarded_sender", &[ch]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the guarded send answered the unit word"
+    );
+    // the value's payload word answers — an element one word too wide
+    // refuses the overlay write here instead of overwriting past it
+    assert_eq!(
+        vm.run("ch", "tight_recv", &[ch]),
+        Ok(FrameAnswer::one(Value::I64(41))),
+        "the element overlays the value span and nothing more"
+    );
+}
+
+#[test]
+fn a_nested_guard_band_strips_every_members_word() {
+    let mut vm = Vm::new(registry(vec![
+        make_def(),
+        nested_sender_def(),
+        tight_recv_def(),
+    ]));
+    let ch = channel_of(&mut vm, 1);
+    assert_eq!(
+        vm.run("ch", "nested_sender", &[ch]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "the nested guarded send answered the unit word"
+    );
+    assert_eq!(
+        vm.run("ch", "tight_recv", &[ch]),
+        Ok(FrameAnswer::one(Value::I64(6))),
+        "the two-member band strips whole: the value span alone remains"
+    );
 }
 
 #[test]
