@@ -1,7 +1,7 @@
 //! # The fork-join combinators (indices 47-48)
 //!
 //! The pooled combinators' engine seams, the ds-source spellings
-//! retired from the user surface until the fork-join admission round
+//! kept out of the user surface until the fork-join admission gate
 //! (the private externs in the @std bodied member name these natives).
 //! `fork_map` (the parked-CALLG
 //! fork-join): the combinator body is

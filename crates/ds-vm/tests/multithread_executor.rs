@@ -1,4 +1,4 @@
-//! Multithread-executor slice 1 fixtures: the host opt-in and one
+//! Multithread-executor fixtures: the host opt-in and one
 //! worker-owned fiber over the host nursery face
 //! (`open_root_nursery`/`spawn_fiber_in`/`join_nursery`). What the
 //! fixtures pin:
@@ -282,7 +282,7 @@ fn a_scalar_entry_child_rides_a_worker_and_joins_identically() {
     // byte-identical across the opt-in
     assert_eq!(on_answers, off_answers);
     // the non-vacuity witness: both children rode (one thread did the
-    // driving — the rides are strictly sequential in slice 1)
+    // driving — the rides are strictly sequential)
     assert_eq!(on.worker_owned_drives(), 2);
     let worker = on.last_worker_thread().expect("a worker drove");
     assert_ne!(worker, std::thread::current().id(), "a worker thread drove");

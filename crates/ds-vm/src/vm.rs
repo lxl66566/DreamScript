@@ -779,7 +779,7 @@ impl Vm {
     }
 
     /// Opts this VM's nursery drives into the multithread executor (the
-    /// store-privacy protocol, E2's 2026-12-02 ruling): a nursery child
+    /// store-privacy protocol): a nursery child
     /// that passes the scalar-entry gate (`forkpool::poolable`) rides a
     /// worker thread once, whole-fiber ownership transfer, and comes
     /// home at its first host-owned seam — the channel, timer, control

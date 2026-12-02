@@ -445,7 +445,7 @@ pub struct CompileServed {
     /// over the `@std` compile.
     pub tree: bool,
     /// A checked prefix (the `.dsi` tables) arrived from its checked-in
-    /// artifact: the ambient's or the bundle's, per the family above.
+    /// artifact: the ambient's or the bundle's, by the family above.
     pub prefix: bool,
 }
 

@@ -386,7 +386,7 @@ pub(super) fn dynamic_facts(cache: &[Option<CallSite>], at: usize) -> &SiteFacts
 
 impl Vm {
     /// The host-shadow bounce's callee classification (the store-privacy
-    /// protocol's shadow door, E2's 2026-12-02 ruling): which resolutions
+    /// protocol's shadow door): which resolutions
     /// a worker-owned fiber may not run, parking the instruction
     /// Preempted for the host to re-execute. A uop callee is the fiber's
     /// own code — never a bounce; a native bounces when the dispatcher

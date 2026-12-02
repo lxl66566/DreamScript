@@ -346,7 +346,7 @@ impl Vm {
     }
 
     /// The multithread executor's one-fiber ride on the worker pool (the
-    /// store-privacy protocol, E2's 2026-12-02 ruling): the child —
+    /// store-privacy protocol): the child —
     /// gate-checked Ready, its slot vacated — transfers to a dedicated
     /// worker thread and drives there over the code snapshot. The
     /// host-shadow bounce parks a host-owned seam Preempted at the

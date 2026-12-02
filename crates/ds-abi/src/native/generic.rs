@@ -86,7 +86,7 @@ pub const GENERIC_NATIVES: &[GenericNative] = &[
     // the receiver is the element: the evidence word names the
     // element's instance (the constraint list's `t`), and the gate
     // is the full vocabulary — the one body prepends any element's
-    // whole word span (the record instance covers the wider head),
+    // whole word span (the solved instance covers the wider head),
     // and an element type no instance names refuses before staging
     GenericNative {
         name: "list_cons",
