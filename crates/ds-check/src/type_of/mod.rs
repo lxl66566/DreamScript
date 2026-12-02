@@ -984,6 +984,7 @@ where
             comptime_instance_loops: &mut instance_loops,
             comptime_nested_loops: &mut nested_loops,
             comptime_sites: &mut comptime_sites,
+            member_lambdas: FxHashMap::default(),
             instance: None,
             method_selections: &mut method_selections,
             member_call_params: &mut member_call_params,
@@ -1057,6 +1058,7 @@ where
             comptime_instance_loops: &mut instance_loops,
             comptime_nested_loops: &mut nested_loops,
             comptime_sites: &mut comptime_sites,
+            member_lambdas: FxHashMap::default(),
             instance: None,
             method_selections: &mut method_selections,
             member_call_params: &mut member_call_params,
@@ -1259,6 +1261,7 @@ fn fn_lambda<'a>(trees: &[&'a Ast], package: &Package, def: DefId) -> Option<(&'
 
 /// One member body's declaring item: the generic scope its body walks
 /// under, plus the member fn itself.
+#[derive(Clone, Copy)]
 enum MemberDecl<'a> {
     Impl {
         imp: &'a ImplDecl,
@@ -1317,6 +1320,26 @@ fn member_lambda<'a>(
         }
     }
     None
+}
+
+impl<'a> Bodies<'a> {
+    /// The member's declaring item over the walk's own trees, memoized
+    /// per declaring span and member name: every solved member dispatch
+    /// site seeds through this lookup, so the declaring file's item scan
+    /// runs once per pair per walk.
+    pub(in crate::type_of) fn member_decl_at(
+        &mut self,
+        impl_site: Span,
+        member: &str,
+    ) -> Option<(&'a Ast, MemberDecl<'a>)> {
+        let key = (impl_site, member.to_owned());
+        if let Some(found) = self.member_lambdas.get(&key).copied() {
+            return found;
+        }
+        let found = member_lambda(self.trees, self.res_by_file, impl_site, member);
+        self.member_lambdas.insert(key, found);
+        found
+    }
 }
 
 /// The per-instance `for comptime` expansions: every solved call site
@@ -1492,6 +1515,7 @@ fn expand_comptime_instances(
             comptime_instance_loops: instance_loops,
             comptime_nested_loops: nested_loops,
             comptime_sites: sites,
+            member_lambdas: FxHashMap::default(),
             method_selections: &mut scratch_method_selections,
             member_call_params: &mut scratch_member_params,
             member_call_clauses: &mut scratch_member_clauses,
@@ -1739,6 +1763,10 @@ struct Bodies<'a> {
     /// Every solved free-fn call site: the callee's body identity and
     /// the solved argument types, the expansion worklist's source.
     comptime_sites: &'a mut FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
+    /// The memoized member-decl lookups of this walk, keyed by the
+    /// declaring item's span and the member name: the values borrow from
+    /// `trees`, so the memo answers with the walk's own 'a lifetime.
+    member_lambdas: FxHashMap<(Span, String), Option<(&'a Ast, MemberDecl<'a>)>>,
     /// The active per-instance expansion walk, if this walk is one.
     instance: Option<InstanceRun>,
     diags: Vec<Diagnostic>,

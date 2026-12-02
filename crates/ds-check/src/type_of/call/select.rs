@@ -1339,56 +1339,66 @@ impl Bodies<'_> {
                 let Some(&impl_site) = self.decls.instance_impls.get(&instance) else {
                     return;
                 };
-                // The solving impl's own member serves the site when it
-                // spells one; otherwise the trait's declared default body
-                // answers, keyed by the trait's own name span.
-                if let Some((_, MemberDecl::Impl { imp, fn_decl })) =
-                    member_lambda(self.trees, self.res_by_file, impl_site, &member)
-                    && !imp.generics.is_empty()
-                    && fn_decl.body.is_some()
-                {
-                    let Ok(head) = self.decls.instances.head(instance) else {
-                        return;
-                    };
-                    let generics: Vec<String> =
-                        imp.generics.iter().map(|p| p.name.name.clone()).collect();
-                    let Some(args) = self.member_head_args(head, recv, &generics) else {
-                        return;
-                    };
-                    (impl_site, args)
-                } else {
-                    let Some(defaults) = self.decls.trait_member_defaults.get(def) else {
-                        return;
-                    };
-                    if !defaults.iter().any(|name| name == &member) {
-                        return;
-                    }
-                    let mut args = vec![recv];
-                    if let Some(written) = self.decls.trait_impl_args.get(&impl_site) {
-                        let Some(substituted) = crate::instance_solve::substituted_trait_args(
-                            &mut self.decls.universe,
-                            &self.decls.instances,
-                            instance,
-                            written,
-                            recv,
-                        ) else {
+                // The solving impl's own spelled member serves the site: a
+                // generic impl's spelling seeds its own body under the
+                // solved head arguments, and a monomorphic impl's spelled
+                // body keeps its ONE shape and seeds nothing. A bodiless
+                // spelling, or no spelling at all, falls to the trait's
+                // declared default body, keyed by the trait's own name
+                // span.
+                let spelled = self
+                    .member_decl_at(impl_site, &member)
+                    .and_then(|(_, decl)| match decl {
+                        MemberDecl::Impl { imp, fn_decl } => Some((imp, fn_decl)),
+                        MemberDecl::Trait { .. } => None,
+                    });
+                match spelled {
+                    Some((imp, fn_decl)) if !imp.generics.is_empty() && fn_decl.body.is_some() => {
+                        let Ok(head) = self.decls.instances.head(instance) else {
                             return;
                         };
-                        for arg in substituted {
-                            let Some(arg) = arg else {
+                        let generics: Vec<String> =
+                            imp.generics.iter().map(|p| p.name.name.clone()).collect();
+                        let Some(args) = self.member_head_args(head, recv, &generics) else {
+                            return;
+                        };
+                        (impl_site, args)
+                    },
+                    Some((_, fn_decl)) if fn_decl.body.is_some() => return,
+                    _ => {
+                        let Some(defaults) = self.decls.trait_member_defaults.get(def) else {
+                            return;
+                        };
+                        if !defaults.iter().any(|name| name == &member) {
+                            return;
+                        }
+                        let mut args = vec![recv];
+                        if let Some(written) = self.decls.trait_impl_args.get(&impl_site) {
+                            let Some(substituted) = crate::instance_solve::substituted_trait_args(
+                                &mut self.decls.universe,
+                                &self.decls.instances,
+                                instance,
+                                written,
+                                recv,
+                            ) else {
                                 return;
                             };
-                            args.push(arg);
+                            for arg in substituted {
+                                let Some(arg) = arg else {
+                                    return;
+                                };
+                                args.push(arg);
+                            }
                         }
-                    }
-                    // The declared default body walks `Self` plus the
-                    // trait's own generics, and carries no clause of its
-                    // own: a site short of either fact keeps the ONE body.
-                    let declared = self.decls.trait_generics.get(def).map_or(0, Vec::len);
-                    if args.len() != declared + 1 || !sig.generics.is_empty() {
-                        return;
-                    }
-                    (self.package.def(*def).span, args)
+                        // The declared default body walks `Self` plus the
+                        // trait's own generics, and carries no clause of its
+                        // own: a site short of either fact keeps the ONE body.
+                        let declared = self.decls.trait_generics.get(def).map_or(0, Vec::len);
+                        if args.len() != declared + 1 || !sig.generics.is_empty() {
+                            return;
+                        }
+                        (self.package.def(*def).span, args)
+                    },
                 }
             },
             MethodOwner::Inherent(_) => {
@@ -1397,11 +1407,16 @@ impl Bodies<'_> {
                 };
                 // A generic inherent impl records its head and bounds; a
                 // monomorphic one plans no per-shape body.
-                let Some(record) = self.decls.inherent_impl_bounds.get(&impl_site) else {
+                let Some(head) = self
+                    .decls
+                    .inherent_impl_bounds
+                    .get(&impl_site)
+                    .map(|record| record.head)
+                else {
                     return;
                 };
                 let Some((_, MemberDecl::Impl { imp, fn_decl })) =
-                    member_lambda(self.trees, self.res_by_file, impl_site, &member)
+                    self.member_decl_at(impl_site, &member)
                 else {
                     return;
                 };
@@ -1410,7 +1425,7 @@ impl Bodies<'_> {
                 }
                 let generics: Vec<String> =
                     imp.generics.iter().map(|p| p.name.name.clone()).collect();
-                let Some(args) = self.member_head_args(record.head, recv, &generics) else {
+                let Some(args) = self.member_head_args(head, recv, &generics) else {
                     return;
                 };
                 (impl_site, args)

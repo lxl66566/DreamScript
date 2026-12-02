@@ -12,7 +12,10 @@
 //! instantiates it) and refuses at the default body's own ONE Raw-word
 //! entry, which every trait plans for the runtime dispatch table and
 //! lowers over the trait's variables — its per-shape instance plans and
-//! carries the scope too, but the entry ahead of it refuses first.
+//! carries the scope too, but the entry ahead of it refuses first. The
+//! override pin holds the same door against a monomorphic impl's spelled
+//! body: the site's shape checks through the spelled body alone, so the
+//! trait's default-body entry owns the refusal by itself.
 //! The interpolation pin enters the same bodies through a hole's implicit
 //! `show` dispatch — its own member site — so the seeding covers that
 //! door too, while a monomorphic `show` body keeps its own lowering.
@@ -303,4 +306,49 @@ fn the_member_bodys_expansion_reports_once_at_the_check() {
         stderr.contains("this field's type is `int`"),
         "the refusal names the concrete field type: {stderr}"
     );
+}
+
+/// A monomorphic impl overriding a trait's declared default body: the
+/// spelled body serves the site under its ONE shape, so the check walks
+/// no default body under the site's shape — the never-served body's
+/// unrolled copy stays out of the diagnostics. The trait's own
+/// dispatch-table entry still lowers the default body over its
+/// variables, so the run keeps the default body's door.
+#[test]
+fn a_monomorphic_override_checks_through_the_spelled_body_alone() {
+    let source = "struct pt { v: int }\n\ntrait shows { fn show(self) -> string {\n  for comptime \
+                  f in fields(Self) {\n    for comptime g in fields(f.type) {\n      \
+                  println(f.name)\n    }\n  }\n  \"t\"\n} }\n\nimpl shows for pt { fn show(self) \
+                  -> string { \"p\" } }\n\nfn main() -> () {\n  const p = pt { v: 1 }\n  \
+                  println(p.show())\n}\n";
+    let dir = workdir("mono-override");
+    let path = dir.join("mono_override.ds");
+    fs::write(&path, source).expect("the fixture writes");
+    let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("check")
+        .arg(&path)
+        .env("DS_CACHE", dir.join("cache"))
+        .output()
+        .expect("the binary runs");
+    assert!(
+        out.status.success(),
+        "the override site checks through the spelled body alone (stderr: {})",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("run")
+        .arg(&path)
+        .env("DS_CACHE", dir.join("cache"))
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the trait's default-body entry keeps the door: {stderr}"
+    );
+    assert!(
+        stderr.contains("only a concrete entering shape projects the loop's fields"),
+        "the refusal names the default body's own entry: {stderr}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }

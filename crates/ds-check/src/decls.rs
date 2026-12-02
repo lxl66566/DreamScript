@@ -425,6 +425,14 @@ pub struct Decls {
     /// shapes the application's union through it, and an instantiation
     /// derives the substituted application's entry from its source's.
     pub apply_enums: FxHashMap<TypeId, std::rc::Rc<[AppliedCase]>>,
+    /// The derived case atoms of one applied enum head, memoized per
+    /// application atom: the case atoms on success, `None` when the
+    /// derivation refuses. The checker derives each application's set
+    /// once; the derivation reads fixed tables (a non-generic head's
+    /// reserved case atoms, a generic head's recorded rows), so the
+    /// memoized outcome answers every later query of the same
+    /// application.
+    pub apply_enum_case_atoms: FxHashMap<TypeId, Option<Vec<TypeId>>>,
     /// The `#[sealed]` traits, keyed by the trait def with the sealed
     /// name occurrence's span: the origin attribute whose seal admits
     /// only the trait's own declaring file's impls. A local trait

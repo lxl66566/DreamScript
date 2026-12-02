@@ -182,7 +182,7 @@ impl Bodies<'_> {
             for (app, cases) in self.applied_enum_case_sets(scrut_ty) {
                 let case_wise =
                     cases.is_some_and(|cases| cases.iter().all(|atom| covered.contains(atom)));
-                if case_wise || closed.contains(&app) {
+                if case_wise && !closed.contains(&app) {
                     closed.push(app);
                 }
             }

@@ -339,8 +339,21 @@ impl Bodies<'_> {
             .collect()
     }
 
-    /// One application's derived case atoms.
+    /// One application's derived case atoms, memoized in the declaration
+    /// tables per application: the derivation is a pure read of tables
+    /// fixed before the walk (a non-generic head's reserved case atoms,
+    /// a generic head's recorded rows), so the first query's outcome is
+    /// every later query's answer.
     fn applied_enum_case_set(&mut self, app: TypeId) -> Option<Vec<TypeId>> {
+        if let Some(cases) = self.decls.apply_enum_case_atoms.get(&app) {
+            return cases.clone();
+        }
+        let cases = self.derive_applied_enum_case_set(app);
+        self.decls.apply_enum_case_atoms.insert(app, cases.clone());
+        cases
+    }
+
+    fn derive_applied_enum_case_set(&mut self, app: TypeId) -> Option<Vec<TypeId>> {
         let (ctor, _) = self.single_apply_of(app)?;
         let enum_def = self.decls.defs_of_atoms.get(&ctor).copied()?;
         let shape = self.decls.enums.get(&enum_def)?.clone();
