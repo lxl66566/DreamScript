@@ -1,6 +1,6 @@
 ---
 id: generic-application-eq-plan
-description: A generic struct or enum application anywhere inside an equality plan refuses DS4009, though the checker accepts and status.md claims structural equality crosses it
+description: "An equality plan reaching a generic application atom refuses DS4009 while the checker accepts; the plan covers apply atoms now"
 status: done
 priority: 2
 type: task

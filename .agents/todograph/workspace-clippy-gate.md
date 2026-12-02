@@ -1,6 +1,6 @@
 ---
 id: workspace-clippy-gate
-description: The one true workspace clippy gate reads zero: the last residue was three ds-comptime warnings, cleared in one style pass
+description: "The one true workspace clippy gate reads zero; the last residue was three ds-comptime warnings, cleared in one style pass"
 status: done
 priority: 2
 type: task

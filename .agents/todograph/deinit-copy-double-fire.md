@@ -1,6 +1,6 @@
 ---
 id: deinit-copy-double-fire
-description: "A borrowed ~Copyable value copied into a fresh span armed a second deinit claim and fired the hook twice; the owning positions now refuse DS3005 and the lowering refuses any claim copy the placement does not own"
+description: "A borrowed ~Copyable copy armed a second claim and fired twice; the owning positions refuse DS3005 and an unowned claim copy refuses at lowering"
 status: done
 priority: 2
 type: task

@@ -481,8 +481,9 @@ mod tests {
         // read out of the bundle's own compile shape — the table's
         // composed half, source order within the face. Its bodied
         // declarations are const-of-lambda bindings, and the codec
-        // face's four traits ride after them in the face's own source
-        // order. The string face's
+        // face's driver traits ride after them in the face's own source
+        // order; the value-tier `encodes`/`decodes` are ambient-core
+        // declarations, in scope in every reading and no import row. The string face's
         // operations, the format family, and the zero-copy view left for
         // the scalar types' member tiers, so their names are no candidate
         // of the tier.
@@ -515,8 +516,6 @@ mod tests {
             ("json_of_bytes", DefKind::Const),
             ("encoder", DefKind::Trait),
             ("decoder", DefKind::Trait),
-            ("encodes", DefKind::Trait),
-            ("decodes", DefKind::Trait),
         ]);
     }
 
