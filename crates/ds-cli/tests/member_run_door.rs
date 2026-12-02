@@ -13,6 +13,9 @@
 //! entry, which every trait plans for the runtime dispatch table and
 //! lowers over the trait's variables — its per-shape instance plans and
 //! carries the scope too, but the entry ahead of it refuses first.
+//! The interpolation pin enters the same bodies through a hole's implicit
+//! `show` dispatch — its own member site — so the seeding covers that
+//! door too, while a monomorphic `show` body keeps its own lowering.
 
 use std::{
     env, fs,
@@ -107,6 +110,117 @@ fn the_member_bodys_per_instance_loop_answers_per_shape() {
             String::from_utf8_lossy(&out.stdout),
             "2\n1\n",
             "each entering shape's expansion unrolls its own field set ({mode})"
+        );
+    }
+}
+
+/// A generic impl's `show` body holding a per-instance loop, entered
+/// only through an interpolation hole: the hole's implicit dispatch
+/// seeds the expansion like a written `.show()` site, so each entering
+/// shape's copy unrolls its own field set and lowers under it.
+#[test]
+fn the_interpolation_holes_show_dispatch_unrolls_the_member_bodys_loop() {
+    let source =
+        "struct na { a: int, b: int }\nstruct ca { w: int }\n\ntrait shows { fn show(self) -> \
+         string }\nimpl shows for na { fn show(self) -> string { \"na\" } }\nimpl shows for ca { \
+         fn show(self) -> string { \"ca\" } }\n\nstruct box2[t] { item: t }\n\nimpl [t: shows] \
+         shows for box2[t] {\n  fn show(self) -> string {\n    var total = 0\n    for comptime f \
+         in fields(t) {\n      total += 1\n    }\n    total.show()\n  }\n}\n\nfn main() -> () {\n  \
+         const a: box2[na] = box2 { item: na { a: 1, b: 2 } }\n  const c: box2[ca] = box2 { item: \
+         ca { w: 3 } }\n  println(\"a=${a}\")\n  println(\"c=${c}\")\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("hole-show");
+        let path = dir.join("hole_show_loop.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the hole-entered member loop run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "a=2\nc=1\n",
+            "each entering shape's expansion unrolls its own field set ({mode})"
+        );
+    }
+}
+
+/// The same body's expansion refusal reached through the hole's dispatch:
+/// the nested `fields(f.type)` projection walks the concrete field's type,
+/// which no once-check reaches, so the hole-seeded expansion reports the
+/// single copy's error once.
+#[test]
+fn the_interpolation_holes_expansion_reports_once_at_the_check() {
+    let source = "struct pt { v: int }\n\ntrait shows { fn show(self) -> string }\nimpl shows for \
+                  pt { fn show(self) -> string { \"p\" } }\n\nstruct box2[t] { item: t }\n\nimpl \
+                  [t: shows] shows for box2[t] {\n  fn show(self) -> string {\n    for comptime f \
+                  in fields(t) {\n      for comptime g in fields(f.type) {\n        \
+                  println(f.name)\n      }\n    }\n    \"b\"\n  }\n}\n\nfn main() -> () {\n  \
+                  const b: box2[pt] = box2 { item: pt { v: 1 } }\n  println(\"val=${b}\")\n}\n";
+    let dir = workdir("hole-show-error");
+    let path = dir.join("hole_show_error.ds");
+    fs::write(&path, source).expect("the fixture writes");
+    let out = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("check")
+        .arg(&path)
+        .env("DS_CACHE", dir.join("cache"))
+        .output()
+        .expect("the binary runs");
+    let _ = fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "the hole-seeded expansion refusal fires: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("error[").count(),
+        1,
+        "the concrete shape's single copy reports once: {stderr}"
+    );
+    assert!(
+        stderr.contains("this field's type is `int`"),
+        "the refusal names the concrete field type: {stderr}"
+    );
+}
+
+/// A monomorphic `show` body keeps its own lowering through the hole: its
+/// `for comptime` loop projects the written struct's fields at the
+/// once-check, so the seeding reaches no scope for it.
+#[test]
+fn a_monomorphic_show_body_keeps_its_own_lowering_through_the_hole() {
+    let source = "struct pt { a: int, w: char }\n\ntrait shows { fn show(self) -> string }\nimpl \
+                  shows for pt {\n  fn show(self) -> string {\n    var out = \"\"\n    for \
+                  comptime f in fields(pt) {\n      out += f.name\n    }\n    out\n  }\n}\n\nfn \
+                  main() -> () {\n  const p = pt { a: 1, w: 'z' }\n  println(\"p=${p}\")\n}\n";
+    for mode in ["", "--no-cache"] {
+        let dir = workdir("hole-show-mono");
+        let path = dir.join("hole_show_mono.ds");
+        fs::write(&path, source).expect("the fixture writes");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
+        command
+            .arg("run")
+            .arg(&path)
+            .env("DS_CACHE", dir.join("cache"));
+        if !mode.is_empty() {
+            command.arg(mode);
+        }
+        let out = run(&mut command, &dir);
+        assert!(
+            out.status.success(),
+            "the monomorphic show run passes ({mode}): {out:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "p=aw\n",
+            "the written struct's fields project once ({mode})"
         );
     }
 }

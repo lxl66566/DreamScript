@@ -2,7 +2,7 @@
 //! and the `urls` const live in the @std members' own file and every
 //! entry session composes that file back into the merged ambient, so the
 //! corpus's ambient vocabulary resolves bare there. The probe constructs
-//! the record with its optional field absent (the extraction example's
+//! the config value with its optional field absent (the extraction example's
 //! shape) and annotates a binding over the `row` alias; the names the
 //! lowering contract cannot carry as values (`response`'s opaque type,
 //! the `urls` const) pin their resolution at the check alone.
@@ -15,7 +15,7 @@ use ds_parse::{Ast, parse};
 use ds_stdlib::{AMBIENT_FILE, AMBIENT_SOURCE};
 use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
 
-/// The probe over the names whose values run: the record's optional
+/// The probe over the names whose values run: the config value's optional
 /// field is absent, so the fallback answers, and the alias annotates a
 /// collection the member tier serves.
 const RUNNING: &str = "fn main() -> int {\nconst cfg = config { host: \"localhost\", port: none, \

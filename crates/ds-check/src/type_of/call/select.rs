@@ -1307,7 +1307,7 @@ impl Bodies<'_> {
     /// worklist's member source. A monomorphic impl member, a site whose
     /// solved list still names a variable, and a member with an unsolved
     /// clause seed nothing — the body keeps its ONE shape.
-    fn seed_member_instance(
+    pub(in crate::type_of) fn seed_member_instance(
         &mut self,
         method: MethodId,
         recv: Ty,

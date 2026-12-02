@@ -489,14 +489,9 @@ impl<'a> Shapes<'a> {
         depth: usize,
     ) -> Result<Vec<MemberField>, LowerError> {
         if fields.is_empty() {
-            return Ok(vec![MemberField {
-                name: None,
-                slots: vec![SlotType::I64],
-                word: 0,
-            }]);
+            return consecutive_fields([(None, vec![SlotType::I64])]);
         }
-        let mut laid = Vec::with_capacity(fields.len());
-        let mut cursor = 0usize;
+        let mut spans = Vec::with_capacity(fields.len());
         for field in fields {
             let Some(slots) = self.ty_field_span(field.ty, depth, false)? else {
                 return Err(unsupported(
@@ -504,15 +499,9 @@ impl<'a> Shapes<'a> {
                     "the field's shape stays outside the inline-span vocabulary",
                 ));
             };
-            let word = word_of(cursor)?;
-            cursor += slots.len();
-            laid.push(MemberField {
-                name: Some(field.name.clone()),
-                slots,
-                word,
-            });
+            spans.push((Some(field.name.clone()), slots));
         }
-        Ok(laid)
+        consecutive_fields(spans)
     }
 
     /// The case atom the active instantiation minted for the checked
@@ -1059,27 +1048,16 @@ impl<'a> Shapes<'a> {
             )),
             ds_check::AtomKind::Struct(_) => {
                 let payload = self.payload_fields(atom, depth)?;
-                let mut fields = Vec::with_capacity(payload.len());
                 // a bare struct places its field spans at consecutive
-                // words; no sharing, so a cursor suffices
-                let mut cursor = 0usize;
-                for field in payload {
-                    let word = word_of(cursor)?;
-                    cursor += field.slots.len();
-                    fields.push(MemberField {
-                        name: field.name,
-                        slots: field.slots,
-                        word,
-                    });
-                }
+                // words; no sharing among them
+                let fields = consecutive_fields(payload.into_iter().map(|f| (f.name, f.slots)))?;
                 Ok(Shape::Struct(StructShape { fields }))
             },
             ds_check::AtomKind::Tuple(elements) if elements.is_empty() => {
                 Ok(Shape::Word(SlotType::I64)) // the `()` unit value
             },
             ds_check::AtomKind::Tuple(elements) => {
-                let mut fields = Vec::with_capacity(elements.len());
-                let mut cursor = 0usize;
+                let mut spans = Vec::with_capacity(elements.len());
                 for element in elements {
                     let callable = matches!(
                         self.universe.atom_decl(*element).map(|decl| &decl.kind),
@@ -1092,14 +1070,11 @@ impl<'a> Shapes<'a> {
                     if callable {
                         slots[0] = SlotType::Ref;
                     }
-                    let word = word_of(cursor)?;
-                    cursor += slots.len();
-                    fields.push(MemberField {
-                        name: None,
-                        slots,
-                        word,
-                    });
+                    spans.push((None, slots));
                 }
+                // an anonymous tuple places each element's whole span at
+                // consecutive words, all names positional
+                let fields = consecutive_fields(spans)?;
                 Ok(Shape::Tuple(StructShape { fields }))
             },
             // a heap-reference application: the shared constructor row's
@@ -1788,15 +1763,7 @@ impl<'a> Shapes<'a> {
         Ok(match slots.as_slice() {
             [only] => Shape::Word(*only),
             _ => Shape::Tuple(StructShape {
-                fields: slots
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, slot)| MemberField {
-                        name: None,
-                        slots: vec![slot],
-                        word: u8::try_from(at).expect("a container's span fits a frame"),
-                    })
-                    .collect(),
+                fields: consecutive_fields(slots.into_iter().map(|slot| (None, vec![slot])))?,
             }),
         })
     }
@@ -2076,6 +2043,24 @@ fn span_fits(
 
 fn word_of(index: usize) -> Result<u8, LowerError> {
     u8::try_from(index).map_err(|_| unsupported("a value span", "more than 255 payload words"))
+}
+
+/// Lays one field list at consecutive words from the span base: the
+/// rule a bare struct, an anonymous tuple, and a solved application
+/// signature share, none of which lets two fields share a word. A
+/// union member's fields claim the shared region instead
+/// ([`claim_span`]), the one layout a payload decides.
+fn consecutive_fields(
+    fields: impl IntoIterator<Item = (Option<String>, Vec<SlotType>)>,
+) -> Result<Vec<MemberField>, LowerError> {
+    let mut laid = Vec::new();
+    let mut cursor = 0usize;
+    for (name, slots) in fields {
+        let word = word_of(cursor)?;
+        cursor += slots.len();
+        laid.push(MemberField { name, slots, word });
+    }
+    Ok(laid)
 }
 
 /// The word types of one shape's span.
@@ -2368,6 +2353,42 @@ mod tests {
                 (Some("n".into()), vec![I64], 2),
             ]
         );
+    }
+
+    /// A bare tuple places each element's whole span at consecutive
+    /// words under positional names: the same cursor a bare struct and a
+    /// solved application signature take, so a multi-word element's
+    /// width deflects the next element's word.
+    #[test]
+    fn a_bare_tuple_places_element_spans_at_consecutive_words() {
+        let src = concat!(
+            "tag int\n",
+            "tag string\n",
+            "struct point { x: int, y: int }\n",
+            "extern fn println (msg: string) -> ()\n",
+            "fn take(p: (point, string)) -> () {\n",
+            "  println(\"x\")\n",
+            "}\n",
+            "fn main() -> () {\n",
+            "  take((point { x: 1, y: 2 }, \"a\"))\n",
+            "}\n",
+        );
+        let bare = shape_of(src, "(point, string)");
+        let Shape::Tuple(t) = &*bare else {
+            panic!("the probe type is a bare tuple");
+        };
+        assert_eq!(t.fields, [
+            MemberField {
+                name: None,
+                slots: vec![I64, I64],
+                word: 0,
+            },
+            MemberField {
+                name: None,
+                slots: vec![Ref],
+                word: 2,
+            },
+        ]);
     }
 
     /// A part-less struct spans its one reserved word in every value

@@ -112,6 +112,26 @@ fn a_captured_copyable_var_notes_the_capture() {
 }
 
 #[test]
+fn two_lambdas_capturing_one_int_var_note_the_capture() {
+    // The first capture kills the binding and every later capture reads
+    // the dead state: every report names the capture, never a `~Copyable`
+    // claim over a type that copies.
+    let (checked, lin) = case(concat!(
+        "  var x = 5\n",
+        "  const f = () => x\n",
+        "  const g = () => x + 1\n",
+        "  f() + g()\n",
+    ));
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `x` is no longer usable");
+    assert_eq!(diag.notes, [
+        "`x` is a `var` a body captured; its value moved into that body"
+    ]);
+}
+
+#[test]
 fn copyable_bindings_reuse_freely() {
     // `int` and `string` are tags, and tags copy: two consuming calls on
     // one binding are two copies, and no drop is owed.

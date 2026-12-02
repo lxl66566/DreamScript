@@ -569,6 +569,13 @@ impl Bodies<'_> {
         match (survivors.as_slice(), runtime.as_slice()) {
             ([only], []) => {
                 self.record_solved_dispatch(*only, ty, None, span);
+                // The hole is a member dispatch site like a written
+                // `.show()`: it seeds the entered body's per-instance
+                // expansion over the hole's receiver shape, or a generic
+                // `show` body entered only through `${x}` skips it.
+                if let Some(sig) = self.member_sig(*only) {
+                    self.seed_member_instance(*only, ty, span, &sig, None);
+                }
                 self.record_hole_show(span, *only);
                 self.record_val(span, Val {
                     ty: string_ty,
