@@ -147,7 +147,11 @@ pub(super) fn impl_item(
                 span: trait_ident.span,
                 segments: vec![trait_ident],
             },
-            args: Vec::new(),
+            args: member
+                .trait_args
+                .iter()
+                .map(|arg| name_type(mint, arg))
+                .collect(),
         }
     });
     // The member fn declaration mints one span for the declaration, the
@@ -202,6 +206,10 @@ pub(super) struct Member {
     /// receiverless inherent member (`default`), whose impl carries no
     /// trait reference.
     pub(super) trait_name: Option<&'static str>,
+    /// The trait's applied arguments (the codec face's `encodes[d]`
+    /// carries the driver's document type); the bare families carry
+    /// none.
+    pub(super) trait_args: Vec<String>,
     pub(super) fn_name: String,
     pub(super) params: Vec<Param>,
     pub(super) ret: Type,
@@ -1056,21 +1064,34 @@ pub(super) fn fresh_binder(fresh: &mut usize, prefix: &str) -> String {
 /// empty document; the obligation discharges at the check through the
 /// driver's own declaration).
 pub(super) fn doc_seed(mint: &mut Mint, driver: &str) -> Expr {
+    static_call(mint, driver, "default", Vec::new())
+}
+
+/// One type-keyed static call over a declaration name:
+/// `<owner>.<member>(args)` — the driver seed and the codec
+/// delegations' spellings.
+pub(super) fn static_call(mint: &mut Mint, owner: &str, member: &str, args: Vec<Expr>) -> Expr {
     let field_span = mint.span();
-    let recv = path_expr(driver, mint.span());
-    let name_span = mint.span();
+    let recv = path_expr(owner, mint.span());
     let callee = Expr::Field {
         span: field_span,
         recv: Box::new(recv),
         name: Ident {
-            span: name_span,
-            name: "default".to_owned(),
+            span: mint.span(),
+            name: member.to_owned(),
         },
     };
     Expr::Call {
         span: mint.span(),
         callee: Box::new(callee),
-        args: Vec::new(),
+        args: args
+            .into_iter()
+            .map(|value| CallArg {
+                span: value.span(),
+                name: None,
+                value,
+            })
+            .collect(),
         trailing: None,
         selection: None,
     }

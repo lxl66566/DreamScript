@@ -74,6 +74,7 @@ pub(super) fn show_impl(
 fn show_member(span: Span, mint: &mut Mint) -> Member {
     Member {
         trait_name: Some("show"),
+        trait_args: Vec::new(),
         fn_name: "show".to_owned(),
         params: vec![self_param(span)],
         ret: name_type(mint, "string"),

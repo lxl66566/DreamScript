@@ -1720,6 +1720,17 @@ pub trait decoder {
 }
 ```
 
+#### `decodes`
+
+The value-tier decode face: `self` the target seed — a value of
+the decoded type a stateful driver threads through, the base
+impls ignore it — and `doc` the document read, a wrong shape
+answering `parse_err`.
+
+```ds
+pub trait decodes[d] { fn decode(self, doc: d) -> Self | parse_err }
+```
+
 #### `encoder`
 
 The encode half of a serialization driver: one construction
@@ -1739,6 +1750,16 @@ pub trait encoder {
   fn enc_array(self, items: list[Self]) -> Self
   fn enc_object(self, fields: map[string, Self]) -> Self
 }
+```
+
+#### `encodes`
+
+The value-tier encode face: `self` the value, `doc` the seed
+document the driver may thread state through (json ignores it),
+the answer the constructed document.
+
+```ds
+pub trait encodes[d] { fn encode(self, doc: d) -> d }
 ```
 
 ### Structs
@@ -2092,6 +2113,50 @@ impl decoder for json {
 }
 ```
 
+```ds
+impl decodes[json] for bool { fn decode(self, doc: json) -> bool | parse_err }
+```
+
+```ds
+impl decodes[json] for byte { fn decode(self, doc: json) -> byte | parse_err }
+```
+
+```ds
+impl decodes[json] for bytes { fn decode(self, doc: json) -> bytes | parse_err }
+```
+
+```ds
+impl decodes[json] for char { fn decode(self, doc: json) -> char | parse_err }
+```
+
+```ds
+impl decodes[json] for float { fn decode(self, doc: json) -> float | parse_err }
+```
+
+```ds
+impl decodes[json] for int { fn decode(self, doc: json) -> int | parse_err }
+```
+
+```ds
+impl decodes[json] for json? { fn decode(self, doc: json) -> json? | parse_err }
+```
+
+```ds
+impl decodes[json] for list[json] { fn decode(self, doc: json) -> list[json] | parse_err }
+```
+
+```ds
+impl decodes[json] for map[string, json] { fn decode(self, doc: json) -> map[string, json] | parse_err }
+```
+
+```ds
+impl decodes[json] for string { fn decode(self, doc: json) -> string | parse_err }
+```
+
+```ds
+impl decodes[json] for u32 { fn decode(self, doc: json) -> u32 | parse_err }
+```
+
 The json driver's encode half over this file's constructions.
 
 ```ds
@@ -2107,6 +2172,50 @@ impl encoder for json {
   fn enc_array(self, items: list[json]) -> json
   fn enc_object(self, fields: map[string, json]) -> json
 }
+```
+
+```ds
+impl encodes[json] for bool { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for byte { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for bytes { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for char { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for float { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for int { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for json? { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for list[json] { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for map[string, json] { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for string { fn encode(self, doc: json) -> json }
+```
+
+```ds
+impl encodes[json] for u32 { fn encode(self, doc: json) -> json }
 ```
 
 The json driver's seed: the empty document.

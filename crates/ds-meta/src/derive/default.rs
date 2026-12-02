@@ -472,6 +472,7 @@ struct RefusedField {
 fn default_member(mint: &mut Mint) -> Member {
     Member {
         trait_name: None,
+        trait_args: Vec::new(),
         fn_name: "default".to_owned(),
         params: Vec::new(),
         ret: name_type(mint, "Self"),

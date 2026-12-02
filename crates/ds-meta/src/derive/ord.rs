@@ -106,6 +106,7 @@ fn ord_member(mint: &mut Mint) -> Member {
     };
     Member {
         trait_name: Some("ord"),
+        trait_args: Vec::new(),
         fn_name: "compare".to_owned(),
         params: vec![self_param(mint.span()), other],
         ret: name_type(mint, "int"),

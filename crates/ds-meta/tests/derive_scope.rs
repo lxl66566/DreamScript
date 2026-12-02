@@ -79,3 +79,27 @@ fn at(source: &str, needle: &str, nth: usize, advance: u32) -> u32 {
 fn names(entries: &[ds_check::ScopeEntry]) -> Vec<&str> {
     entries.iter().map(|entry| entry.name.as_str()).collect()
 }
+
+/// The driver pair's list read refuses a union element naming the
+/// family it ran for: `from_toml`'s refusal keeps the toml spelling,
+/// not the json one the first driver wrote.
+#[test]
+fn a_driver_decode_list_refusal_names_the_driver() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "struct list[t]\n",
+        "#[derive(from_toml)] struct rows { xs: list[int | string] }\n",
+    );
+    let mut files = Files::new();
+    let id = files.add_source("m.ds", source);
+    let ast = parse(&files, id).expect("parses");
+    let (_asts, diags) = expand_derives(std::slice::from_ref(&ast));
+    assert!(
+        diags.iter().any(|d| d.message.contains(
+            "derive `from_toml` refuses the field `xs`: the element type spells no \
+             constructor-bracket argument"
+        )),
+        "the refusal names the toml family: {diags:?}"
+    );
+}

@@ -102,6 +102,7 @@ pub(super) fn clone_impl(
 fn clone_member(mint: &mut Mint) -> Member {
     Member {
         trait_name: Some("clone"),
+        trait_args: Vec::new(),
         fn_name: "clone".to_owned(),
         params: vec![self_param(mint.span())],
         ret: name_type(mint, "Self"),

@@ -32,18 +32,16 @@ use ds_parse::{
 };
 
 mod clone;
-mod decode;
+mod codec;
 mod default;
-mod encode;
 mod hash;
 mod mint;
 mod ord;
 mod show;
 
 use clone::clone_impl;
-use decode::driver_decode;
+use codec::{driver_decode, driver_encode};
 use default::{UnionDefaults, default_impl};
-use encode::driver_encode;
 use hash::hash_impl;
 use mint::Mint;
 pub use mint::written_use_spans;
@@ -244,21 +242,22 @@ fn expand_item(
             };
             // The serialization driver pair routes by the driver name:
             // `to_<driver>`/`from_<driver>` run the one encode/decode
-            // synthesis with the named driver (the face's own `default()`
-            // seed and `enc_*`/`dec_*` members stay the shared codec face),
-            // the driver's obligation — a declared document type binding
-            // the face — discharging at the check through the driver's own
+            // synthesis with the named driver (the walkers route every
+            // per-type row through the value-tier codec face — the
+            // `encodes`/`decodes` traits — the driver's own `default()`
+            // seed and `enc_*`/`dec_*` members staying the construction
+            // vocabulary the ambient face impls call), the driver's
+            // obligation — a declared document type binding the face —
+            // discharging at the check through the driver's own
             // declaration, never an engine-side registry.
             if let Some(driver) = name.strip_prefix("to_").filter(|d| !d.is_empty()) {
-                match driver_encode(item, attr, &mut mint, linear, driver, diags) {
-                    Some(impl_item) => extra.push(impl_item),
-                    None => attr_consumed = false,
-                }
+                let items = driver_encode(item, attr, &mut mint, linear, driver, diags);
+                attr_consumed &= !items.is_empty();
+                extra.extend(items);
             } else if let Some(driver) = name.strip_prefix("from_").filter(|d| !d.is_empty()) {
-                match driver_decode(item, attr, &mut mint, linear, driver, diags) {
-                    Some(impl_item) => extra.push(impl_item),
-                    None => attr_consumed = false,
-                }
+                let items = driver_decode(item, attr, &mut mint, linear, driver, diags);
+                attr_consumed &= !items.is_empty();
+                extra.extend(items);
             } else {
                 match name {
                     "==" => {

@@ -670,3 +670,83 @@ impl encoder for json {
   /// Encodes the object of members into the document.
   fn enc_object (self, fields: map[string, json]) -> json { json::json_object(fields: fields) }
 }
+
+// ---- the json driver's codec-face impls ----
+// The value-tier face's json row set, one impl per `enc_*`/`dec_*`
+// row: the scalars and widths read and write through the driver face's
+// own members, the composites land over the document carriers the rows
+// themselves name (`list[json]`, `map[string, json]`), and the
+// optional tier answers presence with the value (json is its own
+// document) and absence with the seed unchanged. `decode` ignores the
+// target seed the face hands it — json threads no decode state.
+impl encodes[json] for bool {
+  fn encode (self, doc: json) -> json { doc.enc_bool(self) }
+}
+impl encodes[json] for int {
+  fn encode (self, doc: json) -> json { doc.enc_int(self) }
+}
+impl encodes[json] for float {
+  fn encode (self, doc: json) -> json { doc.enc_float(self) }
+}
+impl encodes[json] for string {
+  fn encode (self, doc: json) -> json { doc.enc_string(self) }
+}
+impl encodes[json] for byte {
+  fn encode (self, doc: json) -> json { doc.enc_byte(self) }
+}
+impl encodes[json] for u32 {
+  fn encode (self, doc: json) -> json { doc.enc_u32(self) }
+}
+impl encodes[json] for char {
+  fn encode (self, doc: json) -> json { doc.enc_char(self) }
+}
+impl encodes[json] for bytes {
+  fn encode (self, doc: json) -> json { doc.enc_bytes(self) }
+}
+impl encodes[json] for list[json] {
+  fn encode (self, doc: json) -> json { doc.enc_array(self) }
+}
+impl encodes[json] for map[string, json] {
+  fn encode (self, doc: json) -> json { doc.enc_object(self) }
+}
+impl encodes[json] for json? {
+  fn encode (self, doc: json) -> json {
+    match self {
+      none => { doc }
+      e => { e }
+    }
+  }
+}
+impl decodes[json] for bool {
+  fn decode (self, doc: json) -> bool | parse_err { doc.dec_bool() }
+}
+impl decodes[json] for int {
+  fn decode (self, doc: json) -> int | parse_err { doc.dec_int() }
+}
+impl decodes[json] for float {
+  fn decode (self, doc: json) -> float | parse_err { doc.dec_float() }
+}
+impl decodes[json] for string {
+  fn decode (self, doc: json) -> string | parse_err { doc.dec_string() }
+}
+impl decodes[json] for byte {
+  fn decode (self, doc: json) -> byte | parse_err { doc.dec_byte() }
+}
+impl decodes[json] for u32 {
+  fn decode (self, doc: json) -> u32 | parse_err { doc.dec_u32() }
+}
+impl decodes[json] for char {
+  fn decode (self, doc: json) -> char | parse_err { doc.dec_char() }
+}
+impl decodes[json] for bytes {
+  fn decode (self, doc: json) -> bytes | parse_err { doc.dec_bytes() }
+}
+impl decodes[json] for list[json] {
+  fn decode (self, doc: json) -> list[json] | parse_err { doc.dec_array() }
+}
+impl decodes[json] for map[string, json] {
+  fn decode (self, doc: json) -> map[string, json] | parse_err { doc.dec_object() }
+}
+impl decodes[json] for json? {
+  fn decode (self, doc: json) -> json? | parse_err { doc }
+}
