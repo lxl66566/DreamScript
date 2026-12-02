@@ -95,6 +95,19 @@ fn solo_round (text: string) -> () {
   }
 }
 
+// The derived target-tier rows: the value-tier face's `encode` over
+// the walk's seed and its `decode` over the target seed, both
+// synthesized beside the inherent walker.
+fn face_round () -> () {
+  const c = cellrow { i: 12, f: 2.5, b: true, s: "arch" }
+  println(c.encode(json::json_null).to_json())
+  const seed = just(0, 0)
+  const back = seed.decode(doc("[5, 6]"))
+  if back is parse_err { println("dec_err") } else {
+    println(solo.to_json(back).to_json())
+  }
+}
+
 fn solo_rows () -> () {
   const lj = just(3, 4)
   println(solo.to_json(lj).to_json())
@@ -135,6 +148,7 @@ fn main() -> () {
   rt_round("{\"tag\": \"t\", \"xs\": []}")
   words_round("{\"b\": 0, \"c\": \"q\", \"u\": 0, \"z\": []}")
   words_round("{\"b\": 255, \"c\": \"q\", \"u\": 4294967295, \"z\": [0, 255]}")
+  face_round()
   // The constructed row: field reads of every width flowing into the
   // literal (u32 carries no literal, so the seed decodes one first —
   // byte literals are ASCII-only, so the byte edge rides the row above).

@@ -461,22 +461,30 @@ impl InstanceEnv {
     }
 
     /// The stored, unshadowed instances of `trait_id` whose heads
-    /// intersect `head`: the rows a link merge resolves its
-    /// shadowing against. The probe is the declaration probe's own —
-    /// set algebra first, the instantiation probe over the pairs it
-    /// cannot decide — and the error path's witness materialization
-    /// interns into the universe exactly as a declaration's probe does.
+    /// intersect `head` over the same applied face: the rows a link
+    /// merge resolves its shadowing against. The probe is the
+    /// declaration probe's own — set algebra first, the instantiation
+    /// probe over the pairs it cannot decide — and the error path's
+    /// witness materialization interns into the universe exactly as a
+    /// declaration's probe does.
     pub fn overlapping(
         &self,
         universe: &mut Universe,
         trait_id: TraitId,
         head: Ty,
+        trait_args: &[Ty],
     ) -> Vec<InstanceId> {
         let mut rows = Vec::new();
         for id in self.of_trait(trait_id) {
             let Ok(inst_head) = self.head(id) else {
                 continue;
             };
+            let Ok(row_args) = self.trait_args(id) else {
+                continue;
+            };
+            if !trait_args_agree(row_args, trait_args) {
+                continue;
+            }
             let conditions = self
                 .conditions(id)
                 .map(<[Condition<Ty>]>::to_vec)

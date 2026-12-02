@@ -576,6 +576,12 @@ fn the_admitted_generic_families_meet_their_runtime_doors() {
         "  fn dec_member(self, key: string) -> json | none { none }\n",
         "  fn dec_int(self) -> int | parse_err { 0 }\n",
         "}\n",
+        "trait encodes[d] {\n",
+        "  fn encode(self, doc: d) -> d\n",
+        "}\n",
+        "trait decodes[d] {\n",
+        "  fn decode(self, doc: d) -> Self | parse_err\n",
+        "}\n",
         "#[derive(from_json)]\n",
         "struct gen[t] { n: int }\n",
         "fn main() -> int { 0 }\n",
@@ -590,6 +596,7 @@ fn the_admitted_generic_families_meet_their_runtime_doors() {
         "tag int\n",
         "tag string\n",
         "struct map[k, v]\n",
+        "tag parse_err { pos: int }\n",
         "enum json { jnull, jint { v: int } }\n",
         "impl[k, v] map[k, v] {\n",
         "  fn set (mut self, key: k, value: v) -> map[k, v]\n",
@@ -597,6 +604,15 @@ fn the_admitted_generic_families_meet_their_runtime_doors() {
         "trait encoder {\n",
         "  fn enc_int (self, value: int) -> Self\n",
         "  fn enc_object (self, fields: map[string, Self]) -> Self\n",
+        "}\n",
+        "trait encodes[d] {\n",
+        "  fn encode(self, doc: d) -> d\n",
+        "}\n",
+        "trait decodes[d] {\n",
+        "  fn decode(self, doc: d) -> Self | parse_err\n",
+        "}\n",
+        "impl encodes[json] for int {\n",
+        "  fn encode (self, doc: json) -> json { doc.enc_int(self) }\n",
         "}\n",
         "impl json {\n",
         "  fn default() -> json { jnull }\n",
@@ -1100,6 +1116,13 @@ fn the_from_json_family_refuses_its_carve_outs() {
         "from_json.ds",
         concat!(
             "tag int\n",
+            "tag parse_err { pos: int }\n",
+            "trait encodes[d] {\n",
+            "  fn encode(self, doc: d) -> d\n",
+            "}\n",
+            "trait decodes[d] {\n",
+            "  fn decode(self, doc: d) -> Self | parse_err\n",
+            "}\n",
             "#[derive(from_json)]\n",
             "struct wrap { v: int }\n",
             "fn main() -> int { 0 }\n",
@@ -1116,7 +1139,7 @@ fn the_from_json_family_refuses_its_carve_outs() {
         .iter()
         .flat_map(|b| b.items.iter())
         .count();
-    assert_eq!(grown, 4, "the consumed derive appends its one impl");
+    assert_eq!(grown, 8, "the consumed derive appends its two impls");
     // The optional list field derives clean: the expansion appends its
     // impl beside the declaration, the statement-position member row
     // carrying the array walk the value-position else never could.
@@ -1125,7 +1148,14 @@ fn the_from_json_family_refuses_its_carve_outs() {
         "from_json_soft.ds",
         concat!(
             "tag int\n",
+            "tag parse_err { pos: int }\n",
             "struct list[t]\n",
+            "trait encodes[d] {\n",
+            "  fn encode(self, doc: d) -> d\n",
+            "}\n",
+            "trait decodes[d] {\n",
+            "  fn decode(self, doc: d) -> Self | parse_err\n",
+            "}\n",
             "#[derive(from_json)]\n",
             "struct soft { rows: list[int]? }\n",
             "fn main() -> int { 0 }\n",
@@ -1143,8 +1173,8 @@ fn the_from_json_family_refuses_its_carve_outs() {
         .flat_map(|b| b.items.iter())
         .count();
     assert_eq!(
-        grown, 5,
-        "the consumed derive appends its one impl beside the four written items"
+        grown, 9,
+        "the consumed derive appends its two impls beside the seven written items"
     );
 }
 
@@ -1435,6 +1465,12 @@ fn a_decode_walk_past_the_frame_cap_refuses_at_lowering() {
         "  fn dec_string (self) -> string | parse_err { json_as_string(self) }\n",
         "  fn dec_int (self) -> int | parse_err { json_as_int(self) }\n",
         "}\n",
+        "trait encodes[d] {\n",
+        "  fn encode(self, doc: d) -> d\n",
+        "}\n",
+        "trait decodes[d] {\n",
+        "  fn decode(self, doc: d) -> Self | parse_err\n",
+        "}\n",
         "#[derive(from_json)]\n",
         "struct inner { a: int }\n",
         "#[derive(from_json)]\n",
@@ -1515,6 +1551,16 @@ fn an_encode_walk_past_the_frame_cap_refuses_at_lowering() {
         "  fn enc_int (self, value: int) -> json { json_int(value: value) }\n",
         "  fn enc_object (self, fields: map[string, json]) -> json { json_object(fields: fields) \
          }\n",
+        "}\n",
+        "tag parse_err { pos: int }\n",
+        "trait encodes[d] {\n",
+        "  fn encode(self, doc: d) -> d\n",
+        "}\n",
+        "trait decodes[d] {\n",
+        "  fn decode(self, doc: d) -> Self | parse_err\n",
+        "}\n",
+        "impl encodes[json] for int {\n",
+        "  fn encode (self, doc: json) -> json { doc.enc_int(self) }\n",
         "}\n",
         "#[derive(to_json)]\n",
         "struct quad { a: int, b: int, c: int, d: int }\n",
@@ -1630,7 +1676,17 @@ fn the_to_json_family_refuses_its_carve_outs() {
         "to_json.ds",
         concat!(
             "tag int\n",
+            "tag parse_err { pos: int }\n",
             "struct list[t]\n",
+            "trait encodes[d] {\n",
+            "  fn encode(self, doc: d) -> d\n",
+            "}\n",
+            "trait decodes[d] {\n",
+            "  fn decode(self, doc: d) -> Self | parse_err\n",
+            "}\n",
+            "impl encodes[json] for int {\n",
+            "  fn encode (self, doc: json) -> json { doc.enc_int(self) }\n",
+            "}\n",
             "#[derive(to_json)]\n",
             "struct soft { rows: list[int]? }\n",
             "fn main() -> int { 0 }\n",
@@ -1648,7 +1704,7 @@ fn the_to_json_family_refuses_its_carve_outs() {
         .flat_map(|b| b.items.iter())
         .count();
     assert_eq!(
-        grown, 5,
-        "the consumed derive appends its one impl beside the four written items"
+        grown, 10,
+        "the consumed derive appends its two impls beside the eight written items"
     );
 }

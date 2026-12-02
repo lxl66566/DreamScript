@@ -1438,3 +1438,84 @@ impl encoder for toml {
   /// Encodes the object of members into the document.
   fn enc_object(self, fields: map[string, toml]) -> toml { t_tab(fields) }
 }
+
+// ---- the toml driver's codec-face impls ----
+// The value-tier face's toml row set, one impl per `enc_*`/`dec_*` row
+// beside the json face's own set: the scalars and widths read and write
+// through the driver face's own members, the composites land over the
+// document carriers the rows themselves name (`list[toml]`,
+// `map[string, toml]`), and the optional tier answers presence with the
+// value (toml is its own document) and absence with the seed unchanged.
+// `decode` ignores the target seed the face hands it — toml threads no
+// decode state.
+impl encodes[toml] for bool {
+  fn encode (self, doc: toml) -> toml { doc.enc_bool(self) }
+}
+impl encodes[toml] for int {
+  fn encode (self, doc: toml) -> toml { doc.enc_int(self) }
+}
+impl encodes[toml] for float {
+  fn encode (self, doc: toml) -> toml { doc.enc_float(self) }
+}
+impl encodes[toml] for string {
+  fn encode (self, doc: toml) -> toml { doc.enc_string(self) }
+}
+impl encodes[toml] for byte {
+  fn encode (self, doc: toml) -> toml { doc.enc_byte(self) }
+}
+impl encodes[toml] for u32 {
+  fn encode (self, doc: toml) -> toml { doc.enc_u32(self) }
+}
+impl encodes[toml] for char {
+  fn encode (self, doc: toml) -> toml { doc.enc_char(self) }
+}
+impl encodes[toml] for bytes {
+  fn encode (self, doc: toml) -> toml { doc.enc_bytes(self) }
+}
+impl encodes[toml] for list[toml] {
+  fn encode (self, doc: toml) -> toml { doc.enc_array(self) }
+}
+impl encodes[toml] for map[string, toml] {
+  fn encode (self, doc: toml) -> toml { doc.enc_object(self) }
+}
+impl encodes[toml] for toml? {
+  fn encode (self, doc: toml) -> toml {
+    match self {
+      none => { doc }
+      e => { e }
+    }
+  }
+}
+impl decodes[toml] for bool {
+  fn decode (self, doc: toml) -> bool | parse_err { doc.dec_bool() }
+}
+impl decodes[toml] for int {
+  fn decode (self, doc: toml) -> int | parse_err { doc.dec_int() }
+}
+impl decodes[toml] for float {
+  fn decode (self, doc: toml) -> float | parse_err { doc.dec_float() }
+}
+impl decodes[toml] for string {
+  fn decode (self, doc: toml) -> string | parse_err { doc.dec_string() }
+}
+impl decodes[toml] for byte {
+  fn decode (self, doc: toml) -> byte | parse_err { doc.dec_byte() }
+}
+impl decodes[toml] for u32 {
+  fn decode (self, doc: toml) -> u32 | parse_err { doc.dec_u32() }
+}
+impl decodes[toml] for char {
+  fn decode (self, doc: toml) -> char | parse_err { doc.dec_char() }
+}
+impl decodes[toml] for bytes {
+  fn decode (self, doc: toml) -> bytes | parse_err { doc.dec_bytes() }
+}
+impl decodes[toml] for list[toml] {
+  fn decode (self, doc: toml) -> list[toml] | parse_err { doc.dec_array() }
+}
+impl decodes[toml] for map[string, toml] {
+  fn decode (self, doc: toml) -> map[string, toml] | parse_err { doc.dec_object() }
+}
+impl decodes[toml] for toml? {
+  fn decode (self, doc: toml) -> toml? | parse_err { doc }
+}

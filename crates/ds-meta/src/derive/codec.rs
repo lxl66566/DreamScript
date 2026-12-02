@@ -5,9 +5,12 @@
 //! face's own traits) generalizes. The face's identity carries the trait
 //! application's arguments, so two drivers' face impls over one scalar
 //! head declare beside each other and a bound variable's member dispatch
-//! types through the bound's application. The walkers still spell the
-//! driver face's own `enc_*`/`dec_*` tokens: their rows through the
-//! shared face land with the per-driver row sets. A hand-implemented
+//! types through the bound's application. The encode walkers' scalar
+//! rows route through the value-tier face's own `encode`, so the
+//! driver's document type carries the scalar constructions through its
+//! `encodes[<driver>]` row set; the decode walker keeps the driver
+//! face's `dec_*` reads, its body holding no target seed to hand
+//! `decode`. A hand-implemented
 //! target spells the face impls where the derived shape is wrong; the
 //! `to_<driver>`/`from_<driver>` call spellings stay the inherent
 //! members' own. The driver argument is data, never an engine: the
@@ -25,7 +28,8 @@ use super::{mint::*, *};
 /// answering their name spellings through the face's string row, the
 /// sole payloaded case its bare shape, several payloaded cases
 /// one-member objects keyed by their own names), plus the concrete
-/// target's delegating `encodes[<driver>]` impl. A zero-case enum
+/// target's delegating `encodes[<driver>]` and `decodes[<driver>]`
+/// impls. A zero-case enum
 /// hosts the inherent member over its name-solved head with the
 /// vacuous body and mints no codec pair (the instance can never be
 /// selected). Refuses: a payloaded case over a generic head, a
@@ -114,14 +118,27 @@ pub(super) fn driver_encode(
             return Vec::new();
         },
     };
-    vec![impl_item(
-        attr,
-        name,
-        generics,
-        encode_member(mint, driver),
-        body,
-        mint,
-    )]
+    let recv = target_receiver(mint, &name.name, generics);
+    let value = self_expr(mint);
+    let delegate = type_keyed_encode(mint, &recv, value, driver);
+    vec![
+        impl_item(
+            attr,
+            name,
+            generics,
+            encode_member(mint, driver),
+            body,
+            mint,
+        ),
+        impl_item(
+            attr,
+            name,
+            generics,
+            encode_delegation(mint, driver),
+            vec![expr_stmt(delegate)],
+            mint,
+        ),
+    ]
 }
 
 /// Synthesizes the decode family: the receiverless inherent member
@@ -227,14 +244,26 @@ pub(super) fn driver_decode(
             return Vec::new();
         },
     };
-    vec![impl_item(
-        attr,
-        name,
-        generics,
-        decode_member(mint, driver),
-        body,
-        mint,
-    )]
+    let recv = target_receiver(mint, &name.name, generics);
+    let delegate = type_keyed_decode(mint, &recv, "doc", driver);
+    vec![
+        impl_item(
+            attr,
+            name,
+            generics,
+            decode_member(mint, driver),
+            body,
+            mint,
+        ),
+        impl_item(
+            attr,
+            name,
+            generics,
+            decode_delegation(mint, driver),
+            vec![expr_stmt(delegate)],
+            mint,
+        ),
+    ]
 }
 
 /// The struct's field members, the deinit hook skipped.
@@ -337,6 +366,62 @@ fn borrowed_param(mint: &mut Mint, name: &str, ty: &str) -> Param {
     }
 }
 
+/// The target-tier encode delegation: the value-tier face's row over the
+/// derived type, its body the inherent walker — `impl encodes[<driver>]
+/// for T { fn encode(self, doc) -> <driver> { T.to_<driver>(self) } }`
+/// — so a call site dispatches `.encode(<seed>)` without hand-writing
+/// the row.
+fn encode_delegation(mint: &mut Mint, driver: &str) -> Member {
+    Member {
+        trait_name: Some("encodes"),
+        trait_args: vec![driver.to_owned()],
+        fn_name: "encode".to_owned(),
+        params: vec![self_param(mint.span()), borrowed_param(mint, "doc", driver)],
+        ret: name_type(mint, driver),
+    }
+}
+
+/// The target-tier decode delegation: the face's target seed the body
+/// ignores (the inherent walker constructs), the answer the decode
+/// union.
+fn decode_delegation(mint: &mut Mint, driver: &str) -> Member {
+    let span = mint.span();
+    Member {
+        trait_name: Some("decodes"),
+        trait_args: vec![driver.to_owned()],
+        fn_name: "decode".to_owned(),
+        params: vec![self_param(mint.span()), borrowed_param(mint, "doc", driver)],
+        ret: Type::Union {
+            span,
+            left: Box::new(name_type(mint, "Self")),
+            right: Box::new(name_type(mint, "parse_err")),
+        },
+    }
+}
+
+/// The delegation's target receiver: the declaration's bare name, or
+/// its written application when it is generic — the fn-type carrier the
+/// constructor brackets cannot spell for an arbitrary arity.
+fn target_receiver(mint: &mut Mint, name: &str, generics: &[TypeParam]) -> Expr {
+    if generics.is_empty() {
+        return path_expr(name, mint.span());
+    }
+    let path = minted_path(name, mint);
+    let ty = Type::Path {
+        span: path.span,
+        path,
+        args: generics
+            .iter()
+            .map(|p| name_type(mint, &p.name.name))
+            .collect(),
+        delim: Delim::Bracket,
+    };
+    Expr::FnType {
+        span: mint.span(),
+        ty: Box::new(minted_type(&ty, mint)),
+    }
+}
+
 /// The empty object map the member rows fill: `map[string, <driver>]()`,
 /// the collection face's empty construction.
 fn map_empty(mint: &mut Mint, driver: &str) -> Expr {
@@ -366,22 +451,6 @@ fn map_empty(mint: &mut Mint, driver: &str) -> Expr {
 fn member_set(mint: &mut Mint, map: &str, key: Expr, value: Expr) -> Stmt {
     let map_read = path_expr(map, mint.span());
     expr_stmt(member_call(map_read, "set", vec![key, value], mint))
-}
-
-/// The scalar's driver-face construction name, the per-driver tokens
-/// the shared face cannot serve yet.
-fn scalar_writer(scalar: &str) -> Option<&'static str> {
-    match scalar {
-        "int" => Some("enc_int"),
-        "float" => Some("enc_float"),
-        "bool" => Some("enc_bool"),
-        "string" => Some("enc_string"),
-        "byte" => Some("enc_byte"),
-        "u32" => Some("enc_u32"),
-        "char" => Some("enc_char"),
-        "bytes" => Some("enc_bytes"),
-        _ => None,
-    }
 }
 
 /// The object walk's member rows: per field the one `set` row through
@@ -440,8 +509,7 @@ fn member_rows(
 }
 
 /// One part's encode keyed by its written type: a scalar writes its
-/// construction inline, the four widths the case vocabulary cannot
-/// spell from through the driver face's own encode helpers; or
+/// value-tier row over the walk's seed (`<value>.encode(<seed>)`), or
 /// application type dispatches its own `to_<driver>` member (a type
 /// carrying none failing at the synthesized call with the standard
 /// missing-member diagnostic); a `list[t]` part walks one element per
@@ -495,13 +563,14 @@ fn encode_part(
                 );
             }
             if args.is_empty() {
-                // The driver face's constructions: every scalar and
-                // width writes through one `enc_*` member over the
-                // walk's seed; every other bare name — a nested target
-                // — encodes through its own `to_<driver>` member.
-                if let Some(enc) = scalar_writer(&only.name) {
+                // The value-tier face's own row: every scalar and width
+                // writes `<value>.encode(<seed>)`, the driver's row set
+                // carrying the construction; every other bare name — a
+                // nested target — encodes through its own
+                // `to_<driver>` member.
+                if SCALARS.contains(&only.name.as_str()) {
                     let seed = path_expr(SEED, mint.span());
-                    return Some((Vec::new(), member_call(seed, enc, vec![source], mint)));
+                    return Some((Vec::new(), member_call(source, "encode", vec![seed], mint)));
                 }
                 let recv = path_expr(&only.name, mint.span());
                 return Some((Vec::new(), type_keyed_encode(mint, &recv, source, driver)));
@@ -665,7 +734,7 @@ fn enum_encode_body(
                 EnumPayload::None => {
                     let name = key_literal(mint, &case.name.name);
                     let seed = path_expr(SEED, mint.span());
-                    member_call(seed, "enc_string", vec![name], mint)
+                    member_call(name, "encode", vec![seed], mint)
                 },
                 EnumPayload::Struct(fields) => {
                     let map = fresh_binder(fresh, "m");

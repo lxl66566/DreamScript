@@ -28,7 +28,7 @@ pub use const_fact::ConstFact;
 pub use graph::{
     ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface, TemplateRow,
 };
-pub use impl_fact::{ImplFact, ImplMemberFact};
+pub use impl_fact::{ImplFact, ImplMemberFact, trait_member_name};
 pub use inherent_fact::{InherentFact, InherentMemberFact};
 pub use refused::{RefusedDefault, RefusedDeinit, refused_default_bodies, refused_deinit_bodies};
 pub use type_fact::{

@@ -10,7 +10,7 @@
 // imported head, matches them, narrows them, and carries one through
 // the crossed derive pair.
 
-import @toml (toml, parse_toml, to_toml)
+pub import @toml (toml, parse_toml, to_toml)
 
 #[derive(to_toml, from_toml)]
 pub struct thing {
@@ -66,22 +66,46 @@ fn run_round(r: run) -> string {
   }
 }
 
-/// The target-tier delegation: the codec face's encode dispatch over
-/// the linked document type, the deriving package's own row beside the
-/// json face's rows over the shared scalar heads.
-impl encodes[toml] for turn {
-  fn encode(self, doc: toml) -> toml { turn.to_toml(self) }
-}
-
-/// The codec face's dispatch over the linked document type: the
-/// delegation answers the same sectioned text the walker's own writer
-/// does.
+/// The target-tier encode delegation: the codec face's `encode`
+/// dispatch over the linked document type, the deriving package's own
+/// row beside the json face's rows over the shared scalar heads.
 pub fn face_encode_round() -> string {
   const v = run { pick: spin(times: 6), note: "f" }
   match to_toml(v.pick.encode(toml.default())) {
     parse_err { pos } => "w_err${pos}"
     text => text
   }
+}
+
+/// One pick member's target-tier decode: the face's `decode` dispatch
+/// over the linked document type, the seed the value the row ignores.
+fn decode_pick(seed: turn, text: string) -> string {
+  match parse_toml(text) {
+    parse_err { pos } => "p_parse${pos}"
+    d => {
+      const m = d.dec_member("pick")
+      if m is none { "p_member" } else {
+        match seed.decode(m) {
+          parse_err { pos } => "p_err${pos}"
+          back => match back {
+            left => "left"
+            right => "right"
+            spin { times } => "spin${times}"
+          }
+        }
+      }
+    }
+  }
+}
+
+/// The target-tier decode delegation over the linked document type: the
+/// unit case's name string and the payloaded case's one-member object
+/// both read back into the enum.
+pub fn face_decode_round() -> string {
+  const seed: turn = turn::left
+  const u = decode_pick(seed, "pick = \"left\"\n")
+  const s = decode_pick(seed, "pick = { times = 4 }\n")
+  "u:${u}:s:${s}"
 }
 
 /// The unit case's full round trip through the writer and reader.

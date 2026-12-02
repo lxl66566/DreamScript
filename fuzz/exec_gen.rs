@@ -277,10 +277,9 @@ pub struct Drawn {
     /// fact embedding its elements over the list seam, iterated and
     /// read by length.
     pub std_const: u32,
-    /// The opaque member's honest boundary drawn: the bodiless struct's name binding while its value use keeps the
-    /// bodiless struct's name binding while its value use keeps the
-    /// contract refusal at lowering, the episode refusing exactly once
-    /// and never running.
+    /// The opaque member's honest boundary drawn: the bodiless struct's name binding
+    /// while its value use keeps the contract refusal at lowering, the episode refusing
+    /// exactly once and never running.
     pub std_opaque_refusals: u32,
     /// Type chains at or under the parser's 128-term chain budget,
     /// written into a helper's parameter, return, and binding
@@ -1513,6 +1512,12 @@ impl Gen<'_> {
             "trait decoder {\n  fn dec_object (self) -> map[string, Self] | parse_err\n  fn \
              dec_array (self) -> list[Self] | parse_err\n  fn dec_member (self, key: string) -> \
              Self | none\n  fn dec_int (self) -> int | parse_err\n}",
+        );
+        self.decl("trait encodes[d] {\n  fn encode (self, doc: d) -> d\n}");
+        self.decl("trait decodes[d] {\n  fn decode (self, doc: d) -> Self | parse_err\n}");
+        self.decl(
+            "impl encodes[json] for int {\n  fn encode (self, doc: json) -> json { \
+             doc.enc_int(self) }\n}",
         );
         self.decl("impl json {\n  fn default() -> json { json_null }\n}");
         self.decl(

@@ -501,6 +501,7 @@ fn build_trait_vm() -> (Vm, Lowered) {
             trait_name: "sizing".to_owned(),
             name: None,
             head: TypeWord::Named("pair".to_owned()),
+            trait_args: Vec::new(),
             members: vec![ds_check::import::ImplMemberFact {
                 name: "size".to_owned(),
                 func: size_func,
@@ -738,6 +739,7 @@ fn build_default_vm() -> (Vm, Lowered) {
                 trait_name: "answering".to_owned(),
                 name: None,
                 head: TypeWord::Scalar(ScalarWord::Int),
+                trait_args: Vec::new(),
                 members: Vec::new(),
                 span: at,
                 link: 0,
@@ -749,6 +751,7 @@ fn build_default_vm() -> (Vm, Lowered) {
                 trait_name: "answering".to_owned(),
                 name: None,
                 head: TypeWord::Scalar(ScalarWord::Bool),
+                trait_args: Vec::new(),
                 members: vec![ds_check::import::ImplMemberFact {
                     name: "answer".to_owned(),
                     func: spelled_func,
@@ -1014,6 +1017,7 @@ fn build_union_vm() -> (Vm, Lowered) {
             trait_name: "boxing".to_owned(),
             name: None,
             head: TypeWord::Named("pack".to_owned()),
+            trait_args: Vec::new(),
             members: vec![
                 ds_check::import::ImplMemberFact {
                     name: "put".to_owned(),
@@ -1281,6 +1285,7 @@ fn build_union_default_vm() -> (Vm, Lowered) {
             trait_name: "wording".to_owned(),
             name: None,
             head: TypeWord::Scalar(ScalarWord::Int),
+            trait_args: Vec::new(),
             members: Vec::new(),
             span: at,
             link: 0,

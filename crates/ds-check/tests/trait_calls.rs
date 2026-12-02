@@ -1287,3 +1287,80 @@ fn a_bound_variable_dispatches_through_its_applied_bound() {
         "the assumption-only site records no solved instance"
     );
 }
+
+/// Two drivers' full row sets over one set of scalar heads: the trait
+/// application's arguments are the dispatch identity, so `json`'s and
+/// `toml`'s `encodes`/`decodes` rows declare beside each other and each
+/// call's argument picks its own row.
+const ROW_SET_PAIR_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "tag json\n",
+    "tag toml\n",
+    "tag parse_err { pos: int }\n",
+    "trait encodes[d] {\n",
+    "  fn encode(self, doc: d) -> d\n",
+    "}\n",
+    "trait decodes[d] {\n",
+    "  fn decode(self, doc: d) -> Self | parse_err\n",
+    "}\n",
+    "impl encodes[json] for int { fn encode(self, doc: json) -> json { doc } }\n",
+    "impl encodes[toml] for int { fn encode(self, doc: toml) -> toml { doc } }\n",
+    "impl encodes[json] for string { fn encode(self, doc: json) -> json { doc } }\n",
+    "impl encodes[toml] for string { fn encode(self, doc: toml) -> toml { doc } }\n",
+    "impl decodes[json] for int { fn decode(self, doc: json) -> int | parse_err { parse_err(pos: \
+     0) } }\n",
+    "impl decodes[toml] for int { fn decode(self, doc: toml) -> int | parse_err { parse_err(pos: \
+     0) } }\n",
+    "fn rows(x: int, s: string, j: json, t: toml) -> () {\n",
+    "  x.encode(j)\n",
+    "  x.encode(t)\n",
+    "  s.encode(j)\n",
+    "  s.encode(t)\n",
+    "  x.decode(j)\n",
+    "  x.decode(t)\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// Both row sets declare and dispatch by the call's own argument: every
+/// argument inside its row's document type, so no containment refusal.
+#[test]
+fn two_drivers_row_sets_dispatch_by_the_call_arguments() {
+    let (_ast, analyzed) = analyze_source("row_sets.ds", ROW_SET_PAIR_SOURCE);
+    let rendered: Vec<String> = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|d| d.message.clone())
+        .collect();
+    assert!(
+        rendered.is_empty(),
+        "both row sets dispatch by their own arguments: {rendered:?}"
+    );
+}
+
+/// The same application over one head in one compile still overlaps: a
+/// second `encodes[json] for int` refuses at the coherence gate.
+#[test]
+fn the_same_row_set_twice_still_overlaps() {
+    let source = concat!(
+        "tag int\n",
+        "tag json\n",
+        "trait encodes[d] {\n",
+        "  fn encode(self, doc: d) -> d\n",
+        "}\n",
+        "impl encodes[json] for int { fn encode(self, doc: json) -> json { doc } }\n",
+        "impl encodes[json] for int { fn encode(self, doc: json) -> json { doc } }\n",
+    );
+    let (_ast, analyzed) = analyze_source("row_sets_overlap.ds", source);
+    assert!(
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .any(|d| d.code.as_str() == "DS2006"),
+        "the duplicate application refuses as an overlap: {:?}",
+        analyzed.checked.diags
+    );
+}

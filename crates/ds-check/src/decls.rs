@@ -634,6 +634,29 @@ fn declare_linked_impl(
     ) else {
         return;
     };
+    // The trait application's arguments resolve through the same word
+    // vocabulary: the row's dispatch identity beside the head, so two
+    // drivers' rows over one head stay two rows.
+    let mut trait_args = Vec::with_capacity(fact.trait_args.len());
+    let mut solved_args = Vec::with_capacity(fact.trait_args.len());
+    for arg in &fact.trait_args {
+        let Some((written, _)) = foreign_field_type(
+            &mut MintCtx {
+                package,
+                forcing: Vec::new(),
+            },
+            arg.clone(),
+            fact.span,
+            decls,
+        ) else {
+            return;
+        };
+        let Some(solved) = decls.universe.solve(&written).ok() else {
+            return;
+        };
+        trait_args.push(written);
+        solved_args.push(solved);
+    }
     let Some(solved) = decls.universe.solve(&head).ok() else {
         return;
     };
@@ -650,7 +673,7 @@ fn declare_linked_impl(
     let mut sides: Vec<LinkSide> = Vec::new();
     for id in decls
         .instances
-        .overlapping(&mut decls.universe, trait_id, solved)
+        .overlapping(&mut decls.universe, trait_id, solved, &solved_args)
     {
         if decls.instances.name(id) != slot {
             continue;
@@ -700,7 +723,9 @@ fn declare_linked_impl(
     match outcome {
         LinkOutcome::Declare => {
             let name = fact.name.as_ref().map(|n| Arc::from(n.as_str()));
-            let decl = InstanceDecl::new(trait_id, head).with_name(name);
+            let decl = InstanceDecl::new(trait_id, head)
+                .with_name(name)
+                .with_trait_args(trait_args);
             match decls.instances.declare(&mut decls.universe, &decl) {
                 Ok(ids) => {
                     for id in &ids {

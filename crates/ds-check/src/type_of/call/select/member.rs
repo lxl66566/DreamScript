@@ -300,14 +300,21 @@ impl Bodies<'_> {
         instance: InstanceId,
         recv_ty: Ty,
     ) -> Vec<(String, Ty)> {
-        let Some(&site) = self.decls.instance_impls.get(&instance) else {
-            return Vec::new();
-        };
-        let Some(decl_args) = self.decls.trait_impl_args.get(&site).cloned() else {
-            return Vec::new();
-        };
         let Some(names) = self.decls.trait_generics.get(&def).cloned() else {
             return Vec::new();
+        };
+        // A linked row carries no local impl site: its application rides
+        // the instance row itself, so the stored arguments are the
+        // written ones this site rewrites against the receiver.
+        let decl_args = match self.decls.instance_impls.get(&instance) {
+            Some(&site) => match self.decls.trait_impl_args.get(&site).cloned() {
+                Some(args) => args,
+                None => return Vec::new(),
+            },
+            None => match self.decls.instances.trait_args(instance) {
+                Ok(args) => args.to_vec(),
+                Err(_) => return Vec::new(),
+            },
         };
         let Some(substituted) = crate::instance_solve::substituted_trait_args(
             &mut self.decls.universe,

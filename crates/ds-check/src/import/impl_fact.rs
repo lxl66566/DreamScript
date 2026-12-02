@@ -20,6 +20,11 @@ pub struct ImplFact {
     pub name: Option<String>,
     /// The implemented head, one word of the vocabulary.
     pub head: TypeWord,
+    /// The trait application's arguments solved, one word each; empty
+    /// for a bare trait reference. Two drivers' rows over one head are
+    /// two rows (`encodes[json] for int` beside `encodes[toml] for
+    /// int`), so the dispatch identity carries them beside the head.
+    pub trait_args: Vec<TypeWord>,
     /// The impl's bodied members, one row per member fn.
     pub members: Vec<ImplMemberFact>,
     /// The impl item's span, rebased into the consuming compile's file
@@ -62,6 +67,7 @@ impl PartialEq for ImplFact {
         self.trait_name == other.trait_name
             && self.name == other.name
             && self.head == other.head
+            && self.trait_args == other.trait_args
             && self.members == other.members
             && self.link == other.link
             && self.pkg == other.pkg
@@ -170,7 +176,9 @@ impl ImplFact {
                     // one instance per impl item, its written head one
                     // word over the eligible vocabulary — a conditional
                     // impl dispatches through condition evidence the
-                    // consumer cannot stage
+                    // consumer cannot stage — and its trait application's
+                    // solved arguments, the dispatch identity beside the
+                    // head
                     let mut heads = Vec::new();
                     for (instance, site) in &decls.instance_impls {
                         if *site != item.span {
@@ -187,16 +195,30 @@ impl ImplFact {
                         let Ok(written) = decls.instances.written(*instance) else {
                             continue;
                         };
-                        let Some(word) = WordSolver {
+                        let solver = WordSolver {
                             package,
                             decls,
                             eligible,
                             file: item.span.file,
-                        }
-                        .word_of_ty(written) else {
+                        };
+                        let Some(word) = solver.word_of_ty(written) else {
                             continue;
                         };
-                        heads.push(word);
+                        let Ok(args) = decls.instances.trait_args(*instance) else {
+                            continue;
+                        };
+                        let mut words = Vec::with_capacity(args.len());
+                        for arg in args {
+                            let Some(arg) = solver.word_of_ty(*arg) else {
+                                words.clear();
+                                break;
+                            };
+                            words.push(arg);
+                        }
+                        if words.len() != args.len() {
+                            continue;
+                        }
+                        heads.push((word, words));
                     }
                     if heads.is_empty() {
                         continue;
@@ -204,18 +226,13 @@ impl ImplFact {
                     let mut members = Vec::with_capacity(imp.fns.len());
                     let mut planned = true;
                     for f in &imp.fns {
-                        let mut name = format!(
-                            "{}#{}#{}",
-                            only.name,
-                            crate::decls::render_type(&imp.target),
-                            f.name.name
+                        let name = trait_member_name(
+                            &only.name,
+                            &trait_ref.args,
+                            &imp.target,
+                            &f.name.name,
+                            imp.name.as_ref().map(|name| name.name.as_str()),
                         );
-                        // A named impl's mangled body name carries the
-                        // vocabulary, mirroring the plan's own naming.
-                        if let Some(impl_name) = &imp.name {
-                            name.push('#');
-                            name.push_str(&impl_name.name);
-                        }
                         let Some(func) = functions.iter().position(|row| *row == name) else {
                             planned = false;
                             break;
@@ -228,7 +245,7 @@ impl ImplFact {
                     if !planned {
                         continue;
                     }
-                    for head in heads {
+                    for (head, trait_args) in heads {
                         out.push(Self {
                             // the row rides under the trait's own
                             // name: the consumer resolves the trait
@@ -237,6 +254,7 @@ impl ImplFact {
                             trait_name: package.def(def).name.clone(),
                             name: imp.name.as_ref().map(|n| n.name.clone()),
                             head,
+                            trait_args,
                             members: members.clone(),
                             span: item.span,
                             link: 0,
@@ -266,4 +284,43 @@ fn impl_exercised(
             .get(&crate::InstanceId::from_raw(*index))
             .is_some_and(|site| *site == item_span)
     })
+}
+
+/// The table name one trait-impl member body lowers under:
+/// `<trait>#<face>#<target>#<member>`, the trait application's written
+/// arguments joining the trait name when the impl spells them, plus
+/// `#name` for a named impl's vocabulary. `#` sits outside the
+/// identifier charset, so no user-declared name collides. The lowering
+/// plans each body under this name and the fact walk addresses it, so
+/// both read one spelling.
+#[must_use]
+pub fn trait_member_name(
+    trait_name: &str,
+    trait_args: &[ds_parse::Type],
+    target: &ds_parse::Type,
+    member: &str,
+    impl_name: Option<&str>,
+) -> String {
+    let face = trait_args
+        .iter()
+        .map(crate::decls::render_type)
+        .collect::<Vec<_>>()
+        .join("#");
+    let target = crate::decls::render_type(target);
+    let mut name =
+        String::with_capacity(trait_name.len() + face.len() + target.len() + member.len() + 8);
+    name.push_str(trait_name);
+    if !face.is_empty() {
+        name.push('#');
+        name.push_str(&face);
+    }
+    name.push('#');
+    name.push_str(&target);
+    name.push('#');
+    name.push_str(member);
+    if let Some(impl_name) = impl_name {
+        name.push('#');
+        name.push_str(impl_name);
+    }
+    name
 }

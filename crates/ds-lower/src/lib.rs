@@ -1129,16 +1129,10 @@ fn plan_impl(
         // The trait application's written arguments join the mangle:
         // two applied faces over one target declare beside each other,
         // and their bodies are distinct functions.
-        let face = trait_ref
-            .args
-            .iter()
-            .map(render_type)
-            .collect::<Vec<_>>()
-            .join("#");
-        let name = mangled_name(
+        let name = ds_check::import::trait_member_name(
             &only.name,
-            &face,
-            &render_type(&imp.target),
+            &trait_ref.args,
+            &imp.target,
             &f.name.name,
             imp.name.as_ref().map(|name| name.name.as_str()),
         );
@@ -1186,38 +1180,6 @@ fn plan_impl(
             evidence,
         );
     }
-}
-
-/// The mangled table name of one impl member body:
-/// `<trait>#<target>#<member>`, the trait application's written
-/// arguments joining the trait name when the impl spells them
-/// (`<trait>#<args>#<target>#<member>`), plus `#name` for a named
-/// impl's vocabulary — `#` sits outside the identifier charset, so no
-/// user-declared name collides, and faces the coherence gate holds
-/// distinct never share a body name.
-fn mangled_name(
-    trait_name: &str,
-    face: &str,
-    target: &str,
-    member: &str,
-    impl_name: Option<&str>,
-) -> String {
-    let mut name =
-        String::with_capacity(trait_name.len() + face.len() + target.len() + member.len() + 4);
-    name.push_str(trait_name);
-    if !face.is_empty() {
-        name.push('#');
-        name.push_str(face);
-    }
-    name.push('#');
-    name.push_str(target);
-    name.push('#');
-    name.push_str(member);
-    if let Some(impl_name) = impl_name {
-        name.push('#');
-        name.push_str(impl_name);
-    }
-    name
 }
 
 /// Collects one inherent impl's member bodies into the plan: each member
