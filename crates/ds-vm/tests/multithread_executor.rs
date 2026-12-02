@@ -30,14 +30,17 @@ use std::{
 
 use ds_vm::{
     ChildOutcome, Const, ConstFuncRef, FiberState, FrameAnswer, FunctionDef, JoinOutcome,
-    ModuleRegistry, ModuleVersion, NurseryState, Trap, Value, Vm,
+    ModuleRegistry, ModuleVersion, NurseryState, ReentrancyDoor, Trap, Value, Vm,
     abi::{
-        ConstIdx, FrameLayout, SlotType,
+        BuiltinInstance, ConstIdx, FrameLayout, SlotType,
         SlotType::{Bool, I64, Raw, Ref},
         uop::Uop,
     },
     assemble,
-    native::{BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND},
+    native::{
+        BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND, BUILTIN_LIST_NEW,
+        BUILTIN_LIST_PUSH, BUILTIN_MAP,
+    },
 };
 
 fn k(idx: u16) -> ConstIdx {
@@ -47,6 +50,14 @@ fn k(idx: u16) -> ConstIdx {
 fn builtin(index: u32) -> Const {
     Const::FuncRef(ConstFuncRef::Named {
         module: "builtin".into(),
+        func: index,
+    })
+}
+
+/// A same-module callee by function-table index (the fixture module "mx").
+fn mx_ref(index: u32) -> Const {
+    Const::FuncRef(ConstFuncRef::Named {
+        module: "mx".into(),
         func: index,
     })
 }
@@ -376,6 +387,80 @@ fn buffered_recv_child_def() -> FunctionDef {
     )
 }
 
+/// `(x: int) -> int`: builds a chan on its own store and parks on its
+/// empty receive — the lambda whose park refuses a hosted drive, with
+/// the door payload the refusal names.
+fn parking_lambda_def() -> FunctionDef {
+    def(
+        "parking_lambda",
+        &[I64, Raw, Raw, Raw],
+        1,
+        2,
+        vec![
+            Const::I64(1),              // k0: the cap
+            builtin(BUILTIN_CHAN_NEW),  // k1
+            builtin(BUILTIN_CHAN_RECV), // k2
+        ],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Kimm { dst: 2, kidx: k(0) }, // stage the cap
+            Uop::Call {
+                callee: k(1),
+                nargs: 1,
+            }, // the chan overlays slot 2
+            Uop::Mov { dst: 3, src: 2 },      // re-stage the chan
+            Uop::Call {
+                callee: k(2),
+                nargs: 1,
+            }, // recv on the empty chan parks the fiber
+            Uop::Ret { src: 0 },
+        ],
+    )
+}
+
+/// `(v: int) -> ref`: builds a one-element list and maps the parking
+/// lambda over it through CALLG — the lambda-driven generic tier whose
+/// shadow-mode refusal must name the sequential drive's door.
+fn map_park_child_def() -> FunctionDef {
+    def(
+        "map_park_child",
+        &[I64, Ref, Raw, Raw, Raw, Raw, Raw],
+        1,
+        4,
+        vec![
+            builtin(BUILTIN_LIST_NEW),                // k0
+            builtin(BUILTIN_LIST_PUSH),               // k1
+            builtin(BUILTIN_MAP),                     // k2
+            mx_ref(10),                               // k3: the parking lambda
+            Const::I64(BuiltinInstance::List as i64), // k4: the evidence words
+        ],
+        &[
+            Uop::Funcf { frame_slots: 7 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            }, // fresh list → the arg area's word 0
+            Uop::Mov { dst: 1, src: 3 }, // keep the list (push answers over the area)
+            Uop::Mov { dst: 3, src: 1 }, // list_push: (list, element)
+            Uop::Mov { dst: 4, src: 0 },
+            Uop::Call {
+                callee: k(1),
+                nargs: 2,
+            },
+            Uop::Mov { dst: 3, src: 1 }, // map: (list, lambda) + evidence
+            Uop::Kconst { dst: 4, kidx: k(3) },
+            Uop::Kimm { dst: 5, kidx: k(4) },
+            Uop::Kimm { dst: 6, kidx: k(4) },
+            Uop::Callg {
+                callee: k(2),
+                nargs: 2,
+            }, // the parked lambda refuses the hosted drive
+            Uop::Mov { dst: 3, src: 3 }, // unreachable
+            Uop::Ret { src: 3 },
+        ],
+    )
+}
+
 fn mx_registry() -> ModuleRegistry {
     let mut reg = ModuleRegistry::new();
     reg.install(
@@ -390,6 +475,8 @@ fn mx_registry() -> ModuleRegistry {
             own_ref_child_def(),
             chan_holder_def(),
             buffered_recv_child_def(),
+            parking_lambda_def(),
+            map_park_child_def(),
         ])
         .expect("valid fixture module"),
     );
@@ -472,6 +559,48 @@ fn a_child_bouncing_at_a_channel_seam_completes_whole() {
     let expected = vec![FrameAnswer::one(Value::I64(1100))];
     assert_eq!(off_answers, expected);
     assert_eq!(on_answers, off_answers, "the bounce re-entry is invisible");
+    assert_eq!(on.worker_owned_drives(), 1, "the child rode once");
+}
+
+/// A scalar-entry child maps a lambda over a one-element list and the
+/// lambda parks on an empty chan: the refusal the hosted drive raises
+/// must land with the same door on both sides of the opt-in. The
+/// shadow door parks the whole lambda-driven generic call home at the
+/// CALLG dispatch, so the batched run answers the sequential run's
+/// own world-park door — never a worker-side host-park door.
+#[test]
+fn a_lambda_parking_inside_list_map_refuses_the_same_door_across_the_opt_in() {
+    let program = |vm: &mut Vm| -> Result<Vec<FrameAnswer>, Vec<ChildOutcome>> {
+        let n = vm.open_root_nursery();
+        vm.spawn_fiber_in(n, "mx", "map_park_child", &[Value::I64(5)])
+            .expect("spawn");
+        match vm.join_nursery(n) {
+            Ok(JoinOutcome::Joined(spans)) => Ok(spans),
+            Ok(JoinOutcome::Failed(children)) => Err(children),
+            outcome => panic!("the join answers: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry());
+    let off_outcome = program(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+
+    let mut on = Vm::new(mx_registry());
+    on.enable_multithread_executor();
+    let on_outcome = program(&mut on);
+
+    let refused = Trap::ReentrancyRefused {
+        door: ReentrancyDoor::LambdaWorldPark,
+    };
+    assert_eq!(
+        off_outcome,
+        Err(vec![ChildOutcome::Trapped(refused)]),
+        "the sequential drive refuses the parking lambda at the world door"
+    );
+    assert_eq!(
+        on_outcome, off_outcome,
+        "the parked generic call homes whole, its door with it"
+    );
     assert_eq!(on.worker_owned_drives(), 1, "the child rode once");
 }
 

@@ -262,9 +262,13 @@ fn auto_import_offers_the_std_members_over_the_core_ambient() {
     // The exact spelling is the widening's own case: over the core
     // `encoder` is unknown bare, so the tier fires and offers the
     // codec face's trait behind the typed prefix.
-    let file = open(&mut session, "a.ds", "fn probe(x: encode) -> int {\n  1\n}\n");
+    let file = open(
+        &mut session,
+        "a.ds",
+        "fn probe(x: encode) -> int {\n  1\n}\n",
+    );
     // The cursor sits right after `encode` in the parameter's type.
-    let items = session.completion(file, 0, 19).expect("the pass runs");
+    let items = session.completion(file, 0, 18).expect("the pass runs");
     let item = items
         .iter()
         .find(|item| item.label == "encoder")
@@ -305,7 +309,7 @@ fn auto_import_offers_the_std_members_over_the_core_ambient() {
         "c.ds",
         "import @std (encoder)\n\nfn probe(x: encoder) -> int {\n  1\n}\n",
     );
-    let items = session.completion(file, 2, 20).expect("the pass runs");
+    let items = session.completion(file, 2, 19).expect("the pass runs");
     assert!(
         items.iter().all(|item| item.label != "encoder"),
         "an already-selected member offers nothing: {items:?}"

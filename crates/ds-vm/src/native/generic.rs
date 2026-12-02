@@ -85,6 +85,18 @@ pub struct GenericFunction {
     pub func: GenericFn,
 }
 
+impl GenericFunction {
+    /// Whether the row's real arguments stage a callable word: the
+    /// body reenters user code through the hosted-call seam, so a
+    /// shadow-mode dispatch parks the whole call for the host to run —
+    /// a worker-side hosted drive cannot suspend, and its bounce
+    /// refusal answers a door the sequential drive never names.
+    #[must_use]
+    pub fn takes_callable(&self) -> bool {
+        self.params.contains(&SlotType::Fn)
+    }
+}
+
 /// The body shape of a generic builtin: the whole VM, the evidence
 /// words, then the real arguments. The whole-VM signature is the
 /// reentrancy seam — the lambda-taking combinators call user code back

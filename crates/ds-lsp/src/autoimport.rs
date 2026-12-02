@@ -10,8 +10,10 @@
 //! graph's ambient) — stay link-bound, and the table serves their offers
 //! alone, each member joining the answer as its own item. The table is the
 //! tree's own sources — the package's member file resolved beside the
-//! core, and the migrated json face composed into the @std
-//! bundle's core member (their free seam calls stay same-file there) —
+//! core, the migrated json face composed into the @std
+//! bundle's core member, and the codec face's traits riding beside it
+//! as the bundle's own member file (their free seam calls stay
+//! same-file there) —
 //! the reserved package's members are a toolchain constant like the
 //! ambient itself, never a served dep artifact. The visibility gate is
 //! the checker's own export predicate ([`ds_check::Vis::exported`], the
@@ -171,7 +173,8 @@ struct StdMember {
 
 /// The `@std` package's own members from the tree's sources, built once
 /// per process: the members' file resolved beside the shrunk core, and
-/// the migrated json face read out of the bundle's own compile shape —
+/// the migrated json face and the codec face's traits read out of the
+/// bundle's own compile shape —
 /// the reserved package's own registrations. The
 /// session's in-process knowledge of the reserved package, mirroring
 /// the ambient's own-parse precedent: a served dep artifact never feeds
@@ -215,14 +218,16 @@ fn exported_std_members(core: &str, members: &str) -> Vec<StdMember> {
         .collect()
 }
 
-/// The migrated face's exported members: the json face rides composed
+/// The migrated faces' exported members: the json face rides composed
 /// into the @std bundle's core member (its free calls into the core's
 /// private collection and string externs stay same-file with them, and
-/// its driver impls name the codec face's traits), so its names read out
+/// its driver impls name the codec face's traits), and the codec face
+/// rides beside it as the bundle's own member file, so both read out
 /// of the bundle's own compile shape — `composed` (the
 /// bundle core, beginning with `core` verbatim) resolved beside the
-/// codec file, the exported defs past the core's own extent alone, the
-/// boundary the composing separator sits at. The same export gate and
+/// codec file: the composed file's exported defs past the core's own
+/// extent alone (the boundary the composing separator sits at) plus
+/// the codec file's own exported defs. The same export gate and
 /// the same generation-side failure discipline as the pair shape above.
 fn exported_face_members(core: &str, composed: &str, codec: &str) -> Vec<StdMember> {
     let mut files = Files::new();
@@ -236,7 +241,9 @@ fn exported_face_members(core: &str, composed: &str, codec: &str) -> Vec<StdMemb
     package
         .defs()
         .filter(|def| {
-            def.span.file == composed_file && def.span.start > boundary && def.vis.exported()
+            def.vis.exported()
+                && (def.span.file == codec_file
+                    || (def.span.file == composed_file && def.span.start > boundary))
         })
         .map(|def| StdMember {
             name: def.name.clone(),
@@ -451,7 +458,11 @@ mod tests {
         assert!(
             members.is_empty(),
             "the members' file declares nothing: {}",
-            members.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ")
+            members
+                .iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         // The table the tier reads composes the members' file with the
         // migrated face: the composed half's names ride it.
@@ -469,7 +480,9 @@ mod tests {
         // The migrated json face: every exported name, kinds and all,
         // read out of the bundle's own compile shape — the table's
         // composed half, source order within the face. Its bodied
-        // declarations are const-of-lambda bindings. The string face's
+        // declarations are const-of-lambda bindings, and the codec
+        // face's four traits ride after them in the face's own source
+        // order. The string face's
         // operations, the format family, and the zero-copy view left for
         // the scalar types' member tiers, so their names are no candidate
         // of the tier.
@@ -500,6 +513,10 @@ mod tests {
             ("json_of_u32", DefKind::Const),
             ("json_of_char", DefKind::Const),
             ("json_of_bytes", DefKind::Const),
+            ("encoder", DefKind::Trait),
+            ("decoder", DefKind::Trait),
+            ("encodes", DefKind::Trait),
+            ("decodes", DefKind::Trait),
         ]);
     }
 
@@ -509,14 +526,16 @@ mod tests {
         // whose tail carries one exported and one private face member
         // answers the exported tail name alone — the core's own names
         // stay out (the spans never pass the boundary) and the
-        // unexported tail name with them (the gate).
+        // unexported tail name with them (the gate) — while the codec
+        // file's own exported defs ride whole (their spans never gate
+        // on the boundary).
         let core = "pub tag int\nfn core_helper() -> int {\n  1\n}\n";
         let tail = "fn face_helper() -> int {\n  1\n}\npub fn face_call(n: int) -> int { n }\n";
         let composed = format!("{core}\n{tail}");
         let codec = "pub trait enc {\nfn e(self) -> int\n}\n";
         let members = exported_face_members(core, &composed, codec);
         let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
-        assert_eq!(names, ["face_call"]);
+        assert_eq!(names, ["face_call", "enc"]);
     }
 
     #[test]

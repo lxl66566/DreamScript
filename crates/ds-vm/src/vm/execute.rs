@@ -2439,12 +2439,16 @@ impl Vm {
                             pc,
                         ))?;
                         // the generic tier's arm of the host-shadow
-                        // bounce: the fork-join combinators' spawn phase
-                        // is a nursery seam, and the nursery seams belong
-                        // host-side on the multithread executor — the
-                        // shadow fiber parks Preempted at the dispatch and
-                        // the host runs the combinator whole
-                        if self.shadow_dispatch && crate::native::is_fork_join(module, func) {
+                        // bounce: a callable-taking row's body reenters
+                        // user code through the hosted seam, and a
+                        // worker-side lambda parks its bounce Preempted
+                        // inside the hosted drive, whose refusal answers
+                        // a door the sequential drive never names. The
+                        // whole call parks Preempted at the dispatch,
+                        // before any staging or commit — the host runs
+                        // the row whole, the fork-join spawn seams and
+                        // the hosted lambdas included
+                        if self.shadow_dispatch && g.takes_callable() {
                             return Ok(self.park_preempted(&active, pc));
                         }
                         // a fork-join combinator parks its call site; a

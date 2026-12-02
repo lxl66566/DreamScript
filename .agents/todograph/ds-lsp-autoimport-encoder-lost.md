@@ -1,11 +1,15 @@
 ---
 id: ds-lsp-autoimport-encoder-lost
 description: The composed std-members table loses encoder after the demo re-seat; two autoimport pins red on main
-status: open
+status: done
 priority: 2
 type: task
 tags: [M7, lsp, regression]
+assignee: lane-enc
 created_at: 2026-12-02T02:33:03.448640167Z
-updated_at: 2026-12-02T02:33:03.448640167Z
+updated_at: 2026-12-02T04:26:30.339712184Z
+done_at: 2026-12-02T04:26:30.339712184Z
 ---
 Verified 2026-12-02 on main tip (post the d64 demo-face merge e98ae805, found by the identity slice B lane, reproduced by the coordinator gate chain): ds-lsp autoimport is red twice — auto_import_offers_the_std_members_over_the_core_ambient panics at tests/autoimport.rs:271 (the offer for the unknown encode spelling never arrives) and the_std_members_table_reads_the_members_file_and_the_composed_faces panics at autoimport.rs:463 (encoder does not ride std_members() composed table; the members file empty-assert passed, so the composed half lost the row). The d64 lane retargeted both pins to encoder/json_as_int and reported ds-lsp green on its branch; on merged main they fail, so either the merged ambient/bundle regen dropped the codec face rows from the composed read or the retarget measured a different composition. Next slice: read std_members() composed-half construction against the bundle compile shape post demo re-seat; decide whether the codec face json traits (encoder/decoder) must ride the composed table or the pins retarget again; pin the offer end to end. LESSON for merge gates: the d64 merge gate chain lacked ds-lsp (stdlib surface change without an lsp leg) — add ds-lsp to the standard merge chain whenever the ambient or bundle members move.
+
+2026-12-02 (lane-enc, landed ed0aa44a on lane/enc): Root cause found at two coordinates, neither the ambient/dsmod regen. (1) The codec face split out of json.ds at d9459b03 into codec.ds, its own bundle member file, but exported_face_members (crates/ds-lsp/src/autoimport.rs) collected only the composed core's defs past the core boundary — the codec file's defs were filtered out by construction, so encoder/decoder/encodes/decodes never rode the composed table after the split. The d64 retarget at e98ae805 pointed the pins at a name the table provably could not carry; its branch-green report never measured this composition. (2) The over-core end-to-end probe's cursor columns were miscounted in the same retarget: (0,19) sits past the closing paren of fn probe(x: encode) where the typed prefix is empty and the tier never fires (the old green pin used (0,15) right after row); the c.ds suppression probe had the same off-by-one and passed vacuously. Fix: the composed half reads the codec file's own exported defs from the same resolve (a @std bundle member's traits are exported package members, import @std (encoder) validates against them, so the traits ride the table — the pins stay, no further retarget); probe columns moved to sit right after their names (0,18)/(2,19), making the already-selected suppression assert meaningful again. Gates: nextest -p ds-lsp 116/116 EXIT=0, clippy -p ds-lsp EXIT=0, cargo fmt -p ds-lsp --check clean, tools/check_comment_refs.py exit 0. Boundary note: the table still lists only the json+codec faces; the bodied/datetime/error member files remain uncovered offers over a core-shaped registration (same class, out of this card's pins).
