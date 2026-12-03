@@ -1,13 +1,14 @@
 ---
 id: release-020
 description: "The 0.2.0 release: every gate closed and v0.2.0 tagged locally at af1d9fbb; only the owner-approved push and its verification remain"
-status: open
+status: done
 priority: 1
 type: milestone
 deps: ["76", "69", "53", "58", "172", 76-6, fmt-bare-case-docs, linked-enum-cycle, ci-macos, bench-c-baseline, corpus-real-programs]
 tags: [M9, release]
 created_at: 2026-11-29T12:16:00.196330379Z
-updated_at: 2026-12-02T19:55:33.375374873Z
+updated_at: 2026-12-02T21:15:12.849191748Z
+done_at: 2026-12-02T21:15:12.849191748Z
 ---
 Current state (audited 2026-12-02, lane-board): the release is cut — the workspace reads 0.2.0, every hard dep is done, and tag v0.2.0 exists locally at af1d9fbb (an ancestor of main). The only work left is the owner-approved push and its post-push verification (release.yml builds the eight targets off the tag); the 2026-12-02 audit recorded the remote carrying v0.1.0 alone, so the milestone stays open until the push lands. The dated entries below are the history.
 
@@ -27,3 +28,4 @@ premise stale 2026-12-02 (lane-audit): every dep gate is done, the workspace ver
 Door 2026-12-03 (coordinator round): the multi-lane round landed its seat reseat after the merged tip's last source and fmt edits, and every gate is green on the reseated tree — workspace nextest 3826 passed / 1 skipped (the wall-clock `affine_facts_share` ignore), workspace clippy `-D warnings` zero, `cargo fmt --all --check` green under the pinned nightly, comment refs tier 1 at 0 with every tier-2 line at its frozen budget, the artifact drift pins green at the reseated seats. Two reds the round surfaced were fixed before the door: the codec walkers' package-root regression (the value-tier traits join the ambient core, the walkers spell the driver face's `enc_*`/`dec_*` again) and the LSP members table following them out of the codec face. Remaining at the door is unchanged: the owner-approved v0.2.0 push and its verification.
 
 Door 2026-12-03 (trunk): the trunk now reads 0.3.0. The workspace version moved off the tagged 0.2.0 after the post-tag feature landings, with the default bundle's version row and both dsmod headers resealed in the same change; tag v0.2.0 keeps 0.2.0.
+Closed 2026-12-03 (lane-vc): the push and its verification both landed - the remote carries refs/tags/v0.2.0 at af1d9fbb (ancestor of main) and the tag rust release action run 46634487264 completed success 2026-12-01; the owner-approved push happened between the 2026-12-02 audit and today. The trunk has since moved to 0.3.0 (tag v0.3.0 bea40b5b, cut 2026-12-03, ancestor of main) whose own release run is outside this milestone. Post-release observations, not gates here: the v0.3.0 release action failed (run 46957686360) and main CI runs are red at this tip.

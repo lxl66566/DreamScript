@@ -542,24 +542,7 @@ impl FnLower<'_, '_, '_> {
                         src: Slot::overlay(1),
                     });
                     self.zero_init_member(target.base, &words, fields)?;
-                    let mut flat = 0usize;
-                    for field in *fields {
-                        for offset in 0..field.width() {
-                            let word = target.base
-                                + field.word
-                                + u8::try_from(offset).expect("field span offset fits u8");
-                            self.emit(Op::Mov {
-                                dst: Slot::body(word),
-                                src: Slot::overlay(
-                                    u8::try_from(2 + flat + offset).expect("overlay word fits u8"),
-                                ),
-                            });
-                            if field.slots[offset] == SlotType::Ref {
-                                self.rc.produced(word);
-                            }
-                        }
-                        flat += field.width();
-                    }
+                    self.gather_member_payload(target.base, fields, 2);
                     self.rc.exit(&mut self.code, &transferred);
                     self.emit(Op::RetSpan {
                         src: Slot::body(target.base),

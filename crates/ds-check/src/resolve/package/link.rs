@@ -28,6 +28,10 @@ impl Package {
     /// the same file still binds.
     pub fn link_imports(&mut self, asts: &[&Ast], imports: &ImportGraph) -> Vec<Diagnostic> {
         let mut diags = Vec::new();
+        // the inherent-impl facts collect across the whole pass: the
+        // admission runs once, after every registration the pass made,
+        // in the layer order the gate owns
+        let mut inherent_facts: Vec<&crate::import::InherentFact> = Vec::new();
         for ast in asts {
             for block in &ast.blocks {
                 for item in &block.items {
@@ -108,114 +112,39 @@ impl Package {
                                     self.linked_impls.push(fact.clone());
                                 }
                             }
-                            // the inherent-impl facts register and
-                            // collect the same way: the consumer's own
-                            // root registration beat every member row
-                            // here (the add-file walk registers root
-                            // methods before the link pass), and the
-                            // method ids name the rows the declaration
-                            // pass installs. A claim on a method the
-                            // link pass itself registered (a served
-                            // prefix's replay, whose fact tables the
-                            // prefix carries no copy of) is no shadow:
-                            // the replayed id is adopted, so the warm
-                            // link lands exactly the rows the cold one
-                            // did
+                            // the inherent-impl facts collect across
+                            // every linked import: the identity dedup
+                            // and the registration run once, in the
+                            // admission pass below, so an earlier
+                            // import's third-party row never registers
+                            // ahead of a later import's origin row
                             for fact in &member_surface.inherent {
-                                if self.linked_inherent.iter().any(|(row, _)| row == fact) {
-                                    continue;
+                                if !inherent_facts.contains(&fact) {
+                                    inherent_facts.push(fact);
                                 }
-                                let Some(&def) = self.foreign_type_defs.get(&fact.target) else {
-                                    continue;
-                                };
-                                // the owner must be this package's own
-                                // registration: another package's
-                                // same-named type never owns the row. An
-                                // ambient-shared record binds the
-                                // compile's own declaration, so its
-                                // identity is the shared one by
-                                // construction and the row's link has no
-                                // second declaration to compare against
-                                match self.foreign().get(&def) {
-                                    Some(entry) if entry.link == fact.link => {},
-                                    Some(_) => continue,
-                                    None => {
-                                        if self.foreign_type_shared.get(&fact.target) != Some(&def)
-                                        {
-                                            continue;
-                                        }
-                                    },
-                                }
-                                let owner = MethodOwner::Inherent(fact.target.clone());
-                                // An ambient-shared owner's row carries the
-                                // same text the compile's ambient band
-                                // declares, so a local registration beside
-                                // the owner's own declaration is that
-                                // duplicate, never a shadow.
-                                let ambient_band = self
-                                    .foreign_type_shared
-                                    .get(&fact.target)
-                                    .is_some_and(|shared| *shared == def);
-                                let owner_file = self.def(def).span.file;
-                                let mut methods = Vec::with_capacity(fact.members.len());
-                                for member in &fact.members {
-                                    let claimed = self
-                                        .method_candidates(&member.name)
-                                        .find(|&id| self.method(id).owner == owner);
-                                    methods.push(match claimed {
-                                        Some(first) if self.method(first).linked => Some(first),
-                                        Some(first)
-                                            if ambient_band
-                                                && self.method(first).span.file == owner_file =>
-                                        {
-                                            None
-                                        },
-                                        Some(first) => {
-                                            // the root's own impl
-                                            // member owns the name:
-                                            // the linked member loses
-                                            // the root-over-deps
-                                            // layering, and the call
-                                            // sites keep the root's
-                                            // body
-                                            diags.push(
-                                                Diagnostic::warning(
-                                                    ErrorCode::LinkShadowedInherentMember,
-                                                    format!(
-                                                        "the root package's impl member `{}` of \
-                                                         `{}` shadows {}'s linked member; drop \
-                                                         the local impl to adopt it, or keep the \
-                                                         current selection",
-                                                        member.name, fact.target, fact.pkg,
-                                                    ),
-                                                )
-                                                .with_secondary(
-                                                    self.method(first).span,
-                                                    "the winning local member",
-                                                )
-                                                .with_primary(
-                                                    member.span,
-                                                    "the shadowed linked member",
-                                                ),
-                                            );
-                                            None
-                                        },
-                                        None => Some(self.register_method(
-                                            &Ident {
-                                                span: member.span,
-                                                name: member.name.clone(),
-                                            },
-                                            owner.clone(),
-                                            true,
-                                            &mut diags,
-                                        )),
-                                    });
-                                }
-                                self.linked_inherent.push((fact.clone(), methods));
                             }
                         },
                     }
                 }
+            }
+        }
+        // The collected inherent facts admit in the layer order the
+        // gate owns: the owner's origin rows and the ambient-shared
+        // records first, the third-party rows after — a loser never
+        // registers, so nothing unwinds. The root's own registrations
+        // beat every linked row here (the add-file walk registers root
+        // methods before the link pass), and the method ids name the
+        // rows the declaration pass installs.
+        for fact in &inherent_facts {
+            if let Some(layer @ (InherentLayer::Origin | InherentLayer::Shared)) =
+                self.inherent_layer(fact)
+            {
+                self.admit_inherent_fact(fact, layer, &mut diags);
+            }
+        }
+        for fact in &inherent_facts {
+            if let Some(layer @ InherentLayer::ThirdParty { .. }) = self.inherent_layer(fact) {
+                self.admit_inherent_fact(fact, layer, &mut diags);
             }
         }
         for ast in asts {
@@ -250,6 +179,158 @@ impl Package {
             }
         }
         diags
+    }
+
+    /// The package-identity layer one collected inherent fact arrives
+    /// in at this compile: the owner's origin row when the owner's
+    /// foreign entry names the fact's own link, a third-party row
+    /// (carrying the owner's origin link the layering reads) when the
+    /// entry names another package, and the ambient-shared record when
+    /// the owner is this compile's own ambient declaration. `None`
+    /// when the owner's name binds nowhere — the row never admits.
+    fn inherent_layer(&self, fact: &crate::import::InherentFact) -> Option<InherentLayer> {
+        let &def = self.foreign_type_defs.get(&fact.target)?;
+        match self.foreign().get(&def) {
+            Some(entry) if entry.link == fact.link => Some(InherentLayer::Origin),
+            Some(entry) => Some(InherentLayer::ThirdParty {
+                owner_link: entry.link,
+            }),
+            None if self.foreign_type_shared.get(&fact.target) == Some(&def) => {
+                Some(InherentLayer::Shared)
+            },
+            None => None,
+        }
+    }
+
+    /// Admits one collected inherent fact over its owner: an
+    /// identity-equal linked claim adopts the id its own row
+    /// registered (a served prefix's replay, whose fact tables the
+    /// prefix carries no copy of, included — the warm link lands
+    /// exactly the rows the cold one did), the compile's own ambient
+    /// band keeps its duplicate's local body silently, the root's own
+    /// impl member owns every member it spells with the shadowing
+    /// warning on the linked loser, the owner's origin row takes each
+    /// member over a third-party row with the same warning naming the
+    /// loser's `name@version` and the action, and two third-party rows
+    /// of one member refuse naming both — a different package's row
+    /// never merges into a registered method, and no loser ever
+    /// registers.
+    fn admit_inherent_fact(
+        &mut self,
+        fact: &crate::import::InherentFact,
+        layer: InherentLayer,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        if self.linked_inherent.iter().any(|(row, _)| row == fact) {
+            return;
+        }
+        let Some(&def) = self.foreign_type_defs.get(&fact.target) else {
+            return;
+        };
+        let owner = MethodOwner::Inherent(fact.target.clone());
+        let owner_file = self.def(def).span.file;
+        let mut methods = Vec::with_capacity(fact.members.len());
+        for member in &fact.members {
+            let claimed = self
+                .method_candidates(&member.name)
+                .find(|&id| self.method(id).owner == owner);
+            let admitted = match claimed {
+                Some(first) if self.method(first).linked => {
+                    // the registering row decides the layer: this
+                    // fact's own identity adopts its id, a foreign
+                    // row's never merges
+                    match self
+                        .linked_inherent
+                        .iter()
+                        .find(|(_, rows)| rows.contains(&Some(first)))
+                    {
+                        None => Some(first),
+                        Some((row, _)) if row.link == fact.link => Some(first),
+                        Some((row, _)) => match layer {
+                            // the owner's origin row takes the name
+                            // from the third party's
+                            InherentLayer::ThirdParty { owner_link } if row.link == owner_link => {
+                                diags.push(
+                                    Diagnostic::warning(
+                                        ErrorCode::LinkShadowedInherentMember,
+                                        format!(
+                                            "{}'s impl member `{}` of `{}` is shadowed: {}'s impl \
+                                             takes the name; drop {}'s impl to adopt it, or keep \
+                                             the current selection",
+                                            fact.pkg, member.name, fact.target, row.pkg, fact.pkg,
+                                        ),
+                                    )
+                                    .with_secondary(
+                                        self.method(first).span,
+                                        "the winning origin member",
+                                    )
+                                    .with_primary(member.span, "the shadowed linked member"),
+                                );
+                                None
+                            },
+                            // two third parties, one member name: no
+                            // package-identity layer separates them
+                            _ => {
+                                diags.push(
+                                    Diagnostic::error(
+                                        ErrorCode::LinkLayerConflict,
+                                        format!(
+                                            "{} and {} both declare impl member `{}` of `{}` in \
+                                             the same layer: no package-identity layer separates \
+                                             them, so the link takes neither and refuses naming \
+                                             both packages",
+                                            row.pkg, fact.pkg, member.name, fact.target,
+                                        ),
+                                    )
+                                    .with_primary(member.span, "the refused impl"),
+                                );
+                                None
+                            },
+                        },
+                    }
+                },
+                // An ambient-shared owner's row carries the same text
+                // the compile's ambient band declares, so a local
+                // registration beside the owner's own declaration is
+                // that duplicate, never a shadow.
+                Some(first)
+                    if layer == InherentLayer::Shared
+                        && self.method(first).span.file == owner_file =>
+                {
+                    None
+                },
+                Some(first) => {
+                    // the root's own impl member owns the name: the
+                    // linked member loses the root-over-deps layering,
+                    // and the call sites keep the root's body
+                    diags.push(
+                        Diagnostic::warning(
+                            ErrorCode::LinkShadowedInherentMember,
+                            format!(
+                                "the root package's impl member `{}` of `{}` shadows {}'s linked \
+                                 member; drop the local impl to adopt it, or keep the current \
+                                 selection",
+                                member.name, fact.target, fact.pkg,
+                            ),
+                        )
+                        .with_secondary(self.method(first).span, "the winning local member")
+                        .with_primary(member.span, "the shadowed linked member"),
+                    );
+                    None
+                },
+                None => Some(self.register_method(
+                    &Ident {
+                        span: member.span,
+                        name: member.name.clone(),
+                    },
+                    owner.clone(),
+                    true,
+                    diags,
+                )),
+            };
+            methods.push(admitted);
+        }
+        self.linked_inherent.push((fact.clone(), methods));
     }
 
     /// Registers one linked member's surface at its import: the
@@ -860,4 +941,17 @@ impl Package {
             surface,
         });
     }
+}
+
+/// The package-identity layer one linked inherent fact arrives in at
+/// the consuming compile: the owner's origin row (the fact's link is
+/// the owner entry's own), the ambient-shared record (the owner is the
+/// compile's own ambient declaration, no entry existing to compare
+/// against), or a third-party row carrying the owner's origin link the
+/// layering reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InherentLayer {
+    Origin,
+    Shared,
+    ThirdParty { owner_link: u32 },
 }

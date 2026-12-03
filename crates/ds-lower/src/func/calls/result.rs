@@ -5,6 +5,36 @@
 use super::*;
 
 impl FnLower<'_, '_, '_> {
+    /// One member payload's gather from the flat overlay span into the
+    /// member's claimed words (fields may claim scattered region
+    /// offsets; the flat index walks the declaration order), the
+    /// delivered `Ref` words' claims registering as the frame's own.
+    /// `overlay_base` is the first payload word's overlay index: the
+    /// tag word sits ahead of it in every staging shape.
+    pub(in crate::func) fn gather_member_payload(
+        &mut self,
+        base: u8,
+        fields: &[MemberField],
+        overlay_base: usize,
+    ) {
+        let mut flat = 0usize;
+        for field in fields {
+            for (offset, slot) in field.slots.iter().enumerate() {
+                let word = base + field.word + u8::try_from(offset).expect("offset fits u8");
+                self.emit(Op::Mov {
+                    dst: Slot::body(word),
+                    src: Slot::overlay(
+                        u8::try_from(overlay_base + flat + offset).expect("overlay word fits u8"),
+                    ),
+                });
+                if *slot == SlotType::Ref {
+                    self.rc.produced(word);
+                }
+            }
+            flat += field.slots.len();
+        }
+    }
+
     /// A fallible or checked native's result span: neither platform span
     /// carries a source-level return type, so a tail call rejects, and a
     /// value-position call re-spans through its shape's dedicated path.
@@ -905,28 +935,7 @@ impl FnLower<'_, '_, '_> {
                     tag,
                 });
                 self.zero_init_member(result.base, &u.words, &fields)?;
-                // the payload copies from the flat overlay span into the
-                // member's claimed words (fields may claim scattered
-                // region offsets; the flat index walks the member's
-                // declaration order)
-                let mut flat = 0usize;
-                for field in &fields {
-                    for (offset, slot) in field.slots.iter().enumerate() {
-                        let word = result.base
-                            + field.word
-                            + u8::try_from(offset).expect("offset fits u8");
-                        self.emit(Op::Mov {
-                            dst: Slot::body(word),
-                            src: Slot::overlay(
-                                u8::try_from(1 + flat + offset).expect("overlay word fits u8"),
-                            ),
-                        });
-                        if *slot == SlotType::Ref {
-                            self.rc.produced(word);
-                        }
-                    }
-                    flat += field.slots.len();
-                }
+                self.gather_member_payload(result.base, &fields, 1);
             },
             SuccessShape::Bare { atom } => {
                 // a bare member (a unit value over the native's inert
@@ -1318,27 +1327,7 @@ impl FnLower<'_, '_, '_> {
                     tag,
                 });
                 self.zero_init_member(result.base, &u.words, &member.fields)?;
-                // the payload copies from the flat overlay span into the member's
-                // claimed words (fields may claim scattered region offsets; the
-                // flat index walks the element's declaration order)
-                let mut flat = 0usize;
-                for field in &member.fields {
-                    for (offset, slot) in field.slots.iter().enumerate() {
-                        let word = result.base
-                            + field.word
-                            + u8::try_from(offset).expect("offset fits u8");
-                        self.emit(Op::Mov {
-                            dst: Slot::body(word),
-                            src: Slot::overlay(
-                                u8::try_from(1 + flat + offset).expect("overlay word fits u8"),
-                            ),
-                        });
-                        if *slot == SlotType::Ref {
-                            self.rc.produced(word);
-                        }
-                    }
-                    flat += field.slots.len();
-                }
+                self.gather_member_payload(result.base, &member.fields, 1);
             },
             // the multi-atom element: the native's payload IS the
             // element's whole span, its tag word first, and every word

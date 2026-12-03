@@ -8229,9 +8229,258 @@ fn two_third_party_impls_refuse_the_link_naming_both() {
         err.contains("DS2048"),
         "the refusal is the layer conflict's own code: {err}"
     );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The lifted third-party inherent row answers at the consumer: the
+/// declaring package's own member over a re-exported owner serves the
+/// consumer's dot call, while the owner origin's folded row takes each
+/// member both packages spell with the DS2052 warning naming the
+/// loser's `name@version` and the action.
+#[test]
+fn the_declaring_package_row_answers_over_a_reexported_owner() {
+    let work = temp_dir("inherent-reexport-owner");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@base",
+        &[],
+        concat!(
+            "pub struct pair {\n",
+            "  a: int,\n",
+            "  b: int,\n",
+            "}\n",
+            "impl pair {\n",
+            "  fn size(self) -> int {\n",
+            "    self.a + self.b\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@base"],
+        concat!(
+            "pub import @base (pair)\n",
+            "\n",
+            "impl pair {\n",
+            "  fn flipped(self) -> int {\n",
+            "    self.a * self.b\n",
+            "  }\n",
+            "}\n",
+            "impl pair {\n",
+            "  fn size(self) -> int {\n",
+            "    self.a * self.b\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@base", "@mid"]), &[(
+        "app.ds",
+        concat!(
+            "import @mid (pair)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  const p = pair { a: 3, b: 4 }\n",
+            "  println(\"${p.flipped()} ${p.size()}\")\n",
+            "}\n",
+        ),
+    )]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, out, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        ok,
+        "the lifted row answers and the run stands (stderr: {err})"
+    );
+    assert_eq!(
+        out, "12 7\n",
+        "the declaring package's member serves and the origin's takes the shared name"
+    );
+    let origin_text =
+        "@mid@1.0.0's impl member `size` of `pair` is shadowed: @base@1.0.0's impl takes the name";
+    assert!(
+        err.contains(origin_text),
+        "the origin layer's warning names the loser and the winner: {err}"
+    );
+    assert!(
+        err.contains("drop @mid@1.0.0's impl to adopt it, or keep the current selection"),
+        "the warning names the action: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// Two third-party inherent impls of one member name refuse the link
+/// naming both `name@version`: an inherent call addresses the body
+/// directly and carries no selection spelling, so no package-identity
+/// layer separates the rows and the link takes neither.
+#[test]
+fn two_third_party_inherent_members_refuse_naming_both() {
+    let work = temp_dir("inherent-tie");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@base",
+        &[],
+        concat!(
+            "pub struct pair {\n",
+            "  a: int,\n",
+            "  b: int,\n",
+            "}\n",
+            "impl pair {\n",
+            "  fn size(self) -> int {\n",
+            "    self.a + self.b\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    for (name, factor) in [("@exta", "10"), ("@extb", "20")] {
+        let body = format!(
+            "pub import @base (pair)\n\nimpl pair {{\n  fn tie(self) -> int {{\n    self.a * \
+             {factor}\n  }}\n}}\n"
+        );
+        write_layer_pkg(&work, name, &["@base"], &body);
+    }
+    let root = work.join("root");
+    write_pkg(
+        &root,
+        &layer_root_manifest(&["@base", "@exta", "@extb"]),
+        &[(
+            "app.ds",
+            concat!(
+                "import @base (pair)\n",
+                "import @exta\n",
+                "import @extb\n",
+                "\n",
+                "fn main() -> () {\n",
+                "  println(pair { a: 3, b: 4 }.tie())\n",
+                "}\n",
+            ),
+        )],
+    );
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        !ok,
+        "two third-party inherent rows refuse the link (stderr: {err})"
+    );
+    assert!(
+        err.contains("DS2048"),
+        "the refusal is the layer conflict's own code: {err}"
+    );
     assert!(
         err.contains("@exta@1.0.0") && err.contains("@extb@1.0.0"),
         "the refusal names both packages' name@version: {err}"
+    );
+    assert!(
+        err.contains("impl member `tie` of `pair`"),
+        "the refusal names the member and the owner: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The lifted row answers identically at the two ambient readings: the
+/// same app over a @std-declaring root (the shrunk core composing
+/// first) and over an undeclaring root (the merged ambient) answers
+/// byte for byte — the lifted gate reads only the consuming compile's
+/// own imports, its registry, and the dep-stamped facts, so no reading
+/// grows a row the other lacks.
+#[test]
+fn the_lifted_row_answers_identically_at_both_ambient_readings() {
+    let work = temp_dir("inherent-dual");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@base",
+        &[],
+        concat!(
+            "pub struct pair {\n",
+            "  a: int,\n",
+            "  b: int,\n",
+            "}\n",
+            "impl pair {\n",
+            "  fn size(self) -> int {\n",
+            "    self.a + self.b\n",
+            "  }\n",
+            "}\n",
+        ),
+    );
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &["@base"],
+        concat!(
+            "pub import @base (pair)\n",
+            "\n",
+            "impl pair {\n",
+            "  fn flipped(self) -> int {\n",
+            "    self.a * self.b\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "pub fn mid(p: pair) -> int {\n",
+            "  p.flipped()\n",
+            "}\n",
+        ),
+    );
+    let app = concat!(
+        "import @base (pair)\n",
+        "import @mid (mid)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  const p = pair { a: 3, b: 4 }\n",
+        "  println(\"${mid(p)} ${p.flipped()} ${p.size()}\")\n",
+        "}\n",
+    );
+    let run = |root: PathBuf, manifest: String| {
+        write_pkg(&root, &manifest, &[("app.ds", app)]);
+        let entry = root.join("app.ds");
+        let entry = entry.to_str().expect("temp path is UTF-8").to_owned();
+        ds_env(&cache, None, &["run", "--print-result", &entry])
+    };
+    let (_package, std_id, ver) = std_package_facts();
+    let std_hash = std_id.to_string();
+    let mut declaring = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@std = {{ ver = \"{ver}\", hash = \
+         \"blake3:{std_hash}\" }}\n"
+    );
+    for dep in ["@base", "@mid"] {
+        let _ = write!(
+            declaring,
+            "\n[deps.{dep}]\npath = \"../{}\"\n",
+            dep.trim_start_matches('@')
+        );
+    }
+    let (declaring_ok, declaring_out, declaring_err) = run(work.join("root-declaring"), declaring);
+    assert!(
+        declaring_ok,
+        "the declaring reading answers (stderr: {declaring_err})"
+    );
+    let (merged_ok, merged_out, merged_err) = run(
+        work.join("root-merged"),
+        layer_root_manifest(&["@base", "@mid"]),
+    );
+    assert!(
+        merged_ok,
+        "the merged reading answers (stderr: {merged_err})"
+    );
+    assert_eq!(
+        declaring_out, "12 12 7\n",
+        "the lifted row serves beside the origin's at the declaring reading"
+    );
+    assert_eq!(
+        merged_out, declaring_out,
+        "the two readings answer byte for byte"
+    );
+    assert!(
+        !declaring_err.contains("DS2052") && !merged_err.contains("DS2052"),
+        "no lifted row trips a shadow: {declaring_err} / {merged_err}"
     );
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }

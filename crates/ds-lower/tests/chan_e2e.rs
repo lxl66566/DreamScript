@@ -15,7 +15,11 @@
 //! level and the doors test every level's tag word, so a nested union
 //! payload fires once on its member arm and never on either error arm.
 //! The standing seams keep their refusals (the list's element slot, the
-//! arena's slot).
+//! arena's slot). The payload seam is spelling-stable: a member-typed
+//! wide payload refuses at the staging re-span in every checker-clean
+//! spelling, the captured channel's send included, while a captured
+//! channel's second in-child use is the affine capture discipline's own
+//! DS3001 and stands first for that shape.
 
 use std::fmt::Write as _;
 
@@ -665,6 +669,174 @@ fn main() -> int {
 "#,
         ),
         "a deinit-carrying payload's nested claim",
+    );
+}
+
+/// A member-typed wide payload never stages its claim: widening the
+/// member's span into the channel's union span needs an anonymous
+/// staging temp, and a claim payload never widens (the claim anchors
+/// the source's own words), so the send refuses at the staging seam.
+/// Both spellings of the member-typed place refuse identically — the
+/// inline construction and the un-annotated binding — while the
+/// annotated twin stages the guarded stamp and runs, so the refusal
+/// keys on the payload's place type, never on the payload class.
+#[test]
+fn a_member_typed_wide_payload_refuses_at_the_staging_re_span() {
+    refused(
+        &source(
+            r"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  ch.send(res { id: 2 })
+  0
+}
+",
+        ),
+        "re-spans into a staging temp no claim contract covers",
+    );
+    refused(
+        &source(
+            r"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const h = res { id: 2 }
+  ch.send(h)
+  0
+}
+",
+        ),
+        "re-spans into a staging temp no claim contract covers",
+    );
+}
+
+/// The captured-channel staging shape refuses at the same payload seam:
+/// a spawned child's single use of an outer channel binding rides the
+/// capture's own acquire (the non-copyable handle moves into the
+/// child), and the send's refusal is unchanged — the payload-class
+/// diagnostic is spelling-stable wherever the checker is clean.
+#[test]
+fn a_captured_channels_send_refuses_at_the_payload_seam() {
+    refused(
+        &source(
+            r#"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const joined = nursery {
+    spawn {
+      ch.send(res { id: 2 })
+      0
+    }
+  }
+  println("joined ${list_len(joined)}")
+  0
+}
+"#,
+        ),
+        "re-spans into a staging temp no claim contract covers",
+    );
+}
+
+/// The captured channel lowers once the payload's place stages: an
+/// annotated union binding inside the child stages the guarded stamp
+/// from the capture's own acquired handle, and the single use delivers
+/// with the hook firing once — the capture discipline, never the send
+/// staging, is what the captured spelling adds.
+#[test]
+fn a_captured_channel_delivers_an_annotated_payload() {
+    acceptance(
+        "chan_captured_annotated",
+        &source(
+            r#"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const joined = nursery {
+    spawn {
+      const h: outcome = res { id: 2 }
+      ch.send(h)
+      0
+    }
+  }
+  println("joined ${list_len(joined)}")
+  0
+}
+"#,
+        ),
+        "joined 1\nres 2 gone\n",
+    );
+}
+
+/// A captured channel's second use inside the child is the affine
+/// pass's own two-span MovedThenUsed refusal (DS3001): the capture of a
+/// non-copyable binding moves it at its first in-child use, so the
+/// second use reads the dead binding. The verdict is the binding
+/// discipline's, not the send staging's — it precedes any lowering, it
+/// fires with no payload refusal involved (the annotated payload of the
+/// previous pin stages fine), and the same double use over a plain
+/// `~Copyable` binding refuses identically with no send in sight. The
+/// payload-class DS4009 stays the send's own answer in every
+/// checker-clean spelling.
+#[test]
+fn a_captured_channels_second_use_refuses_at_the_check() {
+    let mut files = Files::new();
+    let id = files.add_source(
+        "chan_captured_move.ds",
+        &source(
+            r#"
+fn main() -> int {
+  const ch = chan[outcome](1)
+  const joined = nursery {
+    spawn {
+      ch.send(res { id: 2 })
+      const got = ch.recv()
+      match got {
+        res { id } => println("got ${id}")
+        oops { note } => println("oops ${note}")
+      }
+      0
+    }
+  }
+  println("joined ${list_len(joined)}")
+  0
+}
+"#,
+        ),
+    );
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the probe typechecks clean: {}",
+        analyzed
+            .checked
+            .diags
+            .iter()
+            .map(|diag| human(diag, &files))
+            .collect::<String>()
+    );
+    let lin = ds_check::linearity_check(
+        &asts,
+        &analyzed.package,
+        &analyzed.resolutions,
+        &analyzed.decls,
+        &analyzed.checked,
+    );
+    let rendered = lin
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<String>();
+    assert_eq!(lin.diags.len(), 1, "one affine refusal: {rendered}");
+    assert!(
+        rendered.contains("DS3001"),
+        "the capture moves the binding at its first in-child use: {rendered}"
+    );
+    assert!(
+        rendered.contains("moved here") && rendered.contains("used again here after move"),
+        "the two spans name the first and second in-child uses: {rendered}"
+    );
+    assert!(
+        rendered.contains("`ch`"),
+        "the refusal names the captured binding: {rendered}"
     );
 }
 
