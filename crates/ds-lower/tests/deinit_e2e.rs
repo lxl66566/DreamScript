@@ -1530,65 +1530,37 @@ fn a_deinit_argument_in_tail_position_refuses() {
     );
 }
 
-/// A deinit value staged into a native call refuses: an element slot's
-/// edge retention owns counts with no claim for the hook (the channel
-/// seam alone lifts it), while every other native borrows its staged
-/// words with no drop position of their own — either way the value's
-/// death stays its own binding's.
+/// A deinit element pushed onto a list stages with its hook fact: the
+/// claim spends at the push, the fact arms the list's side row, and the
+/// container's own death fires the hook exactly once — the list dies at
+/// its last use (the var register's own release), the cascade's fire
+/// draining at the boundary before the next call enters — and the heap
+/// drains.
 #[test]
-fn a_deinit_value_staged_into_a_native_call_refuses() {
-    refused(
+fn a_deinit_element_pushed_onto_a_list_fires_at_the_lists_death() {
+    acceptance(
+        "deinit_list_push",
         &source(concat!(
             "fn main() -> int {\n",
             "  var xs = list[res]()\n",
             "  const r = res { id: 3 }\n",
             "  xs.list_push(r)\n",
+            "  println(\"pushed\")\n",
             "  0\n",
             "}\n",
         )),
-        "a deinit-carrying element's hook has no claim inside the list's edge retention",
+        Value::I64(0),
+        b"dying 3\npushed\n",
     );
 }
 
-/// Every other collection element door refuses the same seam today: the
-/// list literal, the two element stores, the map's value and the
-/// iteration binder each name the collection's edge retention, so a
-/// landing lifts them together with the per-slot hook fact.
+/// The remaining collection element doors refuse their own seams today:
+/// the map's value, the map's one-word key, and the iteration binder —
+/// each naming the retention that owns counts, never claims. The list
+/// doors lifted with the per-element side row (the fired pins above).
 #[test]
 fn a_deinit_element_refuses_at_every_collection_door() {
     for (body, needle) in [
-        (
-            concat!(
-                "fn main() -> int {\n",
-                "  const r = res { id: 3 }\n",
-                "  const xs = [r]\n",
-                "  0\n",
-                "}\n",
-            ),
-            "a deinit-carrying element's hook has no claim inside the list's edge retention",
-        ),
-        (
-            concat!(
-                "fn main() -> int {\n",
-                "  var xs = list[res]()\n",
-                "  const r = res { id: 3 }\n",
-                "  xs.list_set(0, r)\n",
-                "  0\n",
-                "}\n",
-            ),
-            "a deinit-carrying element's hook has no claim inside the list's edge retention",
-        ),
-        (
-            concat!(
-                "fn main() -> int {\n",
-                "  var xs = list[res]()\n",
-                "  const r = res { id: 3 }\n",
-                "  xs.list_insert(0, r)\n",
-                "  0\n",
-                "}\n",
-            ),
-            "a deinit-carrying element's hook has no claim inside the list's edge retention",
-        ),
         (
             concat!(
                 "fn main() -> int {\n",
@@ -1598,7 +1570,18 @@ fn a_deinit_element_refuses_at_every_collection_door() {
                 "  0\n",
                 "}\n",
             ),
-            "a deinit-carrying element's hook has no claim inside the list's edge retention",
+            "a deinit-carrying element's hook has no claim inside the collection's edge retention",
+        ),
+        (
+            concat!(
+                "fn main() -> int {\n",
+                "  var m = map[res, int]()\n",
+                "  const r = res { id: 3 }\n",
+                "  m.map_set(r, 1)\n",
+                "  0\n",
+                "}\n",
+            ),
+            "a deinit-carrying argument",
         ),
         (
             concat!(
@@ -3989,4 +3972,283 @@ fn a_move_parameter_capture_fires_its_hook_once() {
         Value::I64(0),
         b"dying 7\nread 7\nheld 0\n",
     );
+}
+
+/// The list element's doors: the fired pins below run the side row's
+/// arm, the removal doors, the replaced store, and the death cascade
+/// end to end; the extra list surface these pins read declares beside
+/// the shared preamble's list stores.
+const LIST_PINS: &str = concat!(
+    "extern fn list_len[t] (xs: list[t]) -> int\n",
+    "extern fn list_remove[t] (xs: mut list[t], i: int) -> ()\n",
+    "extern fn list_clear[t] (xs: mut list[t]) -> ()\n",
+    "extern fn list_concat[t] (a: list[t], b: list[t]) -> list[t]\n",
+);
+
+/// The list pins' source: the shared preamble, the extra list surface,
+/// and one body.
+fn list_source(body: &str) -> String {
+    format!("{ATOMS}{RES}{LIST_PINS}{body}")
+}
+
+/// A list literal of deinit elements stages every item through the same
+/// seam: each claim spends at its push, each fact arms its row, and the
+/// container's death fires every hook once, in element order.
+#[test]
+fn a_list_literal_of_deinit_elements_fires_each_hook_once() {
+    acceptance(
+        "deinit_list_literal",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  const r1 = res { id: 1 }\n",
+            "  const r2 = res { id: 2 }\n",
+            "  const xs = [r1, r2]\n",
+            "  println(\"built ${xs.list_len()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\ndying 2\nbuilt 2\n",
+    );
+}
+
+/// A store replacing a claim-carrying element fires the displaced
+/// element's hook once at the boundary after the store, and the
+/// incoming element's hook once at the container's death: one fire per
+/// element word, never two.
+#[test]
+fn a_list_stores_replaced_element_fires_the_displaced_hook_once() {
+    acceptance(
+        "deinit_list_set",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(res { id: 1 })\n",
+            "  xs.list_set(0, res { id: 2 })\n",
+            "  println(\"mid\")\n",
+            "  const n = xs.list_len()\n",
+            "  println(\"end ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nmid\ndying 2\nend 1\n",
+    );
+}
+
+/// A store over a multi-word element's row keeps the row aligned to the
+/// element index, not the word offset: the displaced member fires once
+/// at the boundary, the incoming fact arms its own row, and the
+/// container's death fires the survivors in element order.
+#[test]
+fn a_list_store_over_a_multi_word_element_fires_each_side_once() {
+    let preamble =
+        format!("{ATOMS}{RES}{LIST_PINS}struct wrap {{\n  note: string\n  inner: res\n}}\n\n");
+    let body = concat!(
+        "fn main() -> int {\n",
+        "  var xs = list[wrap]()\n",
+        "  xs.list_push(wrap { note: \"a\", inner: res { id: 1 } })\n",
+        "  xs.list_push(wrap { note: \"b\", inner: res { id: 2 } })\n",
+        "  xs.list_set(1, wrap { note: \"c\", inner: res { id: 3 } })\n",
+        "  println(\"mid\")\n",
+        "  const n = xs.list_len()\n",
+        "  println(\"end ${n}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    acceptance(
+        "deinit_list_set_multiword",
+        &format!("{preamble}{body}"),
+        Value::I64(0),
+        b"dying 2\nmid\ndying 1\ndying 3\nend 2\n",
+    );
+}
+
+/// A store onto the error arm fires the displaced member once and arms
+/// a fact that never fires: the union element type's guarded claim rows
+/// every element, the fire door testing its tag, so the error arm's row
+/// stays silent through its own replacement and the container's death,
+/// and a re-stored member fires once there.
+#[test]
+fn a_list_store_onto_the_error_arm_never_fires_and_re_arms() {
+    let preamble = format!("{ATOMS}{RES}{LIST_PINS}type item = res | oops\n\n");
+    let body = concat!(
+        "fn main() -> int {\n",
+        "  var xs = list[item]()\n",
+        "  xs.list_push(res { id: 1 })\n",
+        "  const e: item = oops\n",
+        "  xs.list_set(0, e)\n",
+        "  println(\"mid\")\n",
+        "  xs.list_set(0, res { id: 9 })\n",
+        "  const n = xs.list_len()\n",
+        "  println(\"end ${n}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    acceptance(
+        "deinit_list_set_error_arm",
+        &format!("{preamble}{body}"),
+        Value::I64(0),
+        b"dying 1\nmid\ndying 9\nend 1\n",
+    );
+}
+
+/// A removal fires the removed element's hook once and leaves the
+/// survivors armed: the survivor's hook fires at the container's death.
+#[test]
+fn a_list_remove_fires_the_removed_hook_and_keeps_the_survivors() {
+    acceptance(
+        "deinit_list_remove",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(res { id: 1 })\n",
+            "  xs.list_push(res { id: 2 })\n",
+            "  xs.list_remove(0)\n",
+            "  println(\"mid\")\n",
+            "  const n = xs.list_len()\n",
+            "  println(\"end ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nmid\ndying 2\nend 1\n",
+    );
+}
+
+/// A clear fires every live element's hook once, in element order, and
+/// the emptied container's death fires nothing.
+#[test]
+fn a_list_clear_fires_every_live_element_once() {
+    acceptance(
+        "deinit_list_clear",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(res { id: 1 })\n",
+            "  xs.list_push(res { id: 2 })\n",
+            "  xs.list_clear()\n",
+            "  println(\"cleared\")\n",
+            "  const n = xs.list_len()\n",
+            "  println(\"end ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\ndying 2\ncleared\nend 0\n",
+    );
+}
+
+/// A claim-carrying element whose span holds a `Ref` word fires off its
+/// own words and releases the count once: the list's death fires the
+/// hook with the element's string alive, and the heap drains.
+#[test]
+fn a_list_element_with_a_ref_word_fires_and_drains() {
+    let source = format!(
+        "{ATOMS}{RES}{LIST_PINS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit \
+         {{ println(\"bye ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  var xs = \
+         list[named]()\n  xs.list_push(named {{ label: \"alpha\", id: 4 }})\n  println(\"kept \
+         ${{xs.list_len()}}\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_list_ref_word",
+        &source,
+        Value::I64(0),
+        b"bye alpha\nkept 1\n",
+    );
+}
+
+/// A guarded union element fires on the member arm it holds: the handle
+/// element's hook fires once at the container's death, the error
+/// element's fires nothing anywhere, and the heap drains on both
+/// spellings.
+#[test]
+fn a_guarded_union_list_element_fires_on_its_member_arm() {
+    let guarded = |items: &str, stdout: &[u8]| {
+        let body = format!(
+            "type item = res | oops\n\nfn main() -> int {{\n  var xs = list[item]()\n{items}  \
+             println(\"kept ${{xs.list_len()}}\")\n  0\n}}\n"
+        );
+        let source = format!("{ATOMS}{RES}{LIST_PINS}{body}");
+        acceptance("deinit_list_guarded", &source, Value::I64(0), stdout);
+    };
+    guarded(
+        "  xs.list_push(res { id: 5 })\n  const e: item = oops\n  xs.list_push(e)\n",
+        b"dying 5\nkept 2\n",
+    );
+    guarded(
+        "  const e: item = oops\n  xs.list_push(e)\n  const f: item = oops\n           \
+         xs.list_push(f)\n",
+        b"kept 2\n",
+    );
+}
+
+/// A multi-word element's claim anchors inside its own span: a second
+/// element rides the row beside it, each hook firing once at the
+/// container's death.
+#[test]
+fn a_list_of_multi_word_claim_elements_fires_each_row() {
+    let source = format!(
+        "{ATOMS}{RES}{LIST_PINS}struct wrap {{\n  note: string\n  inner: res\n}}\n\nfn main()          -> int {{\n  var xs = list[wrap]()\n  xs.list_push(wrap {{ note: \"a\", inner: res          {{ id: 1 }} }})\n  xs.list_push(wrap {{ note: \"b\", inner: res {{ id: 2 }} }})\n  \
+         println(\"kept ${{xs.list_len()}}\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_list_multiword",
+        &source,
+        Value::I64(0),
+        b"dying 1\ndying 2\nkept 2\n",
+    );
+}
+
+/// A claimed list refuses the deep-copy door: the join would copy the
+/// claimed element words beside the source's own row, one element's
+/// death firing twice — the claimed container's copy rule answers
+/// `ClaimCopy` at the runtime belt.
+#[test]
+fn a_claimed_list_refuses_the_deep_copy_join() {
+    let (vm, got) = run_source(
+        "deinit_list_claim_copy",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(res { id: 1 })\n",
+            "  const ys = xs.list_concat(xs)\n",
+            "  println(\"joined ${ys.list_len()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+    );
+    let Err(trap) = got else {
+        panic!("the claimed list's join refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    let _ = vm;
+}
+
+/// A claimed list refuses the tail copy the same way: the fresh tail
+/// would carry the claimed element words beside the source's own row.
+#[test]
+fn a_claimed_list_refuses_the_tail_copy() {
+    let preamble =
+        format!("{ATOMS}{RES}extern fn list_tail[t] (xs: list[t]) -> list[t]\n{LIST_PINS}");
+    let body = concat!(
+        "fn main() -> int {\n",
+        "  var xs = list[res]()\n",
+        "  xs.list_push(res { id: 1 })\n",
+        "  const ys = list_tail(xs)\n",
+        "  println(\"tailed ${ys.list_len()}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    let source = format!("{preamble}{body}");
+    let (vm, got) = run_source("deinit_list_tail_copy", &source);
+    let Err(trap) = got else {
+        panic!("the claimed list's tail copy refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    let _ = vm;
 }

@@ -371,25 +371,12 @@ fn main() -> int {
     );
 }
 
-/// The standing seams keep their refusals: the list's element slot and
-/// the arena's slot refuse a deinit-carrying element at their own
-/// diagnostics (their edge retention owns counts, never claims — the
-/// per-span deinit-claim seam over collections stays queued).
+/// The standing seams keep their refusals: the arena's slot refuses a
+/// deinit-carrying element at its own diagnostic (its edge retention
+/// owns counts, never claims — the per-span deinit-claim seam over the
+/// arena stays queued; the list's own element doors landed).
 #[test]
-fn the_collection_element_refusals_stay_pinned() {
-    refused(
-        &source(
-            r"
-fn main() -> int {
-  const xs = list[held]()
-  const h = held { id: 1 }
-  list_push(xs, h)
-  0
-}
-",
-        ),
-        "a deinit-carrying element's hook has no claim inside the list's edge retention",
-    );
+fn the_arena_element_refusal_stays_pinned() {
     refused(
         &source(
             r"

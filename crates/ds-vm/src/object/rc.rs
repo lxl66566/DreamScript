@@ -447,13 +447,46 @@ impl Objects {
                 // buffer drops whole either way
                 Object::List(data) => {
                     let elems = std::mem::take(&mut data.elems);
-                    if data.holds_ref {
-                        elems
+                    let hooks = std::mem::take(&mut data.hooks);
+                    if hooks.is_empty() {
+                        if data.holds_ref {
+                            elems
+                        } else {
+                            // a span with no `Ref` word owes no dec walk; its
+                            // buffer still returns to the pool
+                            self.spans.release(elems);
+                            Vec::new()
+                        }
                     } else {
-                        // a span with no `Ref` word owes no dec walk; its
-                        // buffer still returns to the pool
-                        self.spans.release(elems);
-                        Vec::new()
+                        // a fact-carrying element holds its words back from
+                        // the plain dec: its hook fires under a hosted drive
+                        // the cascade cannot host, the fire releasing the
+                        // element's own edge counts after the hook returns
+                        // (the fire-before-release door order). The
+                        // fact-free elements dec exactly as before, in
+                        // element order beside the fires.
+                        let stride = data.stride.max(1);
+                        let mut released = Vec::new();
+                        for (index, chunk) in elems.chunks(stride).enumerate() {
+                            match hooks.get(index).cloned().flatten() {
+                                Some(hook) => {
+                                    let mut held: Vec<Value> = chunk
+                                        .iter()
+                                        .filter(|word| matches!(word, Value::Ref(_)))
+                                        .copied()
+                                        .collect();
+                                    retain_surviving_held(&mut held, collected);
+                                    self.fires.push(ChanFire {
+                                        hook,
+                                        words: chunk.to_vec(),
+                                        held,
+                                        collected: collected.is_some(),
+                                    });
+                                },
+                                None => released.extend_from_slice(chunk),
+                            }
+                        }
+                        released
                     }
                 },
                 Object::Closure(closure) => {

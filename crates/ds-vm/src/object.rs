@@ -567,6 +567,17 @@ struct ListData {
     /// that ORs the incoming span in — so a wrong `false` is impossible:
     /// removals and takes leave it standing, over-reporting at worst.
     holds_ref: bool,
+    /// The deinit-carrying elements' hook facts, one row per element in
+    /// element order, in lockstep with the element count (`None` where no
+    /// fact rides; rows exist only from the first fact-carrying store,
+    /// padded back to the element count at that store). Empty for lists
+    /// whose elements never carried a claim — the scalar hot path pays
+    /// nothing. The fact is code identity beside the edge counts: no
+    /// count, no ledger row, no stride word. It fires at whichever door
+    /// ends the element's life in a loss — the removal doors, the replaced
+    /// store, the list's own death cascade — and a claim-carrying list
+    /// refuses every deep-copy door (one row, one fire, one owner).
+    hooks: Vec<Option<ChanHook>>,
 }
 
 /// Whether `words` holds at least one `Ref` word: the list payloads' one

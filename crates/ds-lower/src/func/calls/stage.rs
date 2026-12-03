@@ -683,6 +683,9 @@ impl FnLower<'_, '_, '_> {
         // guard's word and the hook's argument window from it, the
         // moves loop the anchor's staged position
         let mut hook_claim: Option<(Hook, u8)> = None;
+        // the claim's whole span width (the flat stamp's window
+        // predicate reads it beside the claim's own anchor)
+        let mut hook_whole = 0u8;
         // the claim payload's anchor word's staged position: set inside
         // the staging loop, read by the moves loop
         let mut claim_base_at: Option<usize> = None;
@@ -777,6 +780,9 @@ impl FnLower<'_, '_, '_> {
                         if native.name == "chan_send"
                             || native.name == "chan_send_deadline"
                             || native.name == "box_set"
+                            || native.name == "list_push"
+                            || native.name == "list_set"
+                            || native.name == "list_insert"
                 );
             // a tuple's per-element claims anchor inside the span, so
             // every element slot refuses it; every other payload rides
@@ -785,6 +791,13 @@ impl FnLower<'_, '_, '_> {
                 &target,
                 Callee::Builtin(native)
                     if native.name == "chan_send" || native.name == "chan_send_deadline"
+            );
+            let list_payload = matches!(
+                &target,
+                Callee::Builtin(native)
+                    if native.name == "list_push"
+                        || native.name == "list_set"
+                        || native.name == "list_insert"
             );
             let tuple_payload = matches!(&*self.shapes.shape(arg_val.ty)?, Shape::Tuple(_));
             if hook_payload && tuple_payload {
@@ -808,12 +821,16 @@ impl FnLower<'_, '_, '_> {
                         // its argument window: a claim anchored inside the
                         // span (a sibling field beside it) has no door at
                         // the fire, and the guarded stamp's window
-                        // encoding owns that shape
+                        // encoding owns that shape — the list element's
+                        // row answers the window, so the whole-span rule
+                        // binds the channel's and the box's payloads alone
                         let payload_width = self.shapes.words(arg_val.ty)?.len();
+                        hook_whole = u8::try_from(payload_width).expect("the staged span fits u8");
                         // a guarded claim anchors wherever its band names
                         // its tag words, so the whole-span rule binds the
                         // flat stamp alone
                         if claim.hook.guards.is_empty()
+                            && !list_payload
                             && (claim.offset != 0 || usize::from(claim.hook.width) != payload_width)
                         {
                             return Err(LowerError::unsupported(
@@ -856,6 +873,8 @@ impl FnLower<'_, '_, '_> {
                     arg.span(),
                     if channel_payload {
                         "a linked deinit-carrying channel payload"
+                    } else if list_payload {
+                        "a linked deinit-carrying list element"
                     } else {
                         "a linked deinit-carrying box payload"
                     },
@@ -940,18 +959,22 @@ impl FnLower<'_, '_, '_> {
                 // family, and the staged words must be the whole
                 // span the channel carries
                 let channel_ty = self.element_slot_ty(&target, receiver_ty);
-                // a claim payload never widens: the claim anchors the
-                // source's own words, and a re-span into an anonymous temp
-                // would strand it behind a clean check (unreachable today —
-                // a union member carries no deinit — but the guard keeps
-                // the staging honest if that lifts)
+                // a claim payload never widens into the channel's or the
+                // box's payload span: the claim anchors the source's own
+                // words, and a re-span into an anonymous temp would strand
+                // it behind a clean check. The list element's widen rides
+                // the union re-span's own spend-and-rearm discipline (the
+                // destination registration arms the layout's anchors, the
+                // source's claims spend inside the re-span), so a member
+                // construction stages through the temp whole
                 if hook_claim.is_some()
+                    && !list_payload
                     && channel_ty
                         .is_some_and(|ty| ty != arg_val.ty && !self.diverges_at(arg.span()))
                 {
                     return Err(LowerError::unsupported(
                         arg.span(),
-                        "a deinit-carrying channel payload",
+                        "a deinit-carrying element payload",
                         "the payload's element span re-spans into a staging temp no claim \
                          contract covers",
                     ));
@@ -968,6 +991,20 @@ impl FnLower<'_, '_, '_> {
                 }
                 arg_val =
                     self.stage_heap_element(arg_val, arg.span(), what, hook_claim.is_some())?;
+                // a list element's claim re-extracts from the widened span:
+                // the construction's own claim spent inside the union
+                // re-span (the spend-and-rearm discipline — the
+                // destination registration armed the layout's anchors), so
+                // the minted stamp carries the member band the fire doors
+                // test, never the source's flat hook
+                if list_payload && hook_claim.is_some() {
+                    let widened = self.deinit_claims(arg_val.ty, arg.span())?;
+                    if let [claim] = widened.as_slice() {
+                        hook_whole = u8::try_from(self.shapes.words(arg_val.ty)?.len())
+                            .expect("the staged span fits u8");
+                        hook_claim = Some((claim.hook.clone(), claim.offset));
+                    }
+                }
             }
             // a map_set's key stages exactly one word: the probe
             // resolution and the row index hash whole words, so a wider
@@ -1218,7 +1255,8 @@ impl FnLower<'_, '_, '_> {
         // the staging's shape (nothing else writes the stamp tags, and a
         // payload without a claim stages no stamp at all)
         if let Some((hook, offset)) = hook_claim.as_ref() {
-            let words = Self::hook_stamp_words(hook);
+            let whole = hook_whole;
+            let words = Self::hook_stamp_words(hook, *offset, whole);
             self.guard_staged_count(staged.len() + words)?;
             let at = staged.len();
             for _ in 0..words - 1 {
@@ -1229,7 +1267,7 @@ impl FnLower<'_, '_, '_> {
             staged.push(SlotType::Tag);
             counted.push(false);
             word_arg.push(usize::MAX);
-            self.stage_hook_stamp(at, *offset, hook)?;
+            self.stage_hook_stamp(at, *offset, hook, whole)?;
         }
         self.guard_staged_count(staged.len())?;
         // the literal arguments' constant loads land on their overlay
@@ -1266,7 +1304,7 @@ impl FnLower<'_, '_, '_> {
             // frame)
             if claim_base_at == Some(index) {
                 let (hook, _) = hook_claim.as_ref().expect("the claim base stages");
-                self.rc.staged_chan_send(&mut self.code, slot, hook);
+                self.rc.staged_claim_spend(&mut self.code, slot, hook);
             } else if counted[index] {
                 // a staged Ref: a local callee's borrow parameter owns the
                 // handed word (forward on the source's death, dup

@@ -393,33 +393,8 @@ fn combinators_take_wider_elements_each_way() {
 /// never reboxing, never the map value channel.
 #[test]
 fn the_remaining_openings_keep_honest_names() {
-    // a deinit-carrying element: the list's edge retention owns counts,
-    // never claims
-    refuses(
-        "refuse_deinit_element",
-        concat!(
-            "tag int\n",
-            "tag string\n",
-            "tag none\n",
-            "trait Copyable { }\n",
-            "struct list[t]\n",
-            "extern fn println (msg: string) -> ()\n",
-            "extern fn list_push[t] (xs: mut list[t], x: t) -> ()\n",
-            "extern fn list_len[t] (xs: list[t]) -> int\n",
-            "struct session: ~Copyable { user: string\n",
-            "  deinit { println(\"freed ${self.user}\") }\n",
-            "}\n",
-            "fn main() -> int {\n",
-            "  const xs = [session { user: \"u\" }]\n",
-            "  list_len(xs)\n",
-            "}\n",
-        ),
-        "a list literal element",
-        "per-span deinit claims own the seam",
-    );
     // a deinit-carrying fold init: the native call borrows the staged
     // words, so the init's hook has no drop position of its own — the
-    // elements themselves refuse at the list's own seam first, and the
     // fold's wide staging carries deinit-free spans only. The fold's
     // lambda answers a fresh literal: returning a borrowed fold
     // parameter out would be a DS3005 escape, a different seam

@@ -1688,6 +1688,13 @@ impl Vm {
                                     self.cell_switch(cell, &active, fp, &f.layout, nargs)
                                         .map_err(|e| (e, pc))?;
                                     pc.0 += 1;
+                                } else if let Some(list) = nf.list {
+                                    // the list store's hooked seam: the
+                                    // stored element's hook fact mints
+                                    // from the calling frame's context
+                                    self.list_switch(list, &active, fp, &f.layout, nargs)
+                                        .map_err(|e| (e, pc))?;
+                                    pc.0 += 1;
                                 } else {
                                     let mut heaps = Heaps::new(
                                         self.current,
@@ -1875,6 +1882,24 @@ impl Vm {
                                         .unwrap_or(u32::MAX);
                                     self.cell_step(
                                         cell,
+                                        fp,
+                                        &f.layout,
+                                        nargs,
+                                        active.version,
+                                        module,
+                                    )
+                                    .map_err(|e| (e, pc))?
+                                } else if let Some(list) = nf.list {
+                                    // the list store's hooked seam mints
+                                    // its fact from the calling frame's
+                                    // context, the answer the tail
+                                    // position's value
+                                    let module = self
+                                        .registry
+                                        .module_id(self.registry.pinned(active.version).name())
+                                        .unwrap_or(u32::MAX);
+                                    self.list_step(
+                                        list,
                                         fp,
                                         &f.layout,
                                         nargs,

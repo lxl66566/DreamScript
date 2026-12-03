@@ -391,10 +391,11 @@ impl Vm {
     /// Preempted for the host to re-execute. A uop callee is the fiber's
     /// own code — never a bounce; a native bounces when the dispatcher
     /// intercepts it (the channel, timer, control and cell seams commit
-    /// waiters or mutate host tables) or when its table is not the
-    /// builtin core (the world/platform surface, or an embedder's own
-    /// module — the tables are the host's); a bound callee bounces (the
-    /// foreign call pins the fiber and runs on the host alone).
+    /// waiters or mutate host tables, the list store's mint included) or
+    /// when its table is not the builtin core (the world/platform
+    /// surface, or an embedder's own module — the tables are the host's);
+    /// a bound callee bounces (the foreign call pins the fiber and runs
+    /// on the host alone).
     pub(super) fn shadow_bounce(&self, resolved: &Resolved) -> bool {
         match resolved {
             Resolved::Uop { .. } => false,
@@ -403,7 +404,8 @@ impl Vm {
                 (nf.control.is_some()
                     || nf.channel.is_some()
                     || nf.timer.is_some()
-                    || nf.cell.is_some())
+                    || nf.cell.is_some()
+                    || nf.list.is_some())
                     || !Arc::ptr_eq(table, &self.builtin_table)
             },
             Resolved::Bound { .. } => true,

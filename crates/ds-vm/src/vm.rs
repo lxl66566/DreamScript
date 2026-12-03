@@ -102,6 +102,7 @@ mod execute;
 mod fiber;
 mod host;
 mod install;
+mod list;
 mod nursery;
 mod proto;
 mod race;

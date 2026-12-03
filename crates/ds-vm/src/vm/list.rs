@@ -1,0 +1,81 @@
+//! The list store's hooked seams: the element stores over a
+//! deinit-carrying element. The stored element's hook fact is code
+//! identity beside the list's edge counts — the row beside the element
+//! words (`ListData.hooks`, one row per element in element order) —
+//! minted from the calling frame's own context (the channel send's and
+//! the owning container's mint) and fired at whichever door ends the
+//! element's life in a loss: the removal doors, the replaced store, the
+//! list's own death cascade. A plain element store strips no stamp and
+//! arms no row — the last staged word decides the staging's shape, so
+//! the scalar hot path pays nothing.
+
+use super::{cell::take_hook_stamp, *};
+use crate::native::ListNative;
+
+impl Vm {
+    /// The list store's switch behind a `CALL` site: the step answers in
+    /// place (the stores never park), the receiver's post-mutation word
+    /// overlaying argument slot 0 exactly a plain native's answer.
+    pub(super) fn list_switch(
+        &mut self,
+        list: ListNative,
+        active: &Active,
+        fp: usize,
+        caller: &FrameLayout,
+        nargs: u8,
+    ) -> Result<(), Trap> {
+        let module = self
+            .registry
+            .module_id(self.registry.pinned(active.version).name())
+            .unwrap_or(u32::MAX);
+        let result = self.list_step(list, fp, caller, nargs, active.version, module)?;
+        overlay_native(result, &mut self.stack, caller, fp)?;
+        Ok(())
+    }
+
+    /// One list store step: the receiver's copy-before-write door, then
+    /// the hooked store (the optional stamp stripped off the staged span
+    /// — the trailing index and tag pair, or the guarded fact's band,
+    /// window word, index and tag), answering the receiver's
+    /// post-mutation word.
+    pub(super) fn list_step(
+        &mut self,
+        list: ListNative,
+        fp: usize,
+        caller: &FrameLayout,
+        nargs: u8,
+        version: VersionIdx,
+        module: u32,
+    ) -> Result<NativeResult, Trap> {
+        let Value::Ref(receiver) = control_word(&self.stack, fp, caller, 0)? else {
+            return Err(Trap::UnknownObject { obj: 0 });
+        };
+        // the element span and its optional stamp: the element's whole
+        // word span after the receiver (and the store's index word), the
+        // stamp trailing it — the staged words strip down to the span the
+        // store takes
+        let skip = match list {
+            ListNative::Push => 1,
+            ListNative::Set | ListNative::Insert => 2,
+        };
+        let mut words = (skip..usize::from(nargs))
+            .map(|index| control_word(&self.stack, fp, caller, index))
+            .collect::<Result<Vec<_>, Trap>>()?;
+        if list != ListNative::Push {
+            let index = control_i64(&self.stack, fp, caller, 1)?;
+            let hook = take_hook_stamp(&mut words, version, module)?;
+            let (target, answer) = self.heaps().list_mutation_word(receiver)?;
+            match list {
+                ListNative::Set => self.heaps().set_list_hooked(target, index, &words, hook)?,
+                _ => self
+                    .heaps()
+                    .insert_list_hooked(target, index, &words, hook)?,
+            }
+            return Ok(NativeResult::Word(answer));
+        }
+        let hook = take_hook_stamp(&mut words, version, module)?;
+        let (target, answer) = self.heaps().list_mutation_word(receiver)?;
+        self.heaps().push_list_hooked(target, &words, hook)?;
+        Ok(NativeResult::Word(answer))
+    }
+}

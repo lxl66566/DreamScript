@@ -43,7 +43,53 @@ impl Objects {
             elems,
             stride,
             holds_ref,
+            hooks: Vec::new(),
         }))
+    }
+
+    /// Whether list object `obj` carries any element hook fact: the
+    /// deep-copy doors' refusal predicate (a claimed list cannot
+    /// duplicate — a copy would carry the fact beside the source's own,
+    /// one element's death firing twice).
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live list object.
+    pub fn list_claimed(&self, obj: u32) -> Result<bool, Trap> {
+        match self.payload_of(obj) {
+            Some(Object::List(data)) => Ok(data.hooks.iter().any(Option::is_some)),
+            _ => Err(Trap::UnknownObject { obj }),
+        }
+    }
+
+    /// Queues one fact-carrying element's fire on the store-level queue:
+    /// the span's words stay live (the fire owns their `Ref` counts, held
+    /// back from the plain release), the dispatch boundary's drain fires
+    /// the hook under a hosted drive and releases them after it returns.
+    fn queue_element_fire(&mut self, hook: ChanHook, words: &[Value]) {
+        let held = words
+            .iter()
+            .filter(|word| matches!(word, Value::Ref(_)))
+            .copied()
+            .collect();
+        self.fires.push(ChanFire {
+            hook,
+            words: words.to_vec(),
+            held,
+            collected: false,
+        });
+    }
+
+    /// The rows an element store must leave behind: an empty row vector
+    /// pads back to the element count at the first fact-carrying store
+    /// (the channel buffer's hooks rule), the incoming row arms at its
+    /// element index.
+    fn arm_row(hooks: &mut Vec<Option<ChanHook>>, count: usize, at: usize, hook: Option<ChanHook>) {
+        if hook.is_none() && hooks.is_empty() {
+            return;
+        }
+        hooks.resize_with(count, || None);
+        hooks[at] = hook;
     }
 
     /// Whether list object `obj`'s element span holds at least one `Ref`
@@ -78,6 +124,22 @@ impl Objects {
     /// [`Trap::ElementStride`] when the staged span's width disagrees
     /// with the non-empty list's stride.
     pub fn push_list(&mut self, obj: u32, words: &[Value]) -> Result<(), Trap> {
+        self.push_list_hooked(obj, words, None)
+    }
+
+    /// [`Objects::push_list`] with the staged element's optional hook
+    /// fact: the minted stamp's fact arms the fresh element's row, the
+    /// claim having spent at the staging (the dispatched store's mint).
+    ///
+    /// # Errors
+    ///
+    /// [`Objects::push_list`]'s.
+    pub(crate) fn push_list_hooked(
+        &mut self,
+        obj: u32,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
         let header = self.header_of(obj)?;
         if !matches!(self.heap.payload::<Object>(header), Object::List(_)) || words.is_empty() {
             return Err(Trap::UnknownObject { obj });
@@ -109,10 +171,13 @@ impl Objects {
         }
         match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
+                let at = data.elems.len() / data.stride.max(1);
                 if data.elems.is_empty() {
                     data.stride = words.len();
                 }
                 data.holds_ref |= incoming;
+                let count = at + 1;
+                Self::arm_row(&mut data.hooks, count, at, hook);
                 data.elems.extend_from_slice(words);
             },
             _ => return Err(Trap::UnknownObject { obj }),
@@ -135,6 +200,25 @@ impl Objects {
     /// width disagrees with the list's stride; [`Trap::ListIndex`] when
     /// `index` names no live element.
     pub fn set_list(&mut self, obj: u32, index: i64, words: &[Value]) -> Result<(), Trap> {
+        self.set_list_hooked(obj, index, words, None)
+    }
+
+    /// [`Objects::set_list`] with the incoming element's optional hook
+    /// fact: the replaced element's fact fires once (the capture-store
+    /// contract's container twin — fire-before-release, the displaced
+    /// words' counts held for the drain), the incoming fact arms the
+    /// row.
+    ///
+    /// # Errors
+    ///
+    /// [`Objects::set_list`]'s.
+    pub(crate) fn set_list_hooked(
+        &mut self,
+        obj: u32,
+        index: i64,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
         let header = self.header_of(obj)?;
         if !matches!(self.heap.payload::<Object>(header), Object::List(_)) || words.is_empty() {
             return Err(Trap::UnknownObject { obj });
@@ -173,22 +257,40 @@ impl Objects {
             }
         }
         // only the replaced span's `Ref` words outlive the payload borrow:
-        // the incoming span overwrites the rest in place
-        let replaced = match self.heap.payload_mut::<Object>(header) {
+        // the incoming span overwrites the rest in place. A displaced fact
+        // takes the replaced span whole (its words stay live for the fire,
+        // the held counts releasing after the hook returns), so the
+        // replaced `Ref` words skip the plain release entirely; a
+        // fact-free slot releases as before. The incoming fact arms the
+        // row in both shapes
+        let (fire, replaced) = match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
-                let at = at * stride;
+                let start = at * stride;
                 data.holds_ref |= incoming;
+                let fact = data.hooks.get_mut(at).and_then(std::mem::take);
                 let mut replaced = Vec::new();
-                for value in &data.elems[at..at + stride] {
+                for value in &data.elems[start..start + stride] {
                     if let Value::Ref(word) = *value {
                         replaced.push(word);
                     }
                 }
-                data.elems[at..at + stride].copy_from_slice(words);
-                replaced
+                let fire =
+                    fact.map(|displaced| (displaced, data.elems[start..start + stride].to_vec()));
+                data.elems[start..start + stride].copy_from_slice(words);
+                Self::arm_row(
+                    &mut data.hooks,
+                    data.elems.len() / data.stride.max(1),
+                    at,
+                    hook,
+                );
+                (fire, replaced)
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
+        if let Some((displaced, span)) = fire {
+            self.queue_element_fire(displaced, &span);
+            return Ok(());
+        }
         for word in replaced {
             self.release_stored(word);
         }
@@ -226,25 +328,34 @@ impl Objects {
             return Err(Trap::ListIndex { obj, index, len });
         };
         // the span leaves the payload; only its `Ref` words need to
-        // escape the borrow
-        let removed = match self.heap.payload_mut::<Object>(header) {
+        // escape the borrow. A fact-carrying slot's fire takes the span
+        // whole — its words stay live for the hook, the held counts
+        // releasing after the fire returns
+        let (removed, fire) = match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
                 let start = at * stride;
-                let mut removed = Vec::new();
-                for value in data.elems.drain(start..start + stride) {
-                    if let Value::Ref(word) = value {
-                        removed.push(word);
-                    }
-                }
+                let fact = data.hooks.get_mut(at).and_then(std::mem::take);
+                let removed: Vec<Value> = data.elems.drain(start..start + stride).collect();
                 if data.elems.is_empty() {
                     data.stride = 0;
+                    data.hooks.clear();
+                } else if !data.hooks.is_empty() {
+                    data.hooks.remove(at);
                 }
-                removed
+                let fire = fact.map(|hook| (hook, removed.clone()));
+                (removed, fire)
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
-        for word in removed {
-            self.release_stored(word);
+        match fire {
+            Some((hook, span)) => self.queue_element_fire(hook, &span),
+            None => {
+                for value in removed {
+                    if let Value::Ref(word) = value {
+                        self.release_stored(word);
+                    }
+                }
+            },
         }
         Ok(())
     }
@@ -263,6 +374,22 @@ impl Objects {
     /// width disagrees with a non-empty list's stride;
     /// [`Trap::ListIndex`] when `index` sits outside `0..=len`.
     pub fn insert_list(&mut self, obj: u32, index: i64, words: &[Value]) -> Result<(), Trap> {
+        self.insert_list_hooked(obj, index, words, None)
+    }
+
+    /// [`Objects::insert_list`] with the staged element's optional hook
+    /// fact: the fact arms the fresh element's row at its index.
+    ///
+    /// # Errors
+    ///
+    /// [`Objects::insert_list`]'s.
+    pub(crate) fn insert_list_hooked(
+        &mut self,
+        obj: u32,
+        index: i64,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
         let header = self.header_of(obj)?;
         if !matches!(self.heap.payload::<Object>(header), Object::List(_)) || words.is_empty() {
             return Err(Trap::UnknownObject { obj });
@@ -309,6 +436,12 @@ impl Objects {
                 data.holds_ref |= incoming;
                 let start = at * data.stride;
                 data.elems.splice(start..start, words.iter().copied());
+                Self::arm_row(
+                    &mut data.hooks,
+                    data.elems.len() / data.stride.max(1),
+                    at,
+                    hook,
+                );
             },
             _ => return Err(Trap::UnknownObject { obj }),
         }
@@ -324,14 +457,26 @@ impl Objects {
     /// [`Trap::UnknownObject`] when the reference names no list.
     pub fn clear_list(&mut self, obj: u32) -> Result<(), Trap> {
         let header = self.header_of(obj)?;
-        let removed = match self.heap.payload_mut::<Object>(header) {
+        let (removed, facts) = match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
                 let elems = std::mem::take(&mut data.elems);
+                let stride = data.stride.max(1);
                 data.stride = 0;
-                elems
+                let hooks = std::mem::take(&mut data.hooks);
+                let mut facts = Vec::new();
+                for (index, hook) in hooks.into_iter().enumerate() {
+                    if let Some(hook) = hook {
+                        let start = index * stride;
+                        facts.push((hook, elems[start..start + stride].to_vec()));
+                    }
+                }
+                (elems, facts)
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
+        for (hook, span) in facts {
+            self.queue_element_fire(hook, &span);
+        }
         for value in removed {
             if let Value::Ref(word) = value {
                 self.release_stored(word);
@@ -353,6 +498,13 @@ impl Objects {
     /// [`Trap::ElementStride`] when two non-empty operands' strides
     /// disagree.
     pub fn concat_lists(&mut self, lhs: u32, rhs: u32) -> Result<u32, Trap> {
+        // a claim-carrying element cannot ride the join: the fresh list
+        // would copy the claimed words beside the source's own row, one
+        // element's death firing twice (the claimed container's copy rule)
+        if self.list_claimed(lhs)? || self.list_claimed(rhs)? {
+            let obj = if self.list_claimed(lhs)? { lhs } else { rhs };
+            return Err(Trap::ClaimCopy { obj });
+        }
         // both operands' facts are already recorded: the join inherits them
         // instead of scanning the buffer it just built
         let holds_ref = self.list_holds_ref(lhs)? || self.list_holds_ref(rhs)?;

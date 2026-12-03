@@ -280,17 +280,19 @@ impl Placement {
         self.stage_native(src, false, false);
     }
 
-    /// One deinit-carrying channel payload's claim span staged for a
-    /// channel send, `base` the claim's base body word: the claim spends
-    /// AT the send — the establishment band clears and the owned entry
+    /// One deinit-carrying value's claim span staged for the seam that
+    /// moves it out of the frame with a minted hook fact (the channel
+    /// send, the owning container's construction and store, the list
+    /// store), `base` the claim's anchor body word: the claim spends AT
+    /// the staging — the establishment band clears and the owned entry
     /// leaves (this frame's doors never fire the hook; the hook fact
-    /// rides into the channel as the minted stamp) — while the span's
-    /// counts keep the send's own flush discipline: a bare `RcDec` per
+    /// rides the minted stamp into the container) — while the span's
+    /// counts keep the staging's own flush discipline: a bare `RcDec` per
     /// `Ref` word deferred to the window's flush, after the CALL has
-    /// handed the span over. The value dies here either way: delivered,
-    /// the receiver's own registration owns the hook from now; parked,
-    /// the queue entry carries the fact its loss doors fire.
-    pub(crate) fn staged_chan_send(&mut self, code: &mut Vec<Op>, base: u8, hook: &Hook) {
+    /// handed the span over. The value dies here either way: handed over,
+    /// the container's own fire doors own the hook from now; refused at
+    /// the door, the spent band never fires.
+    pub(crate) fn staged_claim_spend(&mut self, code: &mut Vec<Op>, base: u8, hook: &Hook) {
         let Some(owned) = self.owned.remove(&base) else {
             return;
         };

@@ -183,6 +183,7 @@ pub fn comptime_module() -> Vec<NativeFunction> {
             control: None,
             channel: None,
             timer: None,
+            list: None,
             func,
         })
         .collect()

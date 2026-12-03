@@ -559,8 +559,33 @@ impl<'a> Heaps<'a> {
     /// routed: the payload mutation lands on the list's store and each
     /// `Ref` word's acquired count on the element's own heap.
     pub(crate) fn push_list(&mut self, list: RefId, words: &[Value]) -> Result<(), Trap> {
-        self.store(list)?.push_list(list.id(), words)?;
+        self.push_list_hooked(list, words, None)
+    }
+
+    /// [`Heaps::push_list`] with the staged element's optional hook fact:
+    /// the dispatched store's mint rides the fresh element's row.
+    ///
+    /// # Errors
+    ///
+    /// [`Heaps::push_list`]'s.
+    pub(crate) fn push_list_hooked(
+        &mut self,
+        list: RefId,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
+        self.store(list)?.push_list_hooked(list.id(), words, hook)?;
         self.settle(list.fiber())
+    }
+
+    /// Whether list object `word` carries any element hook fact: the
+    /// deep-copy doors' refusal predicate, routed.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live list object.
+    pub(crate) fn list_claimed(&mut self, word: RefId) -> Result<bool, Trap> {
+        self.store(word)?.list_claimed(word.id())
     }
 
     /// Whether object `word`'s live count is one: the copy-before-write
@@ -581,6 +606,12 @@ impl<'a> Heaps<'a> {
         if self.count_is_unique(list)? {
             self.inc(list)?;
             return Ok((list, Value::Ref(list)));
+        }
+        // a claimed list cannot duplicate: the copy-before-write door's
+        // fresh list would carry the hook facts beside the original's, one
+        // element's death firing twice (the owning container's own rule)
+        if self.list_claimed(list)? {
+            return Err(Trap::ClaimCopy { obj: list.id() });
         }
         match self.copy_list(list)? {
             Value::Ref(word) => Ok((word, Value::Ref(word))),
@@ -1199,7 +1230,24 @@ impl<'a> Heaps<'a> {
         index: i64,
         words: &[Value],
     ) -> Result<(), Trap> {
-        self.store(list)?.set_list(list.id(), index, words)?;
+        self.set_list_hooked(list, index, words, None)
+    }
+
+    /// [`Heaps::set_list`] with the incoming element's optional hook
+    /// fact: the displaced fact fires, the incoming arms.
+    ///
+    /// # Errors
+    ///
+    /// [`Heaps::set_list`]'s.
+    pub(crate) fn set_list_hooked(
+        &mut self,
+        list: RefId,
+        index: i64,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
+        self.store(list)?
+            .set_list_hooked(list.id(), index, words, hook)?;
         self.settle(list.fiber())
     }
 
@@ -1218,7 +1266,24 @@ impl<'a> Heaps<'a> {
         index: i64,
         words: &[Value],
     ) -> Result<(), Trap> {
-        self.store(list)?.insert_list(list.id(), index, words)?;
+        self.insert_list_hooked(list, index, words, None)
+    }
+
+    /// [`Heaps::insert_list`] with the staged element's optional hook
+    /// fact.
+    ///
+    /// # Errors
+    ///
+    /// [`Heaps::insert_list`]'s.
+    pub(crate) fn insert_list_hooked(
+        &mut self,
+        list: RefId,
+        index: i64,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
+        self.store(list)?
+            .insert_list_hooked(list.id(), index, words, hook)?;
         self.settle(list.fiber())
     }
 

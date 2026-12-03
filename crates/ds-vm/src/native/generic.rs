@@ -696,6 +696,15 @@ pub(super) fn sort_generic_fn(
 ) -> Result<NativeResult, Trap> {
     let cmp = fn_arg(args, 1)?;
     let list = ref_arg(args, 0)?;
+    // a claimed source refuses: the sorted result would copy the claimed
+    // elements beside the source's own row, one element's death firing
+    // twice (the claimed container's copy rule)
+    {
+        let (mut heaps, _) = vm.split();
+        if heaps.list_claimed(list)? {
+            return Err(Trap::ClaimCopy { obj: list.id() });
+        }
+    }
     let (elems, stride) = {
         let (mut heaps, _) = vm.split();
         let (elems, stride) = heaps.list_at(list)?;

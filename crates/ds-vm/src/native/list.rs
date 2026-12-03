@@ -281,7 +281,13 @@ pub(super) fn cons_fn(
     };
     // the head's staged span is the one part of the fresh element buffer
     // that is not the source's, so the join's fact is the source's OR the
-    // head's (read before the source's span borrows the router)
+    // head's (read before the source's span borrows the router). A
+    // claimed source refuses: the fresh list would copy the claimed
+    // elements beside the source's own row, one element's death firing
+    // twice (the claimed container's copy rule)
+    if heaps.list_claimed(list)? {
+        return Err(Trap::ClaimCopy { obj: list.id() });
+    }
     let holds_ref = heaps.list_holds_ref(list)? || span_holds_ref(head);
     // an empty rest list is stride-polymorphic, so the head's width fixes
     // the fresh stride; a non-empty one must repeat it exactly
@@ -314,8 +320,12 @@ pub(super) fn tail_fn(
     _out: &mut OutputSink,
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
-    // an empty list skips nothing and answers the empty list
+    // an empty list skips nothing and answers the empty list. A claimed
+    // source refuses (the copy rule)
     let source = ref_arg(args, 0)?;
+    if heaps.list_claimed(source)? {
+        return Err(Trap::ClaimCopy { obj: source.id() });
+    }
     let holds_ref = heaps.list_holds_ref(source)?;
     let (skipped, stride) = {
         let (elems, stride) = heaps.list_at(source)?;
@@ -333,6 +343,10 @@ pub(super) fn collect_fn(
     args: &[Value],
 ) -> Result<NativeResult, Trap> {
     let source = ref_arg(args, 0)?;
+    // a claimed source refuses (the copy rule)
+    if heaps.list_claimed(source)? {
+        return Err(Trap::ClaimCopy { obj: source.id() });
+    }
     let holds_ref = heaps.list_holds_ref(source)?;
     let (width, stride) = {
         let (elems, stride) = heaps.list_at(source)?;

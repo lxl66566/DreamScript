@@ -17,9 +17,9 @@ impl<'a> FnLower<'a, '_, '_> {
     /// verbatim when the call's own result union carries the element's
     /// members (the enum-in-optional shape), so the element's own tag
     /// already names a result member. A deinit-carrying element refuses
-    /// (the list's edge retention owns counts, never claims; per-span
-    /// deinit claims own the seam), a union element carrying one
-    /// included.
+    /// unless its staging mints the hook fact (the list's stores and the
+    /// channel's send); the map's and the arena's slots keep the
+    /// edge-retention refusal, a union element carrying one included.
     /// A callable element must prove scalar provenance: a closure word (or
     /// a callable-defaulted parameter that may hold one at runtime) would
     /// leave its count invisible to the element staging and read back as a
@@ -59,9 +59,9 @@ impl<'a> FnLower<'a, '_, '_> {
     }
 
     /// `allow_claim` admits a deinit-carrying element through the
-    /// channel's slot: the send's staging mints the hook fact (the
-    /// claim spends at the send, the channel's doors fire it), while
-    /// the list/map/arena slots keep the edge-retention refusal.
+    /// collection's slot: the staging mints the hook fact (the claim
+    /// spends at the store, the container's doors fire it), while the
+    /// map's and the arena's slots keep the edge-retention refusal.
     pub(in crate::func) fn stage_heap_element(
         &mut self,
         val: TypedPlace,
@@ -73,8 +73,8 @@ impl<'a> FnLower<'a, '_, '_> {
             return Err(LowerError::unsupported(
                 span,
                 what,
-                "a deinit-carrying element's hook has no claim inside the list's edge retention; \
-                 per-span deinit claims own the seam",
+                "a deinit-carrying element's hook has no claim inside the collection's edge \
+                 retention; per-span deinit claims own the seam",
             ));
         }
         match &*self.shapes.shape(val.ty)? {
@@ -190,10 +190,18 @@ impl<'a> FnLower<'a, '_, '_> {
     }
 
     /// The staged word count one claim's hook-fact stamp occupies: the
-    /// flat fact's function-table index and tag, or a guarded claim's
-    /// member band, window word, index and guarded tag.
-    pub(in crate::func) fn hook_stamp_words(hook: &Hook) -> usize {
-        if hook.guards.is_empty() { 2 } else { hook.guards.len() + 3 }
+    /// flat fact's function-table index and tag, a guarded claim's
+    /// member band, window word, index and guarded tag, or a claim
+    /// anchored inside a wider span's window word, index and guarded
+    /// tag under the empty band.
+    pub(in crate::func) fn hook_stamp_words(hook: &Hook, offset: u8, whole: u8) -> usize {
+        if !hook.guards.is_empty() {
+            hook.guards.len() + 3
+        } else if offset == 0 && hook.width == whole {
+            2
+        } else {
+            3
+        }
     }
 
     /// Emits one claim's hook-fact stamp onto the overlay at `at` (its
@@ -210,11 +218,38 @@ impl<'a> FnLower<'a, '_, '_> {
         at: usize,
         offset: u8,
         hook: &Hook,
+        whole: u8,
     ) -> Result<(), LowerError> {
         let at_word = u8::try_from(at).expect("overlay word fits u8");
         let func = self.pool(Constant::I64(i64::from(hook.func)));
         let band = hook.guards.len();
         if band == 0 {
+            if offset != 0 || hook.width != whole {
+                // the claim's window sits inside a wider span: the fact
+                // stages the window word (offset and width, the spare
+                // byte's top value naming the empty band) under the
+                // guarded tag — the shared decode answers the window
+                let args_at = offset
+                    .checked_add(hook.span)
+                    .ok_or_else(|| mismatch("a claim's argument window"))?;
+                let window =
+                    i64::from(args_at) | (i64::from(hook.width) << 8) | (i64::from(u8::MAX) << 16);
+                let kidx = self.pool(Constant::I64(window));
+                self.emit(Op::Kimm {
+                    dst: Slot::overlay(at_word),
+                    kidx,
+                });
+                let kidx = self.pool(Constant::I64(i64::from(hook.func)));
+                self.emit(Op::Kimm {
+                    dst: Slot::overlay(at_word + 1),
+                    kidx,
+                });
+                self.emit(Op::TagNew {
+                    dst: Slot::overlay(at_word + 2),
+                    tag: ds_abi::native::HOOK_STAMP_GUARDED,
+                });
+                return Ok(());
+            }
             self.emit(Op::Kimm {
                 dst: Slot::overlay(at_word),
                 kidx: func,
@@ -406,8 +441,53 @@ impl<'a> FnLower<'a, '_, '_> {
         item_val: &TypedPlace,
         span: Span,
     ) -> Result<(), LowerError> {
-        let staged_val =
-            self.stage_heap_element(item_val.clone(), span, "a list literal element", false)?;
+        // a deinit-carrying element stages with its hook fact: the claim
+        // spends at the push (the band clears, the fact riding the minted
+        // stamp into the list's side row), the removal doors, the replaced
+        // store, and the list's own death cascade firing it
+        let claims = self.deinit_claims(item_val.ty, span)?;
+        let staged_val = self.stage_heap_element(
+            item_val.clone(),
+            span,
+            "a list literal element",
+            !claims.is_empty(),
+        )?;
+        let hook_claim = if claims.is_empty() {
+            None
+        } else {
+            self.refuse_unowned_claim(
+                item_val.place.base,
+                item_val.ty,
+                span,
+                "a deinit-carrying list element stored out of a borrow",
+            )?;
+            match claims.as_slice() {
+                [claim] => Some((claim.hook.clone(), claim.offset)),
+                // the hook fact names one claim; the multi-claim
+                // enumeration keeps the element-slot refusal
+                _ => {
+                    return Err(LowerError::unsupported(
+                        span,
+                        "a multi-claim list element",
+                        "the hook fact names one claim; an element whose claims span several \
+                         words keeps the element-slot refusal; per-span deinit claims own the seam",
+                    ));
+                },
+            }
+        };
+        // the mint stamps the minting module's own function-table row: a
+        // linked producer's hook index names a body the minting module
+        // cannot resolve
+        if let Some((hook, _)) = hook_claim.as_ref()
+            && hook.module != 0
+        {
+            return Err(LowerError::unsupported(
+                span,
+                "a linked deinit-carrying list element",
+                "the hook fact stamps the storing module's own function-table row, so a linked \
+                 producer's hook index cannot ride it; per-span deinit claims own the seam",
+            ));
+        }
         let push = crate::native::lookup("list_push")
             .expect("the list surface is covered by the native table");
         let mut staged = vec![SlotType::Ref];
@@ -416,6 +496,28 @@ impl<'a> FnLower<'a, '_, '_> {
             moves.push((staged.len(), addr.slot));
             staged.push(addr.slot_ty);
         }
+        // the hook fact's stamp words trail the element span — the flat
+        // index-and-tag pair, or a guarded claim's band, window word, index
+        // and guarded tag — so the call's last staged word decides the
+        // staging's shape and the dispatch seam mints the fact
+        let stamp_at = match hook_claim.as_ref() {
+            Some((hook, offset)) => {
+                let words = Self::hook_stamp_words(
+                    hook,
+                    *offset,
+                    u8::try_from(self.shapes.words(item_val.ty)?.len())
+                        .expect("the element span fits u8"),
+                );
+                self.guard_staged_count(staged.len() + words)?;
+                let at = staged.len();
+                for _ in 0..words - 1 {
+                    staged.push(SlotType::I64);
+                }
+                staged.push(SlotType::Tag);
+                Some(at)
+            },
+            None => None,
+        };
         self.guard_staged_count(staged.len())?;
         for (index, slot) in moves {
             self.emit(Op::Mov {
@@ -426,10 +528,19 @@ impl<'a> FnLower<'a, '_, '_> {
             // the frame's own unique word, so its staging is a borrow
             // that never drops mid-construction — the value's real
             // death (a binder's scope end or the frame exit) owns the
-            // count
-            if index > 0 && staged[index] == SlotType::Ref {
+            // count. The claim spends at its anchor word's staging
+            if let Some((hook, offset)) = hook_claim.as_ref()
+                && index == usize::from(*offset) + 1
+            {
+                self.rc.staged_claim_spend(&mut self.code, slot, hook);
+            } else if index > 0 && staged[index] == SlotType::Ref {
                 self.rc.staged_native(slot, false);
             }
+        }
+        if let (Some((hook, offset)), Some(at)) = (hook_claim.as_ref(), stamp_at) {
+            let whole = u8::try_from(self.shapes.words(item_val.ty)?.len())
+                .expect("the element span fits u8");
+            self.stage_hook_stamp(at, *offset, hook, whole)?;
         }
         self.overlay_site(&staged, &[SlotType::Ref]);
         let kidx = self.pool(self.funcref_const(Callee::Builtin(push)));
@@ -702,14 +813,15 @@ impl<'a> FnLower<'a, '_, '_> {
             };
         }
         let mut elem_slots: Vec<SlotType> = self.shapes.words(elem)?.to_vec();
+        let payload_width = u8::try_from(elem_slots.len()).expect("the payload span fits u8");
         // the hook fact's stamp words trail the held span — the flat
         // index-and-tag pair, or a guarded claim's member band, window
         // word, index and guarded tag — so the call's last staged word
         // decides the staging's shape and the dispatch seam mints the
         // fact from the calling frame's context
         let stamp_at = match claim.as_ref() {
-            Some((_, hook)) => {
-                let words = Self::hook_stamp_words(hook);
+            Some((offset, hook)) => {
+                let words = Self::hook_stamp_words(hook, *offset, payload_width);
                 self.guard_staged_count(elem_slots.len() + words)?;
                 let at = elem_slots.len();
                 for _ in 0..words - 1 {
@@ -737,13 +849,13 @@ impl<'a> FnLower<'a, '_, '_> {
             if let Some((offset, hook)) = claim.as_ref()
                 && usize::from(*offset) == index
             {
-                self.rc.staged_chan_send(&mut self.code, word.slot, hook);
+                self.rc.staged_claim_spend(&mut self.code, word.slot, hook);
             } else {
                 self.rc.staged_native(word.slot, false);
             }
         }
         if let (Some((offset, hook)), Some(at)) = (claim.as_ref(), stamp_at) {
-            self.stage_hook_stamp(at, *offset, hook)?;
+            self.stage_hook_stamp(at, *offset, hook, payload_width)?;
         }
         let native = crate::native::lookup("box_new")
             .expect("the box surface is covered by the native table");

@@ -254,6 +254,22 @@ pub enum CellNative {
     Set,
 }
 
+/// The list store's hooked seams the dispatcher intercepts: the element
+/// stores mint the stored element's deinit hook fact, whose version row
+/// and module id are the calling frame's own (the owning container's
+/// mint, the collection's side row its home).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListNative {
+    /// `list_push`: the receiver's post-mutation word beside the element
+    /// span plus the optional hook-fact stamp.
+    Push,
+    /// `list_set`: the replaced element's fact fires before the incoming
+    /// span arms.
+    Set,
+    /// `list_insert`: the fresh element span plus the optional stamp.
+    Insert,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelNative {
     /// `chan_new(cap)`: allocate the channel object on the calling
@@ -433,6 +449,11 @@ pub struct NativeFunction {
     /// the dispatcher's, like the channel step); `None` for every
     /// ordinary native.
     pub cell: Option<CellNative>,
+    /// Marks the list store's hooked seams the dispatcher intercepts at
+    /// `CALL` and `CALLT` sites (the element fact's mint is the
+    /// dispatcher's, like the owning container's); `None` for every
+    /// ordinary native.
+    pub list: Option<ListNative>,
     /// The body.
     pub func: NativeFn,
 }
@@ -501,6 +522,7 @@ fn reserved_entry(func: NativeFn) -> NativeFunction {
         channel: None,
         timer: None,
         cell: None,
+        list: None,
         func,
     }
 }
@@ -529,6 +551,7 @@ pub fn builtin_module() -> Vec<NativeFunction> {
             Dispatch::Channel(channel) => slot.channel = Some(*channel),
             Dispatch::Timer(timer) => slot.timer = Some(*timer),
             Dispatch::Cell(cell) => slot.cell = Some(*cell),
+            Dispatch::List(list) => slot.list = Some(*list),
         }
     }
     debug_assert_eq!(fns.len(), BUILTIN_TABLE_LEN as usize);
@@ -582,6 +605,9 @@ enum Dispatch {
     /// The owning container's hooked seam, which mints the held value's
     /// hook fact from the calling frame's context.
     Cell(CellNative),
+    /// The list store's hooked seam, which mints the stored element's
+    /// hook fact from the calling frame's context.
+    List(ListNative),
 }
 
 /// The intercepted slots; every other slot runs its body directly.
@@ -617,6 +643,9 @@ const BUILTIN_DISPATCH: &[(u32, Dispatch)] = &[
     (BUILTIN_CHAN_NEW, Dispatch::Channel(ChannelNative::New)),
     (BUILTIN_BOX_NEW, Dispatch::Cell(CellNative::New)),
     (BUILTIN_BOX_SET, Dispatch::Cell(CellNative::Set)),
+    (BUILTIN_LIST_PUSH, Dispatch::List(ListNative::Push)),
+    (BUILTIN_LIST_SET, Dispatch::List(ListNative::Set)),
+    (BUILTIN_LIST_INSERT, Dispatch::List(ListNative::Insert)),
     (BUILTIN_CHAN_SEND, Dispatch::Channel(ChannelNative::Send)),
     (BUILTIN_CHAN_RECV, Dispatch::Channel(ChannelNative::Recv)),
     (BUILTIN_TIMEOUT, Dispatch::Timer(TimerNative::Timeout)),
@@ -713,6 +742,18 @@ mod tests {
             fns.iter().filter(|f| f.timer.is_some()).count(),
             1,
             "the timer race"
+        );
+        for (index, list) in [
+            (BUILTIN_LIST_PUSH, ListNative::Push),
+            (BUILTIN_LIST_SET, ListNative::Set),
+            (BUILTIN_LIST_INSERT, ListNative::Insert),
+        ] {
+            assert_eq!(fns[index as usize].list, Some(list), "index {index}");
+        }
+        assert_eq!(
+            fns.iter().filter(|f| f.list.is_some()).count(),
+            3,
+            "the list stores"
         );
     }
 

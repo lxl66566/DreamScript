@@ -359,6 +359,7 @@ pub fn platform_module(platform: &Platform) -> Vec<NativeFunction> {
                 control: None,
                 channel: None,
                 timer: None,
+                list: None,
                 func,
             }
         })
