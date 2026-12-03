@@ -233,7 +233,7 @@ fn read_dsmod(args: &RunArgs) -> Result<PreparedRun> {
 /// The merged ambient's content identity: the dep-table hash the writer
 /// records for the ambient over a graph that never resolved `@std`, the
 /// hash the checked-in ambient artifact serves under.
-fn merged_ambient_identity() -> Hash128 {
+pub(crate) fn merged_ambient_identity() -> Hash128 {
     Hash128::compute(ds_stdlib::AMBIENT_SOURCE.as_bytes())
 }
 

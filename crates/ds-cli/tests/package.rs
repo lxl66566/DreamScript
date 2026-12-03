@@ -1292,11 +1292,17 @@ fn a_multi_member_package_composes_one_module() {
     let module = ds_mod::read(&bytes).expect("the built artifact reads");
     assert_eq!(
         module.deps(),
-        &[Dep {
-            name: "@wide".to_owned(),
-            content_hash: wide_id,
-        }],
-        "the writer records the dep's transitive bundle identity"
+        &[
+            Dep {
+                name: "@wide".to_owned(),
+                content_hash: wide_id,
+            },
+            Dep {
+                name: "@std".to_owned(),
+                content_hash: ds_stdlib_hash(),
+            },
+        ],
+        "the writer records the dep's transitive bundle identity beside the composed ambient's row"
     );
     assert_ne!(folded, wide_id, "the member fold is not the row's identity");
     assert_ne!(
@@ -7487,14 +7493,21 @@ fn a_cross_module_tail_transfer_runs_a_ten_million_hop_loop_over_a_linked_packag
         .expect("the artifact reads");
     assert_eq!(
         module.deps(),
-        &[Dep {
-            name: "@tloop".to_owned(),
-            content_hash: bundle_identity("name = \"@tloop\"\nversion = \"1.0.0\"\n", &[(
-                "loop.ds",
-                TAIL_LOOP_MEMBER
-            )],),
-        }],
-        "the writer records the linked loop package at its bundle identity"
+        &[
+            Dep {
+                name: "@tloop".to_owned(),
+                content_hash: bundle_identity("name = \"@tloop\"\nversion = \"1.0.0\"\n", &[(
+                    "loop.ds",
+                    TAIL_LOOP_MEMBER
+                )],),
+            },
+            Dep {
+                name: "@std".to_owned(),
+                content_hash: ds_stdlib_hash(),
+            },
+        ],
+        "the writer records the linked loop package at its bundle identity beside the composed \
+         ambient's row"
     );
     let main = module
         .functions()
@@ -7746,14 +7759,21 @@ fn a_cross_module_tail_transfer_hands_a_counted_ref_word() {
                 .expect("the artifact reads");
             assert_eq!(
                 module.deps(),
-                &[Dep {
-                    name: "@lend".to_owned(),
-                    content_hash: bundle_identity("name = \"@lend\"\nversion = \"1.0.0\"\n", &[(
-                        "loop.ds",
-                        LEND_MEMBER
-                    )],),
-                }],
-                "the writer records the counted-word package at its bundle identity"
+                &[
+                    Dep {
+                        name: "@lend".to_owned(),
+                        content_hash: bundle_identity(
+                            "name = \"@lend\"\nversion = \"1.0.0\"\n",
+                            &[("loop.ds", LEND_MEMBER)],
+                        ),
+                    },
+                    Dep {
+                        name: "@std".to_owned(),
+                        content_hash: ds_stdlib_hash(),
+                    },
+                ],
+                "the writer records the counted-word package at its bundle identity beside the \
+                 composed ambient's row"
             );
             let main = module
                 .functions()

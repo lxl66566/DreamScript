@@ -9,10 +9,11 @@
 //! what the same package serves as a dep — and the artifact's link
 //! table records the resolved graph's identities.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use anyhow::{Context, Result};
 use clap::Args;
+use ds_mod::{Hash128, Module};
 
 use crate::{package, run_cache::RunCache, source};
 
@@ -38,30 +39,34 @@ pub struct BuildArgs {
 /// already commits to. The written bytes are verified against the
 /// module value in debug builds instead.
 pub fn build(args: &BuildArgs) -> Result<()> {
-    let compiled = match package::open(&args.file, args.no_ambient)? {
+    let (module, identities) = match package::open(&args.file, args.no_ambient)? {
         Some(graph) => {
             let compiled = build_root(&args.file, &graph, args.no_ambient, false)?;
             fill_shared_dep_tier(&graph, args.no_ambient);
-            Ok(compiled)
+            let identities = (!args.no_ambient).then(|| graph.identities().clone());
+            (compiled.lowered.into_module(), identities)
         },
         // the bare-specifier switch: a manifest-free source builds over
-        // the implicit `@std` graph, the same resolution its run takes
+        // the implicit `@std` graph, the same resolution its run takes —
+        // the dep-list writer records its `@std` row off that resolution
         None if !args.no_ambient => {
-            build_root(&args.file, &package::implicit_std_graph(), false, true)
+            let compiled = build_root(&args.file, &package::implicit_std_graph(), false, true)?;
+            (compiled.lowered.into_module(), None)
         },
         None => {
             let prefix = crate::dsi_cache::PrefixCache::discover(true, args.no_ambient);
-            source::compile(
+            let compiled = source::compile(
                 &args.file,
                 args.no_ambient,
                 Some(&prefix),
                 source::BundleAfter::Keep,
-            )
+            )?;
+            (compiled.lowered.into_module(), None)
         },
-    }?;
-    let module = compiled.lowered.module();
-    let bytes = ds_mod::write(module);
-    verify_written(&bytes, module);
+    };
+    let module = with_ambient_dep_row(module, identities.as_ref());
+    let bytes = ds_mod::write(&module);
+    verify_written(&bytes, &module);
     std::fs::write(&args.out, &bytes).with_context(|| format!("writing {}", args.out.display()))?;
     Ok(())
 }
@@ -109,10 +114,36 @@ fn fill_shared_dep_tier(graph: &package::Graph, no_ambient: bool) {
     }
 }
 
+/// Records the composed ambient's dep row on a built package artifact
+/// whose root spells no `@std` import: the ambient still composed — its
+/// impl bodies lower into the module and its faces answer in the root's
+/// own compile — so the row is part of the artifact's world, named at
+/// the identity the walk serves for it (the graph's own bundle identity
+/// when the manifest declared the dep, the merged ambient's hash
+/// otherwise). A bare `ds run` of the artifact derives its shared-dep
+/// fold's ambient component from exactly this row — the component every
+/// fill folds — so the tier the build wrote is the tier the walk reads.
+/// A spelled import already records the row, and a `--no-ambient` build
+/// records none, its fills folding the absence alike.
+fn with_ambient_dep_row(module: Module, identities: Option<&BTreeMap<String, Hash128>>) -> Module {
+    let Some(identities) = identities else {
+        return module;
+    };
+    let ambient = crate::ambient_dsmod::AMBIENT_MODULE_NAME;
+    if module.deps().iter().any(|dep| dep.name == ambient) {
+        return module;
+    }
+    let hash = identities
+        .get(ambient)
+        .copied()
+        .unwrap_or_else(crate::run::merged_ambient_identity);
+    module.with_dep(ambient, hash)
+}
+
 /// Debug-build check that the writer emitted bytes its own reader returns as
 /// the same module: a writer/reader drift fails every debug build and test
 /// run rather than landing a corrupt artifact.
-fn verify_written(bytes: &[u8], module: &ds_mod::Module) {
+fn verify_written(bytes: &[u8], module: &Module) {
     if cfg!(debug_assertions) {
         let read_back = ds_mod::read(bytes).expect("the written module must read back");
         assert_eq!(
