@@ -499,8 +499,14 @@ impl<'a> FnLower<'a, '_, '_> {
         // the hook fact's stamp words trail the element span — the flat
         // index-and-tag pair, or a guarded claim's band, window word, index
         // and guarded tag — so the call's last staged word decides the
-        // staging's shape and the dispatch seam mints the fact
-        let stamp_at = match hook_claim.as_ref() {
+        // staging's shape and the dispatch seam mints the fact. A claim
+        // this frame already spent stages no fact: the element's words
+        // push as plain words, the first store's row already owning the
+        // hook.
+        let hook_live = hook_claim
+            .as_ref()
+            .is_some_and(|(_, offset)| self.claim_armed(item_val.place.base, *offset));
+        let stamp_at = match hook_claim.as_ref().filter(|_| hook_live) {
             Some((hook, offset)) => {
                 let words = Self::hook_stamp_words(
                     hook,
@@ -818,8 +824,12 @@ impl<'a> FnLower<'a, '_, '_> {
         // index-and-tag pair, or a guarded claim's member band, window
         // word, index and guarded tag — so the call's last staged word
         // decides the staging's shape and the dispatch seam mints the
-        // fact from the calling frame's context
-        let stamp_at = match claim.as_ref() {
+        // fact from the calling frame's context. A claim this frame
+        // already spent stages no fact: the span lands as plain words.
+        let claim_live = claim
+            .as_ref()
+            .is_some_and(|(offset, _)| self.claim_armed(incoming.place.base, *offset));
+        let stamp_at = match claim.as_ref().filter(|_| claim_live) {
             Some((offset, hook)) => {
                 let words = Self::hook_stamp_words(hook, *offset, payload_width);
                 self.guard_staged_count(elem_slots.len() + words)?;

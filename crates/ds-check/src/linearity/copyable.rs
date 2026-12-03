@@ -73,8 +73,15 @@ fn atom_copyable(
             .iter()
             .all(|e| atom_copyable(decls, *e, linear_vars, seen)),
         // A container of linear values is linear: the application copies
-        // freely only when the constructor and every argument do.
+        // freely only when the constructor and every argument do. The
+        // ambient's `chan` is the exception: a handle is one `Ref` word into
+        // a shared heap object, so the word copies whatever payload `t`
+        // carries — indexing the application head against the label's ambient
+        // declaration, never against the spelling the site wrote.
         AtomKind::Apply(ctor, args) => {
+            if ambient_handle(decls) == Some(*ctor) {
+                return true;
+            }
             args.iter()
                 .all(|a| ty_copyable_seen(decls, *a, linear_vars, seen))
                 && !decls
@@ -83,6 +90,17 @@ fn atom_copyable(
                     .is_some_and(|def| struct_linear(decls, *def))
         },
     }
+}
+
+/// The ambient's shared-handle constructor: a `chan[t]` value is one `Ref`
+/// word naming an object every fiber shares, so its guards ride the payload
+/// behind that object and the word itself copies whatever `t` carries — the
+/// value containers (`list`, `map`, `box`, `arena`) keep the container rule.
+/// The declaration is the first holder of the label, which is the ambient's:
+/// the ambient composes first, and a later same-label struct declaration is
+/// the duplicate refusal rather than a second constructor.
+fn ambient_handle(decls: &Decls) -> Option<TypeId> {
+    decls.universe.atom_by_name("chan")
 }
 
 /// Which confined word a walk found: the domain diagnostics name it, so

@@ -115,7 +115,12 @@ impl FnLower<'_, '_, '_> {
                 "a deinit-carrying value captured from a borrow",
             )?;
             for claim in self.deinit_claims(ty, span)? {
-                claims.push((base, claim));
+                // a claim this frame already spent stages no fact: the
+                // capture migrates no hook (the staging that spent it
+                // already owns the one fire)
+                if self.claim_armed(place.base, claim.offset) {
+                    claims.push((base, claim));
+                }
             }
             for addr in self
                 .word_addrs(&place, ty)

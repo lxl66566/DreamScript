@@ -11,8 +11,8 @@ keywords.workspace     = true
 categories.workspace   = true
 
 [dependencies]
-serde    = { workspace = true, optional = true }
-sonic-rs = { workspace = true, optional = true }
+serde         = { workspace = true, optional = true }
+sonic-rs      = { workspace = true, optional = true }
 unicode-width = { workspace = true }
 
 [features]

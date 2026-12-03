@@ -440,6 +440,15 @@ impl FnLower<'_, '_, '_> {
         self.deinit_claims(ty, span).map(|_| ())
     }
 
+    /// Whether the claim anchored at one value's word is still this
+    /// frame's: a claim spends at its first staging (a store, a capture,
+    /// a construction), so a later store of the same binding finds none —
+    /// its span stages as plain words, and no fact arms a second row
+    /// beside the one the first store minted.
+    pub(super) fn claim_armed(&self, base: u8, offset: u8) -> bool {
+        self.rc.has_claim(base + offset)
+    }
+
     /// Refuses to copy or hand out a claim-carrying value whose source
     /// word anchors no claim of this frame: a borrow parameter, or a
     /// pattern or const alias over one, carries the owning frame's claim,

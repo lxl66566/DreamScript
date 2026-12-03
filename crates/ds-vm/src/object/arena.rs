@@ -78,12 +78,11 @@ impl Objects {
     }
 
     /// Stores one element's whole word span into arena object `obj`, the
-    /// element carrying no hook fact: [`Objects::arena_insert_hooked`]'s
-    /// plain door.
+    /// element carrying no hook fact (`arena_insert_hooked`'s plain door).
     ///
     /// # Errors
     ///
-    /// [`Objects::arena_insert_hooked`]'s.
+    /// [`Trap::UnknownObject`] when the reference names no arena.
     pub fn arena_insert(&mut self, obj: u32, words: &[Value]) -> Result<i64, Trap> {
         self.arena_insert_hooked(obj, words, None)
     }

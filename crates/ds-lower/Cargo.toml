@@ -15,12 +15,12 @@ harness = false
 name    = "lower"
 
 [dependencies]
-ds-abi              = { path = "../ds-abi" }
-ds-check            = { path = "../ds-check" }
-ds-diag             = { path = "../ds-diag" }
-ds-dsi              = { workspace = true }
-ds-mod              = { path = "../ds-mod" }
-ds-parse            = { path = "../ds-parse", features = ["ast-serde"] }
+ds-abi               = { path = "../ds-abi" }
+ds-check             = { path = "../ds-check" }
+ds-diag              = { path = "../ds-diag" }
+ds-dsi               = { workspace = true }
+ds-mod               = { path = "../ds-mod" }
+ds-parse             = { path = "../ds-parse", features = ["ast-serde"] }
 postcard.workspace   = true
 rustc-hash.workspace = true
 thiserror.workspace  = true

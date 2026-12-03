@@ -4,14 +4,14 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
+[package.metadata]
+cargo-fuzz = true
+
 # Standalone: the workspace root's `exclude` alone loses the walk-up race
 # when the repo is checked out as a nested git worktree (an outer checkout's
 # workspace answers first and refuses the package), so the empty table pins
 # the fuzz crate outside every enclosing workspace.
 [workspace]
-
-[package.metadata]
-cargo-fuzz = true
 
 [[bin]]
 bench = false
@@ -93,8 +93,8 @@ ds-fmt        = { path = "../crates/ds-fmt" }
 ds-lower      = { path = "../crates/ds-lower" }
 ds-meta       = { path = "../crates/ds-meta" }
 ds-mod        = { path = "../crates/ds-mod" }
-ds-pkg        = { path = "../crates/ds-pkg" }
 ds-parse      = { path = "../crates/ds-parse" }
+ds-pkg        = { path = "../crates/ds-pkg" }
 ds-query      = { path = "../crates/ds-query" }
 ds-vm         = { path = "../crates/ds-vm" }
 libfuzzer-sys = "0.4"

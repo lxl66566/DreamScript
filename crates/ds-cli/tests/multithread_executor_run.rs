@@ -3,14 +3,20 @@
 //! worker thread (the executor suite's overlap witness at the CLI
 //! level), and the observable bytes never move — the flagged run
 //! answers what the plain run answers. Default off: the plain run is
-//! the byte baseline and the sequential wall baseline.
+//! the byte baseline and the sequential wall baseline. The cut-child
+//! drain rides the same rule: a child's minted extern handle fires its
+//! deinit exactly once, the plain and flagged runs reading the one
+//! counter line.
 
 use std::{
     env, fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
+
+use ds_mod::Hash128;
+use ds_pkg::Store;
 
 mod support;
 
@@ -18,6 +24,7 @@ fn ds() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ds"));
     command.current_dir(env!("CARGO_MANIFEST_DIR"));
     command.env("DS_CACHE", test_cache());
+    command.env_remove("DS_REGISTRY");
     command
 }
 
@@ -25,6 +32,72 @@ fn ds() -> Command {
 /// write a real user cache directory, and the thread's exit removes it.
 fn test_cache() -> PathBuf {
     support::shared_dir("ds-cli-mx-cache-")
+}
+
+/// The fixture library's file name per platform: the loader-recognized
+/// spelling rustc emits for a cdylib.
+fn library_name() -> &'static str {
+    if cfg!(windows) {
+        "dscli_mx_fixture.dll"
+    } else if cfg!(target_os = "macos") {
+        "libdscli_mx_fixture.dylib"
+    } else {
+        "libdscli_mx_fixture.so"
+    }
+}
+
+/// The host's target triple, the spelling the fixture's manifest pins.
+fn host_triple() -> &'static str {
+    if cfg!(all(target_arch = "x86_64", target_os = "windows")) {
+        "x86_64-pc-windows-msvc"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "windows")) {
+        "aarch64-pc-windows-msvc"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "linux")) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "linux")) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(target_arch = "x86_64", target_os = "macos")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        "aarch64-apple-darwin"
+    } else {
+        "unknown-unknown"
+    }
+}
+
+/// Compiles one fixture source as the cdylib into `dir` and answers its
+/// bytes. Cargo sets `RUSTC` for the test binary, so a build failure is
+/// a test failure carrying rustc's own stderr — never a silent pass.
+fn build_fixture_source(dir: &Path, source: &str) -> Vec<u8> {
+    let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let source_path = dir.join("fixture.rs");
+    fs::write(&source_path, source).expect("the fixture source writes");
+    let out = dir.join(library_name());
+    let built = Command::new(rustc)
+        .arg("--edition=2024")
+        .arg("--crate-type=cdylib")
+        .arg("--crate-name=dscli_mx_fixture")
+        .arg(&source_path)
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .unwrap_or_else(|error| panic!("the fixture's rustc runs: {error}"));
+    assert!(
+        built.status.success(),
+        "the fixture cdylib builds (rustc stderr: {})",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    fs::read(&out).expect("the built fixture reads back")
+}
+
+/// The fixture package's manifest, pinning the library under
+/// [artifacts].
+fn root_manifest(artifact: Hash128) -> String {
+    format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts]\nmath = {{ ver = \"1.0.0\", target = \
+         \"{}\", hash = \"blake3:{artifact}\" }}\n",
+        host_triple()
+    )
 }
 
 /// The spin bound: long enough that one ride's wall separates an
@@ -275,5 +348,147 @@ fn the_dev_takes_the_flag() {
     assert!(
         stdout.contains("flag dev"),
         "the entry ran: stdout {stdout:?}"
+    );
+}
+
+/// The deinit-carrying handle fixture: a table of opened handles whose
+/// keys the exports hand out and close, both counters exported, so a
+/// handle opened and never closed reads apart from one closed twice.
+const CUT_HANDLE_FIXTURE_SOURCE: &str = r#"
+use std::sync::atomic::{AtomicI64, Ordering};
+
+static OPENED: AtomicI64 = AtomicI64::new(0);
+static CLOSED: AtomicI64 = AtomicI64::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_open_handle() -> i64 {
+    OPENED.fetch_add(1, Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_close_handle(key: i64) {
+    let _ = key;
+    CLOSED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_opened() -> i64 {
+    OPENED.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_closed() -> i64 {
+    CLOSED.load(Ordering::SeqCst)
+}
+"#;
+
+/// The cut child's source: the first spawn opens a bound extern's
+/// `~Copyable` handle and parks in `sleep`, so the handle is minted and
+/// its claim established before the second spawn's `cancel` raises the
+/// nursery flag; the cut then has a minted handle's deinit to fire,
+/// exactly once. The counters print the verdict.
+const CUT_HANDLE_SOURCE: &str = concat!(
+    "struct fixture_handle: ~Copyable {\n",
+    "  key: int\n",
+    "  deinit { ds_close_handle(self.key) }\n",
+    "}\n",
+    "\n",
+    "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
+    "extern \"math\" fn ds_close_handle (key: int)\n",
+    "extern \"math\" fn ds_opened () -> int\n",
+    "extern \"math\" fn ds_closed () -> int\n",
+    "\n",
+    "fn cut () -> int | net_err {\n",
+    "  const joined = nursery {\n",
+    "    spawn {\n",
+    "      const h = ds_open_handle()\n",
+    "      sleep(2000000000)\n",
+    "      println(\"survived\")\n",
+    "      0\n",
+    "    }\n",
+    "    spawn { cancel(net_err::timeout) }\n",
+    "  }\n",
+    "  0\n",
+    "}\n",
+    "\n",
+    "fn main () -> int {\n",
+    "  const r = cut().err((e: net_err) => 0)\n",
+    "  println(\"opened ${ds_opened()} closed ${ds_closed()} joined ${r}\")\n",
+    "  0\n",
+    "}\n",
+);
+
+/// The handle fixture's package: the library built and installed under
+/// its content hash, the manifest pinning it, the source written, and
+/// the bundle saved into the run's own store.
+fn cut_handle_package(tag: &str) -> PathBuf {
+    let work = support::guarded_dir(tag);
+    let library = build_fixture_source(&work, CUT_HANDLE_FIXTURE_SOURCE);
+    let identity = ds_pkg::artifact_content_hash(&library);
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    fs::write(root.join("ds.pkg"), root_manifest(identity)).expect("the manifest writes");
+    let entry = root.join("app.ds");
+    fs::write(&entry, CUT_HANDLE_SOURCE).expect("the source writes");
+    Store::open(&test_cache())
+        .install_artifact(identity, &library)
+        .expect("the fixture library installs into the store");
+    let save = ds()
+        .arg("save")
+        .arg(&root)
+        .output()
+        .expect("ds save spawns");
+    let stdout = String::from_utf8_lossy(&save.stdout).into_owned();
+    assert!(
+        save.status.success() && stdout.starts_with("saved "),
+        "the bundle saves (stdout: {stdout}, stderr: {})",
+        String::from_utf8_lossy(&save.stderr)
+    );
+    entry
+}
+
+/// A cut child that minted its handle before the cut fires that handle's
+/// deinit exactly once, and the executor opt-in answers the plain run's
+/// own counters: the mint sits on the host for both drives — a worker
+/// bounces a bound callee before it runs, so the handle's claim is
+/// established host-side and the cut's drain is the sequential drive's
+/// own. Only a child cut before its first foreign call mints nothing,
+/// which is the containment the ordering decides, never a lost fire.
+#[test]
+fn a_cut_child_fires_its_minted_handles_deinit_on_both_drives() {
+    let entry = cut_handle_package("ds-cli-mx-cut-handle-");
+    let run = |flag: bool| {
+        let mut command = ds();
+        command.arg("run").arg(&entry);
+        if flag {
+            command.arg("--multithread-executor");
+        }
+        let out = command.output().expect("ds run spawns");
+        assert!(
+            out.status.success(),
+            "the run exits clean (flag: {flag}, stdout: {}, stderr: {})",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    let plain = run(false);
+    let flagged = run(true);
+    assert!(
+        !plain.contains("survived"),
+        "the cut ends the sleeping child, never its deadline: {plain}"
+    );
+    assert!(
+        plain.contains("opened 1 closed 1"),
+        "the sequential cut fires the minted handle's deinit exactly once: {plain}"
+    );
+    assert!(
+        !flagged.contains("survived"),
+        "the batched cut ends the sleeping child: {flagged}"
+    );
+    assert_eq!(
+        flagged, plain,
+        "the batched cut fires it identically: the mint and its claim are host-side either way"
     );
 }

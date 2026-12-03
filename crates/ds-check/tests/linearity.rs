@@ -602,6 +602,62 @@ fn a_borrowed_linear_parameter_capture_stays_clean_at_the_checker() {
 }
 
 #[test]
+fn a_channel_handle_copies_whatever_payload_it_carries() {
+    // The ambient's `chan` names a shared heap object, so the handle's one
+    // `Ref` word copies whatever payload class it carries: a captured
+    // `chan[handle]` sends and receives inside one child. The value
+    // containers keep the container rule over the same class — a captured
+    // `list[handle]` is linear and its second use refuses.
+    let source = format!(
+        "{PRELUDE}{}",
+        concat!(
+            "pub struct chan[t]\n",
+            "impl[t] chan[t] {\n",
+            "  fn send (self, move x: t) -> ()\n",
+            "  fn recv (self) -> t\n",
+            "}\n",
+            "fn go(p: string) -> int {\n",
+            "  const ch = chan[handle](1)\n",
+            "  nursery {\n",
+            "    spawn {\n",
+            "      ch.send(open_handle(p))\n",
+            "      take_handle(ch.recv())\n",
+            "      0\n",
+            "    }\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )
+    );
+    let (checked, lin) = check(&source);
+    assert!(checked.diags.is_empty(), "{:#?}", checked.diags);
+    assert!(lin.diags.is_empty(), "the handle copies: {:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "the capture never moves the handle");
+
+    let source = format!(
+        "{PRELUDE}{}",
+        concat!(
+            "pub struct list[t]\n",
+            "pub extern fn list_len[t] (xs: list[t]) -> int\n",
+            "fn go(p: string) -> int {\n",
+            "  const xs = list[handle]()\n",
+            "  nursery {\n",
+            "    spawn {\n",
+            "      list_len(xs)\n",
+            "      list_len(xs)\n",
+            "      0\n",
+            "    }\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )
+    );
+    let (_, lin) = check(&source);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+}
+
+#[test]
 fn a_borrowed_linear_parameter_cannot_escape_into_a_literal() {
     // A struct-literal field (here through punning) consumes its value:
     // storing the window's value out is the same transfer.

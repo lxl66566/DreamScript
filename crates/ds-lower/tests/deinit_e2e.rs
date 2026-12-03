@@ -4612,6 +4612,130 @@ fn a_map_store_over_both_sides_fires_each_hook_once() {
     );
 }
 
+/// A spent binding's second store stages no fact: the claim spends at
+/// the first store's staging, so no second claim exists to arm a row,
+/// the second span lands as plain words, and the one armed row fires
+/// once — a list store beside the literal's own push.
+#[test]
+fn a_spent_bindings_second_list_store_stages_no_fact() {
+    acceptance(
+        "deinit_spent_list_store",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  const r = res { id: 1 }\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(r)\n",
+            "  println(\"one\")\n",
+            "  xs.list_push(r)\n",
+            "  const ys = [r]\n",
+            "  println(\"two ${ys.list_len()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"one\ndying 1\ntwo 1\n",
+    );
+}
+
+/// The map's two sides read the same rule: a value stored into a second
+/// row and a key stored into a second map stage no fact, so each armed
+/// row fires once.
+#[test]
+fn a_spent_bindings_second_map_store_stages_no_fact() {
+    acceptance(
+        "deinit_spent_map_store",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  const r = res { id: 1 }\n",
+            "  var m = map[string, res]()\n",
+            "  var n = map[res, int]()\n",
+            "  map_set(m, \"a\", r)\n",
+            "  map_set(n, r, 1)\n",
+            "  println(\"one\")\n",
+            "  map_set(m, \"b\", r)\n",
+            "  var o = map[res, int]()\n",
+            "  map_set(o, r, 2)\n",
+            "  const kept = map_len(m)\n",
+            "  println(\"two ${kept}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"one\ndying 1\ntwo 2\n",
+    );
+}
+
+/// A consuming parameter's value is the callee's own claim, which spends
+/// at its first store: the second store stages no fact.
+#[test]
+fn a_spent_consuming_parameter_stored_twice_stages_one_fact() {
+    acceptance(
+        "deinit_spent_parameter",
+        &list_source(concat!(
+            "fn stash(move r: res) {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(r)\n",
+            "  println(\"one\")\n",
+            "  xs.list_push(r)\n",
+            "  println(\"two\")\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  stash(res { id: 1 })\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"one\ndying 1\ntwo\n",
+    );
+}
+
+/// A returned value's claim registers in the caller's frame, so a second
+/// store of the same binding stages no fact either — the arena's slot
+/// row read after the list's.
+#[test]
+fn a_returned_binding_stored_twice_stages_one_fact() {
+    acceptance(
+        "deinit_spent_return",
+        &arena_source(concat!(
+            "fn make() -> res { res { id: 1 } }\n",
+            "fn main() -> int {\n",
+            "  const r = make()\n",
+            "  var a = arena[res]()\n",
+            "  arena_insert(a, r)\n",
+            "  println(\"one\")\n",
+            "  arena_insert(a, r)\n",
+            "  const kept = coll_len(a)\n",
+            "  println(\"two ${kept}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"one\ndying 1\ntwo 2\n",
+    );
+}
+
+/// A capture of a binding a store already spent mints no hook fact: the
+/// closure object's death fires nothing beside the store's row.
+#[test]
+fn a_spent_binding_captured_by_a_lambda_stages_no_fact() {
+    acceptance(
+        "deinit_spent_capture",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  const r = res { id: 1 }\n",
+            "  xs.list_push(r)\n",
+            "  println(\"one\")\n",
+            "  const f = () => r.id\n",
+            "  println(\"two ${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\none\ntwo 1\n",
+    );
+}
+
 /// The arena slot's base door: a bound element's claim spends at the
 /// insert, its fact arms the slot, and the arena's own death fires the
 /// hook once while the slot's words are still alive (the binding's scope

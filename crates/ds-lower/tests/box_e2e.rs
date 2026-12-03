@@ -195,6 +195,30 @@ fn main() -> int {
     );
 }
 
+/// A construction over a binding a store already spent mints no second
+/// fact: the payload lands as plain words and only the store's row
+/// fires, once, at the container's death.
+#[test]
+fn a_spent_binding_constructed_into_a_box_stages_no_fact() {
+    acceptance(
+        "box_spent_construction",
+        &source(
+            r#"
+fn main() -> int {
+  const r = res { id: 1 }
+  const b = box[res](res { id: 0 })
+  b.set(r)
+  println("one")
+  const c = box[res](r)
+  println("two")
+  0
+}
+"#,
+        ),
+        "res 0 gone\none\ntwo\nres 1 gone\n",
+    );
+}
+
 /// The member read borrows: the answer's reach ends at the enclosing
 /// statement, no count moves and no claim registers, so the read itself
 /// fires nothing — the container dies at its last use (the read's

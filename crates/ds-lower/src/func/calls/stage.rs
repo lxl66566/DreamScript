@@ -689,6 +689,11 @@ impl FnLower<'_, '_, '_> {
         // argument window from it, the moves loop the anchor's staged
         // position.
         let mut hook_claim: Option<(Hook, u8)> = None;
+        // whether the payload's claim is still this frame's: a claim
+        // spends at its first staging, so a second store of one binding
+        // finds none — its span stages as plain words and no fact arms a
+        // second row (the first store's door already fires the hook)
+        let mut hook_live = false;
         // the claim's whole span width (the flat stamp's window
         // predicate reads it beside the claim's own anchor)
         let mut hook_whole = 0u8;
@@ -829,7 +834,7 @@ impl FnLower<'_, '_, '_> {
                      inside the span; per-span deinit claims own the seam",
                 ));
             }
-            hook_claim = if hook_payload {
+            let (claim, live) = if hook_payload {
                 self.refuse_unowned_claim(
                     arg_val.place.base,
                     arg_val.ty,
@@ -863,7 +868,10 @@ impl FnLower<'_, '_, '_> {
                                  guarded stamp's window encoding",
                             ));
                         }
-                        Some((claim.hook.clone(), claim.offset))
+                        (
+                            Some((claim.hook.clone(), claim.offset)),
+                            self.claim_armed(arg_val.place.base, claim.offset),
+                        )
                     },
                     // the multi-claim enumeration reaches a struct
                     // payload whose tuple field carries several
@@ -881,8 +889,10 @@ impl FnLower<'_, '_, '_> {
                     },
                 }
             } else {
-                None
+                (None, false)
             };
+            hook_claim = claim;
+            hook_live = live;
             // the mint stamps the minting module's own function-table
             // row: a linked producer's hook index names a body the
             // minting module cannot resolve, so the mint sites refuse
@@ -989,16 +999,17 @@ impl FnLower<'_, '_, '_> {
                 // family, and the staged words must be the whole
                 // span the channel carries
                 let channel_ty = self.element_slot_ty(&target, receiver_ty);
-                // a claim payload never widens into the channel's or the
-                // box's payload span: the claim anchors the source's own
-                // words, and a re-span into an anonymous temp would strand
-                // it behind a clean check. The list's and the map's side
-                // rows' widen rides the union re-span's own spend-and-rearm
-                // discipline (the destination registration arms the layout's
-                // anchors, the source's claims spend inside the re-span), so
-                // a member construction stages through the temp whole
+                // a claim payload never widens into the box's payload
+                // span: the claim anchors the source's own words, and a
+                // re-span into an anonymous temp would strand it behind a
+                // clean check. The channel's and the side rows' widen rides
+                // the union re-span's own spend-and-rearm discipline (the
+                // destination registration arms the layout's anchors, the
+                // source's claims spend inside the re-span), so a member
+                // construction stages through the temp whole
                 if hook_claim.is_some()
                     && !side_row_payload
+                    && !channel_payload
                     && channel_ty
                         .is_some_and(|ty| ty != arg_val.ty && !self.diverges_at(arg.span()))
                 {
@@ -1021,18 +1032,33 @@ impl FnLower<'_, '_, '_> {
                 }
                 arg_val =
                     self.stage_heap_element(arg_val, arg.span(), what, hook_claim.is_some())?;
-                // a side-row element's claim re-extracts from the widened
+                // a re-spanned payload's claim re-extracts from the widened
                 // span: the construction's own claim spent inside the union
                 // re-span (the spend-and-rearm discipline — the destination
                 // registration armed the layout's anchors), so the minted
                 // stamp carries the member band the fire doors test, never
                 // the source's flat hook
-                if side_row_payload && hook_claim.is_some() {
+                if (side_row_payload || channel_payload) && hook_claim.is_some() {
                     let widened = self.deinit_claims(arg_val.ty, arg.span())?;
-                    if let [claim] = widened.as_slice() {
-                        hook_whole = u8::try_from(self.shapes.words(arg_val.ty)?.len())
-                            .expect("the staged span fits u8");
-                        hook_claim = Some((claim.hook.clone(), claim.offset));
+                    match widened.as_slice() {
+                        [claim] => {
+                            hook_whole = u8::try_from(self.shapes.words(arg_val.ty)?.len())
+                                .expect("the staged span fits u8");
+                            hook_claim = Some((claim.hook.clone(), claim.offset));
+                        },
+                        // the send's element is the payload itself, so its
+                        // fact must name one claim: a widened union carrying
+                        // several deinit members leaves no member's hook to
+                        // stage
+                        _ if channel_payload => {
+                            return Err(LowerError::unsupported(
+                                arg.span(),
+                                "a multi-claim payload",
+                                "the hook fact names one claim; the payload's union widen reports \
+                                 several deinit members, and the send names no member's hook",
+                            ));
+                        },
+                        _ => {},
                     }
                 }
             }
@@ -1222,27 +1248,33 @@ impl FnLower<'_, '_, '_> {
                 && index == 1
                 && let Some((hook, offset)) = hook_claim.take()
             {
-                let stamp = Self::hook_stamp_words(&hook, offset, hook_whole);
-                self.guard_staged_count(staged.len() + 1 + stamp)?;
+                // the key's own staged position: the moves loop spends
+                // the claim there (a spent claim's spend is a no-op)
                 key_claim_at = Some(staged.len() - 1);
                 claim_base_at = None;
-                let at = staged.len();
-                self.emit(Op::TagNew {
-                    dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
-                    tag: ds_abi::native::MAP_KEY_STAMP,
-                });
-                staged.push(SlotType::Tag);
-                counted.push(false);
-                word_arg.push(usize::MAX);
-                for _ in 0..stamp - 1 {
-                    staged.push(SlotType::I64);
+                // a spent key stages as a plain word: its fact already
+                // armed the first store's row
+                if hook_live {
+                    let stamp = Self::hook_stamp_words(&hook, offset, hook_whole);
+                    self.guard_staged_count(staged.len() + 1 + stamp)?;
+                    let at = staged.len();
+                    self.emit(Op::TagNew {
+                        dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                        tag: ds_abi::native::MAP_KEY_STAMP,
+                    });
+                    staged.push(SlotType::Tag);
                     counted.push(false);
                     word_arg.push(usize::MAX);
+                    for _ in 0..stamp - 1 {
+                        staged.push(SlotType::I64);
+                        counted.push(false);
+                        word_arg.push(usize::MAX);
+                    }
+                    staged.push(SlotType::Tag);
+                    counted.push(false);
+                    word_arg.push(usize::MAX);
+                    self.stage_hook_stamp(at + 1, offset, &hook, hook_whole)?;
                 }
-                staged.push(SlotType::Tag);
-                counted.push(false);
-                word_arg.push(usize::MAX);
-                self.stage_hook_stamp(at + 1, offset, &hook, hook_whole)?;
                 key_claim = Some((hook, offset));
             }
         }
@@ -1317,8 +1349,9 @@ impl FnLower<'_, '_, '_> {
         // index and stamp tag, or a guarded claim's band, window word,
         // index and guarded tag — so the call's last staged word decides
         // the staging's shape (nothing else writes the stamp tags, and a
-        // payload without a claim stages no stamp at all)
-        if let Some((hook, offset)) = hook_claim.as_ref() {
+        // payload without a claim stages no stamp at all; a claim this
+        // frame already spent stages no fact either)
+        if hook_live && let Some((hook, offset)) = hook_claim.as_ref() {
             let whole = hook_whole;
             let words = Self::hook_stamp_words(hook, *offset, whole);
             self.guard_staged_count(staged.len() + words)?;

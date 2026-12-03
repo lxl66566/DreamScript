@@ -1,48 +1,24 @@
 ---
 id: a6-mt-cut-child-deinit-never-fires
-description: The MT cut-child close miss is pre-open containment, not a lost deinit fire (the handle is never minted); the minted-handle cut drain stays unexercised
-status: open
+description: A cut child's minted extern handle fires its deinit exactly once on both drives; the pre-open cut is the spawn order's containment, not a lost fire
+status: done
 priority: 2
 type: task
 tags: [ffi, handles, multithread-executor]
 created_at: 2026-12-02T23:08:03.888875812Z
-updated_at: 2026-12-03T06:33:00.035901103Z
+updated_at: 2026-12-03T08:30:00.000000Z
+done_at: 2026-12-03T08:30:00.000000Z
 ---
-## Current state (decided 2026-12-03, lane-mc, base 17ff80b5)
+## Verdict (settled 2026-12-03, lane/mt-cut, base 0d553a5a)
 
-The original premise is wrong: a cut child's deinit-carrying FFI handle is not a minted handle whose cut-drain deinit fire is lost under `--multithread-executor` — the handle is never minted on that path. The deciding experiment used a C fixture whose `dsx_open` appends opens.log and exposes `dsx_opens()` (close side: `dsx_close` appends closes.log, `dsx_closes()`), with probes where the cut child is the only `dsx_open` caller (a sibling's bare `cancel` cuts it; the child parks either in a blocking foreign call or in `sleep(nanos)`):
+The minted-handle cut drain is reachable and fires exactly once on both drives. `a_cut_child_fires_its_minted_handles_deinit_on_both_drives` (`crates/ds-cli/tests/multithread_executor_run.rs`) spawns a child that opens a bound extern's `~Copyable` handle and parks in `sleep(2s)`, then a sibling whose `cancel(net_err::timeout)` raises the flag; the fixture's own open/close statics answer the verdict, so an unclosed or a twice-closed handle reads apart. Both the plain and the `--multithread-executor` run print `opened 1 closed 1` and neither prints the child's post-sleep line, so the cut — never the deadline — ended the child.
 
-```
-fn cut () -> int | net_err {
-  const xs = nursery {
-    spawn { cancel(net_err::timeout) }
-    spawn {
-      const h2 = dsx_open()
-      dsx_slow(h2.key)   // twin probes park in sleep(80000000)
-    }
-  }
-  1
-}
+The original "the handle is never minted" observation is the order's: with the canceller spawned first the same program re-measured here prints `opened 1 closed 1` on the plain drive and `opened 0 closed 0` under the executor. The plain drive lands a Ready first entry's straight-line work under a raised flag, while the batch parks every rider at its first host-owned seam — a bound callee included — and the flag's cut then takes it at that resume point before the call runs.
 
-fn main () -> int {
-  const r = cut().err((e: net_err) => 0)
-  dsx_opens() * 10 + dsx_closes()
-}
-```
+## Why a worker never mints (the invariant)
 
-Verdict (9/9 deterministic, both park shapes):
-
-- Sequential: prints 11 — opens=1, closes=1; the cut drain fires the handle's deinit exactly once.
-- `--multithread-executor`: prints 0 — opens=0, closes=0, opens.log never created; the `dsx_open` call never executes.
-- Control (completing child, no cancel): prints 11 under MT — a bound-extern handle mints and closes fine on the MT path, so only the cut-before-first-call child is affected.
-- Original probe_n2 replica (both children open): sequential prints 22 (opens=2, closes=2), MT prints 11 (opens=1, closes=1) — the lone MT open/close pair is the canceller's; the cut child's open never ran. The audit's 2-vs-1 byte difference is pre-open containment, not a fire loss.
-
-So no deinit fire exists to lose on the MT path: a foreign call that never runs mints nothing and leaks nothing. The FFI handle contract holds on both executors as exercised.
-
-## Cause / owning site
-
-`shadow_bounce` returns true for every `Resolved::Bound` under the MT executor's shadow dispatch (`crates/ds-vm/src/vm/site.rs:398`, checked at `crates/ds-vm/src/vm/execute.rs:1608` and `:1830`): a spawn child is preempted home before its first bound extern runs, and the sibling's cancel lands while the child is still pre-open. The cut arm then runs the normal door (`cancel_current` → `teardown_fiber`) with nothing minted — MTDBG instrumentation showed both children shadow-bounce before the first foreign call and the cut arm collects drives=0 because no claims exist, not because a minted handle's fire was dropped.
+`shadow_bounce` answers true for every `Resolved::Bound` (`crates/ds-vm/src/vm/site.rs`), so a worker parks the instruction Preempted before any foreign call runs and the host re-executes it at the same pc. An extern handle's key word therefore mints host-side on both drives, the receiving `~Copyable` binding's claim is established by host-side code, and the cut drain (`cancel_current` → `teardown_fiber`) is the sequential drive's own. The `ClaimTable` a cargo carries never holds a claim either: a riding child is a never-entered first entry. A cut can lose only what a cut before the first foreign call never created.
 
 ## Next slice
 
-The true cut-drain path — a MINTED handle cut while parked — is still unexercised under MT. Build a probe where the child first opens the handle (crossing the foreign call, so it mints under MT: the bounce returns home and the host re-drive executes the open), then parks long enough for a delayed sibling's cancel to land (e.g. the canceller sleeps first, the child parks in a slow foreign call or a long `sleep`), and read closes on both executors. If the minted handle's deinit is missing under MT, the loss sits in the claim/queue landing at the cut door (the door itself runs); if it closes, the cut-drain contract holds and this card closes on the containment finding alone.
+The deinit door owes nothing. The ordering artifact stays open as its own question: an executor-flagged run answers `opened 0` where the plain run answers `opened 1` for a child a preceding sibling cancels, so "the flagged run answers the plain bytes" holds for a cut child only once its first host-owned seam ran. Whoever owns the executor's containment contract decides whether the pre-open cut should let the child's straight-line work land first (the plain drive's shape) or the divergence is the executor's documented semantics.

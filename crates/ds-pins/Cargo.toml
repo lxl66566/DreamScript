@@ -46,9 +46,9 @@ name    = "reentry_kernel"
 # the examples/opcode_census tool lowers the benchmark kernels through the compiler chain
 ds-abi              = { path = "../ds-abi" }
 ds-check            = { path = "../ds-check" }
-ds-diag             = { path = "../ds-diag" }
 # the comptime evaluator the kernel sources run through before lowering
 ds-comptime         = { workspace = true }
+ds-diag             = { path = "../ds-diag" }
 ds-lower            = { path = "../ds-lower" }
 ds-mod.workspace    = true
 ds-parse            = { path = "../ds-parse" }

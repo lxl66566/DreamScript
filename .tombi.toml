@@ -1,3 +1,4 @@
+# Canonical formatting: tombi 1.8.4. The alignment rules below hold for that version.
 [files]
 include              = ["**/*.toml"]
 exclude              = ["target/*", "node_modules/*"]

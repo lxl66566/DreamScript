@@ -1,6 +1,6 @@
 ---
 id: eng-practice-audit
-description: Engineering-surface audit: bench SIGTERM-only timeout and a redundant CI step fixed; CI matrix, fuzz nine, tools self-tests, and bench harness verified clean
+description: "Engineering-surface audit: bench SIGTERM-only timeout and a redundant CI step fixed; CI matrix, fuzz nine, tools self-tests, and bench harness verified clean"
 status: done
 priority: 2
 type: task
