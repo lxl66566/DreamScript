@@ -467,6 +467,101 @@ fn a_guarded_closure_capture_fires_on_its_own_arm() {
     }
 }
 
+/// A catchall binder over a captured claim-carrying union reads the
+/// capture block as a borrow: the hook fact staged at the construction
+/// owns the captured death, so the binder's owning registration skips
+/// and the lambda frame's exit fires nothing — the object's own fire is
+/// the only one, and the heap drains.
+#[test]
+fn a_catchall_binder_over_a_captured_union_fires_its_hook_once() {
+    acceptance(
+        "deinit_catchall_capture",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const v: res | oops = res { id: 6 }\n",
+            "  const f = () => match v {\n",
+            "    oops => 0\n",
+            "    g => g.id\n",
+            "  }\n",
+            "  println(\"read ${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 6\nread 6\n",
+    );
+}
+
+/// The same catchall shape over a `var` capture — the mut window's
+/// frame — reads the same provenance: the capture block anchors no
+/// claim of the frame whatever binder shape walks it, and the object's
+/// fire is the only one.
+#[test]
+fn a_catchall_binder_over_a_var_capture_fires_its_hook_once() {
+    acceptance(
+        "deinit_catchall_var_capture",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  var v: res | oops = res { id: 6 }\n",
+            "  const f = () => match v {\n",
+            "    oops => 0\n",
+            "    g => g.id\n",
+            "  }\n",
+            "  println(\"read ${f()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 6\nread 6\n",
+    );
+}
+
+/// The catchall over a local union keeps the owner's own claim: the
+/// binder aliases the owner's span, the registration re-arms the
+/// existing site, the field projection is a read, and the hook fires
+/// once at the owner's scope end.
+#[test]
+fn a_catchall_binder_over_a_local_union_fires_its_hook_once() {
+    acceptance(
+        "deinit_catchall_local",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const v: res | oops = res { id: 6 }\n",
+            "  const g = match v {\n",
+            "    oops => 0\n",
+            "    g => g.id\n",
+            "  }\n",
+            "  println(\"read ${g}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"read 6\ndying 6\n",
+    );
+}
+
+/// A catchall whose body answers the whole binding consumes the
+/// captured value, and a consumed capture refuses at lowering: the
+/// closure object's hook fact owns the captured death, so the words
+/// cannot move out from under it. The refusal is the copy-out rule the
+/// borrow provenance already spells.
+#[test]
+fn a_catchall_whole_binding_over_a_capture_refuses() {
+    refused(
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const v: res | int = res { id: 6 }\n",
+            "  const f = () => match v {\n",
+            "    int => 0\n",
+            "    g => g\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "copied out of a borrow",
+    );
+}
+
 /// A closure whose only use is its own construction dies at the frame's
 /// scope end and fires the captured hook there — the fire boundary runs
 /// after the death door released the store's intern pins, so the door

@@ -35,6 +35,18 @@ impl Placement {
             self.transit(src);
             self.transit(dst);
             if owned.pinned || self.dies_at(src) {
+                // A capture block slot cannot carry a parked claim: the
+                // claim spends — the hook fact staged at the capture owns
+                // the captured death — and the slot's own count entry
+                // keeps its exit dec, so the frame copy's acquire stays
+                // balanced.
+                if self.is_capture_slot(dst) {
+                    if let Some(band) = owned.band {
+                        Self::emit_band(code, band, false);
+                    }
+                    self.owned.remove(&src);
+                    return;
+                }
                 if let Some(band) = owned.band {
                     Self::emit_band(code, band, false);
                     owned.band_live = false;

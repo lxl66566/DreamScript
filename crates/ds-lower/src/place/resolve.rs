@@ -146,6 +146,18 @@ impl Placement {
         self.borrowed.insert(base);
     }
 
+    /// One capture block word: the frame's copy carries the count alone,
+    /// the captured death belonging to the closure object's hook fact.
+    pub(crate) fn capture_slot(&mut self, word: u8) {
+        self.capture_slots.insert(word);
+    }
+
+    /// Whether `word` sits in a capture block (see
+    /// [`capture_slot`](Self::capture_slot)).
+    pub(crate) fn is_capture_slot(&self, word: u8) -> bool {
+        self.capture_slots.contains(&word)
+    }
+
     /// Whether the frame may anchor a deinit claim at `base`: a
     /// borrowed word never anchors one (the owner's own drop fires
     /// the hook), everything else — a produced temp, a moved hand-off,

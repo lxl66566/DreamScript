@@ -205,11 +205,27 @@ impl FnLower<'_, '_, '_> {
             for word in &counted {
                 self.rc.produced(*word);
             }
-            // the mutation window needs no borrowed registration: a
-            // deinit-carrying capture refused at the construction, so no
-            // claim can anchor here; the plain `bound` keeps the
-            // checker's last-use rows in force for the frame copy
+            // The capture block's words anchor no claim of this frame:
+            // the hook fact staged at the construction owns the captured
+            // death (the object's cascade fires it once), so the frame
+            // copy carries the counts alone. Marking the base and every
+            // claim anchor keeps every binder walking the copy on one
+            // provenance — a catchall's owning registration skips, a
+            // member payload binder borrows, and a consuming use of the
+            // captured value refuses like a copy out of a borrow.
+            self.rc.borrowed_answer(base);
+            for claim in self.deinit_claims(ty, bind)? {
+                self.rc.borrowed_answer(base + claim.offset);
+            }
+            for index in 0..words.len() {
+                self.rc
+                    .capture_slot(base + u8::try_from(index).expect("span width fits u8"));
+            }
             if mutation {
+                // the plain `bound` keeps the checker's last-use rows in
+                // force for the frame copy: the mut window re-stores the
+                // captured slot through its own seam, never through a
+                // borrowed drop
                 self.rc.bound(bind, &counted);
                 self.capture_index.insert(bind, offset);
             } else {

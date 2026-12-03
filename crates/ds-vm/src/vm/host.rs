@@ -358,7 +358,11 @@ impl Vm {
     }
 
     /// The death walk's router: a parked drive's context store is the
-    /// scratch, so every store is reached through the pool.
+    /// scratch, so every store is reached through the pool. The walk's
+    /// `owner` may name a fiber that never drives again (the dead
+    /// current a consumption ran under), so its loss queue is wired: a
+    /// foreign dec's cascade fire posts to the queue every fire door
+    /// reads instead of stranding on a store with no boundary of ours.
     pub(super) fn heaps_walk(&mut self) -> Heaps<'_> {
         Heaps::new(
             self.current,
@@ -367,6 +371,7 @@ impl Vm {
             &mut self.claims,
             false,
         )
+        .with_loss_fires(&mut self.chan_fires)
     }
 
     /// The text of one delivered string word, for the host's own

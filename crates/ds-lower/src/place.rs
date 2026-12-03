@@ -314,6 +314,12 @@ pub(crate) struct Placement {
     /// owner's value, so the frame never anchors its deinit claim
     /// there — the owner's own drop site fires the hook.
     borrowed: FxHashSet<u8>,
+    /// The body words of a callable's capture block: the frame's copy
+    /// carries the counts alone, the captured death belonging to the
+    /// closure object's hook fact. A claim transfer onto one spends
+    /// instead of parking, and the slot's own count entry keeps its
+    /// exit dec.
+    capture_slots: FxHashSet<u8>,
     /// The words a checked-reference mint read (`arena.ref`): the reference
     /// aliases that arena object at every later use, so the word stays live
     /// to the frame exit — its release defers past the last source use the
@@ -386,6 +392,7 @@ impl Placement {
             seen: FxHashMap::default(),
             forwarded: FxHashSet::default(),
             borrowed: FxHashSet::default(),
+            capture_slots: FxHashSet::default(),
             aliases: FxHashSet::default(),
             loop_depth: 0,
             loop_claims: Vec::new(),

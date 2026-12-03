@@ -25,6 +25,12 @@ pub struct Heaps<'a> {
     /// The per-fiber claim ledgers, parallel to the pool: the frame-claim
     /// bookkeeping the router's count mutations maintain.
     pub(crate) claims: &'a mut [ClaimTable],
+    /// The VM's loss-door fire queue, wired by the walk-form routers: a
+    /// walk's `owner` may name a fiber that never drives again (the dead
+    /// current a consumption ran under), so its store is no reliable
+    /// drain for a foreign dec's cascade fire, and the fire posts to the
+    /// queue every fire door reads instead.
+    loss_fires: Option<&'a mut Vec<ChanFire>>,
 }
 
 impl<'a> Heaps<'a> {
@@ -43,7 +49,15 @@ impl<'a> Heaps<'a> {
             current,
             pool,
             claims,
+            loss_fires: None,
         }
+    }
+
+    /// Wires the VM's loss-door fire queue as the foreign cascade's
+    /// posting target: the walk-form routers' door.
+    pub(crate) fn with_loss_fires(mut self, fires: &'a mut Vec<ChanFire>) -> Self {
+        self.loss_fires = Some(fires);
+        self
     }
 
     /// The claim ledger of one fiber.
@@ -124,6 +138,10 @@ impl<'a> Heaps<'a> {
                     && self.pool.iter().all(|fiber| fiber.objects.queued() == 0),
                 "ds-vm diag: a cross-heap op queued outside the mutated store"
             );
+            // the routed mutation may have freed a fact-carrying object on
+            // the store it touched: its fire posts before the fast path
+            // answers
+            self.post_cascade_fires(Some(from));
             return Ok(());
         }
         loop {
@@ -138,7 +156,7 @@ impl<'a> Heaps<'a> {
                     }
                 }
                 let Some(op) = found else {
-                    return Ok(());
+                    break;
                 };
                 op
             };
@@ -149,6 +167,58 @@ impl<'a> Heaps<'a> {
                     store.dec(word.id())?;
                 },
             }
+        }
+        // the loop's cross-store decs can free fact-carrying objects on
+        // any store the pending ops named: post their fires too
+        self.post_cascade_fires(None);
+        Ok(())
+    }
+
+    /// Posts the death cascade's queued fires to a queue the fire doors
+    /// already read. A routed dec frees its object on the object's own
+    /// store — possibly a foreign one — and a fact-carrying death queues
+    /// its hook fire in THAT store's queue, while a store's fires drain
+    /// at the boundaries of the fiber that caused the dec: a foreign
+    /// store's queue has no boundary of ours to drain it, and the fire
+    /// strands (a returned claimed box dying under the joiner lost its
+    /// hook in both executor modes). The post moves the cascade's fires
+    /// at the settle — the one funnel every routed dec ends in — onto a
+    /// queue a door of the decing side reads: the wired loss queue (the
+    /// walk form, whose owner may never drive again), the live context
+    /// store (the dispatch boundaries read it), or the owner's pool slot
+    /// (a parked drive's teardown doors take it there). `swept` names
+    /// the one store a direct mutation just touched — the fast path's
+    /// only possible mint; `None` sweeps every pool slot after the
+    /// pending loop, whose cross-store decs can mint fires anywhere.
+    /// The owner's own store is never a source: its fires already sit on
+    /// its draining queue.
+    fn post_cascade_fires(&mut self, swept: Option<FiberId>) {
+        let owner = self.owner;
+        let mut fires = Vec::new();
+        match swept {
+            Some(from) if from != owner => {
+                if self.pool[from.index()].objects.fires_pending() {
+                    fires = self.pool[from.index()].objects.take_fires();
+                }
+            },
+            Some(_) => {},
+            None => {
+                for fiber in self.pool.iter_mut() {
+                    if fiber.objects.fires_pending() {
+                        fires.extend(fiber.objects.take_fires());
+                    }
+                }
+            },
+        }
+        if fires.is_empty() {
+            return;
+        }
+        if let Some(queue) = self.loss_fires.as_deref_mut() {
+            queue.extend(fires);
+        } else if self.live {
+            self.current.fires.extend(fires);
+        } else {
+            self.pool[owner.index()].objects.fires.extend(fires);
         }
     }
 

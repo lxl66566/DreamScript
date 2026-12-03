@@ -464,7 +464,8 @@ impl FnLower<'_, '_, '_> {
             span,
             what,
             "a `~Copyable` value cannot be copied out of a borrow: its deinit claim belongs to \
-             the owning frame, so a second claim here would fire the hook twice",
+             the owner — the enclosing binding, or the closure object's hook fact for a captured \
+             value — so a second claim here would fire the hook twice",
         ))
     }
 
