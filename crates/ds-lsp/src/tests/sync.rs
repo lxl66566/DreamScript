@@ -33,6 +33,26 @@ fn a_retired_pooled_spelling_publishes_in_the_document() {
     assert!(diags[0].message.contains("no name"), "{}", diags[0].message);
 }
 
+/// The reserved package's module vocabulary publishes in the editor: an
+/// unknown `@std/<module>` segment refuses at the import, the same
+/// answer the CLI's merged sessions give.
+#[test]
+fn an_unknown_std_module_publishes_in_the_document() {
+    let mut session = Session::new();
+    let file = open(
+        &mut session,
+        "std_module.ds",
+        "import @std/csv\n\nfn main() -> () {\n}\n",
+    );
+    let diags = session.diagnostics(file).expect("the pass runs");
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(
+        diags[0].message.contains("`csv` names no public module"),
+        "{}",
+        diags[0].message
+    );
+}
+
 /// Two open documents share one package namespace, so a duplicate
 /// name is reported in both (correct package semantics, not a defect).
 #[test]

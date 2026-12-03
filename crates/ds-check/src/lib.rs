@@ -176,6 +176,7 @@ pub use extraction::Extraction;
 pub use id_table::{DenseId, IdTable};
 pub use import::{
     ConstFact, ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface, TypeFact,
+    std_module_refusal,
 };
 pub use instance::{
     Condition, InherentBounds, InstanceBody, InstanceDecl, InstanceEnv, InstanceId, ServedInstance,

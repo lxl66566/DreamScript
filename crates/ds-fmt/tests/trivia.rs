@@ -369,6 +369,151 @@ fn multi_line_payload_case_docs_print_on_their_cases() {
     );
 }
 
+/// A tag's struct-payload field carries no parse-layer doc slot, and the
+/// folded payload has no field site. Hoisting the run above the tag line
+/// would make it the tag's own doc to the nearest-run readers (`ds doc` and
+/// the LSP hover claim `item.doc`), so a doc-carrying payload opens and each
+/// run prints above its own field, the shape structs print. Payload fields
+/// are comma-only in the grammar, so the opened form keeps the commas.
+#[test]
+fn tag_payload_field_docs_open_the_payload() {
+    let src = concat!(
+        "tag t {\n",
+        "  /// the a field\n",
+        "  a: int,\n",
+        "  /// the b field\n",
+        "  b: int\n",
+        "}\n",
+    );
+    common::check("tag_payload_field_docs", src);
+    assert_eq!(fmt_once("t.ds", src), src);
+    // The odd-indent source recovers the same canonical placement.
+    assert_eq!(
+        fmt_once("t.ds", "tag t {\n/// the a field\na: int,\n}\n"),
+        "tag t {\n  /// the a field\n  a: int\n}\n"
+    );
+    // Only an attached field run opens the payload; the other fields print
+    // bare inside it. The tag's own leading run stays above the tag line,
+    // where it already stood.
+    assert_eq!(
+        fmt_once("t.ds", "tag t {\n/// the a field\na: int,\nb: int,\n}\n"),
+        "tag t {\n  /// the a field\n  a: int,\n  b: int\n}\n"
+    );
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "/// the tag\ntag t {\n/// the a field\na: int,\n}\n"
+        ),
+        "/// the tag\ntag t {\n  /// the a field\n  a: int\n}\n"
+    );
+    // A multi-line run keeps its whole block above its field.
+    assert_eq!(
+        fmt_once("t.ds", "tag t {\n/// one\n/// two\na: int,\n}\n"),
+        "tag t {\n  /// one\n  /// two\n  a: int\n}\n"
+    );
+    // A run a blank line cut loose and a plain interior comment are not
+    // attached: the payload folds and the run keeps the tail migration.
+    assert_eq!(
+        fmt_once("t.ds", "tag t {\n/// loose\n\na: int,\n}\n"),
+        "tag t { a: int } /// loose\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "tag t {\n// note\na: int,\n}\n"),
+        "tag t { a: int } // note\n"
+    );
+    // A docless payload keeps the folded spelling.
+    assert_eq!(
+        fmt_once("t.ds", "tag t {\na: int,\nb: int,\n}\n"),
+        "tag t { a: int, b: int }\n"
+    );
+    // The run above the declaration stays the declaration's own doc: a
+    // payload field sharing the tag's line must not claim it and open the
+    // payload.
+    assert_eq!(
+        fmt_once("t.ds", "#[foo]\n/// head\ntag t { a: int }\n"),
+        "#[foo]\n/// head\ntag t { a: int }\n"
+    );
+}
+
+/// A fn parameter carries no doc slot and the folded parameter list has no
+/// per-parameter site. Hoisting the run above the declaration would make it
+/// the declaration's own doc to the nearest-run readers, so a doc-carrying
+/// parameter list opens: each run prints above its own parameter line. Every
+/// declaration spelling that folds its parameter list opens the same way
+/// (top-level fn, extern fn, trait and impl member).
+#[test]
+fn fn_parameter_docs_open_the_signature() {
+    let src = concat!(
+        "fn f(\n",
+        "  /// the a param\n",
+        "  a: int,\n",
+        "  /// the b param\n",
+        "  b: int\n",
+        ") -> int { a }\n",
+        "extern fn open(\n",
+        "  /// the path\n",
+        "  path: *const c::char\n",
+        ") -> int\n",
+        "trait animal {\n",
+        "  fn speak(\n",
+        "    /// the name\n",
+        "    name: string\n",
+        "  ) -> string\n",
+        "}\n",
+        "impl animal for spot {\n",
+        "  fn speak(\n",
+        "    /// the name\n",
+        "    name: string\n",
+        "  ) -> string { name }\n",
+        "}\n",
+    );
+    common::check("fn_parameter_docs", src);
+    assert_eq!(fmt_once("t.ds", src), src);
+    // The odd-indent source recovers the same canonical placement.
+    assert_eq!(
+        fmt_once("t.ds", "fn f(\n/// the a param\na: int,\n) -> int { a }\n"),
+        "fn f(\n  /// the a param\n  a: int\n) -> int { a }\n"
+    );
+    // A multi-line run keeps its whole block above its parameter.
+    assert_eq!(
+        fmt_once("t.ds", "fn f(\n/// one\n/// two\na: int,\n) -> int { a }\n"),
+        "fn f(\n  /// one\n  /// two\n  a: int\n) -> int { a }\n"
+    );
+    // A loose run and a plain comment stay deep trivia: the signature folds
+    // and the run keeps the tail migration.
+    assert_eq!(
+        fmt_once("t.ds", "fn f(\n/// loose\n\na: int,\n) -> int { a }\n"),
+        "fn f(a: int) -> int { a } /// loose\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "fn f(\n// note\na: int,\n) -> int { a }\n"),
+        "fn f(a: int) -> int { a } // note\n"
+    );
+    // A docless signature keeps the folded spelling.
+    assert_eq!(
+        fmt_once("t.ds", "fn f(\na: int,\nb: int,\n) -> int { a }\n"),
+        "fn f(a: int, b: int) -> int { a }\n"
+    );
+    // A member's own leading run is not a parameter's: it stays above the
+    // member and the signature folds. Beside a real parameter run it stays
+    // above the member while the signature opens for the parameter alone.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "trait animal {\n/// speaks\nfn speak(self) -> string\n}\n"
+        ),
+        "trait animal {\n  /// speaks\n  fn speak(self) -> string\n}\n"
+    );
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "trait animal {\n/// speaks\nfn speak(\n/// the name\nname: string,\n) -> string\n}\n"
+        ),
+        "trait animal {\n  /// speaks\n  fn speak(\n    /// the name\n    name: string\n  ) -> \
+         string\n}\n"
+    );
+}
+
 /// A `///` run between an item's attributes and its declaration belongs to
 /// the item: the parse files it as deep trivia, so the item's head prints it
 /// between the attributes and the declaration, where it stood. Before this

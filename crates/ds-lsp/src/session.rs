@@ -268,6 +268,11 @@ impl Session {
         let platform = db.get::<PlatformCheck>(PackageId::new(0))?;
         let pooled = db.get::<PooledCheck>(PackageId::new(0))?;
         let mut out = Vec::new();
+        // the reserved package's module vocabulary: a `@std/<module>`
+        // import segment naming no public module refuses at the import
+        let module_refusals = parse.ast.as_deref().map_or_else(Vec::new, |ast| {
+            ds_stdlib::std_module_refusals(std::slice::from_ref(ast))
+        });
         for diag in parse
             .diagnostics
             .iter()
@@ -276,6 +281,7 @@ impl Session {
             .chain(linear.diags.iter())
             .chain(platform.diags.iter())
             .chain(pooled.diags.iter())
+            .chain(module_refusals.iter())
         {
             if let Some(mapped) = convert::diagnostic(db.files(), *encoding, &uri_of, diag, file) {
                 out.push(mapped);

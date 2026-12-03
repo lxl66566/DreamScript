@@ -323,7 +323,7 @@ fn the_repl_takes_the_flag() {
         stdout.contains("DreamScript repl"),
         "the banner prints: {stdout}"
     );
-    assert!(stdout.contains(">>> 2"), "the line answers: {stdout}");
+    assert!(stdout.contains("2\n: int"), "the line answers: {stdout}");
 }
 
 /// The dev host takes the flag: without `--hot` the entry runs once

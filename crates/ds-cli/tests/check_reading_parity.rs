@@ -8,11 +8,17 @@
 //! from the fn. Check taking the entry reading is what makes its
 //! verdict the run's; beside a manifest the package reading keeps the
 //! const a declaration and both verbs proceed.
+//!
+//! An `@std` import's selector rides the same parity: a merged
+//! registration — the bare script's, check's, the REPL's — binds the
+//! compile's own namespace, so a selection validates against it alone,
+//! while the member segment must name a public module of the reserved
+//! package (`io`, `json`, `codec`, `datetime`, `error`).
 
 use std::{
     env, fs,
     path::PathBuf,
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
 };
 
 mod support;
@@ -27,6 +33,29 @@ fn ds(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("the ds binary runs")
+}
+
+/// Runs one piped REPL session over the same private cache root.
+fn repl(input: &str) -> Output {
+    use std::io::Write as _;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env(
+            "DS_CACHE",
+            support::shared_dir("ds-cli-check-reading-cache-"),
+        )
+        .arg("repl")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the ds binary spawns");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin pipes")
+        .write_all(input.as_bytes())
+        .expect("the session input writes");
+    child.wait_with_output().expect("the session drains")
 }
 
 /// One scratch directory per test, removed on drop.
@@ -163,4 +192,112 @@ fn library_shaped_files_check_clean_in_both_readings() {
         "the library files check clean: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// A script's `@std/<module>` selection binds the compile's own merged
+/// namespace, so every entry session accepts it: check, run, and the
+/// REPL answer one verdict, while the declaring graph's linked surface
+/// stays its own rule.
+#[test]
+fn a_std_member_selector_is_accepted_on_every_entry_session() {
+    let scratch = Scratch::new("std-selector");
+    let path = scratch.write(
+        "script.ds",
+        "import @std/io (println)\n\nfn main() -> () {\nprintln(\"hi\")\n}\n",
+    );
+    let arg = path.to_str().expect("temp path is UTF-8");
+    let out = ds(&["check", arg]);
+    assert!(
+        out.status.success(),
+        "check accepts the selector: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = ds(&["run", arg]);
+    assert!(
+        out.status.success(),
+        "the run accepts it too: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.stdout, b"hi\n");
+    let out = repl("import @std/io (println)\nprintln(\"hi\")\n");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success() && stdout.contains("declared"),
+        "the repl binds the selection: {stdout}"
+    );
+    assert!(
+        stdout.contains("hi\n: ()"),
+        "the selected name calls: {stdout}"
+    );
+}
+
+/// The merged reading validates the selection alone: a name the ambient
+/// namespace declares nowhere refuses on every entry session, with the
+/// same diagnostic naming the selection rather than the selector.
+#[test]
+fn a_std_member_selector_naming_nothing_refuses_on_every_entry_session() {
+    let scratch = Scratch::new("std-selector-missing");
+    let path = scratch.write(
+        "script.ds",
+        "import @std/io (no_such_fn)\n\nfn main() -> () {\nno_such_fn()\n}\n",
+    );
+    let arg = path.to_str().expect("temp path is UTF-8");
+    for verb in ["check", "run"] {
+        let out = ds(&[verb, arg]);
+        assert_eq!(out.status.code(), Some(1), "{verb}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            err.contains("DS4019") && err.contains("`no_such_fn`"),
+            "the {verb} refusal names the selection: {err}"
+        );
+    }
+    let out = repl("import @std/io (no_such_fn)\n");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        stdout.contains("DS4019") && stdout.contains("`no_such_fn`"),
+        "the repl refusal names the selection: {stdout}"
+    );
+}
+
+/// The member segment names a public module of the reserved package: a
+/// segment the package's table does not carry refuses at the import on
+/// every entry session, naming the segment (the tutorial's csv row),
+/// while the whole-package spelling keeps binding the merged names.
+#[test]
+fn an_unknown_std_module_refuses_on_every_entry_session() {
+    let scratch = Scratch::new("std-module-missing");
+    let path = scratch.write(
+        "script.ds",
+        "import @std/csv\n\nfn main() -> () {\nprintln(\"hi\")\n}\n",
+    );
+    let arg = path.to_str().expect("temp path is UTF-8");
+    for verb in ["check", "run"] {
+        let out = ds(&[verb, arg]);
+        assert_eq!(out.status.code(), Some(1), "{verb}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            err.contains("DS4019") && err.contains("`csv`"),
+            "the {verb} refusal names the module: {err}"
+        );
+    }
+    let out = repl("import @std/csv\n");
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        stdout.contains("DS4019") && stdout.contains("`csv`"),
+        "the repl refusal names the module: {stdout}"
+    );
+    // the whole-package spelling binds the merged names beside it
+    let path = scratch.write(
+        "whole.ds",
+        "import @std (println)\n\nfn main() -> () {\nprintln(\"hi\")\n}\n",
+    );
+    let arg = path.to_str().expect("temp path is UTF-8");
+    for verb in ["check", "run"] {
+        let out = ds(&[verb, arg]);
+        assert!(
+            out.status.success(),
+            "the {verb} accepts the whole-package spelling: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

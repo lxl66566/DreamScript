@@ -27,6 +27,7 @@ mod word;
 pub use const_fact::ConstFact;
 pub use graph::{
     ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface, TemplateRow,
+    std_module_refusal,
 };
 pub use impl_fact::{ImplFact, ImplMemberFact, trait_member_name};
 pub use inherent_fact::{InherentFact, InherentMemberFact};

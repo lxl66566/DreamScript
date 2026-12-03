@@ -346,6 +346,100 @@ impl AmbientShape {
 /// registry row can).
 pub const STD_PACKAGE_NAME: &str = "@std";
 
+/// One public module of the reserved `@std` package: the segment an
+/// `@std/<module>` import spells and the member file carrying the
+/// module's declarations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StdModule {
+    /// The `@std/<module>` spelling's segment.
+    pub name: &'static str,
+    /// The member file carrying the module's declarations.
+    pub file: &'static str,
+}
+
+/// The reserved package's public modules, in the merged composition's
+/// order: `io` is the world/console face (the ambient core's
+/// declarations), the migrated faces carry their own files. An internal
+/// member file name (`ambient`, `bodied`, `std_members`) is never a
+/// module spelling, so neither an internal rename nor a member move
+/// widens what a caller may import.
+pub const STD_MODULES: &[StdModule] = &[
+    StdModule {
+        name: "io",
+        file: AMBIENT_FILE,
+    },
+    StdModule {
+        name: "json",
+        file: JSON_FILE,
+    },
+    StdModule {
+        name: "codec",
+        file: CODEC_FILE,
+    },
+    StdModule {
+        name: "datetime",
+        file: DATETIME_FILE,
+    },
+    StdModule {
+        name: "error",
+        file: ERROR_FILE,
+    },
+];
+
+/// The public module one `@std/<module>` import segment names, when the
+/// reserved package's table carries it.
+#[must_use]
+pub fn std_module(segment: &str) -> Option<&'static StdModule> {
+    STD_MODULES.iter().find(|module| module.name == segment)
+}
+
+/// The `@std/<module>` segment an import declaration spells, when it
+/// selects a module: the at-sigil path's second segment.
+#[must_use]
+pub fn std_module_segment(import: &ds_parse::ImportDecl) -> Option<&str> {
+    if !import.path.at_sign {
+        return None;
+    }
+    import
+        .path
+        .segments
+        .get(1)
+        .map(|segment| segment.name.as_str())
+}
+
+/// The reserved package's module refusals over one merged registration's
+/// trees: an `@std/<module>` import segment the public module table does
+/// not carry refuses naming that segment. A conditional import the
+/// compiler's target excludes contributes nothing. The run path reads
+/// the same table through its import surface; the query front ends build
+/// no surfaces, so they report these beside their resolve diagnostics.
+#[must_use]
+pub fn std_module_refusals<T: std::borrow::Borrow<ds_parse::Ast>>(
+    asts: &[T],
+) -> Vec<ds_diag::Diagnostic> {
+    let mut refusals = Vec::new();
+    for ast in asts {
+        let ast = ast.borrow();
+        for block in &ast.blocks {
+            for item in &block.items {
+                let ds_parse::ItemKind::Import(import) = &item.kind else {
+                    continue;
+                };
+                if !ds_parse::import_cond(import).held() {
+                    continue;
+                }
+                let Some(segment) = std_module_segment(import) else {
+                    continue;
+                };
+                if std_module(segment).is_none() {
+                    refusals.push(ds_check::std_module_refusal(import.path.span, segment));
+                }
+            }
+        }
+    }
+    refusals
+}
+
 /// The default `@std` package's bundle: the manifest (`@std` at the
 /// toolchain's own version, dependency-free) plus the bundle's core
 /// member (the shrunk ambient with the json face composed into it),
@@ -884,6 +978,66 @@ mod tests {
             std_package().to_bytes(),
             package.to_bytes(),
             "two calls build byte-identical bundles"
+        );
+    }
+
+    /// The reserved package's public module table names a composed face
+    /// per row: `io` is the core's world/console face, the migrated faces
+    /// their own file, and no internal member file name is a spelling.
+    #[test]
+    fn the_public_module_table_names_the_composed_faces() {
+        assert_eq!(
+            STD_MODULES
+                .iter()
+                .map(|module| module.name)
+                .collect::<Vec<_>>(),
+            ["io", "json", "codec", "datetime", "error"],
+        );
+        for module in STD_MODULES {
+            assert!(
+                [
+                    AMBIENT_FILE,
+                    JSON_FILE,
+                    CODEC_FILE,
+                    DATETIME_FILE,
+                    ERROR_FILE
+                ]
+                .contains(&module.file),
+                "`{}` names a composed member file",
+                module.name
+            );
+        }
+        assert!(std_module("io").is_some_and(|module| module.file == AMBIENT_FILE));
+        assert!(
+            std_module("ambient").is_none(),
+            "an internal file name is no module spelling"
+        );
+        assert!(std_module("std_members").is_none());
+        assert!(std_module("bodied").is_none());
+        assert!(std_module("csv").is_none());
+    }
+
+    /// The scan refuses exactly the held imports whose module segment the
+    /// table does not carry: `@std/io` binds, a false-conditioned import
+    /// stays out, and an unconditional unknown module refuses naming it.
+    #[test]
+    fn the_module_scan_refuses_an_unknown_segment_naming_it() {
+        let mut files = ds_diag::Files::new();
+        let file = files.add_source(
+            "m.ds",
+            concat!(
+                "import @std/io (println)\n",
+                "import @std/nope (x) if os == \"nostros\"\n",
+                "import @std/csv\n",
+            ),
+        );
+        let ast = ds_parse::parse(&files, file).expect("the source parses");
+        let refusals = std_module_refusals(&[ast]);
+        assert_eq!(refusals.len(), 1, "one held unknown module refuses");
+        assert!(
+            refusals[0].message.contains("`csv` names no public module"),
+            "the refusal names the module: {}",
+            refusals[0].message
         );
     }
 

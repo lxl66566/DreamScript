@@ -237,10 +237,11 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // zero noise — the pure-row helper admits at the comptime fence, and
     // `ds check` never runs the fence
     assert_corpus_clean("comptime_admission.ds", 0);
-    // the three errors are the file's own reject items (the `pub import`
-    // re-export, the `pub impl`, the missing `@std` selection); the tier
-    // spellings and the clean `@std` selection check clean
-    assert_corpus_clean("visibility_surface.ds", 3);
+    // the five errors are the file's own reject items: the `pub import`
+    // re-export, the `pub impl`, the two unknown `@std` modules their
+    // paths name, and the missing `@std` selection; the tier spellings
+    // and the clean `@std` selection check clean
+    assert_corpus_clean("visibility_surface.ds", 5);
     // the nine errors are the file's own reject items (the eight
     // none-typed field spellings and the none-headed application); the
     // two optional spellings construct alike at a field and a case
@@ -293,7 +294,9 @@ fn the_visibility_pair_enforces_the_file_grain() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(out.stdout, [] as [u8; 0]);
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert_eq!(stderr.matches("error[").count(), 4, "{stderr}");
+    // the pair's staged rejections plus the two unknown `@std` module
+    // rows the surface file spells
+    assert_eq!(stderr.matches("error[").count(), 6, "{stderr}");
     assert!(stderr.contains("error[DS4017]: `hidden` is private to its defining file"));
 }
 

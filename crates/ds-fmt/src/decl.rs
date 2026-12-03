@@ -15,20 +15,24 @@
 //!   or tuple case carries no parse-layer slot; the run above a case belongs to its case — the case
 //!   site prints before the payload's field sites, so a field sharing the case's line drops the
 //!   same claim). The run above a one-line member/field list attaches to every entry on the shared
-//!   line, so a doc line another site already printed drops: each doc line prints exactly once.
-//!   Every other interior comment keeps the item-trailing migration.
+//!   line, so a doc line another site already printed drops: each doc line prints exactly once. A
+//!   tag payload field and a fn parameter also carry no parse-layer slot, and their print folds the
+//!   field/parameter list onto the declaration's own line: the formatter recovers those runs by the
+//!   same adjacency and opens the folded print so each run stays above its own field or parameter.
+//!   Hoisting a run above the declaration would hand it to the nearest-run readers as the
+//!   declaration's own doc. Every other interior comment keeps the item-trailing migration.
 
 use ds_diag::Span;
 use ds_parse::{
-    Attribute, EnumCase, EnumDecl, EnumPayload, Expr, FieldDecl, FnDecl, ImplDecl, ImportDecl,
-    Item, ItemKind, LocalDecl, Pattern, PlatformDecl, StructDecl, StructMember, TagDecl, TraitDecl,
-    TraitMember, Trivia, TriviaKind, TypeAliasDecl, Vis,
+    Attribute, EnumCase, EnumDecl, EnumPayload, Expr, FieldDecl, FnDecl, Ident, ImplDecl,
+    ImportDecl, Item, ItemKind, LocalDecl, Param, Pattern, PlatformDecl, StructDecl, StructMember,
+    TagDecl, TraitDecl, TraitMember, Trivia, TriviaKind, Type, TypeAliasDecl, TypeParam, Vis,
 };
 
 use crate::{
     ctx::Ctx,
     expr::{push_indent, write_block, write_expr, write_local},
-    ty::{write_generics, write_params, write_path, write_ty, write_type_ref},
+    ty::{write_generics, write_param, write_params, write_path, write_ty, write_type_ref},
 };
 
 /// The `///` run above an item's declaration when its attributes separate
@@ -42,7 +46,7 @@ pub(crate) fn head_doc(ctx: &Ctx, item: &Item) -> Vec<Trivia> {
     if item.attrs.is_empty() {
         return Vec::new();
     }
-    case_doc_run(ctx, &item.trailing_trivia, decl_start(&item.kind))
+    doc_run_above(ctx, &item.trailing_trivia, decl_start(&item.kind))
 }
 
 /// First source byte of the declaration itself, its attributes excluded.
@@ -72,6 +76,7 @@ pub(crate) fn write_item(
     item: &Item,
     case_docs: &[Vec<Trivia>],
     head_doc: &[Trivia],
+    deep: &[Trivia],
 ) {
     for a in &item.attrs {
         push_indent(out, base);
@@ -86,7 +91,11 @@ pub(crate) fn write_item(
     }
     match &item.kind {
         ItemKind::Import(d) => write_import(ctx, out, base, d),
-        ItemKind::Local(l) => write_top_local(ctx, out, base, l),
+        ItemKind::Local(l) => {
+            let docs = folded_fn(l)
+                .map_or_else(Vec::new, |f| param_docs(ctx, deep, f.params, l.span.start));
+            write_top_local(ctx, out, base, l, &docs);
+        },
         ItemKind::Fn(f) | ItemKind::ExternFn(f) => {
             if matches!(item.kind, ItemKind::ExternFn(_)) {
                 out.push_str("extern ");
@@ -98,14 +107,20 @@ pub(crate) fn write_item(
                     out.push_str("\" ");
                 }
             }
-            write_fn(ctx, out, base, f);
+            write_fn(
+                ctx,
+                out,
+                base,
+                f,
+                &param_docs(ctx, deep, &f.params, f.span.start),
+            );
         },
         ItemKind::Struct(s) => write_struct(ctx, out, base, s),
         ItemKind::Enum(e) => write_enum(ctx, out, base, e, case_docs),
-        ItemKind::Tag(t) => write_tag(ctx, out, t),
+        ItemKind::Tag(t) => write_tag(ctx, out, base, t, &tag_field_docs(ctx, t, deep)),
         ItemKind::TypeAlias(t) => write_type_alias(ctx, out, t),
-        ItemKind::Trait(t) => write_trait(ctx, out, base, t),
-        ItemKind::Impl(i) => write_impl(ctx, out, base, i),
+        ItemKind::Trait(t) => write_trait(ctx, out, base, t, deep),
+        ItemKind::Impl(i) => write_impl(ctx, out, base, i, deep),
         ItemKind::Platform(d) => write_platform(out, d),
     }
 }
@@ -142,11 +157,43 @@ fn write_vis(out: &mut String, vis: Vis) {
 /// item routing renders its statements at top level (the script shape),
 /// since the written `fn main` spelling would change what check and run
 /// do.
-fn write_top_local(ctx: &Ctx, out: &mut String, base: usize, l: &LocalDecl) {
+fn write_top_local(ctx: &Ctx, out: &mut String, base: usize, l: &LocalDecl, docs: &[Vec<Trivia>]) {
     debug_assert!(
         !crate::is_folded_main(l),
         "the folded script entry renders through the script shape, not as a written fn"
     );
+    if let Some(f) = folded_fn(l) {
+        out.push_str("fn ");
+        out.push_str(&f.name.name);
+        write_generics(ctx, out, f.generics);
+        write_signature_params(ctx, out, base, f.params, docs);
+        if let Some(ret) = f.ret {
+            out.push_str(" -> ");
+            write_ty(ctx, out, ret);
+        }
+        out.push(' ');
+        if let Expr::Block(b) = f.body {
+            write_block(ctx, out, base, b);
+        } else {
+            write_expr(ctx, out, base, f.body);
+        }
+        return;
+    }
+    write_local(ctx, out, base, l);
+}
+
+/// The parts of the arrow-less lambda a top-level binding renders as a
+/// written `fn` declaration: one immutable name, no binding annotation.
+struct FoldedFn<'a> {
+    name: &'a Ident,
+    generics: &'a [TypeParam],
+    params: &'a [Param],
+    ret: Option<&'a Type>,
+    body: &'a Expr,
+}
+
+/// The fn spelling a top-level binding carries, when it carries one.
+fn folded_fn(l: &LocalDecl) -> Option<FoldedFn<'_>> {
     if let (
         Pattern::Binding { name, .. },
         false,
@@ -161,23 +208,16 @@ fn write_top_local(ctx: &Ctx, out: &mut String, base: usize, l: &LocalDecl) {
         },
     ) = (&l.pat, l.mutable, &l.ty, &l.init)
     {
-        out.push_str("fn ");
-        out.push_str(&name.name);
-        write_generics(ctx, out, generics);
-        write_params(ctx, out, params);
-        if let Some(ret) = ret {
-            out.push_str(" -> ");
-            write_ty(ctx, out, ret);
-        }
-        out.push(' ');
-        if let Expr::Block(b) = &**body {
-            write_block(ctx, out, base, b);
-        } else {
-            write_expr(ctx, out, base, body);
-        }
-        return;
+        Some(FoldedFn {
+            name,
+            generics,
+            params,
+            ret: ret.as_ref(),
+            body,
+        })
+    } else {
+        None
     }
-    write_local(ctx, out, base, l);
 }
 
 fn write_attr(out: &mut String, a: &Attribute) {
@@ -231,11 +271,11 @@ fn write_import(ctx: &Ctx, out: &mut String, base: usize, d: &ImportDecl) {
     }
 }
 
-pub(crate) fn write_fn(ctx: &Ctx, out: &mut String, base: usize, f: &FnDecl) {
+pub(crate) fn write_fn(ctx: &Ctx, out: &mut String, base: usize, f: &FnDecl, docs: &[Vec<Trivia>]) {
     out.push_str("fn ");
     out.push_str(&f.name.name);
     write_generics(ctx, out, &f.generics);
-    write_params(ctx, out, &f.params);
+    write_signature_params(ctx, out, base, &f.params, docs);
     if let Some(ret) = &f.ret {
         out.push_str(" -> ");
         write_ty(ctx, out, ret);
@@ -244,6 +284,35 @@ pub(crate) fn write_fn(ctx: &Ctx, out: &mut String, base: usize, f: &FnDecl) {
         out.push(' ');
         write_block(ctx, out, base, body);
     }
+}
+
+/// A fn's parameter list: inline when no parameter carries a doc run; opened
+/// with each recovered run above its own parameter when one does. The run
+/// documents the parameter it stood above, never the declaration above the
+/// parentheses.
+fn write_signature_params(
+    ctx: &Ctx,
+    out: &mut String,
+    base: usize,
+    params: &[Param],
+    docs: &[Vec<Trivia>],
+) {
+    if docs.iter().all(Vec::is_empty) {
+        write_params(ctx, out, params);
+        return;
+    }
+    out.push_str("(\n");
+    for (i, (p, doc)) in params.iter().zip(docs).enumerate() {
+        push_doc(ctx, out, base + 1, doc);
+        push_indent(out, base + 1);
+        write_param(ctx, out, p);
+        if i + 1 < params.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    push_indent(out, base);
+    out.push(')');
 }
 
 fn write_struct(ctx: &Ctx, out: &mut String, base: usize, s: &StructDecl) {
@@ -343,9 +412,9 @@ pub(crate) fn enum_case_docs(ctx: &Ctx, e: &EnumDecl, deep: &[Trivia]) -> Vec<Ve
         if c.default
             .is_some_and(|d| ctx.newline_between(d.end, c.name.span.start))
         {
-            run = case_doc_run(ctx, deep, c.span.start);
+            run = doc_run_above(ctx, deep, c.span.start);
         }
-        run.extend(case_doc_run(ctx, deep, c.name.span.start));
+        run.extend(doc_run_above(ctx, deep, c.name.span.start));
         docs.push(run);
     }
     docs
@@ -354,11 +423,22 @@ pub(crate) fn enum_case_docs(ctx: &Ctx, e: &EnumDecl, deep: &[Trivia]) -> Vec<Ve
 /// The contiguous own-line `///` lines ending directly above `anchor`. The
 /// pool holds only the trivia ending before the anchor; comments below it
 /// own nothing below them.
-fn case_doc_run(ctx: &Ctx, deep: &[Trivia], anchor: u32) -> Vec<Trivia> {
+fn doc_run_above(ctx: &Ctx, deep: &[Trivia], anchor: u32) -> Vec<Trivia> {
+    doc_run_after(ctx, deep, anchor, 0)
+}
+
+/// [`doc_run_above`] restricted to lines below `floor`: a recovered run must
+/// sit inside the declaration's own body. A run on the declaration's line or
+/// above it belongs to whatever precedes the declaration — hoisting it into a
+/// member site would duplicate the declaration's own doc.
+fn doc_run_after(ctx: &Ctx, deep: &[Trivia], anchor: u32, floor: u32) -> Vec<Trivia> {
     let above = deep.partition_point(|t| t.span.end <= anchor);
     let mut below = ctx.line_of(anchor);
     let mut run = Vec::new();
     for t in deep[..above].iter().rev() {
+        if ctx.line_of(t.span.end) <= floor {
+            break;
+        }
         if !is_doc_line(ctx, t) || !starts_own_line(ctx, t) || ctx.line_of(t.span.end) + 1 != below
         {
             break;
@@ -389,6 +469,77 @@ fn starts_own_line(ctx: &Ctx, t: &Trivia) -> bool {
     src[line_start..t.span.start as usize].trim().is_empty()
 }
 
+/// The recovered `///` runs for a tag's struct-payload fields, one per field
+/// in field order. A doc-carrying payload opens so each run prints above its
+/// own field; a docless payload folds onto the tag line. A tuple payload
+/// carries no field doc.
+fn tag_field_docs(ctx: &Ctx, t: &TagDecl, deep: &[Trivia]) -> Vec<Vec<Trivia>> {
+    let floor = ctx.line_of(t.span.start);
+    match &t.payload {
+        EnumPayload::Struct(fields) => fields
+            .iter()
+            .map(|f| doc_run_after(ctx, deep, f.span.start, floor))
+            .collect(),
+        EnumPayload::None | EnumPayload::Tuple(_) => Vec::new(),
+    }
+}
+
+/// The recovered `///` runs for a fn's parameters, one per parameter in
+/// parameter order. A doc-carrying parameter list opens so each run prints
+/// above its own parameter; a docless list stays folded. The run must sit
+/// below the declaration's own line, or it is the declaration's doc.
+fn param_docs(ctx: &Ctx, deep: &[Trivia], params: &[Param], decl_start: u32) -> Vec<Vec<Trivia>> {
+    let floor = ctx.line_of(decl_start);
+    params
+        .iter()
+        .map(|p| doc_run_after(ctx, deep, p.span.start, floor))
+        .collect()
+}
+
+/// The parameter list a declaration spells with a folded print: a written
+/// `fn` (the converted top-level binding, an extern, or a trait/impl
+/// member).
+fn folded_params(kind: &ItemKind) -> Option<&[Param]> {
+    match kind {
+        ItemKind::Local(l) => folded_fn(l).map(|f| f.params),
+        ItemKind::Fn(f) | ItemKind::ExternFn(f) => Some(&f.params),
+        _ => None,
+    }
+}
+
+/// Every recovered run's span: these runs print above their own field or
+/// parameter when the print opens, so the item's deep-trivia migration skips
+/// them.
+pub(crate) fn recovered_doc_spans(ctx: &Ctx, item: &Item, deep: &[Trivia]) -> Vec<Span> {
+    let mut spans = Vec::new();
+    let mut add = |runs: Vec<Vec<Trivia>>| {
+        for run in runs {
+            spans.extend(run.iter().map(|t| t.span));
+        }
+    };
+    match &item.kind {
+        ItemKind::Tag(t) => add(tag_field_docs(ctx, t, deep)),
+        ItemKind::Trait(t) => {
+            for m in &t.members {
+                if let TraitMember::Fn(f) = m {
+                    add(param_docs(ctx, deep, &f.params, f.span.start));
+                }
+            }
+        },
+        ItemKind::Impl(i) => {
+            for f in &i.fns {
+                add(param_docs(ctx, deep, &f.params, f.span.start));
+            }
+        },
+        _ => {
+            if let Some(params) = folded_params(&item.kind) {
+                add(param_docs(ctx, deep, params, decl_start(&item.kind)));
+            }
+        },
+    }
+    spans
+}
+
 fn write_struct_member(ctx: &Ctx, out: &mut String, base: usize, m: &StructMember) {
     match m {
         StructMember::Field(f) => write_field(ctx, out, f),
@@ -405,7 +556,7 @@ fn write_field(ctx: &Ctx, out: &mut String, f: &FieldDecl) {
     write_ty(ctx, out, &f.ty);
 }
 
-fn write_supers(ctx: &Ctx, out: &mut String, supers: &[ds_parse::Type]) {
+fn write_supers(ctx: &Ctx, out: &mut String, supers: &[Type]) {
     if supers.is_empty() {
         return;
     }
@@ -502,7 +653,7 @@ fn write_enum_case(ctx: &Ctx, out: &mut String, base: usize, c: &EnumCase) {
     }
 }
 
-fn write_tag(ctx: &Ctx, out: &mut String, t: &TagDecl) {
+fn write_tag(ctx: &Ctx, out: &mut String, base: usize, t: &TagDecl, field_docs: &[Vec<Trivia>]) {
     out.push_str("tag ");
     out.push_str(&t.name.name);
     match &t.payload {
@@ -517,15 +668,35 @@ fn write_tag(ctx: &Ctx, out: &mut String, t: &TagDecl) {
             }
             out.push(')');
         },
+        // The payload folds onto the tag line unless a field carries a doc
+        // run: a folded print has no field site, and hoisting the run above
+        // the tag line would make it the tag's own doc. The opened form keeps
+        // each run above its field, the shape structs print. Payload fields
+        // are comma-only in the grammar, so the opened form keeps commas.
         EnumPayload::Struct(fields) => {
-            out.push_str(" { ");
-            for (i, f) in fields.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+            if field_docs.iter().any(|run| !run.is_empty()) {
+                out.push_str(" {\n");
+                for (i, (f, doc)) in fields.iter().zip(field_docs).enumerate() {
+                    push_doc(ctx, out, base + 1, doc);
+                    push_indent(out, base + 1);
+                    write_field(ctx, out, f);
+                    if i + 1 < fields.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
                 }
-                write_field(ctx, out, f);
+                push_indent(out, base);
+                out.push('}');
+            } else {
+                out.push_str(" { ");
+                for (i, f) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write_field(ctx, out, f);
+                }
+                out.push_str(" }");
             }
-            out.push_str(" }");
         },
     }
 }
@@ -538,7 +709,7 @@ fn write_type_alias(ctx: &Ctx, out: &mut String, t: &TypeAliasDecl) {
     write_ty(ctx, out, &t.ty);
 }
 
-fn write_trait(ctx: &Ctx, out: &mut String, base: usize, t: &TraitDecl) {
+fn write_trait(ctx: &Ctx, out: &mut String, base: usize, t: &TraitDecl, deep: &[Trivia]) {
     out.push_str("trait ");
     out.push_str(&t.name.name);
     write_generics(ctx, out, &t.generics);
@@ -551,16 +722,20 @@ fn write_trait(ctx: &Ctx, out: &mut String, base: usize, t: &TraitDecl) {
     // inline, so only the single-member case could match one_line.
     if ctx.one_line(t.span) && t.members.len() == 1 {
         out.push_str(" { ");
-        write_trait_member(ctx, out, base + 1, &t.members[0]);
+        write_trait_member(ctx, out, base + 1, &t.members[0], &[]);
         out.push_str(" }");
     } else {
         out.push_str(" {\n");
         for m in &t.members {
-            if let TraitMember::Fn(f) = m {
-                push_doc(ctx, out, base + 1, &f.doc);
-            }
+            let docs = match m {
+                TraitMember::Fn(f) => {
+                    push_doc(ctx, out, base + 1, &f.doc);
+                    param_docs(ctx, deep, &f.params, f.span.start)
+                },
+                TraitMember::AssocType { .. } => Vec::new(),
+            };
             push_indent(out, base + 1);
-            write_trait_member(ctx, out, base + 1, m);
+            write_trait_member(ctx, out, base + 1, m, &docs);
             out.push('\n');
         }
         push_indent(out, base);
@@ -568,17 +743,23 @@ fn write_trait(ctx: &Ctx, out: &mut String, base: usize, t: &TraitDecl) {
     }
 }
 
-fn write_trait_member(ctx: &Ctx, out: &mut String, base: usize, m: &TraitMember) {
+fn write_trait_member(
+    ctx: &Ctx,
+    out: &mut String,
+    base: usize,
+    m: &TraitMember,
+    docs: &[Vec<Trivia>],
+) {
     match m {
         TraitMember::AssocType { name, .. } => {
             out.push_str("type ");
             out.push_str(&name.name);
         },
-        TraitMember::Fn(f) => write_fn(ctx, out, base, f),
+        TraitMember::Fn(f) => write_fn(ctx, out, base, f, docs),
     }
 }
 
-fn write_impl(ctx: &Ctx, out: &mut String, base: usize, i: &ImplDecl) {
+fn write_impl(ctx: &Ctx, out: &mut String, base: usize, i: &ImplDecl, deep: &[Trivia]) {
     out.push_str("impl");
     write_generics(ctx, out, &i.generics);
     out.push(' ');
@@ -597,14 +778,20 @@ fn write_impl(ctx: &Ctx, out: &mut String, base: usize, i: &ImplDecl) {
     }
     if ctx.one_line(i.span) && i.fns.len() == 1 {
         out.push_str(" { ");
-        write_fn(ctx, out, base + 1, &i.fns[0]);
+        write_fn(ctx, out, base + 1, &i.fns[0], &[]);
         out.push_str(" }");
     } else {
         out.push_str(" {\n");
         for f in &i.fns {
             push_doc(ctx, out, base + 1, &f.doc);
             push_indent(out, base + 1);
-            write_fn(ctx, out, base + 1, f);
+            write_fn(
+                ctx,
+                out,
+                base + 1,
+                f,
+                &param_docs(ctx, deep, &f.params, f.span.start),
+            );
             out.push('\n');
         }
         push_indent(out, base);

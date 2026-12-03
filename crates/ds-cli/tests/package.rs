@@ -6684,15 +6684,15 @@ fn a_declared_std_dep_compiles_over_the_shrunk_core() {
 
 /// The bare-specifier switch: a manifest-free script's implicit
 /// resolution composes the merged ambient — the default bundle resolves
-/// ahead of the compile and the script's selections bind the ambient's
-/// own defs — so the migrated type shapes construct and read end to end
-/// over a plain script (the alias annotating a map construction, the
-/// optional-field record constructing and reading through the presence
-/// tag), the ambient const `urls` keeps the honest value-side boundary
-/// (the name resolves bare, a value use refusing at lowering),
-/// the opaque name binds while its value uses keep the local spelling's
-/// lowering refusal, the @std path segments are real member selectors (a
-/// segment the bundle does not carry refusing), the warm run serves root
+/// ahead of the compile — so the migrated type shapes construct and read
+/// end to end over a plain script (the alias annotating a map
+/// construction, the optional-field record constructing and reading
+/// through the presence tag), the ambient const `urls` keeps the honest
+/// value-side boundary (the name resolves bare, a value use refusing at
+/// lowering), the opaque name binds while its value uses keep the local
+/// spelling's lowering refusal, an `@std` import's member segment names
+/// a public module of the reserved package while its selection validates
+/// against the compile's own namespace, the warm run serves root
 /// and dep artifacts from the cache byte-identically, and the built
 /// artifact records `@std` at the bundle's member identity — the
 /// composed fold the declaring-graph writer records too.
@@ -6769,8 +6769,10 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
         "the refusal is the local spelling's own (stderr: {err})"
     );
 
-    // the @std path segments are real member selectors over the bundle:
-    // a segment naming no member file refuses at the import
+    // the merged reading's member segment names a public module of the
+    // reserved package: `@std/csv` names none, so the import refuses
+    // beside the selection the compile's own namespace does not export —
+    // the answer `ds check` gives the same bytes
     let seg = script_dir.join("seg.ds");
     fs::write(
         &seg,
@@ -6782,11 +6784,12 @@ fn a_plain_script_resolves_std_through_the_implicit_graph() {
         "--print-result",
         seg.to_str().expect("temp path is UTF-8"),
     ]);
-    assert!(!ok, "the phantom member segment refuses");
+    assert!(!ok, "the unknown module refuses");
     assert_eq!(out, "");
     assert!(
-        err.contains("`csv` names no member of the linked package"),
-        "the refusal names the member segment: {err}"
+        err.contains("`csv` names no public module of the reserved `@std` package")
+            && err.contains("`split` names no definition the imported surface exports"),
+        "the refusal names the module and the selection: {err}"
     );
 
     // the built artifact records @std at the bundle's member identity —
@@ -6968,6 +6971,17 @@ fn the_std_linked_surface_tiers_refuse() {
                 "}\n",
             ),
             "names no member of the linked package",
+        ),
+        (
+            "member-selector",
+            concat!(
+                "import @std/io (println)\n",
+                "\n",
+                "fn main() -> int {\n",
+                "7\n",
+                "}\n",
+            ),
+            "`io` names no member of the linked package",
         ),
     ] {
         let root = write_root(&work, &manifest, source);

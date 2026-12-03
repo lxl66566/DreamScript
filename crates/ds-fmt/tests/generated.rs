@@ -62,6 +62,13 @@ const DECLS: &[&str] = &[
     // recovered placement beside the field's own slot through every gate.
     "enum shape {\n/// Center and radius.\npoint {\n/// x\nx: int,\ny: int\n}\nnone\n}",
     "trait animal {\n  fn speak(self) -> string\n  type food\n}",
+    // A tag payload field and a fn parameter carry no doc slot and the
+    // folded print has no per-field/parameter site: a doc-carrying payload
+    // or signature opens and the sweep covers the recovered placement
+    // through every gate.
+    "tag t {\n/// the a field\na: int,\n/// the b field\nb: int\n}",
+    "fn f(\n/// the a param\na: int,\n/// the b param\nb: int\n) -> int { a }",
+    "trait animal {\n  fn speak(\n    /// the name\n    name: string\n  ) -> string\n}",
     "impl json_val for int {\n  fn to_json(self) -> string { \"\" }\n}",
     "impl[t: json_val] json_val for list<t> {\n  fn to_json(self) -> string { \"\" }\n}",
     "extern fn open(path: *const c.char) -> int",

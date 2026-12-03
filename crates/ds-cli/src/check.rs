@@ -131,6 +131,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     let mut reports = Vec::new();
     // Per-file item stages: the corpus scoping, `None` for plain files.
     let mut scopes: Vec<Option<Vec<corpus::ItemStage>>> = Vec::with_capacity(files.len());
+    let mut asts: Vec<std::sync::Arc<ds_parse::Ast>> = Vec::with_capacity(files.len());
     for &file in &files {
         let parse = query(db.get::<ParseFile>(file), "parse")?;
         reports.extend(parse.diagnostics.iter().map(|diag| Report {
@@ -138,12 +139,22 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
             // Syntax errors always gate: no stage owns broken syntax.
             fatal: true,
         }));
+        if let Some(ast) = &parse.ast {
+            asts.push(std::sync::Arc::clone(ast));
+        }
         scopes.push(
             parse
                 .ast
                 .as_deref()
                 .and_then(|ast| corpus::item_stages(&parse.source, ast)),
         );
+    }
+    // The reserved package's module vocabulary: a `@std/<module>` import
+    // segment naming no public module refuses at the import, the same rule
+    // the run path's import surfaces apply.
+    for diag in ds_stdlib::std_module_refusals(&asts) {
+        let fatal = !exempt(&scopes, &diag);
+        reports.push(Report { diag, fatal });
     }
 
     let resolved = query(db.get::<Resolve>(PackageId::new(0)), "resolve")?;

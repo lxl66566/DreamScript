@@ -422,6 +422,9 @@ impl Session {
         let mut reports = Vec::new();
         let parse = query(self.db.get::<ParseFile>(self.file), "parse")?;
         reports.extend(parse.diagnostics.iter().cloned());
+        if let Some(ast) = &parse.ast {
+            reports.extend(ds_stdlib::std_module_refusals(std::slice::from_ref(ast)));
+        }
         let resolved = query(self.db.get::<Resolve>(PackageId::new(0)), "resolve")?;
         reports.extend(
             resolved

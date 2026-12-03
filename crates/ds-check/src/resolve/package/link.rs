@@ -51,6 +51,9 @@ impl Package {
                                 .with_primary(imp.path.span, "no such member"),
                             );
                         },
+                        ImportSurface::NoSuchModule { module } => {
+                            diags.push(crate::import::std_module_refusal(imp.path.span, module));
+                        },
                         ImportSurface::Merged { member } => {
                             if let Some(alias) = &imp.alias {
                                 self.bind_module_alias(

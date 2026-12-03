@@ -1295,22 +1295,27 @@ impl Graph {
 
     /// The import surfaces one compile's trees bind through: one
     /// [`ImportSurface`] per import declaration the graph serves, keyed
-    /// by the declaration's span. `@std` keeps the merged-ambient
-    /// reading (its selections validate against the compile unit's
-    /// merged namespace, the ambient's own behavior); a linked
-    /// package's import serves the named members' exported entries with
-    /// the link position a call lowering addresses — the positions the
-    /// dep-list writer records, so both derive from the same
-    /// first-occurrence walk. A `pub import` re-export's origin package
-    /// joins the same walk after the source's own names, so a transitive
-    /// entry's FuncRef addresses the origin's dep slot; the recorded
-    /// order rides the graph for the dep-list writer to reuse. An import
-    /// nothing links gains no entry and stays declarative.
+    /// by the declaration's span. `@std` follows the ambient `shape` the
+    /// compile registers: the shrunk core binds its selections through
+    /// the linked surface (the declarations the core lacks), every
+    /// merged registration keeps the merged-ambient reading (its
+    /// selections validate against the compile unit's merged namespace,
+    /// the ambient's own behavior, and the `@std/<module>` segment must
+    /// name a public module of the reserved package). A linked package's
+    /// import serves the named members' exported entries with the link
+    /// position a call lowering addresses — the positions the dep-list
+    /// writer records, so both derive from the same first-occurrence
+    /// walk. A `pub import` re-export's origin package joins the same
+    /// walk after the source's own names, so a transitive entry's FuncRef
+    /// addresses the origin's dep slot; the recorded order rides the
+    /// graph for the dep-list writer to reuse. An import nothing links
+    /// gains no entry and stays declarative.
     pub(crate) fn surfaces(
         &self,
         files: &mut Files,
         asts: &[std::sync::Arc<ds_parse::Ast>],
         ambient_files: usize,
+        shape: ds_stdlib::AmbientShape,
         dep_dsi: Option<&crate::run_cache::RunCache>,
     ) -> Result<ImportGraph> {
         let mut imports = ImportGraph::new();
@@ -1354,6 +1359,7 @@ impl Graph {
                         &mut positions,
                         &mut order,
                         ambient_files,
+                        shape,
                         dep_dsi,
                     )?;
                     imports.add(import.span, surface);
@@ -1405,16 +1411,17 @@ impl Graph {
         Ok(imports)
     }
 
-    /// One import declaration's surface: a graph that resolved the `@std`
-    /// package serves its linked members (the ambient core member plus
-    /// the migrated members' own source — the declarations a declaring
-    /// graph's shrunk ambient lacks, binding through the linked surface),
-    /// otherwise `@std` keeps the merged-ambient reading (the compile
-    /// unit's ambient namespace serves, no graph link), and every other
-    /// name serves its linked package's selected members — no
-    /// entry-shaped [`ImportSurface`] for an import nothing serves, the
-    /// `NoSuchMember` variant the linked package that lacks the named
-    /// member, so the refusal names the selector. A re-exported entry
+    /// One import declaration's surface: a compile registering the shrunk
+    /// core over a graph that resolved the `@std` package serves its
+    /// linked members (the ambient core member plus the migrated members'
+    /// own source — the declarations the shrunk ambient lacks, binding
+    /// through the linked surface), otherwise `@std` keeps the
+    /// merged-ambient reading (the compile unit's ambient namespace
+    /// serves, no graph link), and every other name serves its linked
+    /// package's selected members — no entry-shaped [`ImportSurface`] for
+    /// an import nothing serves, the `NoSuchMember` variant the linked
+    /// package that lacks the named member, so the refusal names the
+    /// selector. A re-exported entry
     /// (`pub import` upstream) binds its ORIGIN package's position —
     /// assigned here in first-occurrence order after the source's own
     /// names — so the call lowering addresses the module whose table
@@ -1426,13 +1433,29 @@ impl Graph {
         positions: &mut HashMap<String, u32>,
         order: &mut Vec<String>,
         ambient_files: usize,
+        shape: ds_stdlib::AmbientShape,
         dep_dsi: Option<&crate::run_cache::RunCache>,
     ) -> Result<ImportSurface> {
         let name = source::import_link_name(import);
-        if name == ds_stdlib::STD_PACKAGE_NAME && !self.declares_std() {
+        // The merged registration binds the compile's own names, so a
+        // selection there validates against that namespace: linking the
+        // reserved package off a graph that resolved it would demand the
+        // shrunk core the compile never registers and refuse every
+        // `@std/<member>` spelling. The module segment still names a
+        // public module of the reserved package, so an unknown segment
+        // refuses at the import.
+        let std_linked = shape == ds_stdlib::AmbientShape::Core && self.declares_std();
+        if name == ds_stdlib::STD_PACKAGE_NAME && !std_linked {
             if ambient_files == 0 {
                 return Ok(ImportSurface::NoSuchMember {
                     member: "std".into(),
+                });
+            }
+            if let Some(segment) = ds_stdlib::std_module_segment(import)
+                && ds_stdlib::std_module(segment).is_none()
+            {
+                return Ok(ImportSurface::NoSuchModule {
+                    module: segment.to_owned(),
                 });
             }
             return Ok(ImportSurface::Merged {

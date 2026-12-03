@@ -50,7 +50,12 @@
 //! attached doc run (the parse layer's `doc` slot) prints immediately above
 //! its member at the member's indent. A bare or tuple enum case carries no parse-layer slot, so
 //! the formatter recovers its `///` run from the item's deep trivia by the same rule and prints
-//! it above its case line. The run above a one-line member/field list attaches to every entry
+//! it above its case line. A tag's struct-payload field and a fn parameter carry no slot either,
+//! and their print folds the field/parameter list onto the declaration line: the recovered runs
+//! open that print so each stays above its own field or parameter. Hoisting a run above the
+//! declaration would make the nearest-run readers (`ds doc`, the LSP hover) read it as the
+//! declaration's own doc. The run above a
+//! one-line member/field list attaches to every entry
 //! on the shared line, and a payload field sharing its case's line lets both the case recovery
 //! and the field slot claim the run — each doc line prints exactly once, at the first site that
 //! claims it. A `///` run between an item's attributes and its declaration belongs to the item:
@@ -430,9 +435,20 @@ fn render_item(
         _ => Vec::new(),
     };
     let head_doc = decl::head_doc(ctx, item);
+    // Runs a folded print has no site for (tag payload fields, fn params)
+    // print above their declaration line; the tail skips exactly these.
+    let folded = decl::recovered_doc_spans(ctx, item, &item.trailing_trivia);
     stream.begin(ctx, out, item.span.start);
     let at = out.len();
-    decl::write_item(ctx, out, 0, item, &case_docs, &head_doc);
+    decl::write_item(
+        ctx,
+        out,
+        0,
+        item,
+        &case_docs,
+        &head_doc,
+        &item.trailing_trivia,
+    );
     let tail = tail_run(
         ctx,
         item.trailing_trivia
@@ -440,6 +456,7 @@ fn render_item(
             .filter(|t| {
                 !decl::is_member_doc(&item.kind, t.span)
                     && !case_docs.iter().flatten().any(|d| d.span == t.span)
+                    && !folded.contains(&t.span)
                     && !head_doc.iter().any(|d| d.span == t.span)
             })
             .chain(extra.iter().copied()),

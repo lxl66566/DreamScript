@@ -164,7 +164,7 @@ pub(crate) fn write_params(ctx: &Ctx, out: &mut String, params: &[Param]) {
     out.push(')');
 }
 
-fn write_param(ctx: &Ctx, out: &mut String, p: &Param) {
+pub(crate) fn write_param(ctx: &Ctx, out: &mut String, p: &Param) {
     if let ds_parse::ParamMode::Mut(_)
     | ds_parse::ParamMode::Consume(_)
     | ds_parse::ParamMode::Comptime(_) = p.mode

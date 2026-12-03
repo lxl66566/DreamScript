@@ -29,6 +29,24 @@ pub enum ImportSurface {
         /// The offending member segment, for the diagnostic's wording.
         member: String,
     },
+    /// The path names no public module of the reserved `@std` package:
+    /// every selection refuses naming the segment.
+    NoSuchModule {
+        /// The offending module segment, for the diagnostic's wording.
+        module: String,
+    },
+}
+
+/// The DS4019 refusal one `@std/<module>` import path naming no public
+/// module of the reserved package reports: the one wording the link
+/// pass and the query front ends' registration checks emit.
+#[must_use]
+pub fn std_module_refusal(span: Span, module: &str) -> ds_diag::Diagnostic {
+    ds_diag::Diagnostic::error(
+        ds_diag::ErrorCode::ImportNameMissing,
+        format!("`{module}` names no public module of the reserved `@std` package"),
+    )
+    .with_primary(span, "no such module")
 }
 
 /// One linked member's exported surface.

@@ -807,7 +807,7 @@ fn compile_text(
     // linked members' texts after the sources, so the surfaces' spans
     // name this compile's own registry.
     let imports = graph
-        .map(|graph| graph.surfaces(&mut files, &asts, ambient_files, dep_dsi))
+        .map(|graph| graph.surfaces(&mut files, &asts, ambient_files, shape, dep_dsi))
         .transpose()?;
     // Two serve tiers, each a pure cache with the fresh compute as the
     // canonical fallback: the user cache's composed prefix first — the
