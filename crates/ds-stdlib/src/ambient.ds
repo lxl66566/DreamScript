@@ -978,16 +978,25 @@ pub struct list[t]
 pub struct map[k, v]
 // The bounded channel: the one
 // inter-fiber shared-state vocabulary — no lock, mutex or atomic ever
-// enters the language. One opaque word behind one heap object on the
-// creating fiber's store (the one owning heap): the word copies into a
-// spawned child's captures exactly a list word's, `send` deposits one
+// enters the language. A shared object: one opaque word naming one heap
+// object on the creating fiber's store (the one owning heap), its
+// payload living behind that object and never in the handle's own word,
+// so the handle copies whatever payload class `t` carries — a
+// `chan[handle]` capture copies like `chan[int]`'s, where a
+// `list[handle]` capture moves a value container. `send` deposits one
 // payload element — its whole word span at the buffer's element stride,
-// a scalar or reference word or a pure-word record, tuple, or union
-// member span — parking the sender on a full buffer, `recv` takes the
-// head parking the receiver on empty, and a payload crossing fibers
-// transfers one count per reference word through the claim ledger. A
-// deinit-carrying payload refuses at the send (the buffer's edge
-// retention owns counts, never claims), and a channel every fiber has
+// a scalar or reference word or a multi-word record, tuple, or union
+// member span — parking the sender on a full buffer; `recv` takes the
+// head, parking the receiver on empty, and each reference word's
+// buffered edge count becomes the receiving fiber's claim through the
+// ledger transfer (no count mutation). A deinit-carrying (`~Copyable`)
+// payload is an ordinary send: the staging spends its claim and stages
+// one hook fact (the hook's function-table index beside a stamp word
+// trailing the span), which fires exactly once at whichever door ends
+// the wait — delivery, at the receiving binding's death; a
+// never-delivered buffered element, at the channel's own death; a cut
+// or deadline-cut parked sender, at the wait's loss — while the
+// buffer's edge retention owns counts alone. A channel every fiber has
 // parked on is the honest deadlock: no sender, no answer.
 /// The bounded channel between fibers: send parks on a full
 /// buffer, recv on empty.
@@ -1002,11 +1011,13 @@ pub struct chan[t]
 // so the handle keeps scalar provenance through every value position),
 // `remove` tombstones the slot onto the free list with the generation
 // bumping at the removal, and a stale handle — any copy taken before it
-// — traps deterministically instead of naming the reused element. Elements stage one word (a scalar or reference
-// word; a multi-word record or a deinit-carrying value refuses at the
-// insert's staging), and a reference element is a counted share: the
-// arena's store owns one edge count per element, released at the
-// remove or the arena's death. The hand-rolled handle-plus-table
+// — traps deterministically instead of naming the reused element.
+// Elements stage their whole word span in the slot (a scalar or
+// reference word, or a multi-word record or union span); each
+// reference word is a counted share the arena's store owns, released
+// at the remove or the arena's death; and a deinit-carrying element
+// arms the slot's own hook fact, fired once at the removal, the slot's
+// reuse or the arena's death. The hand-rolled handle-plus-table
 // alternative stays observable beside it — the bypass tax the
 // generational-reference trigger measures against this vocabulary.
 /// The handle-addressed slot array: insert answers a packed
@@ -1038,10 +1049,12 @@ pub struct ref[t]
 // the container as a hook fact — code identity beside the container's
 // counts, no ledger row — fired at the container's own death, the
 // store's replaced value, or the take's move-out, while the member
-// reads borrow; a guarded union member keeps its refusal (the fact
-// carries one flat span and no tag guard). A declaration spelling its
-// recursion through `box` lays out, where the same recursion without it
-// keeps the cyclic-field refusal.
+// reads borrow; a guarded union member rides the guarded stamp (one
+// packed tag word per union nesting level), its member arm firing at
+// the doors and either error arm nothing, while a flat claim narrower
+// than the payload's whole span refuses at the mint. A declaration
+// spelling its recursion through `box` lays out, where the same
+// recursion without it keeps the cyclic-field refusal.
 /// The owning container for one heap-held value.
 pub struct box[t]
 
@@ -1262,8 +1275,10 @@ extern fn chan_recv[t] (ch: chan[t]) -> t
 // The deadline twins behind the member spellings above: the winner
 // rides the ok discriminant, the deadline-cut loser the `timed_out`
 // class span, so the union re-spans at the call exactly the timer
-// race's. A wider element answer refuses at the seam's one-word
-// adoption (the timer race's own boundary).
+// race's. A wider element rides the same whole-span adoption: the
+// deadline send stages the element's whole span and the deadline recv
+// answers it under the ok discriminant, the buffered read and the win
+// door alike.
 extern fn chan_send_deadline[t] (ch: chan[t], nanos: int, move x: t) -> () | io_err::timed_out
 extern fn chan_recv_deadline[t] (ch: chan[t], nanos: int) -> t | io_err::timed_out
 // The arena's native face: the construction is the type application

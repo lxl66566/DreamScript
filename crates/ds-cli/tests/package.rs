@@ -8505,6 +8505,271 @@ fn the_lifted_row_answers_identically_at_both_ambient_readings() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// A middle package's inherent row over an ambient-shared head answers
+/// at its consumer: no import binds `string_view` (every compile
+/// composes the ambient's own declaration), so the row keys on that
+/// leading declaration rather than a foreign entry, and the consumer's
+/// dot call dispatches the middle package's body exactly like a
+/// link-bound owner's. Both ambient readings answer byte for byte, and
+/// the same row serves the declaring package's own call sites.
+#[test]
+fn a_middle_package_row_over_a_shared_head_answers_at_the_consumer() {
+    let work = temp_dir("inherent-shared-mid");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &[],
+        concat!(
+            "impl string_view {\n",
+            "  fn label(self) -> string {\n",
+            "    self.text()\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "pub fn mid(v: string_view) -> string {\n",
+            "  v.label()\n",
+            "}\n",
+        ),
+    );
+    let app = concat!(
+        "import @mid (mid)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  const v = string_view { s: \"hey\", start: 0, end: 2 }\n",
+        "  println(\"${mid(v)} ${v.label()}\")\n",
+        "}\n",
+    );
+    let run = |root: PathBuf, manifest: String| {
+        write_pkg(&root, &manifest, &[("app.ds", app)]);
+        let entry = root.join("app.ds");
+        let entry = entry.to_str().expect("temp path is UTF-8").to_owned();
+        ds_env(&cache, None, &["run", "--print-result", &entry])
+    };
+    let (_package, std_id, ver) = std_package_facts();
+    let mut declaring = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@std = {{ ver = \"{ver}\", hash = \
+         \"blake3:{std_id}\" }}\n"
+    );
+    let _ = write!(declaring, "\n[deps.@mid]\npath = \"../mid\"\n");
+    let (declaring_ok, declaring_out, declaring_err) = run(work.join("root-declaring"), declaring);
+    assert!(
+        declaring_ok,
+        "the declaring reading answers (stderr: {declaring_err})"
+    );
+    let (merged_ok, merged_out, merged_err) =
+        run(work.join("root-merged"), layer_root_manifest(&["@mid"]));
+    assert!(
+        merged_ok,
+        "the merged reading answers (stderr: {merged_err})"
+    );
+    assert_eq!(
+        declaring_out, "he he\n",
+        "the middle package's row serves at the consumer and at its own body"
+    );
+    assert_eq!(
+        merged_out, declaring_out,
+        "the two readings answer byte for byte"
+    );
+    assert!(
+        !declaring_err.contains("DS2052") && !merged_err.contains("DS2052"),
+        "the shared head carries no owner row to shadow: {declaring_err} / {merged_err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A middle package's inherent row over an enum-shaped ambient-shared
+/// head answers at its consumer: `json` names the union of its case
+/// atoms, so the impl's receiver is that whole union rather than one
+/// atom, and the row crosses on the same leading declaration the struct
+/// head's does. The crossed body dispatches over the consumer's own
+/// tagged value, and both ambient readings answer byte for byte.
+#[test]
+fn a_middle_package_row_over_an_enum_shared_head_answers_at_the_consumer() {
+    let work = temp_dir("inherent-shared-enum");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &[],
+        concat!(
+            "impl json {\n",
+            "  fn label(self) -> string {\n",
+            "    \"json\"\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "pub fn mid(v: json) -> string {\n",
+            "  v.label()\n",
+            "}\n",
+        ),
+    );
+    let app = concat!(
+        "import @mid (mid)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  const v: json = json::json_int(value: 1)\n",
+        "  println(\"${mid(v)} ${v.label()}\")\n",
+        "}\n",
+    );
+    let run = |root: PathBuf, manifest: String| {
+        write_pkg(&root, &manifest, &[("app.ds", app)]);
+        let entry = root.join("app.ds");
+        let entry = entry.to_str().expect("temp path is UTF-8").to_owned();
+        ds_env(&cache, None, &["run", "--print-result", &entry])
+    };
+    let (_package, std_id, ver) = std_package_facts();
+    let mut declaring = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@std = {{ ver = \"{ver}\", hash = \
+         \"blake3:{std_id}\" }}\n"
+    );
+    let _ = write!(declaring, "\n[deps.@mid]\npath = \"../mid\"\n");
+    let (declaring_ok, declaring_out, declaring_err) = run(work.join("root-declaring"), declaring);
+    assert!(
+        declaring_ok,
+        "the declaring reading answers (stderr: {declaring_err})"
+    );
+    let (merged_ok, merged_out, merged_err) =
+        run(work.join("root-merged"), layer_root_manifest(&["@mid"]));
+    assert!(
+        merged_ok,
+        "the merged reading answers (stderr: {merged_err})"
+    );
+    assert_eq!(
+        declaring_out, "json json\n",
+        "the middle package's row serves at the consumer and at its own body"
+    );
+    assert_eq!(
+        merged_out, declaring_out,
+        "the two readings answer byte for byte"
+    );
+    assert!(
+        !declaring_err.contains("DS2052") && !merged_err.contains("DS2052"),
+        "the shared head carries no owner row to shadow: {declaring_err} / {merged_err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The enum head's acceptance keeps refusing receivers the owner does
+/// not name: a union carrying an atom beside the cases refuses at the
+/// dot, exactly as a narrowed case value does — a case stages its
+/// payload alone while the member's receiver region is the whole
+/// tag-bearing enum.
+#[test]
+fn an_enum_shared_head_refuses_receivers_beside_the_owner() {
+    let work = temp_dir("inherent-shared-enum-neg");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    write_layer_pkg(
+        &work,
+        "@mid",
+        &[],
+        concat!(
+            "impl json {\n",
+            "  fn label(self) -> string {\n",
+            "    \"json\"\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "pub fn mid(v: json) -> string {\n",
+            "  v.label()\n",
+            "}\n",
+        ),
+    );
+    let root = work.join("root");
+    let manifest = layer_root_manifest(&["@mid"]);
+    let run = |source: &str| {
+        write_pkg(&root, &manifest, &[("app.ds", source)]);
+        let entry = root.join("app.ds");
+        let entry = entry.to_str().expect("temp path is UTF-8").to_owned();
+        ds_env(&cache, None, &["run", "--print-result", &entry])
+    };
+    let (beside_ok, _, beside_err) = run(concat!(
+        "import @mid (mid)\n",
+        "\n",
+        "fn beside(v: json | string) -> string {\n",
+        "  v.label()\n",
+        "}\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  const v: json = json::json_int(value: 1)\n",
+        "  println(beside(v))\n",
+        "}\n",
+    ));
+    assert!(
+        !beside_ok,
+        "a union carrying an atom beside the cases refuses (stderr: {beside_err})"
+    );
+    assert!(
+        beside_err.contains("DS2013") && beside_err.contains("accepts receiver"),
+        "the refusal is the no-accepting-owner class: {beside_err}"
+    );
+    let (narrow_ok, _, narrow_err) = run(concat!(
+        "import @mid (mid)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  const v = json::json_int(value: 1)\n",
+        "  println(v.label())\n",
+        "}\n",
+    ));
+    assert!(
+        !narrow_ok,
+        "a case-typed receiver refuses (stderr: {narrow_err})"
+    );
+    assert!(
+        narrow_err.contains("DS2013") && narrow_err.contains("receiver `json_int`"),
+        "the narrowed case is not the owner's whole receiver: {narrow_err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// Two middle packages spelling one member of an ambient-shared head
+/// refuse the link naming both `name@version`: no owner origin exists
+/// to separate the rows, so the DS2048 tie answers exactly as it does
+/// over a linked owner.
+#[test]
+fn two_middle_packages_over_a_shared_head_refuse_naming_both() {
+    let work = temp_dir("inherent-shared-tie");
+    let cache = work.join("cache");
+    fs::create_dir_all(&cache).expect("the private cache creates");
+    for (name, body) in [("@exta", "\"a\""), ("@extb", "\"b\"")] {
+        let member =
+            format!("impl string_view {{\n  fn tie(self) -> string {{\n    {body}\n  }}\n}}\n");
+        write_layer_pkg(&work, name, &[], &member);
+    }
+    let root = work.join("root");
+    write_pkg(&root, &layer_root_manifest(&["@exta", "@extb"]), &[(
+        "app.ds",
+        concat!(
+            "import @exta\n",
+            "import @extb\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  const v = string_view { s: \"hey\", start: 0, end: 2 }\n",
+            "  println(v.tie())\n",
+            "}\n",
+        ),
+    )]);
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds_env(&cache, None, &["run", "--print-result", entry]);
+    assert!(
+        !ok,
+        "two middle rows over one shared member refuse the link (stderr: {err})"
+    );
+    assert!(
+        err.contains("DS2048") && err.contains("@exta@1.0.0") && err.contains("@extb@1.0.0"),
+        "the refusal is the layer conflict naming both packages: {err}"
+    );
+    assert!(
+        err.contains("impl member `tie` of `string_view`"),
+        "the refusal names the member and the shared owner: {err}"
+    );
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 /// The internal-exercise check: a shadowed impl whose declaring
 /// package statically dispatches its own head (its linked artifact
 /// baked a statically-resolved instance word naming it) refuses the

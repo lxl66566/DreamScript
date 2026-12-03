@@ -343,13 +343,17 @@ impl Bodies<'_> {
         })
     }
 
-    /// Whether an inherent impl's owner accepts the receiver: every
-    /// member of the receiver's type must be the owner's atom or an
-    /// application of it (a generic impl's constructor). The receiver is
-    /// contained in what the owner covers — the instance check's inherent
-    /// mirror, never the converse — so a union receiver narrows first and
-    /// a receiver the owner does not cover reports at the dot. An owner
-    /// naming no declared atom (an alias, a union target) accepts nothing.
+    /// Whether an inherent impl's owner accepts the receiver: the
+    /// receiver's solved set must be the one the written impl head names.
+    /// A struct or tag owner names its own atom, a generic owner every
+    /// application of its constructor, and a non-generic enum the whole
+    /// union of its case atoms — the type its own `Self` rides, so a
+    /// narrowed case stays refused (a case value stages its payload
+    /// alone, while the body's receiver region carries the enum's own
+    /// tags, and a crossed member row carries no callee type to widen
+    /// from). A union receiver carrying anything beside the owner
+    /// reports at the dot. An owner naming no declared atom (an alias, a
+    /// union target) accepts nothing.
     pub(in crate::type_of) fn inherent_accepts(&self, target: &str, recv: Ty) -> bool {
         let Some(def) = self
             .package
@@ -358,10 +362,14 @@ impl Bodies<'_> {
         else {
             return false;
         };
+        let universe = &self.decls.universe;
+        if let Some(mut cases) = self.decls.enum_case_atoms(self.package, def) {
+            cases.sort_unstable();
+            return universe.members(recv) == cases.as_slice();
+        }
         let Some(&owner) = self.decls.atoms.get(&def) else {
             return false;
         };
-        let universe = &self.decls.universe;
         universe.members(recv).iter().all(|&member| {
             member == owner
                 || matches!(

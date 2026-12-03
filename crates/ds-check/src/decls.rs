@@ -465,6 +465,29 @@ impl Decls {
     pub fn foreign_type(&self, name: &str) -> Option<DefId> {
         self.foreign_type_names.get(name).copied()
     }
+
+    /// The case atoms a non-generic enum's name denotes: the union the
+    /// written name converts to (`enum_case_union`'s own read), so a
+    /// receiver of that type spells these atoms. `None` marks every
+    /// other owner shape (a struct or tag atom, a generic enum's opaque
+    /// case signatures, an alias), which the receiver-coverage checks
+    /// read their own way.
+    #[must_use]
+    pub fn enum_case_atoms(&self, package: &Package, def: DefId) -> Option<Vec<TypeId>> {
+        let shape = self.enums.get(&def)?;
+        if !shape.params.is_empty() {
+            return None;
+        }
+        shape
+            .cases
+            .iter()
+            .map(|(name, ..)| {
+                case_def_for_use(package, self, name)
+                    .or_else(|| self.foreign_type(name))
+                    .and_then(|case| self.atoms.get(&case).copied())
+            })
+            .collect()
+    }
 }
 
 /// Where one import-bound function's call site points: the linked

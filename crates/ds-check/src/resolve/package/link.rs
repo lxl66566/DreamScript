@@ -186,21 +186,38 @@ impl Package {
     /// in at this compile: the owner's origin row when the owner's
     /// foreign entry names the fact's own link, a third-party row
     /// (carrying the owner's origin link the layering reads) when the
-    /// entry names another package, and the ambient-shared record when
+    /// entry names another package, and the ambient-shared layer when
     /// the owner is this compile's own ambient declaration. `None`
     /// when the owner's name binds nowhere — the row never admits.
     fn inherent_layer(&self, fact: &crate::import::InherentFact) -> Option<InherentLayer> {
-        let &def = self.foreign_type_defs.get(&fact.target)?;
+        let (def, shared) = self.inherent_owner(&fact.target)?;
         match self.foreign().get(&def) {
             Some(entry) if entry.link == fact.link => Some(InherentLayer::Origin),
             Some(entry) => Some(InherentLayer::ThirdParty {
                 owner_link: entry.link,
             }),
-            None if self.foreign_type_shared.get(&fact.target) == Some(&def) => {
-                Some(InherentLayer::Shared)
-            },
+            None if shared => Some(InherentLayer::Shared),
             None => None,
         }
+    }
+
+    /// The def one collected inherent row's owner names at this compile,
+    /// and whether that name is an ambient-shared declaration rather
+    /// than an import-bound one: the linked record the register pass
+    /// minted (beside the reserved package's shared row), or — for a
+    /// head no import registers — the compile's own leading member's
+    /// declaration, the ambient source every compile composes under the
+    /// same name. `None` when the name binds nowhere, or names a
+    /// declaration of this compile's own later files: a local type of
+    /// that name is not the owner such a row crossed over.
+    fn inherent_owner(&self, target: &str) -> Option<(DefId, bool)> {
+        if let Some(&def) = self.foreign_type_defs.get(target) {
+            return Some((def, self.foreign_type_shared.get(target) == Some(&def)));
+        }
+        let leading = self.files().next()?;
+        self.lookup_type(target)
+            .filter(|&def| self.def(def).span.file == leading)
+            .map(|def| (def, true))
     }
 
     /// Admits one collected inherent fact over its owner: an
@@ -225,7 +242,7 @@ impl Package {
         if self.linked_inherent.iter().any(|(row, _)| row == fact) {
             return;
         }
-        let Some(&def) = self.foreign_type_defs.get(&fact.target) else {
+        let Some((def, _)) = self.inherent_owner(&fact.target) else {
             return;
         };
         let owner = MethodOwner::Inherent(fact.target.clone());

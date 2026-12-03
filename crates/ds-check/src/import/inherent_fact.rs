@@ -93,10 +93,11 @@ impl InherentFact {
     /// proving a consumer can spell it). The owner type's own `pub`
     /// tier is the members' export gate (a member carries no vis of
     /// its own), and the row crosses only when the owner's structural
-    /// fact crossed — the own type's co-derived fact, or the bound
-    /// selection's registered def. A generic impl, an applied or
-    /// qualified target, a generic or defaulted member, and a body the
-    /// module never planned keep their refusals.
+    /// fact crossed — the own type's co-derived fact, the bound
+    /// selection's registered def, or the ambient head the compile
+    /// itself declares. A generic impl, an applied or qualified
+    /// target, a generic or defaulted member, and a body the module
+    /// never planned keep their refusals.
     #[must_use]
     pub fn member_facts(
         analyzed: &crate::type_of::Analyzed,
@@ -131,9 +132,15 @@ impl InherentFact {
                     // itself the structural proof (its registration
                     // validated the owner's crossed fact), so the
                     // declaring package's row exists to layer beside
-                    // the owner origin's own
+                    // the owner origin's own. A def the compile's own
+                    // ambient holds is the ambient-shared head: every
+                    // compile mints it from that same leading source,
+                    // so its structural fact needs no carried row.
                     if let Some(def) = package.lookup_type(&only.name) {
-                        if package.def(def).vis != Vis::Pub || !types.contains_key(&def) {
+                        let shared = (package.def(def).span.file.as_u32() as usize) < ambient_files;
+                        if package.def(def).vis != Vis::Pub
+                            || (!shared && !types.contains_key(&def))
+                        {
                             continue;
                         }
                     } else if let Some(def) = package.foreign_type_def(&only.name) {

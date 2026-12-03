@@ -270,9 +270,9 @@ fn parse_error_frame() -> Vec<u8> {
 }
 
 /// Reads the server's output and the synthesized replies, writing both
-/// to the session's output; the two interleave at frame boundaries,
-/// which the protocol's framing makes safe. Ends when the server's
-/// output does, after draining the queue and flushing.
+/// to the session's output, one flushed chunk per frame; the two
+/// interleave at frame boundaries, which the protocol's framing makes
+/// safe. Ends when the server's output does, after draining the queue.
 pub(super) async fn writes<O>(
     mut from_server: DuplexStream,
     mut errors: mpsc::Receiver<Vec<u8>>,
@@ -287,14 +287,14 @@ pub(super) async fn writes<O>(
             read = from_server.read_buf(&mut buf) => match read {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
-                    if output.write_all(&buf.split()).await.is_err() {
+                    if !ship(&mut output, &buf.split()).await {
                         return;
                     }
                 }
             },
             reply = errors.recv(), if queue_open => match reply {
                 Some(frame) => {
-                    if output.write_all(&frame).await.is_err() {
+                    if !ship(&mut output, &frame).await {
                         return;
                     }
                 }
@@ -303,11 +303,21 @@ pub(super) async fn writes<O>(
         }
     }
     while let Ok(frame) = errors.try_recv() {
-        if output.write_all(&frame).await.is_err() {
+        if !ship(&mut output, &frame).await {
             return;
         }
     }
-    let _ = output.flush().await;
+}
+
+/// Writes one chunk to the session's output and flushes it. The CLI's
+/// stdout is line-buffered, so a frame body — the CRLF header block is
+/// the last newline in the message — waits in that buffer until
+/// something flushes it; a client waiting for the body of the reply it
+/// asked for would wait for the whole session. Per-chunk flushing also
+/// keeps a synthesized parse error behind the server bytes already
+/// written.
+async fn ship(output: &mut (impl AsyncWrite + Unpin), chunk: &[u8]) -> bool {
+    output.write_all(chunk).await.is_ok() && output.flush().await.is_ok()
 }
 
 /// The JSON-RPC body a frame must carry to decode, mirroring the
@@ -392,5 +402,83 @@ where
         Ok(())
     } else {
         Err(de::Error::custom("expected JSON-RPC version \"2.0\""))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io,
+        pin::Pin,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        task::{Context, Poll},
+        time::Duration,
+    };
+
+    use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
+
+    use super::{channels, pipe_depth, writes};
+
+    /// The session's sink under test: the bytes pass through to the
+    /// reader while every flush the guard issues is counted.
+    struct CountingSink {
+        inner: DuplexStream,
+        flushes: Arc<AtomicUsize>,
+    }
+
+    impl AsyncWrite for CountingSink {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            Pin::new(&mut this.inner).poll_write(cx, buf)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            this.flushes.fetch_add(1, Ordering::SeqCst);
+            Pin::new(&mut this.inner).poll_flush(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            Pin::new(&mut this.inner).poll_shutdown(cx)
+        }
+    }
+
+    /// A frame leaves through a flush before the session ends: the CLI's
+    /// stdout is line-buffered, so a reply body written without one waits
+    /// in that buffer while the client waits for the body it asked for.
+    #[tokio::test]
+    async fn every_frame_leaves_through_a_flush() {
+        let (mut server, from_server) = duplex(pipe_depth());
+        let (sink, mut reader) = duplex(pipe_depth());
+        let flushes = Arc::new(AtomicUsize::new(0));
+        let (errors, parse_errors) = channels();
+        drop(errors);
+        let guard = tokio::spawn(writes(from_server, parse_errors, CountingSink {
+            inner: sink,
+            flushes: Arc::clone(&flushes),
+        }));
+        let frame = b"Content-Length: 2\r\n\r\n{}";
+        server.write_all(frame).await.expect("the server writes");
+        let mut got = vec![0; frame.len()];
+        tokio::time::timeout(Duration::from_secs(5), reader.read_exact(&mut got))
+            .await
+            .expect("the frame lands without the session ending")
+            .expect("the frame reads");
+        assert_eq!(got, frame);
+        assert_eq!(
+            flushes.load(Ordering::SeqCst),
+            1,
+            "the frame is flushed out instead of held for the session's end"
+        );
+        drop(server);
+        guard.await.expect("the guard ends with the session");
     }
 }
