@@ -317,6 +317,9 @@ fn norm_kind(k: &mut ItemKind) {
             }
             for c in &mut e.cases {
                 z(&mut c.span);
+                if let Some(d) = &mut c.default {
+                    z(d);
+                }
                 norm_ident(&mut c.name);
                 match &mut c.payload {
                     EnumPayload::None => {},
@@ -339,6 +342,22 @@ fn norm_kind(k: &mut ItemKind) {
         ItemKind::Tag(t) => {
             z(&mut t.span);
             norm_ident(&mut t.name);
+            match &mut t.payload {
+                EnumPayload::None => {},
+                EnumPayload::Tuple(ts) => {
+                    for t in ts {
+                        norm_ty(t);
+                    }
+                },
+                EnumPayload::Struct(fs) => {
+                    for f in fs {
+                        z(&mut f.span);
+                        drop_trivia(&mut f.doc);
+                        norm_ident(&mut f.name);
+                        norm_ty(&mut f.ty);
+                    }
+                },
+            }
         },
         ItemKind::TypeAlias(t) => {
             z(&mut t.span);
@@ -421,6 +440,9 @@ fn norm_fn(f: &mut FnDecl) {
     }
     if let Some(b) = &mut f.body {
         norm_block(b);
+    }
+    if let Some(b) = &mut f.bind {
+        z(&mut b.span);
     }
 }
 

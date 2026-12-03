@@ -13,7 +13,9 @@
 //! used, the one name that resolves manifest-free — the reserved `@std`
 //! package at the toolchain's own version and content — pins into a
 //! generated ds.pkg, and the ordinary save reads it back, compiles, and
-//! installs. Any other import resolves nowhere manifest-free, so the
+//! installs. The pin needs the whole-package link the declaring graph
+//! serves; a member-selector import pins nothing (the merged reading's
+//! spelling). Any other import resolves nowhere manifest-free, so the
 //! generation refuses loudly and writes nothing.
 
 use std::{
@@ -91,7 +93,12 @@ pub fn save(args: &SaveArgs) -> Result<()> {
 /// live under), the imports they record name the deps the package used,
 /// and the resolvable one pins into a generated ds.pkg — the reserved
 /// `@std` package at the toolchain's own version and bundle content,
-/// the pin the resolution validates the default install against. A
+/// the pin the resolution validates the default install against. Only a
+/// whole-package link pins: a declaring graph serves the reserved
+/// package through `import @std (...)` alone, while the member-selector
+/// spelling (`import @std/io`) is the merged reading's — a dep row
+/// turns that import into a linked member no bundle carries, and the
+/// save gate would refuse the package this generation just wrote. A
 /// self-named import stays local (the link validation's own rule); any
 /// other name refuses, nothing written — a manifest pinning an
 /// unresolvable import would install a package no consumer links.
@@ -100,13 +107,16 @@ pub fn save(args: &SaveArgs) -> Result<()> {
 ///
 /// A root with no .ds source, a member outside UTF-8 or the
 /// package-member grammar, a directory whose name no manifest can
-/// carry, and a manifest already at the path (a concurrent writer's
-/// race; the ordinary path refuses the same way).
+/// carry, both reserved-package spellings in one member set (one
+/// reading per package), and a manifest already at the path (a
+/// concurrent writer's race; the ordinary path refuses the same way).
 fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
     let mut manifest = scaffold::scaffold_manifest(dir)?;
     let texts = member_texts(&collect_members(dir)?)?;
     let mut files = Files::new();
-    let mut used: Vec<String> = Vec::new();
+    // each linked name beside whether the member links the package
+    // whole: the reserved package's first occurrence of each shape
+    let mut used: Vec<(String, bool)> = Vec::new();
     for (path, text) in &texts {
         let file = files.add_source(path.clone(), text);
         let ast =
@@ -120,14 +130,16 @@ fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
                     continue;
                 }
                 let name = source::import_link_name(import);
-                if !used.contains(&name) {
-                    used.push(name);
+                let whole = import.path.segments.len() == 1;
+                if !used.contains(&(name.clone(), whole)) {
+                    used.push((name, whole));
                 }
             }
         }
     }
-    let mut deps = BTreeMap::new();
-    for name in used {
+    let mut pins_std = false;
+    let mut selects_std = false;
+    for (name, whole) in used {
         if name == manifest.name {
             continue;
         }
@@ -138,7 +150,24 @@ fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
                  install prints the pin), or `ds link <dir>` for a local package"
             );
         }
-        deps.insert(name, DepBound::Pin {
+        if whole {
+            pins_std = true;
+        } else {
+            selects_std = true;
+        }
+    }
+    if pins_std && selects_std {
+        bail!(
+            "the members spell the reserved package both ways: `import {} (...)` links the whole \
+             package, while `import {}/<member>` selects a member of the merged reading a \
+             declaring graph cannot serve; keep one spelling",
+            ds_stdlib::STD_PACKAGE_NAME,
+            ds_stdlib::STD_PACKAGE_NAME
+        );
+    }
+    let mut deps = BTreeMap::new();
+    if pins_std {
+        deps.insert(ds_stdlib::STD_PACKAGE_NAME.to_owned(), DepBound::Pin {
             ver: Version::parse(ds_stdlib::STD_PACKAGE_VERSION)
                 .expect("the toolchain's own @std version parses"),
             hash: ds_stdlib::std_package().content_hash(),

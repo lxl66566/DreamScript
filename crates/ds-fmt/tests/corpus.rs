@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{POSITIVE, check};
+use common::{POSITIVE, check, probe};
 use ds_diag::Files;
 use ds_fmt::format_source;
 use ds_parse::parse_script;
@@ -32,6 +32,64 @@ fn script_round_trip(name: &str, src: &str) -> String {
         "{name} not idempotent\n--- first:\n{out}\n--- second:\n{out2}"
     );
     out
+}
+
+/// The AST comparison must ignore source offsets: prepending one comment
+/// line shifts every byte of the source, so a span-carrying field the
+/// normalization walk misses makes two identical trees compare unequal. Such
+/// a field also keeps its whole shape out of the AST gate — every reformat
+/// shifts the offsets, so the comparison can only pass on an already
+/// canonical source. An enum case's `#[default]` span, a tag's payload
+/// fields, and an extern bind's name each escaped the walk.
+#[test]
+fn probe_ignores_source_offsets() {
+    let shapes = [
+        // an enum case's `#[default]` attribute span
+        "enum e {\n#[default]\nloud(int)\nquiet\n}\n",
+        // a tag's payload fields, tuple and struct
+        "tag u {\np: int\n}\ntag v(t1, t2)\n",
+        // an extern bind's name
+        "extern \"math\" fn f() -> int\n",
+        // the remaining optional-span fields, for one walk over all of them
+        "platform \"unix\" provides <stdio, socket>\n",
+        "impl a for int as fast {\n  fn f(self) -> int { 0 }\n}\n",
+        "struct s {\n  x: int,\n  deinit { 0\n  }\n}\n",
+        "import a/b (c as d) if os == \"windows\"\n",
+        "fn f() {\n  match x {\n    a: int if g(x) => 1\n    (c, d) => c\n  }\n}\n",
+        "const s = \"x ${g(1)} $y\"\nconst c = 'x'\n",
+    ];
+    for (i, src) in POSITIVE.iter().enumerate() {
+        assert_eq!(
+            probe(&format!("positive[{i}]"), src).shape,
+            probe(&format!("positive[{i}]+pad"), &format!("// pad\n{src}")).shape,
+            "positive[{i}]: the AST walk kept a source offset"
+        );
+    }
+    for src in shapes {
+        assert_eq!(
+            probe("shape", src).shape,
+            probe("shape+pad", &format!("// pad\n{src}")).shape,
+            "the AST walk kept a source offset in:\n{src}"
+        );
+    }
+    let dir = ds_corpus_path::dir();
+    for entry in std::fs::read_dir(&dir).expect("corpus").flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "ds") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let src = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(
+            probe(&name, &src).shape,
+            probe(&name, &format!("// pad\n{src}")).shape,
+            "{name}: the AST walk kept a source offset"
+        );
+    }
 }
 
 #[test]

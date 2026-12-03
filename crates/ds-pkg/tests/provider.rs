@@ -322,6 +322,37 @@ fn the_cache_s_own_knowledge_sets_the_unserved_taxonomy() {
 }
 
 #[test]
+fn a_pin_the_store_does_not_hold_names_the_installed_identity() {
+    // the store holds `lib` at 1.0.0 under one identity; a manifest
+    // demands that same version at another pin. The version is offered,
+    // so the unoffered taxonomy would report the demanded version as
+    // above itself — the refusal names the pair's installed identity
+    // instead.
+    let fixture = fixture();
+    fixture
+        .store
+        .install(&fixture.lib)
+        .expect("the lib installs");
+    let mut provider = StoreProvider::cached(&fixture.store);
+    let wrong = Hash128::new([9; 16]);
+    let root = manifest_of("app", "1.0.0", &[("lib", "1.0.0", wrong)]);
+    let error = resolve(&root, Path::new("."), |name, demand| match demand {
+        Demand::Registry { ver, pin } => provider.fetch(name, ver, pin),
+        Demand::Path { .. } => Fetched::Refused("the fixture serves no path".to_owned()),
+    })
+    .expect_err("the unserved pin refuses");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "`lib` at 1.0.0: the store holds `lib` at 1.0.0 under blake3:{}, but the demand pins \
+             blake3:{wrong}; repin the entry to the installed content, or install the pinned \
+             content",
+            fixture.lib.content_hash()
+        )
+    );
+}
+
+#[test]
 fn the_remote_taxonomy_and_content_pass_through_the_seam() {
     let fixture = fixture();
     // the remote's own taxonomy wins when it answers

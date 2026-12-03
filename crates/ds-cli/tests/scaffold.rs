@@ -25,6 +25,12 @@ const MEMBER: &str = "pub fn a() -> int {\n1\n}\n";
 /// generated manifest pins.
 const STD_USER: &str = "import @std (rand)\n\npub fn a() -> int {\n1\n}\n";
 
+/// The fixture member selecting a member of the reserved package: the
+/// merged reading's spelling, which a declaring graph cannot serve —
+/// the generation must record no dep row for it.
+const STD_SELECTOR_USER: &str =
+    "import @std/io (println)\n\npub fn a() -> int {\nprintln(\"a\")\n\n1\n}\n";
+
 /// The fixture member importing a package nothing resolves
 /// manifest-free.
 const GHOST_USER: &str = "import ghostpkg/g (f)\n\npub fn a() -> int {\n1\n}\n";
@@ -463,6 +469,42 @@ fn the_generated_manifest_pins_the_std_dep_the_members_import() {
     assert_eq!(
         saved_hash(&out),
         bundle_identity(&manifest, &[("a.ds", STD_USER)]),
+        "the round-trip install frames the same manifest"
+    );
+}
+
+/// A member-selector import of the reserved package records no dep row:
+/// the generated manifest is the bare scaffold, and the save gate
+/// accepts the package it just generated (the merged reading serves the
+/// selector import).
+#[test]
+fn a_member_selector_std_import_generates_no_dep_row() {
+    let work = temp_dir("gen-std-selector");
+    let pkg = work.join("pkg");
+    write_pkg(&pkg, None, &[("a.ds", STD_SELECTOR_USER)]);
+    let (ok, _out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the generating save exits 0 (stderr: {err})");
+    let expected = format!(
+        "name = \"{}\"\nversion = \"0.1.0\"\n",
+        pkg.file_name()
+            .and_then(|name| name.to_str())
+            .expect("temp path is UTF-8"),
+    );
+    let text = fs::read_to_string(pkg.join("ds.pkg")).expect("the manifest generates");
+    assert_eq!(
+        text, expected,
+        "a member selector declares no dep: the linked reading it would select does not serve the \
+         spelling"
+    );
+    let manifest = parse_manifest(&text);
+    let (ok, out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(
+        ok,
+        "the round-trip save compiles the generated manifest clean (stderr: {err})"
+    );
+    assert_eq!(
+        saved_hash(&out),
+        bundle_identity(&manifest, &[("a.ds", STD_SELECTOR_USER)]),
         "the round-trip install frames the same manifest"
     );
 }

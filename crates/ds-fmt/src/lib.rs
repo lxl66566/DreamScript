@@ -53,7 +53,12 @@
 //! it above its case line. The run above a one-line member/field list attaches to every entry
 //! on the shared line, and a payload field sharing its case's line lets both the case recovery
 //! and the field slot claim the run — each doc line prints exactly once, at the first site that
-//! claims it. Blank-line runs between elements collapse to at most one blank line. `##` separators
+//! claims it. A `///` run between an item's attributes and its declaration belongs to the item:
+//! the parse files it as deep trivia (the leading run closes above the attributes) and no member
+//! or field slot inside the body owns it, so the item's head prints it between the attributes and
+//! the declaration, where it stood — a body printed folded onto its declaration's line has no doc
+//! site for it, and the tail migration would otherwise move or drop it. Blank-line runs between
+//! elements collapse to at most one blank line. `##` separators
 //! are recovered verbatim from the source (text and column preserved) and a blank line around a
 //! separator is preserved; in a script entry they keep their place too — the
 //! entry renders in its script shape with the separators between its statement
@@ -424,9 +429,10 @@ fn render_item(
         ItemKind::Enum(e) => decl::enum_case_docs(ctx, e, &item.trailing_trivia),
         _ => Vec::new(),
     };
+    let head_doc = decl::head_doc(ctx, item);
     stream.begin(ctx, out, item.span.start);
     let at = out.len();
-    decl::write_item(ctx, out, 0, item, &case_docs);
+    decl::write_item(ctx, out, 0, item, &case_docs, &head_doc);
     let tail = tail_run(
         ctx,
         item.trailing_trivia
@@ -434,6 +440,7 @@ fn render_item(
             .filter(|t| {
                 !decl::is_member_doc(&item.kind, t.span)
                     && !case_docs.iter().flatten().any(|d| d.span == t.span)
+                    && !head_doc.iter().any(|d| d.span == t.span)
             })
             .chain(extra.iter().copied()),
     );

@@ -65,7 +65,8 @@ type NoRemote = fn(&str, &Version) -> Remote;
 /// content installs under its own identity before it serves. Without a
 /// hook the cache alone answers, its own knowledge setting the taxonomy
 /// (a name the store has installed at other versions reports unoffered
-/// with its highest, an unseen name unknown).
+/// with its highest, an unseen name unknown, the demanded pair under
+/// another identity a content disagreement).
 pub struct StoreProvider<'store, F> {
     store: &'store Store,
     hook: Option<F>,
@@ -104,10 +105,10 @@ where
             return served;
         }
         let Some(hook) = self.hook.as_mut() else {
-            return self.unserved(name);
+            return self.unserved(name, version, pin);
         };
         match hook(name, version) {
-            Remote::Found(package) => self.serve_fetched(name, package),
+            Remote::Found(package) => self.serve_fetched(name, version, pin, package),
             Remote::UnknownName => Fetched::UnknownName,
             Remote::Unoffered { best } => Fetched::Unoffered { best },
             Remote::Refused(message) => Fetched::Refused(message),
@@ -139,18 +140,33 @@ where
 
     /// The taxonomy of a demand nothing serves: a name the store has
     /// installed at other versions is unoffered with its highest, an
-    /// unseen name unknown. The failing demand's path alone: resolution
-    /// treats every taxonomy answer as terminal, so this pass over the
-    /// installed rows runs at most once per resolution, never on a
-    /// serving path.
-    fn unserved(&self, name: &str) -> Fetched {
-        let best = self
-            .store
-            .rows()
-            .into_iter()
-            .filter(|row| row.manifest.name == name)
-            .map(|row| row.manifest.version)
-            .max();
+    /// unseen name unknown. A pair the store holds at exactly the
+    /// demanded version under another identity is neither — the version
+    /// is offered while the pin names content nothing serves, and
+    /// answering the unoffered taxonomy would name the demanded version
+    /// as above itself — so that demand refuses naming both identities.
+    /// The failing demand's path alone: resolution treats every taxonomy
+    /// answer as terminal, so this pass over the installed rows runs at
+    /// most once per resolution, never on a serving path.
+    fn unserved(&self, name: &str, version: &Version, pin: Hash128) -> Fetched {
+        let mut best: Option<Version> = None;
+        let mut installed: Option<Hash128> = None;
+        for row in self.store.rows() {
+            if row.manifest.name != name {
+                continue;
+            }
+            if row.manifest.version == *version {
+                installed = Some(row.identity);
+            }
+            best = best.max(Some(row.manifest.version));
+        }
+        if let Some(identity) = installed {
+            return Fetched::Refused(format!(
+                "the store holds `{name}` at {version} under blake3:{identity}, but the demand \
+                 pins blake3:{pin}; repin the entry to the installed content, or install the \
+                 pinned content"
+            ));
+        }
         match best {
             Some(best) => Fetched::Unoffered { best: Some(best) },
             None => Fetched::UnknownName,
@@ -166,9 +182,15 @@ where
     /// wrong answer — and the served answer carries the manifest's own
     /// name and version, which resolution validates against the demand
     /// and the pin.
-    fn serve_fetched(&mut self, name: &str, package: Package) -> Fetched {
+    fn serve_fetched(
+        &mut self,
+        name: &str,
+        version: &Version,
+        pin: Hash128,
+        package: Package,
+    ) -> Fetched {
         let Ok(manifest) = package.manifest(FileId::new(0)) else {
-            return self.unserved(name);
+            return self.unserved(name, version, pin);
         };
         let member_identity = match package.member_identity() {
             Ok(member_identity) => member_identity,

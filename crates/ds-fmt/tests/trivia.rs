@@ -220,6 +220,48 @@ fn bare_case_docs_print_on_their_cases() {
     );
 }
 
+/// A `#[default]` attribute on a line of its own leaves the case name below
+/// it: the `///` run above the attribute and the run between the attribute
+/// and the name are both the case's (the canonical print joins the attribute
+/// to the name), so both print above the case in source order. The second
+/// run used to ride the enum's tail line, detached from its case.
+#[test]
+fn default_case_docs_print_on_their_cases() {
+    let canonical = concat!(
+        "enum e {\n",
+        "  /// above the attribute\n",
+        "  /// the case's own\n",
+        "  #[default] big(int)\n",
+        "  quiet\n",
+        "}\n",
+        "enum f {\n",
+        "  /// the case's own\n",
+        "  #[default] big(int)\n",
+        "  small\n",
+        "}\n",
+        "enum g {\n",
+        "  #[default] big(int)\n",
+        "  quiet\n",
+        "}\n",
+    );
+    common::check("default_case_docs", canonical);
+    assert_eq!(fmt_once("t.ds", canonical), canonical);
+    // The split spelling recovers the same placement: the run under the
+    // attribute travels to the case it belongs to.
+    let split = concat!(
+        "enum e {\n",
+        "#[default]\n",
+        "/// the case's own\n",
+        "big(int)\n",
+        "quiet\n",
+        "}\n",
+    );
+    assert_eq!(
+        fmt_once("t.ds", split),
+        "enum e {\n  /// the case's own\n  #[default] big(int)\n  quiet\n}\n"
+    );
+}
+
 #[test]
 fn one_line_payload_case_docs_print_on_their_cases() {
     // A one-line struct-payload case claims its `///` run in the payload's
@@ -324,6 +366,64 @@ fn multi_line_payload_case_docs_print_on_their_cases() {
             "  }\n",
             "}\n",
         )
+    );
+}
+
+/// A `///` run between an item's attributes and its declaration belongs to
+/// the item: the parse files it as deep trivia, so the item's head prints it
+/// between the attributes and the declaration, where it stood. Before this
+/// pin the run vanished outright from a folded body (a one-line struct,
+/// trait, impl, and enum — the one-line print has no member or field doc
+/// site, the field slots claimed the run and no site printed it) and rode
+/// the closing brace from every other shape, both of which the comment
+/// budget catches.
+#[test]
+fn docs_between_an_attribute_and_its_item_print_on_the_declaration() {
+    let src = concat!(
+        "// A folded body: the member and field slots claim the run.\n",
+        "#[derive(show)]\n",
+        "/// The point.\n",
+        "struct point { x: int, y: int }\n",
+        "#[derive(show)]\n",
+        "/// The trait.\n",
+        "trait animal { fn speak(self) -> string }\n",
+        "#[derive(show)]\n",
+        "/// The impl.\n",
+        "impl animal for int { fn speak(self) -> string { \"\" } }\n",
+        "#[derive(show)]\n",
+        "/// The enum.\n",
+        "enum color { red, green(int) }\n",
+        "// Every other item shape keeps the run at its declaration too.\n",
+        "#[derive(show)]\n",
+        "/// The spot, opened up.\n",
+        "struct spot {\n",
+        "  x: int\n",
+        "  /// The field's own run stays at the field.\n",
+        "  y: int\n",
+        "}\n",
+        "#[derive(show)]\n",
+        "/// The renderer.\n",
+        "fn render(p: point) -> string { p.show() }\n",
+        "#[foo]\n",
+        "/// The tag.\n",
+        "tag ready\n",
+        "#[derive(show)]\n",
+        "/// The alias.\n",
+        "type pair = int | string\n",
+        "#[derive(show)]\n",
+        "/// The binding.\n",
+        "const k = 1\n",
+        "#[derive(show)]\n",
+        "/// The import.\n",
+        "import a/b (c as d)\n",
+    );
+    common::check("attr_head_doc", src);
+    assert_eq!(fmt_once("t.ds", src), src);
+    // A run a blank line cut loose is not adjacent to the declaration: it
+    // keeps the deep-trivia migration to the item's tail.
+    assert_eq!(
+        fmt_once("t.ds", "#[foo]\n/// loose\n\ntag u\n"),
+        "#[foo]\ntag u /// loose\n"
     );
 }
 

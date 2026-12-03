@@ -31,20 +31,54 @@ use crate::{
     ty::{write_generics, write_params, write_path, write_ty, write_type_ref},
 };
 
+/// The `///` run above an item's declaration when its attributes separate
+/// the run from the item: the parse files it as deep trivia (the leading run
+/// closes above the attributes), so the item's own head prints it, where it
+/// stood, as the item's doc. No doc slot owns it — the member and field slots
+/// see only runs inside the body, and the folded print has no site for one —
+/// so without the recovery it migrates behind the closing brace or vanishes.
+/// A run a blank line cut loose is not adjacent and stays deep trivia.
+pub(crate) fn head_doc(ctx: &Ctx, item: &Item) -> Vec<Trivia> {
+    if item.attrs.is_empty() {
+        return Vec::new();
+    }
+    case_doc_run(ctx, &item.trailing_trivia, decl_start(&item.kind))
+}
+
+/// First source byte of the declaration itself, its attributes excluded.
+fn decl_start(kind: &ItemKind) -> u32 {
+    match kind {
+        ItemKind::Import(d) => d.span,
+        ItemKind::Local(l) => l.span,
+        ItemKind::Fn(f) | ItemKind::ExternFn(f) => f.span,
+        ItemKind::Struct(s) => s.span,
+        ItemKind::Enum(e) => e.span,
+        ItemKind::Tag(t) => t.span,
+        ItemKind::TypeAlias(t) => t.span,
+        ItemKind::Trait(t) => t.span,
+        ItemKind::Impl(i) => i.span,
+        ItemKind::Platform(p) => p.span,
+    }
+    .start
+}
+
 /// Renders one top-level item as one or more lines (no trailing newline);
-/// attributes render as their own lines above the declaration.
+/// attributes render as their own lines above the declaration, and the
+/// [`head_doc`] run prints between the two.
 pub(crate) fn write_item(
     ctx: &Ctx,
     out: &mut String,
     base: usize,
     item: &Item,
     case_docs: &[Vec<Trivia>],
+    head_doc: &[Trivia],
 ) {
     for a in &item.attrs {
         push_indent(out, base);
         write_attr(out, a);
         out.push('\n');
     }
+    push_doc(ctx, out, base, head_doc);
     push_indent(out, base);
     if let Some(vis) = &item.vis {
         write_vis(out, *vis);
@@ -295,30 +329,45 @@ pub(crate) fn is_member_doc(kind: &ItemKind, span: Span) -> bool {
 /// payload's field slots claim only runs above the fields' own lines, so
 /// the run above the case is the case's in every payload shape — when a
 /// field shares the case's line, its slot claims the same run anyway, but
-/// the case site prints first and the duplicate drops. One entry per case,
-/// in case order; the tail migration skips exactly these trivia.
+/// the case site prints first and the duplicate drops. A `#[default]`
+/// attribute on a line of its own leaves the case name below it, so the run
+/// above the attribute and the run between the attribute and the name are
+/// both the case's, in source order. One entry per case, in case order; the
+/// tail migration skips exactly these trivia.
 pub(crate) fn enum_case_docs(ctx: &Ctx, e: &EnumDecl, deep: &[Trivia]) -> Vec<Vec<Trivia>> {
     let mut docs = Vec::with_capacity(e.cases.len());
     for c in &e.cases {
-        // The pool holds only the trivia ending before the case; comments
-        // below it own nothing below them.
-        let above = deep.partition_point(|t| t.span.end <= c.span.start);
-        let mut below = ctx.line_of(c.span.start);
         let mut run = Vec::new();
-        for t in deep[..above].iter().rev() {
-            if !is_doc_line(ctx, t)
-                || !starts_own_line(ctx, t)
-                || ctx.line_of(t.span.end) + 1 != below
-            {
-                break;
-            }
-            run.push(*t);
-            below = ctx.line_of(t.span.end);
+        // The attribute's own line is a window of its own; a `#[default]`
+        // sharing the name's line has no room for a run between the two.
+        if c.default
+            .is_some_and(|d| ctx.newline_between(d.end, c.name.span.start))
+        {
+            run = case_doc_run(ctx, deep, c.span.start);
         }
-        run.reverse();
+        run.extend(case_doc_run(ctx, deep, c.name.span.start));
         docs.push(run);
     }
     docs
+}
+
+/// The contiguous own-line `///` lines ending directly above `anchor`. The
+/// pool holds only the trivia ending before the anchor; comments below it
+/// own nothing below them.
+fn case_doc_run(ctx: &Ctx, deep: &[Trivia], anchor: u32) -> Vec<Trivia> {
+    let above = deep.partition_point(|t| t.span.end <= anchor);
+    let mut below = ctx.line_of(anchor);
+    let mut run = Vec::new();
+    for t in deep[..above].iter().rev() {
+        if !is_doc_line(ctx, t) || !starts_own_line(ctx, t) || ctx.line_of(t.span.end) + 1 != below
+        {
+            break;
+        }
+        run.push(*t);
+        below = ctx.line_of(t.span.end);
+    }
+    run.reverse();
+    run
 }
 
 /// Whether a trivia is a doc line: `///` followed by the line's end or a
