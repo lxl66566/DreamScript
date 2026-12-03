@@ -1201,6 +1201,25 @@ impl Vm {
                         let dst = fa;
                         let func = fb;
                         let n = fc;
+                        // a worker-owned drive mints no hook fact: a
+                        // capture block trailing a deinit stamp is the
+                        // one fact-minting seam outside the call
+                        // resolution, so it parks the instruction
+                        // Preempted before the block moves into the
+                        // object. Nothing has moved at this point — the
+                        // probe only reads — and the host re-executes
+                        // the construction against its own state, the
+                        // same homecoming a cell mint's bounce takes.
+                        if self.shadow_dispatch && n > 0 {
+                            let overlay_base = slots.len() - f.layout.arg_area_len();
+                            let slot = u8::try_from(overlay_base + usize::from(n) - 1)
+                                .expect("overlay words fit u8; frames cap at 256 slots");
+                            let word = read_value(&self.stack, fp, slot, slots, body_len)
+                                .map_err(|e| (e, pc))?;
+                            if cell::stages_hook_fact(Some(&word)) {
+                                return Ok(self.park_preempted(&active, pc));
+                            }
+                        }
                         // CLOSURE_NEW: the header is the scalar FuncRef
                         // word at `func` (KCONST-minted), the capture block the
                         // n words staged at overlay positions 0..n. The object
@@ -1503,6 +1522,7 @@ impl Vm {
                             // a worker-owned drive arrives here with
                             // nothing queued: every hook-minting seam (the
                             // cell construction and store, the channel
+                            // facts, the closure construction's capture
                             // facts) answers a host-shadow bounce, so a
                             // cargo that never bounces mints no fact and
                             // one that bounces continues host-side, while

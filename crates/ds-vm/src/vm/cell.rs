@@ -103,6 +103,18 @@ impl Vm {
     }
 }
 
+/// Whether a staged span's last word opens a hook-fact stamp: the stamp
+/// tags are reserved platform discriminants no user tag mints, so the
+/// last staged word decides the staging's shape. The read-only probe
+/// beside the strip's own entry test, so a door that must decide before
+/// anything moves reads the same discriminator the strip reads.
+pub(super) fn stages_hook_fact(last: Option<&Value>) -> bool {
+    matches!(
+        last,
+        Some(Value::Tag(tag)) if *tag == HOOK_STAMP || *tag == HOOK_STAMP_GUARDED
+    )
+}
+
 /// Strips one trailing hook-fact stamp off a staged span: the last word
 /// the stamp tag names the fact (the `$deinit` function-table index
 /// riding the word before it). A guarded stamp carries its guard band
@@ -115,13 +127,13 @@ impl Vm {
 /// last staged word decides the staging's shape. The fact's width is the
 /// caller's read of what the strip leaves behind.
 fn strip_hook_stamp(words: &mut Vec<Value>) -> Result<Option<(u32, Option<HookGuard>)>, Trap> {
-    let Some(Value::Tag(tag)) = words.last().copied() else {
-        return Ok(None);
-    };
-    let guarded = tag == HOOK_STAMP_GUARDED;
-    if tag != HOOK_STAMP && !guarded {
+    if !stages_hook_fact(words.last()) {
         return Ok(None);
     }
+    let Some(Value::Tag(tag)) = words.last().copied() else {
+        unreachable!("the probe answered a trailing stamp tag");
+    };
+    let guarded = tag == HOOK_STAMP_GUARDED;
     words.pop();
     let Value::I64(idx) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
         return Err(Trap::UnknownObject { obj: 0 });
@@ -200,6 +212,19 @@ pub(super) fn take_hook_stamps(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The probe answers the strip's own entry test: a span trailing a
+    /// stamp tag stages a fact, any other last word stages none.
+    #[test]
+    fn the_probe_answers_the_strips_entry_test() {
+        let stamped = [Value::I64(3), Value::I64(9), Value::Tag(HOOK_STAMP)];
+        assert!(stages_hook_fact(stamped.last()));
+        let guarded = [Value::I64(3), Value::Tag(HOOK_STAMP_GUARDED)];
+        assert!(stages_hook_fact(guarded.last()));
+        let plain = [Value::I64(3), Value::I64(9)];
+        assert!(!stages_hook_fact(plain.last()));
+        assert!(!stages_hook_fact(None), "an empty span stages nothing");
+    }
 
     /// The single-member stamp is the four words the guarded mint always
     /// staged: the member word (tag with the payload word holding it), the

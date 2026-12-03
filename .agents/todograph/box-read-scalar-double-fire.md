@@ -1,12 +1,13 @@
 ---
 id: box-read-scalar-double-fire
-description: "A claimed box's borrowed get() bound to a const fires its hook twice when the held span is pure I64 words (the borrowed marker keys on Ref/Raw)"
-status: open
+description: A claimed box's borrowed get() bound to a const fires its hook twice when the held span is pure I64 words (the borrowed marker keys on Ref/Raw)
+status: in_progress
 priority: 1
-type: bug
+type: task
 tags: [M7, lowering, correctness, deinit]
-created_at: 2026-12-03T00:00:00.000000000Z
-updated_at: 2026-12-03T00:00:00.000000000Z
+assignee: lane-v
+created_at: 2026-12-03T00:00:00Z
+updated_at: 2026-12-02T20:17:01.391907191Z
 ---
 Current state (audited 2026-12-03, lane audit3, tip be217fa0): a claimed `box`'s member read (`b.get()` rerouted to `box_read`, a borrowed answer that registers no claim and whose reach ends at the enclosing statement) duplicates the hook when its answer is bound to a name. For a held value whose whole span is I64 words the answer is not marked borrowed, so the binding arms a second claim at the answer's word while the container's own fact still fires at its last use (the read's statement). A held value carrying a `Ref` word fires once (the answer is marked borrowed), and the pinned `match b.get()` shape fires once, so only the pure-I64 payload and a naming binding are exposed.
 

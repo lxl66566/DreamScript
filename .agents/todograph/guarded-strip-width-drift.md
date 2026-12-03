@@ -1,6 +1,6 @@
 ---
 id: guarded-strip-width-drift
-description: "The guarded channel mint's stamp strip popped one word too few since the multi-guard generalization, delivering every guarded element one word too wide; the strip now pops the band's full count + 3"
+description: "The guarded channel mint's stamp strip popped one word too few; the strip now pops the band's full count + 3"
 status: done
 priority: 2
 type: task

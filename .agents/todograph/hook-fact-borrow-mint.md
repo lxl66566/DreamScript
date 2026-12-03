@@ -3,7 +3,7 @@ id: hook-fact-borrow-mint
 description: "A borrowed deinit capture minted the closure's hook fact and fired the hook twice; a box's flat mid-span claim trapped ArityMismatch at the box's death"
 status: done
 priority: 1
-type: bug
+type: task
 tags: [M7, lowering, correctness, deinit]
 assignee: lane-v
 created_at: 2026-12-03T00:00:00.000000000Z

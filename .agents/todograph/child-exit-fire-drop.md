@@ -1,12 +1,13 @@
 ---
 id: child-exit-fire-drop
-description: "A box or closure fact whose object dies at a completed nursery child's scope end never fires; the post-HALT exit drop queues it undrained"
-status: open
+description: A box or closure fact whose object dies at a completed nursery child's scope end never fires; the post-HALT exit drop queues it undrained
+status: in_progress
 priority: 1
-type: bug
+type: task
 tags: [M7, VM, correctness, deinit]
-created_at: 2026-12-03T00:00:00.000000000Z
-updated_at: 2026-12-03T00:00:00.000000000Z
+assignee: lane-w
+created_at: 2026-12-03T00:00:00Z
+updated_at: 2026-12-02T20:17:01.41165197Z
 ---
 Current state (audited 2026-12-03, lane audit3, tip be217fa0): a container hook fact whose object's death is the frame's scope end loses its fire when that frame is a completed nursery child. The plain claim path is fine (the deinit `CALL` runs before HALT), and a fact whose object dies at a last use before a later call is drained at that call; only the exit-drop decs that stage after `OP_HALT` are dropped. Both executor modes behave the same (no panic, no hook print), and the store still empties (the held counts release with the object), so the only symptom is the missing hook.
 

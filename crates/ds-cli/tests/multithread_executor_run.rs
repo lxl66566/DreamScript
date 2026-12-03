@@ -144,6 +144,87 @@ fn the_flagged_run_answers_the_plain_bytes() {
     assert!(!plain.stdout.is_empty(), "the answers print");
 }
 
+/// The capturing-child witness: a spawn child builds a closure over a
+/// deinit-carrying binding and then makes one more call, so the
+/// capture fact's fire door stands at a dispatch boundary inside the
+/// child. The construction that mints the fact is a hook-minting seam
+/// outside the call resolution, so a worker-owned child parks its
+/// construction Preempted and the host re-executes it — the fact
+/// stages host-side and the fire drains before the trailing call
+/// enters.
+fn closure_source() -> String {
+    r#"struct lone: ~Copyable {
+  id: int
+  deinit { println("lone ${self.id} gone") }
+}
+
+fn main() -> int | net_err {
+  const joined = nursery {
+    spawn {
+      const r = lone { id: 1 }
+      const f = () => r.id
+      const k = f()
+      println("in ${k}")
+      0
+    }
+  }
+  println("joined ${joined.len()}")
+  0
+}
+"#
+    .to_string()
+}
+
+/// The flagged run answers the plain run's bytes: the hook fires
+/// inside the child, the trailing call answers after it, and the
+/// child's answer joins.
+#[test]
+fn a_child_closures_capture_fact_fires_either_way() {
+    let dir = support::guarded_dir("ds-cli-mx-closure-");
+    let file = dir.join("closure_fire.ds");
+    fs::write(&file, closure_source()).expect("source writes");
+
+    let plain = ds().arg("run").arg(&file).output().expect("ds run spawns");
+    assert!(
+        plain.status.success(),
+        "the plain run exits clean: {:?} {}",
+        plain.status.code(),
+        String::from_utf8_lossy(&plain.stdout)
+    );
+
+    let flagged = ds()
+        .arg("run")
+        .arg(&file)
+        .arg("--multithread-executor")
+        .output()
+        .expect("ds run spawns");
+    assert!(
+        flagged.status.success(),
+        "the flagged run exits clean: {:?} {} {}",
+        flagged.status.code(),
+        String::from_utf8_lossy(&flagged.stdout),
+        String::from_utf8_lossy(&flagged.stderr)
+    );
+
+    assert_eq!(
+        plain.stdout, flagged.stdout,
+        "the capture fact's fire reads identically either way"
+    );
+    let stdout = String::from_utf8_lossy(&plain.stdout).into_owned();
+    assert!(
+        stdout.contains("lone 1 gone"),
+        "the captured binding's hook fires inside the child: {stdout}"
+    );
+    assert!(
+        stdout.contains("in 1"),
+        "the trailing call answers after the fire: {stdout}"
+    );
+    assert!(
+        stdout.contains("joined 1"),
+        "the child's answer joins: {stdout}"
+    );
+}
+
 /// The repl takes the flag: the session starts and evaluates a line
 /// with the executor opt-in armed.
 #[test]

@@ -1,12 +1,13 @@
 ---
 id: box-read-borrowed-width
-description: "box_read over a one-word claimed payload traps RetSpanTooWide (row floor 2 words vs the site's 1-slot area) unless a wider sibling call masks it"
-status: open
+description: box_read over a one-word claimed payload traps RetSpanTooWide (row floor 2 words vs the site's 1-slot area) unless a wider sibling call masks it
+status: in_progress
 priority: 1
-type: bug
+type: task
 tags: [M7, lowering, VM, correctness, deinit]
-created_at: 2026-12-03T00:00:00.000000000Z
-updated_at: 2026-12-03T00:00:00.000000000Z
+assignee: lane-v
+created_at: 2026-12-03T00:00:00Z
+updated_at: 2026-12-02T20:17:01.39147615Z
 ---
 Current state (audited 2026-12-03, lane audit3, tip be217fa0): reading a claimed `box` whose held span is a single word traps before the read can answer unless the same frame happens to stage a wider call site. The borrowed native's static result floor is two words (tag plus one payload), while `borrowed_native_result` sizes the call's overlay area to the real answer words (one); the VM's pre-invocation width check reads the row floor, so any one-word borrowed answer in a frame whose widest site is that call fails.
 
