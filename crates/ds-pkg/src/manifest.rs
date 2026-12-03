@@ -138,7 +138,9 @@ impl Manifest {
     /// Parses manifest text into a model, reporting every drift it can
     /// recover from (one diagnostic per line) before refusing. `file` names
     /// the source the spans index; callers rendering the diagnostics
-    /// register the text under it.
+    /// register the text under it. The top-level keys go `name` then
+    /// `version`: either key written after the other is drift, so the
+    /// accepted spelling is the one [`Manifest::to_text`] emits.
     ///
     /// # Errors
     ///
@@ -149,15 +151,27 @@ impl Manifest {
             state: State::new(file),
         };
         parse.run(text);
-        if parse.state.name.is_none() {
+        // the missing-key reports read whether the key was written, never
+        // whether its value validated: a malformed value already carries
+        // its own diagnostic
+        if parse.state.name_at.is_none() {
             parse
                 .state
                 .drift_text(0, 0, "the manifest declares no `name`");
         }
-        if parse.state.version.is_none() {
+        if parse.state.version_at.is_none() {
             parse
                 .state
                 .drift_text(0, 0, "the manifest declares no `version`");
+        }
+        if let (Some(version_at), Some(name_at)) = (parse.state.version_at, parse.state.name_at)
+            && version_at < name_at
+        {
+            parse.state.drift_text(
+                version_at,
+                version_at + "version".len(),
+                "the top-level keys go `name` then `version`",
+            );
         }
         let mut state = parse.state;
         let paths = std::mem::take(&mut state.paths);
@@ -374,8 +388,13 @@ struct State {
     file: FileId,
     /// The package name, once read.
     name: Option<String>,
+    /// The `name` key's whole-text offset, once written — whether the key
+    /// is present, apart from whether its value validated.
+    name_at: Option<usize>,
     /// The package version, once read.
     version: Option<Version>,
+    /// The `version` key's whole-text offset, once written.
+    version_at: Option<usize>,
     /// The section the next entry belongs to.
     section: Section,
     /// The deps table (the inline registry pins).
@@ -429,7 +448,9 @@ impl State {
             at: 0,
             file,
             name: None,
+            name_at: None,
             version: None,
+            version_at: None,
             section: Section::Head,
             deps: BTreeMap::new(),
             paths: BTreeMap::new(),
@@ -461,8 +482,9 @@ impl State {
         );
     }
 
-    /// Records one DS4014 diagnostic over a whole-text byte range (the
-    /// missing-key diagnostics, which have no line to point at).
+    /// Records one DS4014 diagnostic over a whole-text byte range: the
+    /// missing-key report at 1:1, and the top-level key order at the
+    /// offending key.
     fn drift_text(&mut self, start: usize, end: usize, message: &str) {
         let span = Span::new(
             self.file,
@@ -889,7 +911,8 @@ impl Parse {
         }
     }
 
-    /// `name = "..."` or `version = "..."` before any section.
+    /// `name = "..."` or `version = "..."`, in that order, before any
+    /// section.
     fn top_entry(&mut self, key: &str, key_span: (usize, usize)) {
         let state = &mut self.state;
         if !state.eat(b'=') {
@@ -906,6 +929,7 @@ impl Parse {
         let value = value.to_owned();
         match key {
             "name" => {
+                state.name_at.get_or_insert(state.base + key_span.0);
                 if !valid_name(&value) {
                     state.drift(
                         value_span.0,
@@ -921,13 +945,20 @@ impl Parse {
                     state.drift(key_span.0, key_span.1, "duplicate `name` key".to_owned());
                 }
             },
-            "version" => match Version::parse(&value) {
-                Ok(version) => {
-                    if state.version.replace(version).is_some() {
-                        state.drift(key_span.0, key_span.1, "duplicate `version` key".to_owned());
-                    }
-                },
-                Err(error) => Self::version_drift(state, value_span, &error),
+            "version" => {
+                state.version_at.get_or_insert(state.base + key_span.0);
+                match Version::parse(&value) {
+                    Ok(version) => {
+                        if state.version.replace(version).is_some() {
+                            state.drift(
+                                key_span.0,
+                                key_span.1,
+                                "duplicate `version` key".to_owned(),
+                            );
+                        }
+                    },
+                    Err(error) => Self::version_drift(state, value_span, &error),
+                }
             },
             _ => state.drift(
                 key_span.0,
@@ -1590,6 +1621,54 @@ mod tests {
                 .message
                 .contains("malformed build-metadata identifier")
         );
+    }
+
+    #[test]
+    fn a_malformed_top_level_value_reports_only_its_own_drift() {
+        // the value's own diagnostic, never a missing-key claim beside it
+        let malformed_version = "name = \"app\"\nversion = \"1.2.3.4.5\"\n";
+        let diags = parse(malformed_version).expect_err("the component count refuses");
+        assert_eq!(diags.len(), 1, "{:?}", diags_for(&diags));
+        assert!(diags[0].message.contains("malformed version"));
+        assert!(
+            diags[0].labels[0].span.start > 12,
+            "the diagnostic sits on the value's line: {:?}",
+            diags[0].labels[0].span
+        );
+        let diags =
+            parse("name = \"app\"\nversion = \"1.02.0\"\n").expect_err("the leading zero refuses");
+        assert_eq!(diags.len(), 1, "{:?}", diags_for(&diags));
+        assert!(diags[0].message.contains("malformed version"));
+        // a malformed name reports its grammar, not that the key is absent
+        let diags =
+            parse("name = \"App\"\nversion = \"1.0.0\"\n").expect_err("the uppercase name refuses");
+        assert_eq!(diags.len(), 1, "{:?}", diags_for(&diags));
+        assert!(diags[0].message.contains("not a package name"));
+        assert!(diags[0].labels[0].span.start > 0);
+    }
+
+    #[test]
+    fn a_version_first_top_level_order_refuses() {
+        let diags =
+            parse("version = \"1.0.0\"\nname = \"app\"\n").expect_err("the swapped order refuses");
+        assert_eq!(diags.len(), 1, "{:?}", diags_for(&diags));
+        assert_eq!(
+            diags[0].message,
+            "the top-level keys go `name` then `version`"
+        );
+        assert_eq!(diags[0].labels[0].span.start, 0);
+        assert_eq!(diags[0].labels[0].span.end, 7);
+        // the canonical order is the accepted one, and a lone version is
+        // its own missing-key defect, never an order claim
+        assert!(parse("name = \"app\"\nversion = \"1.0.0\"\n").is_ok());
+        let diags = parse("version = \"1.0.0\"\n").expect_err("the lone version refuses");
+        assert_eq!(diags.len(), 1, "{:?}", diags_for(&diags));
+        assert_eq!(diags[0].message, "the manifest declares no `name`");
+    }
+
+    /// The messages of a refusal's diagnostics, for failure reports.
+    fn diags_for(diags: &[Diagnostic]) -> Vec<&str> {
+        diags.iter().map(|diag| diag.message.as_str()).collect()
     }
 
     #[test]

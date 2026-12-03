@@ -787,6 +787,116 @@ fn a_lifted_dep_retires_its_superseded_artifact_pin() {
 }
 
 #[test]
+fn a_superseded_version_demands_no_dep_edges() {
+    // multi@1.0 depends on a `ghost` 0.9.0 row that is not installed;
+    // multi@2.0 declares nothing and zz lifts the root's multi demand to
+    // 2.0. The settled selection carries no `ghost` edge, so the graph
+    // resolves: a version outside the selection declares no demand.
+    let multi_10 = package_of(&manifest_of("multi", "1.0.0", &[(
+        "ghost",
+        "0.9.0",
+        Hash128::new([0x11; 16]),
+    )]));
+    let multi_20 = package_of(&manifest_of("multi", "2.0.0", &[]));
+    let zz = package_of(&manifest_of("zz", "1.0.0", &[(
+        "multi",
+        "2.0.0",
+        multi_20.content_hash(),
+    )]));
+    let root = manifest_of("app", "1.0.0", &[
+        ("multi", "1.0.0", multi_10.content_hash()),
+        ("zz", "1.0.0", zz.content_hash()),
+    ]);
+    let mut registry = Registry::new(&[multi_10, multi_20, zz]);
+    let resolved = resolve(
+        &root,
+        Path::new("."),
+        registry_only(|name, ver| registry.fetch(name, ver)),
+    )
+    .expect("the lifted demand retires the superseded version's edge");
+    assert_eq!(resolved.deps()["multi"].version, Version::new(2, 0, 0));
+    assert_eq!(resolved.deps()["zz"].version, Version::new(1, 0, 0));
+    assert!(
+        !resolved.deps().contains_key("ghost"),
+        "the retired version's dep is not carried"
+    );
+    let lock = String::from_utf8_lossy(&resolved.lock_bytes()).into_owned();
+    assert!(
+        lock.contains("name = \"multi\"\nversion = \"2.0.0\"\n"),
+        "the settled version rides the lock: {lock}"
+    );
+    assert!(!lock.contains("ghost"), "{lock}");
+}
+
+#[test]
+fn a_lifted_version_clears_its_replaced_dep_pins() {
+    // multi@1.0 pins shared@1.0 at a stale hash, multi@2.0 at the served
+    // one; zz lifts multi, so only 2.0's pin remains: a version outside
+    // the selection never fabricates a disagreement.
+    let shared = package_of(&manifest_of("shared", "1.0.0", &[]));
+    let served = shared.content_hash();
+    let multi_10 = package_of(&manifest_of("multi", "1.0.0", &[(
+        "shared",
+        "1.0.0",
+        Hash128::new([0x11; 16]),
+    )]));
+    let multi_20 = package_of(&manifest_of("multi", "2.0.0", &[(
+        "shared", "1.0.0", served,
+    )]));
+    let zz = package_of(&manifest_of("zz", "1.0.0", &[(
+        "multi",
+        "2.0.0",
+        multi_20.content_hash(),
+    )]));
+    let root = manifest_of("app", "1.0.0", &[
+        ("multi", "1.0.0", multi_10.content_hash()),
+        ("zz", "1.0.0", zz.content_hash()),
+    ]);
+    let mut registry = Registry::new(&[shared, multi_10, multi_20, zz]);
+    let resolved = resolve(
+        &root,
+        Path::new("."),
+        registry_only(|name, ver| registry.fetch(name, ver)),
+    )
+    .expect("the settled pin is the only one validated");
+    assert_eq!(resolved.deps()["shared"].version, Version::new(1, 0, 0));
+    assert_eq!(resolved.deps()["shared"].content_hash, served);
+}
+
+#[test]
+fn a_served_gap_refuses_naming_its_settled_declarer() {
+    // multi@1.0 declares nothing, multi@2.0 demands an absent `ghost` and
+    // zz lifts multi: the refusal names the settled declarer.
+    let multi_10 = package_of(&manifest_of("multi", "1.0.0", &[]));
+    let multi_20 = package_of(&manifest_of("multi", "2.0.0", &[(
+        "ghost",
+        "1.0.0",
+        Hash128::new([0x11; 16]),
+    )]));
+    let zz = package_of(&manifest_of("zz", "1.0.0", &[(
+        "multi",
+        "2.0.0",
+        multi_20.content_hash(),
+    )]));
+    let root = manifest_of("app", "1.0.0", &[
+        ("multi", "1.0.0", multi_10.content_hash()),
+        ("zz", "1.0.0", zz.content_hash()),
+    ]);
+    let mut registry = Registry::new(&[multi_10, multi_20, zz]);
+    let error = resolve(
+        &root,
+        Path::new("."),
+        registry_only(|name, ver| registry.fetch(name, ver)),
+    )
+    .expect_err("the settled demand's gap refuses");
+    assert_eq!(error, ResolveError::MissingPackage {
+        name: "ghost".to_owned(),
+        demanded: Version::new(1, 0, 0),
+        dependent: "multi".to_owned(),
+    });
+}
+
+#[test]
 fn an_artifact_edit_rekeys_the_lock() {
     // two roots differing only in the artifact's pin produce different
     // locks: the artifact identity flows into the lock bytes

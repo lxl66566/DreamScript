@@ -23,9 +23,15 @@
 //! to resolve a relative path against. Path deps nest (a path package's
 //! own manifest declaring path deps, resolved against ITS directory), and
 //! the cycle check reads the final graph's edges over both shapes.
+//!
+//! The settle recomputes every demand from the current selection — the
+//! root plus each resolved package at its settled version — so a version a
+//! later demand moved off contributes no edges: only the settled
+//! selection's edges are demanded, and a dep the settled graph never
+//! carries never resolves (nor refuses).
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -448,11 +454,10 @@ impl Resolved {
 
 /// Resolves the root's dependency closure to the minimal version set.
 /// Deterministic by construction: demands live in name-sorted maps, the
-/// work queue drains in first-raise order, and each name is fetched at
-/// most once per demand shape (a name holds one pending queue entry; a
-/// further raise while queued updates the demand the fetch reads).
-/// `root_dir` is the root package's own directory — the base its path
-/// deps resolve against.
+/// settle fetches in name order, and one demand is fetched at most once
+/// while the selection carries it — a refetch happens only when the demand
+/// itself moved. `root_dir` is the root package's own directory — the base
+/// its path deps resolve against.
 ///
 /// A version carries its pre-release and build segments inline (a
 /// copyable value), so a refusal naming several of them is large; the
@@ -480,144 +485,91 @@ pub fn resolve(
     root_dir: &Path,
     mut fetch: impl FnMut(&str, Demand<'_>) -> Fetched,
 ) -> Result<Resolved, ResolveError> {
-    let mut walk = Walk {
+    let mut resolved: BTreeMap<String, ResolvedPackage> = BTreeMap::new();
+    // The demand each unresolved name last failed at, so the fetch is
+    // retried only once the demand moved; a failure the settle outlives is
+    // the refusal the caller reads.
+    let mut failures: BTreeMap<String, (DemandKey, ResolveError)> = BTreeMap::new();
+    // Every demand the settle fetched: a second pick of one demand is
+    // demand feedback (a raise dropping the edge that carried it lower),
+    // which only a cross-package cycle can do, so the selection keeps the
+    // version the max declared minimum picked and the cycle check refuses.
+    let mut fetched: BTreeSet<(String, DemandKey)> = BTreeSet::new();
+    loop {
+        let demands = demands_of(root, root_dir, &resolved);
+        let mut changed = false;
+        let stale: Vec<String> = resolved
+            .keys()
+            .filter(|name| !demands.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in stale {
+            resolved.remove(&name);
+            failures.remove(&name);
+            changed = true;
+        }
+        let dropped: Vec<String> = failures
+            .keys()
+            .filter(|name| !demands.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in dropped {
+            failures.remove(&name);
+            changed = true;
+        }
+        for (name, row) in demands {
+            let key = row.key();
+            if resolved
+                .get(&name)
+                .is_some_and(|package| selection_of(package) == row.selection())
+            {
+                continue;
+            }
+            if failures
+                .get(&name)
+                .is_some_and(|(failed_at, _)| *failed_at == key)
+            {
+                continue;
+            }
+            if !fetched.insert((name.clone(), key.clone())) {
+                continue;
+            }
+            match fetch_row(&mut fetch, &name, &row) {
+                Ok(package) => {
+                    failures.remove(&name);
+                    resolved.insert(name, package);
+                },
+                Err(error) => {
+                    resolved.remove(&name);
+                    failures.insert(name, (key, error));
+                },
+            }
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Every refusal the settled edges report, over the selection the settle
+    // picked and nothing else: an unselected version's edge cannot refuse.
+    let mut settled = Settled {
         root: root.name.clone(),
         demands: BTreeMap::new(),
         pins: BTreeMap::new(),
-        resolved: BTreeMap::new(),
-        queue: VecDeque::new(),
-        queued: BTreeSet::new(),
     };
     for (name, bound) in &root.deps {
-        walk.record(&root.name, Some(root_dir), name, bound)?;
+        settled.record(&root.name, Some(root_dir), name, bound)?;
     }
-    while let Some(name) = walk.queue.pop_front() {
-        walk.queued.remove(&name);
-        let row = walk
-            .demands
-            .get(&name)
-            .cloned()
-            .expect("a queued name carries its demand");
-        match row {
-            DemandRow::Registry { ver, dependent } => {
-                // the pin of the winning declared minimum rides the
-                // demand: the identity a store-backed provider reads
-                // directly and the same pin that validates whatever the
-                // fetch served
-                let (pinned, pinning) = walk
-                    .pins
-                    .get(&(name.clone(), ver))
-                    .cloned()
-                    .expect("a registry demand carries the pin of its version");
-                match fetch(&name, Demand::Registry {
-                    ver: &ver,
-                    pin: pinned,
-                }) {
-                    Fetched::UnknownName => {
-                        return Err(ResolveError::MissingPackage {
-                            name,
-                            demanded: ver,
-                            dependent,
-                        });
-                    },
-                    Fetched::Unoffered { best } => {
-                        return Err(ResolveError::UnsatisfiableBound {
-                            name,
-                            demanded: ver,
-                            best,
-                            dependent,
-                        });
-                    },
-                    Fetched::Refused(message) => {
-                        return Err(ResolveError::Refused {
-                            name,
-                            version: ver,
-                            message,
-                        });
-                    },
-                    Fetched::Found(provided) => {
-                        // content under another name or version is the
-                        // demand unserved, the load walk's same-miss rule
-                        if provided.manifest.name != name || provided.manifest.version != ver {
-                            return Err(ResolveError::MissingPackage {
-                                name,
-                                demanded: ver,
-                                dependent,
-                            });
-                        }
-                        // the pin of the winning declared minimum
-                        // validates the recorded content identity
-                        if provided.content_hash != pinned {
-                            return Err(ResolveError::HashMismatch {
-                                name: name.clone(),
-                                version: ver,
-                                pinned,
-                                found: provided.content_hash,
-                                dependent: pinning,
-                            });
-                        }
-                        // a store- or registry-served package carries no
-                        // directory, so its own path deps (any) refuse
-                        // inside record
-                        for (dep, bound) in &provided.manifest.deps {
-                            walk.record(&name, None, dep, bound)?;
-                        }
-                        walk.resolved.insert(name, ResolvedPackage {
-                            version: ver,
-                            content_hash: pinned,
-                            member_identity: provided.member_identity,
-                            manifest: provided.manifest,
-                            bundle: provided.bundle,
-                            dir: None,
-                        });
-                    },
-                }
-            },
-            DemandRow::Path { dir, dependent: _ } => {
-                match fetch(&name, Demand::Path { dir: &dir }) {
-                    Fetched::UnknownName | Fetched::Unoffered { .. } => {
-                        return Err(ResolveError::PathRefused {
-                            name,
-                            dir,
-                            message: "the fetch answered a registry taxonomy for a path demand"
-                                .to_owned(),
-                        });
-                    },
-                    Fetched::Refused(message) => {
-                        return Err(ResolveError::PathRefused { name, dir, message });
-                    },
-                    Fetched::Found(provided) => {
-                        // the directory must name the demanded dep; the
-                        // version is whatever the directory's manifest
-                        // declares (no pin validates a path)
-                        if provided.manifest.name != name {
-                            return Err(ResolveError::PathRefused {
-                                name,
-                                dir,
-                                message: format!(
-                                    "the package names itself `{}`",
-                                    provided.manifest.name
-                                ),
-                            });
-                        }
-                        for (dep, bound) in &provided.manifest.deps {
-                            walk.record(&name, Some(&dir), dep, bound)?;
-                        }
-                        walk.resolved.insert(name, ResolvedPackage {
-                            version: provided.manifest.version,
-                            content_hash: provided.content_hash,
-                            member_identity: provided.member_identity,
-                            manifest: provided.manifest,
-                            bundle: provided.bundle,
-                            dir: Some(dir),
-                        });
-                    },
-                }
-            },
+    for (name, package) in &resolved {
+        for (dep, bound) in &package.manifest.deps {
+            settled.record(name, package.dir.as_deref(), dep, bound)?;
         }
     }
-    walk.refuse_cycles(root)?;
-    let artifacts = fold_artifacts(root, &walk.resolved)?;
+    if let Some((_, (_, error))) = failures.into_iter().next() {
+        return Err(error);
+    }
+    refuse_cycles(root, &resolved)?;
+    let artifacts = fold_artifacts(root, &resolved)?;
     let host = host_triple();
     let selected = artifacts
         .iter()
@@ -633,10 +585,175 @@ pub fn resolve(
         .collect();
     Ok(Resolved {
         root: root.clone(),
-        deps: walk.resolved,
+        deps: resolved,
         artifacts,
         host: selected,
     })
+}
+
+/// The selection a resolved package picked: the exact version a
+/// registry demand settled, or the directory a path demand read.
+#[must_use]
+fn selection_of(package: &ResolvedPackage) -> Selection {
+    match &package.dir {
+        Some(dir) => Selection::Dir(dir.clone()),
+        None => Selection::Version(package.version),
+    }
+}
+
+/// Fetches one settled demand: the provider's answer for exactly the
+/// demanded pair, the winning pin validating a registry row's content, and
+/// the directory naming the demanded dep for a path row (its version is
+/// whatever the directory's manifest declares — no pin validates a path).
+#[allow(clippy::result_large_err)]
+fn fetch_row(
+    fetch: &mut impl FnMut(&str, Demand<'_>) -> Fetched,
+    name: &str,
+    row: &DemandRow,
+) -> Result<ResolvedPackage, ResolveError> {
+    match row {
+        DemandRow::Registry {
+            ver,
+            pin,
+            dependent,
+        } => match fetch(name, Demand::Registry { ver, pin: *pin }) {
+            Fetched::UnknownName => Err(ResolveError::MissingPackage {
+                name: name.to_owned(),
+                demanded: *ver,
+                dependent: dependent.clone(),
+            }),
+            Fetched::Unoffered { best } => Err(ResolveError::UnsatisfiableBound {
+                name: name.to_owned(),
+                demanded: *ver,
+                best,
+                dependent: dependent.clone(),
+            }),
+            Fetched::Refused(message) => Err(ResolveError::Refused {
+                name: name.to_owned(),
+                version: *ver,
+                message,
+            }),
+            Fetched::Found(provided) => {
+                // content under another name or version is the demand
+                // unserved, the load walk's same-miss rule
+                if provided.manifest.name != name || provided.manifest.version != *ver {
+                    return Err(ResolveError::MissingPackage {
+                        name: name.to_owned(),
+                        demanded: *ver,
+                        dependent: dependent.clone(),
+                    });
+                }
+                // the pin of the winning declared minimum validates the
+                // recorded content identity
+                if provided.content_hash != *pin {
+                    return Err(ResolveError::HashMismatch {
+                        name: name.to_owned(),
+                        version: *ver,
+                        pinned: *pin,
+                        found: provided.content_hash,
+                        dependent: dependent.clone(),
+                    });
+                }
+                Ok(ResolvedPackage {
+                    version: *ver,
+                    content_hash: *pin,
+                    member_identity: provided.member_identity,
+                    manifest: provided.manifest,
+                    bundle: provided.bundle,
+                    dir: None,
+                })
+            },
+        },
+        DemandRow::Path { dir, dependent: _ } => match fetch(name, Demand::Path { dir }) {
+            Fetched::UnknownName | Fetched::Unoffered { .. } => Err(ResolveError::PathRefused {
+                name: name.to_owned(),
+                dir: dir.clone(),
+                message: "the fetch answered a registry taxonomy for a path demand".to_owned(),
+            }),
+            Fetched::Refused(message) => Err(ResolveError::PathRefused {
+                name: name.to_owned(),
+                dir: dir.clone(),
+                message,
+            }),
+            Fetched::Found(provided) => {
+                if provided.manifest.name != name {
+                    return Err(ResolveError::PathRefused {
+                        name: name.to_owned(),
+                        dir: dir.clone(),
+                        message: format!("the package names itself `{}`", provided.manifest.name),
+                    });
+                }
+                Ok(ResolvedPackage {
+                    version: provided.manifest.version,
+                    content_hash: provided.content_hash,
+                    member_identity: provided.member_identity,
+                    manifest: provided.manifest,
+                    bundle: provided.bundle,
+                    dir: Some(dir.clone()),
+                })
+            },
+        },
+    }
+}
+
+/// Recomputes every demand from the current selection: the root's manifest
+/// plus each resolved package's own edges, so a version the settle moved
+/// off carries none. The first declaration wins each name — the max
+/// declared minimum for registry shapes, the first directory and the first
+/// shape across declarers — and [`Settled`] reports the disagreements over
+/// the picked selection.
+fn demands_of(
+    root: &Manifest,
+    root_dir: &Path,
+    resolved: &BTreeMap<String, ResolvedPackage>,
+) -> BTreeMap<String, DemandRow> {
+    let mut demands: BTreeMap<String, DemandRow> = BTreeMap::new();
+    let mut record =
+        |dependent: &str, declarer_dir: Option<&Path>, name: &str, bound: &DepBound| {
+            if name == root.name {
+                return;
+            }
+            match bound {
+                DepBound::Pin { ver, hash } => match demands.get(name) {
+                    Some(DemandRow::Path { .. }) => {},
+                    Some(DemandRow::Registry { ver: seen, .. }) if seen >= ver => {},
+                    _ => {
+                        demands.insert(name.to_owned(), DemandRow::Registry {
+                            ver: *ver,
+                            pin: *hash,
+                            dependent: dependent.to_owned(),
+                        });
+                    },
+                },
+                DepBound::Path { path } => {
+                    if matches!(demands.get(name), Some(DemandRow::Registry { .. })) {
+                        return;
+                    }
+                    // a served package carries no directory: the settled pass
+                    // refuses the edge, and a path demand cannot resolve it
+                    let Some(base) = declarer_dir else {
+                        return;
+                    };
+                    if matches!(demands.get(name), Some(DemandRow::Path { .. })) {
+                        return;
+                    }
+                    let dir = crate::dir::canonicalize_bare(&base.join(path));
+                    demands.insert(name.to_owned(), DemandRow::Path {
+                        dir,
+                        dependent: dependent.to_owned(),
+                    });
+                },
+            }
+        };
+    for (name, bound) in &root.deps {
+        record(&root.name, Some(root_dir), name, bound);
+    }
+    for (name, package) in resolved {
+        for (dep, bound) in &package.manifest.deps {
+            record(name, package.dir.as_deref(), dep, bound);
+        }
+    }
+    demands
 }
 
 /// The host's target triple, the spelling artifact selection matches
@@ -694,7 +811,7 @@ fn targets_text(model: &ArtifactModel) -> String {
 /// Folds the graph's native artifacts over the settled resolution: the
 /// root's manifest first, then every resolved package's in ascending
 /// name order — only the versions the final graph resolved, so a
-/// version a later demand retired never pins. The first declarer of a
+/// version a later demand moved off never pins. The first declarer of a
 /// name records its whole model, and a later declarer's model must
 /// equal it — the version beside every declared target row — one
 /// identity per name, the dep walk's one-slot rule over exact pins
@@ -737,14 +854,17 @@ fn fold_artifacts(
         .collect())
 }
 
-/// One name's current demand.
+/// One name's settled demand: the shape and exact target its declarers
+/// agree on, plus the first declarer (the refusal's subject).
 #[derive(Clone, Debug)]
 enum DemandRow {
-    /// The registry demand: the current demanded maximum and the
-    /// declarer that raised it.
+    /// The registry demand: the max declared minimum and the winning
+    /// declarer's content pin.
     Registry {
         /// The demanded version.
         ver: Version,
+        /// The winning declarer's pin, validating the fetched content.
+        pin: Hash128,
         /// The raising declarer.
         dependent: String,
     },
@@ -757,37 +877,75 @@ enum DemandRow {
     },
 }
 
-/// The walk's accumulators.
-struct Walk {
-    /// The root package's name (a dep entry naming it is never demanded or
-    /// fetched — the root is under development, not provided — and the
-    /// cycle check refuses it as a graph edge).
+impl DemandRow {
+    /// The row a fetch of this demand lands on.
+    fn selection(&self) -> Selection {
+        match self {
+            Self::Registry { ver, .. } => Selection::Version(*ver),
+            Self::Path { dir, .. } => Selection::Dir(dir.clone()),
+        }
+    }
+
+    /// The demand's whole identity for the settle's retry bookkeeping: a
+    /// registry row carries its pin too, so one version demanded at two
+    /// pins is two probes (the settled edge naming the one that counts).
+    fn key(&self) -> DemandKey {
+        match self {
+            Self::Registry { ver, pin, .. } => DemandKey::Registry {
+                ver: *ver,
+                pin: *pin,
+            },
+            Self::Path { dir, .. } => DemandKey::Path(dir.clone()),
+        }
+    }
+}
+
+/// A name's selection: the exact version a registry demand settled on, or
+/// the directory a path demand read.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Selection {
+    /// A registry-resolved row.
+    Version(Version),
+    /// A directory-resolved row.
+    Dir(PathBuf),
+}
+
+/// One demand's whole identity: its selection plus a registry shape's pin.
+/// A demand picked twice is demand feedback only a cycle can drive.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum DemandKey {
+    /// A registry demand.
+    Registry {
+        /// The demanded version.
+        ver: Version,
+        /// The winning declarer's content pin.
+        pin: Hash128,
+    },
+    /// A path demand.
+    Path(PathBuf),
+}
+
+/// The settled graph's edge replay.
+struct Settled {
+    /// The root package's name (a dep entry naming it records nothing —
+    /// the cycle check refuses it as a graph edge).
     root: String,
-    /// Each name's current demand.
+    /// Each name's settled demand.
     demands: BTreeMap<String, DemandRow>,
     /// Every declared registry pin, keyed by the (name, version) it
     /// covers.
     pins: BTreeMap<(String, Version), (Hash128, String)>,
-    /// The manifest at each name's current demanded version.
-    resolved: BTreeMap<String, ResolvedPackage>,
-    /// Names whose demand needs a (re)fetch, in first-raise order; a name
-    /// holds at most one pending entry, so one pop means one fetch per
-    /// demand raise.
-    queue: VecDeque<String>,
-    /// The names currently holding a queue entry.
-    queued: BTreeSet<String>,
 }
 
-impl Walk {
-    /// Records one dep bound: a registry pin records itself (one
-    /// `(name, ver)` pinned at two hashes refuses) then the demand,
-    /// re-enqueuing the name only when its demanded maximum rose; a path
-    /// entry resolves against the declarer's directory (a declarer with
-    /// none — a store- or registry-served package — refuses), agreeing
-    /// with a prior identical path demand and refusing a different
-    /// directory or the other shape. A bound naming the root package
-    /// records nothing — the cycle check reads the final graph's edges,
-    /// where the bound already appears.
+impl Settled {
+    /// Records one dep bound over the settled selection: a registry pin
+    /// records itself (one `(name, ver)` pinned at two hashes refuses); a
+    /// path entry resolves against the declarer's directory (a declarer
+    /// with none — a store- or registry-served package — refuses),
+    /// agreeing with a prior identical path demand and refusing a
+    /// different directory or the other shape. A bound naming the root
+    /// package records nothing — the cycle check reads the final graph's
+    /// edges, where the bound already appears.
     #[allow(clippy::result_large_err)]
     fn record(
         &mut self,
@@ -827,15 +985,14 @@ impl Walk {
                         self.pins.insert(key, (*hash, dependent.to_owned()));
                     },
                 }
-                let risen = !matches!(self.demands.get(name), Some(DemandRow::Registry { ver: seen, .. }) if *seen >= *ver);
-                if risen {
+                let settled = self.demands.get(name);
+                if !matches!(settled, Some(DemandRow::Registry { ver: seen, .. }) if *seen >= *ver)
+                {
                     self.demands.insert(name.to_owned(), DemandRow::Registry {
                         ver: *ver,
+                        pin: *hash,
                         dependent: dependent.to_owned(),
                     });
-                    if self.queued.insert(name.to_owned()) {
-                        self.queue.push_back(name.to_owned());
-                    }
                 }
             },
             DepBound::Path { path } => {
@@ -876,8 +1033,8 @@ impl Walk {
                                 declarer: dependent.to_owned(),
                             });
                         }
-                        // the same directory: the queued or resolved
-                        // demand already covers it
+                        // the same directory: the recorded demand
+                        // already covers it
                         return Ok(());
                     },
                     Some(DemandRow::Registry { .. }) => unreachable!("the registry arm refused"),
@@ -887,73 +1044,73 @@ impl Walk {
                     dir,
                     dependent: dependent.to_owned(),
                 });
-                if self.queued.insert(name.to_owned()) {
-                    self.queue.push_back(name.to_owned());
-                }
             },
         }
         Ok(())
     }
+}
 
-    /// Refuses cross-package cycles over the final graph — the root's deps
-    /// plus every resolved manifest's deps, both shapes' edges alike,
-    /// neighbors in name order, an explicit stack (a long dep chain grows
-    /// the heap, not the call stack). The root itself is a node like any
-    /// other, so a dep naming it (from the root's own list or a resolved
-    /// manifest's) closes a cycle here; the root-dep of an unselected manifest
-    /// of a manifest the resolution did not select is not walked.
-    #[allow(clippy::result_large_err)]
-    fn refuse_cycles(&self, root: &Manifest) -> Result<(), ResolveError> {
-        let deps_of = |name: &str| -> Option<&BTreeMap<String, DepBound>> {
-            if name == root.name {
-                Some(&root.deps)
-            } else {
-                self.resolved.get(name).map(|pkg| &pkg.manifest.deps)
-            }
-        };
-        // color by name: absent = unvisited, Some(false) = on the path,
-        // Some(true) = done
-        let mut done: BTreeMap<&str, bool> = BTreeMap::new();
-        let mut path: Vec<&str> = Vec::new();
-        let mut stack: Vec<(
-            &str,
-            std::collections::btree_map::Keys<'_, String, DepBound>,
-        )> = Vec::new();
-        done.insert(&root.name[..], false);
-        path.push(&root.name[..]);
-        stack.push((&root.name[..], root.deps.keys()));
-        while let Some((name, neighbors)) = stack.last_mut() {
-            let name: &str = name;
-            if let Some(dep) = neighbors.next() {
-                match done.get(dep.as_str()) {
-                    Some(false) => {
-                        // the dep names a package on the path: report
-                        // the cycle, repeated name first and last
-                        let at = path
-                            .iter()
-                            .position(|entry| *entry == dep.as_str())
-                            .expect("an on-path name is on the path");
-                        let mut cycle: Vec<String> =
-                            path[at..].iter().map(|entry| (*entry).to_owned()).collect();
-                        cycle.push(dep.clone());
-                        return Err(ResolveError::Cycle { cycle });
-                    },
-                    Some(true) => {},
-                    None => {
-                        // every edge target other than the root was
-                        // demanded, hence fetched and resolved
-                        let deps = deps_of(dep).expect("an edge target is resolved");
-                        done.insert(dep, false);
-                        path.push(dep);
-                        stack.push((dep, deps.keys()));
-                    },
-                }
-            } else {
-                done.insert(name, true);
-                stack.pop();
-                path.pop();
-            }
+/// Refuses cross-package cycles over the final graph — the root's deps
+/// plus every resolved manifest's deps, both shapes' edges alike,
+/// neighbors in name order, an explicit stack (a long dep chain grows
+/// the heap, not the call stack). The root itself is a node like any
+/// other, so a dep naming it (from the root's own list or a resolved
+/// manifest's) closes a cycle here; the root-dep of an unselected manifest
+/// of a manifest the resolution did not select is not walked.
+#[allow(clippy::result_large_err)]
+fn refuse_cycles(
+    root: &Manifest,
+    resolved: &BTreeMap<String, ResolvedPackage>,
+) -> Result<(), ResolveError> {
+    let deps_of = |name: &str| -> Option<&BTreeMap<String, DepBound>> {
+        if name == root.name {
+            Some(&root.deps)
+        } else {
+            resolved.get(name).map(|pkg| &pkg.manifest.deps)
         }
-        Ok(())
+    };
+    // color by name: absent = unvisited, Some(false) = on the path,
+    // Some(true) = done
+    let mut done: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut path: Vec<&str> = Vec::new();
+    let mut stack: Vec<(
+        &str,
+        std::collections::btree_map::Keys<'_, String, DepBound>,
+    )> = Vec::new();
+    done.insert(&root.name[..], false);
+    path.push(&root.name[..]);
+    stack.push((&root.name[..], root.deps.keys()));
+    while let Some((name, neighbors)) = stack.last_mut() {
+        let name: &str = name;
+        if let Some(dep) = neighbors.next() {
+            match done.get(dep.as_str()) {
+                Some(false) => {
+                    // the dep names a package on the path: report
+                    // the cycle, repeated name first and last
+                    let at = path
+                        .iter()
+                        .position(|entry| *entry == dep.as_str())
+                        .expect("an on-path name is on the path");
+                    let mut cycle: Vec<String> =
+                        path[at..].iter().map(|entry| (*entry).to_owned()).collect();
+                    cycle.push(dep.clone());
+                    return Err(ResolveError::Cycle { cycle });
+                },
+                Some(true) => {},
+                None => {
+                    // every edge target other than the root was
+                    // demanded, hence fetched and resolved
+                    let deps = deps_of(dep).expect("an edge target is resolved");
+                    done.insert(dep, false);
+                    path.push(dep);
+                    stack.push((dep, deps.keys()));
+                },
+            }
+        } else {
+            done.insert(name, true);
+            stack.pop();
+            path.pop();
+        }
     }
+    Ok(())
 }
