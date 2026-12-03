@@ -283,7 +283,7 @@ fn semantic_tokens_answer_from_the_revision_cache() {
     // A didChange shipping identical content bumps no revision, so
     // the cache still answers.
     session
-        .set(Path::new("a.ds"), "const one = 1\n")
+        .set(&doc_path("a.ds"), "const one = 1\n")
         .expect("the no-op change runs");
     let third = session.semantic_tokens(file).expect("the pass runs");
     assert_eq!(third, first);
@@ -291,7 +291,7 @@ fn semantic_tokens_answer_from_the_revision_cache() {
     // An edit with new text bumps the revision: the cached stream is
     // stale and the next request walks the edited document.
     session
-        .set(Path::new("a.ds"), "const one = 2\nconst two = one\n")
+        .set(&doc_path("a.ds"), "const one = 2\nconst two = one\n")
         .expect("the change runs");
     let fourth = session.semantic_tokens(file).expect("the pass runs");
     assert_eq!(session.token_walks, 2, "the edit invalidates the cache");

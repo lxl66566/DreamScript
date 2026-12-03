@@ -1,0 +1,47 @@
+// source: the borrowed-answers round 2026-12-03
+// purpose: a claimed borrowed box read: the one-word claimed payload read answering in a helper frame beside the field projection, and the scalar-word and Ref-word held values read into a const firing the container's hook exactly once (the const alias carries no claim of its own, the heap draining with the container)
+// items:
+// res: stage: run
+// tagged: stage: run
+// read_id: stage: run
+// scalar_const_read: stage: run
+// ref_const_read: stage: run
+// main: stage: run
+
+struct res: ~Copyable {
+  id: int
+  deinit { println("res ${self.id} gone") }
+}
+
+struct tagged: ~Copyable {
+  label: string
+  id: int
+  deinit { println("tagged ${self.id} gone") }
+}
+
+fn read_id(b: box[res]) -> int {
+  const k = b.get()
+  k.id
+}
+
+fn scalar_const_read() -> int {
+  const b = box[res](res { id: 7 })
+  const k = b.get()
+  println("got ${k.id}")
+  0
+}
+
+fn ref_const_read() -> int {
+  const t = box[tagged](tagged { label: "x", id: 9 })
+  const g = t.get()
+  println("got ${g.id}")
+  0
+}
+
+fn main() -> int {
+  const b = box[res](res { id: 1 })
+  println("read ${read_id(b)}")
+  scalar_const_read()
+  ref_const_read()
+  0
+}

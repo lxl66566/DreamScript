@@ -9,7 +9,7 @@ fn hover_answers_the_checked_type() {
     // The position sits inside the string literal (chars 21..25),
     // whose checked type is the ambient's `string`.
     let answer = session
-        .hover(Path::new("a.ds"), file, 0, 22)
+        .hover(&doc_path("a.ds"), file, 0, 22)
         .expect("the pass runs")
         .expect("the string literal covers the position");
     assert!(answer.contents.contains("string"), "{}", answer.contents);
@@ -30,7 +30,7 @@ fn hover_answers_the_dsi_signature_of_an_ambient_name() {
     // `hex` sits at chars 23..26 of the second line; the cursor lands
     // on its `e`.
     let answer = session
-        .hover(Path::new("a.ds"), file, 1, 24)
+        .hover(&doc_path("a.ds"), file, 1, 24)
         .expect("the pass runs")
         .expect("the call covers the position");
     assert!(
@@ -60,7 +60,7 @@ fn hover_answers_the_dsi_signature_across_documents() {
     );
     // `open_api` sits at line 1 chars 2..10; the cursor lands on its `p`.
     let answer = session
-        .hover(Path::new("main.ds"), user, 1, 5)
+        .hover(&doc_path("main.ds"), user, 1, 5)
         .expect("the pass runs")
         .expect("the call covers the position");
     assert!(
@@ -87,7 +87,7 @@ fn hover_answers_the_doc_run_of_a_pub_declaration() {
     let user = open(&mut session, "main.ds", "const four: int = twice(2)\n");
     // `twice` sits at chars 21..26; the cursor lands on its `w`.
     let answer = session
-        .hover(Path::new("main.ds"), user, 0, 22)
+        .hover(&doc_path("main.ds"), user, 0, 22)
         .expect("the pass runs")
         .expect("the call covers the position");
     assert!(
@@ -128,7 +128,7 @@ fn hover_answers_the_doc_run_of_a_member() {
     );
     // `norm2` sits at chars 27..32; the cursor lands on its `o`.
     let answer = session
-        .hover(Path::new("main.ds"), user, 0, 29)
+        .hover(&doc_path("main.ds"), user, 0, 29)
         .expect("the pass runs")
         .expect("the member call covers the position");
     assert!(
@@ -159,7 +159,7 @@ fn hover_answers_the_doc_of_a_std_member() {
     );
     // `len` sits at chars 32..35; the cursor lands on its `e`.
     let answer = session
-        .hover(Path::new("a.ds"), file, 0, 33)
+        .hover(&doc_path("a.ds"), file, 0, 33)
         .expect("the pass runs")
         .expect("the member call covers the position");
     assert!(
@@ -182,7 +182,7 @@ fn hover_answers_the_doc_of_a_std_declaration() {
     let file = open(&mut session, "a.ds", "const t = read_file(\"a\")\n");
     // `read_file` sits at chars 10..19; the cursor lands on its `a`.
     let answer = session
-        .hover(Path::new("a.ds"), file, 0, 12)
+        .hover(&doc_path("a.ds"), file, 0, 12)
         .expect("the pass runs")
         .expect("the call covers the position");
     assert!(
@@ -215,7 +215,7 @@ fn hover_stays_honest_for_non_exported_declarations() {
     // `hidden` in main's body sits at line 5 chars 2..8; the cursor
     // lands on its `i`.
     let answer = session
-        .hover(Path::new("a.ds"), file, 5, 4)
+        .hover(&doc_path("a.ds"), file, 5, 4)
         .expect("the pass runs")
         .expect("the call covers the position");
     assert!(
@@ -241,7 +241,7 @@ fn hover_answers_a_linked_names_signature() {
     // `pick` in the body sits at line 3 chars 2..6; the cursor lands
     // on its `i`.
     let answer = session
-        .hover(Path::new("main.ds"), file, 3, 4)
+        .hover(&doc_path("main.ds"), file, 3, 4)
         .expect("the pass runs")
         .expect("the linked tier answers");
     assert!(
@@ -258,7 +258,7 @@ fn hover_answers_a_linked_names_signature() {
     );
     // the selection in the import row answers the same line
     let answer = session
-        .hover(Path::new("main.ds"), file, 0, 15)
+        .hover(&doc_path("main.ds"), file, 0, 15)
         .expect("the pass runs")
         .expect("the selection answers");
     assert!(
@@ -288,7 +288,7 @@ fn the_linked_tier_never_displaces_resolution() {
     }));
     let file = open(&mut session, "a.ds", "const text: string = str(1)\n");
     let answer = session
-        .hover(Path::new("a.ds"), file, 0, 22)
+        .hover(&doc_path("a.ds"), file, 0, 22)
         .expect("the pass runs")
         .expect("the ambient name answers");
     assert!(
@@ -309,7 +309,7 @@ fn the_linked_tier_never_displaces_resolution() {
     // provider's guess
     let file = open(&mut session, "c.ds", "fn main() -> int {\n  nowhere\n}\n");
     let answer = session
-        .hover(Path::new("c.ds"), file, 1, 4)
+        .hover(&doc_path("c.ds"), file, 1, 4)
         .expect("the pass runs");
     if let Some(answer) = answer {
         assert!(
@@ -346,7 +346,7 @@ fn the_hovered_documents_own_import_binds_the_linked_name() {
         "import @second (pick)\n\nfn main() -> int {\n  pick(\"a\")\n}\n",
     );
     let answer = session
-        .hover(Path::new("main.ds"), file, 3, 4)
+        .hover(&doc_path("main.ds"), file, 3, 4)
         .expect("the pass runs")
         .expect("the linked tier answers");
     assert!(

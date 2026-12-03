@@ -159,7 +159,9 @@ impl Session {
     /// Registers a document (or restores a reopened one onto its
     /// original file id). The registry name is the path's lossy spelling
     /// (it only renders inside diagnostics); the exact path and the
-    /// client's URI live in the document table.
+    /// client's URI live in the document table. The registration states
+    /// the reading the document's own run takes, so the queries answer
+    /// the run's question about the same bytes.
     pub(super) fn open(
         &mut self,
         path: &Path,
@@ -186,7 +188,12 @@ impl Session {
             self.by_file.remove(&doc.file);
             self.token_cache.remove(&doc.file);
         }
-        let file = self.db.add_file(path.to_string_lossy(), text);
+        let name = path.to_string_lossy();
+        let file = if reads_as_script(path) {
+            self.db.add_entry_file(name, text)
+        } else {
+            self.db.add_file(name, text)
+        };
         self.docs.insert(path.to_owned(), Doc { file, uri });
         self.by_file.insert(file, path.to_owned());
         self.open_order.push_back(path.to_owned());
@@ -277,4 +284,19 @@ impl Session {
         out.sort_by_key(|diag| (diag.range.start.line, diag.range.start.character));
         Ok(out)
     }
+}
+
+/// The reading the document's own run takes, keyed on the same
+/// manifest-beside signal every verb keys — a `ds.pkg` beside the file
+/// reads the package grammar, a bare file is the script entry — so the
+/// editor's diagnostics, hover, and completion answer the run's question
+/// about the same bytes. The probe mirrors the CLI's: the file's parent
+/// directory holds the manifest, or a parentless path probes the current
+/// directory.
+fn reads_as_script(path: &Path) -> bool {
+    let manifest = match path.parent() {
+        Some(parent) => parent.join(ds_pkg::MANIFEST_FILE),
+        None => PathBuf::from(ds_pkg::MANIFEST_FILE),
+    };
+    !manifest.is_file()
 }

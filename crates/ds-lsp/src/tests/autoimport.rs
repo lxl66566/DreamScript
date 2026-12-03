@@ -35,7 +35,7 @@ fn auto_import_offers_the_exported_ambient_members() {
     let accepted =
         "import @std (parse_json)\n\nfn probe() -> json | parse_err {\n  parse_json(\"{}\")\n}\n";
     session
-        .set(Path::new("a.ds"), accepted)
+        .set(&doc_path("a.ds"), accepted)
         .expect("the accept applies");
     assert!(
         session.diagnostics(file).expect("the pass runs").is_empty(),
@@ -84,7 +84,7 @@ fn auto_import_merges_into_a_plain_std_row() {
     assert_eq!(edits[0].new_text, ", parse_json");
     let accepted = "import @std/io (println, parse_json)\nconst j = parse_json(\"{}\")\n";
     session
-        .set(Path::new("a.ds"), accepted)
+        .set(&doc_path("a.ds"), accepted)
         .expect("the accept applies");
     assert!(
         session.diagnostics(file).expect("the pass runs").is_empty(),
@@ -202,7 +202,7 @@ fn auto_import_serves_the_session_registration_like_the_run_path() {
     // The cursor sits over the `s.trim()` call (line 1), whose
     // checked type the face's own composition answers.
     let hover = session
-        .hover(Path::new("a.ds"), file, 1, 5)
+        .hover(&doc_path("a.ds"), file, 1, 5)
         .expect("the hover pass runs")
         .expect("the bare face use answers");
     assert!(

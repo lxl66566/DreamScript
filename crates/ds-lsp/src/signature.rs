@@ -347,18 +347,18 @@ impl CallSite<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use ds_diag::FileId;
     use tower_lsp::lsp_types as lsp;
 
     use crate::Session;
 
-    /// Registers one document under a stable test URI.
+    /// Registers one document under a stable test URI: the staged
+    /// library root's path, the manifest beside it reading the document
+    /// the package grammar its scenarios assume.
     fn open(session: &mut Session, path: &str, text: &str) -> FileId {
         let uri = lsp::Url::parse("file:///tmp/ds_lsp_signature.ds").expect("the test URI parses");
         session
-            .open(Path::new(path), uri, text)
+            .open(&crate::tests::library_path(path), uri, text)
             .expect("the document opens")
     }
 

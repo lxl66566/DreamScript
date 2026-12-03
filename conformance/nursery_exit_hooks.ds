@@ -1,0 +1,58 @@
+// source: the nursery exit-drop round 2026-12-03
+// purpose: a completed nursery child's unused claimed box and capturing closure fire their hooks at the child's own death — before the join reports, the child's store draining at the drive's death — byte-identically under the single-thread and multithread executors
+// items:
+// res: stage: run
+// boxit: stage: run
+// box_pass: stage: run
+// closure_pass: stage: run
+// main: stage: run
+
+struct res: ~Copyable {
+  id: int
+  deinit { println("res ${self.id} gone") }
+}
+
+fn boxit[t](move x: t) -> box[t] {
+  box[t](x)
+}
+
+fn box_pass() -> int | net_err {
+  nursery {
+    spawn {
+      const b = boxit(res { id: 1 })
+      0
+    }
+  }
+  1
+}
+
+fn closure_pass() -> int | net_err {
+  nursery {
+    spawn {
+      const r = res { id: 2 }
+      const f = () => r.id
+      0
+    }
+  }
+  2
+}
+
+fn main() -> int {
+  match box_pass() {
+    timeout => println("t")
+    refused => println("r")
+    addr_in_use => println("a")
+    reset => println("x")
+    net_other { msg } => println("o")
+    n => println("box joined ${n}")
+  }
+  match closure_pass() {
+    timeout => println("t")
+    refused => println("r")
+    addr_in_use => println("a")
+    reset => println("x")
+    net_other { msg } => println("o")
+    n => println("closure joined ${n}")
+  }
+  0
+}

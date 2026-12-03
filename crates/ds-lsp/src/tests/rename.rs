@@ -30,11 +30,13 @@ fn definition_answers_the_defining_name() {
 }
 
 /// Opens one document under its own URI spelling, so answers
-/// distinguish files.
+/// distinguish files: the staged library root's own path, so the
+/// per-document URI names the one namespace the scenarios share.
 fn open_uri(session: &mut Session, path: &str, text: &str) -> (FileId, lsp::Url) {
-    let uri = lsp::Url::parse(&format!("file:///tmp/{path}")).expect("the test URI parses");
+    let full = library_path(path);
+    let uri = lsp::Url::from_file_path(&full).expect("the staged path carries a file URI");
     let file = session
-        .open(Path::new(path), uri.clone(), text)
+        .open(&full, uri.clone(), text)
         .expect("the document opens");
     (file, uri)
 }

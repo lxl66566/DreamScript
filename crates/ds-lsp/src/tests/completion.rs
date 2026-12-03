@@ -81,17 +81,17 @@ fn the_document_table_stays_bounded() {
         open(&mut session, &format!("d{i:04}.ds"), "const one = 1\n");
     }
     assert!(
-        session.file(Path::new("d0000.ds")).is_none(),
+        session.file(&doc_path("d0000.ds")).is_none(),
         "the oldest registration left the table"
     );
     assert!(session.uri(first).is_none(), "its answers left with it");
     // The last registration stands, and the evicted path re-opens
     // onto a new file id.
     let last = format!("d{DOCS_CAP:04}.ds");
-    assert!(session.file(Path::new(&last)).is_some());
+    assert!(session.file(&doc_path(&last)).is_some());
     let again = open(&mut session, "d0000.ds", "const zero = 0\n");
     assert_ne!(again, first, "a fresh registration mints a new id");
-    assert_eq!(session.file(Path::new("d0000.ds")), Some(again));
+    assert_eq!(session.file(&doc_path("d0000.ds")), Some(again));
 }
 
 /// A member position answers the receiver's members: the struct's

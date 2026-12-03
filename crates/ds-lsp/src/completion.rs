@@ -163,6 +163,19 @@ pub(crate) fn branch_exprs<'a>(
                 ItemKind::Local(local) => {
                     if covers(local.init.span()) {
                         branch(&local.init, file, at, &covers, visit);
+                    } else if let Expr::Lambda { body, .. } = &local.init
+                        && let Expr::Block(body) = &**body
+                    {
+                        // The entry reading's synthesized binding carries
+                        // a lambda and body whose spans are empty (the
+                        // positions no real node owns, so later passes'
+                        // span-keyed tables cannot alias them), so the
+                        // init's own span covers no cursor. The folded
+                        // statements' spans are real, and the branch
+                        // descends exactly the one the cursor sits in; a
+                        // written lambda's statements live inside its own
+                        // span, so this arm answers nothing for them.
+                        branch_block(body, file, at, &covers, visit);
                     }
                 },
                 // A bodied declaration's lambda rides its own block; a

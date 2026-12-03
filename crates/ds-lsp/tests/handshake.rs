@@ -26,6 +26,23 @@ fn document_uri(stem: &str) -> String {
         .to_string()
 }
 
+/// The document URI beside a staged `ds.pkg`: a unique temp directory
+/// holds the manifest, so the document reads the package grammar — the
+/// reading these smoke pins were written under (a bare file is the
+/// script entry, whose answers the reading-parity pins own).
+fn document_uri_beside_manifest(stem: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("{stem}-pkg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the staged package dir creates");
+    std::fs::write(
+        dir.join("ds.pkg"),
+        "name = \"lsp_smoke\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("the manifest writes");
+    Url::from_file_path(dir.join("main.ds"))
+        .expect("the staged path carries a file URI")
+        .to_string()
+}
+
 fn request(id: u64, method: &str, params: &Value) -> String {
     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
 }
@@ -96,7 +113,7 @@ async fn expect(stream: &mut DuplexStream, wanted: Wanted) -> Value {
 #[tokio::test]
 async fn the_handshake_diagnoses_and_answers() {
     timeout(Duration::from_secs(120), async {
-        let uri = document_uri("ds_lsp_smoke");
+        let uri = document_uri_beside_manifest("ds_lsp_smoke");
         let uri = uri.as_str();
         let (server, mut client) = tokio::io::duplex(16 << 10);
         // The server's streams are one duplex pair split into its halves,
@@ -503,7 +520,7 @@ async fn on_type_formatting_answers_over_the_wire() {
 #[tokio::test]
 async fn completion_answers_members_types_and_ranking() {
     timeout(Duration::from_secs(120), async {
-        let uri = document_uri("ds_lsp_smoke");
+        let uri = document_uri_beside_manifest("ds_lsp_smoke_completion");
         let uri = uri.as_str();
         let (server, mut client) = tokio::io::duplex(16 << 10);
         let (stdin, stdout) = tokio::io::split(server);
@@ -619,7 +636,12 @@ async fn completion_answers_members_types_and_ranking() {
 
         // A dot over an unresolved expression answers the ordinary scope
         // names honestly, never a guessed member.
-        let broken = document_uri("ds_lsp_broken");
+        // The scope-names leg reads the package view: the binding's
+        // frame comes from the span-sliced scope walk, whose folded
+        // shape the entry reading's synthesized binding does not serve
+        // (the residual filed on the card), so the leg stages the
+        // manifest its expectation assumes.
+        let broken = document_uri_beside_manifest("ds_lsp_broken");
         let broken = broken.as_str();
         send(
             &mut client,
@@ -1027,7 +1049,7 @@ async fn hover_answers_the_tightest_expression_row() {
 #[tokio::test]
 async fn semantic_tokens_answer_over_the_wire() {
     timeout(Duration::from_secs(120), async {
-        let uri = document_uri("ds_lsp_tokens");
+        let uri = document_uri_beside_manifest("ds_lsp_tokens");
         let uri = uri.as_str();
         let (server, mut client) = tokio::io::duplex(16 << 10);
         let (stdin, stdout) = tokio::io::split(server);

@@ -1,0 +1,19 @@
+// source: the closure capture-facts round 2026-12-03
+// purpose: a consuming move-out of a captured copy — a catchall whose body answers the whole binding — checks clean and refuses at the lowering door: the closure object's hook fact owns the captured death, so the words cannot move out from under it, the copy-out rule every binder shape reads; the affirmative capture hooks live in closure_capture_hooks.ds, the refusal pinned in the ds-lower deinit_e2e suite
+// items:
+// res: stage: typecheck
+// main: stage: reject the catchall answering the whole binding consumes the captured copy and refuses at the lowering door (DS4009 naming the copy-out-of-a-borrow seam) after checking clean
+
+struct res: ~Copyable {
+  id: int
+  deinit { println("dying ${self.id}") }
+}
+
+fn main() -> int {
+  const v: res | int = res { id: 6 }
+  const f = () => match v {
+    int => 0
+    g => g
+  }
+  0
+}

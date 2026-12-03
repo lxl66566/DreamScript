@@ -19,6 +19,9 @@ ds-diag              = { path = "../ds-diag" }
 ds-fmt               = { path = "../ds-fmt" }
 ds-meta              = { path = "../ds-meta" }
 ds-parse             = { path = "../ds-parse" }
+# The manifest-beside probe names the manifest constant, so the LSP's
+# reading decision spells the same string the run path probes.
+ds-pkg.workspace     = true
 ds-query.workspace   = true
 ds-stdlib.workspace  = true
 # The frame guard's header parse: the same parser and version the pinned

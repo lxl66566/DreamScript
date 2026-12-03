@@ -1,0 +1,49 @@
+// source: the closure capture-facts round 2026-12-03
+// purpose: the closure object's hook facts over a ~Copyable capture: a deinit capture beside sibling captures fires its own window alone, several claims in one lambda fire one hook per claim in capture order, and a catchall binder over a captured union fires the captured hook exactly once (the capture block anchors no claim of the lambda frame, whatever binder shape walks it)
+// items:
+// res: stage: run
+// miss: stage: run
+// sibling: stage: run
+// two_claims: stage: run
+// catchall_capture: stage: run
+// main: stage: run
+
+struct res: ~Copyable {
+  id: int
+  deinit { println("dying ${self.id}") }
+}
+
+tag miss
+
+fn sibling() -> int {
+  const a = 2
+  const r = res { id: 3 }
+  const f = () => r.id + a
+  println("${f()}")
+  0
+}
+
+fn two_claims() -> int {
+  const a = res { id: 1 }
+  const b = res { id: 2 }
+  const f = () => a.id + b.id
+  println("read ${f()} ${f()}")
+  0
+}
+
+fn catchall_capture() -> int {
+  const v: res | miss = res { id: 6 }
+  const f = () => match v {
+    miss => 0
+    g => g.id
+  }
+  println("read ${f()}")
+  0
+}
+
+fn main() -> int {
+  sibling()
+  two_claims()
+  catchall_capture()
+  0
+}

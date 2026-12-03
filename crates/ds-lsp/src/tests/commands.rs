@@ -17,7 +17,7 @@ fn extreme_positions_answer_instead_of_panicking() {
     let file = open(&mut session, "a.ds", "const one = 1\n");
     assert!(
         session
-            .hover(Path::new("a.ds"), file, u32::MAX, u32::MAX)
+            .hover(&doc_path("a.ds"), file, u32::MAX, u32::MAX)
             .is_ok(),
         "hover survives a u32::MAX position"
     );

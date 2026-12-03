@@ -42,8 +42,16 @@ fn corpus(name: &str) -> PathBuf {
 }
 
 fn run_golden(name: &str, golden: &str) {
+    run_golden_with(name, golden, &[]);
+}
+
+/// The golden run with extra scheduler asks prepended — the
+/// `--multithread-executor` leg the nursery hook pins ride, the same
+/// golden bytes answering under the worker drives.
+fn run_golden_with(name: &str, golden: &str, extra: &[&str]) {
     let out = ds()
         .arg("run")
+        .args(extra)
         .arg(corpus(name))
         .output()
         .expect("the binary runs");
@@ -548,6 +556,110 @@ fn the_box_surface_moves_stores_and_walks_the_recursive_chain() {
         "box_surface.ds",
         "held 3\ncopied 3 3\nset 41\nsplit 82\ntotal 6\nboxed negative input\nunbox 11\nkept 5 \
          still 5\neq true true\nshow box(s) wrapshow { n: 3, b: box(4) }\nchain 7 dies\n",
+    );
+}
+
+#[test]
+fn the_borrowed_box_reads_answer_one_word_and_fire_the_hook_once() {
+    // the one-word claimed read answers in a helper frame whose widest
+    // site is the read itself, and the scalar-word and Ref-word held
+    // values read into a const fire the container's hook exactly once —
+    // the const alias carrying no claim of its own
+    run_golden(
+        "box_borrowed_reads.ds",
+        "res 1 gone\nread 1\nres 7 gone\ngot 7\ntagged 9 gone\ngot 9\n",
+    );
+}
+
+/// The var over a claimed borrowed read: the checker accepts the shape
+/// and the lowering door refuses it — DS4009 naming the
+/// copy-out-of-a-borrow seam (a second claim beside the container's own
+/// would fire the hook twice), exit 1, stdout empty.
+#[test]
+fn the_var_over_a_claimed_read_refuses_at_the_lowering_door() {
+    let out = ds()
+        .arg("run")
+        .arg(corpus("box_borrowed_reads_refusal.ds"))
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(1), "the refusal exits 1");
+    assert_eq!(out.stdout, [] as [u8; 0], "the refusal keeps stdout empty");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[DS4009]") && stderr.contains("copied out of a borrow"),
+        "the refusal names the seam: {stderr}"
+    );
+}
+
+#[test]
+fn the_completed_childs_exit_hooks_fire_before_the_join_reports() {
+    // the unused claimed box and the capturing closure fire at the
+    // child's own death, before the join reports — the same bytes the
+    // multithread executor's worker drives answer below
+    run_golden(
+        "nursery_exit_hooks.ds",
+        "res 1 gone\nbox joined 1\nres 2 gone\nclosure joined 2\n",
+    );
+}
+
+#[test]
+fn the_child_exit_hooks_fire_the_same_under_the_multithread_executor() {
+    run_golden_with(
+        "nursery_exit_hooks.ds",
+        "res 1 gone\nbox joined 1\nres 2 gone\nclosure joined 2\n",
+        &["--multithread-executor"],
+    );
+}
+
+#[test]
+fn the_cross_store_join_fire_lands_at_the_joiners_next_boundary() {
+    // the child's returned claimed box crosses into the joiner's store:
+    // the fire posts to the decing side's queue and lands after the
+    // joiner's first print, exactly once — the multithread executor
+    // answering the same bytes below
+    run_golden(
+        "crossstore_join_fire.ds",
+        "first\nres 4 gone\ncarried 1\njoined 1\n",
+    );
+}
+
+#[test]
+fn the_cross_store_fire_lands_the_same_under_the_multithread_executor() {
+    run_golden_with(
+        "crossstore_join_fire.ds",
+        "first\nres 4 gone\ncarried 1\njoined 1\n",
+        &["--multithread-executor"],
+    );
+}
+
+#[test]
+fn the_capture_hooks_fire_once_per_claim_in_capture_order() {
+    // the deinit capture beside sibling captures fires its own window
+    // alone, the two claims fire in capture order across two calls, and
+    // the catchall binder over the captured union leaves the object's
+    // fire the only one
+    run_golden(
+        "closure_capture_hooks.ds",
+        "dying 3\n5\ndying 1\ndying 2\nread 3 3\ndying 6\nread 6\n",
+    );
+}
+
+/// The consuming move-out of a captured copy — the catchall answering
+/// the whole binding — checks clean and refuses at the lowering door
+/// (DS4009, the copy-out rule the closure object's hook fact owns).
+#[test]
+fn the_consuming_move_out_of_a_capture_refuses_at_the_lowering_door() {
+    let out = ds()
+        .arg("run")
+        .arg(corpus("closure_capture_refusal.ds"))
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(1), "the refusal exits 1");
+    assert_eq!(out.stdout, [] as [u8; 0], "the refusal keeps stdout empty");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[DS4009]") && stderr.contains("copied out of a borrow"),
+        "the refusal names the seam: {stderr}"
     );
 }
 

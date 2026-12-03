@@ -53,7 +53,7 @@ fn duplicate_across_documents_reports_in_both() {
 fn close_and_reopen_keeps_the_file_id() {
     let mut session = Session::new();
     let a = open(&mut session, "a.ds", "const one = 1\n");
-    session.set(Path::new("a.ds"), "").expect("the close runs");
+    session.set(&doc_path("a.ds"), "").expect("the close runs");
     let again = open(&mut session, "a.ds", "const one = 2\n");
     assert_eq!(a, again);
 }
@@ -79,21 +79,21 @@ fn incremental_edits_move_the_diagnostics() {
     // `string` sits at columns 12..18: replacing it with `int`
     // mismatches the string initializer.
     session
-        .edit(Path::new("a.ds"), &[edit(0, 11, 17, "int")])
+        .edit(&doc_path("a.ds"), &[edit(0, 11, 17, "int")])
         .expect("the edit applies");
     let diags = session.diagnostics(file).expect("the pass runs");
     assert_eq!(diags.len(), 1, "{diags:?}");
     // An inverted range is refused instead of spliced.
     assert!(
         session
-            .edit(Path::new("a.ds"), &[edit(0, 5, 2, "x")])
+            .edit(&doc_path("a.ds"), &[edit(0, 5, 2, "x")])
             .is_err(),
         "an inverted range is refused"
     );
     // A rangeless change replaces the whole text (the full-text
     // client's path) and the mismatch clears.
     session
-        .edit(Path::new("a.ds"), &[lsp::TextDocumentContentChangeEvent {
+        .edit(&doc_path("a.ds"), &[lsp::TextDocumentContentChangeEvent {
             range: None,
             range_length: None,
             text: "const one: string = \"hi\"\n".to_owned(),
@@ -123,7 +123,7 @@ fn the_change_array_applies_in_order() {
     // line shifts the mismatch down: each range addresses the text
     // as it stands when its change applies.
     session
-        .edit(Path::new("a.ds"), &[
+        .edit(&doc_path("a.ds"), &[
             edit(0, 11, 17, "int"),
             edit(0, 0, 0, "// lead\n"),
         ])
@@ -152,7 +152,7 @@ fn incremental_edits_count_utf16_columns() {
     // columns 22..24: an insert at 22 lands before it, and slicing
     // inside its bytes would fail the parse outright.
     session
-        .edit(Path::new("a.ds"), &[edit(0, 22, 22, "x")])
+        .edit(&doc_path("a.ds"), &[edit(0, 22, 22, "x")])
         .expect("the insert applies");
     assert!(
         session.diagnostics(file).expect("the pass runs").is_empty(),
@@ -161,7 +161,7 @@ fn incremental_edits_count_utf16_columns() {
     // The insert moved the rocket to columns 23..25, so its own
     // two-column range deletes it whole and leaves a clean literal.
     session
-        .edit(Path::new("a.ds"), &[edit(0, 23, 25, "")])
+        .edit(&doc_path("a.ds"), &[edit(0, 23, 25, "")])
         .expect("the delete applies");
     assert!(
         session.diagnostics(file).expect("the pass runs").is_empty(),
@@ -175,7 +175,7 @@ fn incremental_edits_count_utf16_columns() {
 fn edits_for_never_opened_documents_sync_nothing() {
     let mut session = Session::new();
     session
-        .edit(Path::new("b.ds"), &[lsp::TextDocumentContentChangeEvent {
+        .edit(&doc_path("b.ds"), &[lsp::TextDocumentContentChangeEvent {
             range: None,
             range_length: None,
             text: "const one = 1\n".to_owned(),

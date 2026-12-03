@@ -1,0 +1,17 @@
+// source: the borrowed-answers round 2026-12-03
+// purpose: a var binding over a claimed borrowed read — the checker accepts the shape and the lowering refuses it: the var would claim a counted share of the borrowed answer beside the container's own claim, firing the hook twice, so the copy-out-of-a-borrow seam answers DS4009; the affirmative reads live in box_borrowed_reads.ds, the refusal pinned in the ds-lower box_e2e suite
+// items:
+// res: stage: typecheck
+// main: stage: reject the var binding over the claimed borrowed read checks clean and refuses at the lowering door (DS4009 naming the copy-out-of-a-borrow seam and the twice-fired hook)
+
+struct res: ~Copyable {
+  id: int
+  deinit { println("res ${self.id} gone") }
+}
+
+fn main() -> int {
+  const b = box[res](res { id: 7 })
+  var k = b.get()
+  println("got ${k.id}")
+  0
+}

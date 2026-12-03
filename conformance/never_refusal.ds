@@ -8,7 +8,6 @@
 // never-slot: stage: reject a case's positional slot typed never refuses, naming the case (DS2053)
 // never-coerced: stage: reject a non-diverging value against the never return refuses containment (DS2001)
 // wild-return: stage: reject the retired wildcard return — a generic no parameter mentions — refuses at the declaration (DS2054)
-
 const never_bound: never = 0
 
 fn never_param(x: never) -> int {
