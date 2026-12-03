@@ -85,6 +85,7 @@ pub const POSITIVE: &[&str] = &[
     "fn f() {\nvar t = 0\nt += 1\nt -= 2\nt *= 3\nt /= 4\nt %= 5\nt <<= 1\nt >>= 1\nt\n}\n",
     "fn f() {\nvar n = 0\nwhile n < 3 { n += 1 }\nn\n}\n",
     "fn f() {\nfor u in us { g(u) }\nfor i in 0..n { g(i) }\nfor i in 0..=n { g(i) }\n}\n",
+    "fn f() {\nfor comptime u in us { g(u) }\nfor comptime (u in us) println(\"u ${u.n}\")\n}\n",
     "fn f() {\nfor (u in us) println(\"u ${u.n}\")\n}\n",
     "fn f() { with_file(p, f) { body(f) }\n}\n",
     "fn f() { g() { 42 }\n}\n",

@@ -649,19 +649,28 @@ fn write_expr_inner(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
             write_block(ctx, out, base, body);
         },
         Expr::For {
-            pat, iter, body, ..
+            pat,
+            iter,
+            body,
+            comptime,
+            ..
         } => {
+            // The `comptime` qualifier precedes the pattern in both
+            // shapes; dropping it would turn the expansion loop into an
+            // ordinary loop on re-parse.
+            let kw = if *comptime { "for comptime " } else { "for " };
             // A block body renders in the plain form; any other body keeps
             // the parenthesized form (its re-parse shape).
             if matches!(&**body, Expr::Block(_)) {
-                out.push_str("for ");
+                out.push_str(kw);
                 write_pattern(ctx, out, pat);
                 out.push_str(" in ");
                 write_expr(ctx, out, base, iter);
                 out.push(' ');
                 write_expr(ctx, out, base, body);
             } else {
-                out.push_str("for (");
+                out.push_str(kw);
+                out.push('(');
                 write_pattern(ctx, out, pat);
                 out.push_str(" in ");
                 write_expr(ctx, out, base, iter);
