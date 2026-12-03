@@ -623,6 +623,7 @@ name = "ds-lsp"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "ds-check",
  "ds-diag",
  "ds-fmt",
@@ -630,7 +631,9 @@ dependencies = [
  "ds-parse",
  "ds-query",
  "ds-stdlib",
+ "httparse",
  "rustc-hash",
+ "serde",
  "serde_json",
  "tokio",
  "tower-lsp",

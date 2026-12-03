@@ -12,6 +12,8 @@ categories.workspace   = true
 
 [dependencies]
 anyhow.workspace     = true
+# The frame guard's buffer; already in the graph through tower-lsp.
+bytes                = "1"
 ds-check             = { path = "../ds-check" }
 ds-diag              = { path = "../ds-diag" }
 ds-fmt               = { path = "../ds-fmt" }
@@ -19,16 +21,20 @@ ds-meta              = { path = "../ds-meta" }
 ds-parse             = { path = "../ds-parse" }
 ds-query.workspace   = true
 ds-stdlib.workspace  = true
+# The frame guard's header parse: the same parser and version the pinned
+# tower-lsp codec runs, so a frame the guard forwards is one the codec
+# accepts.
+httparse             = "1"
 rustc-hash.workspace = true
+# The frame guard's body check and reply; already in the graph through
+# tower-lsp.
+serde                = { version = "1", features = ["derive"] }
+serde_json           = "1"
 tokio                = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "sync", "time"] }
 # The only async consumer: the server loop and the command channel to the
 # engine's worker thread. lsp-types comes from tower-lsp's pin, never added
 # separately, so the protocol version cannot drift from the server crate.
 tower-lsp            = "0.20"
-
-[dev-dependencies]
-# Test-side JSON only: reading the server's replies in the smoke test.
-serde_json = "1"
 
 [lints]
 workspace = true

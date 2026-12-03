@@ -1,12 +1,13 @@
 ---
 id: a3-lsp-frame-decode-death
 description: a malformed JSON-RPC frame (non-JSON or invalid UTF-8 body) ends ds lsp with a clean exit instead of a -32700 reply; tower-lsp seam
-status: open
+status: done
 priority: 3
 type: task
 tags: [lsp, audit-a3]
 created_at: 2026-12-02T21:17:38.737922025Z
-updated_at: 2026-12-02T21:17:38.737922025Z
+updated_at: 2026-12-02T22:17:25.581232742Z
+done_at: 2026-12-02T22:17:25.581232742Z
 ---
 Current state (main tip 1c29f61c, audit lane a3, 2026-12-03). A malformed JSON-RPC frame on `ds lsp` stdio — a non-JSON body, or a body with invalid UTF-8 (a lone surrogate escaped by a client, truncated multibyte) — ends the whole server session: process exits rc 0, no `-32700` parse-error reply, every open document's session state dies with it. Valid-but-hostile content inside proper frames is fine (bad params answer -32602, unknown methods -32601, unknown URIs answer empty); only frame-level decode failures kill the session.
 
@@ -15,3 +16,6 @@ Repro: frame `{"jsonrpc":"2.0","method":"textDocument/didChange",...}` whose tex
 Severity honest: editors never send invalid UTF-8 on stdio, and a clean exit is not a crash; but any client-side encoder bug today reads as "the language server died" with no diagnostic. Everything inside the worker layer proved robust (20k-line files 2.8s open, 40-edit bursts coalesce, 60-deep parens publish DS1009, out-of-range positions, empty/whitespace churn, rename refusals for empty and keyword names).
 
 Next slice: check tower-lsp's error policy for a deserialize-failure hook (an error reply and continue, or at least a stderr note before exit); if the framework offers none, note the boundary in the LSP docs and leave it.
+
+
+Landed (lane-l3, 2026-12-03, worktree lane/lsp-frame-decode, commits 55b684d8 + 760540ae). Root cause read off the pinned source, not guessed: tower-lsp 0.20.0 does synthesize -32700 on a decode failure, but its read loop runs over tokio-util 0.7 FramedRead, whose poll_next returns None forever after any decoder error (the has_errored state), so the reply lands once and the transport folds to a clean rc-0 exit; the crate error path predates tokio-rs/tokio#3976 behavior, and the community fork (0.24.0-rc.1) keeps the same transport shape, so a version bump is not a fix — recorded as the upgrade follow-up below. Fix: serve_with passes the streams through a frame guard (crates/ds-lsp/src/frame.rs) before Server::new; the read half parses frames with the pinned codec rules (httparse 2-header cap, same Content-Length/Content-Type semantics, UTF-8 + a serde mirror of the crate-private jsonrpc Message shape reusing the public Id/Error types), forwards decodable frames byte-identically, swallows the rest after synthesizing -32700 from tower-lsp Response::from_error via a bounded queue into the write half (interleaved with real output at frame boundaries); resync mirrors the codec recovery scan for the next Content-Length, syntax-broken header blocks drop through their first empty-line boundary, boundary-less garbage ends at 4 MiB. Pins: crates/ds-lsp/tests/malformed_frame.rs, five wire tests over the real server loop — non-JSON body, invalid-UTF-8 body (raw surrogate bytes), lone-surrogate escape, wrong jsonrpc version, broken header block with resync — each answers -32700 then still answers hover and completes shutdown; full ds-lsp suite 121 pass, clippy -D warnings clean, ds-cli build_identity_watch 3 pass against final sources. Follow-up noted: a tower-lsp upgrade must re-check the guard body mirror (Message is crate-private) — its transport shape is unchanged today, so the guard stays necessary after any bump. The new direct deps (bytes, httparse, serde, serde_json) were all pre-locked through tower-lsp; no version changed.

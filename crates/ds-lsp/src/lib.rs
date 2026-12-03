@@ -76,6 +76,10 @@
 //!
 //! * One package is all open documents (one shared namespace): a duplicate name across two open
 //!   files is reported in both, which is correct package semantics, not a server defect.
+//! * A malformed frame (a non-JSON body, invalid UTF-8 in a frame, a broken header block) answers
+//!   the JSON-RPC `-32700` parse error and the session stays alive; the frame guard's body check
+//!   mirrors the pinned tower-lsp message shape, so a frame the codec would refuse never reaches it
+//!   (the pinned transport ends the session at the first decode failure).
 //! * Script-mode files fail the library-mode parse (top-level statements are syntax errors); that
 //!   stays honest until the loading round.
 //! * Semantic tokens serve full documents only (no delta, no range); a document whose parse failed
@@ -161,6 +165,7 @@ mod autoimport;
 mod completion;
 mod convert;
 mod features;
+mod frame;
 mod server;
 mod session;
 mod signature;
@@ -280,6 +285,12 @@ where
 /// package's graph cached, so hover over an import-bound name answers
 /// its signature line.
 ///
+/// The streams pass through the frame guard (`frame::reads`,
+/// `frame::writes`) before they reach tower-lsp's transport: a
+/// malformed frame — a non-JSON body, invalid UTF-8, a broken header
+/// block — answers the JSON-RPC `-32700` parse error and the session
+/// lives, where the pinned transport alone would answer once and fold.
+///
 /// # Errors
 ///
 /// Stream failures only; the engine's diagnostics are published as data.
@@ -289,7 +300,13 @@ where
     O: tokio::io::AsyncWrite + Unpin,
 {
     let (service, socket) = LspService::new(move |client| server::Backend::spawn(client, linked));
-    Server::new(stdin, stdout, socket).serve(service).await;
+    let (to_server, server_input) = tokio::io::duplex(frame::pipe_depth());
+    let (server_output, from_server) = tokio::io::duplex(frame::pipe_depth());
+    let (errors, parse_errors) = frame::channels();
+    let read_guard = frame::reads(stdin, to_server, errors);
+    let write_guard = frame::writes(from_server, parse_errors, stdout);
+    let serve = Server::new(server_input, server_output, socket).serve(service);
+    tokio::join!(read_guard, write_guard, serve);
     Ok(())
 }
 
