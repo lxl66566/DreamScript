@@ -111,11 +111,7 @@ impl Placement {
             .map(|(state, _)| state)
             .collect();
         let keep: State = match live.first() {
-            Some(first) => first
-                .iter()
-                .filter(|(word, _)| live.iter().all(|arm| arm.contains_key(word)))
-                .map(|(word, owned)| (*word, owned.clone()))
-                .collect(),
+            Some(first) => Self::keep_all(first, live.iter().copied()),
             // every arm exited: no path reaches the join, nothing flows on
             None => State::new(),
         };
@@ -140,17 +136,33 @@ impl Placement {
         dying
     }
 
+    /// The keep-filter both branch joins share: a word stays owned
+    /// exactly when every arm's state holds it — each runtime path then
+    /// holds one count and drops it once — and the kept entry is cloned
+    /// from the first arm's own map (the arms carry the same entry for a
+    /// shared word, each path's own fork of it). Both joins hand the
+    /// first arm in the arm list too, so the filter checks it against
+    /// the full set exactly as each join did, walking the arms in the
+    /// fork's order.
+    fn keep_all<'a, I>(first: &'a State, arms: I) -> State
+    where
+        I: IntoIterator<Item = &'a State>,
+    {
+        let arms: Vec<&State> = arms.into_iter().collect();
+        first
+            .iter()
+            .filter(|(word, _)| arms.iter().all(|arm| arm.contains_key(word)))
+            .map(|(word, owned)| (*word, owned.clone()))
+            .collect()
+    }
+
     /// Rejoins branch arms: a word stays owned exactly when every arm kept
     /// it, so each runtime path holds one count and drops it once.
     pub(crate) fn join(&mut self, arms: &[State]) {
         let Some(first) = arms.first() else {
             return;
         };
-        self.owned = first
-            .iter()
-            .filter(|(word, _)| arms.iter().all(|arm| arm.contains_key(word)))
-            .map(|(word, owned)| (*word, owned.clone()))
-            .collect();
+        self.owned = Self::keep_all(first, arms.iter());
         for word in self.owned.keys().copied().collect::<Vec<_>>() {
             self.recompute_death(word);
         }

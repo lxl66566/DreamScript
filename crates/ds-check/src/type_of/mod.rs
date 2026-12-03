@@ -546,6 +546,19 @@ pub struct Checked {
     pub comptime_nested_loops: FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
 }
 
+impl Checked {
+    /// Appends the body walk's own diagnostics to the caller's list and
+    /// re-seats it on the checked body facts: the analyze entries
+    /// collect the earlier classes (collection, link, resolution) into
+    /// their own list, the walk's diagnostics ride last, and the merged
+    /// list lands on the tables the walk filled.
+    fn with_diags(mut self, mut diags: Vec<Diagnostic>) -> Checked {
+        diags.extend(self.diags);
+        self.diags = diags;
+        self
+    }
+}
+
 /// One trait-method call's solved dispatch: the selected trait member
 /// plus the unique instance whose head contains the receiver's type,
 /// recorded at the call's own span. A site satisfied only through an
@@ -682,36 +695,9 @@ pub fn analyze_resolved(
 ) -> Analyzed {
     let (decls, checked) = check_bodies(files, &asts[..], &package, &resolutions[..], None)
         .expect("a fresh build carries no serve to drift");
-    let mut diags = resolve_diags;
+    let diags = resolve_diags;
     let resolve_diag_count = u32::try_from(diags.len()).expect("diagnostic count fits u32");
-    diags.extend(checked.diags);
-    let checked = Checked {
-        diags,
-        def_types: checked.def_types,
-        binders: checked.binders,
-        self_fns: checked.self_fns,
-        expr_types: checked.expr_types,
-        generic_calls: checked.generic_calls,
-        trait_calls: checked.trait_calls,
-        hole_show_dispatches: checked.hole_show_dispatches,
-        inherent_calls: checked.inherent_calls,
-        field_calls: checked.field_calls,
-        inherent_call_bounds: checked.inherent_call_bounds,
-        generic_call_bounds: checked.generic_call_bounds,
-        is_tests: checked.is_tests,
-        directed_tags: checked.directed_tags,
-        handler_handled: checked.handler_handled,
-        method_selections: checked.method_selections,
-        member_call_params: checked.member_call_params,
-        member_call_clauses: checked.member_call_clauses,
-        call_params: checked.call_params,
-        place_stores: checked.place_stores,
-        comptime_records: checked.comptime_records,
-        comptime_loops: checked.comptime_loops,
-        comptime_instance_records: checked.comptime_instance_records,
-        comptime_instance_loops: checked.comptime_instance_loops,
-        comptime_nested_loops: checked.comptime_nested_loops,
-    };
+    let checked = checked.with_diags(diags);
     Analyzed {
         asts,
         package,
@@ -861,34 +847,7 @@ fn analyze_served_over(
         (decls, checked)
     };
     let resolve_diag_count = u32::try_from(diags.len()).expect("diagnostic count fits u32");
-    diags.extend(checked.diags);
-    let checked = Checked {
-        diags,
-        def_types: checked.def_types,
-        binders: checked.binders,
-        self_fns: checked.self_fns,
-        expr_types: checked.expr_types,
-        generic_calls: checked.generic_calls,
-        trait_calls: checked.trait_calls,
-        hole_show_dispatches: checked.hole_show_dispatches,
-        inherent_calls: checked.inherent_calls,
-        field_calls: checked.field_calls,
-        inherent_call_bounds: checked.inherent_call_bounds,
-        generic_call_bounds: checked.generic_call_bounds,
-        is_tests: checked.is_tests,
-        directed_tags: checked.directed_tags,
-        handler_handled: checked.handler_handled,
-        method_selections: checked.method_selections,
-        member_call_params: checked.member_call_params,
-        member_call_clauses: checked.member_call_clauses,
-        call_params: checked.call_params,
-        place_stores: checked.place_stores,
-        comptime_records: checked.comptime_records,
-        comptime_loops: checked.comptime_loops,
-        comptime_instance_records: checked.comptime_instance_records,
-        comptime_instance_loops: checked.comptime_instance_loops,
-        comptime_nested_loops: checked.comptime_nested_loops,
-    };
+    let checked = checked.with_diags(diags);
     Analyzed {
         asts: asts.into(),
         package: package.into(),

@@ -1215,6 +1215,43 @@ impl FnLower<'_, '_, '_> {
         Ok(())
     }
 
+    /// The binder one struct-field sub-pattern binds, the resolution
+    /// both chains (the value chain and the union side) share: a
+    /// literal or a skip binds nothing, an or-ladder binds through its
+    /// last alternative (the alternatives agreed on the same binder
+    /// words), and a wider nested sub-pattern refuses with the chain's
+    /// own note.
+    fn field_binder(
+        sub: &Pattern,
+        note: &'static str,
+    ) -> Result<Option<(Span, String)>, LowerError> {
+        match sub {
+            Pattern::Literal { .. } | Pattern::Str { .. } | Pattern::RawStr { .. } => Ok(None),
+            Pattern::Or { pats, .. } => match pats.last().map(last_alt) {
+                // the last alternative binds nothing when it tests or
+                // skips; the alternatives agreed on the same binder words
+                None
+                | Some(
+                    Pattern::Wildcard(_)
+                    | Pattern::Literal { .. }
+                    | Pattern::Str { .. }
+                    | Pattern::RawStr { .. },
+                ) => Ok(None),
+                Some(Pattern::Binding { span, name }) => Ok(Some((*span, name.name.clone()))),
+                _ => Err(LowerError::unsupported(
+                    pattern_span(sub),
+                    "a nested pattern field",
+                    note,
+                )),
+            },
+            _ => Err(LowerError::unsupported(
+                pattern_span(sub),
+                "a nested pattern field",
+                note,
+            )),
+        }
+    }
+
     pub(super) fn bind_arm_pattern(
         &mut self,
         pat: &Pattern,
@@ -1301,80 +1338,19 @@ impl FnLower<'_, '_, '_> {
                         None => Some((name.span, name.name.clone())),
                         Some(Pattern::Binding { span, name }) => Some((*span, name.name.clone())),
                         Some(Pattern::Wildcard(_)) => None,
-                        Some(sub) if value_chain => match sub {
-                            Pattern::Literal { .. }
-                            | Pattern::Str { .. }
-                            | Pattern::RawStr { .. } => None,
-                            Pattern::Or { pats, .. } => match pats.last().map(last_alt) {
-                                // the last alternative binds nothing when
-                                // it tests or skips; the alternatives
-                                // agreed on the same binder words
-                                None
-                                | Some(
-                                    Pattern::Wildcard(_)
-                                    | Pattern::Literal { .. }
-                                    | Pattern::Str { .. }
-                                    | Pattern::RawStr { .. },
-                                ) => None,
-                                Some(Pattern::Binding { span, name }) => {
-                                    Some((*span, name.name.clone()))
-                                },
-                                _ => {
-                                    return Err(LowerError::unsupported(
-                                        pattern_span(sub),
-                                        "a nested pattern field",
-                                        "fields bind as plain names or skip as `_`, and test as \
-                                         literals at match time; nested patterns wait on the \
-                                         field's whole-span staging",
-                                    ))
-                                },
-                            },
-                            _ => {
-                                return Err(LowerError::unsupported(
-                                    pattern_span(sub),
-                                    "a nested pattern field",
-                                    "fields bind as plain names or skip as `_`, and test as \
-                                     literals at match time; nested patterns wait on the field's \
-                                     whole-span staging",
-                                ))
-                            },
-                        },
+                        Some(sub) if value_chain => Self::field_binder(
+                            sub,
+                            "fields bind as plain names or skip as `_`, and test as literals at \
+                             match time; nested patterns wait on the field's whole-span staging",
+                        )?,
                         // the union side takes the same resolution: the
                         // dispatch slide tested literals and or-ladders in
                         // the section, so they bind nothing here
-                        Some(sub) => match sub {
-                            Pattern::Literal { .. }
-                            | Pattern::Str { .. }
-                            | Pattern::RawStr { .. } => None,
-                            Pattern::Or { pats, .. } => match pats.last().map(last_alt) {
-                                None
-                                | Some(
-                                    Pattern::Wildcard(_)
-                                    | Pattern::Literal { .. }
-                                    | Pattern::Str { .. }
-                                    | Pattern::RawStr { .. },
-                                ) => None,
-                                Some(Pattern::Binding { span, name }) => {
-                                    Some((*span, name.name.clone()))
-                                },
-                                _ => {
-                                    return Err(LowerError::unsupported(
-                                        pattern_span(sub),
-                                        "a nested pattern field",
-                                        "nested patterns wait on the field's whole span; bind the \
-                                         field and destructure it in the arm body",
-                                    ))
-                                },
-                            },
-                            _ => {
-                                return Err(LowerError::unsupported(
-                                    pattern_span(sub),
-                                    "a nested pattern field",
-                                    "nested patterns wait on the field's whole span; bind the \
-                                     field and destructure it in the arm body",
-                                ))
-                            },
-                        },
+                        Some(sub) => Self::field_binder(
+                            sub,
+                            "nested patterns wait on the field's whole span; bind the field and \
+                             destructure it in the arm body",
+                        )?,
                     };
                     let Some(bind) = bind else {
                         continue;

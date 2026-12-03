@@ -238,7 +238,11 @@ impl Vm {
     /// back in, or cut at that resume when the flag is up.
     fn drive_step(&mut self, active: Active, pc: CodePc) -> StepFlow {
         match self.execute::<false>(active, pc, usize::MAX) {
-            Ok(DriveOutcome::Died(_) | DriveOutcome::Yielded(_)) => StepFlow::Quiet,
+            Ok(DriveOutcome::Died(_)) => {
+                self.drain_completed_fires();
+                StepFlow::Quiet
+            },
+            Ok(DriveOutcome::Yielded(_)) => StepFlow::Quiet,
             Ok(DriveOutcome::Frame(_)) => unreachable!("a host drive answers no reentry frame"),
             Ok(DriveOutcome::Interlock(req)) => StepFlow::Interlock(req),
             // a child parked on a world op: the drive registers the
@@ -257,6 +261,42 @@ impl Vm {
                 StepFlow::Quiet
             },
         }
+    }
+
+    /// A completed drive's exit-drop fires: the container deaths in the
+    /// drive's final scope queue their hooks after every dispatch
+    /// boundary the body ran (the CALL and HALT drains sit behind the
+    /// RET epilogue), so the death itself is the door — the drive ends
+    /// on the just-died fiber with its store live, the same drain the
+    /// root drive's completion arm runs. The hook bodies pin fresh
+    /// canonical copies of their literals, and the death released the
+    /// store's intern pins before this door, so the door runs the
+    /// idempotent second release and drops the intern rows the hooks
+    /// reopened. A refusing hook consumes its fire, its effects standing:
+    /// the death is already ledgered, so the refusal surfaces no trap.
+    fn drain_completed_fires(&mut self) {
+        if self.chan_fires_pending() {
+            let drained = self.drain_chan_fires();
+            self.objects.release_pins();
+            self.reclaim_fiber_kstr_rows(self.current);
+            let _ = drained;
+        }
+    }
+
+    /// A worker-completed child's exit-drop fires: the worker drove the
+    /// child to its death and its outcome rode home ledgered, so the
+    /// fiber arrived Dead with the container deaths of its final scope
+    /// queued in its own store — no dispatch boundary ever ran after
+    /// them. The homecoming is the door: the hooks drive on the child's
+    /// parked context (the takeover pass; the store rides the pool
+    /// slot), and the fresh literal copies the hook bodies pinned
+    /// release with the store's intern rows after the pass — the frames
+    /// never run again. A refusing hook consumes its fire, its effects
+    /// standing, for the same already-ledgered death.
+    fn drain_worker_exit_fires(&mut self, child: FiberId) {
+        self.fire_teardown_hooks(child, &[]);
+        self.pool[child.index()].objects.release_pins();
+        self.reclaim_fiber_kstr_rows(child);
     }
 
     /// The worker-pool half of the fork drive: eligible frames are exactly
@@ -333,6 +373,8 @@ impl Vm {
                     .map(Self::payload_words)
                     .unwrap_or_default();
                 self.child_death_walk(child, &held, joiner);
+            } else if self.pool[child.index()].objects.fires_pending() {
+                self.drain_worker_exit_fires(child);
             }
             let outcome = outcome.unwrap_or(ChildOutcome::Cancelled);
             if matches!(outcome, ChildOutcome::Trapped(_)) {
@@ -444,6 +486,8 @@ impl Vm {
                 if self.pool[child.index()].state != FiberState::Dead {
                     let held = Self::payload_words(&outcome);
                     self.child_death_walk(child, &held, joiner);
+                } else if self.pool[child.index()].objects.fires_pending() {
+                    self.drain_worker_exit_fires(child);
                 }
                 trapped |= matches!(outcome, ChildOutcome::Trapped(_));
                 self.nurseries[nursery.index()].record(child, outcome);
@@ -1442,7 +1486,11 @@ impl Vm {
                     }
                     Ok(None)
                 },
+                // the joined drive's death is the same door: the
+                // interlock's execute bypasses `drive_step`, so the
+                // fiber it ended on drains its own exit-drop fires here
                 Ok(DriveOutcome::Died(answer)) => {
+                    self.drain_completed_fires();
                     if host_fiber == Some(self.current) {
                         return Ok(Some(answer));
                     }
