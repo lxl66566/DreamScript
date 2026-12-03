@@ -131,16 +131,40 @@ impl Placement {
     /// A loop-carried word's dec is a rollover, not a claim death: the
     /// body re-executes, so the word keeps its claim for the back-edge
     /// join — each iteration's dec consumes the previous content's count
-    /// and the final content dies past the loop.
+    /// and the final content dies past the loop. A capture slot's entry
+    /// is a standing dec the same way: the slot owns one count on
+    /// whatever content resides, so the overwrite decs the displaced
+    /// content's counts but the entry stays for the incoming one (the
+    /// copy paths never re-register a slot entry).
     pub(crate) fn store_over(&mut self, code: &mut Vec<Op>, words: &[u8]) {
         for &word in words {
             if let Some(owned) = self.owned.get(&word).cloned() {
                 Self::emit_drop(code, word, owned);
-                if !self.loop_carried(word) {
+                if !self.loop_carried(word) && !self.is_capture_slot(word) {
                     self.owned.remove(&word);
                 }
             }
         }
+    }
+
+    /// One captured binding's displaced claim dies at its re-store: a
+    /// capture slot over a claimed word is an ordinary owned count slot,
+    /// so the overwrite is an owning dec. The displaced value's hook
+    /// fires over the words the store replaces (the frame copy still
+    /// holds them), the refs decs release the frame copy's counts, and
+    /// the closure object's fact — whose window reads the block live at
+    /// the object's death — covers the incoming content from now. No
+    /// band clears: the slot anchors no claim of this frame. The slot's
+    /// standing entry stays (see `store_over`).
+    pub(crate) fn capture_store_death(&mut self, code: &mut Vec<Op>, anchor: u8, hook: Hook) {
+        Self::emit_drop(code, anchor, Owned {
+            hook: Some(hook),
+            band: None,
+            band_live: false,
+            count: false,
+            pinned: false,
+            depth: self.loop_depth,
+        });
     }
 
     /// One Ref word staged for a local callee (the Mov is

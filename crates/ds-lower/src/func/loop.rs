@@ -136,13 +136,28 @@ impl FnLower<'_, '_, '_> {
         } else {
             self.self_kept_words(&assigned)?
         };
+        let claims = self.deinit_claims(declared, e.span())?;
         let mut released = self.count_words(place.base, declared)?;
-        for claim in self.deinit_claims(declared, e.span())? {
+        for claim in &claims {
             released.push(place.base + claim.offset);
         }
         released.sort_unstable();
         released.dedup();
         released.retain(|word| !kept.contains(word));
+        // A captured binding's displaced claims die at the store: the
+        // capture slot is an ordinary owned count slot, so the overwrite
+        // is an owning dec — the displaced hook fires here over the words
+        // the store replaces (exactly one fire per displaced value), and
+        // the anchor leaves the bare release list, its counts riding the
+        // hook's own refs.
+        for claim in &claims {
+            let anchor = place.base + claim.offset;
+            if !kept.contains(&anchor) && self.rc.is_capture_slot(anchor) {
+                released.retain(|&word| word != anchor);
+                self.rc
+                    .capture_store_death(&mut self.code, anchor, claim.hook.clone());
+            }
+        }
         self.rc.store_over(&mut self.code, &released);
         // A diverging right-hand side (`exit(1)` as the assigned value)
         // never hands its answer to the store: the call's own exit ends
@@ -179,7 +194,7 @@ impl FnLower<'_, '_, '_> {
         // teardown doors read the slot dead and the value the frame still
         // holds never fires its hook — the same re-registration a binder
         // performs over a moved-in claim.
-        for claim in self.deinit_claims(declared, e.span())? {
+        for claim in claims {
             let anchor = place.base + claim.offset;
             if self.rc.has_claim(anchor) && self.rc.anchors_claim(anchor) {
                 self.register_claim(anchor, claim)?;

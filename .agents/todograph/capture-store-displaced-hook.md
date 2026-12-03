@@ -1,14 +1,15 @@
 ---
 id: capture-store-displaced-hook
 description: Re-storing a captured claim-carrying var replaces the block content and the displaced value's hook never fires; the CaptureStore contract owns the seam
-status: open
+status: done
 priority: 2
 type: task
 deps: [vc-catchall-capture-double-fire]
 tags: [M7, lowering, correctness]
 created_at: 2026-12-02T21:42:03.645281376Z
-updated_at: 2026-12-02T21:42:03.645281376Z
+updated_at: 2026-12-02T23:03:11.158650806Z
+done_at: 2026-12-02T23:03:11.158650806Z
 ---
 Adjacent gap recorded beside the catchall fix (2026-12-03, lane cf, commit eae8036d): a lambda captures a claim-carrying `var` and the body re-stores it — the block content is replaced and the displaced value's hook never fires (the CaptureStore contract has no displaced-hook door). The copy path's spend (Placement::copied's capture-slot branch, place/staging.rs) spends the transferred claim instead of parking it over the slot's own count entry, which closed the triple-fire; the displaced value's own death is the remaining half.
 
-Next slice: decide the contract — a capture slot's re-store spends the displaced value's claim at the store (the owning-copy overwrite rule of the 173 ruling, applied to capture slots), or refuses the re-store over a claim-carrying capture copy like the move-out does; pin whichever answers with a twice-stored lambda body over a ~Copyable capture (exactly one hook per value, heap draining).
+Next slice: decide the contract — a capture slot's re-store spends the displaced value's claim at the store (the owning-copy overwrite rule of the 173 ruling, applied to capture slots), or refuses the re-store over a claim-carrying capture copy like the move-out does; pin whichever answers with a twice-stored lambda body over a ~Copyable capture (exactly one hook per value, heap draining).**Landed (2026-12-03, lane-cs, c40671e5 over main f76de7b2):** resolution (a) — the re-store spends the displaced value's claim at the store. The fire door verified from the VM code, not intuition: the closure death cascade (`run_cascade`'s Closure arm) extracts `closure.captures` at cascade time and stages each fact's fire over that live block, the fact's window being positional (offset, width, tag guards) — so a re-store's incoming same-typed content is exactly what the fact covers at the object's death, the live read never corrupts, and refusal (b) would only make the capture stricter than the plain frame, whose overwrite already fires the displaced hook; the displaced value has no fact of its own, which was the gap. Lowering: the assignment path emits each displaced claim's hooked drop over the frame copy before the store threads (`capture_store_death`, place/staging.rs — staging, hook call, refs decs; no band, the slot anchors none), excluding the anchor from the bare release list, and `store_over` keeps a capture slot's owned entry as a standing exit dec (the copy paths never re-register a slot entry, so removing it stranded the incoming content's count at the frame's exit). Pins (crates/ds-lower/tests/deinit_e2e.rs): the twice-stored `~Copyable` capture fires exactly one hook per value in order — displaced at each store, the surviving content at the object's death — with the heap draining, and the Ref-carrying twin (a string-field claim) the same; both red at base (`dying 3\nstored\n`: the displaced fires lost). Sweep: ds-lower 935 green (fuzz_exec_gen included), build_identity_watch 4 green, fmt and clippy (`-p ds-lower --all-targets -D warnings`) clean, the two dsmod generators reseated last-in-order over the final tree (header-only re-key) and committed inside the commit.

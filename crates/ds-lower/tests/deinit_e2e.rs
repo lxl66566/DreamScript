@@ -562,6 +562,67 @@ fn a_catchall_whole_binding_over_a_capture_refuses() {
     );
 }
 
+/// A lambda body re-storing its captured claim-carrying `var` fires the
+/// displaced value's hook exactly once at the store: a capture slot over
+/// a claimed word is an ordinary owned count slot (the owning-copy
+/// contract), so its overwrite is an owning dec — the displaced claim
+/// spends at the store, and the object's own fact fires the surviving
+/// content at the object's death. Exactly one hook per value, in order,
+/// the heap draining.
+#[test]
+fn a_capture_re_store_fires_the_displaced_hook_at_the_store() {
+    acceptance(
+        "deinit_capture_re_store",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  var v = res { id: 1 }\n",
+            "  const f = () => {\n",
+            "    v = res { id: 2 }\n",
+            "    v = res { id: 3 }\n",
+            "    0\n",
+            "  }\n",
+            "  f()\n",
+            "  println(\"stored\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\ndying 2\ndying 3\nstored\n",
+    );
+}
+
+/// The Ref-carrying twin: a captured value whose claim folds a `Ref`
+/// word re-stores the same way — the displaced hook stages the displaced
+/// words alive, its decs release the displaced copy's counts, and the
+/// incoming content rides the standing slot entry to the frame's exit.
+#[test]
+fn a_capture_re_store_fires_the_displaced_hook_for_a_ref_carrying_capture() {
+    acceptance(
+        "deinit_capture_re_store_ref",
+        &concat!(
+            "{ATOMS}struct named: ~Copyable {\n",
+            "  label: string\n",
+            "  deinit { println(\"bye ${self.label}\") }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var b = named { label: \"one\" }\n",
+            "  const f = () => {\n",
+            "    b = named { label: \"two\" }\n",
+            "    b = named { label: \"three\" }\n",
+            "    0\n",
+            "  }\n",
+            "  f()\n",
+            "  println(\"stored\")\n",
+            "  0\n",
+            "}\n",
+        )
+        .replace("{ATOMS}", ATOMS),
+        Value::I64(0),
+        b"bye one\nbye two\nbye three\nstored\n",
+    );
+}
+
 /// A closure whose only use is its own construction dies at the frame's
 /// scope end and fires the captured hook there — the fire boundary runs
 /// after the death door released the store's intern pins, so the door
