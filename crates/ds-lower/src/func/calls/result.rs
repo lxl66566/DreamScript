@@ -97,7 +97,8 @@ impl FnLower<'_, '_, '_> {
         // claimed span by design — no claim registers, and the container's
         // hook fact fires at the container's own death, so the answer's
         // limited reach is the claim's carrier
-        if native.name != "box_read" && !self.deinit_claims(ty, no_span())?.is_empty() {
+        let claims = self.deinit_claims(ty, no_span())?;
+        if native.name != "box_read" && !claims.is_empty() {
             return Err(LowerError::unsupported(
                 no_span(),
                 "a deinit-carrying borrowed answer",
@@ -122,9 +123,15 @@ impl FnLower<'_, '_, '_> {
                 src: Slot::overlay(u8::try_from(index).expect("result word fits u8")),
             });
         }
-        if result_words
-            .iter()
-            .any(|slot| matches!(slot, SlotType::Ref | SlotType::Raw))
+        // A claim-carrying answer stays borrowed beside the Ref/Raw word spellings: the
+        // answer's words hold no claim of their own (the container's hook fact owns the
+        // value's death), so letting a binder register over an unmarked answer would arm a
+        // second claim beside the container's and fire the hook twice. The word scan alone
+        // misses a claimed span over plain scalar words.
+        if !claims.is_empty()
+            || result_words
+                .iter()
+                .any(|slot| matches!(slot, SlotType::Ref | SlotType::Raw))
         {
             self.rc.borrowed_answer(base);
         }

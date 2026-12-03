@@ -38,6 +38,11 @@ const ATOMS: &str = concat!(
     "  id: int\n",
     "  deinit { println(\"res ${self.id} gone\") }\n",
     "}\n",
+    "struct tagged: ~Copyable {\n",
+    "  label: string\n",
+    "  id: int\n",
+    "  deinit { println(\"tagged ${self.id} gone\") }\n",
+    "}\n",
     "struct oops {\n",
     "  note: string\n",
     "}\n",
@@ -360,5 +365,94 @@ fn a_mid_span_flat_claim_in_a_box_refuses() {
             "}\n",
         )),
         "a claim anchored inside the span needs the guarded stamp's window encoding",
+    );
+}
+
+/// A one-word claimed read answers inside a helper frame whose widest
+/// call site is the read itself: the borrowed answer spans exactly the
+/// held value's one word, so the site's one-slot overlay area receives
+/// it — no wider sibling call is needed to mask the site.
+#[test]
+fn a_one_word_claimed_read_answers_in_a_helper_frame() {
+    acceptance(
+        "box_one_word_helper_read",
+        &source(
+            r#"
+fn read_id(b: box[res]) -> int {
+  const k = b.get()
+  k.id
+}
+
+fn main() -> int {
+  const b = box[res](res { id: 1 })
+  println("read ${read_id(b)}")
+  0
+}
+"#,
+        ),
+        "res 1 gone\nread 1\n",
+    );
+}
+
+/// A scalar-word held value read into a const fires the hook exactly
+/// once: the answer carries no claim of its own even over plain scalar
+/// words, so the const aliases the held words borrowed and the
+/// container's own fact is the only fire.
+#[test]
+fn a_scalar_word_held_value_read_into_a_const_fires_once() {
+    acceptance(
+        "box_scalar_const_read",
+        &source(
+            r#"
+fn main() -> int {
+  const b = box[res](res { id: 7 })
+  const k = b.get()
+  println("got ${k.id}")
+  0
+}
+"#,
+        ),
+        "res 7 gone\ngot 7\n",
+    );
+}
+
+/// A Ref-word held value read into a const fires the hook exactly once
+/// beside its held string's count: the container's death releases the
+/// held words, the const's alias ending with the statement.
+#[test]
+fn a_ref_word_held_value_read_into_a_const_fires_once() {
+    acceptance(
+        "box_ref_const_read",
+        &source(
+            r#"
+fn main() -> int {
+  const b = box[tagged](tagged { label: "x", id: 9 })
+  const k = b.get()
+  println("got ${k.id}")
+  0
+}
+"#,
+        ),
+        "tagged 9 gone\ngot 9\n",
+    );
+}
+
+/// A var binding over a claimed read refuses: the var claims a counted
+/// share of the borrowed answer, a second claim beside the container's
+/// own — the copy-out-of-a-borrow contract.
+#[test]
+fn a_var_binding_over_a_claimed_read_refuses() {
+    refused(
+        &source(
+            r#"
+fn main() -> int {
+  const b = box[res](res { id: 7 })
+  var k = b.get()
+  println("got ${k.id}")
+  0
+}
+"#,
+        ),
+        "copied out of a borrow",
     );
 }

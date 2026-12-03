@@ -125,14 +125,19 @@ impl NativeShape {
     #[must_use]
     pub const fn result_words(self) -> u8 {
         match self {
-            Self::Total(_) | Self::TotalByInstance | Self::TotalByResultType => 1,
-            // the tag-less total's static floor is the resident body's two list refs; a wider fold
-            // joining the shape widens its own floor
+            Self::Total(_)
+            | Self::TotalByInstance
+            | Self::TotalByResultType
+            // the borrowed answer carries no discriminant and spans exactly the call's own
+            // result type's words, which the call site reserves in full; the floor is the one
+            // word every answer spans, and a wider write bounds-checks at the overlay write
+            | Self::Borrowed => 1,
+            // the tag-less total's static floor is the resident body's two list refs; a wider
+            // fold joining the shape widens its own floor
             Self::Fallible { .. }
             | Self::FallibleByResultType { .. }
             | Self::Checked
-            | Self::TaglessTotal
-            | Self::Borrowed => 2,
+            | Self::TaglessTotal => 2,
         }
     }
 }
