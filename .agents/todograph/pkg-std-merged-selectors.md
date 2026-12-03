@@ -1,12 +1,13 @@
 ---
 id: pkg-std-merged-selectors
-description: "A declaring graph cannot serve `@std/<module>` selector imports: the linked surface matches bundle member file stems only, so the merged spellings refuse"
-status: open
+description: "A declaring graph serves `@std/<module>` selectors through the reserved package's module table: the row resolves to the bundle member carrying the face"
+status: done
 priority: 2
 type: task
 tags: [M7, M, package, linked-surface]
 created_at: 2026-12-03T18:20:00.000000000Z
-updated_at: 2026-12-03T19:30:00.000000000Z
+updated_at: 2026-12-03T20:00:00.000000000Z
+done_at: 2026-12-03T20:00:00.000000000Z
 ---
 The declared end state behind two spellings that only work on one side of the reading split.
 
@@ -18,4 +19,6 @@ A manifest declaring `[deps] @std` takes the linked surface. `package.rs::surfac
 
 A manifest without the row keeps the merged reading, where the selector is decorative and `@std/io` works — this is how every shipped package fixture composes (crates/ds-cli/tests/package.rs ROOT_SOURCE, bare_ambient_artifact.rs, the docs' examples), which is why the gap goes unseen. Cost to a user today: adding the `@std` pin to a working package breaks every `@std/<module>` import in it, and the end state where a declaring graph serves the migrated members by module name (`@std/json`, `@std/codec`) has no spelling at all. Making the linked surface accept the merged selector names is a linked-surface contract change of its own, not a local fix.
 
-**Merged half resolved 2026-12-03 (lane/csv-refusal).** The merged reading no longer keeps the selector decorative: `ds-stdlib` carries the reserved package's public module table (`STD_MODULES`: `io` names the core member's world/console face, `json`/`codec`/`datetime`/`error` their own faces), and every merged front end — `ds run`, `ds check`, `ds dev`, the REPL — refuses an `@std/<module>` segment naming no row with DS4019 naming it (the tutorial fence's `@std/csv` restored), while `@std/io (println)` and `import @std (...)` keep binding. The run path refuses through `ImportSurface::NoSuchModule`; the query front ends build no surfaces and append `package::std_module_refusals`. The declaring-graph half below stays open: the linked surface still matches bundle file stems alone, so `@std/io` refuses at a declaring root and the merged module names have no linked spelling yet.
+**Merged half resolved 2026-12-03 (lane/csv-refusal).** The merged reading no longer keeps the selector decorative: `ds-stdlib` carries the reserved package's public module table (`STD_MODULES`: `io` names the core member's world/console face, `json`/`codec`/`datetime`/`error` their own faces), and every merged front end — `ds run`, `ds check`, `ds dev`, the REPL — refuses an `@std/<module>` segment naming no row with DS4019 naming it (the tutorial fence's `@std/csv` restored), while `@std/io (println)` and `import @std (...)` keep binding. The run path refuses through `ImportSurface::NoSuchModule`; the query front ends build no surfaces and append `package::std_module_refusals`. The declaring-graph half landed 2026-12-03 (lane/std-declaring), below.
+
+**Declaring half resolved 2026-12-03 (lane/std-declaring).** A shrunk-core compile over a graph that resolved `@std` now translates an `@std/<module>` segment through `STD_MODULES` to the bundle member the row names, and the selection validates against that member's exported entries exactly as the whole-package link does. `@std/io (println)` and `@std/json (json)` therefore bind at a declaring root; both rows name the core member, whose source composes the json face (the table's `file` column means the bundle member where the declarations live, so a later un-merge moves the row, not the contract). `@std/io (to_json)` binds where that member carries the json face, proving the file resolution never narrows the selection to the module spelling. A segment the table does not carry keeps the link's DS4019 naming it. Pinned by `the_std_module_selectors_bind_at_the_declaring_root` in `crates/ds-cli/tests/package.rs` (both module spellings bind, the member grain, the whole-package spelling unchanged, `@std/csv` refuses); `the_std_linked_surface_tiers_refuse` drops its retired `member-selector` row. The change re-keys the checked-in dsmods at the header alone (payload byte-identical, no reseat).

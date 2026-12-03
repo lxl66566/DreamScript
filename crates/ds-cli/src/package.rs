@@ -27,8 +27,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    rc::Rc,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
 };
 
@@ -80,7 +79,7 @@ pub(crate) fn member_identity(members: &[Member]) -> Hash128 {
 /// validate against, in the package compile's own file space.
 struct LinkedPackage {
     module: Module,
-    members: Rc<[Member]>,
+    members: Arc<[Member]>,
     exports: Vec<Export>,
     impls: Vec<ds_check::import::ImplFact>,
     inherent: Vec<ds_check::import::InherentFact>,
@@ -107,12 +106,12 @@ enum MemberSets {
     Resolved(Members),
     /// The implicit `@std` graph's member set: the default bundle's member
     /// texts, copied and validated on first demand.
-    ImplicitStd(OnceLock<Rc<[Member]>>),
+    ImplicitStd(OnceLock<Arc<[Member]>>),
 }
 
 impl MemberSets {
     /// The member set of one link name.
-    fn of(&self, name: &str) -> Option<&Rc<[Member]>> {
+    fn of(&self, name: &str) -> Option<&Arc<[Member]>> {
         match self {
             Self::Resolved(members) => members.get(name),
             Self::ImplicitStd(members) => (name == ds_stdlib::STD_PACKAGE_NAME)
@@ -149,7 +148,7 @@ pub(crate) struct Graph {
     /// their export enumerations read from here).
     store: Store,
     no_ambient: bool,
-    linked: RefCell<BTreeMap<String, Rc<LinkedPackage>>>,
+    linked: RefCell<BTreeMap<String, Arc<LinkedPackage>>>,
     /// The link names currently compiling: a source-import cycle (a
     /// package importing itself or a chain of packages importing each
     /// other — edges the manifest `[deps]` graph's cycle refusal never
@@ -176,7 +175,7 @@ pub(crate) struct GraphKeys {
     /// paths join against — answers here, so no derived map carries it.
     /// A registry-served dep records none, its members living inside the
     /// installed bundle.
-    pub(crate) resolved: std::sync::Arc<ds_pkg::Resolved>,
+    pub(crate) resolved: Arc<ds_pkg::Resolved>,
 }
 
 impl PartialEq for GraphKeys {
@@ -295,7 +294,7 @@ fn resolve_front(entry: &Path) -> Result<Option<Front>> {
 }
 
 /// The per-dep member sets the run's graph retains, link-name keyed.
-type Members = BTreeMap<String, Rc<[Member]>>;
+type Members = BTreeMap<String, Arc<[Member]>>;
 /// The per-dep identities the dep-list writer records, link-name keyed:
 /// each non-`@std` dep's transitive bundle identity, the reserved row's
 /// member identity.
@@ -380,7 +379,7 @@ pub(crate) fn resolve_identities(entry: &Path) -> Result<Option<GraphKeys>> {
     Ok(Some(GraphKeys {
         identities,
         artifact_pins,
-        resolved: std::sync::Arc::new(front.resolved),
+        resolved: Arc::new(front.resolved),
     }))
 }
 
@@ -677,7 +676,7 @@ pub(crate) fn compile_for_save(
 /// package resolution demands the name — so a manifest-free resolution
 /// needs no store row to serve the same content, and a run that imports
 /// no linked name never copies or validates them.
-fn default_std_members() -> Rc<[Member]> {
+fn default_std_members() -> Arc<[Member]> {
     members_of(ds_stdlib::STD_PACKAGE_NAME, &ds_stdlib::std_package())
         .expect("the default @std bundle frames its source members")
         .into()
@@ -1161,9 +1160,9 @@ impl Graph {
         &self,
         name: &str,
         dep_dsi: Option<&crate::run_cache::RunCache>,
-    ) -> Result<Option<Rc<LinkedPackage>>> {
+    ) -> Result<Option<Arc<LinkedPackage>>> {
         if let Some(package) = self.linked.borrow().get(name) {
-            return Ok(Some(Rc::clone(package)));
+            return Ok(Some(Arc::clone(package)));
         }
         let Some(members) = self.members.of(name) else {
             return Ok(None);
@@ -1181,16 +1180,16 @@ impl Graph {
         let outcome = self.compile(name, members, dep_dsi);
         self.in_progress.borrow_mut().remove(name);
         let compiled = outcome?;
-        let package = Rc::new(LinkedPackage {
+        let package = Arc::new(LinkedPackage {
             module: compiled.lowered.into_module(),
-            members: Rc::clone(members),
+            members: Arc::clone(members),
             exports: compiled.exports,
             impls: compiled.impls,
             inherent: compiled.inherent,
         });
         self.linked
             .borrow_mut()
-            .insert(name.to_owned(), Rc::clone(&package));
+            .insert(name.to_owned(), Arc::clone(&package));
         Ok(Some(package))
     }
 
@@ -1312,8 +1311,8 @@ impl Graph {
     /// gains no entry and stays declarative.
     pub(crate) fn surfaces(
         &self,
-        files: &mut Files,
-        asts: &[std::sync::Arc<ds_parse::Ast>],
+        files: &mut dyn ds_diag::LinkFiles,
+        asts: &[Arc<ds_parse::Ast>],
         ambient_files: usize,
         shape: ds_stdlib::AmbientShape,
         dep_dsi: Option<&crate::run_cache::RunCache>,
@@ -1426,9 +1425,10 @@ impl Graph {
     /// assigned here in first-occurrence order after the source's own
     /// names — so the call lowering addresses the module whose table
     /// holds the body.
+    #[allow(clippy::too_many_lines)]
     fn surface_of(
         &self,
-        files: &mut Files,
+        files: &mut dyn ds_diag::LinkFiles,
         import: &ds_parse::ImportDecl,
         positions: &mut HashMap<String, u32>,
         order: &mut Vec<String>,
@@ -1466,11 +1466,28 @@ impl Graph {
             return Ok(ImportSurface::NoSuchMember { member: name });
         };
         // The member selector: the at-sigil path's segments after the
-        // link stem name member files; a bare path links whole.
+        // link stem name member files; a bare path links whole. The
+        // reserved package spells its public modules: the segment
+        // translates through the module table to the bundle member
+        // carrying the declarations, so the selection grain is that
+        // member's exports. A segment the table does not carry is the
+        // linked package's missing member, named as spelled.
         let selector = if import.path.at_sign && import.path.segments.len() > 1 {
             Some(&import.path.segments[1])
         } else {
             None
+        };
+        let std_pkg = name == ds_stdlib::STD_PACKAGE_NAME;
+        let std_member = match (std_pkg, selector) {
+            (true, Some(segment)) => match ds_stdlib::std_module(segment.name.as_str()) {
+                Some(module) => Some(module.file),
+                None => {
+                    return Ok(ImportSurface::NoSuchMember {
+                        member: segment.name.clone(),
+                    });
+                },
+            },
+            _ => None,
         };
         let Some(package) = self.linked(&name, dep_dsi)? else {
             return Ok(ImportSurface::NoSuchMember { member: name });
@@ -1490,20 +1507,23 @@ impl Graph {
         // the exception, its member compiled with no ambient ahead of it
         // — so member `at` registered at `at + package_ambient_files`.
         let package_ambient_files = source::package_ambient_files(self.no_ambient, &name);
-        let std_pkg = name == ds_stdlib::STD_PACKAGE_NAME;
         let mut selected = false;
         for (at, member) in package.members.iter().enumerate() {
             let stem = member
                 .path
                 .rsplit_once('.')
                 .map_or(member.path.as_str(), |(stem, _)| stem);
-            if selector.is_none_or(|selector| stem == selector.name) {
+            let names_member = match std_member {
+                Some(file) => member.path == file,
+                None => selector.is_none_or(|selector| stem == selector.name),
+            };
+            if names_member {
                 selected = true;
                 let old = FileId::new(
                     u32::try_from(at + package_ambient_files).expect("file count fits u32"),
                 );
                 let display = format!("@{}/{}", name.trim_start_matches('@'), member.path);
-                let new = files.add_source(display, &member.text);
+                let new = files.link_source(&display, &member.text);
                 rebase.insert(old, new);
                 member_files.insert(member.path.as_str(), old);
             }
@@ -1575,15 +1595,13 @@ impl Graph {
                                 default_func: member.default_func,
                             })
                             .collect();
-                        std::sync::Arc::new(ds_check::TypeFact::Trait(
-                            ds_check::import::TraitFact {
-                                members,
-                                sealed: trait_fact.sealed,
-                                supers: trait_fact.supers.clone(),
-                            },
-                        ))
+                        Arc::new(ds_check::TypeFact::Trait(ds_check::import::TraitFact {
+                            members,
+                            sealed: trait_fact.sealed,
+                            supers: trait_fact.supers.clone(),
+                        }))
                     },
-                    _ => std::sync::Arc::clone(fact),
+                    _ => Arc::clone(fact),
                 }),
                 link,
                 origin: origin.clone(),
@@ -1675,7 +1693,7 @@ impl Graph {
                 let old =
                     FileId::new(u32::try_from(at + origin_ambient).expect("file count fits u32"));
                 let display = format!("@{}/{}", origin.trim_start_matches('@'), member.path);
-                let new = files.add_source(display, &member.text);
+                let new = files.link_source(&display, &member.text);
                 origin_rebase.insert(old, new);
             }
             // The entry pass above assigned every fold origin its
@@ -1764,11 +1782,11 @@ impl Graph {
             templates.push(ds_check::import::TemplateRow {
                 template: ds_mod::Template {
                     name: row.name.clone(),
-                    file: files.name(new).to_owned(),
+                    file: files.link_name(new).to_owned(),
                     tree: row.tree.clone(),
                     records: row.records.clone(),
                 },
-                files: Rc::new(rebase.clone()),
+                files: std::rc::Rc::new(rebase.clone()),
             });
         }
         let tags = package.module.tags().to_vec();

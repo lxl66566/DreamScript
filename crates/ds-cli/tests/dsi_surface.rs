@@ -339,6 +339,19 @@ impl Server {
         }
     }
 
+    /// The diagnostics one document's open (or change) published: reads
+    /// past every other message until that URI's notification lands.
+    fn published(&mut self, uri: &str) -> String {
+        loop {
+            let message = recv(&mut self.child);
+            if message.contains("textDocument/publishDiagnostics")
+                && message.contains(&format!("\"uri\":\"{uri}\""))
+            {
+                return message;
+            }
+        }
+    }
+
     fn rename(&mut self, line: u32, character: u32, name: &str) -> String {
         self.request(
             "textDocument/rename",
@@ -680,7 +693,7 @@ fn ds_lsp_serves_the_cross_package_rename_from_a_path_deps_cached_dsi() {
             "prepare answers the word: {prepared}"
         );
     });
-    fs::remove_dir_all(root).expect("the tree removes");
+    fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
     fs::remove_dir_all(&cache).expect("the cache removes");
 }
 
@@ -737,6 +750,176 @@ fn a_registry_deps_rename_refuses_at_the_served_surface() {
         assert!(
             prepared.contains("cross-package"),
             "prepare refuses for the same reason: {prepared}"
+        );
+    });
+    fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
+    fs::remove_dir_all(&cache).expect("the cache removes");
+}
+
+/// The member-selector fixture's library member: the fn and the struct
+/// the root's `@lib/helper` selection binds.
+const LINKED_HELPER: &str = concat!(
+    "pub fn twice(n: int) -> int {\n",
+    "  n * 2\n",
+    "}\n",
+    "\n",
+    "pub struct pair {\n",
+    "  n: int\n",
+    "}\n",
+);
+
+/// The member-selector fixture's sibling member: exported, so the
+/// selector's grain is the test's, and never selected by the root.
+const LINKED_SIBLING: &str = concat!("pub fn solo() -> int {\n", "  1\n", "}\n");
+
+/// The member-selector fixture's root: a dependency-imported fn and
+/// struct the entry uses, plus the selection row itself.
+const LINKED_ROOT: &str = concat!(
+    "import @lib/helper (twice, pair)\n",
+    "\n",
+    "fn main() -> int {\n",
+    "  const p = pair { n: 3 }\n",
+    "  twice(p.n)\n",
+    "}\n",
+);
+
+/// The same import rows beside one genuinely unknown name: the link pass
+/// must leave the linked selections clean and the unknown one refused.
+const LINKED_UNKNOWN_ROOT: &str = concat!(
+    "import @lib/helper (twice, pair)\n",
+    "\n",
+    "fn main() -> int {\n",
+    "  const p = pair { n: 3 }\n",
+    "  twice(p.n) + missing(1)\n",
+    "}\n",
+);
+
+/// The member-selector fixture tree over one link shape: the library
+/// member set, the root pinning it by path or by the store's saved hash
+/// beside the entry source under test, and the private cache root.
+fn linked_fixture(tag: &str, linked_by_path: bool, source: &str) -> (PathBuf, PathBuf) {
+    let root = temp_dir(&format!("{tag}-tree"));
+    let cache = temp_dir(&format!("{tag}-cache"));
+    let lib = root.join("lib");
+    let app = root.join("app");
+    let lib_manifest = "name = \"@lib\"\nversion = \"1.0.0\"\n";
+    let members = [("helper.ds", LINKED_HELPER), ("sibling.ds", LINKED_SIBLING)];
+    write_pkg(&lib, lib_manifest, &members);
+    let manifest = if linked_by_path {
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps.@lib]\npath = \"../lib\"\n".to_owned()
+    } else {
+        let identity = bundle_identity(lib_manifest, &members);
+        let (ok, _, err) = ds(&cache, &["save", lib.to_str().expect("utf-8 path")]);
+        assert!(ok, "the library saves into the store (stderr: {err})");
+        format!(
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.0.0\", hash = \
+             \"blake3:{identity}\" }}\n"
+        )
+    };
+    write_pkg(&app, &manifest, &[("main.ds", source)]);
+    (app, cache)
+}
+
+/// One warmed fixture's live session: the open publishes no unknown-name
+/// class for either selection, references over the linked fn answer its
+/// use site, and the hover serves the same resolution's line — one
+/// session, one answer.
+fn assert_linked_diagnostics(cache: &Path, entry: &Path) {
+    session(cache, entry, LINKED_ROOT, |server| {
+        let uri = server.uri.clone();
+        let clean = server.published(&uri);
+        for code in ["DS2004", "DS2002", "DS2001"] {
+            assert!(
+                !clean.contains(code),
+                "the linked selections resolve: {code} in {clean}"
+            );
+        }
+        let hover = server.request("textDocument/hover", &server.at(4, 3));
+        assert!(
+            hover.contains("pub fn twice(n: int) -> int"),
+            "the hover serves the linked line: {hover}"
+        );
+        let references = server.request(
+            "textDocument/references",
+            &format!(
+                "{{\"textDocument\": {{\"uri\": \"{}\"}}, \"position\": {{\"line\": 4, \
+                 \"character\": 3}}, \"context\": {{\"includeDeclaration\": true}}}}",
+                server.uri
+            ),
+        );
+        assert!(
+            references.contains("\"line\":4") && references.contains("\"character\":2"),
+            "the linked fn's use answers: {references}"
+        );
+    });
+}
+
+/// `ds lsp` binds a path dep's member-selector import through the link
+/// pass the run takes: the session resolves `twice` and `pair` against the
+/// dep's compiled surface, so the open publishes no unknown-name class and
+/// the references over the linked fn answer its use sites.
+#[test]
+fn ds_lsp_diagnoses_a_path_linked_import_clean() {
+    let (app, cache) = linked_fixture("linked", true, LINKED_ROOT);
+    let entry = app.join("main.ds");
+    let (code, out, err) = ds_code(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(code, Some(6), "the run answers its verdict: {err}");
+    assert_eq!(out, "6\n", "the fixture's answer");
+    assert_linked_diagnostics(&cache, &entry);
+    fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
+    fs::remove_dir_all(&cache).expect("the cache removes");
+}
+
+/// The store-pinned shape of the same fixture: the dep's saved bundle
+/// serves the link pass alone (no declaring directory), and the open
+/// publishes the same clean set.
+#[test]
+fn ds_lsp_diagnoses_a_stored_linked_import_clean() {
+    let (app, cache) = linked_fixture("stored-linked", false, LINKED_ROOT);
+    let entry = app.join("main.ds");
+    let (code, out, err) = ds_code(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("utf-8 path"),
+    ]);
+    assert_eq!(code, Some(6), "the run answers its verdict: {err}");
+    assert_eq!(out, "6\n", "the fixture's answer");
+    assert_linked_diagnostics(&cache, &entry);
+    fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
+    fs::remove_dir_all(&cache).expect("the cache removes");
+}
+
+/// The unknown-name half over the same warm fixture: the session opens a
+/// source carrying one genuinely unknown name beside the linked
+/// selections, whose own class stays clean — so the clean diagnostics
+/// above are the link pass's answer and never a surface miss hiding a real
+/// refusal.
+#[test]
+fn ds_lsp_still_refuses_a_genuinely_unknown_name_beside_a_link() {
+    let (app, cache) = linked_fixture("linked-unknown", true, LINKED_ROOT);
+    let entry = app.join("main.ds");
+    let (code, _, err) = ds_code(&cache, &["run", entry.to_str().expect("utf-8 path")]);
+    assert_eq!(code, Some(6), "the dep warms the cache: {err}");
+
+    session(&cache, &entry, LINKED_UNKNOWN_ROOT, |server| {
+        let uri = server.uri.clone();
+        let published = server.published(&uri);
+        assert!(
+            published.contains("DS2004") && published.contains("missing"),
+            "the unknown name refuses: {published}"
+        );
+        assert_eq!(
+            published.matches("DS2004").count(),
+            1,
+            "the linked selections report no unknown-name class: {published}"
+        );
+        assert!(
+            !published.contains("DS2001"),
+            "no field-access cascade over a resolved struct: {published}"
         );
     });
     fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");

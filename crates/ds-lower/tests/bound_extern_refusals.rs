@@ -3,12 +3,13 @@
 //! symbol tables the lowering validates against — with every out-of-slice
 //! shape refusing at the seam and naming it: a missing artifact entry,
 //! a symbol the library does not export, and every signature outside the
-//! marshaling slice (handle and aggregate parameters, an aggregate
+//! marshaling slice (wider aggregate parameters, a wider aggregate
 //! return, generics, an inferred parameter). The clean shapes — the
 //! scalar words, a string or bytes parameter's pair, a string or bytes
-//! return's answered pair, a unit return's absent word — lower to the
-//! pool constant the VM's bound tier dispatches, the C-word arity riding
-//! past the fast-path envelope through libffi's CIF path.
+//! return's answered pair, a unit return's absent word, an opaque handle
+//! and the nominal struct wrapping one — lower to the pool constant the
+//! VM's bound tier dispatches, the C-word arity riding past the fast-path
+//! envelope through libffi's CIF path.
 
 use std::sync::Arc;
 
@@ -306,8 +307,9 @@ fn a_bytes_return_lowers_to_the_pair_encoding() {
     );
 }
 
-/// A return outside the marshaling slice refuses: an aggregate answer
-/// names the seam, the slice carrying one scalar word, a pair, or none.
+/// A return outside the marshaling slice refuses: a wider aggregate
+/// answer names the seam, the slice carrying one scalar word, a pair, one
+/// handle word, or none.
 #[test]
 fn an_aggregate_return_refuses() {
     let source = concat!(
@@ -321,7 +323,7 @@ fn an_aggregate_return_refuses() {
     refusal(
         source,
         &[("math", MATH_SYMBOLS)],
-        "an aggregate return is the ownership round's own",
+        "a wider aggregate return is the ownership round's own",
     );
 }
 
@@ -412,6 +414,119 @@ fn a_moved_handle_parameter_lowers() {
                     ret: BoundRet::Int,
                 }),
         "the consuming hand-off stages the borrowed shape's one key word"
+    );
+}
+
+/// A nominal struct whose only field is an opaque handle spans that
+/// handle's one key word: returning it rides the same one-word encoding
+/// and the field's claim is the value's, so the receiving binding's death
+/// closes the handle exactly once.
+#[test]
+fn a_handle_wrapping_aggregate_return_lowers_to_the_key_word() {
+    let source = format!(
+        "{HANDLE_PRELUDE}struct wrap {{ h: handle }}\nextern \"math\" fn ds_add () -> wrap\n\nfn \
+         main () {{\nconst w = ds_add()\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the wrapped handle rides the pool constant's one GP word"
+    );
+}
+
+/// The wrapping aggregate as a parameter lowers at the same seam: the
+/// value stages the handle's one key word and a borrow keeps the passing
+/// binding's claim.
+#[test]
+fn a_handle_wrapping_aggregate_parameter_lowers() {
+    let source = format!(
+        "{HANDLE_PRELUDE}struct wrap {{ h: handle }}\nextern \"math\" fn ds_clamp () -> \
+         wrap\nextern \"math\" fn ds_add (w: wrap, right: int) -> int\n\nfn main () -> int \
+         {{\nconst w = ds_clamp()\nconst v = ds_add(w, 1)\nv\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the wrapped handle stages its one key word into the call"
+    );
+}
+
+/// A consumed wrapping aggregate lowers onto the same one key word: the
+/// value's field claim spends at the call, the foreign side owning the
+/// close.
+#[test]
+fn a_moved_handle_wrapping_aggregate_parameter_lowers() {
+    let source = format!(
+        "{HANDLE_PRELUDE}struct wrap {{ h: handle }}\nextern \"math\" fn ds_clamp () -> \
+         wrap\nextern \"math\" fn ds_add (move w: wrap) -> int\n\nfn main () -> int {{\nconst w = \
+         ds_clamp()\nconst v = ds_add(w)\nv\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the consumed aggregate stages the same one key word"
+    );
+}
+
+/// A wider aggregate stays outside the slice: the one-word envelope is
+/// what the handle encoding serves, so a second field refuses at the
+/// same seam.
+#[test]
+fn a_wider_aggregate_parameter_refuses() {
+    let source = format!(
+        "{HANDLE_PRELUDE}struct wide {{ h: handle, extra: int }}\nextern \"math\" fn ds_clamp () \
+         -> handle\nextern \"math\" fn ds_add (w: wide) -> int\n\nfn main () -> int {{\nconst h = \
+         ds_clamp()\nconst w = wide {{ h: h, extra: 1 }}\nds_add(w)\n}}\n"
+    );
+    refusal(
+        &source,
+        &[("math", MATH_SYMBOLS)],
+        "wider aggregate marshaling is the ownership round's own",
+    );
+}
+
+/// A wider aggregate return refuses at the same seam: a second word has
+/// no return encoding the marshaling slice spells.
+#[test]
+fn a_wider_aggregate_return_refuses() {
+    let source = format!(
+        "{HANDLE_PRELUDE}struct wide {{ h: handle, extra: int }}\nextern \"math\" fn ds_add () -> \
+         wide\n\nfn main () -> wide {{\nds_add()\n}}\n"
+    );
+    refusal(
+        &source,
+        &[("math", MATH_SYMBOLS)],
+        "a wider aggregate return is the ownership round's own",
     );
 }
 

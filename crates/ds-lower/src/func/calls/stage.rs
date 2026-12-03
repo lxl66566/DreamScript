@@ -574,12 +574,15 @@ impl FnLower<'_, '_, '_> {
         // whether the call is a `map_set` whose key argument (position 1)
         // must stage exactly one word
         let map_set_key = matches!(target, Callee::Builtin(native) if native.name == "map_set");
-        // a map removal's key argument is a pure probe borrow: the store
-        // looks the row up and never stores the word, so a probe whose
-        // claim a store already spent stages as a plain word (a live claim
-        // on the probe word has no drop position at the call)
-        let map_probe_key =
-            matches!(target, Callee::Builtin(native) if native.name == "map_remove");
+        // a map's key argument at a probe is a pure borrow: the removal
+        // and the two reads look the row up and never store the word, so a
+        // probe whose claim a store already spent stages as a plain word (a
+        // live claim on the probe word has no drop position at the call)
+        let map_probe_key = match target {
+            Callee::Builtin(native) => matches!(native.name, "map_remove" | "map_contains"),
+            Callee::Generic(generic) => generic.name == "map_get",
+            _ => false,
+        };
         // stage: evaluate every argument to a place, then move its words
         // into the overlay area (argument evaluation may itself call)
         let mut staged: Vec<SlotType> = Vec::new();
@@ -1030,8 +1033,20 @@ impl FnLower<'_, '_, '_> {
                         ty: channel_ty,
                     };
                 }
-                arg_val =
-                    self.stage_heap_element(arg_val, arg.span(), what, hook_claim.is_some())?;
+                // the membership read is the same pure probe the map's key
+                // positions take: it walks the staged element span and
+                // stores nothing, so a probe whose claim a store already
+                // spent stages as a plain word
+                let probe_element = matches!(
+                    target,
+                    Callee::Builtin(native) if native.name == "list_contains"
+                ) && !self.rc.has_claim(arg_val.place.base);
+                arg_val = self.stage_heap_element(
+                    arg_val,
+                    arg.span(),
+                    what,
+                    hook_claim.is_some() || probe_element,
+                )?;
                 // a re-spanned payload's claim re-extracts from the widened
                 // span: the construction's own claim spent inside the union
                 // re-span (the spend-and-rearm discipline — the destination
@@ -1062,15 +1077,16 @@ impl FnLower<'_, '_, '_> {
                     }
                 }
             }
-            // a map_set's key stages exactly one word: the probe
+            // a map's key argument stages exactly one word: the probe
             // resolution and the row index hash whole words, so a wider
-            // key type has no channel yet
-            if map_set_key && index == 1 {
+            // key type has no channel yet (the store's key position and
+            // the probes' alike)
+            if (map_set_key || map_probe_key) && index == 1 {
                 let addrs = self.word_addrs(&arg_val.place, arg_val.ty)?;
                 if addrs.len() != 1 {
                     return Err(LowerError::unsupported(
                         arg.span(),
-                        "a map_set key",
+                        "a map key",
                         "map keys lower as one machine word (the probe vocabulary hashes whole \
                          words); wider keys arrive when the native channel carries key spans",
                     ));

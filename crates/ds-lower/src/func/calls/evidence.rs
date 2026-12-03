@@ -1276,7 +1276,8 @@ impl FnLower<'_, '_, '_> {
                 return Err(refuse(
                     "the C-ABI marshaling slice rules int, bool, float, string, and bytes \
                      parameters beside an opaque handle (a ~Copyable struct with one int field \
-                     and its deinit); aggregate marshaling is the ownership round's own"
+                     and its deinit) or a nominal struct whose only field is such a handle; wider \
+                     aggregate marshaling is the ownership round's own"
                         .to_owned(),
                 ));
             }
@@ -1293,9 +1294,10 @@ impl FnLower<'_, '_, '_> {
             return Err(refuse(
                 "the C-ABI marshaling slice answers one scalar word, a string or bytes (pointer, \
                  length) pair, an opaque handle (a ~Copyable struct with one int field and its \
-                 deinit), or none (a unit return rides the absent word); an aggregate return is \
-                 the ownership round's own"
-                    .to_owned(),
+                 deinit) or a nominal struct whose only field is such a handle, or none (a unit \
+                 return rides the absent word); a wider aggregate return is the ownership round's \
+                 own"
+                .to_owned(),
             ));
         }
         Ok(Callee::Bound {

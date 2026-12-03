@@ -15,7 +15,7 @@ use ds_diag::{FileId, Span};
 use tokio::sync::oneshot;
 use tower_lsp::lsp_types as lsp;
 
-use crate::{SurfaceProvider, convert, session::Session};
+use crate::{Providers, convert, session::Session};
 
 /// The hover answer the worker ships back: the rendered type (with the
 /// enclosing definition's effect row) and the covered source range.
@@ -210,11 +210,11 @@ pub(crate) fn member_selection(
 /// holds only the `Send` channel. The stack is generous (16 MiB) for the
 /// checker's recursive walks, mirroring the parse seam's own
 /// dedicated-stack arrangement.
-pub(crate) fn spawn_worker(linked: SurfaceProvider) -> mpsc::Sender<Request> {
+pub(crate) fn spawn_worker(providers: Providers) -> mpsc::Sender<Request> {
     let (tx, rx) = mpsc::channel::<Request>();
     std::thread::Builder::new()
         .stack_size(16 << 20)
-        .spawn(move || worker(&rx, linked))
+        .spawn(move || worker(&rx, providers))
         .expect("the engine worker thread spawns");
     tx
 }
@@ -223,8 +223,8 @@ pub(crate) fn spawn_worker(linked: SurfaceProvider) -> mpsc::Sender<Request> {
 /// each command's oneshot. Engine errors and panics become reply
 /// strings, never thread deaths; `shutdown` drops the session (so its
 /// database dies before the reply lands) and ends the thread.
-fn worker(rx: &mpsc::Receiver<Request>, linked: SurfaceProvider) {
-    let mut session = Some(Session::with_linked(linked));
+fn worker(rx: &mpsc::Receiver<Request>, providers: Providers) {
+    let mut session = Some(Session::with_providers(providers));
     while let Ok(request) = rx.recv() {
         if let Request::Shutdown { reply } = request {
             session.take();

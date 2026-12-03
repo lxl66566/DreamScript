@@ -20,6 +20,7 @@ const ATOMS: &str = concat!(
     "tag int\n",
     "tag string\n",
     "tag oops\n",
+    "tag bool\n",
     "trait Copyable { }\n",
     "struct list[t]\n",
     "extern fn list_new[t] () -> list[t]\n",
@@ -1574,13 +1575,14 @@ fn a_deinit_element_pushed_onto_a_list_fires_at_the_lists_death() {
 }
 
 /// The remaining collection element doors refuse their own seams today:
-/// a temporary probe of the map's removal (a pure borrow, so a live claim
-/// on the probe word has no drop position at the call) and the iteration
-/// binder at the lowering, the subscript store at the check — a
-/// claim-carrying collection binding is not a copyable place root, so the
-/// store never reaches its element seam. The per-side rows lifted every
-/// store door (the fired pins above: the list's elements, the map's
-/// values and keys, the arena's slots).
+/// a temporary probe at either read side and at the list's membership
+/// read (a pure borrow, so a live claim on the probe word has no drop
+/// position at the call — the binding whose claim a store spent lands
+/// above) and the iteration binder at the lowering, the subscript store
+/// at the check — a claim-carrying collection binding is not a copyable
+/// place root, so the store never reaches its element seam. The per-side
+/// rows lifted every store door (the fired pins above: the list's
+/// elements, the map's values and keys, the arena's slots).
 #[test]
 fn a_deinit_element_refuses_at_every_collection_door() {
     refused(
@@ -1592,6 +1594,55 @@ fn a_deinit_element_refuses_at_every_collection_door() {
             "}\n",
         )),
         "a deinit-carrying argument",
+    );
+    refused(
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, int]()\n",
+            "  const got = map_get(m, res { id: 3 })\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying argument",
+    );
+    refused(
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, int]()\n",
+            "  const held = map_contains(m, res { id: 3 })\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying argument",
+    );
+    refused(
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  const xs = list[res]()\n",
+            "  const held = list_contains(xs, res { id: 3 })\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a list_contains element",
+    );
+    refused(
+        &map_source(concat!(
+            "struct pair: ~Copyable {\n",
+            "  a: int\n",
+            "  b: int\n",
+            "  deinit { println(\"dying ${self.a}\") }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  var xs = list[pair]()\n",
+            "  var m = map[pair, int]()\n",
+            "  const k = pair { a: 1, b: 2 }\n",
+            "  list_push(xs, k)\n",
+            "  const got = map_get(m, k)\n",
+            "  0\n",
+            "}\n",
+        )),
+        "map keys lower as one machine word",
     );
     refused(
         &source(concat!(
@@ -3993,23 +4044,26 @@ fn a_move_parameter_capture_fires_its_hook_once() {
 }
 
 /// The list element's doors: the fired pins below run the side row's
-/// arm, the removal doors, the replaced store, and the death cascade
-/// end to end; the extra list surface these pins read declares beside
-/// the shared preamble's list stores.
+/// arm, the removal doors, the replaced store, the death cascade, and
+/// the membership probe end to end; the extra list surface these pins
+/// read declares beside the shared preamble's list stores.
 const LIST_PINS: &str = concat!(
     "extern fn list_len[t] (xs: list[t]) -> int\n",
+    "extern fn list_contains[t] (xs: list[t], x: t) -> bool\n",
     "extern fn list_remove[t] (xs: mut list[t], i: int) -> ()\n",
     "extern fn list_clear[t] (xs: mut list[t]) -> ()\n",
     "extern fn list_concat[t] (a: list[t], b: list[t]) -> list[t]\n",
 );
 
 /// The map value row's doors: the pins below run the replaced row, the
-/// removal door, the death cascade, and the copy door end to end; the
-/// extra map surface these pins read declares beside the shared
-/// preamble's map store.
+/// removal door, the death cascade, the two read probes, and the copy
+/// door end to end; the extra map surface these pins read declares
+/// beside the shared preamble's map store.
 const MAP_PINS: &str = concat!(
     "extern fn map_len[k, v] (m: map[k, v]) -> int\n",
     "extern fn map_remove[k, v] (m: mut map[k, v], key: k) -> map[k, v]\n",
+    "extern fn map_get[k, v] (m: map[k, v], key: k) -> v | none\n",
+    "extern fn map_contains[k, v] (m: map[k, v], key: k) -> bool\n",
     "extern fn map_entries[k, v] (m: map[k, v]) -> list[(k, v)]\n",
     "extern fn list_len[t] (xs: list[t]) -> int\n",
 );
@@ -4585,6 +4639,88 @@ fn a_map_key_with_a_ref_word_fires_and_drains() {
         &source,
         Value::I64(0),
         b"bye alpha\nbye beta\nmid\n",
+    );
+}
+
+/// A read probe over a stored deinit-carrying key is the removal's pure
+/// borrow: the lookups never store the word, so the binding whose claim
+/// the store spent stages as a plain word, both reads answer the row,
+/// and the map's death fires the key's fact once.
+#[test]
+fn a_map_read_probe_over_a_spent_key_reads_the_row() {
+    acceptance(
+        "deinit_map_read_probe",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, int]()\n",
+            "  const k = res { id: 3 }\n",
+            "  map_set(m, k, 7)\n",
+            "  println(\"stored\")\n",
+            "  const got = map_get(m, k)\n",
+            "  match got {\n",
+            "    none => println(\"missing\")\n",
+            "    v => println(\"value ${v}\")\n",
+            "  }\n",
+            "  const held = map_contains(m, k)\n",
+            "  println(\"held ${held}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"stored\nvalue 7\ndying 3\nheld true\n",
+    );
+}
+
+/// The same probe answers none over a map that never held the key: the
+/// probed map arms no fact, and the storing map's death fires it once.
+#[test]
+fn a_map_read_probe_answers_none_over_a_foreign_map() {
+    acceptance(
+        "deinit_map_read_probe_none",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var a = map[res, int]()\n",
+            "  var b = map[res, int]()\n",
+            "  const k = res { id: 4 }\n",
+            "  map_set(a, k, 9)\n",
+            "  println(\"stored\")\n",
+            "  const got = map_get(b, k)\n",
+            "  match got {\n",
+            "    none => println(\"missing\")\n",
+            "    v => println(\"value ${v}\")\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 4\nstored\nmissing\n",
+    );
+}
+
+/// The list membership read is the same pure probe: the pushed binding's
+/// claim spent at the push stages as a plain word, and the list's death
+/// fires its row fact once.
+#[test]
+fn a_list_contains_probe_over_a_spent_element_reads_the_list() {
+    acceptance(
+        "deinit_list_contains_probe",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  const a = res { id: 1 }\n",
+            "  xs.list_push(a)\n",
+            "  println(\"pushed\")\n",
+            "  if list_contains(xs, a) {\n",
+            "    println(\"yes\")\n",
+            "  } else {\n",
+            "    println(\"no\")\n",
+            "  }\n",
+            "  println(\"done\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"pushed\ndying 1\nyes\ndone\n",
     );
 }
 

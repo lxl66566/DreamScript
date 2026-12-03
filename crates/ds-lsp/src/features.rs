@@ -215,7 +215,7 @@ impl Session {
             lsp::Position { line, character },
             self.encoding,
         );
-        let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
+        let analyzed = self.linking(file)?.analyzed.clone();
         // The smallest covering expression span answers: spans nest, so
         // the tightest one is the expression the cursor sits in.
         let mut best: Option<(u32, u32)> = None;
@@ -727,14 +727,20 @@ impl Session {
         file: FileId,
         offset: u32,
     ) -> Result<Option<(String, Vec<String>, lsp::Range)>, QueryError> {
-        let ranges = self.minted_ranges()?;
+        let ranges = self.minted_ranges(file)?;
         let Some((name_span, target)) = self.target_at(file, offset, &ranges)? else {
             return Ok(None);
         };
         let answer = match target {
             Target::Def(def) => {
-                let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+                let resolved = self.linking(file)?.resolved.clone();
                 let decl = resolved.package.def(def);
+                // A linked member's declaration answers the embedder's
+                // `.dsi` tier: its source is no open document, and the
+                // read tier is the one a repin mid-session re-keys.
+                if self.uri(decl.span.file).is_none() && decl.span.file != self.ambient {
+                    return Ok(None);
+                }
                 let parse = self.db.get::<ParseFile>(decl.span.file)?;
                 let Some(ast) = &parse.ast else {
                     return Ok(None);
@@ -768,8 +774,11 @@ impl Session {
                 Some((line.trim_end().to_owned(), doc))
             },
             Target::Method(id) => {
-                let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+                let resolved = self.linking(file)?.resolved.clone();
                 let method = resolved.package.method(id);
+                if self.uri(method.span.file).is_none() && method.span.file != self.ambient {
+                    return Ok(None);
+                }
                 let parse = self.db.get::<ParseFile>(method.span.file)?;
                 let Some(ast) = &parse.ast else {
                     return Ok(None);
@@ -1000,7 +1009,7 @@ impl Session {
         offset: u32,
         ranges: &[MintedRange],
     ) -> Result<Option<(Span, Target)>, QueryError> {
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let resolved = self.linking(file)?.resolved.clone();
         let package = &resolved.package;
         let covering = package
             .file_position(file)
@@ -1020,7 +1029,7 @@ impl Session {
                     // missing failed its own check, and the raw
                     // candidates name no single member. The answer is
                     // the shared seam's, never a re-decision here.
-                    let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
+                    let analyzed = self.linking(file)?.analyzed.clone();
                     Some((
                         use_span,
                         match member_selection(&analyzed, use_span, candidates) {
@@ -1119,14 +1128,17 @@ impl Session {
     /// re-register their members — the trait's own member is the one
     /// candidate — so this walk is the only place an impl's member name
     /// occurrence is named.
-    fn impl_member_names(&mut self) -> Result<Vec<(PackageDef, Span, String)>, QueryError> {
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+    fn impl_member_names(
+        &mut self,
+        file: FileId,
+    ) -> Result<Vec<(PackageDef, Span, String)>, QueryError> {
+        let resolved = self.linking(file)?.resolved.clone();
         let mut out = Vec::new();
-        for (index, file) in resolved.package.files().enumerate() {
+        for (index, member) in resolved.package.files().enumerate() {
             let Some(res) = resolved.resolutions.get(index) else {
                 continue;
             };
-            let parse = self.db.get::<ParseFile>(file)?;
+            let parse = self.db.get::<ParseFile>(member)?;
             let Some(ast) = &parse.ast else {
                 continue;
             };
@@ -1168,9 +1180,9 @@ impl Session {
         file: FileId,
         offset: u32,
     ) -> Result<Option<(Span, MethodId)>, QueryError> {
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let resolved = self.linking(file)?.resolved.clone();
         let package = &resolved.package;
-        for &(def, span, ref name) in &self.impl_member_names()? {
+        for &(def, span, ref name) in &self.impl_member_names(file)? {
             if span.file != file || !(span.start <= offset && offset < span.end) {
                 continue;
             }
@@ -1190,8 +1202,8 @@ impl Session {
     /// own declaration, plus — when it belongs to a trait — every impl's
     /// same-named member fn (its own name is the trait member's spelling,
     /// so a rename covers them alike).
-    fn member_decl_spans(&mut self, id: MethodId) -> Result<Vec<Span>, QueryError> {
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+    fn member_decl_spans(&mut self, file: FileId, id: MethodId) -> Result<Vec<Span>, QueryError> {
+        let resolved = self.linking(file)?.resolved.clone();
         let package = &resolved.package;
         let method = package.method(id);
         let MethodOwner::Trait(trait_def) = &method.owner else {
@@ -1199,7 +1211,7 @@ impl Session {
         };
         let mut spans = vec![method.span];
         spans.extend(
-            self.impl_member_names()?
+            self.impl_member_names(file)?
                 .iter()
                 .filter(|&&(def, _, ref name)| def == *trait_def && name == &method.name)
                 .map(|&(_, span, _)| span),
@@ -1217,8 +1229,8 @@ impl Session {
     /// synthesized source unless it carries a written span — the same
     /// synthesis boundary the semantic-token walk applies when it skips
     /// the `synthesized`-marked trees.
-    fn minted_ranges(&mut self) -> Result<Vec<MintedRange>, QueryError> {
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+    fn minted_ranges(&mut self, file: FileId) -> Result<Vec<MintedRange>, QueryError> {
+        let resolved = self.linking(file)?.resolved.clone();
         let mut files: Vec<FileId> = resolved.package.files().collect();
         files.sort_unstable_by_key(|file| file.as_u32());
         let mut out = Vec::new();
@@ -1306,11 +1318,11 @@ impl Session {
             lsp::Position { line, character },
             self.encoding,
         );
-        let ranges = self.minted_ranges()?;
+        let ranges = self.minted_ranges(file)?;
         let Some((_, target)) = self.target_at(file, offset, &ranges)? else {
             return Ok(Vec::new());
         };
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let resolved = self.linking(file)?.resolved.clone();
         let mut spans: Vec<Span> = Vec::new();
         match target {
             Target::Def(id) => {
@@ -1330,10 +1342,10 @@ impl Session {
             },
             Target::Method(id) => {
                 if include_declaration {
-                    spans.extend(self.member_decl_spans(id)?);
+                    spans.extend(self.member_decl_spans(file, id)?);
                 }
                 spans.extend(resolved.uses.method_uses(id).iter().copied());
-                let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
+                let analyzed = self.linking(file)?.analyzed.clone();
                 spans.extend(
                     analyzed
                         .checked
@@ -1384,15 +1396,20 @@ impl Session {
             lsp::Position { line, character },
             self.encoding,
         );
-        let ranges = self.minted_ranges()?;
+        let ranges = self.minted_ranges(file)?;
         let Some((name_span, target)) = self.target_at(file, offset, &ranges)? else {
             return self.unnamed_position_answer(file, offset, None);
         };
         match target {
             Target::Def(id) => {
-                let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+                let resolved = self.linking(file)?.resolved.clone();
                 let def = resolved.package.def(id);
                 if self.uri(def.span.file).is_none() {
+                    // A linked member renames through the served
+                    // declaring facts, never a plain substitution here.
+                    if def.span.file != self.ambient {
+                        return self.unnamed_position_answer(file, offset, None);
+                    }
                     return Ok(RenameAnswer::Refused(
                         "the name lives in the stdlib ambient, which no open document can edit"
                             .to_owned(),
@@ -1423,9 +1440,12 @@ impl Session {
                 Ok(RenameAnswer::Prepare(range, name))
             },
             Target::Method(id) => {
-                let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+                let resolved = self.linking(file)?.resolved.clone();
                 let method = resolved.package.method(id);
                 if self.uri(method.span.file).is_none() {
+                    if method.span.file != self.ambient {
+                        return self.unnamed_position_answer(file, offset, None);
+                    }
                     return Ok(RenameAnswer::Refused(
                         "the member lives in the stdlib ambient, which no open document can edit"
                             .to_owned(),
@@ -1463,7 +1483,7 @@ impl Session {
             lsp::Position { line, character },
             self.encoding,
         );
-        let ranges = self.minted_ranges()?;
+        let ranges = self.minted_ranges(file)?;
         let Some((_, target)) = self.target_at(file, offset, &ranges)? else {
             return self.unnamed_position_answer(file, offset, Some(new_name));
         };
@@ -1472,13 +1492,16 @@ impl Session {
                 "`{new_name}` is not a fresh identifier"
             )));
         }
-        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        let resolved = self.linking(file)?.resolved.clone();
         let mut spans = match target {
             Target::Def(id) => {
                 let def = resolved.package.def(id);
                 // The refusal order matches prepare-rename's, so one name
                 // refuses for the same reason on both requests.
                 if self.uri(def.span.file).is_none() {
+                    if def.span.file != self.ambient {
+                        return self.unnamed_position_answer(file, offset, Some(new_name));
+                    }
                     return Ok(RenameAnswer::Refused(
                         "the name lives in the stdlib ambient, which no open document can edit"
                             .to_owned(),
@@ -1504,9 +1527,9 @@ impl Session {
                 spans
             },
             Target::Method(id) => {
-                let mut spans = self.member_decl_spans(id)?;
+                let mut spans = self.member_decl_spans(file, id)?;
                 spans.extend(resolved.uses.method_uses(id).iter().copied());
-                let analyzed = self.db.get::<Analyzed>(PackageId::new(0))?.analyzed;
+                let analyzed = self.linking(file)?.analyzed.clone();
                 spans.extend(
                     analyzed
                         .checked

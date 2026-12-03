@@ -6935,8 +6935,10 @@ fn a_std_demand_above_the_tree_s_offering_refuses() {
 }
 
 /// The @std linked surface keeps its tier refusals at the same walk as
-/// every linked package: a generic member and a member segment
-/// the bundle's member set does not carry. The ambient-shared faces
+/// every linked package: a generic member and a module segment the
+/// reserved package's table does not carry. A carried module
+/// (`@std/io`, `@std/json`) resolves through the table to the bundle
+/// member carrying it and binds there. The ambient-shared faces
 /// keep no refusal: a signature unioning over the shared
 /// `json | parse_err` binds through the shared identity (the same
 /// declaration by construction), a signature naming the ambient's own
@@ -6962,7 +6964,7 @@ fn the_std_linked_surface_tiers_refuse() {
             "cannot bind across packages",
         ),
         (
-            "member-segment",
+            "module-segment",
             concat!(
                 "import @std/csv (split)\n",
                 "\n",
@@ -6971,17 +6973,6 @@ fn the_std_linked_surface_tiers_refuse() {
                 "}\n",
             ),
             "names no member of the linked package",
-        ),
-        (
-            "member-selector",
-            concat!(
-                "import @std/io (println)\n",
-                "\n",
-                "fn main() -> int {\n",
-                "7\n",
-                "}\n",
-            ),
-            "`io` names no member of the linked package",
         ),
     ] {
         let root = write_root(&work, &manifest, source);
@@ -7047,6 +7038,124 @@ fn the_std_linked_surface_tiers_refuse() {
     assert!(
         ok,
         "the handle-head selection binds the shared handle (stderr: {err})"
+    );
+    fs::remove_dir_all(&root).expect("the temp tree removes");
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The reserved package's public module spellings serve a declaring
+/// graph: `@std/io` and `@std/json` translate through the module table
+/// to the core member whose source carries both faces, and the selection
+/// validates against that member's exported entries. The file resolution
+/// narrows to the member, never to the module spelling (`@std/io
+/// (to_json)` binds where the member carries the json face), the
+/// whole-package spelling keeps its reading, and a segment the table
+/// does not carry keeps the link's DS4019 naming it.
+#[test]
+fn the_std_module_selectors_bind_at_the_declaring_root() {
+    let work = temp_dir("std-selectors");
+    let (_package, std_id, ver) = std_package_facts();
+    let manifest = std_root_manifest(&ver, &std_id.to_string());
+
+    // both module spellings resolve to the core member and bind the
+    // faces it carries
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io (println)\n",
+            "import @std/json (json, to_json)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  const doc: json = json_int(value: 7)\n",
+            "  println(to_json(doc))\n",
+            "  println(\"selectors\")\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&[
+        "run",
+        "--print-result",
+        entry.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the module selectors bind (stderr: {err})");
+    assert_eq!(out, "7\nselectors\n", "both module faces answer");
+    fs::remove_dir_all(&root).expect("the temp tree removes");
+
+    // the member, not the spelling, is the selection's grain: `@std/io`
+    // names the core member that also carries the json face
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/io (to_json)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(to_json(json_int(value: 3)))\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&[
+        "run",
+        "--print-result",
+        entry.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the module row resolves by member, not spelling (stderr: {err})"
+    );
+    assert_eq!(out, "3\n", "the member's shared face answers");
+    fs::remove_dir_all(&root).expect("the temp tree removes");
+
+    // the whole-package spelling keeps its reading beside the modules
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std (json, to_json, println)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  const doc: json = json_int(value: 5)\n",
+            "  println(to_json(doc))\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&[
+        "run",
+        "--print-result",
+        entry.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(ok, "the whole-package link is unchanged (stderr: {err})");
+    assert_eq!(out, "5\n", "the whole-package selection answers");
+    fs::remove_dir_all(&root).expect("the temp tree removes");
+
+    // a segment the table does not carry is the linked package's
+    // missing member, named as spelled
+    let root = write_root(
+        &work,
+        &manifest,
+        concat!(
+            "import @std/csv (split)\n",
+            "\n",
+            "fn main() -> int {\n",
+            "7\n",
+            "}\n",
+        ),
+    );
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&[
+        "run",
+        "--print-result",
+        entry.to_str().expect("temp path is UTF-8"),
+    ]);
+    assert!(!ok, "a non-module segment refuses");
+    assert_eq!(out, "");
+    assert!(
+        err.contains("DS4019") && err.contains("`csv` names no member of the linked package"),
+        "the refusal names the segment (stderr: {err})"
     );
     fs::remove_dir_all(&root).expect("the temp tree removes");
     fs::remove_dir_all(&work).expect("the temp tree removes");

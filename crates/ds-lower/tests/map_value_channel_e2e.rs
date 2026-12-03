@@ -244,7 +244,7 @@ fn two_word_union_elements_ride_the_list_channel() {
 
 /// A multi-word KEY still refuses naming the one-word probe
 /// vocabulary: the row index hashes whole words, so wider keys keep
-/// their honest boundary.
+/// their honest boundary at the store and at the read probes alike.
 #[test]
 fn the_wide_key_refusal_names_its_seam() {
     refuses(
@@ -258,6 +258,22 @@ fn the_wide_key_refusal_names_its_seam() {
             "fn main() -> int {\n",
             "  var m = map[pair, int]()\n",
             "  map_set(m, pair { a: 1, b: 2 }, 3)\n",
+            "  0\n",
+            "}\n",
+        ),
+        "map keys lower as one machine word",
+    );
+    refuses(
+        "wide_key_read",
+        concat!(
+            "tag int\n",
+            "struct map[k, v]\n",
+            "struct pair { a: int, b: int }\n",
+            "extern fn map_new[k, v] () -> map[k, v]\n",
+            "extern fn map_get[k, v] (m: map[k, v], key: k) -> v | none\n",
+            "fn main() -> int {\n",
+            "  var m = map[pair, int]()\n",
+            "  const got = map_get(m, pair { a: 1, b: 2 })\n",
             "  0\n",
             "}\n",
         ),

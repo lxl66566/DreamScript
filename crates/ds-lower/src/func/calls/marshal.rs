@@ -7,11 +7,12 @@ use super::*;
 impl FnLower<'_, '_, '_> {
     /// The C words a written extern parameter marshals: the scalar words
     /// one, a `string` or `bytes` parameter its call-scoped (pointer,
-    /// length) pair — two — and an opaque handle its one key word. `None`
-    /// for every type outside the marshaling slice (aggregates, type
+    /// length) pair — two — an opaque handle its one key word, and a
+    /// nominal struct whose only field is such a handle the same one key
+    /// word. `None` for every other type (wider aggregates, type
     /// variables), the same slice the callee resolution validated.
     pub(in crate::func) fn marshal_word(&self, ty: &Type) -> Option<usize> {
-        if scalar_word(ty).is_some() || self.handle_word(ty) {
+        if scalar_word(ty).is_some() || self.handle_word(ty) || self.handle_aggregate(ty) {
             return Some(1);
         }
         pair_atom(ty).map(|_| 2)
@@ -19,12 +20,13 @@ impl FnLower<'_, '_, '_> {
 
     /// The return's marshaling shape a written return type names: the
     /// scalar words their own, a `string`/`bytes` return its answered
-    /// (pointer, length) pair, an opaque handle its one key word, and
-    /// anything else none — the unit return rides the absent word the
-    /// caller spells. Shared with the pool constant's return payload, the
-    /// same slice the callee resolution validated.
+    /// (pointer, length) pair, an opaque handle or the nominal struct
+    /// wrapping one its one key word, and anything else none — the unit
+    /// return rides the absent word the caller spells. Shared with the
+    /// pool constant's return payload, the same slice the callee
+    /// resolution validated.
     pub(in crate::func) fn bound_ret_word(&self, ty: &Type) -> Option<BoundRet> {
-        if self.handle_word(ty) {
+        if self.handle_word(ty) || self.handle_aggregate(ty) {
             // the handle's opaque key is one GP word, the encoding `int`
             // takes: the wire shape carries no handle-ness, so no
             // marshaling variant spells one
@@ -51,19 +53,7 @@ impl FnLower<'_, '_, '_> {
     /// stages exactly one GP word, and the resource's owner is the
     /// interpreter binding that holds the value.
     fn handle_word(&self, ty: &Type) -> bool {
-        let Type::Path { path, args, .. } = ty else {
-            return false;
-        };
-        if !args.is_empty() {
-            return false;
-        }
-        let [one] = &path.segments[..] else {
-            return false;
-        };
-        let Some(atom) = self.path_atom(&one.name) else {
-            return false;
-        };
-        let Some(def) = self.analyzed.decls.defs_of_atoms.get(&atom).copied() else {
+        let Some(def) = self.named_def(ty) else {
             return false;
         };
         let Some(shape) = self.analyzed.decls.structs.get(&def) else {
@@ -74,6 +64,40 @@ impl FnLower<'_, '_, '_> {
             && shape.fields.len() == 1
             && scalar_word(&shape.fields[0].ty) == Some(SlotType::I64)
             && self.plan.declares_deinit(def)
+    }
+
+    /// Whether a written type names a nominal struct whose only field is
+    /// an opaque handle: the value's whole span is the handle's key word,
+    /// so the crossing stages that one GP word and the field's claim is
+    /// the value's. A wider aggregate's words or return encoding need a
+    /// marshaling variant this slice does not spell.
+    fn handle_aggregate(&self, ty: &Type) -> bool {
+        let Some(def) = self.named_def(ty) else {
+            return false;
+        };
+        let Some(shape) = self.analyzed.decls.structs.get(&def) else {
+            return false;
+        };
+        shape.params.is_empty()
+            && !self.plan.declares_deinit(def)
+            && matches!(shape.fields.as_slice(), [field] if self.handle_word(&field.ty))
+    }
+
+    /// The definition one written type's path names: a single-segment
+    /// path with no type arguments, resolved through the atom its segment
+    /// spells.
+    fn named_def(&self, ty: &Type) -> Option<DefId> {
+        let Type::Path { path, args, .. } = ty else {
+            return None;
+        };
+        if !args.is_empty() {
+            return None;
+        }
+        let [one] = &path.segments[..] else {
+            return None;
+        };
+        let atom = self.path_atom(&one.name)?;
+        self.analyzed.decls.defs_of_atoms.get(&atom).copied()
     }
 }
 

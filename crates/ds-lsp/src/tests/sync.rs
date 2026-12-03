@@ -53,6 +53,21 @@ fn an_unknown_std_module_publishes_in_the_document() {
     );
 }
 
+/// Another package's member selection spells the same `@pkg/member` path
+/// shape and is no `@std` module: the reserved package's vocabulary
+/// refuses nothing there.
+#[test]
+fn another_packages_member_selection_publishes_no_module_refusal() {
+    let mut session = Session::new();
+    let file = open(
+        &mut session,
+        "dep_module.ds",
+        "import @lib/helper (twice)\n\nfn main() -> () {\n}\n",
+    );
+    let diags = session.diagnostics(file).expect("the pass runs");
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
 /// Two open documents share one package namespace, so a duplicate
 /// name is reported in both (correct package semantics, not a defect).
 #[test]

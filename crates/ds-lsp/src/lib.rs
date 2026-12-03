@@ -29,8 +29,11 @@
 //! replaces the whole text so full-text clients ride the same path and
 //! the request positions keep the clamping fold, so a stale client's
 //! question still answers),
-//! diagnostics from the package-grain query
-//! values (parse, resolve, check, linearity, platform classes) published
+//! diagnostics from the linked package the session answers over — the
+//! derive-expanded trees with the embedder's import surfaces bound
+//! through the link pass, the same resolution a run of the document's
+//! graph takes, so a dependency-imported name is no unknown-name class —
+//! beside the parse, linearity, platform, and pooled classes, published
 //! on open and on the trailing edge of a short debounce window after
 //! change and save, hover over the checked expression types rendered
 //! through the analysis universe with the enclosing definition's effect
@@ -50,9 +53,10 @@
 //! that inserts or merges the `@std` import row the file needs; private
 //! and `pub(pkg)` names never offered),
 //! references through the
-//! resolve value's
+//! linked package's
 //! reverse-edge index (every use resolving to the same target across the
-//! package, the declaration included when asked), rename and
+//! package, the declaration included when asked; a linked member's own
+//! declaration answers no open document), rename and
 //! prepare-rename as a plain identifier substitution over a definition,
 //! local binder, or registered member and every use of it — a
 //! dot-call's callee names its member through the checker's recorded
@@ -176,6 +180,7 @@ mod worker;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use ds_check::ImportGraph;
 use session::*;
 use tower_lsp::{LspService, Server};
 
@@ -258,9 +263,69 @@ pub struct LinkedSurface {
 pub type SurfaceProvider =
     std::sync::Arc<dyn Fn(&Path, &str) -> Option<std::sync::Arc<LinkedSurface>> + Send + Sync>;
 
-/// The provider that serves nothing: the bare server's linked tier.
+/// The embedder's linked-member provider: one document's path, the trees
+/// of the unit the session holds (its own text state, unsaved edits
+/// included), and the registry seam the surfaces' spans rebase into;
+/// `None` when nothing links (no manifest beside the document, an
+/// unresolvable graph). The answer is the unit's whole import surface
+/// graph, keyed by the import declarations' spans in `asts` — the graph
+/// the session's link pass binds every selection through, so a
+/// dependency-imported name resolves exactly as a run of the same graph
+/// resolves it. The call must not re-enter the session.
+pub type ImportProvider = std::sync::Arc<
+    dyn Fn(
+            &Path,
+            &[std::sync::Arc<ds_parse::Ast>],
+            &mut dyn ds_diag::LinkFiles,
+        ) -> Option<ImportGraph>
+        + Send
+        + Sync,
+>;
+
+/// The provider that serves nothing: the bare server's `.dsi` tier.
 fn no_surface() -> SurfaceProvider {
     std::sync::Arc::new(|_doc: &Path, _link: &str| None)
+}
+
+/// The provider that serves nothing: the bare server's import tier.
+fn no_imports() -> ImportProvider {
+    std::sync::Arc::new(
+        |_doc: &Path,
+         _asts: &[std::sync::Arc<ds_parse::Ast>],
+         _files: &mut dyn ds_diag::LinkFiles| None,
+    )
+}
+
+/// The embedder tiers one session serves from: the `.dsi` surfaces the
+/// hover's linked tier answers, and the member surfaces the session's
+/// link pass binds the import selections through.
+#[derive(Clone)]
+pub struct Providers {
+    /// The `.dsi` surface tier.
+    pub surfaces: SurfaceProvider,
+    /// The linked-member tier.
+    pub imports: ImportProvider,
+}
+
+impl Providers {
+    /// The bare server's tiers: nothing linked.
+    #[must_use]
+    pub fn none() -> Self {
+        Self {
+            surfaces: no_surface(),
+            imports: no_imports(),
+        }
+    }
+
+    /// A session over the `.dsi` tier alone: the import surfaces stay
+    /// declarative, so an import-selected name stays unknown.
+    #[must_use]
+    pub fn over_surfaces(surfaces: SurfaceProvider) -> Self {
+        Self {
+            surfaces,
+            imports: no_imports(),
+        }
+    }
 }
 
 /// Serves the language-server protocol over the given streams until the
@@ -277,13 +342,13 @@ where
     I: tokio::io::AsyncRead + Unpin,
     O: tokio::io::AsyncWrite + Unpin,
 {
-    serve_with(stdin, stdout, no_surface()).await
+    serve_with(stdin, stdout, Providers::none()).await
 }
 
-/// [`serve`] over the embedder's linked-surface provider: the CLI hands
-/// the provider that serves the `.dsi` artifacts a run of the edited
-/// package's graph cached, so hover over an import-bound name answers
-/// its signature line.
+/// [`serve`] over the embedder's providers: the CLI hands the `.dsi`
+/// surfaces a run of the edited package's graph cached and the member
+/// surfaces its link pass binds, so a dependency-imported name answers
+/// its signature line and resolves like the run's own compile.
 ///
 /// The streams pass through the frame guard (`frame::reads`,
 /// `frame::writes`) before they reach tower-lsp's transport: a
@@ -294,12 +359,13 @@ where
 /// # Errors
 ///
 /// Stream failures only; the engine's diagnostics are published as data.
-pub async fn serve_with<I, O>(stdin: I, stdout: O, linked: SurfaceProvider) -> Result<()>
+pub async fn serve_with<I, O>(stdin: I, stdout: O, providers: Providers) -> Result<()>
 where
     I: tokio::io::AsyncRead + Unpin,
     O: tokio::io::AsyncWrite + Unpin,
 {
-    let (service, socket) = LspService::new(move |client| server::Backend::spawn(client, linked));
+    let (service, socket) =
+        LspService::new(move |client| server::Backend::spawn(client, providers));
     let (to_server, server_input) = tokio::io::duplex(frame::pipe_depth());
     let (server_output, from_server) = tokio::io::duplex(frame::pipe_depth());
     let (errors, parse_errors) = frame::channels();

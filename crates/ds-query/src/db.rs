@@ -113,6 +113,15 @@ pub struct Db {
     /// the display name: the parse compute reads it as registration
     /// metadata, not as a tracked input.
     readings: Vec<FileReading>,
+    /// The package members, in registration order: the file ids every
+    /// package-grain query walks. A display file (a linked member's
+    /// source an import surface's spans address) lives in the same
+    /// registry but is no member.
+    members: Vec<FileId>,
+    /// The display files by the name they registered under: a surface
+    /// rebuilt mid-session re-uses its member's file id instead of
+    /// growing the registry.
+    display: FxHashMap<String, FileId>,
     /// Revision of the last change to the registered file set (a file
     /// registration), read as the [`InputKey::FileSet`] input.
     file_set_changed_at: Revision,
@@ -245,10 +254,32 @@ impl Db {
     fn register(&mut self, name: impl Into<String>, content: &str, reading: FileReading) -> FileId {
         let file = self.files.add_source(name, content);
         self.readings.push(reading);
+        self.members.push(file);
         self.revision = Revision(self.revision.as_u64() + 1);
         self.file_set_changed_at = self.revision;
         self.changed_at.push(self.revision);
         self.invalidate_from(Dependency::Input(InputKey::FileSet));
+        file
+    }
+
+    /// Registers (or refreshes) one display file: a linked member's source
+    /// whose spans an import surface carries, parsed on demand like any
+    /// other file but never a package member — the package-grain queries
+    /// walk the member list alone. The name keys the reuse, so a surface
+    /// rebuilt mid-session lands its member on the same file id; a
+    /// changed text is an input change like any edit.
+    pub fn display_file(&mut self, name: &str, content: &str) -> FileId {
+        if let Some(&file) = self.display.get(name) {
+            if self.files.source(file) != content {
+                self.set_file_content(file, content)
+                    .expect("a display file is registered");
+            }
+            return file;
+        }
+        let file = self.files.add_source(name, content);
+        self.readings.push(FileReading::Library);
+        self.changed_at.push(self.revision);
+        self.display.insert(name.to_owned(), file);
         file
     }
 
@@ -439,13 +470,13 @@ impl Ctx<'_> {
             .unwrap_or(FileReading::Library)
     }
 
-    /// Reads the file-set input — the number of registered files, the
-    /// package grain of the checker queries — recording a
-    /// dependency like every input read: registering another file
-    /// invalidates the caller.
-    pub fn file_count(&mut self) -> usize {
+    /// The package members' file ids, in registration order — the package
+    /// grain of the checker queries — recording the file-set dependency
+    /// like every input read: registering another member invalidates the
+    /// caller.
+    pub fn members(&mut self) -> Vec<FileId> {
         self.record(Dependency::Input(InputKey::FileSet));
-        self.db.changed_at.len()
+        self.db.members.clone()
     }
 
     /// The declared effect rows the effects pass reads: the

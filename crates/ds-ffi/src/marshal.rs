@@ -23,10 +23,12 @@
 //!
 //! An opaque linear handle rides one GP word, the encoding [`Param::Int`]
 //! and [`Ret::Int`] already spell: the foreign side reads the DS value's
-//! one `int` key and the wire shape carries no handle-ness. The owning
-//! side is the declaration's contract — the interpreter binding that
-//! returns or borrows the value closes the resource through the value's
-//! `deinit`, once.
+//! one `int` key and the wire shape carries no handle-ness. A nominal
+//! struct whose only field is such a handle spans that same key word, so
+//! it crosses under the identical encoding and the field's claim is the
+//! value's. The owning side is the declaration's contract — the
+//! interpreter binding that returns or borrows the value closes the
+//! resource through the value's `deinit`, once.
 //!
 //! The language-side consumption runs over this face: the lowering
 //! seam admits the pair encodings, the unit return and the opaque handle

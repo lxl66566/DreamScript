@@ -76,10 +76,10 @@ pub(crate) struct Backend {
 impl Backend {
     /// Builds the handler behind a freshly spawned engine worker, the
     /// embedder's linked-surface provider riding the worker's session.
-    pub(crate) fn spawn(client: Client, linked: crate::SurfaceProvider) -> Self {
+    pub(crate) fn spawn(client: Client, providers: crate::Providers) -> Self {
         Self {
             client,
-            tx: spawn_worker(linked),
+            tx: spawn_worker(providers),
             docs: Mutex::new(FxHashMap::default()),
         }
     }

@@ -1,0 +1,15 @@
+---
+id: lsp-linked-import-diagnostics
+description: "LSP diagnostics never bind linked imports: every dependency-imported name publishes DS2004/DS2002 while hover and rename serve it"
+status: done
+priority: 2
+type: task
+tags: [lsp, imports, linked]
+assignee: lane/lsp-linked
+created_at: 2026-12-03T10:59:10.000000000Z
+updated_at: 2026-12-03T19:30:00.000000000Z
+done_at: 2026-12-03T19:30:00.000000000Z
+---
+Probed over stdio against a real `ds lsp` child (private DS_CACHE, a `ds.pkg` root with `import @lib/helper (twice, pair)`, the dep saved or path-linked, the same cache warmed by `ds run`): the session's package-free resolution leaves both names unknown, so `publishDiagnostics` carries DS2004 `unknown struct pair` / `unknown name twice` plus the DS2002 pair and the DS2001 field-access cascade, while the hover on `twice` serves the linked surface's line from the cached `.dsi` and the rename over a path dep answers the whole cross-package edit set. One session, one name: the editor flags every dependency-imported use as an error beside a hover that resolves it. The gap is the diagnostics face alone — `Session::diagnostics` reads the package-grain query values and never runs the link pass the run path's graph compile runs, so the serve-boundary names stay unresolved there; references over the same name answer nothing for the same reason. Fixing it needs the session to bind import surfaces (a member-set provider beside the `.dsi` surface provider) and to re-run resolution/check over the link pass, not a diagnostics filter: a filter would hide a genuine unknown name behind a surface miss.
+
+Landed (lane/lsp-linked): the session binds an import provider beside the `.dsi` one — the CLI's `linked_member_provider` memoizes the run path's `Graph::open` per root behind the consumed inputs' fingerprint and walks the unit's import rows over the session's own trees — and `Session::linking` runs `resolve_package_linked` + `analyze_resolved` over the query's expanded trees, cached per (revision, root); a graphless session adopts the query values instead of a second resolve. Diagnostics, hover's declaration tier, references, and rename all read that one value, so a `Target` id from `target_at` always indexes the package it was resolved in. The surfaces' spans rebase into the session registry's display band (`Db::display_file`, name-keyed, no package member: the package-grain walks read `Db::members`), because the check reads `Files` by span file. Pinned over stdio against the live child in `crates/ds-cli/tests/dsi_surface.rs` (path-linked and store-pinned member-selector fixtures): the open publishes no DS2004/DS2002/DS2001, references over `twice` answer its use site, hover serves the same resolution, and one genuinely unknown name beside them still publishes exactly one DS2004. Residual: the linked bundle re-runs resolve+check beside the query's own values, so a package with a linked import checks twice per revision; `signature_help`, completion, definition, and semantic tokens still read the query package and answer nothing over a linked name.

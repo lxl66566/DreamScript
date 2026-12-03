@@ -257,9 +257,9 @@ pub enum QueryKind {
 pub enum InputKey {
     /// The full source text of one file.
     FileContent(FileId),
-    /// The registered file set itself: the package-grain queries read its
-    /// size through [`Ctx::file_count`](crate::Ctx::file_count), so
-    /// registering a file invalidates them like any input change.
+    /// The registered package member set itself: the package-grain
+    /// queries walk it through [`Ctx::members`](crate::Ctx::members), so
+    /// registering a member invalidates them like any input change.
     FileSet,
 }
 

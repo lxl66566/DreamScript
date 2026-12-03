@@ -22,6 +22,18 @@ impl FileId {
     }
 }
 
+/// The registry seam a linked member's source registers through: the run
+/// path's compile hands its own registry, the editor session a display
+/// band that re-uses a member's file id across rebuilds, so one member's
+/// spans address one file for the consumer's life.
+pub trait LinkFiles {
+    /// Registers (or re-uses) one linked member file's display source.
+    fn link_source(&mut self, display: &str, text: &str) -> FileId;
+
+    /// The display name one registered file id answers.
+    fn link_name(&self, file: FileId) -> &str;
+}
+
 /// A half-open byte range `[start, end)` within one source file.
 ///
 /// Offsets are raw byte offsets into the registered source. Invariant:
@@ -178,6 +190,16 @@ pub fn line_starts_of(source: &str) -> Vec<u32> {
         }
     }
     line_starts
+}
+
+impl LinkFiles for Files {
+    fn link_source(&mut self, display: &str, text: &str) -> FileId {
+        self.add_source(display, text)
+    }
+
+    fn link_name(&self, file: FileId) -> &str {
+        self.name(file)
+    }
 }
 
 impl Files {

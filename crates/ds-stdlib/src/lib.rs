@@ -353,16 +353,18 @@ pub const STD_PACKAGE_NAME: &str = "@std";
 pub struct StdModule {
     /// The `@std/<module>` spelling's segment.
     pub name: &'static str,
-    /// The member file carrying the module's declarations.
+    /// The bundle member carrying the module's declarations.
     pub file: &'static str,
 }
 
 /// The reserved package's public modules, in the merged composition's
-/// order: `io` is the world/console face (the ambient core's
-/// declarations), the migrated faces carry their own files. An internal
-/// member file name (`ambient`, `bodied`, `std_members`) is never a
-/// module spelling, so neither an internal rename nor a member move
-/// widens what a caller may import.
+/// order: the module name is the spelling a caller imports, the file is
+/// the bundle member where the module's declarations live. A face
+/// composed into another member names that member — `json` rides the
+/// core member beside `io` — so an un-merge moves the row, never the
+/// spelling. An internal member file name (`ambient`, `bodied`,
+/// `std_members`) is never a module spelling, so neither an internal
+/// rename nor a member move widens what a caller may import.
 pub const STD_MODULES: &[StdModule] = &[
     StdModule {
         name: "io",
@@ -370,7 +372,7 @@ pub const STD_MODULES: &[StdModule] = &[
     },
     StdModule {
         name: "json",
-        file: JSON_FILE,
+        file: AMBIENT_FILE,
     },
     StdModule {
         name: "codec",
@@ -394,10 +396,16 @@ pub fn std_module(segment: &str) -> Option<&'static StdModule> {
 }
 
 /// The `@std/<module>` segment an import declaration spells, when it
-/// selects a module: the at-sigil path's second segment.
+/// selects a module: the at-sigil path's second segment under the
+/// reserved package's own stem. Another package's member selection
+/// (`@lib/helper`) names its member, never a `@std` module.
 #[must_use]
 pub fn std_module_segment(import: &ds_parse::ImportDecl) -> Option<&str> {
     if !import.path.at_sign {
+        return None;
+    }
+    let stem = import.path.segments.first()?;
+    if Some(stem.name.as_str()) != STD_PACKAGE_NAME.strip_prefix('@') {
         return None;
     }
     import
@@ -981,9 +989,10 @@ mod tests {
         );
     }
 
-    /// The reserved package's public module table names a composed face
-    /// per row: `io` is the core's world/console face, the migrated faces
-    /// their own file, and no internal member file name is a spelling.
+    /// The reserved package's public module table names a face per row:
+    /// the file is the bundle member carrying it, a composed face naming
+    /// the member it composes into (`io` and `json` both ride the core
+    /// member), and no internal member file name is a spelling.
     #[test]
     fn the_public_module_table_names_the_composed_faces() {
         assert_eq!(
@@ -995,19 +1004,16 @@ mod tests {
         );
         for module in STD_MODULES {
             assert!(
-                [
-                    AMBIENT_FILE,
-                    JSON_FILE,
-                    CODEC_FILE,
-                    DATETIME_FILE,
-                    ERROR_FILE
-                ]
-                .contains(&module.file),
-                "`{}` names a composed member file",
+                [AMBIENT_FILE, CODEC_FILE, DATETIME_FILE, ERROR_FILE].contains(&module.file),
+                "`{}` names a bundle member",
                 module.name
             );
         }
         assert!(std_module("io").is_some_and(|module| module.file == AMBIENT_FILE));
+        assert!(
+            std_module("json").is_some_and(|module| module.file == AMBIENT_FILE),
+            "the json face composes into the core member"
+        );
         assert!(
             std_module("ambient").is_none(),
             "an internal file name is no module spelling"
@@ -1020,6 +1026,8 @@ mod tests {
     /// The scan refuses exactly the held imports whose module segment the
     /// table does not carry: `@std/io` binds, a false-conditioned import
     /// stays out, and an unconditional unknown module refuses naming it.
+    /// Another package's member selection spells the same path shape and
+    /// is no `@std` module.
     #[test]
     fn the_module_scan_refuses_an_unknown_segment_naming_it() {
         let mut files = ds_diag::Files::new();
@@ -1029,6 +1037,7 @@ mod tests {
                 "import @std/io (println)\n",
                 "import @std/nope (x) if os == \"nostros\"\n",
                 "import @std/csv\n",
+                "import @lib/helper (twice)\n",
             ),
         );
         let ast = ds_parse::parse(&files, file).expect("the source parses");

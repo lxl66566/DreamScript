@@ -5,17 +5,39 @@
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use ds_diag::FileId;
 use ds_query::{
     CheckedPackage, Db, PackageId, PackageLinearity, ParseFile, PlatformCheck, PooledCheck,
-    QueryError, Resolve, Revision,
+    QueryError, ResolveOutput, Revision,
 };
 use rustc_hash::FxHashMap;
 use tower_lsp::lsp_types as lsp;
 
-use crate::{SurfaceProvider, convert};
+use crate::{ImportProvider, Providers, SurfaceProvider, convert};
+
+/// The linked package a session's answers read: the derive-expanded trees
+/// with the import surfaces' link pass run over them, so a name one of the
+/// held documents imports resolves exactly as a run of the same graph
+/// resolves it — diagnostics, hover, references, and rename read this one
+/// resolution instead of the package-free query values.
+pub(super) struct Linking {
+    /// The package namespace the link pass registered the linked members'
+    /// exported definitions into.
+    pub(super) resolved: ResolveOutput,
+    /// The typed half over the same trees and namespace: the check bundle
+    /// every feature's position answers slice.
+    pub(super) analyzed: ds_check::Analyzed,
+    /// The check-family diagnostics alone, the resolve half excluded (the
+    /// same split [`ds_check::Analyzed::check_diags`] answers): the
+    /// classes the diagnostics publish beside the resolve value's own.
+    pub(super) check_diags: Vec<ds_diag::Diagnostic>,
+    /// The import surfaces the link pass bound, empty on a graphless
+    /// session.
+    pub(super) imports: ds_check::ImportGraph,
+}
 
 /// The documents the session holds at most, sized here alone: the
 /// oldest registration evicts first, and a document evicted and
@@ -67,10 +89,16 @@ pub(super) struct Session {
     pub(super) token_walks: usize,
     /// The embedder's linked-surface tier: the `.dsi` artifacts a run of
     /// the document's own package graph cached, consulted only after the
-    /// session's own resolution tiers answer nothing (the session
-    /// carries no package graph, so an import-bound def resolves
-    /// nothing).
+    /// session's own resolution tiers answer nothing (a signature line and
+    /// its doc run never re-render from source alone).
     pub(super) linked: SurfaceProvider,
+    /// The embedder's linked-member tier: the import surfaces the link
+    /// pass binds a document's selections through.
+    pub(super) imports: ImportProvider,
+    /// The linked package and the revision it was built at: the session's
+    /// trees and surfaces are its inputs, so a real input change rebuilds
+    /// it and a request alone never does.
+    linking_key: Option<(Revision, Option<PathBuf>, Arc<Linking>)>,
     /// The position encoding the handshake negotiated: the column unit
     /// every client position speaks, folded at the protocol boundary
     /// alone. The worker starts on the protocol's default (UTF-16) and
@@ -88,12 +116,19 @@ impl Session {
     /// resolves it.
     #[cfg(test)]
     pub(super) fn new() -> Self {
-        Self::with_linked(crate::no_surface())
+        Self::with_providers(Providers::none())
     }
 
-    /// [`Session::new`] over the embedder's linked-surface provider.
+    /// [`Session::new`] over the embedder's providers.
+    pub(super) fn with_providers(providers: Providers) -> Self {
+        Self::with_ambient(providers, ds_stdlib::AMBIENT_SOURCE)
+    }
+
+    /// [`Session::with_providers`] over the embedder's `.dsi` surface
+    /// tier alone: the import surfaces stay declarative.
+    #[cfg(test)]
     pub(super) fn with_linked(linked: SurfaceProvider) -> Self {
-        Self::with_ambient(linked, ds_stdlib::AMBIENT_SOURCE)
+        Self::with_ambient(Providers::over_surfaces(linked), ds_stdlib::AMBIENT_SOURCE)
     }
 
     /// A session over the shrunk ambient core: a declaring graph's
@@ -104,15 +139,15 @@ impl Session {
     /// serves the offers over this shape.
     #[cfg(test)]
     pub(super) fn over_core_ambient() -> Self {
-        Self::with_ambient(crate::no_surface(), ds_stdlib::AMBIENT_CORE_SOURCE)
+        Self::with_ambient(Providers::none(), ds_stdlib::AMBIENT_CORE_SOURCE)
     }
 
-    /// [`Session::with_linked`] over a chosen ambient registration: the
+    /// [`Session::with_providers`] over a chosen ambient registration: the
     /// merged composition the production registration serves (the run
     /// path's implicit-resolution shape — every migrated name resolves
     /// bare), or the shrunk core a declaring graph's registration
     /// takes.
-    fn with_ambient(linked: SurfaceProvider, ambient_source: &str) -> Self {
+    fn with_ambient(providers: Providers, ambient_source: &str) -> Self {
         let mut db = Db::with_declared_rows(ds_stdlib::declared_rows().clone())
             .with_world_caps(ds_stdlib::world_caps().clone());
         let ambient = db.add_file(ds_stdlib::AMBIENT_FILE, ambient_source);
@@ -124,7 +159,9 @@ impl Session {
             by_file: FxHashMap::default(),
             token_cache: FxHashMap::default(),
             token_walks: 0,
-            linked,
+            linked: providers.surfaces,
+            imports: providers.imports,
+            linking_key: None,
             encoding: convert::Encoding::default(),
         }
     }
@@ -243,11 +280,17 @@ impl Session {
         Ok(())
     }
 
-    /// The document's diagnostics: the parse, resolve, check, linearity,
-    /// platform, and pooled classes out of the package-grain query values,
-    /// each class's set filtered to this file's labels (the ambient's
-    /// diagnostics carry no label here and drop out), sorted by range.
+    /// The document's diagnostics: the parse, resolve-and-link, check,
+    /// linearity, platform, and pooled classes out of the linked package
+    /// the session answers over, each class's set filtered to this file's
+    /// labels (a linked member's own labels answer no document and drop
+    /// out), sorted by range.
     pub(super) fn diagnostics(&mut self, file: FileId) -> Result<Vec<lsp::Diagnostic>, QueryError> {
+        let parse = self.db.get::<ParseFile>(file)?;
+        let linking = self.linking(file)?;
+        let linear = self.db.get::<PackageLinearity>(PackageId::new(0))?;
+        let platform = self.db.get::<PlatformCheck>(PackageId::new(0))?;
+        let pooled = self.db.get::<PooledCheck>(PackageId::new(0))?;
         let Self {
             db,
             docs,
@@ -261,23 +304,23 @@ impl Session {
                 .and_then(|path| docs.get(path))
                 .map(|doc| doc.uri.clone())
         };
-        let parse = db.get::<ParseFile>(file)?;
-        let resolved = db.get::<Resolve>(PackageId::new(0))?;
-        let checked = db.get::<CheckedPackage>(PackageId::new(0))?;
-        let linear = db.get::<PackageLinearity>(PackageId::new(0))?;
-        let platform = db.get::<PlatformCheck>(PackageId::new(0))?;
-        let pooled = db.get::<PooledCheck>(PackageId::new(0))?;
         let mut out = Vec::new();
         // the reserved package's module vocabulary: a `@std/<module>`
-        // import segment naming no public module refuses at the import
-        let module_refusals = parse.ast.as_deref().map_or_else(Vec::new, |ast| {
-            ds_stdlib::std_module_refusals(std::slice::from_ref(ast))
-        });
+        // import segment naming no public module refuses at the import (a
+        // bare session builds no import surfaces, so the link pass cannot
+        // report it)
+        let module_refusals = parse
+            .ast
+            .as_deref()
+            .filter(|_| linking.imports.is_empty())
+            .map_or_else(Vec::new, |ast| {
+                ds_stdlib::std_module_refusals(std::slice::from_ref(ast))
+            });
         for diag in parse
             .diagnostics
             .iter()
-            .chain(resolved.diags.iter())
-            .chain(checked.diags.iter())
+            .chain(linking.resolved.diags.iter())
+            .chain(linking.check_diags.iter())
             .chain(linear.diags.iter())
             .chain(platform.diags.iter())
             .chain(pooled.diags.iter())
@@ -289,6 +332,133 @@ impl Session {
         }
         out.sort_by_key(|diag| (diag.range.start.line, diag.range.start.character));
         Ok(out)
+    }
+
+    /// The linked package every feature answer reads: the held documents'
+    /// derive-expanded trees with the embedder's import surfaces bound
+    /// through the link pass, cached per revision and root — the session's
+    /// trees and the provider's memoized graph are the only inputs, so a
+    /// request alone never rebuilds it. A session over no import surfaces
+    /// (a bare server, a manifest-free document) answers the query values'
+    /// own package, never a second resolve.
+    // a linked package is a single-threaded collection; the Arc is the
+    // session cache's shared-handle shape
+    #[allow(clippy::arc_with_non_send_sync)]
+    pub(super) fn linking(&mut self, file: FileId) -> Result<Arc<Linking>, QueryError> {
+        let root = self
+            .path(file)
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
+        if let Some((held, held_root, linking)) = &self.linking_key
+            && *held == self.db.revision()
+            && *held_root == root
+        {
+            return Ok(Arc::clone(linking));
+        }
+        let imports = self.import_graph(file)?;
+        let linking = Arc::new(if imports.is_empty() {
+            Linking {
+                resolved: self.db.get::<ds_query::Resolve>(PackageId::new(0))?,
+                analyzed: self
+                    .db
+                    .get::<ds_query::Analyzed>(PackageId::new(0))?
+                    .analyzed,
+                check_diags: self
+                    .db
+                    .get::<CheckedPackage>(PackageId::new(0))?
+                    .diags
+                    .to_vec(),
+                imports,
+            }
+        } else {
+            self.link(imports)?
+        });
+        let held = self.db.revision();
+        self.linking_key = Some((held, root, Arc::clone(&linking)));
+        Ok(linking)
+    }
+
+    /// Runs the link pass and the whole check over the session's
+    /// derive-expanded trees: one collection, one link pass, one
+    /// resolution family, and one bidirectional run, the same order a run
+    /// of the document's own graph takes.
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn link(&mut self, imports: ds_check::ImportGraph) -> Result<Linking, QueryError> {
+        let expanded = self.db.get::<ds_query::Expanded>(PackageId::new(0))?;
+        let (package, resolutions, diags) =
+            ds_check::resolve_package_linked(&expanded.asts, &imports);
+        let uses = Arc::new(ds_check::UseIndex::build(&resolutions));
+        let mut all = expanded.diags.to_vec();
+        all.extend(diags);
+        let resolved = ResolveOutput {
+            package: Arc::new(package),
+            resolutions: resolutions.into(),
+            uses,
+            diags: all.into(),
+        };
+        let analyzed = ds_check::analyze_resolved(
+            self.db.files(),
+            expanded.asts.clone(),
+            Arc::clone(&resolved.package),
+            Arc::clone(&resolved.resolutions),
+            resolved.diags.to_vec(),
+            Arc::new(imports.artifacts().clone()),
+        );
+        Ok(Linking {
+            check_diags: analyzed.check_diags().to_vec(),
+            resolved,
+            analyzed,
+            imports,
+        })
+    }
+
+    /// The import surfaces the document's own package graph binds: the
+    /// provider answers the unit's whole graph over the session's trees
+    /// (the ambient's first, its merged reading what the `@std` band
+    /// keys), and the members' spans rebase into a display band that
+    /// re-uses each member's file id across rebuilds.
+    fn import_graph(&mut self, file: FileId) -> Result<ds_check::ImportGraph, QueryError> {
+        let Some(path) = self.path(file).map(Path::to_path_buf) else {
+            return Ok(ds_check::ImportGraph::new());
+        };
+        let root = path.parent().map(Path::to_path_buf);
+        let expanded = self.db.get::<ds_query::Expanded>(PackageId::new(0))?;
+        let mut asts: Vec<Arc<ds_parse::Ast>> = Vec::new();
+        if let Some(ambient) = expanded.asts.iter().find(|ast| ast.file == self.ambient) {
+            asts.push(Arc::clone(ambient));
+        }
+        let mut held: Vec<(FileId, &Path)> = self
+            .by_file
+            .iter()
+            .map(|(&file, held)| (file, held.as_path()))
+            .filter(|(_, held)| held.parent() == root.as_deref())
+            .collect();
+        held.sort_unstable_by_key(|(file, _)| file.as_u32());
+        for (file, _) in held {
+            if let Some(ast) = expanded.asts.iter().find(|ast| ast.file == file) {
+                asts.push(Arc::clone(ast));
+            }
+        }
+        let provider = Arc::clone(&self.imports);
+        let mut sink = DisplaySink { db: &mut self.db };
+        Ok(provider(&path, &asts, &mut sink).unwrap_or_default())
+    }
+}
+
+/// The display-file sink the import surfaces' spans rebase into: each
+/// linked member registers once under its display name, so a rebuilt
+/// surface addresses the same file ids.
+struct DisplaySink<'a> {
+    db: &'a mut Db,
+}
+
+impl ds_diag::LinkFiles for DisplaySink<'_> {
+    fn link_source(&mut self, display: &str, text: &str) -> FileId {
+        self.db.display_file(display, text)
+    }
+
+    fn link_name(&self, file: FileId) -> &str {
+        self.db.files().name(file)
     }
 }
 

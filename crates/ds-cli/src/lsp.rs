@@ -37,9 +37,48 @@ pub fn lsp(_args: &LspArgs) -> Result<ExitCode> {
     runtime.block_on(ds_lsp::serve_with(
         tokio::io::stdin(),
         tokio::io::stdout(),
-        linked_surface_provider(),
+        ds_lsp::Providers {
+            surfaces: linked_surface_provider(),
+            imports: linked_member_provider(),
+        },
     ))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The LSP's linked-member provider: the import surfaces a document's
+/// selections bind through, built by the graph compile the run path
+/// takes — every resolved dep compiled once per root behind the consumed
+/// inputs' fingerprint, and the unit's import rows walked over the
+/// session's own trees, so an unsaved edit's spans key the surface map.
+/// A root that answers nothing serves no surface and the session keeps
+/// its package-free reading. A first demand per root pays what a run
+/// does — the resolution and the declared artifacts' installs — and every
+/// later rebuild walks the memoized graph's surfaces alone.
+fn linked_member_provider() -> ds_lsp::ImportProvider {
+    let graphs: Mutex<HashMap<PathBuf, (Option<Hash128>, crate::package::Graph)>> =
+        Mutex::new(HashMap::new());
+    Arc::new(
+        move |doc: &Path, asts: &[Arc<ds_parse::Ast>], files: &mut dyn ds_diag::LinkFiles| {
+            let root = doc.parent()?.to_path_buf();
+            let print = crate::package::resolution_fingerprint(doc);
+            let mut held = graphs.lock().ok()?;
+            if held.get(&root).is_none_or(|(memoed, _)| *memoed != print) {
+                held.remove(&root);
+                // resolution and the dep compiles run outside the lock
+                drop(held);
+                let graph = crate::package::open(doc, false).ok().flatten()?;
+                held = graphs.lock().ok()?;
+                held.insert(root.clone(), (print, graph));
+            }
+            let graph = &mut held.get_mut(&root)?.1;
+            // the session registers the merged ambient first, so the unit
+            // reads the merged @std tier and the surfaces' spans rebase
+            // after the ambient's band
+            graph
+                .surfaces(files, asts, 1, ds_stdlib::AmbientShape::Merged, None)
+                .ok()
+        },
+    )
 }
 
 /// The LSP's linked-surface provider: a document whose directory holds

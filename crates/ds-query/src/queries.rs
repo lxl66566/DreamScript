@@ -21,7 +21,7 @@
 //!   visible-from offset) — the substrate completion's position slice reads, so the walk runs once
 //!   per file; an unparseable file answers empty frames.
 //! * `expanded` reads every registered file's parse (and the file-set input through
-//!   [`Ctx::file_count`]) and runs the ds-check derive expansion: the one place the package's trees
+//!   [`Ctx::members`]) and runs the ds-check derive expansion: the one place the package's trees
 //!   expand, so every package-grain pass below checks the same synthesized impls. Package grain —
 //!   any parse edit, and a derive attribute edit in particular, re-derives this value and
 //!   everything reading it.
@@ -69,7 +69,7 @@
 //!   diagnostics publish alike. Package grain like `platform_check`.
 //!
 //! [`Ctx::file_content`]: crate::Ctx::file_content
-//! [`Ctx::file_count`]: crate::Ctx::file_count
+//! [`Ctx::members`]: crate::Ctx::members
 //! [`Ctx::files`]: crate::Ctx::files
 
 use std::sync::Arc;
@@ -91,13 +91,12 @@ use crate::{
     },
 };
 
-/// The parsed trees of every registered file, in file order; a file
+/// The parsed trees of every package member, in file order; a file
 /// whose parse failed contributes no tree (its declarations are absent).
 fn package_asts(ctx: &mut Ctx<'_>) -> Result<Vec<Arc<Ast>>, QueryError> {
-    let count = u32::try_from(ctx.file_count()).expect("file ids are u32");
     let mut asts = Vec::new();
-    for file in 0..count {
-        if let Some(ast) = &ctx.get::<ParseFile>(FileId::new(file))?.ast {
+    for file in ctx.members() {
+        if let Some(ast) = &ctx.get::<ParseFile>(file)?.ast {
             asts.push(Arc::clone(ast));
         }
     }

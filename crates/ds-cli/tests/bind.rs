@@ -783,7 +783,10 @@ fn the_marshaled_pair_answers_copy_into_the_interpreter_heap() {
 /// keys the exports hand out, read, and close. The close counter is the
 /// deinit's witness — a handle closed twice or never reads wrong. The
 /// consuming export closes the resource itself, so the consuming
-/// hand-off's counter reads the foreign side's close alone.
+/// hand-off's counter reads the foreign side's close alone. The wrapped
+/// exports take and answer a one-field struct by value: a C struct of one
+/// eightbyte crosses in the same GP register as the bare key, so the
+/// aggregate's one word is the handle's.
 const HANDLE_FIXTURE_SOURCE: &str = r#"
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -814,6 +817,27 @@ pub extern "C" fn ds_closed() -> i64 {
 pub extern "C" fn ds_consume_handle(key: i64) -> i64 {
     CLOSED.fetch_add(1, Ordering::SeqCst);
     key
+}
+
+#[repr(C)]
+pub struct Wrapped {
+    key: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_open_wrapped() -> Wrapped {
+    Wrapped { key: 2 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_use_wrapped(wrapped: Wrapped) -> i64 {
+    wrapped.key * 10
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_consume_wrapped(wrapped: Wrapped) -> i64 {
+    CLOSED.fetch_add(1, Ordering::SeqCst);
+    wrapped.key
 }
 "#;
 
@@ -930,6 +954,68 @@ fn a_consuming_handle_parameter_hands_the_resource_over() {
     assert_eq!(
         lines[1], "2",
         "each consumed handle closed exactly once, through the C side alone (stdout: {out})"
+    );
+}
+
+/// A nominal struct whose only field is the handle crosses the same one
+/// key word: the returned aggregate's field claim is the value's, so a
+/// second borrow fires no hook and the binding's death closes exactly
+/// once; a `move`d aggregate hands the claim over the same way its bare
+/// handle twin does.
+#[test]
+fn a_handle_wrapping_aggregate_crosses_the_key_word() {
+    let source = concat!(
+        "struct fixture_handle: ~Copyable {\n",
+        "  key: int\n",
+        "  deinit { ds_close_handle(self.key) }\n",
+        "}\n",
+        "\n",
+        "struct wrapped { h: fixture_handle }\n",
+        "\n",
+        "extern \"math\" fn ds_open_wrapped () -> wrapped\n",
+        "extern \"math\" fn ds_use_wrapped (w: wrapped) -> int\n",
+        "extern \"math\" fn ds_use_handle (h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_consume_wrapped (move w: wrapped) -> int\n",
+        "extern \"math\" fn ds_close_handle (key: int)\n",
+        "extern \"math\" fn ds_closed () -> int\n",
+        "\n",
+        "fn borrowed () -> int {\n",
+        "  const w = ds_open_wrapped()\n",
+        "  ds_use_wrapped(w) + ds_use_handle(w.h)\n",
+        "}\n",
+        "\n",
+        "fn consumed () -> int {\n",
+        "  const w = ds_open_wrapped()\n",
+        "  ds_consume_wrapped(w)\n",
+        "}\n",
+        "\n",
+        "fn main () -> (int, int, int) {\n",
+        "  (borrowed(), consumed(), ds_closed())\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("handle-wrapped", true, HANDLE_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the wrapped handle run answers (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "three answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "40",
+        "the returned aggregate's key reads through the foreign side and its field (20+20) \
+         (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "2",
+        "the consumed aggregate answers the handed key (stdout: {out})"
+    );
+    assert_eq!(
+        lines[2], "2",
+        "the returned aggregate closed exactly once, the consumed one through the C side alone \
+         (stdout: {out})"
     );
 }
 

@@ -1698,7 +1698,7 @@ async fn hover_answers_linked_names_over_the_wire() {
             (link == "@lib").then(|| surface.clone())
         });
         tokio::spawn(async move {
-            ds_lsp::serve_with(stdin, stdout, provider)
+            ds_lsp::serve_with(stdin, stdout, ds_lsp::Providers::over_surfaces(provider))
                 .await
                 .expect("the server serves");
         });
