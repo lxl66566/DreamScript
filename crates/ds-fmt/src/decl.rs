@@ -104,8 +104,15 @@ fn write_vis(out: &mut String, vis: Vis) {
 /// A top-level binding: the converted `fn` shape — one immutable name,
 /// no binding annotation, one block-bodied lambda — renders back as the
 /// fn declaration it spells; every other binding keeps its
-/// const/var form.
+/// const/var form. The script entry's folded `main` never arrives: the
+/// item routing renders its statements at top level (the script shape),
+/// since the written `fn main` spelling would change what check and run
+/// do.
 fn write_top_local(ctx: &Ctx, out: &mut String, base: usize, l: &LocalDecl) {
+    debug_assert!(
+        !crate::is_folded_main(l),
+        "the folded script entry renders through the script shape, not as a written fn"
+    );
     if let (
         Pattern::Binding { name, .. },
         false,

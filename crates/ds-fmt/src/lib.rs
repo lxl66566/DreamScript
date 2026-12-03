@@ -23,6 +23,10 @@
 //! - `.`-chains keep the author's line breaks (continuations at base indent + 2); everything else
 //!   that fits its container's layout renders flat.
 //! - Paths render with `::` separators; `a.b` types render `a::b`.
+//! - A script entry (top-level statements the parse folds into one synthesized `main`) renders in
+//!   its script shape — the statements back at top level — never as a written `fn main`; the
+//!   written spelling cannot carry the entry's implicit failure-union return and script statement
+//!   rules, so emitting it would change what `ds check` and `ds run` do.
 //! - A call whose only argument is the trailing block renders without a parenthesis pair of its own
 //!   (`with_file(p, f) { ... }`); `else if` chains keep the `if`.
 //! - There is NO wrapping: long lines stay long. A braced container renders inline iff its span
@@ -51,14 +55,14 @@
 //! and the field slot claim the run — each doc line prints exactly once, at the first site that
 //! claims it. Blank-line runs between elements collapse to at most one blank line. `##` separators
 //! are recovered verbatim from the source (text and column preserved) and a blank line around a
-//! separator is preserved; in a script entry they keep their place too — a
-//! `##`-carrying entry renders in its script shape with the separators between
-//! its statement groups, and only an unseparated entry folds to the written
-//! `fn main`. Comments interior to a declaration that no member or field doc
-//! slot and no recovered case run owns (deep trivia) ride the declaration's own tail line — a v1
-//! limit: the exact interior position is not preserved, but content never disappears
-//! and the declaration keeps its comments. Block comments print first there,
-//! then at most one line comment (it ends its line), so a block comment behind
+//! separator is preserved; in a script entry they keep their place too — the
+//! entry renders in its script shape with the separators between its statement
+//! groups, separator or not: the fold's written-`fn main` spelling is never
+//! emitted, because it would change what `ds check` and `ds run` do. Comments interior to a
+//! declaration that no member or field doc slot and no recovered case run owns (deep trivia) ride
+//! the declaration's own tail line — a v1 limit: the exact interior position is not preserved, but
+//! content never disappears and the declaration keeps its comments. Block comments print first
+//! there, then at most one line comment (it ends its line), so a block comment behind
 //! a line comment moves ahead of it; the line comments that cannot share the
 //! tail print directly above the declaration. A comment the parser sees inside
 //! an interpolation hole is already part of the literal's bytes and prints
@@ -125,13 +129,14 @@ pub struct FormattedSource {
 pub fn format_source_tracked(files: &Files, file: FileId, ast: &Ast) -> FormattedSource {
     let ctx = Ctx::new(files.source(file));
     let parts = match synthesized_main(&ast.blocks) {
-        // A `##`-carrying script entry keeps its script shape (the
-        // separator between statement groups cannot live inside the
-        // fold's one `fn main`); an unseparated one folds to the written
-        // `fn main` like before.
-        Some((_, stmts)) => {
-            script_parts(&ctx, &ast.blocks, stmts).unwrap_or_else(|| block_parts(&ctx, &ast.blocks))
-        },
+        // A script entry keeps its script shape whatever the separators
+        // do: the written `fn main` spelling carries neither the entry's
+        // implicit failure-union return nor the script statement rules,
+        // so folding is never meaning-preserving and never emitted. The
+        // `##` separators between statement groups are recovered at
+        // assembly; an unseparated entry renders plain top-level
+        // statements.
+        Some((_, stmts)) => script_parts(&ctx, &ast.blocks, stmts),
         None => block_parts(&ctx, &ast.blocks),
     };
     let (text, verbatim) = assemble(&ctx, &parts);
@@ -181,7 +186,7 @@ fn is_folded_main_item(item: &Item) -> bool {
 /// The synthesized-`main` shape: a `main` binding whose pattern and
 /// lambda spans are empty. Real `fn main` spellings carry real token
 /// spans, so the empty spans identify the fold beyond the name.
-fn is_folded_main(l: &LocalDecl) -> bool {
+pub(crate) fn is_folded_main(l: &LocalDecl) -> bool {
     let Pattern::Binding { span, name, .. } = &l.pat else {
         return false;
     };
@@ -190,35 +195,30 @@ fn is_folded_main(l: &LocalDecl) -> bool {
         && matches!(&l.init, Expr::Lambda { span, .. } if span.is_empty())
 }
 
-/// The unfolded parts of a `##`-carrying script entry, or `None` when no
-/// `##` shares the file with the folded statements: each block renders
-/// its own items plus the statements the fold pulled out of it, so every
-/// separator stays between the statement groups it separates (the
-/// grammar admits `##` only between top-level blocks, so the one-`fn
-/// main` spelling cannot carry them and stays for unseparated entries).
-fn script_parts(ctx: &Ctx, blocks: &[Block], stmts: &[Stmt]) -> Option<Vec<Part>> {
+/// The script entry's parts: each block renders its own items plus the
+/// statements the fold pulled out of it, so every separator stays
+/// between the statement groups it separates. No shape decision rides
+/// the separators: the entry renders in its script shape whether or not
+/// a `##` shares the file, because the one-`fn main` spelling the fold
+/// would emit cannot carry the entry's meaning.
+fn script_parts(ctx: &Ctx, blocks: &[Block], stmts: &[Stmt]) -> Vec<Part> {
     let groups = script_groups(blocks, stmts);
     let bounds: Vec<(u32, u32)> = blocks
         .iter()
         .zip(&groups)
         .map(|(b, g)| script_bounds(b, g))
         .collect();
-    if !script_has_separator(ctx, &bounds) {
-        return None;
-    }
-    Some(
-        blocks
-            .iter()
-            .zip(&groups)
-            .zip(bounds)
-            .map(|((b, g), (start, end))| Part {
-                text: render_script_block(ctx, b, g),
-                start,
-                end,
-                verbatim: ctx.take_verbatim(),
-            })
-            .collect(),
-    )
+    blocks
+        .iter()
+        .zip(&groups)
+        .zip(bounds)
+        .map(|((b, g), (start, end))| Part {
+            text: render_script_block(ctx, b, g),
+            start,
+            end,
+            verbatim: ctx.take_verbatim(),
+        })
+        .collect()
 }
 
 /// The folded statements grouped by their source block: each one
@@ -234,21 +234,6 @@ fn script_groups<'a>(blocks: &[Block], stmts: &'a [Stmt]) -> Vec<Vec<&'a Stmt>> 
         groups[bi].push(s);
     }
     groups
-}
-
-/// Whether a `##` separator lives in any gap between (or behind) the
-/// blocks' content: the fold would have to displace it, because the one
-/// `fn main` it synthesizes hangs on the last block.
-fn script_has_separator(ctx: &Ctx, bounds: &[(u32, u32)]) -> bool {
-    // Offsets are u32 by the Files contract.
-    #[allow(clippy::cast_possible_truncation)]
-    let src_len = ctx.src().len() as u32;
-    bounds
-        .windows(2)
-        .any(|w| find_separator(ctx, w[0].1, w[1].0).is_some())
-        || bounds
-            .last()
-            .is_some_and(|&(.., end)| find_separator(ctx, end, src_len).is_some())
 }
 
 /// Honest content bounds of one unfolded script block: the declaration
@@ -500,12 +485,23 @@ pub struct ItemFormat {
 /// Renders one block item standalone: the canonical text of
 /// [`item_region`]'s range, the item's own slice of the whole-file
 /// format. The `item` must belong to the parse of `file` in `files`.
+/// The script entry's folded `main` is the one exception: its region
+/// spans the file's first..last folded statement and real declarations
+/// interleave inside it, so no isolated rendering is both complete and
+/// meaning-preserving (a written `fn main` carries neither the entry's
+/// implicit failure-union return nor the script statement rules), and
+/// the region answers verbatim — a no-op. The whole-file format owns
+/// the script shape.
 pub fn format_item(files: &Files, file: FileId, item: &Item) -> ItemFormat {
     let ctx = Ctx::new(files.source(file));
+    let (start, end) = item_region(item);
+    if is_folded_main_item(item) {
+        let text = ctx.src()[start as usize..end as usize].to_owned();
+        return ItemFormat { start, end, text };
+    }
     let mut text = String::new();
     let mut stream = ElemStream::new(false);
     render_item(&ctx, &mut text, &mut stream, item, &[]);
-    let (start, end) = item_region(item);
     ItemFormat { start, end, text }
 }
 
@@ -527,12 +523,8 @@ fn content_start(block: &Block) -> u32 {
     if start == u32::MAX {
         start = block.span.start;
     }
-    // The synthesized script-entry main joins the file's first..last folded
-    // statements, so its span starts before the carrying block's own content;
-    // a gap-window end left at that lying start would swallow (or invert,
-    // panicking) the windows that hold the separators between the folded
-    // statement groups. Real content never starts before its block, so the
-    // clamp is a no-op outside the fold.
+    // Real content never starts before its block: the pair's span covers
+    // surrounding whitespace, so the clamp keeps the gap windows honest.
     start.max(block.span.start)
 }
 
@@ -543,11 +535,9 @@ fn content_start(block: &Block) -> u32 {
 fn content_end(block: &Block) -> u32 {
     let mut end = 0;
     for item in &block.items {
-        // The synthesized script-entry main ends at the last folded
-        // statement, which can sit before this block's own span (a trailing
-        // separator leaves an empty block the fold then fills); its ground
-        // belongs to earlier windows, so a lying end is skipped. Real items
-        // never end before their block.
+        // A trailing separator leaves an empty block whose pair spans past
+        // the real content; such an empty stretch contributes nothing, so
+        // an end before the block's own span is skipped.
         if item.span.end >= block.span.start {
             end = end.max(item.span.end);
         }
@@ -560,8 +550,7 @@ fn content_end(block: &Block) -> u32 {
     }
     if end == 0 {
         // Empty block: for the empty pairs between consecutive separators
-        // start and end coincide; for a block whose statements the fold
-        // routed away, the pair's end is where its content really ends.
+        // start and end coincide.
         end = block.span.end;
     }
     end
@@ -596,8 +585,7 @@ struct Separator {
 /// are attached as trivia (rendered inside block content), so the window
 /// holds only whitespace around the separator token and its line text. An
 /// inverted window (start past end) holds nothing — slicing it would
-/// panic, and a folded script entry can produce one before the clamp in
-/// [`content_start`].
+/// panic, so it answers none.
 // Offsets are u32 by the Files contract.
 #[allow(clippy::cast_possible_truncation)]
 fn find_separator(ctx: &Ctx, from: u32, to: u32) -> Option<Separator> {

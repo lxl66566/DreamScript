@@ -589,6 +589,18 @@ pub(crate) fn manifest_beside(entry: &Path) -> Option<PathBuf> {
     manifest.is_file().then_some(manifest)
 }
 
+/// The parse reading every CLI path gives one file argument: a manifest
+/// beside it — the package-member or package-root shape — reads the
+/// library grammar; none makes it the bare script entry, whose
+/// top-level statements fold into the synthesized `main`. `ds run`
+/// answers through `open`'s manifest probe; `ds fmt` asks this
+/// directly, so the same bytes parse one way everywhere — a plain
+/// top-level `const` cannot read as a package declaration on one verb
+/// and as the entry's folded `main` binding on another.
+pub(crate) fn reads_as_script(entry: &Path) -> bool {
+    manifest_beside(entry).is_none()
+}
+
 /// The package graph behind one root directory: a manifest at the root
 /// resolves exactly like a run beside it, `None` a manifest-free root
 /// (the caller's bare-script shape). The `ds test` walk's entry.

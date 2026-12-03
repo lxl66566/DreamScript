@@ -1,9 +1,9 @@
 //! End-to-end `ds fmt` through the binary: library files rewrite in place
-//! and the second run is a no-op, plain script entry files fold to the
-//! written `fn main` shape and round-trip, `##`-separated script entries
-//! keep their statement groups with the separators in place, syntax
-//! errors render structured diagnostics without touching the file, and
-//! `--check` gates CI without writing.
+//! and the second run is a no-op, script entry files keep their script
+//! shape and round-trip, `##`-separated script entries keep their
+//! statement groups with the separators in place, syntax errors render
+//! structured diagnostics without touching the file, and `--check`
+//! gates CI without writing.
 
 use std::{
     env, fs,
@@ -98,11 +98,12 @@ fn mixed_files_report_per_file_actions() {
     );
 }
 
-/// A plain script entry file folds into the written `fn main` (the
-/// synthesized entry path); the formatted output re-parses and re-formats
-/// identically.
+/// A plain script entry file keeps its script shape: the fold's
+/// statements render back at top level (never a written `fn main`,
+/// whose spelling cannot carry the entry's implicit return), and the
+/// formatted output re-parses and re-formats identically.
 #[test]
-fn a_script_entry_folds_to_written_main_and_round_trips() {
+fn a_script_entry_keeps_its_shape_and_round_trips() {
     let scratch = Scratch::new("entry");
     let path = scratch.write("entry.ds", "const   a=1\nprintln(a + 1)\n");
     let out = ds_fmt(&["fmt", path.to_str().expect("temp path is UTF-8")]);
@@ -113,9 +114,10 @@ fn a_script_entry_folds_to_written_main_and_round_trips() {
     );
     assert_eq!(
         fs::read_to_string(&path).expect("the file rewrote"),
-        "fn main() {\n  const a = 1\n  println(a + 1)\n}\n"
+        "const a = 1\nprintln(a + 1)\n"
     );
-    // The written form is fixed point: library-mode parse, no rewrite.
+    // The script shape is a fixed point under the script reading the
+    // bare file takes.
     let out = ds_fmt(&["fmt", path.to_str().expect("temp path is UTF-8")]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(

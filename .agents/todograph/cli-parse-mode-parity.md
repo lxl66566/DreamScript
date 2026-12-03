@@ -1,0 +1,18 @@
+---
+id: cli-parse-mode-parity
+description: A file parsing in both library and script modes could check differently as a package vs entry; format_file's parse-mode selection owns the seam
+status: done
+priority: 3
+type: task
+tags: [M7, cli, diagnostics]
+created_at: 2026-12-02T21:51:02.43004806Z
+updated_at: 2026-12-02T22:06:42.046881902Z
+done_at: 2026-12-02T22:06:42.046881902Z
+---
+Observation from the fmt script-main round (2026-12-03, lane f2, commit 42a103ca): ds-cli's format_file picks a parse mode by trying library `parse` first with a `parse_script` fallback, so a file that parses in BOTH modes takes the library reading when formatted through the CLI while its true entry shape may be the script reading — the same bytes could then check (and run) differently depending on the path that reaches the parser (ds fmt vs ds run vs ds check), and the fmt corpus sweep surfaced no flip only because no corpus file currently sits in that overlap.
+
+Next slice: decide whether the overlap is reachable at all (does the grammar make library-mode success and script-mode success mutually exclusive for real files?), and if reachable, key the mode choice on the same signal the run path uses so every entry point reads a file identically; pin a file in the overlap spelling both ways.Verdict (2026-12-03, lane parse-mode, commit 6d8fc2aa): the overlap is REAL. Both parse modes share one grammar (`Rule::file`); only the conversion differs. They both accept exactly the files whose top-level entries are plain `const`/`var` bindings (no attrs, no vis, non-lambda init) and no expression statements: the library reading keeps them as package declarations, the script reading folds them into the synthesized `main`. Proof: `ds check` of a bare file holding a top-level `const a = 1` followed by `fn f() { a }` exits 0 while `ds run` of the same bytes exits 1 (the fold hides `a` from `f`, DS2004 then DS2002); `parse` and `parse_script` both return Ok with genuinely different trees, pinned in crates/ds-cli/tests/parse_mode_parity.rs.
+
+Fixed this round: format_file keys the mode on the run path's own signal — `package::reads_as_script` (a `ds.pkg` beside the file reads library, a bare file reads the script entry), one decision point shared with `resolve_front`, no per-command fallback. fmt now refuses what the entry path refuses (the const-beside-a-written-main case, DS1015) and reads beside a manifest exactly what the package compile reads; wherever both readings parse, their canonical text is byte-identical (the fold renders its statements back at top level in source order), so the signal changes no bytes on the pure overlap — all pinned. The stale written-fn-main fmt expectation reseated to the kept script shape; the ambient/std dsmod headers reseated for the re-keyed build identity (756 ds-cli + 34 ds-stdlib tests green, clippy -D warnings clean).
+
+Remaining seam, bigger than this round: `ds check` reads every file library — ds-query's `ParseFile` hard-codes `ds_parse::parse` — so a bare overlap file still checks as a package while `ds run` reads it as the entry: the `const a = 1` plus `fn f() { a }` file checks clean and fails to run. Making check answer the entry reading for bare files means keying ds-query's parse compute (or the check verb's file registration) on the same `reads_as_script` signal, which crosses the ds-query/ds-check ownership this lane did not hold. The other ds-cli parse-mode call sites were swept and are clean: source.rs keys the run path on the caller's script flag, doc/save parse the package-member grammar deliberately, and the dsmod/bundle generators parse the pure-declaration ambient; none had the first-mode-wins pattern.

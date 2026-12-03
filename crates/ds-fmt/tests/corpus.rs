@@ -8,7 +8,7 @@ mod common;
 use common::{POSITIVE, check};
 use ds_diag::Files;
 use ds_fmt::format_source;
-use ds_parse::{parse, parse_script};
+use ds_parse::parse_script;
 
 // The gates over one script-entry source: format, re-parse the output as
 // the entry, re-format, and compare.
@@ -74,10 +74,11 @@ fn positive_fixtures_round_trip() {
 
 /// Script-mode entry files: the synthesized `main` block carries a
 /// zero-width span (the parse-side alias guard), which the inline probe must
-/// not trust. The formatted output spells the entry as a written
-/// `fn main() -> () { ... }` — a pure-declaration file — so the gates are:
-/// re-parse in library mode, idempotence, and the synthesized body keeping
-/// its statement-per-line shape.
+/// not trust. The formatted output keeps the entry's script shape — the
+/// statements back at top level, never a written `fn main` (the written
+/// spelling cannot carry the entry's implicit failure-union return and
+/// script statement rules) — so the gates are: re-parse as the entry,
+/// idempotence, and the statements keeping their own lines.
 #[test]
 fn script_entry_files_round_trip() {
     let fixtures: &[&str] = &[
@@ -99,9 +100,9 @@ fn script_entry_files_round_trip() {
         let out = format_source(&files, file, &ast);
         let mut re_files = Files::new();
         let re = re_files.add_source(&name, &out);
-        let re_ast = parse(&re_files, re).unwrap_or_else(|d| {
+        let re_ast = parse_script(&re_files, re).unwrap_or_else(|d| {
             panic!(
-                "{name}: formatted output does not parse: {}\n--- output:\n{out}",
+                "{name}: formatted output does not parse as the entry: {}\n--- output:\n{out}",
                 d[0].message
             )
         });
@@ -111,15 +112,13 @@ fn script_entry_files_round_trip() {
             "{name} not idempotent\n--- first:\n{out}\n--- second:\n{out2}"
         );
     }
-    // The multi-statement entry opens up: one statement per line.
+    // The multi-statement entry keeps its script shape: one statement
+    // per line, no written `fn main`.
     let mut files = Files::new();
     let file = files.add_source("multi.ds", "const a = 1\nconst b = 2\nprintln(a + b)\n");
     let ast = parse_script(&files, file).expect("parses as the entry");
     let out = format_source(&files, file, &ast);
-    assert_eq!(
-        out,
-        "fn main() {\n  const a = 1\n  const b = 2\n  println(a + b)\n}\n"
-    );
+    assert_eq!(out, "const a = 1\nconst b = 2\nprintln(a + b)\n");
 }
 
 /// `##` separators between the statements that fold into the synthesized
@@ -129,7 +128,7 @@ fn script_entry_files_round_trip() {
 /// statement groups at top level with every separator between (or
 /// around) them. Gates for every fixture: the expected bytes, a re-parse
 /// of the output as the entry, and idempotence. An unseparated entry
-/// still folds to the written `fn main` (the test above).
+/// keeps the same script shape minus the separators (the test above).
 #[test]
 fn script_entry_separators_stay_between_the_statement_groups() {
     let fixtures: &[(&str, &str)] = &[

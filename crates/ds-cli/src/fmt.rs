@@ -1,13 +1,18 @@
 //! The `ds fmt` subcommand: rewrite .ds sources in place through the
-//! zero-option formatter. Each file parses exactly as `ds check` parses it
-//! (library mode); a file library mode rejects as top-level statements
-//! parses as the script entry — an unseparated one formats as the fold's
-//! written `fn main() -> () { ... }`, while a `##`-carrying one keeps its
-//! script shape (the separator between statement groups cannot live
-//! inside the fold), so every shape formats with no flag. Syntax
-//! failures render through the ds-diag human renderer and the file is left
-//! untouched; the exit code is 1 when any file failed or, under `--check`,
-//! when any file would change.
+//! zero-option formatter. Each file parses in the reading its own `ds
+//! run` would take — the beside-a-manifest signal, one decision shared
+//! with the run path: a file beside a `ds.pkg` reads library (the
+//! package member grammar), a bare file reads the script entry, its
+//! top-level statements folding into the synthesized `main` and
+//! formatting back in their script shape, never a written `fn main`. A
+//! file that parses both ways — a plain top-level `const` — formats
+//! identically under either reading (the fold renders its statements
+//! back at top level, in source order), so the signal changes no bytes;
+//! it only keeps fmt from blessing what the file's own run refuses. A
+//! script-reading failure refuses the file, exactly as the entry path
+//! does. Syntax failures render through the ds-diag human renderer and
+//! the file is left untouched; the exit code is 1 when any file failed
+//! or, under `--check`, when any file would change.
 
 use std::{
     path::{Path, PathBuf},
@@ -75,9 +80,10 @@ pub fn fmt(args: &FmtArgs) -> ExitCode {
     if clean { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-/// Formats one file: parse (library mode, the script entry as the
-/// fallback), format, and write back only when the output differs — an
-/// already-formatted file is never touched.
+/// Formats one file: parse in the reading the beside-a-manifest signal
+/// picks (the same answer `ds run` gives the same path), format, and
+/// write back only when the output differs — an already-formatted file
+/// is never touched.
 fn format_file(path: &Path, check_only: bool) -> Result<Action> {
     let ext = path
         .extension()
@@ -93,13 +99,19 @@ fn format_file(path: &Path, check_only: bool) -> Result<Action> {
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let mut files = Files::new();
     let id = files.add_source(path.to_string_lossy().into_owned(), &source);
-    // Library mode is the default (the `ds check` shape); only a file it
-    // rejects as top-level statements formats as the entry, so a plain
-    // top-level `const` stays the declaration it is in a package.
-    let ast = match parse(&files, id) {
-        Ok(ast) => ast,
-        Err(_) => parse_script(&files, id).map_err(|diags| reject(&files, &diags, path))?,
-    };
+    // One reading per bytes, keyed on the run path's own signal (never
+    // on whichever mode happens to parse): a bare file is the script
+    // entry, a file beside a `ds.pkg` a package member. The old
+    // try-library-fall-back-to-script pick read a file that parses both
+    // ways — a plain top-level `const` — as a package declaration while
+    // `ds run` folds it into the synthesized `main`, and formatted a
+    // `const` beside a written `main` the entry reading refuses.
+    let ast = if crate::package::reads_as_script(path) {
+        parse_script(&files, id)
+    } else {
+        parse(&files, id)
+    }
+    .map_err(|diags| reject(&files, &diags, path))?;
     let formatted = format_source_tracked(&files, id, &ast);
     // The comparison and the write-back both speak the source's dominant
     // line ending: the canonical form is about layout, not EOL style, and
