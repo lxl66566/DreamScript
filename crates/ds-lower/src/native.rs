@@ -111,7 +111,7 @@ pub(crate) const MEMBER_SEAMS: &[(&str, &str, &str)] = &[
     ("string_view", "text", "view_text"),
 ];
 
-/// The comptime fence's member door: one [`MEMBER_SEAMS`](self::MEMBER_SEAMS)
+/// The comptime fence's member door: one `MEMBER_SEAMS`
 /// row's native name, the door admitting exactly the members the
 /// lowering's routing serves.
 #[must_use]

@@ -6,7 +6,7 @@
 //! shape, the extraction, the decode and serve, the drift-gate views)
 //! living in [`ds_dsi`], the format the ambient and a user package's
 //! compile share. The artifact is keyed on the bundle's member identity
-//! ([`STD_MEMBER_IDENTITY`](crate::STD_MEMBER_IDENTITY)), the same fold
+//! ([`STD_MEMBER_IDENTITY`]), the same fold
 //! the reserved dep row records, so a member edit re-keys every tier
 //! through one constant.
 //!

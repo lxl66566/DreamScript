@@ -184,11 +184,11 @@ const PROC_WAIT_POLL: Duration = Duration::from_millis(10);
 /// read twins sharing the non-blocking flip for their poll cycles.
 #[cfg(unix)]
 mod raw_proc {
-    use std::{
-        ffi::c_int,
-        io,
-        os::fd::{FromRawFd as _, OwnedFd},
-    };
+    // the fd row is linux's own: its only user, pidfd_open, sits behind
+    // the linux gate, so a non-linux unix host never holds it unused
+    #[cfg(target_os = "linux")]
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::{ffi::c_int, io};
 
     // the kernel ABI constants: the fcntl commands and the
     // non-blocking flag

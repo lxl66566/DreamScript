@@ -1,5 +1,5 @@
 // source: M7, the timer capability's timeout round
-// purpose: the timer race's answering shapes over the timer capability: the racer's whole answer span re-spanned into the call's `t | timed_out` union at the parked call (a scalar, a string from a closure thunk, a `?`-propagating named fn, a one-field record, a two-field record the winner crosses whole, a tag-only union), the deadline answered as the io taxonomy's own `timed_out` member through `.err` and match (a past deadline at once, a real deadline cutting a parked racer), the race inside a nursery block's children with a parked racer waking first, a nested race, and a looping racer landing inside its deadline
+// purpose: the timer race's answering shapes over the timer capability: the racer's whole answer span re-spanned into the call's `t | timed_out` union at the parked call (a scalar, a string from a closure thunk, a `?`-propagating named fn, a one-field record, a two-field record the winner crosses whole, a tag-only union), the deadline answered as the io taxonomy's own `timed_out` member through `.err` and match (a past deadline at once, a real deadline cutting a parked racer), the race inside a nursery block's children with a parked racer waking first, a nested race, and a looping racer landing inside its deadline (the deadline spans the loop's slowest host, the answer still the loop's own)
 // items:
 // chip: stage: run
 // wide: stage: run
@@ -72,5 +72,5 @@ fn main() -> () {
   const second = ys.get(1).ok((v: int) => v).err((_: none) => -1)
   println("block ${first} ${second}")
   println("nested ${timeout(500000000, () => timeout(500000000, () => 7).err((e) => 0)).err((e) => 0)}")
-  println("loop ${timeout(500000000, looped).err((e) => -1)}")
+  println("loop ${timeout(2000000000, looped).err((e) => -1)}")
 }

@@ -377,6 +377,9 @@ pub fn block_host_signals() -> Result<()> {
 ///
 /// Never: the Windows shape has no per-thread mask.
 #[cfg(windows)]
+// the Result signature stays uniform across hosts: the callers block on
+// the unix arm's failure shape and the call sites are platform-neutral
+#[allow(clippy::unnecessary_wraps)]
 pub fn block_host_signals() -> Result<()> {
     Ok(())
 }

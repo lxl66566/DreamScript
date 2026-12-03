@@ -278,7 +278,7 @@ pub struct Drawn {
     /// read by length.
     pub std_const: u32,
     /// The opaque member's honest boundary drawn: the bodiless struct's name binding
-    /// while its value use keeps the contract refusal at lowering, the episode refusing
+    /// while its value use refuses at lowering, the episode refusing
     /// exactly once and never running.
     pub std_opaque_refusals: u32,
     /// Type chains at or under the parser's 128-term chain budget,

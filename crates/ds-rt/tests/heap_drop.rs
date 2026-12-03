@@ -4,10 +4,13 @@
 //! pool nodes survive the measurement as a positive residue. The counters
 //! are process-global, so the window holds the file's lock for its whole
 //! body: nextest isolates each test in its own process, but a plain
-//! `cargo test` run shares one.
+//! `cargo test` run shares one. The counters are thread-scoped (see
+//! `net_outstanding`), so the harness's own threads never enter the
+//! measurement.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -22,6 +25,12 @@ static SERIAL: Mutex<()> = Mutex::new(());
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 static FREES: AtomicUsize = AtomicUsize::new(0);
 
+// The window's own-thread gate: const init, so the allocator's read on
+// every call never lazily initializes (that path allocates).
+thread_local! {
+    static IN_WINDOW: Cell<bool> = const { Cell::new(false) };
+}
+
 /// A pass-through counting allocator: entries and exits each count one,
 /// so matched allocation/free pairs read zero whatever the churn between
 /// them.
@@ -29,12 +38,18 @@ struct Counting;
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        let counted = IN_WINDOW.try_with(Cell::get).unwrap_or(false);
+        if counted {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+        }
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        FREES.fetch_add(1, Ordering::Relaxed);
+        let counted = IN_WINDOW.try_with(Cell::get).unwrap_or(false);
+        if counted {
+            FREES.fetch_add(1, Ordering::Relaxed);
+        }
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -42,11 +57,23 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// The window's net outstanding allocations.
+/// The window's net outstanding allocations, counted on the window's own
+/// thread only: the process-global counters also see the test harness's
+/// background traffic, whose lazy writer-side allocations free at that
+/// thread's exit — outside the window — and a Miri scheduler stride that
+/// moved them into the window read as a leak (the rolled nightly's
+/// interleave; libtest, running single-threaded, never saw it). The test
+/// thread carries no deferred frees of its own: nothing allocates between
+/// the serial lock and the window, so every allocation the window counts
+/// frees inside it.
 fn net_outstanding(window: impl FnOnce()) -> usize {
-    let before = ALLOCS.load(Ordering::Relaxed) - FREES.load(Ordering::Relaxed);
-    window();
-    (ALLOCS.load(Ordering::Relaxed) - FREES.load(Ordering::Relaxed)) - before
+    IN_WINDOW.with(|cell| {
+        cell.set(true);
+        let before = ALLOCS.load(Ordering::Relaxed) - FREES.load(Ordering::Relaxed);
+        window();
+        cell.set(false);
+        (ALLOCS.load(Ordering::Relaxed) - FREES.load(Ordering::Relaxed)) - before
+    })
 }
 
 /// A pool row deeper than its head must release whole at heap drop:
