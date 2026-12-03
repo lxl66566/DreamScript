@@ -293,8 +293,34 @@ impl Bodies<'_> {
                         "the free function serves this call, not a trait instance",
                     );
                 }
-                let fed = (fed_param == 0).then_some(recv);
-                self.call_def(func, fed, args, trailing, span)
+                // The resolver pins the fed parameter to 0: capability
+                // parameters have no syntax yet. A nonzero tier would
+                // reach this fallthrough with the receiver untyped — its
+                // diagnostics and staged facts silently gone — so the
+                // precondition refuses loudly instead of dropping them.
+                if fed_param != 0 {
+                    self.expr(recv, None);
+                    for arg in args {
+                        self.expr(&arg.value, None);
+                    }
+                    if let Some(tail) = trailing {
+                        self.expr(tail, None);
+                    }
+                    self.error(
+                        ErrorCode::InferenceFailed,
+                        "the dot-call's fed tier types no receiver; capability parameters have no \
+                         syntax, so the resolver pins the fed parameter to 0"
+                            .to_owned(),
+                        span,
+                        "unreachable fed tier",
+                    );
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: true,
+                    };
+                }
+                self.call_def(func, Some(recv), args, trailing, span)
             },
             Res::Dot(DotRes::Module { func }) => {
                 // A module-qualified call: the linked function takes

@@ -1,11 +1,12 @@
 ---
 id: a4-free-fed-nonzero-drop
 description: The dot-call free tier's fed_param != 0 path types no receiver expression at all; the resolver pins fed_param to 0 today, so the drop is a latent seam
-status: open
+status: done
 priority: 3
 type: task
 created_at: 2026-12-02T21:59:14.649305427Z
-updated_at: 2026-12-02T21:59:14.649305427Z
+updated_at: 2026-12-02T22:21:15.45104735Z
+done_at: 2026-12-02T22:21:15.45104735Z
 ---
 ## Current state
 
@@ -22,3 +23,4 @@ crates/ds-check/src/type_of/call/select/route.rs:296 — the free tier falls thr
 ## Next slice
 
 When capability parameters gain syntax, the fed tier must type the receiver expression regardless of which parameter it feeds (its diagnostics and staged facts are load-bearing); until then a `debug_assert` or a walk in the fallthrough would keep the seam loud.
+Landed 2026-12-03 on lane/mut-window-gate: 6ca8b37a makes the seam loud. The free tier's fallthrough (crates/ds-check/src/type_of/call/select/route.rs) refuses DS2002 naming the precondition (the resolver pins fed_param to 0; a nonzero tier would type no receiver) and walks receiver, arguments, and trailing like every other dot_call dead-end, so a future capability-parameter landing cannot silently drop the receiver's diagnostics and staged facts. No new machinery; still unreachable at this tip.
