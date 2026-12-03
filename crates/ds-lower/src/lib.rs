@@ -126,11 +126,36 @@ pub struct Lowered {
     spliced: usize,
 }
 
+/// One declared return member's payload words: the answer offsets the
+/// member's first and last declared fields start at. A union's answer
+/// opens with its head tag word, so a union member's offsets start past
+/// it; a single-member return's answer is the member's own span, whose
+/// fields start at the answer base. A bare member answers none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemberPayload {
+    /// The answer word where the member's first declared field starts.
+    pub first: u8,
+    /// The answer word where the member's last declared field starts.
+    pub last: u8,
+}
+
+impl MemberPayload {
+    /// The payload words of one member's declared fields, in declaration
+    /// order (empty for a bare member).
+    pub(crate) fn of(fields: &[shape::MemberField]) -> Option<Self> {
+        let first = fields.first()?.word;
+        let last = fields.last()?.word;
+        Some(Self { first, last })
+    }
+}
+
 /// One function's lowering facts beyond the artifact itself: the
 /// per-statement value ends of `main` (the resumed-frame seam's resume
 /// targets — the code length after each direct body statement's value
-/// code, the last entry the tail's exit boundary), and every binder's
-/// registered body slots (the `:drop` seam's word discovery).
+/// code, the last entry the tail's exit boundary), every binder's
+/// registered body slots (the `:drop` seam's word discovery), and the
+/// declared return's per-member payload words (the entry verdict's
+/// failure-line read).
 #[derive(Clone, Debug, Default)]
 pub struct FnFacts {
     /// Code positions, one per direct body statement plus the tail's
@@ -139,6 +164,8 @@ pub struct FnFacts {
     /// The binder span to body-slot words map (`main`'s is the `:drop`
     /// seam's discovery surface).
     pub(crate) registered: HashMap<Span, Vec<u8>>,
+    /// The declared return's member atoms to their payload words.
+    pub(crate) return_payloads: HashMap<ds_check::TypeId, MemberPayload>,
 }
 
 impl Lowered {
@@ -264,6 +291,17 @@ impl Lowered {
         self.function_index(name)
             .and_then(|index| self.facts.get(index as usize))
             .map(|facts| &facts.registered)
+    }
+
+    /// The named function's declared return members to their payload
+    /// words: the layout the executed answer carries, so a reader of the
+    /// answer's words reaches a member's payload without re-deriving the
+    /// union's region.
+    #[must_use]
+    pub fn return_payloads(&self, name: &str) -> Option<&HashMap<ds_check::TypeId, MemberPayload>> {
+        self.function_index(name)
+            .and_then(|index| self.facts.get(index as usize))
+            .map(|facts| &facts.return_payloads)
     }
 }
 

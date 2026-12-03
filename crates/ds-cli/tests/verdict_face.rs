@@ -299,3 +299,185 @@ fn every_failure_family_member_reports_once() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The differential's payloaded half: a failure member carrying a
+/// payload renders the same line, the same armed trace, and the same
+/// exit 1 over both entry shapes — the folded script's boundary halt
+/// and a written main whose declared return is a wider union. The union
+/// places the member's payload word past the success, so a fixed word
+/// read loses the line on the written side alone.
+#[test]
+fn a_payloaded_failure_renders_identically_over_both_entry_shapes() {
+    let dir = workdir("same-payloaded-failure");
+    let script = source(
+        &dir,
+        "script.ds",
+        concat!(
+            "const b = read_file(\"missing-verdict-input\")?\n",
+            "println(str(b.len()))\n",
+        ),
+    );
+    let written = source(
+        &dir,
+        "written.ds",
+        concat!(
+            "fn main() -> int | io_err {\n",
+            "  const b = read_file(\"missing-verdict-input\")?\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    let script = run(ds_in(&dir).arg("run").arg(&script));
+    let written = run(ds_in(&dir).arg("run").arg(&written));
+    let _ = fs::remove_dir_all(&dir);
+    for (tag, out) in [("script", &script), ("written", &written)] {
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "the {tag} entry's verdict exits 1: {out:?}"
+        );
+        assert_eq!(
+            text(&out.stdout),
+            "io error: missing-verdict-input\n",
+            "the {tag} entry renders the failure line"
+        );
+        let err = text(&out.stderr);
+        assert!(
+            err.contains("error trace (innermost first):"),
+            "the {tag} entry arms the error trace: {err}"
+        );
+        assert!(
+            err.contains("unhandled io failure"),
+            "the {tag} entry's host note spells the family: {err}"
+        );
+    }
+}
+
+/// The failure line reads the member's own payload word: the union's
+/// success side decides where its region words land, so a scalar success
+/// side (`int`), a `string` sharing the message word's kind, and a
+/// two-field struct each place the same failure payload at a different
+/// offset. A payloaded member of a `parse_err` or `box_err` union rides
+/// the same fact.
+#[test]
+fn a_union_return_renders_the_members_own_payload_word() {
+    let dir = workdir("union-payloads");
+    let pt = concat!("struct pt {\n", "  x: int,\n", "  y: int,\n", "}\n\n");
+    for (name, prelude, ret, body, line, note) in [
+        (
+            "int_io.ds",
+            "",
+            "int | io_err",
+            "io_err::io_other(\"nope\")\n",
+            "io error: nope\n",
+            "unhandled io failure",
+        ),
+        (
+            "int_path.ds",
+            "",
+            "int | io_err",
+            "io_err::not_found(\"gone\")\n",
+            "io error: gone\n",
+            "unhandled io failure",
+        ),
+        (
+            "string_io.ds",
+            "",
+            "string | io_err",
+            "io_err::not_found(\"gone\")\n",
+            "io error: gone\n",
+            "unhandled io failure",
+        ),
+        (
+            "struct_io.ds",
+            pt,
+            "pt | io_err",
+            "io_err::io_other(\"nope\")\n",
+            "io error: nope\n",
+            "unhandled io failure",
+        ),
+        (
+            "string_parse.ds",
+            "",
+            "string | parse_err",
+            "parse_err(4)\n",
+            "parse error: at position 4\n",
+            "unhandled parse failure",
+        ),
+        (
+            "string_box.ds",
+            "",
+            "string | box_err",
+            "box_err.of(parse_err(1), \"boom\")\n",
+            "boom\n",
+            "unhandled box failure",
+        ),
+        (
+            "box_io.ds",
+            "",
+            "box_err | io_err",
+            "box_err.of(parse_err(1), \"boom\")\n",
+            "boom\n",
+            "unhandled box failure",
+        ),
+    ] {
+        let entry = source(
+            &dir,
+            name,
+            &format!("{prelude}fn main() -> {ret} {{\n  {body}}}\n"),
+        );
+        let out = run(ds_in(&dir).arg("run").arg(&entry));
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "the {name} member's verdict exits 1: {out:?}"
+        );
+        assert_eq!(
+            text(&out.stdout),
+            line,
+            "the {name} member reports its own evidence, not a neighbouring member's"
+        );
+        let err = text(&out.stderr);
+        assert!(
+            err.contains(note),
+            "the {name} member's host note names the family: {err}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The same unions' success sides stay data: the payload offset never
+/// turns a clean answer into a status, and the run exits 0 silent.
+#[test]
+fn a_union_success_answer_stays_data() {
+    let dir = workdir("union-success");
+    for (name, ret, body) in [
+        ("int_io.ds", "int | io_err", "3\n"),
+        ("string_io.ds", "string | io_err", "\"ok\"\n"),
+        ("string_parse.ds", "string | parse_err", "\"ok\"\n"),
+        ("struct_io.ds", "pt | io_err", "pt { x: 1, y: 2 }\n"),
+    ] {
+        let prelude = if ret.starts_with("pt") {
+            concat!("struct pt {\n", "  x: int,\n", "  y: int,\n", "}\n\n")
+        } else {
+            ""
+        };
+        let entry = source(
+            &dir,
+            name,
+            &format!("{prelude}fn main() -> {ret} {{\n  {body}}}\n"),
+        );
+        let out = run(ds_in(&dir).arg("run").arg(&entry));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "the {name} success side exits 0: {out:?}"
+        );
+        assert_eq!(
+            out.stdout,
+            [] as [u8; 0],
+            "the {name} success side stays silent without the switch"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

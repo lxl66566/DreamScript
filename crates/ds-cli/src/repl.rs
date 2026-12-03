@@ -68,8 +68,9 @@
 //! An interactive terminal reads through a line editor (in-memory
 //! history: up/down recall prior submissions; Ctrl-C answers as an event,
 //! so the line in progress is discarded and the prompt re-issues while
-//! the session survives); a piped stdin reads plain lines — no editing
-//! exists over a pipe. Ctrl-C while a submission computes still kills the
+//! the session survives); a piped stdin reads plain lines and writes no
+//! prompt — no editing exists over a pipe, and a pipe's stdout carries the
+//! session's own output alone. Ctrl-C while a submission computes still kills the
 //! process: the VM has no step budget to observe an interrupt at.
 //!
 //! # The executor seam
@@ -86,7 +87,7 @@
 
 use std::{
     collections::HashMap,
-    io::{self, BufRead, IsTerminal, Write},
+    io::{self, BufRead, IsTerminal},
     process::ExitCode,
     time::Duration,
 };
@@ -953,10 +954,11 @@ enum LineEvent {
 
 /// The prompt-level read layer: one line per call. The interactive layer
 /// is a line editor (up/down recall of prior submissions, Ctrl-C as an
-/// event); the piped layer is a plain buffered read — no editing exists
-/// over a pipe, and there is nothing to interrupt.
+/// event, the prompt rendered by the editor); the piped layer is a plain
+/// buffered read — no editing exists over a pipe, there is nothing to
+/// interrupt, and no prompt renders into the pipe's stdout.
 trait ReadsLines {
-    /// Reads one line, rendering `prompt` first.
+    /// Reads one line, rendering `prompt` first on the interactive layer.
     fn read_line(&mut self, prompt: &str) -> Result<LineEvent>;
     /// Records one completed submission for recall.
     fn record(&mut self, submission: &str);
@@ -968,9 +970,7 @@ struct PipedInput<'a> {
 }
 
 impl ReadsLines for PipedInput<'_> {
-    fn read_line(&mut self, prompt: &str) -> Result<LineEvent> {
-        print!("{prompt}");
-        io::stdout().flush()?;
+    fn read_line(&mut self, _prompt: &str) -> Result<LineEvent> {
         let mut line = String::new();
         match self.input.read_line(&mut line) {
             Ok(0) => Ok(LineEvent::Eof),

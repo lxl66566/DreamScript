@@ -1,0 +1,14 @@
+---
+id: dev-torn-read-burns-an-edit
+description: "ds dev --hot re-baselines a refused round to bytes it never compiled: the post-round reconcile read now loads a torn save's completed edit"
+status: done
+priority: 2
+type: task
+tags: [ds-cli, dev]
+created_at: 2026-12-03T18:10:00.000000000Z
+updated_at: 2026-12-03T17:45:23.000000000Z
+done_at: 2026-12-03T17:45:23.000000000Z
+---
+Found by lane cli-audit (2026-12-03) probing `ds dev --hot` over a pipe: a save written in place (truncate then write, what a plain `open(path,"w").write(text)` does) can be read between the two syscalls. The round then compiles the empty prefix and refuses (`dev: no lowerable main entry in the package`), and because `DevSession::round` sets `self.loaded` to the watched bytes before the reload runs, the gate is re-baselined to bytes that never compiled. inotify coalesces the truncate and the write into the wake the round already consumed, so no later window reads the completed bytes: the loop keeps running the installed version while the file on disk holds the edit, and only a further save recovers it. Repro (6/6 runs of a script whose `work` returns `n * 2`, `--poll-ms 100`): spawn, wait 50ms, `open(path,"w").write(the source with n * 10)`; stdout keeps printing the `n * 2` sequence. Fix direction: a refused round must not swallow a change that lands while it reports — run the reconcile read the startup path already performs (the `pending` slot) after a refused round too, so bytes differing from the refused `loaded` text ride the next window; a genuinely broken file reconciles equal and keeps reporting once. Pinned shape: a source refused once, rewritten inside the same window, then loaded — the test harness's `swap_source` writes atomically today and so cannot express it; the pin needs a deterministic torn write (a truncated file the round reads, then the completed text before the post-round reconcile).
+
+Landed 2026-12-03 (lane/dev-reconcile): `DevSession::round` answers whether a changed round refused, and the hot loop runs the same `reconcile` read the startup path keeps after such a round — bytes differing from the refused `loaded` text ride the `pending` slot into the next window, while a genuinely broken file reconciles equal and keeps reporting once. Pinned by `a_torn_saves_completed_edit_loads_after_a_refused_round` (`crates/ds-cli/tests/dev_hot.rs`): a `TornSave` truncates the target and writes the completed text through the handle it keeps open, so the completed bytes carry no close event and only the reconcile read can load them; the truncated prefix's check pass (~1s at 3000 declarations) is the margin the write lands in, so no wall-clock race decides the outcome. The pin fails without the loop's new branch. Residue for the coordinator: the checked-in `ambient.dsmod` keeps its previous 16-byte identity header (the ds-cli run-path sources fold by content) with a byte-identical payload, so the merge reseats it.

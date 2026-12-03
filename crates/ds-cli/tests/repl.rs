@@ -63,6 +63,21 @@ fn in_order(output: &str, fragments: &[&str]) {
     }
 }
 
+/// A piped session renders no prompt on either read layer: the pipe's
+/// stdout carries the session's own output, never terminal chrome, so a
+/// script consuming it reads answers alone.
+#[test]
+fn a_piped_session_renders_no_prompt() {
+    let (out, ok) = session("1 + 1\n{\n2\n}\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!out.contains(">>> "), "no prompt reaches the pipe: {out}");
+    assert!(
+        !out.contains("... "),
+        "no continuation prompt reaches the pipe: {out}"
+    );
+    in_order(&out, &["2\n: int", "2\n: int"]);
+}
+
 #[test]
 fn a_declaration_after_a_lambda_installs_and_the_reverse_order_does_too() {
     // The order pin: a statement lambda's staged word keys a synthesized
@@ -115,12 +130,12 @@ fn session_binds_drops_and_resets_a_linear_resource() {
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
         "DreamScript repl",
-        ">>> ... ... ... res declared",
-        ">>> r: res\n~ pure",
-        ">>> dying 7\ndropped r",
+        "res declared",
+        "r: res\n~ pure",
+        "dying 7\ndropped r",
         "error[DS2004]: unknown name `r`",
-        ">>> session reset",
-        ">>> 2\n: int\n~ trap",
+        "session reset",
+        "2\n: int\n~ trap",
     ]);
     assert_eq!(
         out.matches("dying 7").count(),
@@ -201,8 +216,8 @@ fn a_trap_leaves_the_live_frame_consistent() {
     in_order(&out, &[
         "x: int",
         "trap: division by zero",
-        ">>> 15\n: int",
-        ">>> 3\n: int",
+        "15\n: int",
+        "3\n: int",
     ]);
 }
 
@@ -224,12 +239,12 @@ fn a_trapped_lines_own_deinits_fire_once_at_the_rollback() {
     ));
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
-        ">>> r: res",
+        "r: res",
         "trap: division by zero",
         "dying 2",
         "trap: division by zero",
         "dying 3",
-        ">>> 1\n: int",
+        "1\n: int",
     ]);
     assert_eq!(
         out.matches("dying 1").count(),
@@ -264,9 +279,9 @@ fn a_parked_binding_moved_into_a_trapped_call_survives() {
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
         "boom: fn(res) -> int",
-        ">>> r: res",
+        "r: res",
         "trap: division by zero",
-        ">>> 5\n: int",
+        "5\n: int",
         "dying 5",
     ]);
     assert_eq!(
@@ -342,9 +357,9 @@ fn dropping_a_declaration_surfaces_still_referenced_names_at_the_next_check() {
     ));
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
-        ">>> twice: fn(int) -> int",
-        ">>> a: int",
-        ">>> dropped twice",
+        "twice: fn(int) -> int",
+        "a: int",
+        "dropped twice",
         "error[DS2004]: unknown name `twice`",
     ]);
 }
@@ -364,11 +379,11 @@ fn a_referenced_binding_refuses_its_drop_and_the_session_continues() {
     ));
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
-        ">>> a: int",
-        ">>> b: int",
+        "a: int",
+        "b: int",
         "cannot drop a: `const b = a` still references it",
         "b holds no live words of its own (a constant or an alias)\ndropped b",
-        ">>> 22\n: int",
+        "22\n: int",
     ]);
 }
 
@@ -381,7 +396,7 @@ fn expression_prints_value_type_and_effect_row() {
     // `trap | world` the earlier statement widens `main` to.
     let (out, ok) = session("1 + 2\nprintln(\"hi\")\n");
     assert!(ok, "the session exits cleanly: {out}");
-    in_order(&out, &[">>> 3\n: int\n~ trap", ">>> hi\n: ()\n~ world"]);
+    in_order(&out, &["3\n: int\n~ trap", "hi\n: ()\n~ world"]);
 }
 
 #[test]
@@ -396,11 +411,11 @@ fn errors_reject_the_line_and_the_session_recovers() {
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
         "error[DS1001]",
-        ">>> 2\n: int",
+        "2\n: int",
         "error[DS2004]: unknown name `nope`",
-        ">>> 4\n: int",
+        "4\n: int",
         "trap: division by zero",
-        ">>> 6\n: int",
+        "6\n: int",
         "unknown command :wat (commands: :quit, :drop <name>, :reset)",
         "no binding ghost in the session",
         "usage: :drop <name>",
@@ -419,9 +434,9 @@ fn a_derived_members_call_checks_and_runs_in_a_session() {
     ));
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
-        ">>> point declared",
-        ">>> p: point\n~ pure",
-        ">>> point { x: 1, y: 2 }\n: ()\n~ world",
+        "point declared",
+        "p: point\n~ pure",
+        "point { x: 1, y: 2 }\n: ()\n~ world",
     ]);
 }
 
@@ -437,7 +452,7 @@ fn a_derived_declaration_lowers_through_the_analyzed_query() {
         "const p = point { x: 1, y: 2 }\n",
     ));
     assert!(ok, "the session exits cleanly: {out}");
-    in_order(&out, &[">>> point declared", ">>> p: point\n~ pure"]);
+    in_order(&out, &["point declared", "p: point\n~ pure"]);
 }
 
 /// A multi-word answer prints its whole span, one line per word exactly
@@ -446,7 +461,7 @@ fn a_derived_declaration_lowers_through_the_analyzed_query() {
 fn a_multi_word_answer_prints_its_whole_span() {
     let (out, ok) = session("(1, true)\n");
     assert!(ok, "the session exits cleanly: {out}");
-    in_order(&out, &[">>> 1\ntrue\n: (int, bool)"]);
+    in_order(&out, &["1\ntrue\n: (int, bool)"]);
 }
 
 /// `:drop` renames only the binding-name token: a name that is a
@@ -463,11 +478,11 @@ fn drop_renames_the_binding_name_token_only() {
     ));
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
-        ">>> n: int",
-        ">>> a: int",
+        "n: int",
+        "a: int",
         "dropped n",
         "dropped a",
-        ">>> 2\n: int",
+        "2\n: int",
     ]);
 }
 
@@ -493,18 +508,9 @@ fn run_stdout(source: &str) -> String {
     out
 }
 
-/// The program's own print lines (every line the program printed,
-/// stripped of the REPL's prompt chrome — the first `>>> ` and any
-/// chained `... ` continuations): the differential surface.
+/// The program's own print lines: the differential surface.
 fn program_lines(out: &str, stems: &[&str]) -> Vec<String> {
     out.lines()
-        .map(|line| {
-            let mut line = line;
-            while let Some(stripped) = line.strip_prefix(">>> ").or(line.strip_prefix("... ")) {
-                line = stripped;
-            }
-            line
-        })
         .filter(|line| stems.iter().any(|stem| line.starts_with(stem)))
         .map(str::to_owned)
         .collect()
@@ -532,11 +538,11 @@ fn a_deinit_binding_session_accepts_its_next_declaration_round() {
         "the declaration round installs over the parked frame: {out}"
     );
     in_order(&out, &[
-        ">>> ... ... ... res declared",
-        ">>> r: res",
-        ">>> f: fn(int) -> int",
-        ">>> forty:42",
-        ">>> rid:1",
+        "res declared",
+        "r: res",
+        "f: fn(int) -> int",
+        "forty:42",
+        "rid:1",
         "bye 1",
     ]);
     let twin = run_stdout(concat!(

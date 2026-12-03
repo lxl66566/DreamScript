@@ -737,20 +737,29 @@ fn resolve_and_drive(
                         (false, _) => members.first().cloned(),
                         (true, _) => None,
                     };
-                    if let Some(member) = landed
-                        && let Some(line) = crate::verdict::failure_line(
-                            &prepared.vm,
-                            answer.as_slice(),
-                            &member,
-                            *tagged,
-                        )
-                    {
-                        println!("{line}");
-                        print_error_trace(&prepared.vm);
-                        return Err(anyhow!(
-                            "the run halted on an unhandled {} failure (the message is on stdout)",
-                            member.note()
-                        ));
+                    if let Some(member) = landed {
+                        // The declared layout answers where the member's
+                        // payload word rides; a member whose line reads one
+                        // without a recorded offset refuses loud — reading a
+                        // neighbouring member's word would exit 0 silent.
+                        if member.needs_payload() && member.payload.is_none() {
+                            return Err(anyhow!(
+                                "the entry's return layout records no payload word for the `{}` \
+                                 failure member",
+                                member.label()
+                            ));
+                        }
+                        if let Some(line) =
+                            crate::verdict::failure_line(&prepared.vm, answer.as_slice(), &member)
+                        {
+                            println!("{line}");
+                            print_error_trace(&prepared.vm);
+                            return Err(anyhow!(
+                                "the run halted on an unhandled {} failure (the message is on \
+                                 stdout)",
+                                member.note()
+                            ));
+                        }
                     }
                 }
                 match verdict {

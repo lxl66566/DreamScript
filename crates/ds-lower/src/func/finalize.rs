@@ -395,6 +395,7 @@ impl FnLower<'_, '_, '_> {
                 PlacedOp::Rc(rc) => ds_abi::Inst::Rc(*rc),
             })
             .collect();
+        let return_payloads = self.return_payloads()?;
         let function = ds_mod::Function::new(self.name.clone(), layout, self.pool, code)
             .map_err(|error| LowerError::Build(error.to_string()))?;
         // every recorded position names an op slot: `words` turns it into
@@ -406,6 +407,7 @@ impl FnLower<'_, '_, '_> {
                 .chain(self.value_ends.iter().map(|end| words[*end as usize]))
                 .collect(),
             registered: self.rc.take_registered(),
+            return_payloads,
         };
         // regions merge nothing here — the module's table build merges
         // adjacent equal locations
@@ -415,6 +417,31 @@ impl FnLower<'_, '_, '_> {
             .map(|(pos, span)| (words[pos], span))
             .collect();
         Ok((function, placed, facts, marks))
+    }
+
+    /// The declared return's member atoms mapped to their payload words,
+    /// read off the shape cache's union layout: the answer's region words
+    /// carry every member's payload at the offsets the lowerer laid out,
+    /// not at one fixed word. A single-member return's span is the
+    /// member's own shape, so its fields start at the span base.
+    fn return_payloads(&mut self) -> Result<HashMap<TypeId, crate::MemberPayload>, LowerError> {
+        let mut payloads = HashMap::new();
+        let shape = self.shapes.shape(self.ret_ty)?;
+        match &*shape {
+            Shape::Union(union) => {
+                for member in &union.members {
+                    payloads
+                        .extend(crate::MemberPayload::of(&member.fields).map(|p| (member.atom, p)));
+                }
+            },
+            Shape::Struct(span) | Shape::Tuple(span) => {
+                if let [only] = self.members(self.ret_ty) {
+                    payloads.extend(crate::MemberPayload::of(&span.fields).map(|p| (*only, p)));
+                }
+            },
+            Shape::Word(_) => {},
+        }
+        Ok(payloads)
     }
 }
 

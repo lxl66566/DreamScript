@@ -12,7 +12,8 @@
 //! drops the function still refuses.
 
 use std::{
-    io::{BufRead, BufReader},
+    fmt::Write as _,
+    io::{BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
@@ -42,6 +43,34 @@ fn swap_source(
     let swap = std::path::PathBuf::from(swap);
     std::fs::write(&swap, contents)?;
     std::fs::rename(&swap, path)
+}
+
+/// A torn save: the watched file truncated and then the completed text
+/// written through the one handle the test keeps open, so the close that
+/// would signal the completed bytes never comes inside the test — the
+/// session learns them only from the read it runs after the refused
+/// reload. `swap_source` cannot express this: its rename's event always
+/// wakes a later window.
+struct TornSave {
+    file: std::fs::File,
+}
+
+impl TornSave {
+    /// Truncates the target and holds the only handle.
+    fn truncate(path: &std::path::Path) -> Self {
+        Self {
+            file: std::fs::File::create(path).expect("the torn save opens"),
+        }
+    }
+
+    /// Writes the completed text: a plain file write is unbuffered, so
+    /// the session's next read sees it, and the open handle keeps the
+    /// write event-less for the whole test.
+    fn complete(&mut self, contents: impl AsRef<[u8]>) {
+        self.file
+            .write_all(contents.as_ref())
+            .expect("the completed save writes");
+    }
 }
 
 fn ds() -> Command {
@@ -261,6 +290,80 @@ fn a_refused_reload_keeps_the_installed_version_running() {
     swap_source(&prog, v2).expect("the swap writes");
     assert_eq!(dev.line(), "20", "the next round swaps to v2");
     assert_eq!(dev.line(), "30");
+    dev.kill();
+}
+
+/// A source whose check pass dominates a reload: `decls` declarations
+/// ahead of `entry`'s text. Its truncation at a declaration boundary is
+/// a valid file with no entry — the "no lowerable main entry" refusal —
+/// and refusing it costs a whole check pass, the window a completed save
+/// must land inside.
+fn wide_source(decls: usize, entry: &str) -> String {
+    let mut text = String::with_capacity(entry.len() + decls * 40);
+    for n in 0..decls {
+        writeln!(text, "fn f{n}(n: int) -> int {{\n  return n\n}}\n")
+            .expect("the declaration writes");
+    }
+    text.push_str(entry);
+    text
+}
+
+/// A torn save's completed edit loads through the refused reload's
+/// reconcile read: the gate was re-baselined to the truncated bytes it
+/// read and never compiled, so a save completing inside it — here
+/// through the handle the test keeps open, no close event ever naming
+/// the completed bytes — has no later window to wake and would never
+/// load. The window boundaries stay driven: a consumed tick line
+/// settles the reload whose drive printed it, that reload's own watch
+/// window then reads within one poll of the line, so the completed write
+/// follows one poll plus a margin, and the truncated source's check pass
+/// holds the reload open long enough for the reconcile to see it (a
+/// wall-clock margin the refusal's own ~1s compile backs, not a race the
+/// outcome hangs on). A genuinely broken file reconciles equal instead
+/// and reports once.
+#[test]
+fn a_torn_saves_completed_edit_loads_after_a_refused_round() {
+    const POLL: u64 = 100;
+    // the refusal of the truncated prefix takes a check pass over these
+    const DECLS: usize = 3000;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let prog = dir.path().join("prog.ds");
+    let torn = wide_source(DECLS, "");
+    let completed = wide_source(DECLS, &program("return n + 2000", 100_000));
+    swap_source(&prog, program("return n + 1000", 100_000)).expect("the source writes");
+    let mut dev = Dev::spawn(&prog, POLL);
+    assert_eq!(
+        dev.line(),
+        "1000",
+        "the first round runs the installed work"
+    );
+    assert_eq!(
+        dev.line(),
+        "1001",
+        "the next tick settles the window boundary"
+    );
+    // the torn save: the reload reads a valid prefix with no entry and
+    // refuses, its check pass holding it open
+    swap_source(&prog, &torn).expect("the torn source writes");
+    thread::sleep(Duration::from_millis(POLL + 30));
+    // the completed text through the open handle, event-less
+    let mut save = TornSave::truncate(&prog);
+    save.complete(&completed);
+    // the next window loads it: the completed work answers 2000+, the
+    // installed one 1000+
+    let mut loaded = false;
+    for _ in 0..40 {
+        if dev.line().parse::<i64>().unwrap_or_default() >= 2000 {
+            loaded = true;
+            break;
+        }
+    }
+    assert!(loaded, "the completed save rides the next window");
+    let diagnostic = dev.err();
+    assert!(
+        diagnostic.contains("no lowerable `main` entry"),
+        "the torn reload refuses the truncated prefix: {diagnostic}"
+    );
     dev.kill();
 }
 

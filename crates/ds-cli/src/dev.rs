@@ -23,7 +23,8 @@
 //! park; a never-looping entry observes it only at completion, where
 //! the next changed round restarts it. A refused round (diagnostics,
 //! a lowering, staging, or install refusal) keeps the installed
-//! version: the entry re-enters and the old code keeps running.
+//! version: the entry re-enters and the old code keeps running, while
+//! the gate reconciles over bytes that moved while it compiled.
 //!
 //! A `ds.pkg` beside the target turns the loop over a package root: the
 //! watched bytes compose every member below the root (the entry among
@@ -250,17 +251,22 @@ impl DevSession {
     /// `budget` bounds a world-parked drive's reactor wait (the hot
     /// loop's windows own the cadence; the single-shot round keeps the
     /// blocking wait a plain run's drive holds): a park hands the
-    /// window back, and the next round pumps the wait.
-    fn round(&mut self, watched: Option<&str>, budget: Option<Duration>) -> Result<()> {
+    /// window back, and the next round pumps the wait. Answers whether
+    /// the changed reload refused — the cue to reconcile the gate over
+    /// bytes that moved while it compiled.
+    fn round(&mut self, watched: Option<&str>, budget: Option<Duration>) -> Result<bool> {
         let mut installed = false;
+        let mut refused = false;
         if let Some(watched) = watched.filter(|watched| self.loaded.as_deref() != Some(watched)) {
+            // a refusal keeps the bytes it read as the gate: a genuinely
+            // broken file reports once per distinct content
             self.loaded = Some(watched.to_owned());
-            match self.reload(watched)? {
-                Some(()) => {
-                    self.clean = true;
-                    installed = true;
-                },
-                None => self.clean = false,
+            if let Some(()) = self.reload(watched)? {
+                self.clean = true;
+                installed = true;
+            } else {
+                self.clean = false;
+                refused = true;
             }
         }
         match self.fiber {
@@ -289,7 +295,7 @@ impl DevSession {
             },
             _ => {},
         }
-        Ok(())
+        Ok(refused)
     }
 
     /// One changed round's recompile over whichever target the loop
@@ -837,13 +843,21 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
             }
         });
         let epoch = session.dir_epoch;
-        session.round(watched.as_deref(), budget)?;
+        let refused = session.round(watched.as_deref(), budget)?;
         // a round that moved the path dep set (a manifest edit declaring
         // or undeclaring a path dep) rebuilds the signal over the new
         // roots and re-baselines the gate, the same ordering the startup
         // read keeps
         if session.dir_epoch != epoch {
             signal = make_signal(&session, manifest.as_deref(), path);
+            reconcile(&mut session, manifest.as_deref(), path);
+        } else if refused {
+            // a refused reload re-baselined `loaded` to bytes it never
+            // compiled, so a save completing while it compiled (or one
+            // whose bytes moved without an event) would never load: the
+            // reconcile read hands the difference to the next window,
+            // while a genuinely broken file reconciles equal and reports
+            // once
             reconcile(&mut session, manifest.as_deref(), path);
         }
     }
@@ -867,12 +881,16 @@ fn make_signal(session: &DevSession, manifest: Option<&Path>, path: &Path) -> Fs
 
 /// Reconciles the watch gate over the current watch set: one fresh read
 /// whose difference from the loaded bytes rides the pending slot into
-/// the next window's ordinary round. A blindly re-set baseline could
-/// swallow an edit that landed after the round the gate last served
-/// (its inotify event spent inside the signal-creation gap), and a
-/// round run directly here would drive a parked frame a tick the merge
-/// window owes the edit — the pending slot spends neither. A failed
-/// read keeps the old gate — the next window retries.
+/// the next window's ordinary round. Two call sites: the watch's
+/// creation (an edit landing inside the signal-creation gap spends its
+/// inotify event before any watch exists) and a refused reload (the gate
+/// re-baselined to bytes that never compiled, so a save completing
+/// while it ran would else never load). A blindly re-set
+/// baseline could swallow an edit that landed after the round the gate
+/// last served, and a round run directly here would drive a parked
+/// frame a tick the merge window owes the edit — the pending slot
+/// spends neither. A failed read keeps the old gate — the next window
+/// retries.
 fn reconcile(session: &mut DevSession, manifest: Option<&Path>, path: &Path) {
     if let Some(fresh) = poll_watched(path, manifest, &session.path_dirs)
         && session.loaded.as_deref() != Some(&fresh)

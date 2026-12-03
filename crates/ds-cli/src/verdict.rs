@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ds_check::{Analyzed, DefId, TypeId};
+use ds_lower::Lowered;
 use ds_mod::MemberTag;
 use ds_vm::{Value, Vm};
 
@@ -23,8 +24,29 @@ enum FailureLine {
     Label { prefix: &'static str },
     /// The parse position rides the span's first payload word.
     Position { prefix: &'static str },
-    /// The box's message field rides the span's last word, verbatim.
+    /// The box's message field rides the member's last payload word,
+    /// verbatim.
     BoxMessage,
+}
+
+/// Which of a member's declared payload fields a failure line reads.
+enum PayloadPick {
+    /// The member's first declared payload field.
+    First,
+    /// The member's last declared payload field.
+    Last,
+}
+
+impl FailureLine {
+    /// The member's payload field the line reads; `None` for a bare
+    /// member's label.
+    const fn payload_pick(&self) -> Option<PayloadPick> {
+        match self {
+            FailureLine::Message { .. } | FailureLine::Position { .. } => Some(PayloadPick::First),
+            FailureLine::BoxMessage => Some(PayloadPick::Last),
+            FailureLine::Label { .. } => None,
+        }
+    }
 }
 
 /// One standard failure family member: the ambient declaration family
@@ -197,12 +219,31 @@ pub(crate) struct FailureMember {
     /// no row for it — a member only answering through a single-member
     /// return never mints one (its construction carries no tag word).
     pub(crate) id: Option<u8>,
+    /// The answer word the member's rendered payload rides: the lowered
+    /// return layout's declared field offset (a union's answer opens
+    /// with its head tag word, a single-member return's does not).
+    /// `None` when the layout answers no payload word for a member whose
+    /// line needs one, so the drive refuses rather than reading a
+    /// neighbouring member's word.
+    pub(crate) payload: Option<u8>,
 }
 
 impl FailureMember {
     /// The family's own word in the halt note.
     pub(crate) fn note(&self) -> &'static str {
         FAMILY[self.word].note
+    }
+
+    /// The member's declared label — the spelling the failure line
+    /// renders for a bare member.
+    pub(crate) fn label(&self) -> &'static str {
+        FAMILY[self.word].label
+    }
+
+    /// Whether the member's line reads a payload word, which the
+    /// lowered return layout must then answer.
+    pub(crate) fn needs_payload(&self) -> bool {
+        FAMILY[self.word].line.payload_pick().is_some()
     }
 }
 
@@ -289,15 +330,17 @@ fn family_atoms(analyzed: &Analyzed, ambient_files: usize) -> HashMap<TypeId, us
 /// name over its solved return type: every own-member top-level
 /// callable binding with a solved fn type — the ambient's definitions
 /// and the linked import surfaces' member texts never run as entries —
-/// resolved against the lowered module's tag rows. Entries whose name
-/// holds no row (a hand-built module, a generic the table cannot solve)
-/// stay data at the drive.
+/// resolved against the lowered module's tag rows and the declared
+/// return's recorded payload words. Entries whose name holds no row (a
+/// hand-built module, a generic the table cannot solve) stay data at
+/// the drive.
 pub(crate) fn classify(
     analyzed: &Analyzed,
     ambient_files: usize,
     member_files: usize,
-    tags: &[MemberTag],
+    lowered: &Lowered,
 ) -> BTreeMap<String, EntryVerdict> {
+    let tags = lowered.tags();
     let universe = &analyzed.decls.universe;
     let unit = universe.tuple_lookup(&[]);
     let int = universe.atom_by_name("int");
@@ -324,23 +367,32 @@ pub(crate) fn classify(
         } else if members.len() == 1 && Some(members[0]) == unit {
             EntryVerdict::Unit
         } else {
-            let words: Vec<usize> = members
+            let tagged = members.len() > 1;
+            let layout = lowered.return_payloads(&declared.name);
+            let failures: Vec<FailureMember> = members
                 .iter()
-                .filter_map(|member| families.get(member).copied())
+                .filter_map(|member| {
+                    let word = families.get(member).copied()?;
+                    let payload = FAMILY[word].line.payload_pick().and_then(|pick| {
+                        let payload = layout?.get(member)?;
+                        Some(match pick {
+                            PayloadPick::First => payload.first,
+                            PayloadPick::Last => payload.last,
+                        })
+                    });
+                    Some(FailureMember {
+                        word,
+                        id: tag_of(tags, FAMILY[word].label),
+                        payload,
+                    })
+                })
                 .collect();
-            if words.is_empty() {
+            if failures.is_empty() {
                 EntryVerdict::Data
             } else {
-                let tagged = members.len() > 1;
                 EntryVerdict::Failure {
                     tagged,
-                    members: words
-                        .into_iter()
-                        .map(|word| FailureMember {
-                            word,
-                            id: tag_of(tags, FAMILY[word].label),
-                        })
-                        .collect(),
+                    members: failures,
                 }
             }
         };
@@ -351,7 +403,12 @@ pub(crate) fn classify(
 
 /// The verdict sidecar's framing tag, pinned against any earlier or
 /// foreign spelling.
-const BLOB: &[u8] = b"ds-verdict-v1";
+const BLOB: &[u8] = b"ds-verdict-v2";
+
+/// The sidecar's no-payload marker: a member whose line reads no payload
+/// word carries none. A payload offset never reaches the byte's top
+/// value (spans are far under it), so the marker stays unambiguous.
+const NO_PAYLOAD: u8 = u8::MAX;
 
 /// The verdict map's sidecar bytes: the run cache stores them beside the
 /// module artifact, so a warm run reads the classification a cold
@@ -383,6 +440,7 @@ pub(crate) fn encode(verdicts: &BTreeMap<String, EntryVerdict>) -> Vec<u8> {
             bytes.push(u8::try_from(members.len()).expect("family rows fit u8"));
             for member in members {
                 bytes.push(u8::try_from(member.word).expect("family rows fit u8"));
+                bytes.push(member.payload.unwrap_or(NO_PAYLOAD));
             }
         }
     }
@@ -425,9 +483,11 @@ pub(crate) fn decode(bytes: &[u8], tags: &[MemberTag]) -> Option<BTreeMap<String
                     .map(|_| {
                         let word = usize::from(take(&mut rest, 1)?[0]);
                         let label = FAMILY.get(word)?.label;
+                        let payload = take(&mut rest, 1)?[0];
                         Some(FailureMember {
                             word,
                             id: tag_of(tags, label),
+                            payload: (payload != NO_PAYLOAD).then_some(payload),
                         })
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -444,19 +504,13 @@ pub(crate) fn decode(bytes: &[u8], tags: &[MemberTag]) -> Option<BTreeMap<String
 }
 
 /// The failure line the answer's failure member renders — exactly the folded
-/// script entry's own spelling, read off the answer's own words.
-/// `tagged` shifts the payload word past the head tag (a single-member
-/// return's answer carries the member's words alone). `None` when the
-/// answer's words disagree with the recipe — a shape the declared type
-/// never answers, rendered as data instead.
-pub(crate) fn failure_line(
-    vm: &Vm,
-    answer: &[Value],
-    member: &FailureMember,
-    tagged: bool,
-) -> Option<String> {
+/// script entry's own spelling, read off the answer's words at the
+/// member's lowered payload offset. `None` when the answer's words
+/// disagree with the recipe — a shape the declared type never answers,
+/// rendered as data instead.
+pub(crate) fn failure_line(vm: &Vm, answer: &[Value], member: &FailureMember) -> Option<String> {
     let word = &FAMILY[member.word];
-    let payload = || answer.get(usize::from(tagged));
+    let payload = || answer.get(usize::from(member.payload?));
     match word.line {
         FailureLine::Message { prefix } => {
             let Value::Ref(text) = payload()? else {
@@ -472,10 +526,50 @@ pub(crate) fn failure_line(
             Some(format!("{prefix}{pos}"))
         },
         FailureLine::BoxMessage => {
-            let Value::Ref(text) = answer.last()? else {
+            let Value::Ref(text) = payload()? else {
                 return None;
             };
             Some(vm.delivered_str(*text)?.to_owned())
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sidecar carries each failure member's payload word: encoding
+    /// and decoding answer the same offsets, and the no-payload marker
+    /// stays distinct from the zeroth answer word.
+    #[test]
+    fn the_sidecar_round_trips_member_payloads() {
+        let member = |word, id, payload| FailureMember { word, id, payload };
+        let verdicts = BTreeMap::from([("main".to_owned(), EntryVerdict::Failure {
+            tagged: true,
+            members: vec![
+                member(0, Some(9), Some(2)),
+                member(3, Some(10), None),
+                member(13, Some(11), Some(1)),
+            ],
+        })]);
+        let tags = [
+            MemberTag {
+                decl: "io_err".to_owned(),
+                name: "not_found".to_owned(),
+                id: 9,
+            },
+            MemberTag {
+                decl: "io_err".to_owned(),
+                name: "timed_out".to_owned(),
+                id: 10,
+            },
+            MemberTag {
+                decl: "box_err".to_owned(),
+                name: "box_err".to_owned(),
+                id: 11,
+            },
+        ];
+        let bytes = encode(&verdicts);
+        assert_eq!(decode(&bytes, &tags), Some(verdicts));
     }
 }
