@@ -71,9 +71,12 @@ const CASES: &[Case] = &[
         json: include_str!("goldens/ds1013_named_const_lambda.json"),
     },
     Case {
-        stem: "ds1014_top_level_statement",
-        human: include_str!("goldens/ds1014_top_level_statement.human"),
-        json: include_str!("goldens/ds1014_top_level_statement.json"),
+        // The manifest beside this one fixture keeps the library reading
+        // the code pins (a top-level statement outside the entry file);
+        // the bare flat fixtures stay bare, their own runs the scripts.
+        stem: "entry/ds1014_top_level_statement",
+        human: include_str!("goldens/entry/ds1014_top_level_statement.human"),
+        json: include_str!("goldens/entry/ds1014_top_level_statement.json"),
     },
     Case {
         stem: "ds1019_comparison_chain",
@@ -295,28 +298,17 @@ fn json_rendering_matches_the_golden() {
 /// silently.
 #[test]
 fn every_fixture_and_golden_belongs_to_a_case() {
-    let mut fixtures: Vec<String> =
-        fs::read_dir(format!("{}/{FIXTURES}", env!("CARGO_MANIFEST_DIR")))
-            .expect("the negative fixtures directory exists")
-            .filter_map(|entry| {
-                let path = entry.expect("directory entry reads").path();
-                (path.extension().is_some_and(|ext| ext == "ds"))
-                    .then(|| path.file_stem().unwrap().to_string_lossy().into_owned())
-            })
-            .collect();
+    // One scan per root, the root's own files flat and one directory
+    // level below it spelled `dir/stem` (the entry fixture's manifest
+    // makes its directory the package shape the code pins).
+    let mut fixtures = scan_stems(&format!("{}/{FIXTURES}", env!("CARGO_MANIFEST_DIR")), &[
+        "ds",
+    ]);
     fixtures.sort();
 
-    let mut goldens: Vec<String> =
-        fs::read_dir(format!("{}/{GOLDENS}", env!("CARGO_MANIFEST_DIR")))
-            .expect("the goldens directory exists")
-            .filter_map(|entry| {
-                let path = entry.expect("directory entry reads").path();
-                (path
-                    .extension()
-                    .is_some_and(|ext| ext == "human" || ext == "json"))
-                .then(|| path.file_stem().unwrap().to_string_lossy().into_owned())
-            })
-            .collect();
+    let mut goldens = scan_stems(&format!("{}/{GOLDENS}", env!("CARGO_MANIFEST_DIR")), &[
+        "human", "json",
+    ]);
     goldens.sort();
     goldens.dedup();
 
@@ -335,6 +327,30 @@ fn every_fixture_and_golden_belongs_to_a_case() {
     );
 }
 
+/// The stems of one root's pinned files: the root's own `*.ds` (or
+/// golden-extension) files answer their file stem, and one level of
+/// subdirectories answers `dir/stem`, the spelling the case list uses.
+fn scan_stems(root: &str, extensions: &[&str]) -> Vec<String> {
+    let mut stems = Vec::new();
+    for entry in fs::read_dir(root).expect("the scanned directory exists") {
+        let path = entry.expect("directory entry reads").path();
+        if path.is_dir() {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            stems.extend(
+                scan_stems(&path.to_string_lossy(), extensions)
+                    .into_iter()
+                    .map(|stem| format!("{name}/{stem}")),
+            );
+        } else if path
+            .extension()
+            .is_some_and(|ext| extensions.contains(&ext.to_string_lossy().as_ref()))
+        {
+            stems.push(path.file_stem().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    stems
+}
+
 /// Drift guard: the diagnostic code a golden pins appears in its
 /// fixture's file name, so the suite's organization is checkable from
 /// the goldens themselves. Every diagnostic in a multi-diagnostic
@@ -342,7 +358,14 @@ fn every_fixture_and_golden_belongs_to_a_case() {
 #[test]
 fn every_golden_code_names_its_fixture() {
     for case in CASES {
-        let prefix = case.stem.split('_').next().unwrap_or("");
+        let prefix = case
+            .stem
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .split('_')
+            .next()
+            .unwrap_or("");
         for line in case.human.lines().filter(|l| l.starts_with("error[")) {
             let code = line
                 .strip_prefix("error[")

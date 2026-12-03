@@ -20,13 +20,40 @@ fn ds_check(args: &[&str]) -> Output {
         .expect("the ds binary builds with the test")
 }
 
+/// One or more corpus files staged beside a `ds.pkg`, the staged paths
+/// in order. The corpus pins the library grammar — order-independent
+/// top-level bindings, cross-file `pub` consumption — and the package
+/// reading is that grammar's home: a bare file is the script entry,
+/// whose run folds top-level bindings into the synthesized `main`, so
+/// the gate checks the corpus in the package reading its semantics
+/// require. Files staged into one root share the manifest, the
+/// one-namespace package shape the corpus headers describe.
+fn staged_corpus(names: &[&str]) -> Vec<std::path::PathBuf> {
+    let dir = support::guarded_dir("ds-cli-check-corpus-pkg-");
+    fs::write(
+        dir.join("ds.pkg"),
+        "name = \"corpus_gate\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("the manifest writes");
+    names
+        .iter()
+        .map(|name| {
+            let source =
+                fs::read_to_string(ds_corpus_path::file(name)).expect("the corpus file reads");
+            let path = dir.join(name);
+            fs::write(&path, source).expect("the staged source writes");
+            path
+        })
+        .collect()
+}
+
 /// One corpus file's documented noise: the file checks with the ambient
 /// (exit 0), stdout stays empty, and stderr prints exactly the staged
 /// leftovers the corpus stage vocabulary owns — the printed
 /// count is the pin; every diagnostic must name an item staged away from
 /// `typecheck`, or the command would have failed.
 fn assert_corpus_clean(file: &str, noise: usize) {
-    let path = ds_corpus_path::file(file);
+    let path = &staged_corpus(std::slice::from_ref(&file))[0];
     let out = ds_check(&["check", path.to_str().expect("corpus path is UTF-8")]);
     assert_eq!(out.status.code(), Some(0), "{file}");
     assert_eq!(out.stdout, [] as [u8; 0], "{file}");
@@ -235,12 +262,11 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
 /// defining-file rejects beside the cross-file DS4017.
 #[test]
 fn the_visibility_pair_enforces_the_file_grain() {
-    let lib = ds_corpus_path::file("visibility_surface.ds");
-    let user = ds_corpus_path::file("visibility_user.ds");
+    let staged = staged_corpus(&["visibility_surface.ds", "visibility_user.ds"]);
     let out = ds_check(&[
         "check",
-        lib.to_str().expect("corpus path is UTF-8"),
-        user.to_str().expect("corpus path is UTF-8"),
+        staged[0].to_str().expect("corpus path is UTF-8"),
+        staged[1].to_str().expect("corpus path is UTF-8"),
     ]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(out.stdout, [] as [u8; 0]);
@@ -253,7 +279,7 @@ fn the_visibility_pair_enforces_the_file_grain() {
 /// golden rendering: the overlap diagnostic the corpus header expects.
 #[test]
 fn the_generics_reject_item_prints_its_overlap() {
-    let path = ds_corpus_path::file("generics_coherent_traits.ds");
+    let path = &staged_corpus(&["generics_coherent_traits.ds"])[0];
     let out = ds_check(&["check", path.to_str().expect("corpus path is UTF-8")]);
     assert_eq!(out.status.code(), Some(0));
     assert!(String::from_utf8(out.stderr).unwrap().contains(
@@ -266,7 +292,7 @@ fn the_generics_reject_item_prints_its_overlap() {
 /// ambient is what makes the corpus check clean.
 #[test]
 fn without_the_ambient_the_corpus_names_stay_unresolved() {
-    let path = ds_corpus_path::file("types_hybrid.ds");
+    let path = &staged_corpus(&["types_hybrid.ds"])[0];
     let out = ds_check(&[
         "check",
         "--no-ambient",
@@ -583,7 +609,16 @@ fn a_file_past_the_block_budget_reports_each_block_and_keeps_checking() {
         // writing into a String cannot fail
         let _ = writeln!(source, "const b{i} = {i}");
     }
+    // The manifest stages the library reading: the budget gate pins the
+    // package declaration view (a bare file is the script entry, whose
+    // fold would pull every top-level binding into `main` and retype the
+    // diagnostics), the reading this many-block file was written for.
     let dir = support::guarded_dir("ds-cli-check-blocks-");
+    fs::write(
+        dir.join("ds.pkg"),
+        "name = \"block_budget\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("the manifest writes");
     let path = dir.join("many_blocks.ds");
     fs::write(&path, source).expect("the temp source writes");
     let out = ds_check(&[

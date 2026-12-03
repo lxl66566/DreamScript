@@ -15,6 +15,23 @@ use crate::{
     key::BlockId,
 };
 
+/// The reading a file's parse takes: the package-member grammar, or the
+/// entry reading whose top-level statements fold into the synthesized
+/// `main`. The registration states it ([`Db::add_file`] library,
+/// [`Db::add_entry_file`] entry) and the parse compute consumes it, so
+/// one registration-level decision answers every consumer the same way.
+///
+/// [`Db::add_file`]: crate::Db::add_file
+/// [`Db::add_entry_file`]: crate::Db::add_entry_file
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileReading {
+    /// The package-member grammar: top-level declarations only.
+    Library,
+    /// The entry reading: top-level statements and plain bindings fold
+    /// into the synthesized `main`.
+    EntryScript,
+}
+
 /// Result of the [`ParseFile`](crate::QueryKey::ParseFile) query.
 ///
 /// Parse failures are data, not engine errors: a syntax-broken file still
@@ -23,13 +40,13 @@ use crate::{
 /// being poisoned by an error.
 ///
 /// [`Ast`] implements neither `PartialEq` nor `Eq`, so [`ParseOutput`]
-/// defines equality by source text. That is sound only because the parse
-/// compute (`queries::parse`) is a pure function of exactly one input —
-/// the file's `FileContent`, nothing else in [`Ctx`](crate::Ctx) — so
-/// equal sources yield identical trees and diagnostics and renewal never
-/// misses a change. The two facts are one contract split across two files:
-/// if the parse compute ever reads more than the source, this equality
-/// must widen with it.
+/// defines equality by source text and reading. That is sound only because
+/// the parse compute (`queries::parse`) is a pure function of exactly two
+/// inputs — the file's `FileContent` and its registration-time reading,
+/// nothing else in [`Ctx`](crate::Ctx) — so equal inputs yield identical
+/// trees and diagnostics and renewal never misses a change. The two facts
+/// are one contract split across two files: if the parse compute ever
+/// reads more, this equality must widen with it.
 #[derive(Clone, Debug)]
 pub struct ParseOutput {
     /// The parsed tree, or `None` when the source had syntax errors.
@@ -38,14 +55,17 @@ pub struct ParseOutput {
     pub diagnostics: Arc<[Diagnostic]>,
     /// The source the tree was parsed from; also the block-source substrate.
     pub source: Arc<str>,
+    /// The reading the tree was parsed under; part of the value's identity.
+    pub reading: FileReading,
 }
 
 impl PartialEq for ParseOutput {
-    // Source equality stands in for whole-value equality; see the type docs
-    // for the purity contract this leans on. Sharing the source arc is the
-    // one case that answers without reading the text.
+    // Source and reading equality stand in for whole-value equality; see
+    // the type docs for the purity contract this leans on. Sharing the
+    // source arc is the one case that answers without reading the text.
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.source, &other.source) || self.source == other.source
+        self.reading == other.reading
+            && (Arc::ptr_eq(&self.source, &other.source) || self.source == other.source)
     }
 }
 

@@ -4,9 +4,10 @@
 //! Dependency shape, top to bottom:
 //!
 //! * `parse` reads the `FileContent` input (through [`Ctx::file_content`]) and the `ds-diag`
-//!   registry (through [`Ctx::files`]), and runs `ds-parse`. The value carries the tree and the
-//!   diagnostics together: syntax errors are data, not engine errors, so a broken file does not
-//!   poison dependents.
+//!   registry (through [`Ctx::files`]), and runs `ds-parse` in the file's registered reading
+//!   (through [`Ctx::file_reading`]: library, or the entry reading whose top-level statements fold
+//!   into the synthesized `main`). The value carries the tree and the diagnostics together: syntax
+//!   errors are data, not engine errors, so a broken file does not poison dependents.
 //! * `block_index` reads the parse result and maps the tree's block spans to [`BlockId`]s. When the
 //!   parse failed (`ast: None`) it degrades to the `##` text scan below, so tooling keeps block
 //!   structure — and the block-grain seam — for files with syntax errors.
@@ -459,7 +460,11 @@ pub(crate) fn package_effects(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
     }))
 }
 
-/// Parses one file with `ds-parse`: tree plus diagnostics as one value.
+/// Parses one file with `ds-parse` in the file's registered reading: tree
+/// plus diagnostics as one value. The reading is the registration-time
+/// decision ([`Db::add_file`] library, [`Db::add_entry_file`] entry) the
+/// CLI callers key on the same signal the run path reads, so a bare
+/// file's check answers the reading its own run takes.
 ///
 /// The ambient member is the one file with a shortcut: when the content is
 /// the ambient source and the embedded blob verifies (source hash plus file
@@ -471,34 +476,47 @@ pub(crate) fn package_effects(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
 /// same expanded trees a fresh parse would expand to; the blob miss parses
 /// pre-expansion and expands at query time, answering the same way. The
 /// blob is a build-time constant, so the compute stays a pure function of
-/// exactly one input — the file's `FileContent` read through
-/// [`Ctx::file_content`]; nothing else in the context is read.
-/// `ParseOutput::eq` (value.rs) compares only the source text on the
-/// strength of that purity: if this compute ever grows more inputs, that
-/// equality must widen with it.
+/// exactly two inputs — the file's `FileContent` read through
+/// [`Ctx::file_content`], and its registration-time reading read through
+/// [`Ctx::file_reading`]; nothing else in the context is read.
+/// `ParseOutput::eq` (value.rs) compares the source text and the reading
+/// on the strength of that purity: if this compute ever grows more inputs,
+/// that equality must widen with it.
 pub(crate) fn parse(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::ParseFile(file) = key else {
         return Err(QueryError::KindMismatch(key));
     };
     let source = ctx.file_content(file)?;
+    let reading = ctx.file_reading(file);
     let (ast, diagnostics) = match ds_stdlib::AmbientShape::of(source.as_ref()) {
         Some(shape) => match ds_stdlib::ambient_ast(file, shape) {
             Ok(ast) => (Some(ast), Vec::new()),
-            Err(_) => parse_fresh(ctx, file),
+            Err(_) => parse_fresh(ctx, file, reading),
         },
-        None => parse_fresh(ctx, file),
+        None => parse_fresh(ctx, file, reading),
     };
     Ok(QueryValue::ParseFile(ParseOutput {
         ast,
         diagnostics: Arc::from(diagnostics),
         source,
+        reading,
     }))
 }
 
-/// The fresh-parse half of the parse compute: `ds-parse` over the file,
-/// tree plus diagnostics as one value.
-fn parse_fresh(ctx: &Ctx<'_>, file: FileId) -> (Option<Arc<Ast>>, Vec<Diagnostic>) {
-    match ds_parse::parse(ctx.files(), file) {
+/// The fresh-parse half of the parse compute: `ds-parse` over the file in
+/// the registered reading — library grammar, or the entry reading whose
+/// top-level statements fold into the synthesized `main` — tree plus
+/// diagnostics as one value.
+fn parse_fresh(
+    ctx: &Ctx<'_>,
+    file: FileId,
+    reading: crate::value::FileReading,
+) -> (Option<Arc<Ast>>, Vec<Diagnostic>) {
+    let result = match reading {
+        crate::value::FileReading::Library => ds_parse::parse(ctx.files(), file),
+        crate::value::FileReading::EntryScript => ds_parse::parse_script(ctx.files(), file),
+    };
+    match result {
         Ok(ast) => (Some(Arc::new(ast)), Vec::new()),
         Err(diags) => (None, diags),
     }
@@ -890,6 +908,57 @@ fn split_blocks(file: FileId, source: &str) -> Vec<BlockInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Db, FileReading};
+
+    /// The reading the registration states is the parse the compute
+    /// answers: the same bytes registered library keep the top-level
+    /// const a package declaration, registered as the entry file fold it
+    /// into the synthesized `main` — and the reading rides the value's
+    /// own identity, so equal sources under different readings stay
+    /// distinct values.
+    #[test]
+    fn the_registered_reading_picks_the_parse() {
+        let binds = |ast: &Ast, want: &str| {
+            ast.blocks[0].items.iter().any(|item| {
+                matches!(&item.kind, ds_parse::ItemKind::Local(local) if matches!(
+                    &local.pat,
+                    ds_parse::Pattern::Binding { name, .. } if name.name == want
+                ))
+            })
+        };
+        let source = "const a = 1\nfn f() { a }\n";
+
+        let mut library = Db::new();
+        let file = library.add_file("overlap.ds", source);
+        let lib = library.get::<ParseFile>(file).unwrap();
+        assert_eq!(lib.reading, FileReading::Library);
+        let lib_ast = lib.ast.as_deref().unwrap();
+        assert!(binds(lib_ast, "a"), "library keeps the const a declaration");
+        assert!(!binds(lib_ast, "main"), "library synthesizes nothing");
+
+        let mut entry = Db::new();
+        let file = entry.add_entry_file("overlap.ds", source);
+        let script = entry.get::<ParseFile>(file).unwrap();
+        assert_eq!(script.reading, FileReading::EntryScript);
+        let script_ast = script.ast.as_deref().unwrap();
+        assert!(
+            !binds(script_ast, "a"),
+            "the fold moves the const out of the block"
+        );
+        assert!(
+            binds(script_ast, "f"),
+            "the fn stays a declaration under the fold"
+        );
+        assert!(
+            binds(script_ast, "main"),
+            "the entry reading synthesizes main"
+        );
+
+        // Equality widens with the reading: identical source text under
+        // different readings is a different value.
+        assert_eq!(lib, lib.clone());
+        assert_ne!(lib, script);
+    }
 
     fn spans(file: FileId, source: &str) -> Vec<(u32, u32)> {
         split_blocks(file, source)

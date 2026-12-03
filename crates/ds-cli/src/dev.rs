@@ -199,7 +199,16 @@ impl DevSession {
                 // ambient
                 let _host = db.add_file(source::HOST_FILE, source::HOST_SOURCE);
             }
-            let file = db.add_file(args.file.to_string_lossy().into_owned(), initial);
+            // The watched script's reading is the one its own run
+            // takes — the same manifest-beside signal the run path and
+            // the check verb key — so the session's diagnostics and its
+            // installed module answer the entry reading a bare file is.
+            let name = args.file.to_string_lossy().into_owned();
+            let file = if package::reads_as_script(&args.file) {
+                db.add_entry_file(name, initial)
+            } else {
+                db.add_file(name, initial)
+            };
             Watch::Script {
                 db: Box::new(db),
                 file,

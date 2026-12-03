@@ -16,6 +16,11 @@
 //! self-contained packages whose declarations would collide with the
 //! ambient's single namespace.
 //!
+//! Each given file registers in the reading its own run takes — the
+//! manifest-beside signal `ds run` and `ds fmt` key: a bare file is the
+//! script entry, a file beside a `ds.pkg` a package member — so the same
+//! bytes answer one question on every verb.
+//!
 //! The file arguments are required: a verb that names no target has
 //! nothing to check, and it refuses with the usage diagnostic rather
 //! than answering success over an empty package — the convention every
@@ -110,7 +115,17 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
         }
         let source =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        files.push(db.add_file(path.to_string_lossy().into_owned(), &source));
+        // The file's reading is the one its own run takes, keyed on the
+        // same manifest-beside signal `ds run` and `ds fmt` read: a bare
+        // file is the script entry (top-level statements fold into the
+        // synthesized `main`), a file beside a `ds.pkg` is a package
+        // member. One reading per bytes, every verb.
+        let name = path.to_string_lossy().into_owned();
+        files.push(if crate::package::reads_as_script(path) {
+            db.add_entry_file(name, &source)
+        } else {
+            db.add_file(name, &source)
+        });
     }
 
     let mut reports = Vec::new();

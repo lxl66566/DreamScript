@@ -131,7 +131,7 @@ pub use query::{
     ScopeIndex, TypeOf,
 };
 pub use value::{
-    AnalyzedOutput, BlockIndexOutput, BlockInfo, CheckedPackageOutput, ExpandedOutput,
+    AnalyzedOutput, BlockIndexOutput, BlockInfo, CheckedPackageOutput, ExpandedOutput, FileReading,
     LinearityOutput, PackageEffectsOutput, PackageLinearityOutput, ParseOutput,
     PlatformCheckOutput, PooledCheckOutput, QueryValue, ResolveOutput, ScopeIndexOutput,
     TypeOfOutput,

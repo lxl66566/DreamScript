@@ -1,0 +1,6 @@
+// A library file cannot carry top-level statements: the manifest beside
+// the fixtures keeps the library reading here; a bare file is the entry,
+// whose script form under `ds run` folds these lines into `main`.
+
+const answer = 6 * 7
+answer

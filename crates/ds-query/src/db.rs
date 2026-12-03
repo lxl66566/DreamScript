@@ -10,7 +10,7 @@ use crate::{
     error::QueryError,
     key::{Dependency, InputKey, QueryKey, QueryKind},
     query::Query,
-    value::QueryValue,
+    value::{FileReading, QueryValue},
 };
 
 /// Global revision counter: bumped once per actual input change and never
@@ -108,6 +108,11 @@ pub struct Db {
     files: Files,
     /// Per-file revision of the last content change, indexed by file id.
     changed_at: Vec<Revision>,
+    /// Per-file parse reading, indexed by file id. Set at registration
+    /// and immutable for the file id's life (ids are never reused), like
+    /// the display name: the parse compute reads it as registration
+    /// metadata, not as a tracked input.
+    readings: Vec<FileReading>,
     /// Revision of the last change to the registered file set (a file
     /// registration), read as the [`InputKey::FileSet`] input.
     file_set_changed_at: Revision,
@@ -217,7 +222,29 @@ impl Db {
     ///
     /// Panics if the file count overflows `u32`.
     pub fn add_file(&mut self, name: impl Into<String>, content: &str) -> FileId {
+        self.register(name, content, FileReading::Library)
+    }
+
+    /// Registers `content` under `name` in the entry reading: the parse
+    /// folds the file's top-level statements and plain bindings into the
+    /// synthesized `main`, the shape a bare script's own run takes. The
+    /// default [`Db::add_file`] is the package-member grammar. File ids
+    /// are never reused; names are not checked for duplicates.
+    ///
+    /// Registration is a change of the file-set input, like `add_file`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the file count overflows `u32`.
+    pub fn add_entry_file(&mut self, name: impl Into<String>, content: &str) -> FileId {
+        self.register(name, content, FileReading::EntryScript)
+    }
+
+    /// The registration common body: mint the file id, record its
+    /// reading, and bump the file-set input.
+    fn register(&mut self, name: impl Into<String>, content: &str, reading: FileReading) -> FileId {
         let file = self.files.add_source(name, content);
+        self.readings.push(reading);
         self.revision = Revision(self.revision.as_u64() + 1);
         self.file_set_changed_at = self.revision;
         self.changed_at.push(self.revision);
@@ -393,6 +420,23 @@ impl Ctx<'_> {
         let value = ensure(self.db, query_key, &mut *self.frames)?;
         self.record(Dependency::Query(query_key));
         Q::extract(value).ok_or(QueryError::KindMismatch(query_key))
+    }
+
+    /// The reading the file was registered under ([`Db::add_file`]
+    /// library, [`Db::add_entry_file`] entry). Registration-time
+    /// metadata like the display name — immutable for the file id's
+    /// life — so no dependency is recorded: there is no later write to
+    /// depend on.
+    ///
+    /// [`Db::add_file`]: crate::Db::add_file
+    /// [`Db::add_entry_file`]: crate::Db::add_entry_file
+    #[must_use]
+    pub fn file_reading(&self, file: FileId) -> FileReading {
+        self.db
+            .readings
+            .get(file.as_u32() as usize)
+            .copied()
+            .unwrap_or(FileReading::Library)
     }
 
     /// Reads the file-set input — the number of registered files, the

@@ -502,6 +502,7 @@ fn cycle_recovery_after_fixing_the_compute() {
         Ok(QueryValue::ParseFile(ParseOutput {
             ast: None,
             diagnostics: Arc::from(Vec::<Diagnostic>::new()),
+            reading: ctx.file_reading(file),
             source,
         }))
     };
