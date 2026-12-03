@@ -2,10 +2,10 @@
 //! whose runtime dispatch or runtime word has no contract refuse naming
 //! exactly the seam they need — a checked
 //! read whose union payload spans the variable's runtime word keeps its
-//! belt (the 2026-12-03 item 173 ruling lifted the overwrite-contract
-//! family: a var binding, a var destructuring element, and a mut
-//! parameter over a type variable lower as owning copies over
-//! caller-kind words, and the tests below run them). Every spelling
+//! belt, and the overwrite-contract family (a var binding, a var
+//! destructuring element, and a mut parameter over a type variable)
+//! lowers as owning copies over caller-kind words — the tests below
+//! run them. Every spelling
 //! fires where the ONE Raw-word body lowers — the free generic `enter`
 //! fn naming the impl's variable — while a concrete site's per-shape
 //! instance lowers the same written shapes over the substituted concrete
@@ -124,7 +124,7 @@ fn refuses_with(source: &str, expected: &str) {
 }
 
 /// A mutable binding over the impl's type variable re-stores through the
-/// owning copy the 2026-12-03 item 173 ruling landed: the copy incs the
+/// owning copy: the copy incs the
 /// caller-kind word where the source outlives it and the re-store's
 /// `store_over` decs the replaced content, both kind-checked at the
 /// runtime word. The door fires where the ONE Raw-word body lowers (the
@@ -605,7 +605,7 @@ fn a_mut_parameter_over_the_impl_head_application_lands() {
 }
 
 /// A mut parameter over a type variable inside a free generic fn lowers
-/// through the owning copy the 2026-12-03 item 173 ruling landed: a
+/// through the owning copy: a
 /// site entering from inside a generic body that lowers over its
 /// variables' Raw words (a generic impl member's body) targets that
 /// ONE body, whose mut parameter is one re-storable Raw slot; a

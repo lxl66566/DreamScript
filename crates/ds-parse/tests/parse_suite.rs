@@ -345,36 +345,207 @@ fn guard_tail_suggestion_repairs_the_parse() {
 }
 
 #[test]
-fn paren_lambda_guard_tail_stays_generic() {
-    // The paren-parameter shape is the same arrow-greediness family without
-    // a bare lambda: the generic error stands, not the collision diagnostic.
-    let (code, ..) =
-        err("fn f(x: int, m: int) -> int {\nmatch x { _ if x > (m) => 1, _ => 2 }\n}\n");
-    assert_eq!(code, ErrorCode::UnexpectedToken);
+fn paren_lambda_guard_tail_names_the_collision() {
+    // The paren-parameter shape is the same arrow-greediness family: the
+    // `(m)` group directly before the arrow is the stolen lambda, the
+    // primary names it, and the whole-guard parenthesization is the
+    // verified repair.
+    let mut files = Files::new();
+    let src = "fn f(x: int, m: int) -> int {\nmatch x { _ if x > (m) => 1, _ => 2 }\n}\n";
+    let f = files.add_source("t.ds", src);
+    let diags = parse(&files, f).expect_err("collision");
+    assert_eq!(diags.len(), 1);
+    let d = &diags[0];
+    assert_eq!(d.code, ErrorCode::GuardTailLambda);
+    assert_eq!(d.labels.len(), 2);
+    assert_eq!(d.suggestions.len(), 2);
+    assert_eq!(
+        files.location(d.labels[0].span.file, d.labels[0].span.start),
+        Location { line: 2, col: 20 }
+    );
+    let mut repaired = src.to_owned();
+    for s in d.suggestions.iter().rev() {
+        let ds_diag::Suggestion::Insert { span, text } = s else {
+            panic!("insert suggestion");
+        };
+        repaired.replace_range(span.start as usize..span.start as usize, text);
+    }
+    let f2 = files.add_source("repaired.ds", &repaired);
+    parse(&files, f2).expect("whole-guard parenthesization parses");
 }
 
 #[test]
-fn one_name_guard_tail_stays_generic() {
+fn one_name_guard_tail_names_the_collision() {
     // `if m => ...` has no parenthesizable guard: `(m) => ...` is itself a
-    // paren-parameter lambda, so no parenthesization fixes the arm.
-    let (code, ..) = err("fn f() {\nmatch x { _ if m => 1, _ => 2 }\n}\n");
-    assert_eq!(code, ErrorCode::UnexpectedToken);
+    // paren-parameter lambda. The mis-nested arm list confirms the
+    // collision, so the diagnostic mints with the name and the stolen
+    // arrow — and no parenthesization, none being fixable. Both arm
+    // separators fingerprint it: newline arms fail inside the mis-nested
+    // list, comma arms fail at the separator the lambda swallowed past.
+    for src in [
+        "fn f() {\nmatch x { _ if m => 1, _ => 2 }\n}\n",
+        "fn f() {\n  match x {\n    _ if m => 1\n    _ => 2\n  }\n}\n",
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("collision");
+        assert_eq!(diags.len(), 1, "source: {src}");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::GuardTailLambda, "source: {src}");
+        assert_eq!(d.labels.len(), 2, "source: {src}");
+        assert!(d.suggestions.is_empty(), "source: {src}");
+        assert!(
+            d.notes
+                .iter()
+                .any(|n| n.contains("cannot be parenthesized")),
+            "source: {src}: {:?}",
+            d.notes
+        );
+    }
 }
 
 #[test]
-fn many_collision_shapes_with_another_error_keep_generic() {
-    // Several `if ident =>` shapes plus an unrelated syntax error: every
-    // repair leaves the other error in place, so the answer is the generic
-    // one either way — the repair pass skips its candidates without
-    // re-parsing the file for each.
+fn many_collisions_name_the_first_alongside_another_error() {
+    // Several `if ident =>` shapes plus an unrelated syntax error: the
+    // mis-nested arm list is what the furthest failure reports, so the
+    // first collision is the named site; no per-candidate re-parse is
+    // spent confirming what the fingerprint already proves. A file whose
+    // failure names no collision keeps the generic error.
     let mut src = String::new();
     for _ in 0..6 {
         src.push_str("fn g(x: int, m: int) -> int {\n");
         src.push_str("match x { _ if x > m => 1, _ => 0 }\n}\n");
     }
     src.push_str("fn tail() -> int { const q = * }\n");
-    let (code, ..) = err(&src);
+    let (code, starts, labels) = err(&src);
+    assert_eq!(code, ErrorCode::GuardTailLambda);
+    assert_eq!(labels, 2);
+    assert_eq!(starts[0], Location { line: 2, col: 20 });
+
+    let (code, ..) = err("fn tail() -> int { const q = * }\n");
     assert_eq!(code, ErrorCode::UnexpectedToken);
+}
+
+// ===== dangling line-end tokens =====
+
+#[test]
+fn dangling_control_keyword_names_itself() {
+    // A control keyword left as the last token of its line is the real
+    // failure site: the diagnostic sits on the keyword, one line above
+    // where the generic furthest-failure report used to land, and the
+    // message names the head the line never supplied.
+    for (src, want, line, col) in [
+        ("fn f() {\n  while\n}\n", "expects its condition", 2, 3),
+        ("fn f(c: bool) {\n  if\n}\n", "expects its condition", 2, 3),
+        (
+            "fn f() -> int {\n  const y = for\n}\n",
+            "expects its loop pattern",
+            2,
+            13,
+        ),
+        (
+            "fn f() -> int {\n  match\n}\n",
+            "expects its scrutinee",
+            2,
+            3,
+        ),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(diags.len(), 1, "source: {src}");
+        assert_eq!(d.code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert_eq!(d.labels.len(), 1, "source: {src}");
+        assert_eq!(
+            files.location(d.labels[0].span.file, d.labels[0].span.start),
+            Location { line, col },
+            "source: {src}"
+        );
+        assert!(d.message.contains(want), "source: {src}: {}", d.message);
+    }
+}
+
+#[test]
+fn dangling_binary_operator_names_itself() {
+    // A line-final binary operator is the real failure site; the message
+    // says what the break interrupted and the note keeps the legal
+    // continuation spelling distinct from the refusal.
+    let mut files = Files::new();
+    let src = "fn g() -> int {\n  1 +\n}\n";
+    let f = files.add_source("t.ds", src);
+    let diags = parse(&files, f).expect_err("should fail");
+    let d = &diags[0];
+    assert_eq!(diags.len(), 1);
+    assert_eq!(d.code, ErrorCode::UnexpectedToken);
+    assert_eq!(
+        files.location(d.labels[0].span.file, d.labels[0].span.start),
+        Location { line: 2, col: 5 }
+    );
+    assert!(d.message.contains("right operand after the line break"));
+    assert!(
+        d.notes
+            .iter()
+            .any(|n| n.contains("continues onto the next line"))
+    );
+}
+
+#[test]
+fn dangling_word_operators_name_themselves() {
+    // `in` and `is` continue over the break exactly like the symbol
+    // operators, so a line-final one refuses at itself.
+    for (src, want, col) in [
+        (
+            "fn f(xs: int) -> bool {\n  xs in\n}\n",
+            "right operand after the line break",
+            6,
+        ),
+        (
+            "fn f(x: int) -> bool {\n  x is\n}\n",
+            "the tested type after the line break",
+            5,
+        ),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        assert_eq!(diags.len(), 1, "source: {src}");
+        assert_eq!(diags[0].code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert_eq!(
+            files.location(diags[0].labels[0].span.file, diags[0].labels[0].span.start),
+            Location { line: 2, col },
+            "source: {src}"
+        );
+        assert!(diags[0].message.contains(want), "source: {src}");
+    }
+}
+
+#[test]
+fn trailing_operator_continuation_still_parses() {
+    // The continuation spelling the dangling-operator diagnostic notes is
+    // legal: an operator may end its line, its operand opening the next.
+    ok("fn f() {\n  const x = 1 +\n2\n}\n");
+    ok("fn f(a: bool) {\n  const x = a &&\ntrue\n}\n");
+    ok("fn f() {\n  var x = 0\n  x =\n1\n}\n");
+    ok("fn f(xs: list[int]) -> bool {\n  const b = 1 in\nxs\n  b\n}\n");
+}
+
+#[test]
+fn dangling_tail_inside_a_line_comment_stays_generic() {
+    // A line-final keyword inside a comment is not a tail: the failure on
+    // the next line keeps the generic report at its own token.
+    let (code, starts, ..) = err("fn f() {\n// while\n,\n}\n");
+    assert_eq!(code, ErrorCode::UnexpectedToken);
+    assert_eq!(starts[0], Location { line: 3, col: 1 });
+}
+
+#[test]
+fn dangling_tail_with_a_token_between_stays_generic() {
+    // A keyword two lines above the failure is not the tail: only
+    // whitespace may separate the dangling token from the failure.
+    let (code, starts, ..) = err("fn f() {\n  while\nreturn\n}\n");
+    assert_eq!(code, ErrorCode::UnexpectedToken);
+    assert_eq!(starts[0], Location { line: 4, col: 1 });
 }
 
 #[test]
@@ -1030,7 +1201,7 @@ fn parse_error_messages_name_rules_in_user_terms() {
         ("pub \n", "`const` or `var`"),
         ("extern \n", "a string literal"),
         ("extern \"lib\" \n", "`fn`"),
-        ("const a = 1 +\n", "an expression"),
+        ("const a = 1 + =\n", "an expression"),
         ("const a:  = 1\n", "a type"),
         ("for x of y { 0 }\n", "`in`"),
         ("fn g() { match y { 1 => } }\n", "a match arm body"),

@@ -62,7 +62,7 @@ mod lexscan;
 pub mod rebase;
 mod worker;
 
-use ds_diag::{Diagnostic, ErrorCode, FileId, Files, Span};
+use ds_diag::{Diagnostic, ErrorCode, FileId, Files, LabelStyle, Span};
 use pest::{
     Parser,
     error::{ErrorVariant, InputLocation},
@@ -143,9 +143,29 @@ pub fn parse_script(files: &Files, file: FileId) -> Result<Ast, Vec<Diagnostic>>
 fn parse_mode(files: &Files, file: FileId, script: bool) -> Result<Ast, Vec<Diagnostic>> {
     let src = files.source(file);
     if let Some(diags) = lexscan::scan(file, src) {
-        return Err(diags);
+        return Err(position_ordered(diags));
     }
-    worker::run(file, src, script)
+    worker::run(file, src, script).map_err(position_ordered)
+}
+
+/// The one ordering decision every verb sees: the returned diagnostics are
+/// sorted by the position of their focus span (the primary label, else the
+/// first; labelless last), stable among equals. The lexical pre-scan
+/// reports in scan order with the EOF-recovery class appended last
+/// (unclosed delimiters travel below later-position errors), so the sort
+/// is what keeps `ds check`, `ds run`, and `ds fmt` rendering one broken
+/// file in one order; first-error-first falls out of the position order.
+fn position_ordered(mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diags.sort_by_key(|diag| {
+        diag.labels
+            .iter()
+            .find(|label| label.style == LabelStyle::Primary)
+            .or_else(|| diag.labels.first())
+            .map_or((u32::MAX, u32::MAX), |label| {
+                (label.span.start, label.span.end)
+            })
+    });
+    diags
 }
 
 fn run_grammar(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diagnostic>> {
@@ -156,7 +176,7 @@ fn run_grammar(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diagnos
                 InputLocation::Pos(p) => p,
                 InputLocation::Span((_, e)) => e,
             };
-            match guardtail::detect(file, src, fail_at) {
+            match guardtail::detect(file, src, fail_at, &err) {
                 Some(d) => vec![d],
                 None => vec![pest_error(file, src, err)],
             }
@@ -224,6 +244,106 @@ fn let_binding_before(src: &str, pos: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// The dangling line-end token one failure position sits past: the control
+/// keyword or operator that ends the last line before `pos`, when only
+/// whitespace separates the two. A control head cannot wrap to the next
+/// line, and an operator's operand continuing over the break must start it,
+/// so a failure at the next line's first token is the dangling tail's own
+/// refusal: the diagnostic names the tail's bytes and what was still
+/// expected, instead of the next line's token and a generic list. A
+/// candidate inside a line comment is not a tail, nor is one with any
+/// other token between it and the failure; `=>` and `->` match no
+/// spelling below, so arrows and return annotations stay generic.
+fn dangling_tail(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let bytes = src.as_bytes();
+    let mut end = pos.min(src.len());
+    let mut crossed_line = false;
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        crossed_line |= bytes[end - 1] == b'\n';
+        end -= 1;
+    }
+    if !crossed_line || end == 0 {
+        return None;
+    }
+    let ident_ish = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let op_byte = |c: u8| {
+        matches!(
+            c,
+            b'+' | b'-'
+                | b'*'
+                | b'/'
+                | b'%'
+                | b'='
+                | b'<'
+                | b'>'
+                | b'&'
+                | b'|'
+                | b'^'
+                | b'.'
+                | b'!'
+        )
+    };
+    let mut start = end;
+    let message;
+    let mut note = None;
+    if ident_ish(bytes[end - 1]) {
+        while start > 0 && ident_ish(bytes[start - 1]) {
+            start -= 1;
+        }
+        message = match &src[start..end] {
+            "while" => "`while` expects its condition on the same line",
+            "for" => "`for` expects its loop pattern on the same line",
+            "if" => "`if` expects its condition on the same line",
+            "match" => "`match` expects its scrutinee on the same line",
+            "in" => "`in` expects its right operand after the line break",
+            "is" => "`is` expects the tested type after the line break",
+            _ => return None,
+        }
+        .to_owned();
+    } else {
+        while start > 0 && op_byte(bytes[start - 1]) {
+            start -= 1;
+        }
+        let op = &src[start..end];
+        message = match op {
+            // Operators whose left side is already written: the right one
+            // must follow, over the break if the line ended.
+            "+" | "+%" | "*" | "*%" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "<<"
+            | ">>" | "&&" | "||" | "&" | "|" | "^" | ".." | "..=" | "=" | "+=" | "-=" | "*="
+            | "/=" | "%=" | "<<=" | ">>=" => {
+                format!("`{op}` expects its right operand after the line break")
+            },
+            // Minus and `!` are both the unary prefix and (for `-` and
+            // `-%`) the wrapping binary forms, so the operand, not the
+            // right operand, is what the break interrupted.
+            "-" | "-%" | "!" => format!("`{op}` expects its operand after the line break"),
+            _ => return None,
+        };
+        note = Some(
+            "a trailing operator continues onto the next line, which must open with its operand",
+        );
+    }
+    // The candidate must be real code: a `//` earlier in its line puts it
+    // inside a line comment, which no failure past the line belongs to.
+    let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+    if src[line_start..start].contains("//") {
+        return None;
+    }
+    let token = &src[start..end];
+    let mut diagnostic = Diagnostic::error(ErrorCode::UnexpectedToken, message).with_primary(
+        Span::new(
+            file,
+            u32::try_from(start).expect("source overflows u32 byte offsets"),
+            u32::try_from(end).expect("source overflows u32 byte offsets"),
+        ),
+        format!("`{token}` ends the line"),
+    );
+    if let Some(note) = note {
+        diagnostic = diagnostic.with_note(note);
+    }
+    Some(diagnostic)
+}
+
 /// Maps a pest failure onto a single-span diagnostic at the furthest
 /// position that failed to match.
 fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnostic {
@@ -236,6 +356,9 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
     let code = if at_eof { ErrorCode::UnexpectedEof } else { ErrorCode::UnexpectedToken };
     let message = match err.variant {
         ErrorVariant::ParsingError { positives, .. } => {
+            if let Some(tail) = dangling_tail(file, src, pos) {
+                return tail;
+            }
             if let Some(word) = reserved_at(src, pos) {
                 return Diagnostic::error(
                     ErrorCode::ReservedWord,

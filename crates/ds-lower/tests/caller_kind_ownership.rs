@@ -1,6 +1,6 @@
-//! The caller-kind word's owning copy end to end (the 2026-12-03 item
-//! 173 ruling): a `Raw` slot whose runtime kind is the instantiation's
-//! fact is an ordinary owned count word. The three retired spellings —
+//! The caller-kind word's owning copy end to end: a `Raw` slot whose
+//! runtime kind is the instantiation's fact is an ordinary owned count
+//! word. The three mutable spellings —
 //! a `var` binding, a `var` destructuring element, a `mut` parameter —
 //! run over a scalar, a `Ref`-carrying type, and a `~Copyable` type with
 //! a deinit, the hook firing exactly once at the unique death, in order,
@@ -157,7 +157,7 @@ fn refuses_at(source: &str, expected: &str, needle: &str) {
     );
 }
 
-// ---- the three retired spellings over three instantiations -----------------
+// ---- the three mutable spellings over three instantiations -----------------
 
 /// The `var` binding over the type variable: an owning copy where the
 /// source dies at the copy, the re-store's dec consuming the replaced
@@ -198,7 +198,7 @@ fn a_var_destructuring_element_over_the_variable_lands_over_three_kinds() {
 /// callee's scope end (its bind-time registration), the re-stored
 /// window's own incoming claim staying with the caller's staging word —
 /// the owner's death landing at the caller's frame exit, after the
-/// body's own prints — the landed staging discipline, each instance
+/// body's own prints — the staging discipline, each instance
 /// exactly once.
 #[test]
 fn a_mut_parameter_over_the_variable_lands_over_three_kinds() {
@@ -315,8 +315,8 @@ fn a_consuming_parameter_staged_from_a_borrowed_claim_refuses() {
 /// payload span — the union region's reservation, the tag guards, and
 /// the extraction re-span are per-instantiation facts the ONE body
 /// cannot spell — a different contract than the one-word owning copy
-/// this file lands (the ruling's wider-than-one-word tier, the
-/// per-shape instance covering it). The fold half of the a2 card's
+/// this file lands (the wider-than-one-word forms, the per-shape
+/// instance covering them). The fold half of the a2 card's
 /// repro lands above; the zip half keeps this honest refusal, its blame
 /// at the user's text and never the stdlib body's spans.
 #[test]

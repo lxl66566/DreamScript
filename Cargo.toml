@@ -46,6 +46,7 @@ serde          = { version = "1", features = ["derive"] }
 sonic-rs       = "0.5"
 tempfile       = "3"
 thiserror      = "2"
+unicode-width  = "0.2"
 webpki-roots   = "1"
 youpipe        = { version = "0.10", default-features = false }
 

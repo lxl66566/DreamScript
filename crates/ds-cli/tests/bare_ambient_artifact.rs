@@ -4,7 +4,7 @@
 //! and a bare `ds run` derives its shared-dep fold's ambient component
 //! from exactly that row — the component every fill (the build's own, a
 //! package run's walk) writes under. The identical tree with a spelled
-//! import and the `--no-ambient` build keep their landed keying.
+//! import and the `--no-ambient` build keep the same keying.
 
 use std::{
     fs,
@@ -51,7 +51,7 @@ const BARE_ROOT_SOURCE: &str = concat!(
     "}\n",
 );
 
-/// The identical tree with the spelled import: the landed shape.
+/// The identical tree with the spelled import: the same ambient row.
 const STD_ROOT_SOURCE: &str = concat!(
     "import @std/io\n",
     "import @liby (through)\n",
@@ -237,7 +237,8 @@ fn a_root_without_a_std_import_builds_and_runs_bare() {
 }
 
 /// The identical tree with a spelled `import @std/io` stays green: the
-/// writer recorded the row before this shape landed, and a manifest
+/// writer records the row before the tree spells the import, and a
+/// manifest
 /// that declares no `@std` dep spells the row at the same merged
 /// identity — one row, one reading, on both sides of the fold.
 #[test]

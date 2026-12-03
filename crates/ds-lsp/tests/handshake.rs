@@ -638,9 +638,8 @@ async fn completion_answers_members_types_and_ranking() {
         // names honestly, never a guessed member.
         // The scope-names leg reads the package view: the binding's
         // frame comes from the span-sliced scope walk, whose folded
-        // shape the entry reading's synthesized binding does not serve
-        // (the residual filed on the card), so the leg stages the
-        // manifest its expectation assumes.
+        // shape the entry reading's synthesized binding does not serve,
+        // so the leg stages the manifest its expectation assumes.
         let broken = document_uri_beside_manifest("ds_lsp_broken");
         let broken = broken.as_str();
         send(

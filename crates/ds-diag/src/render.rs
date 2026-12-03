@@ -24,10 +24,11 @@ use std::fmt::Write as _;
 
 #[cfg(feature = "json")]
 pub use json::{JsonDiagnostic, JsonLoc, JsonSpan, JsonSuggestion, to_json};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     diagnostic::{Diagnostic, LabelStyle, Suggestion},
-    files::{FileId, Files, Span, char_distance},
+    files::{FileId, Files, Span},
 };
 
 /// The last offset inside `span` a location lookup may use: `end - 1` for
@@ -125,8 +126,8 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
             let clip_start = span.start.max(range.start);
             let clip_end = span.end.min(range.end).max(clip_start);
             let source = files.source(span.file);
-            let pad = char_distance(source, range.start, clip_start);
-            let carets = char_distance(source, clip_start, clip_end).max(1);
+            let pad = display_width(source, range.start, clip_start);
+            let carets = display_width(source, clip_start, clip_end).max(1);
             emit!(
                 out,
                 "{:>width$} | {}{}",
@@ -185,6 +186,21 @@ fn gutter_width(diagnostic: &Diagnostic, files: &Files) -> usize {
             .max(files.location(span.file, last_offset(span)).line);
     }
     max_line.to_string().len().max(1)
+}
+
+/// Terminal display width of `source[from..to]`: East Asian Wide and
+/// Fullwidth characters occupy 2 cells, combining marks and other
+/// zero-width characters 0, everything else 1 — the cells a wide-aware
+/// terminal draws, so a caret line lines up with its source line under
+/// text of any script. Line and column numbers stay scalar counts (the
+/// locations and the JSON renderer's contract); only the human caret
+/// converts. Offsets that do not land on char boundaries fall back to the
+/// byte distance, mirroring `char_distance`.
+fn display_width(source: &str, from: u32, to: u32) -> usize {
+    match source.get(from as usize..to as usize) {
+        Some(slice) => slice.width(),
+        None => (to.saturating_sub(from)) as usize,
+    }
 }
 
 /// Line text without its terminator.
@@ -414,6 +430,37 @@ error[DS3001]: value `h` is no longer usable
   |            - taken here
 ";
         assert_eq!(human(&diag, &files), expected);
+    }
+
+    /// CJK text occupies two terminal cells per scalar, so the caret pads
+    /// by display width: the caret lands under the `=` a wide-aware
+    /// terminal draws, not four scalars in.
+    #[test]
+    fn caret_padding_counts_display_width_not_scalars() {
+        let mut files = Files::new();
+        let src = "\u{65e5}\u{672c}\u{8a9e} = 1\n";
+        let file = files.add_source("wide.ds", src);
+        let at = u32::try_from(src.find('=').unwrap()).unwrap();
+        let diag = Diagnostic::error(ErrorCode::UnexpectedToken, "wide text")
+            .with_primary(Span::new(file, at, at + 1), "here");
+        let out = human(&diag, &files);
+        let caret_line = out.lines().nth(4).expect("caret line");
+        assert_eq!(caret_line, "  |        ^ here");
+    }
+
+    /// Combining marks occupy no cells: one scalar of the two in `e\u{301}`
+    /// contributes none, so the caret sits at the drawn position.
+    #[test]
+    fn combining_marks_occupy_no_caret_cells() {
+        let mut files = Files::new();
+        let src = "e\u{301} = 1\n";
+        let file = files.add_source("mark.ds", src);
+        let at = u32::try_from(src.find('=').unwrap()).unwrap();
+        let diag = Diagnostic::error(ErrorCode::UnexpectedToken, "marked text")
+            .with_primary(Span::new(file, at, at + 1), "here");
+        let out = human(&diag, &files);
+        let caret_line = out.lines().nth(4).expect("caret line");
+        assert_eq!(caret_line, "  |   ^ here");
     }
 
     /// No labels: no arrow, no excerpt; minimum-1 gutter for notes.

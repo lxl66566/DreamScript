@@ -1,28 +1,48 @@
 ---
 id: a6-mt-cut-child-deinit-never-fires
-description: A nursery-cancelled child's deinit-carrying handle never closes under --multithread-executor; the sequential drive closes it once at the cut drain
+description: The MT cut-child close miss is pre-open containment (the executor shadow-bounces bound externs before the first call, so the handle is never minted), not a lost deinit fire; the true minted-handle cut drain is still unexercised
 status: open
-priority: 1
+priority: 2
 type: task
 tags: [ffi, handles, multithread-executor]
 created_at: 2026-12-02T23:08:03.888875812Z
-updated_at: 2026-12-02T23:08:03.888875812Z
+updated_at: 2026-12-03T04:15:07.520384114Z
 ---
-## Current state (tip f76de7b2)
+## Current state (decided 2026-12-03, lane-mc, base 17ff80b5)
 
-Under `--multithread-executor`, a spawn child holding a deinit-carrying handle (the FFI opaque-handle shape: `~Copyable` struct, one int field, `deinit { dsx_close(self.key) }`) that is CUT by a sibling's `cancel` never fires its deinit anywhere in the process lifetime. The sequential drive fires it exactly once at the cut drain. Same shape with a completing child closes once in both executors (n5), so the miss is specific to the cut child's kept claims on the MT path.
+The original premise is wrong: a cut child's deinit-carrying FFI handle is not a minted handle whose cut-drain deinit fire is lost under `--multithread-executor` — the handle is never minted on that path. The deciding experiment used a C fixture whose `dsx_open` appends opens.log and exposes `dsx_opens()` (close side: `dsx_close` appends closes.log, `dsx_closes()`), with probes where the cut child is the only `dsx_open` caller (a sibling's bare `cancel` cuts it; the child parks either in a blocking foreign call or in `sleep(nanos)`):
 
-Verified at HEAD with a C fixture whose `dsx_close` appends to a log file: canceller's close present, cut sibling's close absent, deterministic 9/9 runs across three probe shapes (sibling parked in a blocking foreign call; sibling parked in `sleep(nanos)`; main sleeping 300ms past the sibling's completion window before reading the counter). The counter read and the C-side log agree: the close never happens, it is not merely late.
+```
+fn cut () -> int | net_err {
+  const xs = nursery {
+    spawn { cancel(net_err::timeout) }
+    spawn {
+      const h2 = dsx_open()
+      dsx_slow(h2.key)   // twin probes park in sleep(80000000)
+    }
+  }
+  1
+}
 
-Repro (scratch /root/programs/DreamScript-wt/audit-ffi-scratch, pkgs/probe_n2..n4, runpkg.sh):
-`ds run --multithread-executor pkgs/probe_n2/app.ds` prints 1; the same run sequential prints 2; closes.log shows one "closed 77" line under MT, two under sequential.
+fn main () -> int {
+  const r = cut().err((e: net_err) => 0)
+  dsx_opens() * 10 + dsx_closes()
+}
+```
+
+Verdict (9/9 deterministic, both park shapes):
+
+- Sequential: prints 11 — opens=1, closes=1; the cut drain fires the handle's deinit exactly once.
+- `--multithread-executor`: prints 0 — opens=0, closes=0, opens.log never created; the `dsx_open` call never executes.
+- Control (completing child, no cancel): prints 11 under MT — a bound-extern handle mints and closes fine on the MT path, so only the cut-before-first-call child is affected.
+- Original probe_n2 replica (both children open): sequential prints 22 (opens=2, closes=2), MT prints 11 (opens=1, closes=1) — the lone MT open/close pair is the canceller's; the cut child's open never ran. The audit's 2-vs-1 byte difference is pre-open containment, not a fire loss.
+
+So no deinit fire exists to lose on the MT path: a foreign call that never runs mints nothing and leaks nothing. The FFI handle contract holds on both executors as exercised.
 
 ## Cause / owning site
 
-The MT executor's first-failure cut path drops a parked/pinned child without running the kept-deinit drain that the sequential teardown drive runs (status.md's "a cut loser's kept deinit firing at the teardown drain" is pinned on the sequential path; the MT wake-boundary note "a world-parked orphan wakes only under the next host executor loop" matches the abandoned-parked-fiber behavior). Owning surface: crates/ds-vm/src/forkpool.rs + the host executor loop's cut/batch doors (vm/execute.rs), interacting with the bound-call fiber pin (vm/call.rs invoke_bound) — though the sleep-only probe shows the pin is not required, the plain parked-fiber cut loses the claims too.
-
-Note: this sits beside the in-flight MT lanes (audit-mt/audit-mt2); the leak was found from the FFI handle-contract direction (the deinit is the only close a foreign resource gets), so the card records the FFI-facing repro. If the MT round already owns the cut-drain sweep, fold this card into it.
+`shadow_bounce` returns true for every `Resolved::Bound` under the MT executor's shadow dispatch (`crates/ds-vm/src/vm/site.rs:398`, checked at `crates/ds-vm/src/vm/execute.rs:1608` and `:1830`): a spawn child is preempted home before its first bound extern runs, and the sibling's cancel lands while the child is still pre-open. The cut arm then runs the normal door (`cancel_current` → `teardown_fiber`) with nothing minted — MTDBG instrumentation showed both children shadow-bounce before the first foreign call and the cut arm collects drives=0 because no claims exist, not because a minted handle's fire was dropped.
 
 ## Next slice
 
-Make the MT cut/batch teardown run the same kept-deinit drain the sequential drive runs at first-failure cancellation, and pin it with the n2/n3 shape under `--multithread-executor` (close counter reads 2, log shows both closes, deterministically).
+The true cut-drain path — a MINTED handle cut while parked — is still unexercised under MT. Build a probe where the child first opens the handle (crossing the foreign call, so it mints under MT: the bounce returns home and the host re-drive executes the open), then parks long enough for a delayed sibling's cancel to land (e.g. the canceller sleeps first, the child parks in a slow foreign call or a long `sleep`), and read closes on both executors. If the minted handle's deinit is missing under MT, the loss sits in the claim/queue landing at the cut door (the door itself runs); if it closes, the cut-drain contract holds and this card closes on the containment finding alone.
