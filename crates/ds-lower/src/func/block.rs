@@ -282,14 +282,6 @@ impl FnLower<'_, '_, '_> {
         // instead of widening dead words over a mismatched shape
         let diverging = self.diverges_at(local.init.span());
         let place = if local.mutable {
-            if self.is_var_ty(declared) {
-                return Err(LowerError::unsupported(
-                    local.span,
-                    "a var binding over a type variable",
-                    "a reassignment would drop the previous word's count by runtime kind, and the \
-                     placement has no overwrite contract for it yet",
-                ));
-            }
             self.refuse_closure_widen(&init, declared, local.span)?;
             // A destructuring var owns one re-storable slot per
             // element: each element's span copies into its own var
@@ -427,7 +419,7 @@ impl FnLower<'_, '_, '_> {
 
     /// Binds one destructuring `var`'s elements to fresh per-element
     /// slots: each element's whole word span copies into its own var
-    /// slot span (a Ref word inc's at the copy), so an assignment
+    /// slot span (a counted word inc's at the copy), so an assignment
     /// through an element re-stores its slot alone and the source tuple
     /// keeps its words.
     pub(super) fn var_tuple_slots(
@@ -487,14 +479,6 @@ impl FnLower<'_, '_, '_> {
                     let Some(fact) = self.binder_fact(*span)? else {
                         return Err(mismatch("a var destructuring binder"));
                     };
-                    if self.is_var_ty(fact.ty) {
-                        return Err(LowerError::unsupported(
-                            *span,
-                            "a var element over a type variable",
-                            "a reassignment would drop the previous word's count by runtime kind, \
-                             and the placement has no overwrite contract for it yet",
-                        ));
-                    }
                     let base = src
                         .first()
                         .ok_or_else(|| mismatch("a tuple element's span"))?
@@ -512,7 +496,7 @@ impl FnLower<'_, '_, '_> {
                             dst: Slot::body(target),
                             src: Slot::body(base),
                         });
-                        if src[0].slot_ty == SlotType::Ref {
+                        if matches!(src[0].slot_ty, SlotType::Ref | SlotType::Raw) {
                             self.rc.copied(&mut self.code, target, base);
                         }
                         Place {
@@ -542,7 +526,7 @@ impl FnLower<'_, '_, '_> {
                                 dst: Slot::body(word),
                                 src: Slot::body(addr.slot),
                             });
-                            if addr.slot_ty == SlotType::Ref {
+                            if matches!(addr.slot_ty, SlotType::Ref | SlotType::Raw) {
                                 self.rc.copied(&mut self.code, word, addr.slot);
                             }
                         }

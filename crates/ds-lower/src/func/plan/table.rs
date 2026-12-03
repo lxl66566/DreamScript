@@ -19,6 +19,7 @@ impl Plan {
             demands: Demands::default(),
             chains: Vec::new(),
             chain_memo: HashMap::new(),
+            one_body_seeds: HashMap::new(),
             mints: HashMap::new(),
             const_defs: HashSet::new(),
             generics: HashMap::new(),
@@ -535,6 +536,18 @@ impl Plan {
     /// build after every body lowered.
     pub(crate) fn take_chains(&mut self) -> Vec<ds_mod::EvidenceChain> {
         std::mem::take(&mut self.chains)
+    }
+
+    /// Records the entering call site one ONE body's lowering blames a
+    /// refusal on: the first seeding site wins, so the blame names the
+    /// earliest program point the body answers to.
+    pub(crate) fn note_one_body_seed(&mut self, index: u32, site: Span) {
+        self.one_body_seeds.entry(index).or_insert(site);
+    }
+
+    /// The seeding site recorded for one planned body, if any.
+    pub(crate) fn one_body_seed(&self, index: u32) -> Option<Span> {
+        self.one_body_seeds.get(&index).copied()
     }
 
     /// The widest evidence-pair count any planned body claims: a nested

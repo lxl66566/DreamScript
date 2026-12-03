@@ -1,16 +1,16 @@
 //! The generic-impl runtime-evidence seam's honest boundaries: the shapes
 //! whose runtime dispatch or runtime word has no contract refuse naming
-//! exactly the seam they need — an overwrite
-//! contract for a type-variable's word (a var binding, a var destructuring
-//! element, a lambda's mut parameter, a member's mut parameter), a checked
-//! read whose union payload spans the variable's runtime word, and the
-//! free-generic-fn door (a mut parameter over a type variable inside a
-//! free generic fn refuses at the ONE body's own lowering, which the
-//! enter drive reaches). Every door fires where the ONE Raw-word body
-//! lowers — the free generic `enter` fn naming the impl's variable —
-//! while a concrete site's per-shape instance lowers the same written
-//! shapes over the substituted concrete words and runs (the member
-//! parameter over the impl's variable lands in every non-mut mode).
+//! exactly the seam they need — a checked
+//! read whose union payload spans the variable's runtime word keeps its
+//! belt (the 2026-12-03 item 173 ruling lifted the overwrite-contract
+//! family: a var binding, a var destructuring element, and a mut
+//! parameter over a type variable lower as owning copies over
+//! caller-kind words, and the tests below run them). Every spelling
+//! fires where the ONE Raw-word body lowers — the free generic `enter`
+//! fn naming the impl's variable — while a concrete site's per-shape
+//! instance lowers the same written shapes over the substituted concrete
+//! words (the member parameter over the impl's variable lands in every
+//! mode).
 //! A receiver unioning the
 //! variable (or concrete members) across match branches refuses earlier,
 //! at checking, through the surface's uniform coherence rule — no single
@@ -123,20 +123,22 @@ fn refuses_with(source: &str, expected: &str) {
     );
 }
 
-/// A mutable binding over the impl's type variable: a reassignment would
-/// drop the previous word's count by runtime kind, and the placement has
-/// no overwrite contract for that yet — the door fires where the ONE
-/// Raw-word body lowers (the enter drive), while a concrete site's
-/// instance lowers the binding over the substituted words.
+/// A mutable binding over the impl's type variable re-stores through the
+/// owning copy the 2026-12-03 item 173 ruling landed: the copy incs the
+/// caller-kind word where the source outlives it and the re-store's
+/// `store_over` decs the replaced content, both kind-checked at the
+/// runtime word. The door fires where the ONE Raw-word body lowers (the
+/// enter drive) and a concrete site's instance lowers the same written
+/// shapes over the substituted words.
 #[test]
-fn a_mutable_binding_over_the_type_variable_refuses() {
-    refuses_with(
+fn a_mutable_binding_over_the_type_variable_lands() {
+    lands_and_runs(
         &driven_story(concat!(
             "      var y = x\n",
             "      y = x\n",
             "      acc = \"${acc}\"\n",
         )),
-        "no overwrite contract",
+        b"l\n",
     );
 }
 
@@ -440,46 +442,44 @@ fn the_checked_read_over_concrete_elements_inside_the_body_lands() {
     lands_and_runs(&source, b"1\n");
 }
 
-/// A var destructuring element over the type variable: the same
-/// overwrite contract as the plain var binding — the re-storable slot
-/// would drop the previous word's count by runtime kind.
+/// A var destructuring element over the type variable: the element's
+/// fresh slot copies through the widened counted-word test (a `Ref | Raw`
+/// word inc's at the copy, the re-store decs the replaced content), the
+/// same owning copy the plain var binding takes.
 #[test]
-fn a_var_destructuring_element_over_the_type_variable_refuses() {
-    refuses_with(
+fn a_var_destructuring_element_over_the_type_variable_lands() {
+    lands_and_runs(
         &driven_story(concat!(
             "      var (a, b) = (x, 2)\n",
             "      a = x\n",
             "      acc = acc",
         )),
-        "no overwrite contract",
+        b"l\n",
     );
 }
 
 /// A mut parameter over the type variable — the lambda spelling: the
-/// only surface whose parameter words bind inside a generic impl body.
-/// The reassignment machinery has no overwrite contract for the
-/// variable's runtime word.
+/// re-storable slot runs the same owning copy, the reassignment decs the
+/// replaced content by the word's runtime kind.
 #[test]
-fn a_mut_parameter_over_the_type_variable_refuses() {
-    refuses_with(
+fn a_mut_parameter_over_the_type_variable_lands() {
+    lands_and_runs(
         &driven_story(concat!(
             "      const f = (mut x: t) => x\n",
             "      acc = acc",
         )),
-        "no overwrite contract",
+        b"l\n",
     );
 }
 
 /// An impl member's parameter over the bare variable lands in every
-/// non-mut mode: a concrete site's per-shape instance binds the
-/// parameter's substituted words, and the ONE Raw-word body a
-/// variable-written receiver enters carries the parameter as one Raw
-/// word — the free-generic shape. The mut clause keeps the
-/// overwrite-contract refusal in the ONE body (the reassignment has no
-/// contract for a variable's runtime word), while a concrete site's
-/// instance re-stores the substituted concrete words and runs.
+/// mode: a concrete site's per-shape instance binds the parameter's
+/// substituted words, and the ONE Raw-word body a variable-written
+/// receiver enters carries the parameter as one Raw word — the
+/// free-generic shape. The mut clause re-stores through the same owning
+/// copy in the ONE body and in the instance.
 #[test]
-fn an_impl_member_parameter_over_the_variable_lands_in_every_non_mut_mode() {
+fn an_impl_member_parameter_over_the_variable_lands_in_every_mode() {
     lands_and_runs(
         concat!(
             "tag int\n",
@@ -507,7 +507,7 @@ fn an_impl_member_parameter_over_the_variable_lands_in_every_non_mut_mode() {
         ),
         b"n\nn\n",
     );
-    refuses_with(
+    lands_and_runs(
         concat!(
             "tag int\n",
             "tag string\n",
@@ -530,11 +530,11 @@ fn an_impl_member_parameter_over_the_variable_lands_in_every_non_mut_mode() {
             "}\n",
             "fn enter[t: shows] (xs: list[t], x: t, y: t) -> t { xs.bump(x, y) }\n",
             "fn main() -> int {\n",
-            "  enter([1], 2, 3)\n",
+            "  println(enter([1], 2, 3).show())\n",
             "  0\n",
             "}\n",
         ),
-        "no overwrite contract",
+        b"n\n",
     );
     lands_and_runs(
         concat!(
@@ -604,18 +604,16 @@ fn a_mut_parameter_over_the_impl_head_application_lands() {
     );
 }
 
-/// A mut parameter over a type variable inside a free generic fn fires
-/// the overwrite contract's guard where the ONE body still lowers: a
-/// reassignment would drop the previous word's count by runtime kind,
-/// and no placement contract for a type-variable's word exists yet. A
+/// A mut parameter over a type variable inside a free generic fn lowers
+/// through the owning copy the 2026-12-03 item 173 ruling landed: a
 /// site entering from inside a generic body that lowers over its
 /// variables' Raw words (a generic impl member's body) targets that
-/// ONE body, so the guard fires at the instance-body-free route; a
+/// ONE body, whose mut parameter is one re-storable Raw slot; a
 /// concrete entering site plans an instance whose mut parameter reads
 /// the substituted concrete words, and the uncalled declaration plans
 /// nothing at all.
 #[test]
-fn a_mut_parameter_over_a_variable_in_the_one_body_refuses_at_lowering() {
+fn a_mut_parameter_over_a_variable_in_the_one_body_lands() {
     let source = concat!(
         "tag int\n",
         "tag string\n",
@@ -641,36 +639,7 @@ fn a_mut_parameter_over_a_variable_in_the_one_body_refuses_at_lowering() {
         "  0\n",
         "}\n",
     );
-    let mut files = Files::new();
-    let id = files.add_source("refusal.ds", source);
-    let asts = [parse(&files, id).expect("the probe parses")];
-    let analyzed = analyze(&files, &asts);
-    assert!(
-        analyzed.checked.diags.is_empty(),
-        "the surface checks clean: {}",
-        analyzed
-            .checked
-            .diags
-            .iter()
-            .map(|diag| human(diag, &files))
-            .collect::<String>()
-    );
-    let err = lower(
-        "refusal",
-        Hash128::compute(source.as_bytes()),
-        &asts,
-        &analyzed,
-    )
-    .err()
-    .expect("the ONE body's own lowering fires the overwrite guard");
-    let LowerError::Unsupported { what, reason, .. } = err else {
-        panic!("the refusal is an unsupported shape");
-    };
-    assert_eq!(what, "a mut parameter over a type variable");
-    assert!(
-        reason.contains("no overwrite contract for it yet"),
-        "the refusal names the overwrite contract: {reason}"
-    );
+    lands_and_runs(source, b"l\n");
 }
 
 /// The uncalled declaration stays inert the honest way: no site entered

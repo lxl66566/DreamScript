@@ -618,6 +618,11 @@ pub(crate) struct FnLower<'a, 'p, 's> {
     pool_strings: HashMap<String, u16>,
     /// Binder span -> place.
     binders: HashMap<Span, Place>,
+    /// The parameters' deferred owning/borrowing registrations (see
+    /// [`FnLower::apply_param_binds`]): drained after the whole entry
+    /// area binds, so a claim's band word allocates past the captures
+    /// and the runtime-evidence words.
+    param_binds: Vec<(Span, Place, Ty, bool)>,
     /// Lambda-value words -> their synthesized function's table index:
     /// the frame's provenance facts for fn-typed call results (a factory's
     /// result is the closure its body constructs). Slots bump-allocate
@@ -895,6 +900,7 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
             pool_index: HashMap::new(),
             pool_strings: HashMap::new(),
             binders: HashMap::new(),
+            param_binds: Vec::new(),
             fn_words: HashMap::new(),
             scalar_fn_words: HashSet::new(),
             wrap_memo: HashMap::new(),
@@ -962,6 +968,11 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
                 }
             }
         }
+        // the parameters' claims register after the whole entry area
+        // binds: a claim's establishment band is a frame word of its
+        // own, and inside the area it would shift a staged word past
+        // the slot the call sites write it in
+        this.apply_param_binds()?;
         this.tail(body)?;
         this.finalize()
     }

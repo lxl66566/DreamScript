@@ -156,6 +156,26 @@ impl LowerError {
         Self::Unsupported { span, what, reason }
     }
 
+    /// Forces a [`Self::Unsupported`]'s span to `span`: a refusal minted
+    /// while lowering a generic ONE body names the declaring file's own
+    /// text (a stdlib's ambient body), which is no program point the
+    /// user wrote — the seeding call site takes the blame, whatever span
+    /// the body's own walk minted.
+    #[must_use]
+    pub(crate) fn blamed_on(self, span: Span) -> Self {
+        match self {
+            Self::Unsupported {
+                span: minted,
+                what,
+                reason,
+            } => {
+                let _ = minted;
+                Self::unsupported(span, what, reason)
+            },
+            other => other,
+        }
+    }
+
     /// Re-points a sentinel-spanned [`Self::Unsupported`] at the node
     /// whose lowering observed it: shape and word-address refusals are
     /// type-keyed and observe no node, so without this they render

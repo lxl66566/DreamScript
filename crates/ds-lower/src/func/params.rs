@@ -27,19 +27,6 @@ impl FnLower<'_, '_, '_> {
                          free fn's body, so spell the member without one",
                     ));
                 },
-                // a mut parameter is a re-storable slot over the borrowed
-                // staging: the assignment machinery re-stores its words
-                // (store_over decs the incoming count the caller handed),
-                // so the only seam is the var-typed word whose count the
-                // overwrite contract cannot see yet
-                ParamMode::Mut(_) if self.param_is_var_ty(param)? => {
-                    return Err(LowerError::unsupported(
-                        param.span,
-                        "a mut parameter over a type variable",
-                        "a reassignment would drop the previous word's count by runtime kind, and \
-                         the placement has no overwrite contract for it yet",
-                    ));
-                },
                 _ => {},
             }
             let Some(fact) = self.binder_fact(param.name.span)? else {
@@ -66,16 +53,19 @@ impl FnLower<'_, '_, '_> {
             for word in self.count_words(base, fact.ty)? {
                 self.rc.produced(word);
             }
-            match param.mode {
-                // a consuming parameter owns the value's death: the
-                // deinit claim its type carries registers here, so the
-                // hook fires at this frame's own death sites (the scope
-                // end, an assignment's replaced content, a re-consuming
-                // move) — the caller's staging spent its claim riding
-                // the call
-                ParamMode::Consume(_) => self.rc_bind(param.name.span, &place, fact.ty)?,
-                _ => self.rc_bind_borrowed(param.name.span, base, fact.ty)?,
-            }
+            // the owning/borrowing registration defers until every
+            // parameter's words are allocated: a consuming parameter's
+            // deinit claim allocates its establishment band as a frame
+            // word, and a band landing between two parameters' spans
+            // would shift the later parameter past the slot the call
+            // sites stage it in (the declared param span must stay the
+            // parameters' own words)
+            self.param_binds.push((
+                param.name.span,
+                place.clone(),
+                fact.ty,
+                matches!(param.mode, ParamMode::Consume(_)),
+            ));
             self.scopes
                 .last_mut()
                 .expect("the root scope exists")
@@ -85,14 +75,26 @@ impl FnLower<'_, '_, '_> {
         Ok(())
     }
 
-    /// Whether one parameter's checked type is a generic impl's type
-    /// variable (the mut-window seam the var-binding refusal mirrors),
-    /// read through the lens: an instance's mut parameter over the
-    /// body's variable reads its substituted concrete type.
-    pub(super) fn param_is_var_ty(&self, param: &Param) -> Result<bool, LowerError> {
-        Ok(self
-            .binder_fact(param.name.span)?
-            .is_some_and(|fact| self.is_var_ty(fact.ty)))
+    /// Applies the parameters' deferred owning/borrowing registrations:
+    /// the driver calls this after the whole entry area binds (the
+    /// captures and the runtime-evidence words included), so a claim's
+    /// establishment band allocates past every staged word — a band
+    /// landing inside the entry area would shift a staged word past the
+    /// slot the call sites write it in.
+    pub(super) fn apply_param_binds(&mut self) -> Result<(), LowerError> {
+        for (binder, place, ty, consuming) in std::mem::take(&mut self.param_binds) {
+            // a consuming parameter owns the value's death: the deinit
+            // claim its type carries registers here, so the hook fires
+            // at this frame's own death sites (the scope end, an
+            // assignment's replaced content, a re-consuming move) — the
+            // caller's staging spent its claim riding the call
+            if consuming {
+                self.rc_bind(binder, &place, ty)?;
+            } else {
+                self.rc_bind_borrowed(binder, place.base, ty)?;
+            }
+        }
+        Ok(())
     }
 
     /// Binds one generic impl member body's runtime-evidence slots: one

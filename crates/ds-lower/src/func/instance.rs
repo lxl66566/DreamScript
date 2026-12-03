@@ -250,12 +250,28 @@ pub(super) fn enter_site(
     let (index, planned) = if concrete {
         plan.instance(found, &generic, &args, call_span)?
     } else {
-        plan.one_body(&generic)
+        let (index, planned) = plan.one_body(&generic);
+        plan.note_one_body_seed(index, call_span);
+        (index, planned)
     };
     if planned {
-        walk_entry(plan, found, index)?;
+        walk_seeded_body(plan, found, index, call_span)?;
     }
     Ok(())
+}
+
+/// Walks a freshly pushed ONE body, blaming a refusal minted inside it
+/// on the seeding call site: the body lowers over the declaring file's
+/// own spans (a stdlib's ambient body), which names no text the user
+/// wrote — the site whose types stayed variable seeds the walk, so its
+/// span is the program point the refusal answers to.
+pub(super) fn walk_seeded_body(
+    plan: &mut Plan,
+    found: &mut Discovery<'_, '_>,
+    index: u32,
+    seed: Span,
+) -> Result<(), LowerError> {
+    walk_entry(plan, found, index).map_err(|err| err.blamed_on(seed))
 }
 
 /// The free function one call's callee names, by the resolution rules the

@@ -1755,7 +1755,15 @@ fn lower_all<'b>(
                 mode,
             },
         )
-        .map_err(|err| err.respanned(planned.lambda.span()))?;
+        .map_err(|err| {
+            // a ONE body a variable-naming site seeded lowers over the
+            // declaring file's own spans, which names no text the user
+            // wrote: the recorded seeding site takes the blame
+            match plan.one_body_seed(u32::try_from(index).expect("function index fits u32")) {
+                Some(seed) => err.blamed_on(seed),
+                None => err.respanned(planned.lambda.span()),
+            }
+        })?;
         functions.push(function);
         placed.push(ops);
         facts.push(fact);

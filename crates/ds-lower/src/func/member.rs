@@ -345,8 +345,9 @@ pub(super) fn enter_member_site(
             // declaration-side planning may hold, else the lowering's
             // honest refusal
             let (index, planned) = plan.member_one_body(analyzed, &generic);
+            plan.note_one_body_seed(index, call_span);
             if planned {
-                instance::walk_entry(plan, found, index)?;
+                instance::walk_seeded_body(plan, found, index, call_span)?;
             }
             return Ok(());
         };
@@ -410,8 +411,9 @@ pub(super) fn enter_member_site(
     } else {
         plan.member_one_body(analyzed, &generic)
     };
+    plan.note_one_body_seed(index, call_span);
     if planned {
-        instance::walk_entry(plan, found, index)?;
+        instance::walk_seeded_body(plan, found, index, call_span)?;
     }
     Ok(())
 }

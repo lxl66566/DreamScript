@@ -76,6 +76,13 @@ pub(crate) struct Plan {
     /// the walk's termination — a cyclic demand graph builds a cyclic
     /// table the dispatches walk lazily, one hop per call.
     pub(super) chain_memo: HashMap<(MethodId, InstanceId, Option<Vec<TypeId>>), u32>,
+    /// The entering call site each ONE body's lowering blames a refusal
+    /// on: the body lowers over the declaring file's own spans (a
+    /// stdlib's ambient body), which names no text the user wrote, so
+    /// the first site whose types stayed variable — the site the body
+    /// answers to — takes the blame. A declaration-side or
+    /// evidence-demand push records none and keeps the body's own span.
+    pub(super) one_body_seeds: HashMap<u32, Span>,
     /// Every minted record's site answer, keyed by the lambda's or
     /// spawn's own span inside its enclosing entry and the `for
     /// comptime` copy path active at the site: the table index, the

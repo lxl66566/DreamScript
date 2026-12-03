@@ -906,6 +906,28 @@ impl FnLower<'_, '_, '_> {
                          position",
                     ));
                 }
+                // a consuming parameter's bind-time claim assumes the
+                // staging spent the source's own: handing a
+                // claim-carrying value to a consuming parameter from a
+                // word that anchors none of this frame's claims mints
+                // the callee a phantom claim that fires beside the
+                // owner's. The source-ownership tier's lowering twin at
+                // the staging seam — a variable-typed body's own site
+                // stays claim-blind and lowers, the per-shape instance
+                // gates
+                if consuming[index]
+                    && matches!(
+                        target,
+                        Callee::Local(_) | Callee::Evidence(_) | Callee::Foreign { .. }
+                    )
+                {
+                    self.refuse_unowned_claim(
+                        arg_val.place.base,
+                        arg_val.ty,
+                        arg.span(),
+                        "a consuming parameter staged from a borrowed claim-carrying value",
+                    )?;
+                }
             }
             let mut arg_val = arg_val;
             if let Some((slot, what)) = element_slot
