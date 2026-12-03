@@ -67,11 +67,10 @@ jobs:
       # workspace gate is `cargo nextest run --workspace --all-features`.
       # `--all-targets` is deliberately absent from nextest here: it pulls
       # the harness=false benches (ds-check check_perf, ds-parse parse,
-      # ds-mod read, ds-pins' four gungraun kernels) into the test
+      # ds-mod read, ds-pins' gungraun kernels) into the test
       # listing, which nextest cannot list (exit 104).
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo nextest run --workspace --all-features
-      - run: cargo nextest run -p ds-rt
 
   doc-test:
     name: cargo test --doc

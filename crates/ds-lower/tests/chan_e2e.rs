@@ -374,7 +374,7 @@ fn main() -> int {
 /// The standing seams keep their refusals: the arena's slot refuses a
 /// deinit-carrying element at its own diagnostic (its edge retention
 /// owns counts, never claims — the per-span deinit-claim seam over the
-/// arena stays queued; the list's own element doors landed).
+/// arena stays queued; the list carries its elements' fires on a side row).
 #[test]
 fn the_arena_element_refusal_stays_pinned() {
     refused(

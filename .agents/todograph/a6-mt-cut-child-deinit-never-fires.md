@@ -1,12 +1,12 @@
 ---
 id: a6-mt-cut-child-deinit-never-fires
-description: The MT cut-child close miss is pre-open containment (the executor shadow-bounces bound externs before the first call, so the handle is never minted), not a lost deinit fire; the true minted-handle cut drain is still unexercised
+description: The MT cut-child close miss is pre-open containment, not a lost deinit fire (the handle is never minted); the minted-handle cut drain stays unexercised
 status: open
 priority: 2
 type: task
 tags: [ffi, handles, multithread-executor]
 created_at: 2026-12-02T23:08:03.888875812Z
-updated_at: 2026-12-03T04:15:07.520384114Z
+updated_at: 2026-12-03T06:33:00.035901103Z
 ---
 ## Current state (decided 2026-12-03, lane-mc, base 17ff80b5)
 

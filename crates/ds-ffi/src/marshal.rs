@@ -10,10 +10,11 @@
 //!
 //! A returned pair is a call-scoped borrow too: the callee owns the
 //! buffer it answers and frees or reuses it, the interpreter copies the
-//! bytes out inside the call's return staging, and no allocator crosses
-//! the boundary in either direction. A callee may therefore answer the
-//! same buffer on every call — each answer's copy is independent of the
-//! next.
+//! bytes out at the copy-out, which runs after the callee returned, so the
+//! buffer must stay live that long, and no allocator crosses the boundary
+//! in either direction. A callee may therefore answer the same buffer on
+//! every call as long as it does not free it before the copy-out — each
+//! answer's copy is independent of the next.
 //!
 //! Dispatch is two-tier: a signature within [`MAX_PARAMS`] C words
 //! rides the enumerated transmute (the hand-rolled hot path), and a
@@ -32,7 +33,8 @@
 //! at the bound-extern declaration (the pool constant carrying the
 //! return's marshaling word), and the VM stage marshals each staged word
 //! per its own kind onto the signature below, copying a pair answer into
-//! the interpreter's heap before the foreign frame returns.
+//! the interpreter's heap at the copy-out, after the foreign frame
+//! returned.
 
 use crate::{
     Symbol,
@@ -190,8 +192,9 @@ fn pair_words(bytes: &[u8]) -> [ArgWord; 2] {
 /// One answered (pointer, length) pair as the C ABI spells it: the two
 /// GP words a two-field struct return rides. The callee owns the buffer
 /// the pair names and frees or reuses it, and the interpreter copies the
-/// bytes out of it inside the call's return staging, so no allocator
-/// crosses the boundary in either direction.
+/// bytes out of it at the copy-out, which runs after the callee returned,
+/// so the buffer must stay live that long and no allocator crosses the
+/// boundary in either direction.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Pair {
@@ -212,9 +215,11 @@ impl Pair {
         if self.ptr == 0 || self.len > MAX_ANSWER_BYTES {
             return Err(MarshalError::Pair { len: self.len });
         }
-        // SAFETY: the callee's contract answers a pair describing a live
-        // buffer of `len` bytes through the call's return staging, which
-        // is exactly this copy.
+        // SAFETY: the callee's contract answers a pair describing `len`
+        // bytes of buffer that stays live at this copy-out, which runs
+        // after the callee returned; a callee that answers dead storage
+        // (its own stack frame) reads garbage here and no check can
+        // detect it.
         let bytes = unsafe { core::slice::from_raw_parts(self.ptr as *const u8, self.len) };
         Ok(bytes.to_vec())
     }

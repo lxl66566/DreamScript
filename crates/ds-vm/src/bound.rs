@@ -140,7 +140,7 @@ pub fn marshal_ret(ret: BoundRet) -> Ret {
 
 /// The frame word a foreign answer boxes into: a scalar word its own
 /// kind, a pair answer a fresh object on the running fiber's store under
-/// the calling frame's claim (the callee's buffer was copied out before
+/// the calling frame's claim (the callee's buffer was copied out after
 /// the foreign frame returned, so the interpreter heap object is the
 /// answer's only owner), and the unit answer the canonical unit word (one
 /// I64 word, the `()` value's own spelling — the call site's unit-typed

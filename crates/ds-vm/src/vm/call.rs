@@ -479,8 +479,9 @@ pub(super) fn check_bound_overlay(area: usize) -> Result<(), Trap> {
 /// one key word (the value's one field slot), and a `string`/`bytes`
 /// answer a fresh object on the running fiber's store under the calling
 /// frame's claim (the pair's bytes were copied out of the callee's buffer
-/// before the foreign frame returned, so the callee's allocation never
-/// crosses into the heap and the answer is nobody else's). A blocking
+/// at the copy-out, which runs after the foreign frame returned, so the
+/// callee's allocation never crosses into the heap and the answer is
+/// nobody else's). A blocking
 /// call pins the calling fiber for its whole duration — no preemption
 /// point exists inside the C call — and a foreign abort kills the process
 /// (panic=abort, the VM never unwinding through a foreign frame).

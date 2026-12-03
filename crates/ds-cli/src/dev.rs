@@ -664,7 +664,7 @@ impl DevSession {
             [Value::Tag(tag), ..] if *tag == PLATFORM_NONE => println!("none"),
             words => {
                 for value in words {
-                    run::print_value(value);
+                    run::print_value(&self.vm, value);
                 }
             },
         }

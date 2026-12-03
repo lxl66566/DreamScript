@@ -1,13 +1,13 @@
 ---
 id: a7-netfs-audit-clean
-description: "Lane a7 audit round: the world-op runtime face (epoll reactor, scheduler waits, park/cut machine) and the @std net/fs faces read and probe-verified clean; records the probe round names and the residual unprobed surface"
+description: "Lane a7 audit: the world-op runtime face and the @std net/fs faces read and probe-verified clean; records the probe names and the residual unprobed surface"
 status: done
 priority: 2
 type: task
 tags: [audit, net, fs, executor]
 assignee: lane-a7
 created_at: 2026-12-03T04:25:30.033995034Z
-updated_at: 2026-12-03T04:25:30.033995034Z
+updated_at: 2026-12-03T06:33:00.035901103Z
 done_at: 2026-12-03T04:25:30.033995034Z
 ---
 Read-audit of the world-op runtime face at main 53c32a7d (lane a7, 2026-12-03), full matrix clean; no defect card is owed from this round. Reading verdicts: `crates/ds-vm/src/reactor.rs` (packed 12-byte epoll_event spelling, EEXIST same-token re-aim tolerance, ENOENT/EBADF-tolerant deregister, EINTR empty answer, multi-event batch token precision), `crates/ds-vm/src/sched.rs` (re-armed staleness judged by the row's recorded deadline, tokens never reused), `crates/ds-vm/src/vm/wait.rs` (a poll failure fails standing IO waits with the refusal span while timer-only waits stay paid, the close seam's wake gate, the bridge twin completion gate), `crates/ds-vm/src/net.rs` + `net/conn.rs` + `net/raw.rs` (NetClass mapping, try_recv/try_send partial drain, staged connect key migration, Listeners table), `crates/ds-vm/src/fsys.rs` + `native/io.rs` (monotonic idempotent-close Files table, six-class io mapping with the io_other fold, refusal-style 1 MiB read cap, negative offset/length guards), `crates/ds-vm/src/vm/race.rs` (deadline door raising the nursery cancel, cut at the park, resolve per the outcome), and the reference class tables match the implementation.

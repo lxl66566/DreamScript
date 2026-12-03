@@ -757,7 +757,7 @@ fn resolve_and_drive(
                     EntryVerdict::Int => {
                         if print_result {
                             for value in answer.as_slice() {
-                                print_value(value);
+                                print_value(&prepared.vm, value);
                             }
                         }
                         // the declared int answer is the exit code, a
@@ -785,7 +785,7 @@ fn resolve_and_drive(
                         _ => {
                             if print_result {
                                 for value in answer.as_slice() {
-                                    print_value(value);
+                                    print_value(&prepared.vm, value);
                                 }
                             }
                             Ok(ExitCode::SUCCESS)
@@ -1158,15 +1158,21 @@ pub(crate) fn print_error_trace(vm: &Vm) {
     }
 }
 
-/// Prints one answer word to stdout; a heap reference prints as its
-/// object-table index (the object kind is a VM concern).
-pub(crate) fn print_value(value: &Value) {
+/// Prints one answer word to stdout; a string reference prints its text the
+/// way interpolation encodes it, and every other heap reference prints as its
+/// object-table index.
+pub(crate) fn print_value(vm: &Vm, value: &Value) {
     match value {
         Value::I64(v) => println!("{v}"),
         Value::F64(v) => println!("{v:?}"),
         Value::Bool(v) => println!("{v}"),
         Value::Tag(v) => println!("{v}"),
-        Value::Ref(v) => println!("<object {}>", v.id()),
+        // the string kind is the one heap face with a print; bytes, list, map,
+        // chan, cell and arena objects keep their index
+        Value::Ref(v) => match vm.objects_of(*v).str_at(v.id()) {
+            Ok(text) => println!("{text}"),
+            Err(_) => println!("<object {}>", v.id()),
+        },
         // the arena word never reaches a print: the placement proof
         // keeps it inside its own expression; keep the arm honest
         Value::Arena(_) => println!("<arena>"),

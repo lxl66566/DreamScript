@@ -248,7 +248,8 @@ fn a_unit_return_lowers_to_the_absent_word() {
 
 /// A string return lowers onto the pair encoding: the pool constant
 /// spells the return `Str`, the VM copying the callee's bytes into a
-/// fresh interpreter string before the foreign frame returns.
+/// fresh interpreter string at the copy-out, after the foreign frame
+/// returned.
 #[test]
 fn a_string_return_lowers_to_the_pair_encoding() {
     let source = concat!(

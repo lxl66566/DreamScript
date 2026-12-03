@@ -632,7 +632,7 @@ impl Session {
                         // the inert unit word).
                         if let Some(ret) = main_return(analyzed, universe) {
                             if ret != "()" {
-                                print_result(span);
+                                print_result(&self.vm, span);
                                 run::print_error_trace(&self.vm);
                             }
                             println!(": {ret}");
@@ -1453,7 +1453,7 @@ pub(crate) fn focus(diag: &Diagnostic) -> (u32, u32, u32) {
 /// both riding the span's head word; everything else prints one line per
 /// word exactly like `ds run`, so a multi-word answer never truncates to
 /// its head word.
-fn print_result(span: &FrameAnswer) {
+fn print_result(vm: &Vm, span: &FrameAnswer) {
     match span.as_slice() {
         [Value::Tag(tag), ..] if native::is_io_class(*tag) => {
             println!("halted on an unhandled io failure");
@@ -1470,7 +1470,7 @@ fn print_result(span: &FrameAnswer) {
         [Value::Tag(tag), ..] if *tag == native::PLATFORM_NONE => println!("none"),
         words => {
             for value in words {
-                run::print_value(value);
+                run::print_value(vm, value);
             }
         },
     }

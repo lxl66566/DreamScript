@@ -140,10 +140,12 @@ pub enum BoundRet {
     /// The f64 floating word, `float`'s.
     Float,
     /// The callee's (pointer, length) GP pair over UTF-8 bytes, copied
-    /// into the interpreter's heap before the foreign frame returns.
+    /// into the interpreter's heap at the copy-out, after the foreign
+    /// frame returned.
     Str,
     /// The callee's (pointer, length) GP pair over a byte buffer, copied
-    /// into the interpreter's heap before the foreign frame returns.
+    /// into the interpreter's heap at the copy-out, after the foreign
+    /// frame returned.
     Bytes,
 }
 

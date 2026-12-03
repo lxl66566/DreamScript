@@ -10,17 +10,24 @@
 //! The marshaling face: a `string`/`bytes` parameter as its call-scoped
 //! (pointer, length) word pair, a `string`/`bytes` return as the pair
 //! the callee answers (the interpreter copies the bytes out of the
-//! callee's buffer before the foreign frame returns, so the buffer stays
-//! the callee's and a repeated answer may reuse it), a unit return as
-//! the absent word — the face the language side consumes, the lowering
-//! seam admitting the pair and unit-return shapes and the VM stage
-//! marshaling each staged word per its own kind onto it, a signature past
-//! the fast-path word boundary riding libffi's CIF path. Its ABI
-//! contract clauses, holding from the first bound library: a bound
+//! callee's buffer at the copy-out, which runs after the callee returned,
+//! so the buffer must stay live that long and a repeated answer may reuse
+//! it), a unit return as the absent word — the face the language side
+//! consumes, the lowering seam admitting the pair and unit-return shapes
+//! and the VM stage marshaling each staged word per its own kind onto it,
+//! a signature past the fast-path word boundary riding libffi's CIF path.
+//! Its ABI contract clauses, holding from the first bound library: a bound
 //! extern means panic=abort (a foreign panic cannot unwind through the
 //! interpreter), and a blocking foreign call pins its fiber
 //! (cancellation is observed only at VM re-entry). Deinit-carrying
 //! handles are outside this face.
+//!
+//! A pair answer names a buffer the interpreter reads after the callee has
+//! returned, so the buffer must outlive the call: a callee answering a
+//! pointer into its own stack frame hands the copy-out dead memory and the
+//! answer arrives as silent garbage with no trap possible — the FFI return
+//! protocol cannot see the callee's storage class, so this is a callee bug
+//! the face documents rather than guards.
 
 mod exports;
 mod marshal;

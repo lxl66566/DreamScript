@@ -472,7 +472,7 @@ fn a_unit_return_answers_the_unit_word() {
 }
 
 /// A pair answer boxes into a fresh interpreter object: the callee's
-/// string pair is copied out before the foreign frame returns, and the
+/// string pair is copied out after the foreign frame returns, and the
 /// answer word names the string the running fiber's store minted under
 /// the calling frame's claim.
 #[test]

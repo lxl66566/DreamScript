@@ -1,12 +1,13 @@
 ---
 id: a6-pair-answer-stack-pointer-doc-seam
 description: The pair answer's copy-out runs after the foreign frame returns; the doc's 'before the frame returns' claim is false, a stack-pointed answer reads dead bytes
-status: open
+status: done
 priority: 3
 type: task
 tags: [ffi, marshaling]
 created_at: 2026-12-02T23:08:32.740771314Z
-updated_at: 2026-12-02T23:08:32.740771314Z
+updated_at: 2026-12-03T06:33:00.035901103Z
+done_at: 2026-12-03T06:33:00.035901103Z
 ---
 ## Current state (tip f76de7b2)
 
@@ -20,6 +21,6 @@ Scratch repro: /root/programs/DreamScript-wt/audit-ffi-scratch pkgs/probe_dbg, `
 
 crates/ds-ffi/src/lib.rs (the marshal-face paragraph's "before the foreign frame returns") vs crates/ds-ffi/src/marshal.rs `Pair::copy_out` (the copy runs after return). Returning automatic storage is already UB in C, so no guard is possible at the face; the seam is the doc claiming a phase the FFI return protocol cannot deliver.
 
-## Next slice
+## Landed 2026-12-03 (lane/practice)
 
-Reword the lib.rs/marshal.rs/bound.rs contract to the deliverable one — "the callee's buffer must live at the copy-out, which runs after the callee returned" — and add one paragraph naming the stack-pointer answer as silent garbage (callee bug, no trap possible), so the face's contract sentences match what the two dispatch tiers do.
+Reworded the contract to the deliverable truth — the callee's buffer must live at the copy-out, which runs after the callee returned — at every doc site carrying the false "before the foreign frame returns" phase: crates/ds-ffi/src/lib.rs (the marshal-face paragraph plus a new paragraph naming the stack-returned pair silent garbage with no trap possible), crates/ds-ffi/src/marshal.rs (module header, `Pair` doc, the `copy_out` SAFETY comment), crates/ds-vm/src/bound.rs (`answer_value`), crates/ds-vm/src/vm/call.rs (`invoke_bound`), crates/ds-abi/src/layout.rs (`BoundRet::Str`/`Bytes`), and the two test headers (crates/ds-vm/tests/bound_dispatch.rs, crates/ds-lower/tests/bound_extern_refusals.rs). Comments only, no behavior change; the copy-out's actual timing (post-return) is unchanged.

@@ -46,10 +46,13 @@ sdir="$here/startup"
 # Per-invocation timeout guard: `timeout` when the platform has it
 # (GNU coreutils ships it on the Linux runners and Git-for-Windows),
 # else a passthrough — a hung interpreter then fails the invocation
-# itself instead of wedging a bench round.
+# itself instead of wedging a bench round. `-k` follows the SIGTERM
+# with a SIGKILL grace, since a parked ds interpreter outlives SIGTERM
+# and would otherwise hold the round open forever.
 TIMEOUT_SECS=600
+TIMEOUT_GRACE_SECS=10
 if command -v timeout >/dev/null 2>&1; then
-    TIMEOUT() { timeout "$TIMEOUT_SECS" "$@"; }
+    TIMEOUT() { timeout -k "$TIMEOUT_GRACE_SECS" "$TIMEOUT_SECS" "$@"; }
 else
     TIMEOUT() { "$@"; }
 fi

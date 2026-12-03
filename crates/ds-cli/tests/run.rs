@@ -266,6 +266,23 @@ fn run_executes_main_and_named_entries() {
     fs::remove_file(&path).expect("temp dsmod removes");
 }
 
+/// A string answer is a heap reference, and the answer switch renders its
+/// text the way interpolation encodes it: the seam reads the reference's heap
+/// kind, never printing the object-table index.
+#[test]
+fn a_string_answer_prints_its_text() {
+    let path = env::temp_dir().join(format!("ds-cli-run-string-{}.ds", std::process::id()));
+    fs::write(&path, "fn main() -> string {\n  \"héllo-result\"\n}\n").expect("the source writes");
+    let (ok, out, err) = ds_run(&[
+        "run",
+        "--print-result",
+        path.to_str().expect("temp path is UTF-8"),
+    ]);
+    fs::remove_file(&path).expect("temp source removes");
+    assert!(ok, "a string answer runs clean (stderr: {err})");
+    assert_eq!(out, "héllo-result\n");
+}
+
 #[test]
 fn a_trap_prints_the_backtrace_summary() {
     let path = temp_module("trap", &write(&divide_by_zero_module()));

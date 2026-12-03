@@ -3,11 +3,11 @@ id: workspace-verification-1
 description: The full CI gate matrix verified green on the fixed lane tip; the 4 dsi_surface 120s timeouts are host-environmental, reproduced identically on pristine main
 status: done
 priority: 2
-type: audit
+type: task
 tags: [M7, ci, verification]
 assignee: lane-wv
 created_at: 2026-12-03T04:22:00.000000000Z
-updated_at: 2026-12-03T04:22:00.000000000Z
+updated_at: 2026-12-03T06:33:00.035901103Z
 done_at: 2026-12-03T04:22:00.000000000Z
 ---
 Full gate matrix on the lane tip (base f51e9935 plus the comment-refs fix, worktree /root/programs/DreamScript-wt/wv): comment-refs `python3 tools/check_comment_refs.py` exit 0 (tier 1 zero hits, landed 68/68, retired 161/162, all other tier-2 budgets ok; `--self-test` exit 0); `cargo fmt --all --check` exit 0; `cargo +stable clippy --workspace --all-targets --all-features -j 4 -- -D warnings` exit 0; `cargo doc --workspace --no-deps` with `RUSTDOCFLAGS=-D warnings` exit 0; ds fmt gate `target/debug/ds fmt --check` over the CI pathspecs (`examples/*.ds` `benchmarks/*.ds` `conformance/*.ds`) exit 0, 129 files unchanged; `cargo nextest run -p ds-rt` 33/33 passed; workspace suite `cargo nextest run --workspace --all-features --no-fail-fast -j 4` 3924 tests: 3920 passed, 1 skipped (nextest platform skip, same as the prior partial run), 0 real failures, only the 4 known dsi_surface 120s timeouts. Identity/tombstone/run_cache/package/drift gates rode green inside the suite, including `ambient_dsmod::tests::the_artifact_matches_a_fresh_generation` and `std_dsmod::tests::the_artifact_matches_a_fresh_generation`, so the checked-in dsmod artifacts stayed fresh after the comment edits and no reseat ran.
