@@ -18,6 +18,10 @@ The multi-package corpus beside the single-file files: one directory per fixture
 | real_library | the real-program corpus slice 2's tested library package: the strkit text-metrics members (wrap, levenshtein, slugify, title_case, word_freq) with no `fn main` of their own, the tests directory asserting each member under `ds test` — the runner's list and pass output pinned in `crates/ds-cli/tests/conformance.rs`, the fixture gating through the check leg here |
 | replay_refusals | item 180 slice 2's typed replay refusal classes: a member import seeds every generic body the member declares, and each replay names its typed door — the body calling a fn of the producer's other member refuses naming the unbound declaration (DS4025), the body carrying a comptime per-instance expansion refuses (DS4026), and the body binding a struct of the producer's other member refuses naming the atom (DS4027); the affirmative surface (the shapes that re-instantiate and run) is pinned in the ds-cli package suite |
 
+## Library staging
+
+The library-shaped corpus file stages under `library/` beside its own `ds.pkg` manifest (`name = "corpus_library"`): its top-level `const` and `extern` declarations are library items, not script statements, so the beside-a-manifest signal reads it library for every verb — `ds check` answers the header's staged leftovers (printed, never fatal), `ds fmt` formats the library grammar, and the bare-file entry reading never applies in its home (a bare copy refuses DS1015, the script statements beside the file's declared `main`). The single-file gates resolve it through `conformance/library/`; the CI ds-fmt job's git pathspecs pick the nested file up beside the package corpora.
+
 ## File list
 
 | File | Archive catalog | Run-binding milestone | Content |

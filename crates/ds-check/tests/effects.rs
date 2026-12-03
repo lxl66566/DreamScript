@@ -257,7 +257,7 @@ fn corpus_computes_rows_without_panicking() {
         "generics_coherent_traits.ds",
         "linearity_modes_rc.ds",
         "effects_nursery.ds",
-        "syntax_ts_heart.ds",
+        "library/syntax_ts_heart.ds",
         "modules_hash_core.ds",
     ] {
         let effects = corpus(name);

@@ -186,3 +186,60 @@ fn a_file_without_statements_folds_nothing() {
         "no synthesis happened"
     );
 }
+
+/// The synthesized `main` local of one script, with its body block.
+fn synth_main_parts(ast: &Ast) -> (&ds_parse::LocalDecl, &ds_parse::BlockExpr) {
+    let local = ast
+        .blocks
+        .iter()
+        .flat_map(|b| b.items.iter())
+        .find_map(|item| match &item.kind {
+            ItemKind::Local(local) => matches!(&local.pat, Pattern::Binding { name, .. }
+                if name.name == "main")
+            .then_some(local),
+            _ => None,
+        })
+        .expect("the fold synthesizes a main binding");
+    let Expr::Lambda { body, .. } = &local.init else {
+        panic!("the synthesized main binds a lambda");
+    };
+    let Expr::Block(block) = body.as_ref() else {
+        panic!("the lambda body is a block");
+    };
+    (local, block)
+}
+
+#[test]
+fn the_folded_body_names_the_statements_it_folds() {
+    // The body block's span is the fold's own extent — the first
+    // statement's start through the last statement's end, separator
+    // blocks included — so every span-sliced consumer (the scope walk's
+    // frames, the editor's containment tests) contains the folded
+    // region. The pattern and lambda keep their empty sentinels: the
+    // fold's detection identity, and the alias guard of the tables
+    // keyed by binder and expression spans.
+    let ast = script("const alpha = 1\n## mid\nconst beta = alpha\n");
+    let (local, block) = synth_main_parts(&ast);
+    let stmts: Vec<_> = block.stmts.iter().map(|s| s.span).collect();
+    assert_eq!(stmts.len(), 2, "both statements folded");
+    let Pattern::Binding { span: pat_span, .. } = &local.pat else {
+        panic!("the synthesized binder is a plain binding");
+    };
+    let Expr::Lambda {
+        span: lambda_span, ..
+    } = &local.init
+    else {
+        panic!("the synthesized main binds a lambda");
+    };
+    assert!(pat_span.is_empty(), "the pattern stays the sentinel");
+    assert!(lambda_span.is_empty(), "the lambda stays the sentinel");
+    assert_eq!(block.span, local.span, "the fold's extent, twice");
+    assert_eq!(block.span.start, stmts[0].start);
+    assert_eq!(block.span.end, stmts[1].end);
+    assert!(
+        stmts
+            .iter()
+            .all(|s| block.span.start <= s.start && s.end <= block.span.end),
+        "every folded statement sits inside the body's span"
+    );
+}

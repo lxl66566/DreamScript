@@ -377,3 +377,56 @@ fn a_local_shadows_an_ambient_value_declaration() {
     assert_eq!(ambs.len(), 1, "{:?}", names(&entries));
     assert_eq!(ambs[0].kind, ScopeKind::Param);
 }
+
+/// A bare script's fold: the synthesized body block's frame holds the
+/// folded top-level bindings, and its span names the statements it
+/// folded — so the position slice answers the script's own names inside
+/// the folded body, under the same sequential visible-from rule and the
+/// same ordering as any written body.
+#[test]
+fn a_bare_script_s_folded_body_answers_its_own_top_level_names() {
+    let source = "const alpha = 1\nconst beta = alpha + 1\nbeta\n";
+    let mut files = Files::new();
+    let entry = files.add_source("m.ds", source);
+    let ast = ds_parse::parse_script(&files, entry)
+        .unwrap_or_else(|diags| panic!("the entry parses: {diags:?}"));
+    let package = package_for_entry(&ast);
+    let frames = scope_frames(&ast, &package);
+    // The fold's body frame carries the fold's extent; the folded
+    // region's positions sit inside it.
+    let body = frames
+        .iter()
+        .find(|frame| frame.span.start == ast.span.start && !frame.bindings.is_empty())
+        .expect("the folded body's frame answers");
+    assert_eq!(body.span.end, at(source, "beta", 1, 4), "the fold's end");
+    // At the last statement's use: both folded bindings answer, in
+    // declaration order, ahead of them the fold's own `main`.
+    let entries = visible_at(&frames, &package, entry, at(source, "beta", 1, 1));
+    let tail_names = names(&entries);
+    let idx = |name: &str| {
+        tail_names
+            .iter()
+            .position(|got| *got == name)
+            .unwrap_or_else(|| panic!("`{name}` answers: {tail_names:?}"))
+    };
+    assert!(idx("main") < idx("alpha"), "{tail_names:?}");
+    assert!(idx("alpha") < idx("beta"), "{tail_names:?}");
+    assert_eq!(entries[idx("alpha")].kind, ScopeKind::Let);
+    assert_eq!(entries[idx("beta")].kind, ScopeKind::Let);
+    // Inside the second statement's initializer the sequential rule
+    // holds through the fold: `alpha` answers, `beta` does not yet.
+    let entries = visible_at(&frames, &package, entry, at(source, "+ 1", 0, 2));
+    let mid = names(&entries);
+    assert!(mid.contains(&"alpha"), "{mid:?}");
+    assert!(!mid.contains(&"beta"), "{mid:?}");
+}
+
+/// A fresh package registered with the entry reading's tree: the walk's
+/// arm member-test rule reads the same package tables the resolver
+/// fills for the synthesized `main`'s file.
+fn package_for_entry(ast: &ds_parse::Ast) -> Package {
+    let mut package = Package::new();
+    let diags = package.add_file(ast);
+    assert!(diags.is_empty(), "unexpected collect diags: {diags:?}");
+    package
+}

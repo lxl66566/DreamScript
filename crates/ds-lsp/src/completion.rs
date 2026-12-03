@@ -167,12 +167,13 @@ pub(crate) fn branch_exprs<'a>(
                         && let Expr::Block(body) = &**body
                     {
                         // The entry reading's synthesized binding carries
-                        // a lambda and body whose spans are empty (the
-                        // positions no real node owns, so later passes'
-                        // span-keyed tables cannot alias them), so the
-                        // init's own span covers no cursor. The folded
-                        // statements' spans are real, and the branch
-                        // descends exactly the one the cursor sits in; a
+                        // a lambda whose span is empty (the position no
+                        // real node owns, so later passes' span-keyed
+                        // tables cannot alias it), so the init's own span
+                        // covers no cursor past the fold's first byte.
+                        // The body block names the statements it folded,
+                        // and their own spans are real; the branch
+                        // descends exactly the one the cursor sits in. A
                         // written lambda's statements live inside its own
                         // span, so this arm answers nothing for them.
                         branch_block(body, file, at, &covers, visit);

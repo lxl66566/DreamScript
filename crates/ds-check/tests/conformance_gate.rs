@@ -943,7 +943,10 @@ fn affine_diagnostics_stay_in_reject_or_later_milestone_items() {
         ("../../conformance/effects_nursery.ds", SWEEP_AMBIENT),
         ("../../conformance/lists_surface.ds", LISTS_AMBIENT),
         ("../../conformance/tuples_surface.ds", TUPLES_AMBIENT),
-        ("../../conformance/syntax_ts_heart.ds", SWEEP_AMBIENT),
+        (
+            "../../conformance/library/syntax_ts_heart.ds",
+            SWEEP_AMBIENT,
+        ),
         (
             "../../conformance/generics_coherent_traits.ds",
             GENERICS_AMBIENT,
@@ -1478,19 +1481,26 @@ fn tag_resolution_items_check_with_the_directed_refusals() {
 /// since `item_stages` zips positionally and the stage ids are only
 /// names. An item-id keeps the declared identifier (either hyphen or
 /// underscore spelling); items declaring no name (impls, imports) carry
-/// descriptive slugs and check nothing here.
+/// descriptive slugs and check nothing here. The sweep covers the flat
+/// corpus and the library staging beside it.
 #[test]
 fn every_corpus_header_aligns_with_its_items() {
     let dir = ds_corpus_path::dir();
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("the corpus directory lists")
-        .filter_map(|entry| {
-            let path = entry.expect("the entry reads").path();
-            path.extension()
-                .is_some_and(|ext| ext == "ds")
-                .then_some(path)
-        })
-        .collect();
+    // the manifest-staged library files share the single-file header
+    // grammar and ride this sweep; packages/ stages through its own gate
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for root in [dir.clone(), dir.join("library")] {
+        paths.extend(
+            std::fs::read_dir(&root)
+                .unwrap_or_else(|error| panic!("{} lists: {error}", root.display()))
+                .filter_map(|entry| {
+                    let path = entry.expect("the entry reads").path();
+                    path.extension()
+                        .is_some_and(|ext| ext == "ds")
+                        .then_some(path)
+                }),
+        );
+    }
     paths.sort();
     assert!(!paths.is_empty(), "the corpus directory holds files");
     for path in &paths {

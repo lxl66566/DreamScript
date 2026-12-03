@@ -508,3 +508,71 @@ fn snippets_stay_out_of_member_and_type_positions() {
     let broken = open(&mut session, "b.ds", "const broken = missing.fn\n");
     no_snippets(&session.completion(broken, 0, 24).expect("the pass runs"));
 }
+
+/// Completion inside a bare script's folded body answers the script's
+/// own top-level bindings: the fold's body block names the statements
+/// it folded, so the span-sliced scope walk's frame contains the
+/// positions inside it. The entry reading is the bare file's own — no
+/// manifest beside — and the ambient still composes.
+#[test]
+fn completion_inside_a_bare_script_answers_the_folded_names() {
+    let mut session = Session::new();
+    let file = open_bare(
+        &mut session,
+        "fold.ds",
+        concat!(
+            "const alpha = 1\n",
+            "const beta = alpha + 1\n",
+            "println()\n",
+        ),
+    );
+    // The cursor sits in the last statement's argument list, behind no
+    // typed prefix: the plain scope answer, unranked.
+    let items = session.completion(file, 2, 8).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    let idx = |name: &str| {
+        labels
+            .iter()
+            .position(|got| *got == name)
+            .unwrap_or_else(|| panic!("`{name}` answers: {labels:?}"))
+    };
+    // The ambient, the fold's own `main`, then the folded bindings in
+    // their source order.
+    assert!(idx("println") < idx("main"), "{labels:?}");
+    assert!(idx("main") < idx("alpha"), "{labels:?}");
+    assert!(idx("alpha") < idx("beta"), "{labels:?}");
+    assert_eq!(
+        items[idx("alpha")].kind,
+        Some(tower_lsp::lsp_types::CompletionItemKind::VARIABLE)
+    );
+    assert_eq!(
+        items[idx("beta")].kind,
+        Some(tower_lsp::lsp_types::CompletionItemKind::VARIABLE)
+    );
+    // The fold's `main` answers through the package table, whose
+    // top-level bindings are constants.
+    assert_eq!(
+        items[idx("main")].kind,
+        Some(tower_lsp::lsp_types::CompletionItemKind::CONSTANT)
+    );
+}
+
+/// The same overlap shape beside the staged manifest keeps the package
+/// reading: the top-level binding stays a declaration, and a position
+/// inside a member fn's body answers it once, as the package's own.
+#[test]
+fn completion_beside_a_manifest_keeps_the_package_names() {
+    let mut session = Session::new();
+    let file = open(
+        &mut session,
+        "pkg.ds",
+        "const alpha = 1\nfn read() -> int {\n  alp\n}\n",
+    );
+    let items = session.completion(file, 2, 5).expect("the pass runs");
+    let alphas: Vec<_> = items.iter().filter(|item| item.label == "alpha").collect();
+    assert_eq!(alphas.len(), 1, "one `alpha` answers");
+    assert_eq!(
+        alphas[0].kind,
+        Some(tower_lsp::lsp_types::CompletionItemKind::CONSTANT)
+    );
+}

@@ -12,7 +12,7 @@
 #[path = "../build_inputs.rs"]
 mod build_inputs;
 
-use std::path::Path;
+use std::{fs, path::Path};
 
 /// Every watch spelling resolves, from the package root, to exactly
 /// the file or tree its root folds: the spelling and the input share
@@ -151,4 +151,95 @@ fn watch_spellings_and_keys_stay_pinned() {
         ),
         "../ds-check/src"
     );
+}
+
+/// The fold's content sensitivity: the emitted identity is this digest,
+/// so a lock-only or manifest-only byte edit must flip a fresh fold —
+/// a lock edit that left the fold standing would leave every baked
+/// dsmod header standing with it — while a generated dsmod's own bytes
+/// must not move it (derived data the drift gates pin, never a fold
+/// input). Staged in a temp workspace because the working tree's own
+/// fold moves with every edit the gates themselves make.
+#[test]
+fn a_lock_only_edit_flips_the_fresh_fold() {
+    let workspace = staged_workspace();
+    let manifest_dir = workspace.path().join("crates").join("ds-cli");
+    let fold = |manifest_dir: &Path| {
+        build_inputs::fold_build_id(manifest_dir).expect("the staged workspace folds")
+    };
+    let standing = fold(&manifest_dir);
+
+    let lock = workspace.path().join("Cargo.lock");
+    let lock_bytes = grew(&lock);
+    assert_ne!(
+        fold(&manifest_dir),
+        standing,
+        "a lock-only byte edit must flip a fresh fold; the identity tracks dependency bytes"
+    );
+    fs::write(&lock, lock_bytes).expect("restoring the staged lock");
+
+    let manifest = workspace
+        .path()
+        .join("crates")
+        .join("ds-parse")
+        .join("Cargo.toml");
+    let manifest_bytes = grew(&manifest);
+    assert_ne!(
+        fold(&manifest_dir),
+        standing,
+        "a manifest-only byte edit must flip a fresh fold; a feature flip recompiles different \
+         code with no source file touched"
+    );
+    fs::write(&manifest, manifest_bytes).expect("restoring the staged manifest");
+
+    let dsmod = workspace
+        .path()
+        .join("crates")
+        .join("ds-stdlib")
+        .join("src")
+        .join("std.dsmod");
+    let dsmod_bytes = grew(&dsmod);
+    assert_eq!(
+        fold(&manifest_dir),
+        standing,
+        "a generated dsmod's bytes must not fold the identity; the drift gates pin them"
+    );
+    fs::write(&dsmod, dsmod_bytes).expect("restoring the staged dsmod");
+}
+
+/// A minimal workspace the fold completes over: every Tree and File
+/// root present with one tiny file, every Required run-path source
+/// staged, the generated dsmods inside the ds-stdlib tree they ride.
+fn staged_workspace() -> tempfile::TempDir {
+    let workspace = tempfile::tempdir().expect("a temp dir");
+    let root = workspace.path();
+    fs::write(root.join("Cargo.lock"), "").expect("staging the lock");
+    for crate_name in build_inputs::BYTECODE_CRATES {
+        let package = root.join("crates").join(crate_name);
+        fs::create_dir_all(package.join("src")).expect("staging a crate tree");
+        fs::write(package.join("Cargo.toml"), "").expect("staging a manifest");
+        fs::write(package.join("src").join("lib.rs"), "").expect("staging a source");
+    }
+    let ds_cli = root.join("crates").join("ds-cli");
+    fs::create_dir_all(ds_cli.join("src")).expect("staging the run path");
+    for file in build_inputs::RUN_PATH_FILES {
+        fs::write(ds_cli.join("src").join(file), "").expect("staging a run-path source");
+    }
+    for artifact in build_inputs::GENERATED_ARTIFACTS {
+        let path = root.join("crates").join(artifact);
+        fs::create_dir_all(path.parent().expect("the artifact has a parent"))
+            .expect("staging an artifact dir");
+        fs::write(&path, "").expect("staging an artifact");
+    }
+    workspace
+}
+
+/// Appends one byte to the staged file and returns the bytes to
+/// restore it with, so the next leg starts from the standing fold.
+fn grew(path: &Path) -> Vec<u8> {
+    let bytes = fs::read(path).expect("reading a staged input");
+    let mut grown = bytes.clone();
+    grown.push(b'#');
+    fs::write(path, &grown).expect("writing a staged input");
+    bytes
 }

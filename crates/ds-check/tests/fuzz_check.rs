@@ -150,7 +150,7 @@ fn conformance_sources_never_panic() {
         "linearity_modes_rc.ds",
         "linearity_negative.ds",
         "modules_hash_core.ds",
-        "syntax_ts_heart.ds",
+        "library/syntax_ts_heart.ds",
         "types_hybrid.ds",
     ] {
         let path = format!("../../conformance/{name}");

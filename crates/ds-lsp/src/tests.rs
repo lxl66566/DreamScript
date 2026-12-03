@@ -62,6 +62,21 @@ fn open(session: &mut Session, path: &str, text: &str) -> FileId {
         .expect("the document opens")
 }
 
+/// The absolute path of one bare harness document: flat under the
+/// system tmp, where no `ds.pkg` sits beside, so the entry reading owns
+/// the file's answers — the reading the file's own run takes.
+pub(crate) fn bare_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("ds_lsp_bare-{}-{name}", std::process::id()))
+}
+
+/// Opens one bare (entry-reading) harness document.
+pub(crate) fn open_bare(session: &mut Session, name: &str, text: &str) -> FileId {
+    let uri = lsp::Url::parse("file:///tmp/ds_lsp_session.ds").expect("the test URI parses");
+    session
+        .open(&bare_path(name), uri, text)
+        .expect("the document opens")
+}
+
 /// One linked surface the provider tier serves: the `@lib` fixture's
 /// exported `pick`, spelled as its cached `.dsi` renders it.
 fn lib_surface() -> std::sync::Arc<LinkedSurface> {

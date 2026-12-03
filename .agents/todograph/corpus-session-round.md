@@ -7,7 +7,7 @@ type: task
 tags: [M7, conformance]
 assignee: lane-cc
 created_at: 2026-12-02T22:44:44.482848973Z
-updated_at: 2026-12-02T22:44:44.496932251Z
+updated_at: 2026-12-02T22:55:05.944545808Z
 done_at: 2026-12-02T22:44:44.496932251Z
 ---
 Landed (all fixtures fmt-canonical, goldens pinned from live runs, the ds-cli conformance target 36 -> 44 entries, base 6b9f4122):
@@ -27,3 +27,4 @@ Observations for follow-up (not this card's slices):
 - `ds fmt --check conformance/*.ds` trips over syntax_ts_heart.ds: fmt's script reading refuses DS1015 (top-level script statements beside the file's declared main) while the ds-parse conformance gate parses the file clean — the open check-entry-reading-parity card owns this overlap; until it lands, the CI ds-fmt job cannot run a bare-glob corpus check.
 - ds-cli::dsi_surface's four LSP tests time out at nextest's 120s on this box; verified reproducible on a pristine checkout (stash check), so pre-existing/environmental, not this round's diff.
 - Adjacent seam observed while probing (crate pins only read scalar fields through a claimed borrowed const alias, and the fixtures follow): reading a Ref-word field (a string field) through the alias after the fire traps "reference 0 names no heap object" (a later read after a len call) or answers the empty string (first read in an interpolation) — worth its own probe card if a program ever reads a Ref field through a borrowed box read.
+- Resolved (6a6df462, lane-sg): the fmt-gate overlap above landed corpus-side after the check-parity keying (98bcebc6) made it real — syntax_ts_heart.ds now stages under conformance/library/ beside its own ds.pkg (the fixtures/negative/entry precedent: the manifest pins the library reading for every verb), so the CI ds-fmt bare-glob gate exits 0 again (129 files unchanged); the file moved byte-identical (100% rename), check answers its 9 staged leftovers in place, and the header-discipline/affine/effects/fuzz/perf/README-completeness gates resolve it through conformance/library/; the conformance suite stays 44/44; packages/ was rejected as the home (its no-golden grammar forbids the header's bare `run` stages and its check leg pins reject-only noise)

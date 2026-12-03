@@ -65,6 +65,24 @@ fn assert_corpus_clean(file: &str, noise: usize) {
     );
 }
 
+/// One library-staged corpus file's documented noise, checked in place:
+/// the file sits under `conformance/library/` beside its own `ds.pkg`, so
+/// no staging copy is needed — the beside-a-manifest signal reads it
+/// library for every verb, and the assertions match `assert_corpus_clean`
+/// (exit 0, empty stdout, the staged leftovers count as the pin).
+fn assert_library_corpus_clean(rel: &str, noise: usize) {
+    let path = ds_corpus_path::resolve(rel);
+    let out = ds_check(&["check", path.to_str().expect("corpus path is UTF-8")]);
+    assert_eq!(out.status.code(), Some(0), "{rel}");
+    assert_eq!(out.stdout, [] as [u8; 0], "{rel}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(
+        stderr.matches("error[").count(),
+        noise,
+        "{rel}: staged leftovers changed: {stderr}"
+    );
+}
+
 /// The corpus acceptance: the corpus files check clean as-is, the stdlib
 /// ambient arriving as the package's first member. The documented noise
 /// per file, all confined to items the header stages away from
@@ -150,7 +168,11 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     assert_corpus_clean("real_native_binding.ds", 0);
     assert_corpus_clean("types_hybrid.ds", 0);
     assert_corpus_clean("generics_coherent_traits.ds", 2);
-    assert_corpus_clean("syntax_ts_heart.ds", 9);
+    // the syntax-stress fixture is library-shaped (its top-level const
+    // and externs are declarations, not script statements), so it stages
+    // under conformance/library/ beside its own ds.pkg and checks in
+    // place — the same beside-a-manifest reading every verb takes
+    assert_library_corpus_clean("../../conformance/library/syntax_ts_heart.ds", 9);
     assert_corpus_clean("linearity_modes_rc.ds", 9);
     assert_corpus_clean("effects_nursery.ds", 0);
     assert_corpus_clean("range_for.ds", 0);

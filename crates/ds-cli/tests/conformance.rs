@@ -676,9 +676,11 @@ fn the_float_surface_answers_the_family_and_the_ordering_pair() {
 }
 
 /// The corpus index's file list names every single-file corpus file
-/// and nothing else: the table's first column and `conformance/*.ds`
-/// are one set, so a corpus file without a row fails here instead of
-/// drifting silently, and a removed file leaves no stale row.
+/// and nothing else: the table's first column and the corpus's `.ds`
+/// files — the flat directory and the library staging beside it — are
+/// one set, so a corpus file without a row fails here instead of
+/// drifting silently, and a removed file leaves no stale row. The
+/// package fixtures own their gate's table above.
 #[test]
 fn the_readme_file_list_names_every_corpus_file() {
     let root = ds_corpus_path::dir();
@@ -692,14 +694,18 @@ fn the_readme_file_list_names_every_corpus_file() {
         .filter(|cell| Path::new(cell).extension().is_some_and(|ext| ext == "ds"))
         .map(str::to_owned)
         .collect();
-    let mut files: Vec<String> = fs::read_dir(&root)
-        .expect("the corpus directory reads")
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter_map(|path| {
-            (path.extension().is_some_and(|ext| ext == "ds"))
-                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
-        })
-        .collect();
+    let mut files: Vec<String> = Vec::new();
+    for dir in [root.clone(), root.join("library")] {
+        files.extend(
+            fs::read_dir(&dir)
+                .unwrap_or_else(|error| panic!("{} reads: {error}", dir.display()))
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter_map(|path| {
+                    (path.extension().is_some_and(|ext| ext == "ds"))
+                        .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+                }),
+        );
+    }
     rows.sort();
     files.sort();
     let unlisted: Vec<&String> = files.iter().filter(|file| !rows.contains(file)).collect();

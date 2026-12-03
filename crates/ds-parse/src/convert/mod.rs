@@ -473,13 +473,18 @@ impl Ctx {
     /// top-level statement, in source order, as the file's last item — the
     /// same shape a written `fn main { ... }` converts to, so every later
     /// pass sees one uniform entry function. The entry carries no written
-    /// return annotation; the checker gives the empty-span entry its
+    /// return annotation; the checker gives the synthesized entry its
     /// boundary return (`()` plus the ambient failure taxonomy), the union
     /// a top-level `?` splits against. A written `main` colliding with
-    /// the synthesis is a diagnostic; nothing is appended then. The
-    /// synthesized name carries an empty span at the first statement's
-    /// start: no other node owns an empty span, so the span-keyed tables
-    /// of later passes cannot alias it.
+    /// the synthesis is a diagnostic; nothing is appended then. The item
+    /// and the body block carry the fold's own extent — the first
+    /// statement's start through the last statement's end — so the
+    /// span-sliced consumers (the tooling scope walk's frames first among
+    /// them) contain the folded region. The binder's pattern and the
+    /// lambda keep empty spans at the fold's edges: no real node owns an
+    /// empty span, so the tables keyed by binder and expression spans
+    /// cannot alias a written node, and the empty pair is the fold's own
+    /// identity every reader of the synthesized shape tests.
     fn fold_script_main(&mut self, blocks: &mut [Block]) {
         let Some(first) = self.script_stmts.first().map(|s| s.span) else {
             return;
@@ -494,14 +499,15 @@ impl Ctx {
             );
             return;
         }
-        // Later passes key tables by span (expression types, binder facts,
-        // name resolutions), so every synthesized node needs a span no real
-        // node owns: real token spans are never empty, and the three
-        // synthesized positions are pairwise distinct (the statements are
-        // non-empty, so `first.start < last.end`).
+        // The pattern and the lambda keep empty spans: real token spans
+        // are never empty, so the tables keyed by binder and expression
+        // spans cannot alias a written node, and the empty pair is the
+        // fold's detection identity. The item and the body block carry
+        // the fold's real extent; a single-statement fold then aliases
+        // that statement's span, where the only exact-span table record
+        // (the block's expression type) equals the statement tail's own.
         let span = join(first, last);
         let head = Span::new(self.file, first.start, first.start);
-        let tail = Span::new(self.file, last.end, last.end);
         let stmts = std::mem::take(&mut self.script_stmts);
         let main = Item {
             span,
@@ -526,7 +532,7 @@ impl Ctx {
                     ret: None,
                     arrow: false,
                     body: Box::new(Expr::Block(BlockExpr {
-                        span: tail,
+                        span,
                         stmts,
                         trailing_trivia: Vec::new(),
                     })),

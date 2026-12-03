@@ -195,7 +195,7 @@ fn main() {
         ("effects_nursery.ds", SWEEP_AMBIENT),
         ("lists_surface.ds", LISTS_AMBIENT),
         ("tuples_surface.ds", TUPLES_AMBIENT),
-        ("syntax_ts_heart.ds", SWEEP_AMBIENT),
+        ("library/syntax_ts_heart.ds", SWEEP_AMBIENT),
         ("generics_coherent_traits.ds", GENERICS_AMBIENT),
         ("modules_hash_core.ds", SWEEP_AMBIENT),
         ("maps_surface.ds", MAPS_AMBIENT),
