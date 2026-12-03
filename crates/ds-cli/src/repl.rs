@@ -872,15 +872,9 @@ impl Failure {
     /// replay seam's typed refusals render their registered codes, and
     /// the package-level errors stay one line (the `ds run` rule).
     fn lower(error: &ds_lower::LowerError, files: &Files) -> Self {
-        if let Some(span) = error.span() {
-            let diagnostic =
-                Diagnostic::error(ds_diag::ErrorCode::LowerUnsupported, error.to_string())
-                    .with_primary(span, "outside the M3 lowering contract");
+        if let Some(diagnostic) = source::lower_diagnostic(error) {
             print!("{}", render::human(&diagnostic, files));
             println!("the line does not lower under the M3 contract");
-        } else if let Some(code) = error.code() {
-            let diagnostic = Diagnostic::error(code, error.to_string());
-            print!("{}", render::human(&diagnostic, files));
         } else {
             println!("{error}");
         }

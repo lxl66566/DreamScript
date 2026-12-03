@@ -355,9 +355,15 @@ pub(super) fn enter_member_site(
     } else {
         return Ok(());
     };
-    // the receiver reads as the body wrote it: a variable-written
-    // receiver keeps the ONE body whatever the walking entry's own
-    // instantiation solved for it
+    // The walking entry's own instantiation resolves the receiver's
+    // variables first: a per-shape body's member sites lower over the
+    // substituted receiver, so the body they enter keys that shape. A
+    // shared ONE body carries no substitution, so its site keeps the
+    // written variable and the ONE body.
+    let recv = match &ctx.subst {
+        Some(subst) => found.types.substitute(subst, recv, call_span)?,
+        None => recv,
+    };
     let universe = found.types.universe();
     let concrete = !crate::types::has_variables(universe, recv);
     let (index, planned) = if concrete {

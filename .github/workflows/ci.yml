@@ -166,3 +166,41 @@ jobs:
       - run: bash benchmarks/run.sh check
         env:
           DS_BIN: ${{ github.workspace }}/target/release/ds
+
+  vscode:
+    name: editors/vscode pnpm verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The paths filter reads the pull request's file list through the API on
+    # pull requests and git elsewhere, so the token needs both scopes.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+      # The extension sits outside the Cargo workspace, so its oxfmt/oxlint+
+      # eslint/tsc/vitest chain runs here alone. The filter gates this job's
+      # steps, never the workflow trigger: a trigger-level `paths` would skip
+      # every Rust job on a pull request that leaves `editors/vscode` alone.
+      - uses: dorny/paths-filter@v4
+        id: changes
+        with:
+          filters: |
+            vscode:
+              - 'editors/vscode/**'
+      # Pinned to the extension's `packageManager`: the lockfile records the
+      # same version, and `--frozen-lockfile` refuses a mismatch.
+      - uses: pnpm/action-setup@v4
+        if: steps.changes.outputs.vscode == 'true'
+        with:
+          version: 12.23.0
+      - uses: actions/setup-node@v4
+        if: steps.changes.outputs.vscode == 'true'
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+        if: steps.changes.outputs.vscode == 'true'
+        working-directory: editors/vscode
+      - run: pnpm verify
+        if: steps.changes.outputs.vscode == 'true'
+        working-directory: editors/vscode

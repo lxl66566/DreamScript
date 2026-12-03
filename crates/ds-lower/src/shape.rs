@@ -281,6 +281,13 @@ pub(crate) enum ShapeKey {
     /// so the callee's key rides the caller's key unshared — the ord
     /// seam's precedent one level out.
     CalleeShape(u64),
+    /// The precise member types one body-wide dispatch inside the body
+    /// resolves through its own type variable: the substituted
+    /// receiver's member atoms followed by each solved clause type's, as
+    /// atom ids. Same-shaped distinct atoms share a shape key and reach
+    /// different member or impl bodies, so the identities join the key
+    /// unshared — the ord seam's precedent.
+    DispatchAtoms(Vec<Vec<TypeId>>),
 }
 
 /// The key one union takes: each member's atom with its payload fields'
@@ -868,6 +875,17 @@ impl<'a> Shapes<'a> {
             },
             ShapeKey::CalleeShape(digest) => {
                 write!(out, "callee:{digest:016x}").expect("a String write");
+            },
+            ShapeKey::DispatchAtoms(groups) => {
+                out.push_str("atoms:");
+                for group in groups {
+                    out.push('[');
+                    for atom in group {
+                        self.render_atom(*atom, out);
+                        out.push(';');
+                    }
+                    out.push(']');
+                }
             },
             ShapeKey::Union(members) => {
                 out.push_str("union(");

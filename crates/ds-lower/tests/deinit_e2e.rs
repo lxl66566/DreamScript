@@ -27,7 +27,7 @@ const ATOMS: &str = concat!(
     "extern fn list_set[t] (xs: mut list[t], i: int, x: t) -> ()\n",
     "extern fn list_insert[t] (xs: mut list[t], i: int, x: t) -> ()\n",
     "struct map[k, v]\n",
-    "extern fn map_set[k, v] (m: mut map[k, v], key: k, value: v) -> ()\n",
+    "extern fn map_set[k, v] (m: mut map[k, v], key: k, value: v) -> map[k, v]\n",
     "extern fn println (msg: string) -> ()\n",
 );
 
@@ -140,6 +140,25 @@ fn refused(source: &str, needle: &str) {
     assert!(
         error.to_string().contains(needle),
         "the refusal names the seam: {error}"
+    );
+}
+
+/// One checker-refusal probe: the source must report the named
+/// diagnostic at the check, so the door refuses before any lowering.
+fn refused_at_check(source: &str, needle: &str) {
+    let mut files = Files::new();
+    let id = files.add_source("refusal_probe.ds", source);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let analyzed = analyze(&files, &asts);
+    let rendered = analyzed
+        .checked
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<String>();
+    assert!(
+        rendered.contains(needle),
+        "the probe refuses at the check naming the seam: {rendered}"
     );
 }
 
@@ -1555,47 +1574,46 @@ fn a_deinit_element_pushed_onto_a_list_fires_at_the_lists_death() {
 }
 
 /// The remaining collection element doors refuse their own seams today:
-/// the map's value, the map's one-word key, and the iteration binder —
-/// each naming the retention that owns counts, never claims. The list
-/// doors lifted with the per-element side row (the fired pins above).
+/// a temporary probe of the map's removal (a pure borrow, so a live claim
+/// on the probe word has no drop position at the call) and the iteration
+/// binder at the lowering, the subscript store at the check — a
+/// claim-carrying collection binding is not a copyable place root, so the
+/// store never reaches its element seam. The per-side rows lifted every
+/// store door (the fired pins above: the list's elements, the map's
+/// values and keys, the arena's slots).
 #[test]
 fn a_deinit_element_refuses_at_every_collection_door() {
-    for (body, needle) in [
-        (
-            concat!(
-                "fn main() -> int {\n",
-                "  var m = map[string, res]()\n",
-                "  const r = res { id: 3 }\n",
-                "  m.map_set(\"k\", r)\n",
-                "  0\n",
-                "}\n",
-            ),
-            "a deinit-carrying element's hook has no claim inside the collection's edge retention",
-        ),
-        (
-            concat!(
-                "fn main() -> int {\n",
-                "  var m = map[res, int]()\n",
-                "  const r = res { id: 3 }\n",
-                "  m.map_set(r, 1)\n",
-                "  0\n",
-                "}\n",
-            ),
-            "a deinit-carrying argument",
-        ),
-        (
-            concat!(
-                "fn main() -> int {\n",
-                "  const xs = list[res]()\n",
-                "  for x in xs { println(\"${x.id}\") }\n",
-                "  0\n",
-                "}\n",
-            ),
-            "the iteration binder would own a claim the list's edge retention cannot honor",
-        ),
-    ] {
-        refused(&source(body), needle);
-    }
+    refused(
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, int]()\n",
+            "  map_remove(m, res { id: 3 })\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying argument",
+    );
+    refused(
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  const xs = list[res]()\n",
+            "  for x in xs { println(\"${x.id}\") }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "the iteration binder would own a claim the list's edge retention cannot honor",
+    );
+    refused_at_check(
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(res { id: 1 })\n",
+            "  xs[0] = res { id: 2 }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a place path needs a copyable root",
+    );
 }
 
 /// The just-inside of the native-argument refusal: a trait dispatch
@@ -3985,6 +4003,41 @@ const LIST_PINS: &str = concat!(
     "extern fn list_concat[t] (a: list[t], b: list[t]) -> list[t]\n",
 );
 
+/// The map value row's doors: the pins below run the replaced row, the
+/// removal door, the death cascade, and the copy door end to end; the
+/// extra map surface these pins read declares beside the shared
+/// preamble's map store.
+const MAP_PINS: &str = concat!(
+    "extern fn map_len[k, v] (m: map[k, v]) -> int\n",
+    "extern fn map_remove[k, v] (m: mut map[k, v], key: k) -> map[k, v]\n",
+    "extern fn map_entries[k, v] (m: map[k, v]) -> list[(k, v)]\n",
+    "extern fn list_len[t] (xs: list[t]) -> int\n",
+);
+
+/// The arena element's doors: the pins below run the insert's slot row,
+/// the removal door, the slot reuse, the death cascade, and the copy-out
+/// refusal end to end; the extra arena surface these pins read declares
+/// beside the shared preamble's stores.
+const ARENA_PINS: &str = concat!(
+    "struct arena[t]\n",
+    "extern fn arena_insert[t] (a: mut arena[t], x: t) -> int\n",
+    "extern fn arena_remove[t] (a: mut arena[t], h: int) -> ()\n",
+    "extern fn arena_at[t] (a: mut arena[t], h: int) -> t\n",
+    "extern fn coll_len[t] (xs: t) -> int\n",
+);
+
+/// The map pins' source: the shared preamble, the extra map surface, and
+/// one body.
+fn map_source(body: &str) -> String {
+    format!("{ATOMS}{RES}{MAP_PINS}{body}")
+}
+
+/// The arena pins' source: the shared preamble, the extra arena surface,
+/// and one body.
+fn arena_source(body: &str) -> String {
+    format!("{ATOMS}{RES}{ARENA_PINS}{body}")
+}
+
 /// The list pins' source: the shared preamble, the extra list surface,
 /// and one body.
 fn list_source(body: &str) -> String {
@@ -4246,6 +4299,472 @@ fn a_claimed_list_refuses_the_tail_copy() {
     let (vm, got) = run_source("deinit_list_tail_copy", &source);
     let Err(trap) = got else {
         panic!("the claimed list's tail copy refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    let _ = vm;
+}
+
+/// The map value row's base door: a bound value's claim spends at the
+/// store, its fact arms the row, and the map's own death fires the hook
+/// once while the row's words are still alive (the binding's scope end
+/// fires nothing beside it).
+#[test]
+fn a_deinit_value_stored_into_a_map_fires_at_the_maps_death() {
+    acceptance(
+        "deinit_map_set",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[string, res]()\n",
+            "  const r = res { id: 3 }\n",
+            "  map_set(m, \"a\", r)\n",
+            "  println(\"stored\")\n",
+            "  const n = map_len(m)\n",
+            "  println(\"kept ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"stored\ndying 3\nkept 1\n",
+    );
+}
+
+/// A store onto a live row fires the displaced value's hook once at the
+/// boundary — before the incoming words arm — and the map's death fires
+/// the survivor alone.
+#[test]
+fn a_map_store_replaced_value_fires_the_displaced_hook_once() {
+    acceptance(
+        "deinit_map_set_replaced",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[string, res]()\n",
+            "  map_set(m, \"a\", res { id: 1 })\n",
+            "  map_set(m, \"a\", res { id: 2 })\n",
+            "  println(\"mid\")\n",
+            "  println(\"end ${map_len(m)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nmid\ndying 2\nend 1\n",
+    );
+}
+
+/// A removal fires the removed row's hook once and keeps the survivors'
+/// rows: the map's death fires the survivor alone.
+#[test]
+fn a_map_remove_fires_the_removed_hook_and_keeps_the_survivors() {
+    acceptance(
+        "deinit_map_remove",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[string, res]()\n",
+            "  map_set(m, \"a\", res { id: 1 })\n",
+            "  map_set(m, \"b\", res { id: 2 })\n",
+            "  map_remove(m, \"a\")\n",
+            "  println(\"removed\")\n",
+            "  const n = map_len(m)\n",
+            "  println(\"end ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nremoved\ndying 2\nend 1\n",
+    );
+}
+
+/// A stored value whose span holds a `Ref` word fires off its own words
+/// and releases the count once: the hook reads the row's string, and the
+/// heap drains.
+#[test]
+fn a_map_value_with_a_ref_word_fires_and_drains() {
+    let source = format!(
+        "{ATOMS}{RES}{MAP_PINS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit \
+         {{ println(\"bye ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  var m = map[string, \
+         named]()\n  map_set(m, \"a\", named {{ label: \"alpha\", id: 1 }})\n  map_set(m, \"b\", \
+         named {{ label: \"beta\", id: 2 }})\n  println(\"mid\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_map_ref_word",
+        &source,
+        Value::I64(0),
+        b"bye alpha\nbye beta\nmid\n",
+    );
+}
+
+/// A stored value whose claim sits behind a union guard fires on its
+/// member arm alone: the error arm's row stays silent at the map's death
+/// and a re-stored member fires once at its own replacement boundary.
+#[test]
+fn a_guarded_union_map_value_fires_on_its_member_arm() {
+    let preamble = format!("{ATOMS}{RES}{MAP_PINS}type item = res | oops\n\n");
+    let body = concat!(
+        "fn main() -> int {\n",
+        "  var m = map[string, item]()\n",
+        "  map_set(m, \"a\", res { id: 1 })\n",
+        "  const e: item = oops\n",
+        "  map_set(m, \"b\", e)\n",
+        "  map_set(m, \"a\", res { id: 2 })\n",
+        "  println(\"mid\")\n",
+        "  const n = map_len(m)\n",
+        "  println(\"end ${n}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    acceptance(
+        "deinit_map_union_value",
+        &format!("{preamble}{body}"),
+        Value::I64(0),
+        b"dying 1\nmid\ndying 2\nend 2\n",
+    );
+}
+
+/// A store over a multi-word value keeps the row aligned to the row index
+/// and its claim anchored inside the span: the displaced member fires once
+/// at the boundary, the incoming fact arms its own row, and the map's
+/// death fires the survivors in entry order.
+#[test]
+fn a_map_store_over_a_multi_word_value_fires_each_side_once() {
+    let preamble =
+        format!("{ATOMS}{RES}{MAP_PINS}struct wrap {{\n  note: string\n  inner: res\n}}\n\n");
+    let body = concat!(
+        "fn main() -> int {\n",
+        "  var m = map[string, wrap]()\n",
+        "  map_set(m, \"a\", wrap { note: \"a\", inner: res { id: 1 } })\n",
+        "  map_set(m, \"b\", wrap { note: \"b\", inner: res { id: 2 } })\n",
+        "  map_set(m, \"a\", wrap { note: \"c\", inner: res { id: 3 } })\n",
+        "  println(\"mid\")\n",
+        "  println(\"end ${map_len(m)}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    acceptance(
+        "deinit_map_set_multiword",
+        &format!("{preamble}{body}"),
+        Value::I64(0),
+        b"dying 1\nmid\ndying 3\ndying 2\nend 2\n",
+    );
+}
+
+/// The entry-order pair list refuses over a claimed map: the fresh list
+/// would carry the claimed value words with no row to fire them, so the
+/// copy's hook would never run.
+#[test]
+fn a_claimed_map_refuses_the_entries_copy() {
+    let (vm, got) = run_source(
+        "deinit_map_entries_copy",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[string, res]()\n",
+            "  map_set(m, \"a\", res { id: 1 })\n",
+            "  const es = map_entries(m)\n",
+            "  println(\"entries ${list_len(es)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+    );
+    let Err(trap) = got else {
+        panic!("the claimed map's pair list refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    let _ = vm;
+}
+
+/// The ordered key face refuses over a claimed key map: the fresh list
+/// would carry the claimed key words with no row to fire them, so the
+/// copy's hook would never run (the entry-pair copy's own rule).
+#[test]
+fn a_claimed_key_map_refuses_the_keys_copy() {
+    let preamble =
+        format!("{ATOMS}{RES}{MAP_PINS}extern fn map_keys[k, v] (m: map[k, v]) -> list[k]\n");
+    let (vm, got) = run_source(
+        "deinit_map_keys_copy",
+        &format!(
+            "{preamble}fn main() -> int {{\n  var m = map[res, int]()\n  map_set(m, res {{ id: 1 \
+             }}, 7)\n  const ks = map_keys(m)\n  println(\"keys ${{list_len(ks)}}\")\n  0\n}}\n"
+        ),
+    );
+    let Err(trap) = got else {
+        panic!("the claimed key map's key list refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    let _ = vm;
+}
+
+/// The map key row's base door: a bound key's claim spends at the store,
+/// its fact arms the key row, and the map's own death fires the hook once
+/// while the row's key word is still alive (the binding's scope end fires
+/// nothing beside it).
+#[test]
+fn a_deinit_key_stored_into_a_map_fires_at_the_maps_death() {
+    acceptance(
+        "deinit_map_key_set",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, int]()\n",
+            "  const k = res { id: 3 }\n",
+            "  map_set(m, k, 7)\n",
+            "  println(\"stored\")\n",
+            "  const n = map_len(m)\n",
+            "  println(\"kept ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"stored\ndying 3\nkept 1\n",
+    );
+}
+
+/// A store onto a live row fires the displaced key's hook once at the
+/// boundary — before the incoming fact arms — and the map's death fires
+/// the incoming key alone.
+#[test]
+fn a_map_store_replaced_key_fires_the_displaced_hook_once() {
+    acceptance(
+        "deinit_map_key_replaced",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, int]()\n",
+            "  map_set(m, res { id: 1 }, 1)\n",
+            "  map_set(m, res { id: 1 }, 2)\n",
+            "  println(\"mid\")\n",
+            "  println(\"end ${map_len(m)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nmid\ndying 1\nend 1\n",
+    );
+}
+
+/// A removal fires the removed row's key hook once and keeps the
+/// survivors' rows: the map's death fires the survivor alone. The probe
+/// is the binding whose claim the store already spent — a temporary probe
+/// keeps the native-argument refusal (a live claim has no drop position
+/// at a pure borrow).
+#[test]
+fn a_map_remove_fires_the_removed_key_hook_and_keeps_the_survivors() {
+    acceptance(
+        "deinit_map_key_remove",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, int]()\n",
+            "  const a = res { id: 1 }\n",
+            "  map_set(m, a, 1)\n",
+            "  map_set(m, res { id: 2 }, 2)\n",
+            "  map_remove(m, a)\n",
+            "  println(\"removed\")\n",
+            "  const n = map_len(m)\n",
+            "  println(\"end ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nremoved\ndying 2\nend 1\n",
+    );
+}
+
+/// A stored key whose span holds a `Ref` word fires off its own word and
+/// releases the count once: the hook reads the key, and the heap drains.
+#[test]
+fn a_map_key_with_a_ref_word_fires_and_drains() {
+    let source = format!(
+        "{ATOMS}{RES}{MAP_PINS}struct ker: ~Copyable {{\n  label: string\n  deinit {{\n    \
+         println(\"bye ${{self.label}}\")\n  }}\n}}\n\nfn main() -> int {{\n  var m = map[ker, \
+         int]()\n  map_set(m, ker {{ label: \"alpha\" }}, 1)\n  map_set(m, ker {{ label: \"beta\" \
+         }}, 2)\n  println(\"mid\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_map_key_ref_word",
+        &source,
+        Value::I64(0),
+        b"bye alpha\nbye beta\nmid\n",
+    );
+}
+
+/// One row may carry a fact on both sides: each side's hook fires once,
+/// the displaced pair at the replaced store, the incoming pair at the
+/// map's death, and the heap drains.
+#[test]
+fn a_map_store_over_both_sides_fires_each_hook_once() {
+    acceptance(
+        "deinit_map_key_and_value",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, res]()\n",
+            "  const a = res { id: 1 }\n",
+            "  map_set(m, a, res { id: 2 })\n",
+            "  println(\"one\")\n",
+            "  map_set(m, res { id: 1 }, res { id: 3 })\n",
+            "  const n = map_len(m)\n",
+            "  println(\"two ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"one\ndying 1\ndying 2\ndying 1\ndying 3\ntwo 1\n",
+    );
+}
+
+/// The arena slot's base door: a bound element's claim spends at the
+/// insert, its fact arms the slot, and the arena's own death fires the
+/// hook once while the slot's words are still alive (the binding's scope
+/// end fires nothing beside it).
+#[test]
+fn a_deinit_element_inserted_into_an_arena_fires_at_the_arenas_death() {
+    acceptance(
+        "deinit_arena_insert",
+        &arena_source(concat!(
+            "fn main() -> int {\n",
+            "  var a = arena[res]()\n",
+            "  const r = res { id: 3 }\n",
+            "  arena_insert(a, r)\n",
+            "  println(\"stored\")\n",
+            "  const n = coll_len(a)\n",
+            "  println(\"kept ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"stored\ndying 3\nkept 1\n",
+    );
+}
+
+/// A removal fires the removed slot's hook once and keeps the survivors'
+/// facts: the arena's death fires the survivor alone.
+#[test]
+fn an_arena_remove_fires_the_removed_hook_and_keeps_the_survivors() {
+    acceptance(
+        "deinit_arena_remove",
+        &arena_source(concat!(
+            "fn main() -> int {\n",
+            "  var a = arena[res]()\n",
+            "  const h = arena_insert(a, res { id: 1 })\n",
+            "  arena_insert(a, res { id: 2 })\n",
+            "  arena_remove(a, h)\n",
+            "  println(\"removed\")\n",
+            "  const n = coll_len(a)\n",
+            "  println(\"end ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nremoved\ndying 2\nend 1\n",
+    );
+}
+
+/// A removed slot's reuse answers a fresh element under the bumped
+/// generation without firing the cleared fact again: the reuse clears the
+/// slot's row beside the tombstoned span, so the fresh element's hook is
+/// the slot's only fire past the removal.
+#[test]
+fn an_arena_slot_reuse_fires_the_fresh_elements_hook_alone() {
+    acceptance(
+        "deinit_arena_reuse",
+        &arena_source(concat!(
+            "fn main() -> int {\n",
+            "  var a = arena[res]()\n",
+            "  const h = arena_insert(a, res { id: 1 })\n",
+            "  arena_remove(a, h)\n",
+            "  println(\"retired\")\n",
+            "  arena_insert(a, res { id: 2 })\n",
+            "  const n = coll_len(a)\n",
+            "  println(\"reused ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\nretired\ndying 2\nreused 1\n",
+    );
+}
+
+/// An element whose span carries a `Ref` word fires and drains: the
+/// fire's argument hand-off releases the slot's edge counts after the
+/// hook returns.
+#[test]
+fn an_arena_element_with_a_ref_word_fires_and_drains() {
+    let source = format!(
+        "{ATOMS}{RES}{ARENA_PINS}struct named: ~Copyable {{\n  label: string\n  id: int\n  deinit \
+         {{ println(\"bye ${{self.label}}\") }}\n}}\n\nfn main() -> int {{\n  var a = \
+         arena[named]()\n  arena_insert(a, named {{ label: \"alpha\", id: 4 }})\n  println(\"kept \
+         ${{coll_len(a)}}\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_arena_ref_word",
+        &source,
+        Value::I64(0),
+        b"bye alpha\nkept 1\n",
+    );
+}
+
+/// A multi-word element's claim anchors inside its own span: the
+/// windowed stamp names the claim's own words, so each hook fires once at
+/// the arena's death beside the tag-free sibling words.
+#[test]
+fn an_arena_element_claims_inside_a_multi_word_span() {
+    let source = format!(
+        "{ATOMS}{RES}{ARENA_PINS}struct wrap {{\n  note: string\n  inner: res\n}}\n\nfn main() -> \
+         int {{\n  var a = arena[wrap]()\n  arena_insert(a, wrap {{ note: \"a\", inner: res {{ \
+         id: 1 }} }})\n  arena_insert(a, wrap {{ note: \"b\", inner: res {{ id: 2 }} }})\n  \
+         println(\"kept ${{coll_len(a)}}\")\n  0\n}}\n"
+    );
+    acceptance(
+        "deinit_arena_multiword",
+        &source,
+        Value::I64(0),
+        b"dying 1\ndying 2\nkept 2\n",
+    );
+}
+
+/// A guarded union element fires on the member arm it holds: the handle
+/// element's hook fires once at the arena's death, the error element's
+/// fires nothing anywhere, and the heap drains on both spellings.
+#[test]
+fn a_guarded_union_arena_element_fires_on_its_member_arm() {
+    let guarded = |items: &str, stdout: &[u8]| {
+        let body = format!(
+            "type item = res | oops\n\nfn main() -> int {{\n  var a = arena[item]()\n{items}  \
+             println(\"kept ${{coll_len(a)}}\")\n  0\n}}\n"
+        );
+        let source = format!("{ATOMS}{RES}{ARENA_PINS}{body}");
+        acceptance("deinit_arena_guarded", &source, Value::I64(0), stdout);
+    };
+    guarded(
+        "  arena_insert(a, res { id: 5 })\n  const e: item = oops\n  arena_insert(a, e)\n",
+        b"dying 5\nkept 2\n",
+    );
+    guarded(
+        "  const e: item = oops\n  arena_insert(a, e)\n  const f: item = oops\n           \
+         arena_insert(a, f)\n",
+        b"kept 2\n",
+    );
+}
+
+/// A claimed slot refuses the copy-out door: `at` would answer one
+/// counted share of words the slot's own fact still owns, and a claim
+/// cannot move onto a borrow — the runtime belt answers `ClaimCopy`.
+#[test]
+fn a_claimed_arena_slot_refuses_the_copy_out() {
+    let (vm, got) = run_source(
+        "deinit_arena_at_copy",
+        &arena_source(concat!(
+            "fn main() -> int {\n",
+            "  var a = arena[res]()\n",
+            "  const h = arena_insert(a, res { id: 1 })\n",
+            "  const got = arena_at(a, h)\n",
+            "  println(\"got ${got.id}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+    );
+    let Err(trap) = got else {
+        panic!("the claimed slot's copy-out refuses")
     };
     let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
         panic!("the refusal names the copy rule: {trap:?}")

@@ -205,6 +205,22 @@ fn lambda_and_arrow_shapes() {
     };
 }
 
+/// A top-level lambda binding refuses with a message that keeps its
+/// subject whatever the binding spells: a name renders as the function,
+/// a pattern naming none still reads as a sentence.
+#[test]
+fn named_const_lambda_names_the_function_either_way() {
+    let (code, message, _) = first_diag("const greet = (n: int) -> int { n }\n");
+    assert_eq!(code, ErrorCode::NamedConstLambda);
+    assert!(message.contains("`greet` is a function"), "{message}");
+    let (code, message, _) = first_diag("const _ = (n: int) -> int { n }\n");
+    assert_eq!(code, ErrorCode::NamedConstLambda);
+    assert!(
+        message.contains("the initializer is a function"),
+        "{message}"
+    );
+}
+
 // ===== UFCS and paths =====
 
 parses! {

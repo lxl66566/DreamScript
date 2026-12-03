@@ -14,12 +14,11 @@
 //! A claim a second union guards stages one member word per nesting
 //! level and the doors test every level's tag word, so a nested union
 //! payload fires once on its member arm and never on either error arm.
-//! The standing seams keep their refusals (the list's element slot, the
-//! arena's slot). The payload seam is spelling-stable: a member-typed
-//! wide payload refuses at the staging re-span in every checker-clean
-//! spelling, the captured channel's send included, while a captured
-//! channel's second in-child use is the affine capture discipline's own
-//! DS3001 and stands first for that shape.
+//! The payload seam is spelling-stable: a member-typed wide payload
+//! refuses at the staging re-span in every checker-clean spelling, the
+//! captured channel's send included, while a captured channel's second
+//! in-child use is the affine capture discipline's own DS3001 and stands
+//! first for that shape.
 
 use std::fmt::Write as _;
 
@@ -53,9 +52,6 @@ const ATOMS: &str = concat!(
     "struct list[t]\n",
     "extern fn list_len[t] (xs: list[t]) -> int\n",
     "extern fn list_push[t] (xs: mut list[t], x: t) -> ()\n",
-    "struct arena[t]\n",
-    "extern fn arena_new[t] () -> arena[t]\n",
-    "extern fn arena_insert[t] (a: mut arena[t], x: t) -> int\n",
     "extern fn cancel[t] (e: t) -> ()\n",
     "\n",
     "impl[t] chan[t] {\n",
@@ -368,27 +364,6 @@ fn main() -> int {
 "#,
         ),
         "got 5\ndying 5\n",
-    );
-}
-
-/// The standing seams keep their refusals: the arena's slot refuses a
-/// deinit-carrying element at its own diagnostic (its edge retention
-/// owns counts, never claims — the per-span deinit-claim seam over the
-/// arena stays queued; the list carries its elements' fires on a side row).
-#[test]
-fn the_arena_element_refusal_stays_pinned() {
-    refused(
-        &source(
-            r"
-fn main() -> int {
-  const cells = arena[held]()
-  const h = held { id: 1 }
-  arena_insert(cells, h)
-  0
-}
-",
-        ),
-        "a deinit-carrying arena element",
     );
 }
 

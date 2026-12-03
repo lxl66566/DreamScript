@@ -436,6 +436,13 @@ pub(crate) struct ArenaSlot {
     /// The stored element's word span; `None` while the slot sits
     /// retired.
     pub(crate) words: Option<Vec<Value>>,
+    /// The deinit-carrying element's hook fact (`None` where no fact
+    /// rides, so the scalar hot path pays nothing): code identity beside
+    /// the edge counts, no count, no ledger row, no stride word. It
+    /// fires at whichever door ends the element's life in a loss — the
+    /// removal, the arena's own death cascade — and a claimed slot
+    /// refuses the copy-out doors (one fact, one fire, one owner).
+    pub(crate) hook: Option<ChanHook>,
 }
 
 /// One parked sender: the fiber and its staged payload span.
@@ -548,6 +555,23 @@ struct MapData {
     /// How many consecutive words one row's value spans; 0 iff the map is
     /// empty.
     vstride: usize,
+    /// The deinit-carrying values' hook facts, one row per entry in entry
+    /// order, in lockstep with `keys` (`None` where no fact rides; rows
+    /// exist only from the first fact-carrying store, padded back to the
+    /// row count at that store). Empty for maps whose values never carried
+    /// a claim — the scalar hot path pays nothing. The fact is code
+    /// identity beside the edge counts: no count, no ledger row, no
+    /// stride word. It fires at whichever door ends the value's life in a
+    /// loss — the removed row, the replaced store, the map's own death
+    /// cascade — and a claim-carrying map refuses every deep-copy door
+    /// (one row, one fire, one owner).
+    hooks: Vec<Option<ChanHook>>,
+    /// The deinit-carrying keys' hook facts, the value row's exact
+    /// sibling: one row per entry in entry order, in lockstep with `keys`,
+    /// empty until the first fact-carrying store. A key is one machine
+    /// word, so its row fires at the same three doors with the key word
+    /// held back from the plain dec.
+    key_hooks: Vec<Option<ChanHook>>,
 }
 
 /// A list's payload: the element words inline plus the per-list element
@@ -801,6 +825,36 @@ impl Hasher for InternHasher {
 }
 
 impl Objects {
+    /// Queues one fact-carrying element's fire on the store-level queue:
+    /// the span's words stay live (the fire owns their `Ref` counts, held
+    /// back from the plain release), the dispatch boundary's drain fires
+    /// the hook under a hosted drive and releases them after it returns.
+    fn queue_element_fire(&mut self, hook: ChanHook, words: &[Value]) {
+        let held = words
+            .iter()
+            .filter(|word| matches!(word, Value::Ref(_)))
+            .copied()
+            .collect();
+        self.fires.push(ChanFire {
+            hook,
+            words: words.to_vec(),
+            held,
+            collected: false,
+        });
+    }
+
+    /// The rows an element store must leave behind: an empty row vector
+    /// pads back to the element count at the first fact-carrying store
+    /// (the channel buffer's hooks rule), the incoming row arms at its
+    /// element index.
+    fn arm_row(hooks: &mut Vec<Option<ChanHook>>, count: usize, at: usize, hook: Option<ChanHook>) {
+        if hook.is_none() && hooks.is_empty() {
+            return;
+        }
+        hooks.resize_with(count, || None);
+        hooks[at] = hook;
+    }
+
     /// The `Ref` words of object `id`'s payload: the owned-edge words whose
     /// counts the object holds — a list's elements, a closure's captures, a
     /// map's key and value words, a cell's held span, a chan's buffered

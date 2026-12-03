@@ -78,6 +78,8 @@ pub enum LowerError {
     ReplayDeclarationUnbound {
         /// The linked generic fn's own name.
         name: String,
+        /// The import declaration whose replay pulled the body in.
+        import: Span,
         /// The decode's own refusal, its wording naming the refused kind.
         refused: ds_dsi::RecordsError,
     },
@@ -93,6 +95,8 @@ pub enum LowerError {
     ReplayComptimeExpansion {
         /// The linked generic fn's own name.
         name: String,
+        /// The import declaration whose replay pulled the body in.
+        import: Span,
     },
     /// A linked generic body's records bundle names an atom — a type,
     /// one of the producer's minted variables — this compile's universe
@@ -104,6 +108,8 @@ pub enum LowerError {
     ReplayAtomUnresolved {
         /// The linked generic fn's own name.
         name: String,
+        /// The import declaration whose replay pulled the body in.
+        import: Span,
         /// The decode's own refusal, its wording naming the refused name.
         refused: ds_dsi::RecordsError,
     },
@@ -141,12 +147,16 @@ impl LowerError {
         }
     }
 
-    /// The offending node's span, for diagnostics; `None` for the
-    /// package-level errors.
+    /// The span the diagnostic points at: the offending node's for a
+    /// spanned construct, the import declaration a replay refusal answers
+    /// to; `None` for the package-level errors.
     #[must_use]
     pub fn span(&self) -> Option<Span> {
         match self {
             Self::Unsupported { span, .. } | Self::ForeignBind { span, .. } => Some(*span),
+            Self::ReplayDeclarationUnbound { import, .. }
+            | Self::ReplayComptimeExpansion { import, .. }
+            | Self::ReplayAtomUnresolved { import, .. } => Some(*import),
             _ => None,
         }
     }

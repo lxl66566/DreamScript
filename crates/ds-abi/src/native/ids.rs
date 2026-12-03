@@ -30,6 +30,14 @@ pub const HOOK_STAMP_GUARDED: u8 = u8::MAX - 2;
 /// stamp always trails its payload span, so a marker that leads the span cannot be mistaken for
 /// one (and no payload word opens with a reserved tag).
 pub const CELL_SHARED_STAMP: u8 = HOOK_STAMP_GUARDED;
+/// The map store's key-side stamp: the leading word a `map_set` staging writes between the key and
+/// the value span when the stored key carries a deinit claim. The reserved run holds no free id, so
+/// it reuses the flat stamp's discriminant, and the two never read each other's shape: a hook
+/// fact's stamp always trails its payload span, so a marker that leads the key's fact cannot be
+/// mistaken for one (and no payload word opens with a reserved tag). The value side's fact still
+/// trails the staged span, so the last staged word decides that side's shape — the marker alone
+/// names the key.
+pub const MAP_KEY_STAMP: u8 = HOOK_STAMP;
 /// The parse reader's failure discriminant; the payload word carries the position it gave up at.
 pub const PLATFORM_PARSE_ERR: u8 = u8::MAX - 3;
 /// The predeclared `none` atom's tag id: every checked read's miss answer and every optional

@@ -373,6 +373,46 @@ fn equal_shapes_share_one_body_and_a_union_answer_stays_unshared() {
     );
 }
 
+/// Equal shapes still share one body where that body resolves no nested
+/// dispatch: an `int` and a `byte` take the same integer word and key
+/// one instance, while only a body whose lowering bakes a nested
+/// dispatch's precise type splits.
+#[test]
+fn an_int_and_a_byte_still_share_one_body() {
+    let source = concat!(
+        "tag int\n",
+        "tag byte\n",
+        "tag string\n",
+        "extern fn println (s: string) -> ()\n",
+        "extern fn str_int (x: int) -> string\n",
+        "fn echo[t] (x: t) -> t { x }\n",
+        "fn main() -> int {\n",
+        "  const a = echo(1)\n",
+        "  const b = echo(b'a')\n",
+        "  println(str_int(a))\n",
+        "  0\n",
+        "}\n",
+    );
+    let lowered = lower_clean("share_scalar", source);
+    assert_eq!(
+        instances_of(&lowered, "echo").len(),
+        1,
+        "the two one-word shapes share the one instance: {:?}",
+        instances_of(&lowered, "echo")
+    );
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("share_scalar", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"1\n" as &[u8],
+        "the shared body answers its own value"
+    );
+}
+
 /// A call from a generic impl member's body still enters the ONE body:
 /// the member's site names the impl's own variable, so no instance
 /// plans and the runtime-evidence form rides the frame's slot, the

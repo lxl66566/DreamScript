@@ -270,6 +270,29 @@ pub enum ListNative {
     Insert,
 }
 
+/// The map store's hooked seams the dispatcher intercepts: the value
+/// store mints the stored value's deinit hook fact, whose version row
+/// and module id are the calling frame's own (the owning container's
+/// mint, the map's side row its home).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapNative {
+    /// `map_set`: the row key beside the value span plus the optional
+    /// stamp; a replaced row's displaced fact fires before the incoming
+    /// span arms.
+    Set,
+}
+
+/// The arena store's hooked seam the dispatcher intercepts: the element
+/// insert mints the stored element's deinit hook fact, whose version row
+/// and module id are the calling frame's own (the owning container's
+/// mint, the slot's row its home).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArenaNative {
+    /// `arena_insert`: the element's whole span behind the receiver, then
+    /// the optional hook-fact stamp; answers the packed handle.
+    Insert,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelNative {
     /// `chan_new(cap)`: allocate the channel object on the calling
@@ -454,6 +477,16 @@ pub struct NativeFunction {
     /// dispatcher's, like the owning container's); `None` for every
     /// ordinary native.
     pub list: Option<ListNative>,
+    /// Marks the map store's hooked seams the dispatcher intercepts at
+    /// `CALL` and `CALLT` sites (the value fact's mint is the
+    /// dispatcher's, like the owning container's); `None` for every
+    /// ordinary native.
+    pub map: Option<MapNative>,
+    /// Marks the arena insert's hooked seam the dispatcher intercepts at
+    /// `CALL` and `CALLT` sites (the element fact's mint is the
+    /// dispatcher's, like the owning container's); `None` for every
+    /// ordinary native.
+    pub arena: Option<ArenaNative>,
     /// The body.
     pub func: NativeFn,
 }
@@ -523,6 +556,8 @@ fn reserved_entry(func: NativeFn) -> NativeFunction {
         timer: None,
         cell: None,
         list: None,
+        map: None,
+        arena: None,
         func,
     }
 }
@@ -552,6 +587,8 @@ pub fn builtin_module() -> Vec<NativeFunction> {
             Dispatch::Timer(timer) => slot.timer = Some(*timer),
             Dispatch::Cell(cell) => slot.cell = Some(*cell),
             Dispatch::List(list) => slot.list = Some(*list),
+            Dispatch::Map(map) => slot.map = Some(*map),
+            Dispatch::Arena(arena) => slot.arena = Some(*arena),
         }
     }
     debug_assert_eq!(fns.len(), BUILTIN_TABLE_LEN as usize);
@@ -608,6 +645,12 @@ enum Dispatch {
     /// The list store's hooked seam, which mints the stored element's
     /// hook fact from the calling frame's context.
     List(ListNative),
+    /// The map store's hooked seam, which mints the stored value's hook
+    /// fact from the calling frame's context.
+    Map(MapNative),
+    /// The arena insert's hooked seam, which mints the stored element's
+    /// hook fact from the calling frame's context.
+    Arena(ArenaNative),
 }
 
 /// The intercepted slots; every other slot runs its body directly.
@@ -646,6 +689,8 @@ const BUILTIN_DISPATCH: &[(u32, Dispatch)] = &[
     (BUILTIN_LIST_PUSH, Dispatch::List(ListNative::Push)),
     (BUILTIN_LIST_SET, Dispatch::List(ListNative::Set)),
     (BUILTIN_LIST_INSERT, Dispatch::List(ListNative::Insert)),
+    (BUILTIN_MAP_SET, Dispatch::Map(MapNative::Set)),
+    (BUILTIN_ARENA_INSERT, Dispatch::Arena(ArenaNative::Insert)),
     (BUILTIN_CHAN_SEND, Dispatch::Channel(ChannelNative::Send)),
     (BUILTIN_CHAN_RECV, Dispatch::Channel(ChannelNative::Recv)),
     (BUILTIN_TIMEOUT, Dispatch::Timer(TimerNative::Timeout)),
@@ -754,6 +799,21 @@ mod tests {
             fns.iter().filter(|f| f.list.is_some()).count(),
             3,
             "the list stores"
+        );
+        assert_eq!(fns[BUILTIN_MAP_SET as usize].map, Some(MapNative::Set));
+        assert_eq!(
+            fns.iter().filter(|f| f.map.is_some()).count(),
+            1,
+            "the map store"
+        );
+        assert_eq!(
+            fns[BUILTIN_ARENA_INSERT as usize].arena,
+            Some(ArenaNative::Insert)
+        );
+        assert_eq!(
+            fns.iter().filter(|f| f.arena.is_some()).count(),
+            1,
+            "the arena insert"
         );
     }
 

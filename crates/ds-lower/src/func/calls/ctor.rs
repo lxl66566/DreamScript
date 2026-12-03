@@ -17,18 +17,19 @@ impl<'a> FnLower<'a, '_, '_> {
     /// verbatim when the call's own result union carries the element's
     /// members (the enum-in-optional shape), so the element's own tag
     /// already names a result member. A deinit-carrying element refuses
-    /// unless its staging mints the hook fact (the list's stores and the
-    /// channel's send); the map's and the arena's slots keep the
-    /// edge-retention refusal, a union element carrying one included.
+    /// unless its staging mints the hook fact (the list's stores, the
+    /// map's value store, the arena's insert, the channel's send), a
+    /// union element carrying one included.
     /// A callable element must prove scalar provenance: a closure word (or
     /// a callable-defaulted parameter that may hold one at runtime) would
     /// leave its count invisible to the element staging and read back as a
     /// Ref word behind a Fn-classified payload slot.
     /// The channel-carried element type an element-slot argument stages
-    /// into (a list's element, a map's value, a channel's payload):
-    /// read off the receiver's own type, since the native callee
-    /// carries no static parameter type. `None` for any other callee or
-    /// receiver — a union of collections, a non-application.
+    /// into (a list's element, a map's value, an arena's element, a
+    /// channel's payload): read off the receiver's own type, since the
+    /// native callee carries no static parameter type. `None` for any
+    /// other callee or receiver — a union of collections, a
+    /// non-application.
     pub(in crate::func) fn element_slot_ty(
         &self,
         target: &Callee,
@@ -60,8 +61,7 @@ impl<'a> FnLower<'a, '_, '_> {
 
     /// `allow_claim` admits a deinit-carrying element through the
     /// collection's slot: the staging mints the hook fact (the claim
-    /// spends at the store, the container's doors fire it), while the
-    /// map's and the arena's slots keep the edge-retention refusal.
+    /// spends at the store, the container's doors fire it).
     pub(in crate::func) fn stage_heap_element(
         &mut self,
         val: TypedPlace,

@@ -307,17 +307,15 @@ impl FnLower<'_, '_, '_> {
         }
         if let Some(impl_site) = tc.impl_site {
             // a generic impl's member body holds no unconditional table
-            // entry: the site's written receiver picked the body the
-            // plan's discovery planned — the per-shape instance a
-            // concrete written receiver solved, or the ONE Raw-word body
-            // a receiver still naming a variable enters (the decision
-            // reads the written receiver, never the lens: an instance
-            // serves shapes the entering sites' chain words tell apart,
-            // so a body's own sites bake no shape a shared instance
-            // could disagree with)
+            // entry: the site's receiver through the lens picked the body
+            // the plan's discovery planned — the per-shape instance a
+            // concrete receiver solved, or the ONE Raw-word body a
+            // receiver still naming a variable enters (a shared ONE body
+            // carries no substitution, so the lens leaves its variable
+            // written; a per-shape body's key pins the receiver's
+            // precise type)
             if let Some(generic) = self.plan.generic_member(impl_site, &member) {
-                let written = self.written_trait_call(call).map_or(tc.recv, |tc| tc.recv);
-                let index = self.member_dispatch_target(&generic, written, call, what)?;
+                let index = self.member_dispatch_target(&generic, tc.recv, call, what)?;
                 return Ok(TraitDispatch::Static { index, call: tc });
             }
             if let Some(index) = self.plan.impl_body(impl_site, &member) {
@@ -335,8 +333,7 @@ impl FnLower<'_, '_, '_> {
             if let MethodOwner::Trait(def) = self.analyzed.package.method(tc.method).owner
                 && let Some(generic) = self.plan.generic_default(def, &member)
             {
-                let written = self.written_trait_call(call).map_or(tc.recv, |tc| tc.recv);
-                let index = self.member_dispatch_target(&generic, written, call, what)?;
+                let index = self.member_dispatch_target(&generic, tc.recv, call, what)?;
                 return Ok(TraitDispatch::Static { index, call: tc });
             }
             if let MethodOwner::Trait(def) = self.analyzed.package.method(tc.method).owner
@@ -472,15 +469,15 @@ impl FnLower<'_, '_, '_> {
         };
         let member = self.analyzed.package.method(method).name.clone();
         // a generic impl's member body holds no unconditional table
-        // entry: the site's written receiver picked the body the plan's
-        // discovery planned — the per-shape instance a concrete written
+        // entry: the site's receiver through the lens picked the body the
+        // plan's discovery planned — the per-shape instance a concrete
         // receiver solved, or the ONE Raw-word body a receiver still
-        // naming a variable enters (the decision reads the written
-        // receiver, never the lens, exactly the trait path's rule). A
+        // naming a variable enters (a shared ONE body carries no
+        // substitution, so the lens leaves its variable written). A
         // type-keyed static call carries no receiver value, so its
         // site keeps the ONE body the declaration-side planning holds.
         if let Some(generic) = self.plan.generic_member(impl_site, &member) {
-            let Some(val) = recv.and_then(|recv| self.written_val(recv.span()).ok()) else {
+            let Some(val) = recv.and_then(|recv| self.val(recv.span()).ok()) else {
                 let Some(index) = self.plan.impl_body(impl_site, &member) else {
                     return Err(LowerError::unsupported(
                         what,

@@ -62,36 +62,6 @@ impl Objects {
         }
     }
 
-    /// Queues one fact-carrying element's fire on the store-level queue:
-    /// the span's words stay live (the fire owns their `Ref` counts, held
-    /// back from the plain release), the dispatch boundary's drain fires
-    /// the hook under a hosted drive and releases them after it returns.
-    fn queue_element_fire(&mut self, hook: ChanHook, words: &[Value]) {
-        let held = words
-            .iter()
-            .filter(|word| matches!(word, Value::Ref(_)))
-            .copied()
-            .collect();
-        self.fires.push(ChanFire {
-            hook,
-            words: words.to_vec(),
-            held,
-            collected: false,
-        });
-    }
-
-    /// The rows an element store must leave behind: an empty row vector
-    /// pads back to the element count at the first fact-carrying store
-    /// (the channel buffer's hooks rule), the incoming row arms at its
-    /// element index.
-    fn arm_row(hooks: &mut Vec<Option<ChanHook>>, count: usize, at: usize, hook: Option<ChanHook>) {
-        if hook.is_none() && hooks.is_empty() {
-            return;
-        }
-        hooks.resize_with(count, || None);
-        hooks[at] = hook;
-    }
-
     /// Whether list object `obj`'s element span holds at least one `Ref`
     /// word: the copy doors read it to inherit the fact instead of
     /// scanning the span they are about to copy.

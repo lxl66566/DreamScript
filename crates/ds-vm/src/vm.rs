@@ -94,6 +94,7 @@ use crate::{
     value::{ARENA_LEN_LIMIT, ArenaPackError, ArenaStr, FuncRef, RefId, Value, Word},
 };
 
+mod arena;
 mod call;
 mod cell;
 mod chan;
@@ -103,6 +104,7 @@ mod fiber;
 mod host;
 mod install;
 mod list;
+mod map;
 mod nursery;
 mod proto;
 mod race;

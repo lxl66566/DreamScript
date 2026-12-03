@@ -626,6 +626,12 @@ impl<'a> Heaps<'a> {
             self.inc(map)?;
             return Ok((map, Value::Ref(map)));
         }
+        // a claimed map cannot duplicate: the copy-before-write door's
+        // fresh map would carry the hook facts beside the original's, one
+        // value's death firing twice (the owning container's own rule)
+        if self.map_claimed(map)? {
+            return Err(Trap::ClaimCopy { obj: map.id() });
+        }
         match self.copy_map(map)? {
             Value::Ref(word) => Ok((word, Value::Ref(word))),
             _ => unreachable!("a fresh map is its reference word"),
@@ -851,7 +857,25 @@ impl<'a> Heaps<'a> {
     /// arena's store (a foreign element's inc posting through the
     /// pending funnel). Answers the packed `(index, generation)` handle.
     pub(crate) fn arena_insert(&mut self, arena: RefId, words: &[Value]) -> Result<i64, Trap> {
-        let handle = self.store(arena)?.arena_insert(arena.id(), words)?;
+        self.arena_insert_hooked(arena, words, None)
+    }
+
+    /// [`Heaps::arena_insert`] with the staged element's optional hook
+    /// fact: the arena's slot row arms beside the span, the claim having
+    /// spent at the staging (the dispatched store's mint).
+    ///
+    /// # Errors
+    ///
+    /// [`Heaps::arena_insert`]'s.
+    pub(crate) fn arena_insert_hooked(
+        &mut self,
+        arena: RefId,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<i64, Trap> {
+        let handle = self
+            .store(arena)?
+            .arena_insert_hooked(arena.id(), words, hook)?;
         self.settle(arena.fiber())?;
         Ok(handle)
     }
@@ -1169,10 +1193,38 @@ impl<'a> Heaps<'a> {
     /// a content-equal foreign probe overwriting an existing row stays
     /// legal.
     pub(crate) fn set_map(&mut self, map: RefId, key: Value, value: &[Value]) -> Result<(), Trap> {
+        self.set_map_hooked(map, key, value, None, None)
+    }
+
+    /// [`Heaps::set_map`] with the incoming sides' optional hook facts:
+    /// the dispatched store's mint rides the fresh row's own side.
+    ///
+    /// # Errors
+    ///
+    /// [`Heaps::set_map`]'s.
+    pub(crate) fn set_map_hooked(
+        &mut self,
+        map: RefId,
+        key: Value,
+        value: &[Value],
+        key_hook: Option<ChanHook>,
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
         let mut probe_text = String::new();
         let res = self.resolve_key_staged(map.fiber(), key, &mut probe_text)?;
-        self.store(map)?.set_map(map.id(), key, &res, value)?;
+        self.store(map)?
+            .set_map_hooked(map.id(), key, &res, value, key_hook, hook)?;
         self.settle(map.fiber())
+    }
+
+    /// Whether map object `word` carries any hook fact, on either side:
+    /// the deep-copy doors' refusal predicate, routed.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live map object.
+    pub(crate) fn map_claimed(&mut self, word: RefId) -> Result<bool, Trap> {
+        self.store(word)?.map_claimed(word.id())
     }
 
     /// A closure word's header and capture block, routed and copied out:

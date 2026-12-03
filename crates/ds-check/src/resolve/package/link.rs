@@ -100,6 +100,7 @@ impl Package {
                                     def,
                                     row.template.clone(),
                                     std::rc::Rc::clone(&row.files),
+                                    imp.span,
                                 ));
                             }
                             // the trait-impl facts collect deduplicated:

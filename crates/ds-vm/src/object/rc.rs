@@ -558,10 +558,48 @@ impl Objects {
                     }
                 },
                 Object::Map(data) => {
+                    // a fact-carrying side holds its words back from the
+                    // plain dec: the hook fires under a hosted drive the
+                    // cascade cannot host, the fire releasing that side's
+                    // own edge counts after the hook returns (the fire-
+                    // before-release door order). The fact-free words dec
+                    // exactly as before, in entry order beside the fires.
                     let vstride = data.vstride;
-                    for key in data.keys.drain(..) {
-                        spill.push(key);
-                        spill.extend(data.values.drain(..vstride));
+                    let hooks = std::mem::take(&mut data.hooks);
+                    let key_hooks = std::mem::take(&mut data.key_hooks);
+                    for (row, key) in data.keys.drain(..).enumerate() {
+                        match key_hooks.get(row).cloned().flatten() {
+                            Some(hook) => {
+                                let words = vec![key];
+                                let mut held = words.clone();
+                                retain_surviving_held(&mut held, collected);
+                                self.fires.push(ChanFire {
+                                    hook,
+                                    words,
+                                    held,
+                                    collected: collected.is_some(),
+                                });
+                            },
+                            None => spill.push(key),
+                        }
+                        let value: Vec<Value> = data.values.drain(..vstride).collect();
+                        match hooks.get(row).cloned().flatten() {
+                            Some(hook) => {
+                                let mut held: Vec<Value> = value
+                                    .iter()
+                                    .filter(|word| matches!(word, Value::Ref(_)))
+                                    .copied()
+                                    .collect();
+                                retain_surviving_held(&mut held, collected);
+                                self.fires.push(ChanFire {
+                                    hook,
+                                    words: value,
+                                    held,
+                                    collected: collected.is_some(),
+                                });
+                            },
+                            None => spill.extend(value),
+                        }
                     }
                     Vec::new()
                 },
@@ -617,9 +655,32 @@ impl Objects {
                 Object::Arena(data) => {
                     // the live element words leave the payload before it
                     // dies, one owned count per `Ref` word exactly like a
-                    // list's; the retired slots hold nothing
+                    // list's; the retired slots hold nothing. A slot
+                    // carrying the element's hook fact holds its words
+                    // back from the plain dec: the fire releases them
+                    // after the hook returns (the fire-before-release
+                    // door order), the fact-free slots dec as before.
                     for slot in &mut data.slots {
-                        spill.extend(slot.words.take().into_iter().flatten());
+                        let Some(words) = slot.words.take() else {
+                            continue;
+                        };
+                        match slot.hook.take() {
+                            Some(hook) => {
+                                let mut held: Vec<Value> = words
+                                    .iter()
+                                    .filter(|word| matches!(word, Value::Ref(_)))
+                                    .copied()
+                                    .collect();
+                                retain_surviving_held(&mut held, collected);
+                                self.fires.push(ChanFire {
+                                    hook,
+                                    words,
+                                    held,
+                                    collected: collected.is_some(),
+                                });
+                            },
+                            None => spill.extend(words),
+                        }
                     }
                     Vec::new()
                 },

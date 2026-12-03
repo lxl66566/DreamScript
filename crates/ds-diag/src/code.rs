@@ -151,7 +151,7 @@ error_codes! {
     ConditionCycle => "DS2009", Type,
     /// Instance lookup found multiple containing heads; the message names the competing heads.
     AmbiguousInstance => "DS2010", Type,
-    /// An instance head denotes the empty type.
+    /// An instance head whose written spellings name checkable atoms but solve to the empty set; a name that is the empty type itself (a zero-case enum) declares a vacuous instance.
     EmptyInstanceHead => "DS2011", Type,
     /// A tuple distribution would mint more atom combinations than the solver's cap.
     TupleDistributionCap => "DS2012", Type,
@@ -177,7 +177,7 @@ error_codes! {
     NonePayloadCase => "DS2022", Type,
     /// A trait impl provides no body for a trait member that declares no default body; dispatch would have no body to plan.
     ImplMemberWithoutBody => "DS2023", Type,
-    /// A derive family in the vocabulary with no expansion; the message names the family.
+    /// Reserved (no minting site): a derive family in the vocabulary with no expansion. Every entered family expands today, and a name outside the vocabulary refuses as DS2025.
     DeriveUnimplemented => "DS2024", Type,
     /// A derive name outside the vocabulary; the message names the vocabulary.
     DeriveUnknown => "DS2025", Type,
@@ -255,7 +255,7 @@ error_codes! {
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
     UninitializedUse => "DS3002", Linearity,
-    /// Copy attempted on a `~Copyable` value.
+    /// Reserved (no minting site): a copy of a `~Copyable` value. The affine walk reports the second use as DS3001 and a borrowed window escape as DS3005.
     LinearCopy => "DS3003", Linearity,
     /// `deinit` well-formedness broken: not exactly once on all paths.
     DeinitIllFormed => "DS3004", Linearity,
@@ -276,9 +276,9 @@ error_codes! {
     ModuleVersionUnsupported => "DS4003", Module,
     /// Bytecode stream failed structural validation.
     BytecodeMalformed => "DS4004", Module,
-    /// Cross-package dependency cycle at link time.
+    /// Reserved (no minting site): a cross-package dependency cycle. The resolution seam renders the refusal as a bare message, `cross-package dependency cycle: a -> b -> a`.
     CrossPackageCycle => "DS4005", Module,
-    /// Declared dependency missing from the store.
+    /// Reserved (no minting site): a declared dependency the provider does not serve. The resolution seam renders the refusal as a bare message naming the dependent, the name, and the demanded version.
     MissingDependency => "DS4006", Module,
     /// dsmod target-class byte is not a member of the target enum.
     ModuleBadTargetClass => "DS4007", Module,
@@ -296,9 +296,9 @@ error_codes! {
     PlatformMissing => "DS4013", Module,
     /// ds.pkg manifest syntax or structure error: unknown key or section, duplicate key, malformed value, or a non-canonical spelling.
     PackageManifestMalformed => "DS4014", Module,
-    /// A declared dependency minimum names a version the provider does not offer of a name it knows.
+    /// Reserved (no minting site): a declared dependency minimum above every version the provider offers. The resolution seam renders the refusal as a bare message naming the offered version.
     UnsatisfiableVersionBound => "DS4015", Module,
-    /// A package's content disagrees with a recorded or pinned blake3 hash.
+    /// Reserved (no minting site): a package's content disagreeing with a recorded or pinned blake3 hash. The resolution seam renders the refusal as a bare message naming both identities.
     PackageHashMismatch => "DS4016", Module,
     /// A private definition used from outside its defining file.
     PrivateUse => "DS4017", Module,

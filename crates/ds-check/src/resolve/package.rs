@@ -110,10 +110,11 @@ pub struct Package {
     pub(super) linked_impls: Vec<crate::import::ImplFact>,
     /// The linked members' generic bodies' template rows, keyed by the
     /// foreign def each selection registered beside the file map its
-    /// spans rebase through: the replay's seeding reads the tree and the
-    /// checked-records bundle under the def the consumer's own namespace
-    /// minted. Duplicate registrations (two imports of one package) ride
-    /// twice on the same def; the seed is idempotent per def.
+    /// spans rebase through and the import declaration that pulled the
+    /// body in: the replay's seeding reads the tree and the checked-records
+    /// bundle under the def the consumer's own namespace minted. Duplicate
+    /// registrations (two imports of one package) ride twice on the same
+    /// def; the seed is idempotent per def.
     pub(super) linked_templates: Vec<LinkedTemplates>,
     /// The linked members' inherent-impl facts the link pass collected,
     /// each member row beside the method id its own registration
@@ -190,12 +191,14 @@ impl PackageBase {
 }
 
 /// One linked generic body's replay seed: the foreign def each
-/// selection registered, the template row, and the file map its spans
-/// rebase through.
+/// selection registered, the template row, the file map its spans
+/// rebase through, and the import declaration that pulled the body into
+/// this compile — the consumer program point a replay refusal answers to.
 pub(super) type LinkedTemplates = (
     DefId,
     ds_mod::Template,
     std::rc::Rc<std::collections::HashMap<ds_diag::FileId, ds_diag::FileId>>,
+    Span,
 );
 
 /// Two packages are equal when their effective tables answer the same: the

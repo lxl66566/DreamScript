@@ -574,6 +574,12 @@ impl FnLower<'_, '_, '_> {
         // whether the call is a `map_set` whose key argument (position 1)
         // must stage exactly one word
         let map_set_key = matches!(target, Callee::Builtin(native) if native.name == "map_set");
+        // a map removal's key argument is a pure probe borrow: the store
+        // looks the row up and never stores the word, so a probe whose
+        // claim a store already spent stages as a plain word (a live claim
+        // on the probe word has no drop position at the call)
+        let map_probe_key =
+            matches!(target, Callee::Builtin(native) if native.name == "map_remove");
         // stage: evaluate every argument to a place, then move its words
         // into the overlay area (argument evaluation may itself call)
         let mut staged: Vec<SlotType> = Vec::new();
@@ -674,14 +680,14 @@ impl FnLower<'_, '_, '_> {
         // after the CALL
         self.rc.native_open();
         let mut consts: Vec<(usize, ScalarConst)> = Vec::new();
-        // the one element slot's deinit claim when the call is a channel
-        // send or an owning container's store: the claim spends at the
-        // call, its hook fact riding the minted stamp (the element slot
-        // is unique per send or store)
-        // the one element slot's deinit claim with its anchor's word
-        // offset inside the payload span: the stamp staging reads the
-        // guard's word and the hook's argument window from it, the
-        // moves loop the anchor's staged position
+        // The element slot's deinit claim when the call is a channel
+        // send, an owning container's store, or a collection store: the
+        // claim spends at the call, its hook fact riding the minted stamp
+        // (the element slot is unique per send or store). The claim's
+        // anchor word offset inside the payload span rides beside the
+        // hook: the stamp staging reads the guard's word and the hook's
+        // argument window from it, the moves loop the anchor's staged
+        // position.
         let mut hook_claim: Option<(Hook, u8)> = None;
         // the claim's whole span width (the flat stamp's window
         // predicate reads it beside the claim's own anchor)
@@ -689,6 +695,11 @@ impl FnLower<'_, '_, '_> {
         // the claim payload's anchor word's staged position: set inside
         // the staging loop, read by the moves loop
         let mut claim_base_at: Option<usize> = None;
+        // the map store's key side stages its own fact: the claim, the
+        // key's whole span (one machine word), and the key word's staged
+        // position the moves loop spends the claim at
+        let mut key_claim: Option<(Hook, u8)> = None;
+        let mut key_claim_at: Option<usize> = None;
         for (index, arg) in arg_exprs.iter().enumerate() {
             let param_ty = param_types
                 .as_ref()
@@ -773,7 +784,8 @@ impl FnLower<'_, '_, '_> {
             // stamp: every level's tag word names the member at the
             // fire doors, so either error arm fires nothing.
             let hook_payload = !deinit.is_empty()
-                && matches!(element_slot, Some((slot, _)) if slot == index)
+                && (matches!(element_slot, Some((slot, _)) if slot == index)
+                    || (map_set_key && index == 1))
                 && matches!(
                     &target,
                     Callee::Builtin(native)
@@ -783,6 +795,8 @@ impl FnLower<'_, '_, '_> {
                             || native.name == "list_push"
                             || native.name == "list_set"
                             || native.name == "list_insert"
+                            || native.name == "map_set"
+                            || native.name == "arena_insert"
                 );
             // a tuple's per-element claims anchor inside the span, so
             // every element slot refuses it; every other payload rides
@@ -799,6 +813,13 @@ impl FnLower<'_, '_, '_> {
                         || native.name == "list_set"
                         || native.name == "list_insert"
             );
+            // the map's value store and the arena's insert stage their
+            // span through the same side-row seam the list's stores mint
+            let map_payload =
+                matches!(&target, Callee::Builtin(native) if native.name == "map_set");
+            let arena_payload =
+                matches!(&target, Callee::Builtin(native) if native.name == "arena_insert");
+            let side_row_payload = list_payload || map_payload || arena_payload;
             let tuple_payload = matches!(&*self.shapes.shape(arg_val.ty)?, Shape::Tuple(_));
             if hook_payload && tuple_payload {
                 return Err(LowerError::unsupported(
@@ -821,16 +842,17 @@ impl FnLower<'_, '_, '_> {
                         // its argument window: a claim anchored inside the
                         // span (a sibling field beside it) has no door at
                         // the fire, and the guarded stamp's window
-                        // encoding owns that shape — the list element's
-                        // row answers the window, so the whole-span rule
-                        // binds the channel's and the box's payloads alone
+                        // encoding owns that shape — the list's and the
+                        // map's side rows answer the window, so the
+                        // whole-span rule binds the channel's and the
+                        // box's payloads alone
                         let payload_width = self.shapes.words(arg_val.ty)?.len();
                         hook_whole = u8::try_from(payload_width).expect("the staged span fits u8");
                         // a guarded claim anchors wherever its band names
                         // its tag words, so the whole-span rule binds the
                         // flat stamp alone
                         if claim.hook.guards.is_empty()
-                            && !list_payload
+                            && !side_row_payload
                             && (claim.offset != 0 || usize::from(claim.hook.width) != payload_width)
                         {
                             return Err(LowerError::unsupported(
@@ -875,6 +897,12 @@ impl FnLower<'_, '_, '_> {
                         "a linked deinit-carrying channel payload"
                     } else if list_payload {
                         "a linked deinit-carrying list element"
+                    } else if map_payload && map_set_key && index == 1 {
+                        "a linked deinit-carrying map key"
+                    } else if map_payload {
+                        "a linked deinit-carrying map value"
+                    } else if arena_payload {
+                        "a linked deinit-carrying arena element"
                     } else {
                         "a linked deinit-carrying box payload"
                     },
@@ -884,23 +912,25 @@ impl FnLower<'_, '_, '_> {
                 ));
             }
             if !deinit.is_empty() {
-                // An arena element names its own refusal seam: the slot's
-                // edge retention owns counts exactly a channel buffer's,
-                // so the element's hook has no door at the remove or the
-                // arena's death
-                if let Some((slot, _)) = element_slot
-                    && slot == index
-                    && matches!(target, Callee::Builtin(native) if native.name == "arena_insert")
+                // the key side stages one machine word, so its fact is the
+                // whole-span pair the store decodes behind the key-side
+                // marker: no band fits a one-word span
+                if map_set_key
+                    && index == 1
+                    && let Some((hook, _)) = hook_claim.as_ref()
+                    && !hook.guards.is_empty()
                 {
                     return Err(LowerError::unsupported(
                         arg.span(),
-                        "a deinit-carrying arena element",
-                        "the element's hook has no claim inside the arena's edge retention; \
-                         per-span deinit claims own the seam",
+                        "a banded deinit-carrying map_set key",
+                        "the key is one machine word: its fact stages the whole-span pair behind \
+                         the key-side marker, and no band fits a one-word span",
                     ));
                 }
                 if hook_claim.is_none()
                     && !matches!(element_slot, Some((slot, _)) if slot == index)
+                    && !(map_set_key && index == 1)
+                    && !(map_probe_key && index == 1 && !self.rc.has_claim(arg_val.place.base))
                     && matches!(target, Callee::Builtin(_) | Callee::Generic(_))
                 {
                     return Err(LowerError::unsupported(
@@ -962,13 +992,13 @@ impl FnLower<'_, '_, '_> {
                 // a claim payload never widens into the channel's or the
                 // box's payload span: the claim anchors the source's own
                 // words, and a re-span into an anonymous temp would strand
-                // it behind a clean check. The list element's widen rides
-                // the union re-span's own spend-and-rearm discipline (the
-                // destination registration arms the layout's anchors, the
-                // source's claims spend inside the re-span), so a member
-                // construction stages through the temp whole
+                // it behind a clean check. The list's and the map's side
+                // rows' widen rides the union re-span's own spend-and-rearm
+                // discipline (the destination registration arms the layout's
+                // anchors, the source's claims spend inside the re-span), so
+                // a member construction stages through the temp whole
                 if hook_claim.is_some()
-                    && !list_payload
+                    && !side_row_payload
                     && channel_ty
                         .is_some_and(|ty| ty != arg_val.ty && !self.diverges_at(arg.span()))
                 {
@@ -991,13 +1021,13 @@ impl FnLower<'_, '_, '_> {
                 }
                 arg_val =
                     self.stage_heap_element(arg_val, arg.span(), what, hook_claim.is_some())?;
-                // a list element's claim re-extracts from the widened span:
-                // the construction's own claim spent inside the union
-                // re-span (the spend-and-rearm discipline — the
-                // destination registration armed the layout's anchors), so
-                // the minted stamp carries the member band the fire doors
-                // test, never the source's flat hook
-                if list_payload && hook_claim.is_some() {
+                // a side-row element's claim re-extracts from the widened
+                // span: the construction's own claim spent inside the union
+                // re-span (the spend-and-rearm discipline — the destination
+                // registration armed the layout's anchors), so the minted
+                // stamp carries the member band the fire doors test, never
+                // the source's flat hook
+                if side_row_payload && hook_claim.is_some() {
                     let widened = self.deinit_claims(arg_val.ty, arg.span())?;
                     if let [claim] = widened.as_slice() {
                         hook_whole = u8::try_from(self.shapes.words(arg_val.ty)?.len())
@@ -1181,6 +1211,40 @@ impl FnLower<'_, '_, '_> {
                     word_arg.push(index);
                 }
             }
+            // The map store's key side stages its own fact right after the
+            // key word, ahead of the value span: the key-side marker then
+            // the whole-span pair the flat stamp writes. The key is one
+            // machine word, so its claim anchors at the key's own word and
+            // its fact carries no band; the value's own fact still trails
+            // the staged span, so the last staged word decides that side's
+            // shape alone.
+            if map_set_key
+                && index == 1
+                && let Some((hook, offset)) = hook_claim.take()
+            {
+                let stamp = Self::hook_stamp_words(&hook, offset, hook_whole);
+                self.guard_staged_count(staged.len() + 1 + stamp)?;
+                key_claim_at = Some(staged.len() - 1);
+                claim_base_at = None;
+                let at = staged.len();
+                self.emit(Op::TagNew {
+                    dst: Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
+                    tag: ds_abi::native::MAP_KEY_STAMP,
+                });
+                staged.push(SlotType::Tag);
+                counted.push(false);
+                word_arg.push(usize::MAX);
+                for _ in 0..stamp - 1 {
+                    staged.push(SlotType::I64);
+                    counted.push(false);
+                    word_arg.push(usize::MAX);
+                }
+                staged.push(SlotType::Tag);
+                counted.push(false);
+                word_arg.push(usize::MAX);
+                self.stage_hook_stamp(at + 1, offset, &hook, hook_whole)?;
+                key_claim = Some((hook, offset));
+            }
         }
         // the receiver a reference mint read outlives its own last source
         // use: every later deref names that arena object
@@ -1302,7 +1366,12 @@ impl FnLower<'_, '_, '_> {
             // band clears here and the span's decs defer bare to the
             // flush (the hook fact rides the minted stamp, never this
             // frame)
-            if claim_base_at == Some(index) {
+            // the map key's own claim spends at the store the same way,
+            // its hook fact riding the key-side stamp beside the key word
+            if key_claim_at == Some(index) {
+                let (hook, _) = key_claim.as_ref().expect("the key's claim stages");
+                self.rc.staged_claim_spend(&mut self.code, slot, hook);
+            } else if claim_base_at == Some(index) {
                 let (hook, _) = hook_claim.as_ref().expect("the claim base stages");
                 self.rc.staged_claim_spend(&mut self.code, slot, hook);
             } else if counted[index] {

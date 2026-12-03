@@ -43,7 +43,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2008` | `?` propagates a member the enclosing return union does not contain. |
 | `DS2009` | A conditional instance's condition resolution reaches back to itself, directly or transitively. |
 | `DS2010` | Instance lookup found multiple containing heads; the message names the competing heads. |
-| `DS2011` | An instance head denotes the empty type. |
+| `DS2011` | An instance head whose written spellings name checkable atoms but solve to the empty set; a name that is the empty type itself (a zero-case enum) declares a vacuous instance. |
 | `DS2012` | A tuple distribution would mint more atom combinations than the solver's cap. |
 | `DS2013` | A trait constraint has no instance for the type; the message names the trait and the type. |
 | `DS2014` | Several trait instances match one dot-call; the message names the competing heads. |
@@ -56,7 +56,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2021` | A trait or impl member's signature declares no receiver; the first parameter is `self` or `mut self`, typed `Self`. |
 | `DS2022` | An enum case named `none` carries a payload; `none` is the predeclared unit atom, so the case claims no atom of its own and its construction refuses. |
 | `DS2023` | A trait impl provides no body for a trait member that declares no default body; dispatch would have no body to plan. |
-| `DS2024` | A derive family in the vocabulary with no expansion; the message names the family. |
+| `DS2024` | Reserved (no minting site): a derive family in the vocabulary with no expansion. Every entered family expands today, and a name outside the vocabulary refuses as DS2025. |
 | `DS2025` | A derive name outside the vocabulary; the message names the vocabulary. |
 | `DS2026` | A derive part refuses structural derivation (a function-typed or ~Copyable part); the message names the part. |
 | `DS2027` | `==` in a derive list; equality is a universal structural operator and is never derived. |
@@ -101,7 +101,7 @@ The tutorial's [Linearity](tutorial.md#linearity) section teaches the ownership 
 |---|---|
 | `DS3001` | Binding used after being moved. |
 | `DS3002` | Binding read on a path where it may not be initialized yet. |
-| `DS3003` | Copy attempted on a `~Copyable` value. |
+| `DS3003` | Reserved (no minting site): a copy of a `~Copyable` value. The affine walk reports the second use as DS3001 and a borrowed window escape as DS3005. |
 | `DS3004` | `deinit` well-formedness broken: not exactly once on all paths. |
 | `DS3005` | Call-scoped borrow escaped its call. |
 | `DS3006` | A `mut` window parameter receives a `const` binding; spell the binder `var`. |
@@ -117,8 +117,8 @@ The tutorial's [Modules and script mode](tutorial.md#modules-and-script-mode) se
 | `DS4002` | File does not start with the dsmod magic. |
 | `DS4003` | dsmod format version not supported. |
 | `DS4004` | Bytecode stream failed structural validation. |
-| `DS4005` | Cross-package dependency cycle at link time. |
-| `DS4006` | Declared dependency missing from the store. |
+| `DS4005` | Reserved (no minting site): a cross-package dependency cycle. The resolution seam renders the refusal as a bare message, `cross-package dependency cycle: a -> b -> a`. |
+| `DS4006` | Reserved (no minting site): a declared dependency the provider does not serve. The resolution seam renders the refusal as a bare message naming the dependent, the name, and the demanded version. |
 | `DS4007` | dsmod target-class byte is not a member of the target enum. |
 | `DS4008` | dsmod section directory broken: unknown kind, duplicate or missing section, or a range outside the file. |
 | `DS4009` | A checked construct the lowering contract does not cover. |
@@ -127,8 +127,8 @@ The tutorial's [Modules and script mode](tutorial.md#modules-and-script-mode) se
 | `DS4012` | A definition's world usage needs a capability its platform does not provide. |
 | `DS4013` | World-touching code with no platform declaration. |
 | `DS4014` | ds.pkg manifest syntax or structure error: unknown key or section, duplicate key, malformed value, or a non-canonical spelling. |
-| `DS4015` | A declared dependency minimum names a version the provider does not offer of a name it knows. |
-| `DS4016` | A package's content disagrees with a recorded or pinned blake3 hash. |
+| `DS4015` | Reserved (no minting site): a declared dependency minimum above every version the provider offers. The resolution seam renders the refusal as a bare message naming the offered version. |
+| `DS4016` | Reserved (no minting site): a package's content disagreeing with a recorded or pinned blake3 hash. The resolution seam renders the refusal as a bare message naming both identities. |
 | `DS4017` | A private definition used from outside its defining file. |
 | `DS4018` | An import selects a name its target does not export to dependents. |
 | `DS4019` | An import selects a name no member of the compile unit declares. |

@@ -29,6 +29,7 @@ const CORE: &str = concat!(
     "tag int\n",
     "tag string\n",
     "tag bool\n",
+    "tag byte\n",
     "tag oops\n",
     "trait Copyable { }\n",
     "extern fn println (msg: string) -> ()\n",
@@ -43,16 +44,21 @@ const LEASE: &str = concat!(
     "}\n",
 );
 
-/// The a2 repro's list surface plus the `show` face and the fold member
-/// the composed ambient serves: the same generic ONE body shape (the
-/// `var acc = init` over the clause variable) the ambient body lowers.
+/// The a2 repro's list surface plus the `show` face and the fold and zip
+/// members the composed ambient serves: the generic body shapes the
+/// ambient bodies lower — the fold's `var acc = init` and the zip's
+/// union extraction over the member's clause variable.
 const LIST: &str = concat!(
     "struct list[t]\n",
+    "extern fn list_get[t] (xs: list[t], i: int) -> t | none\n",
     "trait show {\n",
     "  fn show(self) -> string\n",
     "}\n",
     "impl show for int {\n",
     "  fn show(self) -> string { \"n=$self\" }\n",
+    "}\n",
+    "impl show for byte {\n",
+    "  fn show(self) -> string { \"b\" }\n",
     "}\n",
     "impl[t] list[t] {\n",
     "  fn fold[r] (self, init: r, f: fn(r, t) -> r) -> r {\n",
@@ -61,6 +67,16 @@ const LIST: &str = concat!(
     "      acc = f(acc, x)\n",
     "    }\n",
     "    acc\n",
+    "  }\n",
+    "  fn zip[r] (self, ys: list[r]) -> int {\n",
+    "    var i = 0\n",
+    "    for x in self {\n",
+    "      match list_get(ys, i) {\n",
+    "        none => { break }\n",
+    "        y => { i = i + 1 }\n",
+    "      }\n",
+    "    }\n",
+    "    i\n",
     "  }\n",
     "}\n",
 );
@@ -289,6 +305,46 @@ fn the_a2_fold_repro_compiles_and_answers() {
     );
 }
 
+/// The zip half of the same repro: the call's receiver names the
+/// enclosing body's type variable, its member body extracts a union over
+/// that variable (`list_get(ys, i)`), and the generic caller compiles.
+/// The concrete spelling of the same call answers beside it, and a
+/// second shape over the same word span but a different union payload
+/// (`int` beside `byte`) answers its own body: the instance key carries
+/// the nested dispatch's precise type, so neither shape bakes the
+/// other's union layout into its call.
+#[test]
+fn the_a2_zip_repro_compiles_and_answers() {
+    lands_with(
+        "a2_zip",
+        &format!(
+            "{CORE}{LIST}fn paired[t: show] (xs: list[t], ys: list[t]) -> int {{\n  \
+             xs.zip(ys)\n}}\nfn main() -> int {{\n  const a = [1, 2, 3]\n  const b = [4, 5]\n  \
+             println(\"${{paired(a, b)}}\")\n  println(\"${{a.zip(b)}}\")\n  const y = [b'a', \
+             b'b']\n  println(\"${{paired(y, y)}}\")\n  0\n}}\n"
+        ),
+        b"2\n2\n2\n",
+    );
+}
+
+/// The same zip shape inside a generic impl member's body: the member's
+/// receiver names the impl's head variable, and the sites entering the
+/// member over two concrete heads answer their own nested dispatch.
+#[test]
+fn the_a2_member_zip_repro_compiles_and_answers() {
+    lands_with(
+        "a2_member_zip",
+        &format!(
+            "{CORE}{LIST}struct bag[t] {{ items: list[t] }}\nimpl[t: show] bag[t] {{\n  fn \
+             paired(self, ys: list[t]) -> int {{\n    self.items.zip(ys)\n  }}\n}}\nfn main() -> \
+             int {{\n  const a: bag[int] = bag {{ items: [1, 2, 3] }}\n  const b: bag[int] = bag \
+             {{ items: [4, 5] }}\n  println(\"${{a.paired([6, 7])}}\")\n  \
+             println(\"${{b.paired([8])}}\")\n  0\n}}\n"
+        ),
+        b"2\n1\n",
+    );
+}
+
 // ---- the source-ownership tier keeps its gate ------------------------------
 
 /// A consuming parameter staged from a borrowed claim-carrying alias:
@@ -310,15 +366,13 @@ fn a_consuming_parameter_staged_from_a_borrowed_claim_refuses() {
 
 // ---- the union-extraction belt keeps its tier -------------------------------
 
-/// The union-extraction belt keeps its refusal blaming the user's own
-/// generic call site: a union member over a type variable has no static
-/// payload span — the union region's reservation, the tag guards, and
-/// the extraction re-span are per-instantiation facts the ONE body
-/// cannot spell — a different contract than the one-word owning copy
-/// this file lands (the wider-than-one-word forms, the per-shape
-/// instance covering them). The fold half of the a2 card's
-/// repro lands above; the zip half keeps this honest refusal, its blame
-/// at the user's text and never the stdlib body's spans.
+/// The runtime-evidence tier keeps its declaration-side ONE body: a
+/// generic trait impl's member body that dispatches a member on its own
+/// head variable demands that member's body for the evidence chain, and
+/// a union extraction over the head variable has no static payload span
+/// there — the per-shape instances every entering site plans do not
+/// lift it. The refusal names the tier, its blame at the user's own
+/// text and never the stdlib body's spans.
 #[test]
 fn the_union_extraction_belt_refuses_blaming_the_user_site() {
     refuses_at(
@@ -331,6 +385,6 @@ fn the_union_extraction_belt_refuses_blaming_the_user_site() {
              xs.show() }}\nfn main() -> int {{\n  println(enter([1]))\n  0\n}}\n"
         ),
         "a union member over a type variable",
-        "xs.show()",
+        "list_get(self, 0)",
     );
 }

@@ -1239,18 +1239,32 @@ fn reject(files: &Files, diags: &[Diagnostic], summary: &str) -> anyhow::Error {
     anyhow!("{summary} ({} diagnostic(s))", diags.len())
 }
 
+/// One lowering failure's diagnostic: a spanned construct renders under
+/// [`ErrorCode::LowerUnsupported`], a replay refusal under its own
+/// registered code pointing at the import declaration that pulled the
+/// body in; the package-level errors render one line and have none.
+pub(crate) fn lower_diagnostic(error: &LowerError) -> Option<Diagnostic> {
+    match (error.code(), error.span()) {
+        (Some(code), at) => {
+            let diagnostic = Diagnostic::error(code, error.to_string());
+            Some(match at {
+                Some(span) => diagnostic.with_primary(span, "the import replaying this body"),
+                None => diagnostic,
+            })
+        },
+        (None, Some(span)) => Some(
+            Diagnostic::error(ErrorCode::LowerUnsupported, error.to_string())
+                .with_primary(span, "outside the M3 lowering contract"),
+        ),
+        (None, None) => None,
+    }
+}
+
 /// One lowering failure: spanned constructs render as diagnostics; the
 /// replay seam's typed refusals render their own registered codes; the
 /// package-level errors stay one line.
 pub(crate) fn lower_error(files: &Files, error: &LowerError) -> anyhow::Error {
-    if let Some(span) = error.span() {
-        let diagnostic = Diagnostic::error(ErrorCode::LowerUnsupported, error.to_string())
-            .with_primary(span, "outside the M3 lowering contract");
-        eprint!("{}", render::human(&diagnostic, files));
-        return anyhow!("the source does not lower under the M3 contract");
-    }
-    if let Some(code) = error.code() {
-        let diagnostic = Diagnostic::error(code, error.to_string());
+    if let Some(diagnostic) = lower_diagnostic(error) {
         eprint!("{}", render::human(&diagnostic, files));
         return anyhow!("the source does not lower under the M3 contract");
     }

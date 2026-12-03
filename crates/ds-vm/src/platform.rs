@@ -360,6 +360,8 @@ pub fn platform_module(platform: &Platform) -> Vec<NativeFunction> {
                 channel: None,
                 timer: None,
                 list: None,
+                map: None,
+                arena: None,
                 func,
             }
         })

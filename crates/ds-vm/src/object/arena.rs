@@ -31,6 +31,7 @@ impl Objects {
                 Some(ArenaSlot {
                     generation: live,
                     words: Some(_),
+                    ..
                 }) if *live == generation
             ),
             _ => return Err(Trap::UnknownObject { obj }),
@@ -56,13 +57,18 @@ impl Objects {
         match self.heap.payload_mut::<Object>(header) {
             Object::Arena(data) => {
                 if let Some(index) = data.free.pop() {
-                    (index, data.slots[index as usize].generation)
+                    // the slot's fact fired at its loss door, so
+                    // the reuse clears the row beside the tombstoned span
+                    let slot = &mut data.slots[index as usize];
+                    slot.hook = None;
+                    (index, slot.generation)
                 } else {
                     let index =
                         u32::try_from(data.slots.len()).expect("the slot index stays below 2^32");
                     data.slots.push(ArenaSlot {
                         generation: 0,
                         words: None,
+                        hook: None,
                     });
                     (index, 0)
                 }
@@ -71,17 +77,35 @@ impl Objects {
         }
     }
 
-    /// Stores one element's whole word span into arena object `obj`,
-    /// answering the packed `(index, generation)` handle: the store
-    /// acquires one edge count per `Ref` element word exactly like a
-    /// list element (a local word through the store's own inc, a foreign
-    /// word by posting the inc to the pending queue), and the slot
-    /// array's growth is the backing buffer's amortized doubling.
+    /// Stores one element's whole word span into arena object `obj`, the
+    /// element carrying no hook fact: [`Objects::arena_insert_hooked`]'s
+    /// plain door.
+    ///
+    /// # Errors
+    ///
+    /// [`Objects::arena_insert_hooked`]'s.
+    pub fn arena_insert(&mut self, obj: u32, words: &[Value]) -> Result<i64, Trap> {
+        self.arena_insert_hooked(obj, words, None)
+    }
+
+    /// Stores one element's whole word span into arena object `obj`
+    /// beside the element's optional hook fact, answering the packed
+    /// `(index, generation)` handle: the store acquires one edge count
+    /// per `Ref` element word exactly like a list element (a local word
+    /// through the store's own inc, a foreign word by posting the inc to
+    /// the pending queue), the fact arms the slot beside the span (the
+    /// claim having spent at the staging), and the slot array's growth is
+    /// the backing buffer's amortized doubling.
     ///
     /// # Errors
     ///
     /// [`Trap::UnknownObject`] when the reference names no arena.
-    pub fn arena_insert(&mut self, obj: u32, words: &[Value]) -> Result<i64, Trap> {
+    pub(crate) fn arena_insert_hooked(
+        &mut self,
+        obj: u32,
+        words: &[Value],
+        hook: Option<ChanHook>,
+    ) -> Result<i64, Trap> {
         let header = self.header_of(obj)?;
         if !matches!(self.heap.payload::<Object>(header), Object::Arena(_)) {
             return Err(Trap::UnknownObject { obj });
@@ -103,11 +127,20 @@ impl Objects {
                 let slot = &mut data.slots[index as usize];
                 debug_assert!(slot.words.is_none(), "a taken slot sits retired");
                 slot.words = Some(words.to_vec());
+                slot.hook = hook;
                 data.live += 1;
             },
             _ => unreachable!("the kind check precedes the store"),
         }
         Ok((i64::from(generation) << 32) | i64::from(index))
+    }
+
+    /// Whether one arena slot carries the stored element's hook fact: the
+    /// copy-out doors' refusal predicate. A claim cannot move onto a
+    /// borrow, and the element's one fact owns its one fire, so a copy
+    /// would hand out words the slot's fire still owns.
+    fn slot_claimed(slot: &ArenaSlot) -> bool {
+        slot.hook.is_some()
     }
 
     /// The element span behind a live handle, shared: the slot's stored
@@ -123,14 +156,20 @@ impl Objects {
     /// reused one.
     pub fn arena_words(&mut self, obj: u32, handle: i64) -> Result<ElementSpan, Trap> {
         let (header, index, _) = self.arena_live_slot(obj, handle)?;
-        let words = match self.heap.payload::<Object>(header) {
-            Object::Arena(data) => &data.slots[index as usize]
-                .words
-                .as_deref()
-                .expect("the slot check proves the span stands"),
+        let slot = match self.heap.payload::<Object>(header) {
+            Object::Arena(data) => &data.slots[index as usize],
             _ => unreachable!("the slot check proves the arena"),
         };
-        Ok(ElementSpan::copied(words))
+        // a claimed element's copy-out refuses: the fact owns the element's
+        // one fire, so the copy would hand out words it still owns
+        if Self::slot_claimed(slot) {
+            return Err(Trap::ClaimCopy { obj });
+        }
+        Ok(ElementSpan::copied(
+            slot.words
+                .as_deref()
+                .expect("the slot check proves the span stands"),
+        ))
     }
 
     /// The reference a live handle stands for: the element's slot path
@@ -179,10 +218,18 @@ impl Objects {
         let words = match self.heap.payload::<Object>(header) {
             Object::Arena(data) if data.mint == reference.mint() => {
                 match data.slots.get(slot as usize) {
-                    Some(ArenaSlot {
-                        generation: live,
-                        words: Some(words),
-                    }) if *live == generation => ElementSpan::copied(words),
+                    Some(slot) if slot.generation == generation && slot.words.is_some() => {
+                        // a claimed element's copy-out refuses (the fact
+                        // owns the element's one fire)
+                        if Self::slot_claimed(slot) {
+                            return Err(Trap::ClaimCopy { obj: arena });
+                        }
+                        ElementSpan::copied(
+                            slot.words
+                                .as_deref()
+                                .expect("the live check proves the span stands"),
+                        )
+                    },
                     Some(ArenaSlot {
                         generation: live, ..
                     }) => {
@@ -206,7 +253,10 @@ impl Objects {
     /// (a foreign word's count posting to the pending queue), the slot
     /// tombstones onto the free list with the generation bumping at the
     /// removal — so every handle copy taken before it goes stale at
-    /// once, and the next reuse answers handles under the bumped one.
+    /// once, and the next reuse answers handles under the bumped one. A
+    /// deinit-carrying element's hook fact fires here once and its span's
+    /// `Ref` counts stay live for the fire (the fire-before-release door
+    /// order), the drain releasing them after the hook returns.
     ///
     /// # Errors
     ///
@@ -216,11 +266,12 @@ impl Objects {
     pub fn arena_remove(&mut self, obj: u32, handle: i64) -> Result<(), Trap> {
         let header = self.header_of(obj)?;
         let (index, generation) = Self::arena_unpack(handle);
-        let words = match self.heap.payload_mut::<Object>(header) {
+        let (words, hook) = match self.heap.payload_mut::<Object>(header) {
             Object::Arena(data) => {
                 let Some(ArenaSlot {
                     generation: live,
                     words,
+                    hook,
                 }) = data.slots.get_mut(index as usize)
                 else {
                     return Err(Trap::DanglingArenaHandle { index, generation });
@@ -231,11 +282,16 @@ impl Objects {
                 *live = live.wrapping_add(1);
                 data.live -= 1;
                 data.free.push(index);
-                words.take()
+                (words.take(), hook.take())
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
-        for word in words.into_iter().flatten() {
+        let words = words.into_iter().flatten().collect::<Vec<_>>();
+        if let Some(hook) = hook {
+            self.queue_element_fire(hook, &words);
+            return Ok(());
+        }
+        for word in words {
             if let Value::Ref(word) = word {
                 if word.fiber() == self.owner {
                     self.dec(word.id())?;

@@ -9176,6 +9176,17 @@ fn the_replay_refusal_classes_type_their_seams() {
             err.contains(named),
             "the {tag} refusal names its seam (stderr: {err})"
         );
+        // The refusal answers to the import row that pulled the body in:
+        // the consumer program point is the only span the user wrote, and
+        // the producer-side name stays in the message.
+        assert!(
+            err.contains("app.ds:1:1"),
+            "the {tag} refusal points at its import row (stderr: {err})"
+        );
+        assert!(
+            err.contains("the import replaying this body"),
+            "the {tag} refusal labels its import row (stderr: {err})"
+        );
         fs::remove_dir_all(&root).expect("the temp tree removes");
     }
     fs::remove_dir_all(&work).expect("the temp tree removes");

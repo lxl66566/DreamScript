@@ -1,0 +1,74 @@
+//! The map store's hooked seam: the stores over a deinit-carrying
+//! value and a deinit-carrying key. A stored side's hook fact is code
+//! identity beside the map's edge counts — the row beside the entry
+//! words (`MapData.hooks` for the values, `MapData.key_hooks` for the
+//! keys, one row per entry in entry order) — minted from the calling
+//! frame's own context (the channel send's and the owning container's
+//! mint) and fired at whichever door ends that side's life in a loss:
+//! the removed row, the replaced store, the map's own death cascade. A
+//! plain store strips no stamp and arms no row — the last staged word
+//! decides the staging's shape, so the scalar hot path pays nothing.
+
+use super::{
+    cell::{take_hook_stamp, take_key_stamp},
+    *,
+};
+use crate::native::MapNative;
+
+impl Vm {
+    /// The map store's switch behind a `CALL` site: the step answers in
+    /// place (the store never parks), the receiver's post-mutation word
+    /// overlaying argument slot 0 exactly a plain native's answer.
+    pub(super) fn map_switch(
+        &mut self,
+        map: MapNative,
+        active: &Active,
+        fp: usize,
+        caller: &FrameLayout,
+        nargs: u8,
+    ) -> Result<(), Trap> {
+        let module = self
+            .registry
+            .module_id(self.registry.pinned(active.version).name())
+            .unwrap_or(u32::MAX);
+        let result = self.map_step(map, fp, caller, nargs, active.version, module)?;
+        overlay_native(result, &mut self.stack, caller, fp)?;
+        Ok(())
+    }
+
+    /// One map store step: the receiver's copy-before-write door, then
+    /// the hooked store. The staged span names both sides: the key word,
+    /// the key's own fact behind its leading marker, then the value span
+    /// with the value's optional stamp trailing it — each side's stamp
+    /// strips into its own row.
+    pub(super) fn map_step(
+        &mut self,
+        map: MapNative,
+        fp: usize,
+        caller: &FrameLayout,
+        nargs: u8,
+        version: VersionIdx,
+        module: u32,
+    ) -> Result<NativeResult, Trap> {
+        let Value::Ref(receiver) = control_word(&self.stack, fp, caller, 0)? else {
+            return Err(Trap::UnknownObject { obj: 0 });
+        };
+        let key = control_word(&self.stack, fp, caller, 1)?;
+        // the key's own fact and the value span and its optional stamp:
+        // the key's fact leads behind its marker, the value's trails —
+        // the staged words strip down to the spans the store takes
+        let mut words = (2..usize::from(nargs))
+            .map(|index| control_word(&self.stack, fp, caller, index))
+            .collect::<Result<Vec<_>, Trap>>()?;
+        let key_hook = take_key_stamp(&mut words, version, module)?;
+        let hook = take_hook_stamp(&mut words, version, module)?;
+        let (target, answer) = self.heaps().map_mutation_word(receiver)?;
+        match map {
+            MapNative::Set => {
+                self.heaps()
+                    .set_map_hooked(target, key, &words, key_hook, hook)?;
+            },
+        }
+        Ok(NativeResult::Word(answer))
+    }
+}

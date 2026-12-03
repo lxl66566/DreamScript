@@ -1,9 +1,9 @@
 //! The generic-impl runtime-evidence seam's honest boundaries: the shapes
 //! whose runtime dispatch or runtime word has no contract refuse naming
 //! exactly the seam they need — a checked
-//! read whose union payload spans the variable's runtime word keeps its
-//! belt, and the overwrite-contract family (a var binding, a var
-//! destructuring element, and a mut parameter over a type variable)
+//! read inside a body the evidence chain demands (no entering shape pins
+//! it) keeps its belt, and the overwrite-contract family (a var binding,
+//! a var destructuring element, and a mut parameter over a type variable)
 //! lowers as owning copies over caller-kind words — the tests below
 //! run them. Every spelling
 //! fires where the ONE Raw-word body lowers — the free generic `enter`
@@ -385,11 +385,13 @@ fn a_checked_read_over_the_type_variable_element_refuses() {
     refuses_with(&source, "a runtime reflection table is the seam");
 }
 
-/// The same seam through the map's checked read: the value type
-/// variable's runtime word cannot span the ok payload.
+/// The same checked read over the map's value type variable lands when
+/// entering shapes pin the body: the map impl is no evidence demand's
+/// target, so the concrete site plans its per-shape instance and the
+/// substituted ok/none union lowers over the concrete payload.
 #[test]
-fn a_map_checked_read_over_a_type_variable_value_refuses() {
-    refuses_with(
+fn a_map_checked_read_over_a_type_variable_value_lands() {
+    lands_and_runs(
         concat!(
             "tag int\n",
             "tag string\n",
@@ -417,7 +419,7 @@ fn a_map_checked_read_over_a_type_variable_value_refuses() {
             "  0\n",
             "}\n",
         ),
-        "a runtime reflection table is the seam",
+        b"m\n",
     );
 }
 

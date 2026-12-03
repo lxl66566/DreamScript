@@ -1096,7 +1096,7 @@ pub(crate) fn seed_replay(
         return Ok(());
     }
     let mut decoded: Vec<Decoded> = Vec::with_capacity(rows.len());
-    for (def, row, files) in rows {
+    for (def, row, files, import) in rows {
         // the fn's own parameter names to this compile's minted
         // variables: the decode resolves every `$`-spelled producer
         // variable through it, so the substitution the instance
@@ -1109,7 +1109,7 @@ pub(crate) fn seed_replay(
             &analyzed.decls.instances,
             Some(&vars),
         )
-        .map_err(|refused| replay_refusal(&row.name, refused))?;
+        .map_err(|refused| replay_refusal(&row.name, refused, *import))?;
         // A comptime per-instance expansion's rows address the
         // producer's own instances — this compile never walks them, so
         // a body carrying one refuses the replay instead of lowering
@@ -1119,6 +1119,7 @@ pub(crate) fn seed_replay(
         {
             return Err(LowerError::ReplayComptimeExpansion {
                 name: row.name.clone(),
+                import: *import,
             });
         }
         // Both halves rebase onto this compile's registry: the tree's
@@ -1214,11 +1215,14 @@ pub(crate) fn seed_replay(
 /// the link surface's own refusal to own (the replay never lowers a
 /// call onto an arbitrary def), an unresolvable atom the universe's,
 /// and a malformed bundle a serve seam — the drift the caller falls
-/// back from, never a source problem.
-fn replay_refusal(name: &str, refused: ds_dsi::RecordsError) -> LowerError {
+/// back from, never a source problem. Every typed refusal names the
+/// import whose replay pulled the body in, the only program point the
+/// consumer wrote for it.
+fn replay_refusal(name: &str, refused: ds_dsi::RecordsError, import: Span) -> LowerError {
     if refused.names_declaration() {
         return LowerError::ReplayDeclarationUnbound {
             name: name.to_owned(),
+            import,
             refused,
         };
     }
@@ -1226,6 +1230,7 @@ fn replay_refusal(name: &str, refused: ds_dsi::RecordsError) -> LowerError {
         ds_dsi::RecordsError::Unresolved { .. } | ds_dsi::RecordsError::Ambiguous { .. } => {
             LowerError::ReplayAtomUnresolved {
                 name: name.to_owned(),
+                import,
                 refused,
             }
         },

@@ -159,16 +159,11 @@ pub(super) fn declare_instance(
     }
 
     let Some(head) = conv_node(package, &imp.target, &vars, decls) else {
-        diags.push(
-            Diagnostic::error(
-                ErrorCode::TypeMismatch,
-                format!(
-                    "impl head `{}` does not name atoms the type core can check",
-                    render_type(&imp.target)
-                ),
-            )
-            .with_primary(imp.target.span(), "unsupported impl head"),
-        );
+        diags.push(conversion_refusal(
+            "impl head",
+            &imp.target,
+            "unsupported impl head",
+        ));
         return;
     };
 
@@ -214,16 +209,11 @@ pub(super) fn declare_instance(
     let mut written_args = Vec::with_capacity(trait_ref.args.len());
     for arg in &trait_ref.args {
         let Some(arg_expr) = conv_node(package, arg, &vars, decls) else {
-            diags.push(
-                Diagnostic::error(
-                    ErrorCode::TypeMismatch,
-                    format!(
-                        "impl trait argument `{}` does not name atoms the type core can check",
-                        render_type(arg)
-                    ),
-                )
-                .with_primary(arg.span(), "unsupported impl trait argument"),
-            );
+            diags.push(conversion_refusal(
+                "impl trait argument",
+                arg,
+                "unsupported impl trait argument",
+            ));
             return;
         };
         written_args.push(arg_expr);
@@ -404,6 +394,24 @@ fn super_obligation_diag(
         ),
     )
     .with_primary(ob.item, "impl missing a supertrait instance")
+}
+
+/// The conversion door's refusal: a negated constraint names a set the
+/// type core checks, but the dispatch carries no complement set, so that
+/// class refuses apart from a spelling naming no atom at all.
+fn conversion_refusal(subject: &str, target: &Type, label: &str) -> Diagnostic {
+    let message = if negates_constraint(target) {
+        format!(
+            "{subject} `{}` negates a constraint; this door converts no complement set",
+            render_type(target)
+        )
+    } else {
+        format!(
+            "{subject} `{}` does not name atoms the type core can check",
+            render_type(target)
+        )
+    };
+    Diagnostic::error(ErrorCode::TypeMismatch, message).with_primary(target.span(), label)
 }
 
 /// Renders a coherence failure as one diagnostic naming the written head,

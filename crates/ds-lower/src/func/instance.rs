@@ -841,46 +841,72 @@ fn key_fold_keys(
     call_callee_keys(
         plan, found, subst, within, tree, scope, replay, fold, &mut keys,
     )?;
+    member_dispatch_keys(found, subst, within, tree, replay, &mut keys)?;
     Ok(keys)
 }
 
-/// The callee expression of the call whose own span is `at`, found by
-/// the same descent the discovery walk runs: the plan's records key by
-/// the walk's own spans, so the scan mirrors its coverage and the
-/// resolver answers the callee's definition from the same name the
-/// walk read.
+/// The expression one body-wide dispatch site at `at` names, by the
+/// same descent the discovery walk runs: a call's callee, or an
+/// interpolation hole's operand span.
+enum SiteAt<'a> {
+    Callee(&'a Expr),
+    Hole(Span),
+}
+
+/// The callee expression of the call whose own span is `at`: the
+/// generic-call keys read it through the same descent the discovery
+/// walk runs, so the resolver answers the callee's definition from the
+/// same name the walk read.
 fn call_callee_at(e: &Expr, at: Span) -> Option<&Expr> {
+    match site_at(e, at) {
+        Some(SiteAt::Callee(callee)) => Some(callee),
+        _ => None,
+    }
+}
+
+fn site_at(e: &Expr, at: Span) -> Option<SiteAt<'_>> {
     if let Expr::Call { span, callee, .. } = e
         && *span == at
     {
-        return Some(callee);
+        return Some(SiteAt::Callee(callee));
     }
     match e {
         Expr::Str { parts, .. } => {
             for part in parts {
-                if let StrPart::Expr { expr, .. } = part
-                    && let Some(callee) = call_callee_at(expr, at)
-                {
-                    return Some(callee);
+                match part {
+                    StrPart::Expr { span, expr } => {
+                        if *span == at {
+                            return Some(SiteAt::Hole(expr.span()));
+                        }
+                        if let Some(hit) = site_at(expr, at) {
+                            return Some(hit);
+                        }
+                    },
+                    StrPart::Ident { span, name } => {
+                        if *span == at {
+                            return Some(SiteAt::Hole(name.span));
+                        }
+                    },
+                    StrPart::Text { .. } => {},
                 }
             }
             None
         },
-        Expr::Lambda { body, .. } => call_callee_at(body, at),
+        Expr::Lambda { body, .. } => site_at(body, at),
         Expr::Struct { fields, .. } => {
             for (_, value) in fields {
                 if let Some(value) = value
-                    && let Some(callee) = call_callee_at(value, at)
+                    && let Some(hit) = site_at(value, at)
                 {
-                    return Some(callee);
+                    return Some(hit);
                 }
             }
             None
         },
         Expr::Tuple { items, .. } | Expr::List { items, .. } => {
             for item in items {
-                if let Some(callee) = call_callee_at(item, at) {
-                    return Some(callee);
+                if let Some(hit) = site_at(item, at) {
+                    return Some(hit);
                 }
             }
             None
@@ -891,82 +917,70 @@ fn call_callee_at(e: &Expr, at: Span) -> Option<&Expr> {
             trailing,
             ..
         } => {
-            if let Some(callee) = call_callee_at(callee, at) {
-                return Some(callee);
+            if let Some(hit) = site_at(callee, at) {
+                return Some(hit);
             }
             for arg in args {
-                if let Some(callee) = call_callee_at(&arg.value, at) {
-                    return Some(callee);
+                if let Some(hit) = site_at(&arg.value, at) {
+                    return Some(hit);
                 }
             }
             if let Some(tail) = trailing {
-                return call_callee_at(tail, at);
+                return site_at(tail, at);
             }
             None
         },
         Expr::Paren { inner, .. }
         | Expr::Unary { expr: inner, .. }
         | Expr::Is { expr: inner, .. }
-        | Expr::Try { expr: inner, .. } => call_callee_at(inner, at),
+        | Expr::Try { expr: inner, .. } => site_at(inner, at),
         Expr::Binary { left, right, .. }
         | Expr::Range {
             start: left,
             end: right,
             ..
         }
-        | Expr::Assign { left, right, .. } => {
-            call_callee_at(left, at).or_else(|| call_callee_at(right, at))
-        },
-        Expr::Field { recv, .. } => call_callee_at(recv, at),
-        Expr::FieldKey { recv, name, .. } => {
-            call_callee_at(recv, at).or_else(|| call_callee_at(name, at))
-        },
-        Expr::Index { recv, index, .. } => {
-            call_callee_at(recv, at).or_else(|| call_callee_at(index, at))
-        },
-        Expr::MapApply { key, value, .. } => {
-            call_callee_at(key, at).or_else(|| call_callee_at(value, at))
-        },
+        | Expr::Assign { left, right, .. } => site_at(left, at).or_else(|| site_at(right, at)),
+        Expr::Field { recv, .. } => site_at(recv, at),
+        Expr::FieldKey { recv, name, .. } => site_at(recv, at).or_else(|| site_at(name, at)),
+        Expr::Index { recv, index, .. } => site_at(recv, at).or_else(|| site_at(index, at)),
+        Expr::MapApply { key, value, .. } => site_at(key, at).or_else(|| site_at(value, at)),
         Expr::If {
             cond, then, else_, ..
         } => {
-            if let Some(callee) = call_callee_at(cond, at) {
-                return Some(callee);
+            if let Some(hit) = site_at(cond, at) {
+                return Some(hit);
             }
-            if let Some(callee) = call_callee_block(then, at) {
-                return Some(callee);
+            if let Some(hit) = site_block(then, at) {
+                return Some(hit);
             }
-            else_.as_ref().and_then(|e| call_callee_at(e, at))
+            else_.as_ref().and_then(|e| site_at(e, at))
         },
         Expr::Match {
             scrutinee, arms, ..
         } => {
-            if let Some(callee) = call_callee_at(scrutinee, at) {
-                return Some(callee);
+            if let Some(hit) = site_at(scrutinee, at) {
+                return Some(hit);
             }
             for arm in arms {
                 if let Some(guard) = &arm.guard
-                    && let Some(callee) = call_callee_at(guard, at)
+                    && let Some(hit) = site_at(guard, at)
                 {
-                    return Some(callee);
+                    return Some(hit);
                 }
-                if let Some(callee) = call_callee_at(&arm.body, at) {
-                    return Some(callee);
+                if let Some(hit) = site_at(&arm.body, at) {
+                    return Some(hit);
                 }
             }
             None
         },
-        Expr::While { cond, body, .. } => {
-            call_callee_at(cond, at).or_else(|| call_callee_block(body, at))
-        },
-        Expr::For { iter, body, .. } => {
-            call_callee_at(iter, at).or_else(|| call_callee_at(body, at))
-        },
-        Expr::Return { expr, .. } => expr.as_ref().and_then(|e| call_callee_at(e, at)),
+        Expr::While { cond, body, .. } => site_at(cond, at).or_else(|| site_block(body, at)),
+        Expr::For { iter, body, .. } => site_at(iter, at).or_else(|| site_at(body, at)),
+        Expr::Return { expr, .. } => expr.as_ref().and_then(|e| site_at(e, at)),
         Expr::Nursery { body, .. } | Expr::Defer { body, .. } | Expr::Spawn { body, .. } => {
-            call_callee_block(body, at)
+            site_block(body, at)
         },
-        Expr::Block(block) => call_callee_block(block, at),
+        Expr::Block(block) => site_block(block, at),
         Expr::Literal { .. }
         | Expr::RawStr { .. }
         | Expr::Path { .. }
@@ -977,13 +991,23 @@ fn call_callee_at(e: &Expr, at: Span) -> Option<&Expr> {
     }
 }
 
-/// The block arm of the callee scan.
-fn call_callee_block(block: &BlockExpr, at: Span) -> Option<&Expr> {
+/// The expression one dispatch site's receiver reads: a dot-call's
+/// receiver expression, or an interpolation hole's operand.
+fn site_receiver_span(tree: &Expr, at: Span) -> Option<Span> {
+    match site_at(tree, at) {
+        Some(SiteAt::Callee(Expr::Field { recv, .. })) => Some(recv.span()),
+        Some(SiteAt::Hole(span)) => Some(span),
+        _ => None,
+    }
+}
+
+/// The block arm of the site scan.
+fn site_block(block: &BlockExpr, at: Span) -> Option<SiteAt<'_>> {
     for stmt in &block.stmts {
         let found = match &stmt.kind {
-            StmtKind::Expr(e) => call_callee_at(e, at),
-            StmtKind::Local(local) => call_callee_at(&local.init, at),
-            StmtKind::Fn(f) => f.body.as_ref().and_then(|b| call_callee_block(b, at)),
+            StmtKind::Expr(e) => site_at(e, at),
+            StmtKind::Local(local) => site_at(&local.init, at),
+            StmtKind::Fn(f) => f.body.as_ref().and_then(|b| site_block(b, at)),
         };
         if found.is_some() {
             return found;
@@ -1450,4 +1474,109 @@ fn ord_seam_instance(
         out.push(instance.index());
     }
     Ok(())
+}
+
+/// The precise member types one body-wide dispatch inside the body
+/// resolves through the body's own type variable: for every solved
+/// trait-method, inherent dot-call, or interpolation-hole site whose
+/// written receiver or solved clause names a variable the substitution
+/// binds, the substituted receiver's and clause types' member atoms join
+/// the key. Same-shaped distinct atoms share a shape key and reach
+/// different member or impl bodies, so the key alone would bake the
+/// first entering shape's dispatch into the twin's call — the ord seam's
+/// precedent. A variable the substitution never binds contributes
+/// nothing: a shared ONE body's site keeps its refusal.
+fn member_dispatch_keys(
+    found: &mut Discovery<'_, '_>,
+    subst: &Subst,
+    within: Span,
+    tree: &Expr,
+    replay: Option<&ReplayBody>,
+    keys: &mut Vec<ShapeKey>,
+) -> Result<(), LowerError> {
+    let inside =
+        |at: Span| at.file == within.file && at.start >= within.start && at.end <= within.end;
+    let mut sites: Vec<(Span, Ty, Option<Vec<Ty>>)> = Vec::new();
+    if let Some(replay) = replay {
+        for (at, call) in &replay.records.trait_calls {
+            if inside(*at) {
+                sites.push((
+                    *at,
+                    call.recv,
+                    replay.records.member_call_clauses.get(at).cloned(),
+                ));
+            }
+        }
+        for at in replay.records.inherent_calls.keys() {
+            if !inside(*at) {
+                continue;
+            }
+            let Some(recv) = site_receiver_span(tree, *at)
+                .and_then(|span| replay.records.expr_types.get(&span).copied())
+            else {
+                continue;
+            };
+            sites.push((
+                *at,
+                recv.ty,
+                replay.records.member_call_clauses.get(at).cloned(),
+            ));
+        }
+    } else {
+        let checked = &found.analyzed.checked;
+        for (at, call) in &checked.trait_calls {
+            if inside(*at) {
+                sites.push((*at, call.recv, checked.member_call_clauses.get(at).cloned()));
+            }
+        }
+        for at in checked.inherent_calls.keys() {
+            if !inside(*at) {
+                continue;
+            }
+            let Some(recv) = site_receiver_span(tree, *at)
+                .and_then(|span| checked.expr_types.get(&span).copied())
+            else {
+                continue;
+            };
+            sites.push((*at, recv.ty, checked.member_call_clauses.get(at).cloned()));
+        }
+    }
+    sites.sort_by_key(|(at, ..)| (at.file.as_u32(), at.start, at.end));
+    for (at, recv, clause) in sites {
+        let scoped = subst.mentions(&found.analyzed.decls.universe, recv)
+            || clause.as_ref().is_some_and(|types| {
+                types
+                    .iter()
+                    .any(|&ty| subst.mentions(&found.analyzed.decls.universe, ty))
+            });
+        if !scoped {
+            continue;
+        }
+        let recv = found.types.substitute(subst, recv, at)?;
+        if crate::types::has_variables(found.types.universe(), recv) {
+            continue;
+        }
+        let mut groups = vec![sorted_members(found.types.universe(), recv)];
+        let mut ready = true;
+        for ty in clause.into_iter().flatten() {
+            let ty = found.types.substitute(subst, ty, at)?;
+            if crate::types::has_variables(found.types.universe(), ty) {
+                ready = false;
+                break;
+            }
+            groups.push(sorted_members(found.types.universe(), ty));
+        }
+        if ready {
+            keys.push(ShapeKey::DispatchAtoms(groups));
+        }
+    }
+    Ok(())
+}
+
+/// One solved type's member atoms in id order: the precise identity a
+/// dispatch key carries.
+fn sorted_members(universe: &ds_check::Universe, ty: Ty) -> Vec<TypeId> {
+    let mut atoms = universe.members(ty).to_vec();
+    atoms.sort_unstable();
+    atoms
 }

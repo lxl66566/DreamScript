@@ -959,15 +959,15 @@ impl Ctx {
         let local = self.conv_local(p);
         if let Expr::Lambda { .. } = local.init {
             let name = match &local.pat {
-                Pattern::Binding { name, .. } => format!("`{}` ", name.name),
-                _ => String::new(),
+                Pattern::Binding { name, .. } => format!("`{}` is a function", name.name),
+                _ => "the initializer is a function".to_owned(),
             };
             self.err(
                 local.span,
                 ErrorCode::NamedConstLambda,
                 format!(
-                    "a top-level binding cannot name a lambda; {name}is a function, so declare it \
-                     `fn name(params) -> ret {{ ... }}`"
+                    "a top-level binding cannot name a lambda; {name}, so declare it `fn \
+                     name(params) -> ret {{ ... }}`"
                 ),
             );
         }

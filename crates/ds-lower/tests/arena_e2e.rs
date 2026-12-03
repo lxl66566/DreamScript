@@ -9,13 +9,14 @@
 //! graph e2e) rather than through `at` answers. A dangling handle traps
 //! deterministically at either member. The insert's staging carries the
 //! element's whole word span (a multi-word record stores and reads
-//! whole) and a deinit-carrying element refuses at the arena's own named
-//! seam; the free `len` counts the live slots through the arena's
-//! instance.
+//! whole) and a deinit-carrying element arms the slot's own hook row,
+//! whose fires the removal and the arena's death own while the copy-out
+//! doors refuse it; the free `len` counts the live slots through the
+//! arena's instance.
 
 use ds_check::analyze;
 use ds_diag::{Files, human};
-use ds_lower::{LowerError, lower};
+use ds_lower::lower;
 use ds_mod::{Hash128, read, write};
 use ds_parse::parse;
 use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Trap, Value, Vm, loader, native};
@@ -101,40 +102,6 @@ fn traps(source: &str) -> Trap {
         Err(trap) => trap,
         Ok(answer) => panic!("the probe traps, answered {answer:?}"),
     }
-}
-
-/// Same pipeline, expecting lowering to refuse with the exact message
-/// fragments.
-fn refuses(source: &str, seam: &str, needle: &str) {
-    let mut files = Files::new();
-    let id = files.add_source("arena_probe.ds", source);
-    let asts = [parse(&files, id).expect("the probe parses")];
-    let analyzed = analyze(&files, &asts);
-    assert!(
-        analyzed.checked.diags.is_empty(),
-        "{}",
-        analyzed
-            .checked
-            .diags
-            .iter()
-            .map(|diag| human(diag, &files))
-            .collect::<String>()
-    );
-    let Err(error) = lower(
-        "arena_probe",
-        Hash128::compute(source.as_bytes()),
-        &asts,
-        &analyzed,
-    ) else {
-        panic!("the probe refuses: {source}")
-    };
-    assert!(
-        matches!(error, LowerError::Unsupported { .. }),
-        "the refusal is Unsupported, got {error:?}"
-    );
-    let text = error.to_string();
-    assert!(text.contains(seam), "the error names the seam: {text}");
-    assert!(text.contains(needle), "the error names the future: {text}");
 }
 
 /// One probe's source over the shared arena ambient.
@@ -317,24 +284,26 @@ fn a_multi_word_element_stores_and_reads_whole() {
     assert_eq!(out, FrameAnswer::one(Value::I64(0)));
 }
 
-/// The deinit-carrying element keeps its named refusal at the insert's
-/// staging: the slot's edge retention owns counts, never claims, so the
-/// element's hook has no door at the remove or the arena's death.
+/// The deinit-carrying element's insert stores, reads its length, and
+/// fires its hook at whichever door ends the slot: the removal, then the
+/// reused slot's own death — the heap draining behind both.
 #[test]
-fn a_deinit_carrying_element_refuses_at_the_staging() {
-    refuses(
-        &with_ambient(concat!(
-            "struct held: ~Copyable {\n",
-            "  id: int\n",
-            "  deinit { println(\"freed ${self.id}\") }\n",
-            "}\n",
-            "fn main() -> int {\n",
-            "  var a = arena[held]()\n",
-            "  const h = a.insert(held { id: 1 })\n",
-            "  h\n",
-            "}\n",
-        )),
-        "a deinit-carrying arena element is outside the M3 runtime contract",
-        "no claim inside the arena's edge retention",
-    );
+fn a_deinit_carrying_element_stores_and_fires_at_the_slot_doors() {
+    let out = runs(&with_ambient(concat!(
+        "struct held: ~Copyable {\n",
+        "  id: int\n",
+        "  deinit { println(\"freed ${self.id}\") }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  var a = arena[held]()\n",
+        "  const h = a.insert(held { id: 1 })\n",
+        "  if coll_len(a) != 1 { return 1 }\n",
+        "  a.remove(h)\n",
+        "  if coll_len(a) != 0 { return 2 }\n",
+        "  a.insert(held { id: 2 })\n",
+        "  if coll_len(a) != 1 { return 3 }\n",
+        "  0\n",
+        "}\n",
+    )));
+    assert_eq!(out, FrameAnswer::one(Value::I64(0)));
 }

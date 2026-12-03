@@ -1695,6 +1695,20 @@ impl Vm {
                                     self.list_switch(list, &active, fp, &f.layout, nargs)
                                         .map_err(|e| (e, pc))?;
                                     pc.0 += 1;
+                                } else if let Some(map) = nf.map {
+                                    // the map store's hooked seam: the
+                                    // stored value's hook fact mints from
+                                    // the calling frame's context
+                                    self.map_switch(map, &active, fp, &f.layout, nargs)
+                                        .map_err(|e| (e, pc))?;
+                                    pc.0 += 1;
+                                } else if let Some(arena) = nf.arena {
+                                    // the arena insert's hooked seam: the
+                                    // stored element's hook fact mints from
+                                    // the calling frame's context
+                                    self.arena_switch(arena, &active, fp, &f.layout, nargs)
+                                        .map_err(|e| (e, pc))?;
+                                    pc.0 += 1;
                                 } else {
                                     let mut heaps = Heaps::new(
                                         self.current,
@@ -1900,6 +1914,35 @@ impl Vm {
                                         .unwrap_or(u32::MAX);
                                     self.list_step(
                                         list,
+                                        fp,
+                                        &f.layout,
+                                        nargs,
+                                        active.version,
+                                        module,
+                                    )
+                                    .map_err(|e| (e, pc))?
+                                } else if let Some(map) = nf.map {
+                                    // the map store's hooked seam mints its
+                                    // fact from the calling frame's
+                                    // context, the answer the tail
+                                    // position's value
+                                    let module = self
+                                        .registry
+                                        .module_id(self.registry.pinned(active.version).name())
+                                        .unwrap_or(u32::MAX);
+                                    self.map_step(map, fp, &f.layout, nargs, active.version, module)
+                                        .map_err(|e| (e, pc))?
+                                } else if let Some(arena) = nf.arena {
+                                    // the arena insert's hooked seam mints
+                                    // its fact from the calling frame's
+                                    // context, the answer the tail
+                                    // position's value
+                                    let module = self
+                                        .registry
+                                        .module_id(self.registry.pinned(active.version).name())
+                                        .unwrap_or(u32::MAX);
+                                    self.arena_step(
+                                        arena,
                                         fp,
                                         &f.layout,
                                         nargs,

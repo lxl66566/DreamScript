@@ -570,9 +570,37 @@ pub(crate) fn applications_of_head(decls: &Decls, scrut: Ty, head: TypeId) -> Ve
         .collect()
 }
 
+/// Whether a written type mentions a negated constraint anywhere: the
+/// head conversion refuses one, since the dispatch carries no complement
+/// set, and the refusal names that class apart from a spelling that
+/// names no atom at all.
+pub(super) fn negates_constraint(ty: &Type) -> bool {
+    match ty {
+        Type::Negation { .. } => true,
+        Type::Paren { inner, .. } | Type::Optional { inner, .. } | Type::Ptr { inner, .. } => {
+            negates_constraint(inner)
+        },
+        Type::Union { left, right, .. }
+        | Type::Intersect { left, right, .. }
+        | Type::Difference { left, right, .. } => {
+            negates_constraint(left) || negates_constraint(right)
+        },
+        Type::Tuple { items, .. } => items.iter().any(negates_constraint),
+        Type::Path { args, .. } => args.iter().any(negates_constraint),
+        Type::Fn { params, ret, .. } => {
+            params
+                .iter()
+                .any(|param| param.ty.as_ref().is_some_and(negates_constraint))
+                || ret.as_ref().is_some_and(|ret| negates_constraint(ret))
+        },
+        Type::Unit(_) | Type::TypeKw(_) | Type::Foreign { .. } => false,
+    }
+}
+
 /// Converts one written type into a solved singleton [`TypeExpr`] for
-/// instance heads and conditions: unions stay unions in [`conv_head`],
-/// everything else becomes its solved atom set.
+/// instance heads and conditions: the set operators and tuples keep their
+/// shape so a spelling computing the empty set reaches the declaration's
+/// refusal, while every other written form becomes its solved atom set.
 pub(super) fn conv_node(
     package: &Package,
     ty: &Type,
@@ -583,12 +611,26 @@ pub(super) fn conv_node(
         Type::Union { left, right, .. } => {
             conv_node(package, left, vars, decls)?.union(conv_node(package, right, vars, decls)?)
         },
+        Type::Intersect { left, right, .. } => {
+            conv_node(package, left, vars, decls)?.inter(conv_node(package, right, vars, decls)?)
+        },
+        Type::Difference { left, right, .. } => {
+            conv_node(package, left, vars, decls)?.diff(conv_node(package, right, vars, decls)?)
+        },
         Type::Paren { inner, .. } => conv_node(package, inner, vars, decls)?,
+        Type::Tuple { items, .. } => {
+            let mut elements = Vec::with_capacity(items.len());
+            for item in items {
+                elements.push(conv_node(package, item, vars, decls)?);
+            }
+            TypeExpr::Tuple(elements)
+        },
         other => {
-            // Everything else: solve to a Ty, then re-express as a union of
-            // atoms the TypeExpr world can carry — the empty set through
-            // its canonical spelling, so a head naming a zero-case enum
-            // (or any solved-empty shape) converts.
+            // The remaining forms solve to a Ty, re-expressed as a union of
+            // atoms the TypeExpr world can carry. Only a name that IS the
+            // empty type (a zero-case enum) solves empty here, so the empty
+            // set takes its canonical spelling alone; a computed empty set
+            // keeps its written shape above and refuses at the declaration.
             let solved = solve_written(package, other, vars, decls)?;
             let mut expr = None::<TypeExpr>;
             for atom in decls.universe.members(solved) {

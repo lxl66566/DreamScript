@@ -9,7 +9,7 @@
 //! container while the answer's own claim registration owns the hook
 //! from there.
 
-use ds_abi::native::{CELL_SHARED_STAMP, HOOK_STAMP, HOOK_STAMP_GUARDED};
+use ds_abi::native::{CELL_SHARED_STAMP, HOOK_STAMP, HOOK_STAMP_GUARDED, MAP_KEY_STAMP};
 
 use super::*;
 
@@ -180,6 +180,39 @@ pub(super) fn take_hook_stamp(
     }))
 }
 
+/// Strips the key side's hook fact off a map store's staged span: the
+/// marker word right after the key names the side (a fact always trails
+/// its span, so a leading stamp cannot be mistaken for one), and the
+/// key's own fact follows it in the whole-span pair the flat stamp
+/// writes — the key is one machine word, so its fact carries no band.
+/// `width` is the key span the fire door gates on.
+pub(super) fn take_key_stamp(
+    words: &mut Vec<Value>,
+    version: VersionIdx,
+    module: u32,
+) -> Result<Option<ChanHook>, Trap> {
+    if !matches!(words.first(), Some(Value::Tag(tag)) if *tag == MAP_KEY_STAMP) {
+        return Ok(None);
+    }
+    let (Some(Value::I64(idx)), Some(Value::Tag(tag))) =
+        (words.get(1).copied(), words.get(2).copied())
+    else {
+        return Err(Trap::UnknownObject { obj: 0 });
+    };
+    if tag != HOOK_STAMP {
+        return Err(Trap::UnknownObject { obj: 0 });
+    }
+    let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+    words.drain(..3);
+    Ok(Some(ChanHook {
+        version,
+        module,
+        func,
+        width: 1,
+        guard: None,
+    }))
+}
+
 /// Enumerates every trailing hook fact a staged span carries, in the
 /// order the mint staged them: the closure object's capture block stages
 /// one fact per captured claim, each trailing the block, so the last
@@ -294,6 +327,30 @@ mod tests {
             hook.member_args(&words),
             Some([Value::I64(9)].as_slice()),
             "the hook's arguments are the window alone"
+        );
+    }
+
+    /// The key side's fact leads behind its marker: the map store strips
+    /// it off the staged span's front while the value's fact still trails.
+    #[test]
+    fn a_map_key_stamp_decodes_from_the_front() {
+        let mut words = vec![
+            Value::Tag(MAP_KEY_STAMP),
+            Value::I64(9),
+            Value::Tag(HOOK_STAMP),
+            Value::I64(7),
+        ];
+        let hook = take_key_stamp(&mut words, VersionIdx(0), 0)
+            .expect("the stamp decodes")
+            .expect("the marker names a fact");
+        assert_eq!(hook.func, 9);
+        assert_eq!(hook.width, 1, "the key is one machine word");
+        assert!(hook.guard.is_none(), "a key fact carries no band");
+        assert_eq!(words, [Value::I64(7)], "the value span remains");
+        assert!(
+            take_key_stamp(&mut words, VersionIdx(0), 0)
+                .expect("a span without the marker answers no fact")
+                .is_none()
         );
     }
 

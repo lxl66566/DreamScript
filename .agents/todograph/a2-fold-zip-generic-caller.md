@@ -1,12 +1,12 @@
 ---
 id: a2-fold-zip-generic-caller
-description: A fold or zip call over a type variable in any shared generic body refuses DS4009 at the ONE body's lowering; the checker accepted the program
+description: A fold or zip call over a type variable in a shared generic body refused DS4009; both spellings now lower, the demanded ONE body is the residue
 status: open
 priority: 1
 type: task
 tags: [M6, M, correctness]
 created_at: 2026-12-02T21:14:32.878810014Z
-updated_at: 2026-12-02T22:43:31.123904455Z
+updated_at: 2026-12-03T06:57:03.954599358Z
 ---
 Current state (audited 2026-12-03 against worktree `audit-mt2` tip `557979cc`, probed through its built `ds` over a private DS_CACHE): every concrete fold/zip call site answers per shape (main-body sites, both ambient readings, served and fresh), but a fold or zip call whose receiver names a type variable — a free generic fn's body or a generic impl member's body, the two shared-body shapes — refuses at the lowering with DS4009 and the program never compiles. The checker accepts everything; the free spellings that used to serve this shape were retired by the member move, so no alternative spelling exists.
 
@@ -42,3 +42,13 @@ The fold half lands: the item 173 ruling (owning copy with counts only) retired 
 The zip half keeps its refusal, now honest at the tier and the blame. The extraction belt (`payload_fields`' var-atom arm, `crates/ds-lower/src/shape.rs` at this base) is a different contract than the owning copy: a union member over a type variable has no static payload span, and the union region's reservation, the tag guards, and the extraction re-span are per-instantiation facts the ONE body cannot spell — the ruling's wider-than-one-word tier, the per-shape instance answering concrete sites. It is not the box_read borrowed-answer family either: the belt fires at the union's layout, upstream of any answer's borrow classification. The pin (`the_union_extraction_belt_refuses_blaming_the_user_site`) holds the refusal's blame at the user's seeding call site — the diagnostic gap this card recorded (DS4009 primary at `std/ambient.ds`) is closed: a seeded ONE body's refusal blames the recorded seeding site (`plan.one_body_seeds`, `walk_seeded_body`, `LowerError::blamed_on`, and the lowering sweep's seed lookup).
 
 Stays open for the zip half: the named mechanisms remain the per-instance concretization or item 183's claim-class lens.
+
+## Landed (2026-12-03, lane zip-inst)
+
+Both halves now lower for a generic caller. The fold half landed earlier (the item 173 owning copy); this round lands the zip half under the supervisor's 2026-12-03 ruling on the per-instance mechanism.
+
+Mechanism. A member site inside a per-shape body resolves its receiver through the walking entry's own substitution (`enter_member_site`, `member_dispatch_target` reading the lens), so `xs.zip(ys)` inside `fn pair[t]...` or `self.items.zip(ys)` inside a generic impl member plans the concrete (head, clause) member instance instead of the ONE body; a shared ONE body carries no substitution and keeps its variable. The instance key gains the nested dispatch's precise type: `ShapeKey::DispatchAtoms` carries the substituted receiver's and solved clause types' member atoms for every body-wide trait/inherent/hole dispatch site whose written receiver or clause names a variable the substitution binds (`member_dispatch_keys`). Word-shape sharing alone was unsound there: `pair` over `int` and over `byte` share one word span but reach different union layouts, and the shared body baked the first shape's layout into the second's call. Bodies without such a site keep the word-shape key verbatim; `int` and `byte` still share one body through a dispatch-free generic fn.
+
+Pins. `crates/ds-lower/tests/caller_kind_ownership.rs` adds `the_a2_zip_repro_compiles_and_answers` (the card's zip shape, its concrete spelling, and the same-shape `byte` shape answering its own body) and `the_a2_member_zip_repro_compiles_and_answers`; `crates/ds-lower/tests/shape_instantiation_e2e.rs` pins that a dispatch-free body still shares one `int`/`byte` instance; `crates/ds-lower/tests/generic_impl_refusals.rs` turns the map checked read into a landing test and keeps the two list checked-read refusals.
+
+Remaining refusal class. A generic trait impl member body that the runtime-evidence chain demands still lowers as its declaration-side ONE Raw-word body (`member_one_body_named`), and a union extraction over the head variable refuses there even when every entering site plans a per-shape instance: the demanded body's word kind is the caller's runtime fact and no entering shape pins it. The refusal is an unsupported shape blamed at the declaring body's own span (the user's text for a user-declared impl, never the stdlib) — `the_union_extraction_belt_refuses_blaming_the_user_site`. Lifting it needs the demand graph to prove no runtime entry reaches the body (or a runtime dispatch representation), neither this round's seam.

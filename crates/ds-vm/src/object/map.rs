@@ -173,6 +173,25 @@ impl Objects {
         self.alloc(Object::Map(MapData::default()))
     }
 
+    /// Whether map object `obj` carries any hook fact, on either side:
+    /// the deep-copy doors' refusal predicate (a claimed map cannot
+    /// duplicate — a copy would carry the fact beside the source's own,
+    /// one value's death firing twice).
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no live map object.
+    pub fn map_claimed(&self, obj: u32) -> Result<bool, Trap> {
+        match self.payload_of(obj) {
+            Some(Object::Map(data)) => Ok(data
+                .hooks
+                .iter()
+                .chain(data.key_hooks.iter())
+                .any(Option::is_some)),
+            _ => Err(Trap::UnknownObject { obj }),
+        }
+    }
+
     /// Resolves a probe word once per lookup or store, payload-locally:
     /// a local word resolves through this store, a foreign word through
     /// the router's pre-resolution (content and hash carried off the
@@ -270,14 +289,16 @@ impl Objects {
     /// before it enters a row, fresh or overwriting, so the caller's own
     /// count stays the caller's and a later death drops exactly what was
     /// stored. A content-equal key overwrites: the old value span's
-    /// counts drop, and the row keeps its original key word (the map
-    /// already owns that count; the caller keeps its own probe word), so
-    /// the row index keeps its entry too. A fresh row's key must be a
-    /// scalar or a word of the map's own heap: the content probe reads a
-    /// stored key's payload on this store and ids are per-store, so a
-    /// row under a foreign word would answer no content probe from any
-    /// heap — the store refuses the insert before any count moves, while
-    /// a content-equal foreign probe overwriting an existing row stays
+    /// counts drop, and a fact-free row keeps its original key word (the
+    /// map already owns that count; the caller keeps its own probe word)
+    /// while a row whose key side carries a fact swaps in the incoming
+    /// key (the displaced key dies with its fire), so the row index keeps
+    /// its entry either way. A fresh row's key must be a scalar or a word
+    /// of the map's own heap: the content probe reads a stored key's
+    /// payload on this store and ids are per-store, so a row under a
+    /// foreign word would answer no content probe from any heap — the
+    /// store refuses the insert before any count moves, while a
+    /// content-equal foreign probe overwriting an existing row stays
     /// legal (the foreign word never lands).
     ///
     /// # Errors
@@ -293,6 +314,26 @@ impl Objects {
         res: &ResolvedKey<'_>,
         value: &[Value],
     ) -> Result<(), Trap> {
+        self.set_map_hooked(obj, key, res, value, None, None)
+    }
+
+    /// [`Objects::set_map`] with the incoming sides' optional hook facts:
+    /// a replaced side's fact fires once (the capture-store contract's
+    /// container twin — fire-before-release, the displaced words' counts
+    /// held for the drain), the incoming fact arms that side's row.
+    ///
+    /// # Errors
+    ///
+    /// [`Objects::set_map`]'s.
+    pub(crate) fn set_map_hooked(
+        &mut self,
+        obj: u32,
+        key: Value,
+        res: &ResolvedKey<'_>,
+        value: &[Value],
+        key_hook: Option<ChanHook>,
+        hook: Option<ChanHook>,
+    ) -> Result<(), Trap> {
         let header = match self.table.get(obj as usize) {
             Some(Slot::Live(header))
                 if matches!(self.heap.payload::<Object>(*header), Object::Map(_)) =>
@@ -302,11 +343,15 @@ impl Objects {
             _ => return Err(Trap::UnknownObject { obj }),
         };
         // one probe resolution serves the scan and the fresh row's hash;
-        // the borrow ends before the mutation window opens
-        let (found, hash, stride) = match self.payload_of(obj) {
+        // the borrow ends before the mutation window opens. The displaced
+        // row's key fact decides whether the row can keep its key word.
+        let (found, hash, stride, key_claimed) = match self.payload_of(obj) {
             Some(Object::Map(data)) => {
                 let probe = self.resolve_probe(key, res);
-                (self.map_row_at(data, &probe), probe.hash(), data.vstride)
+                let found = self.map_row_at(data, &probe);
+                let key_claimed =
+                    found.is_some_and(|row| data.key_hooks.get(row).is_some_and(Option::is_some));
+                (found, probe.hash(), data.vstride, key_claimed)
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
@@ -318,33 +363,73 @@ impl Objects {
             });
         }
         if let Some(at) = found {
+            // the row's key word swaps when the key side carries a fact on
+            // either end: the displaced key dies with its fire, so the row
+            // cannot keep naming it
+            let swap_key = key_hook.is_some() || key_claimed;
             // the store acquires for the map first, whatever it replaces:
-            // a value word arriving with its caller's count must not ride
-            // that count into the row (a dying caller would free it)
+            // a word arriving with its caller's count must not ride that
+            // count into the row (a dying caller would free it)
             for word in value {
                 if let Value::Ref(word) = *word {
                     self.acquire_stored(word);
                 }
             }
-            // only the replaced span's `Ref` words outlive the payload
-            // borrow: the incoming span overwrites the rest in place
-            let replaced = match self.heap.payload_mut::<Object>(header) {
-                Object::Map(data) => {
-                    let at = at * data.vstride;
-                    let stop = at + value.len();
-                    let mut replaced = Vec::new();
-                    for word in &data.values[at..stop] {
-                        if let Value::Ref(word) = *word {
-                            replaced.push(word);
+            if swap_key && let Value::Ref(word) = key {
+                self.acquire_stored(word);
+            }
+            // only the replaced words' `Ref` words outlive the payload
+            // borrow: the incoming span overwrites the rest in place. A
+            // displaced side with a fact takes its own span whole (its
+            // words stay live for the fire, the held counts releasing
+            // after the hook returns), so that side's `Ref` words skip the
+            // plain release entirely; a fact-free side releases as before.
+            // Each incoming fact arms its own row
+            let (key_fire, displaced_key, fire, replaced) =
+                match self.heap.payload_mut::<Object>(header) {
+                    Object::Map(data) => {
+                        let start = at * data.vstride;
+                        let stop = start + value.len();
+                        let key_fact = data.key_hooks.get_mut(at).and_then(std::mem::take);
+                        let fact = data.hooks.get_mut(at).and_then(std::mem::take);
+                        let displaced_key = data.keys[at];
+                        if swap_key {
+                            data.keys[at] = key;
                         }
+                        let mut replaced = Vec::new();
+                        for word in &data.values[start..stop] {
+                            if let Value::Ref(word) = *word {
+                                replaced.push(word);
+                            }
+                        }
+                        let fire =
+                            fact.map(|displaced| (displaced, data.values[start..stop].to_vec()));
+                        data.values[start..stop].copy_from_slice(value);
+                        Self::arm_row(&mut data.hooks, data.keys.len(), at, hook);
+                        Self::arm_row(&mut data.key_hooks, data.keys.len(), at, key_hook);
+                        (key_fact, displaced_key, fire, replaced)
+                    },
+                    _ => return Err(Trap::UnknownObject { obj }),
+                };
+            match key_fire {
+                Some(displaced) => self.queue_element_fire(displaced, &[displaced_key]),
+                // the row took the incoming key word, so the displaced
+                // key's count releases plainly; a fact-free replace keeps
+                // the stored word and releases nothing
+                None if swap_key => {
+                    if let Value::Ref(word) = displaced_key {
+                        self.release_stored(word);
                     }
-                    data.values[at..stop].copy_from_slice(value);
-                    replaced
                 },
-                _ => return Err(Trap::UnknownObject { obj }),
-            };
-            for word in replaced {
-                self.release_stored(word);
+                None => {},
+            }
+            match fire {
+                Some((displaced, span)) => self.queue_element_fire(displaced, &span),
+                None => {
+                    for word in replaced {
+                        self.release_stored(word);
+                    }
+                },
             }
             return Ok(());
         }
@@ -376,6 +461,9 @@ impl Objects {
                 data.hashes.push(hash);
                 data.keys.push(key);
                 data.values.extend_from_slice(value);
+                let count = data.keys.len();
+                Self::arm_row(&mut data.hooks, count, count - 1, hook);
+                Self::arm_row(&mut data.key_hooks, count, count - 1, key_hook);
                 data.index_push();
             },
             _ => return Err(Trap::UnknownObject { obj }),
@@ -424,13 +512,19 @@ impl Objects {
 
     /// The key words of map object `obj`, in entry order — the ordered
     /// key face (`map_keys`), the value spans read back through
-    /// [`Objects::map_at`].
+    /// [`Objects::map_at`]. A key side carrying a fact refuses the copy:
+    /// the fresh key list would hold the claimed words with no row to
+    /// fire them.
     ///
     /// # Errors
     ///
-    /// [`Trap::UnknownObject`] when the reference names no map object.
+    /// [`Trap::UnknownObject`] when the reference names no map object;
+    /// [`Trap::ClaimCopy`] when a key fact rides.
     pub fn map_keys(&self, obj: u32) -> Result<&[Value], Trap> {
         match self.payload_of(obj) {
+            Some(Object::Map(data)) if data.key_hooks.iter().any(Option::is_some) => {
+                Err(Trap::ClaimCopy { obj })
+            },
             Some(Object::Map(data)) => Ok(&data.keys),
             _ => Err(Trap::UnknownObject { obj }),
         }
@@ -438,7 +532,8 @@ impl Objects {
 
     /// Removes the row stored under `key`, when present: the removed
     /// key and value span release one count per `Ref` word (the map's
-    /// rows own their counts, the `set` store's contract), and the row
+    /// rows own their counts, the `set` store's contract), each side's
+    /// fact firing once with its own span held for the hook, and the row
     /// index rebuilds over the shifted row numbers. A missing key is a
     /// no-op — the removal has nothing to release, and the caller that
     /// needs to know composes `contains`/`get` first.
@@ -462,29 +557,41 @@ impl Objects {
             return Ok(());
         };
         // the row leaves the payload; only its `Ref` words need to escape
-        // the borrow
-        let (key, replaced) = match self.heap.payload_mut::<Object>(header) {
+        // the borrow. A fact-carrying side's fire takes its own span whole
+        // — its words stay live for the hook, the held counts releasing
+        // after the fire returns
+        let (key, key_fact, removed, fire) = match self.heap.payload_mut::<Object>(header) {
             Object::Map(data) => {
                 let key = data.keys.remove(at);
                 data.hashes.remove(at);
                 let start = at * data.vstride;
                 let stop = start + data.vstride;
-                let mut replaced = Vec::new();
-                for word in data.values.drain(start..stop) {
-                    if let Value::Ref(word) = word {
-                        replaced.push(word);
-                    }
-                }
+                let key_fact =
+                    if data.key_hooks.is_empty() { None } else { data.key_hooks.remove(at) };
+                let fact = if data.hooks.is_empty() { None } else { data.hooks.remove(at) };
+                let removed: Vec<Value> = data.values.drain(start..stop).collect();
                 data.index_rebuild();
-                (key, replaced)
+                (key, key_fact, removed, fact)
             },
             _ => return Err(Trap::UnknownObject { obj }),
         };
-        if let Value::Ref(word) = key {
-            self.release_stored(word);
+        match key_fact {
+            Some(hook) => self.queue_element_fire(hook, &[key]),
+            None => {
+                if let Value::Ref(word) = key {
+                    self.release_stored(word);
+                }
+            },
         }
-        for word in replaced {
-            self.release_stored(word);
+        match fire {
+            Some(hook) => self.queue_element_fire(hook, &removed),
+            None => {
+                for word in removed {
+                    if let Value::Ref(word) = word {
+                        self.release_stored(word);
+                    }
+                }
+            },
         }
         Ok(())
     }
@@ -520,6 +627,17 @@ impl Objects {
         let Some(Object::Map(data)) = self.payload_of(obj) else {
             return Err(Trap::UnknownObject { obj });
         };
+        // a claim-carrying side cannot ride the pair list: the fresh list
+        // would carry the claimed words with no row to fire them, so the
+        // copy's hook would never run (the claimed container's copy rule)
+        if data
+            .hooks
+            .iter()
+            .chain(data.key_hooks.iter())
+            .any(Option::is_some)
+        {
+            return Err(Trap::ClaimCopy { obj });
+        }
         if data.keys.is_empty() {
             return Ok((Vec::new(), 0));
         }

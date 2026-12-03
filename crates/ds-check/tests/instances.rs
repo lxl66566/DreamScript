@@ -3,10 +3,11 @@
 //! disjoint-head rejection with witness, head normalization, conditional
 //! instances with the structural cycle check, per-package versus link-time
 //! checking, and lookup — plus one exhaustive small-universe pass mirroring
-//! `algebra.rs`.
+//! `algebra.rs`, and the source door's split between an empty solved head
+//! and an uncheckable spelling.
 
 use ds_check::{Condition, Error, InstanceDecl, InstanceEnv, TraitId, TypeExpr, TypeId, Universe};
-use ds_diag::ErrorCode;
+use ds_diag::{Diagnostic, ErrorCode, Files};
 
 struct Fixture {
     universe: Universe,
@@ -1155,5 +1156,87 @@ fn the_signature_head_unifies_parameters_and_return_part_for_part() {
     assert!(
         ds_check::instance_solve::pattern_substitution(&universe, head, other).is_none(),
         "a parameter mismatch refuses the head"
+    );
+}
+
+/// Analyzes one source through the entry pipeline; the caller keeps the
+/// files to read a label's own text.
+fn analyze_source(name: &str, source: &str) -> (Files, Vec<Diagnostic>) {
+    let mut files = Files::new();
+    let id = files.add_source(name, source);
+    let ast = ds_parse::parse(&files, id).expect("parses");
+    let analyzed = ds_check::analyze(&files, &[ast]);
+    (files, analyzed.checked.diags.clone())
+}
+
+fn codes(diags: &[Diagnostic]) -> Vec<ErrorCode> {
+    diags.iter().map(|diag| diag.code).collect()
+}
+
+/// The atoms a bare source declares for itself (no ambient here).
+const PRELUDE: &str = "tag int\ntag string\ntag bool\n\ntrait Copyable {}\n\n";
+
+fn head_source(decls: &str, head: &str) -> String {
+    let mut source = String::from(PRELUDE);
+    source.push_str(decls);
+    source.push_str("trait draw {\n  fn d(self) -> int\n}\n\nimpl draw for ");
+    source.push_str(head);
+    source.push_str(" {\n  fn d(self) -> int { 0 }\n}\n");
+    source
+}
+
+/// The source head door keeps the two refusal classes apart: a written
+/// spelling whose atoms are checkable but whose set solves empty refuses
+/// DS2011 at the head's own span, while a spelling naming no checkable
+/// atom set alone keeps DS2001. The canonical empty name (and a set
+/// normalizing to its atoms) declares.
+#[test]
+fn the_source_head_door_splits_an_empty_set_from_an_uncheckable_spelling() {
+    let (files, diags) = analyze_source("empty_intersection.ds", &head_source("", "int & string"));
+    assert_eq!(codes(&diags), vec![ErrorCode::EmptyInstanceHead]);
+    let span = diags[0].labels[0].span;
+    assert_eq!(
+        &files.source(span.file)[span.start as usize..span.end as usize],
+        "int & string",
+        "the refusal points at the written head"
+    );
+
+    // A difference naming one type twice and a tuple over the empty
+    // type compute the same empty set.
+    let (_, diags) = analyze_source(
+        "self_difference.ds",
+        &head_source("struct thing {\n  a: int,\n}\n\n", "thing - thing"),
+    );
+    assert_eq!(codes(&diags), vec![ErrorCode::EmptyInstanceHead]);
+    let (_, diags) = analyze_source(
+        "empty_tuple.ds",
+        &head_source("enum nothing {}\n\n", "(nothing, int)"),
+    );
+    assert_eq!(codes(&diags), vec![ErrorCode::EmptyInstanceHead]);
+
+    // The canonical empty name declares a vacuous instance, and a
+    // spelling whose set normalizes to atoms declares that head.
+    for (name, head) in [
+        ("empty_name.ds", "none"),
+        ("self_intersection.ds", "int & int"),
+        ("difference.ds", "int - string"),
+    ] {
+        let (_, diags) = analyze_source(name, &head_source("", head));
+        assert!(diags.is_empty(), "{head}: {diags:?}");
+    }
+
+    // A spelling naming no checkable atom set keeps DS2001.
+    let (_, diags) = analyze_source("pointer_head.ds", &head_source("", "*const int"));
+    assert!(!codes(&diags).contains(&ErrorCode::EmptyInstanceHead));
+    assert!(codes(&diags).contains(&ErrorCode::TypeMismatch));
+
+    // A negated constraint names a checkable set, but the door converts
+    // no complement head: the refusal states that class apart.
+    let (_, diags) = analyze_source("negated_head.ds", &head_source("", "~Copyable"));
+    assert_eq!(codes(&diags), vec![ErrorCode::TypeMismatch]);
+    assert!(
+        diags[0].message.contains("converts no complement set"),
+        "{}",
+        diags[0].message
     );
 }
