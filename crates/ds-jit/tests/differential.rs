@@ -2428,8 +2428,9 @@ fn tier_pair_call_chain_answers_identically() {
             ret(3),                        // 7
         ],
     );
-    // the root: a trapping add keeps its descriptor interpreted, so the
-    // drive enters the middle's page from the interpreter's own call site
+    // the root: an uncovered word keeps its descriptor interpreted, so
+    // the drive enters the middle's page from the interpreter's own call
+    // site
     let root = fix(
         "root",
         &[
@@ -2444,12 +2445,8 @@ fn tier_pair_call_chain_answers_identically() {
         vec![Pool::Callee("mid")],
         vec![
             Uop::Funcf { frame_slots: 5 }, // 0
-            Uop::AddI64 {
-                dst: 2,
-                lhs: 0,
-                rhs: 1,
-            }, // 1: the trapping form the writer refuses
-            mov(3, 0),                     // 2: stage x (the sum is dead)
+            Uop::ErrMark,                  // 1: the form the writer refuses
+            mov(3, 0),                     // 2: stage x
             mov(4, 1),                     // 3: stage y
             Uop::Call {
                 callee: ConstIdx(0),
@@ -2482,13 +2479,138 @@ fn tier_pair_call_chain_answers_identically() {
     );
 }
 
-/// A refusal-propagation pair: the leaf's trapping add refuses it, so the
-/// plain caller over it refuses too and nothing flips, while both tier
-/// states answer the same drive.
+/// A refusal-propagation pair: the leaf's uncovered word refuses it, so
+/// the plain caller over it refuses too and nothing flips, while both
+/// tier states answer the same drive.
 #[test]
 fn tier_pair_refused_callee_refuses_its_caller() {
-    let trapping = fix(
-        "trapping",
+    let uncovered = fix(
+        "uncovered",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: r = a + b
+            Uop::ErrMark,                  // 2: the word the writer refuses
+            ret(2),                        // 3
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("uncovered")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1
+            mov(4, 1),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3
+            mov(2, 3),                     // 4
+            ret(2),                        // 5
+        ],
+    );
+    let defs = vec![uncovered, entry];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(3), Value::I64(5)],
+        Some(&[NWord::I(8)]),
+        &[],
+    );
+}
+
+// ---- the trap pairs ----
+//
+// The writer's trap report path: a covered body traps inside its page
+// exactly where the dispatcher traps it, and the drive's report must
+// agree — the same trap, the same rendered position, frame for frame.
+// The page's record names the trapping word's own pc and function, the
+// call seam raises the trap, and the interpreter's call sites render
+// the trapping function's frame where a pushed frame's report would.
+
+/// Runs one fixture entry through both tier states and demands the same
+/// trap and the same backtrace: the switch-off drive interprets
+/// everything and traps in the dispatcher; the switch-on drive enters
+/// the compiled page, the page traps, and the report must render
+/// identically. `covered` names the functions whose descriptors flip.
+fn assert_tier_trap_pair(
+    module: &str,
+    defs: &[FnFix],
+    entry: &str,
+    args: &[Value],
+    covered: &[&str],
+) {
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(record_module(module, defs))
+        .expect("the fixture installs");
+    let off_trap = off
+        .run(module, entry, args)
+        .expect_err("the switch-off drive traps");
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(record_module(module, defs))
+        .expect("the fixture installs behind the switch");
+    let version = on.registry().version(row).expect("the row is live");
+    let compiled = ds_jit::word1::available();
+    for def in defs {
+        let flipped = version
+            .functions()
+            .iter()
+            .find(|f| f.name == def.name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier();
+        let want = compiled && covered.contains(&def.name);
+        assert_eq!(
+            flipped,
+            if want { Tier::Compiled } else { Tier::Interpreted },
+            "{module}.{}: the descriptor's flip disagrees with the writer's coverage",
+            def.name
+        );
+    }
+    let on_trap = on
+        .run(module, entry, args)
+        .expect_err("the switch-on drive traps");
+    assert_eq!(
+        off_trap, on_trap,
+        "{module}.{entry}: the tier states disagree on the trap"
+    );
+    assert_eq!(
+        off.backtrace(),
+        on.backtrace(),
+        "{module}.{entry}: the tier states disagree on the trap's report"
+    );
+}
+
+/// A leaf adding its two arguments, covered through the trap report
+/// path; `entry` calls it with the staged pool pair.
+fn overflow_pair(pool: Vec<Pool>) -> Vec<FnFix> {
+    let boom = fix(
+        "boom",
         &[
             SlotType::I64, // 0: a
             SlotType::I64, // 1: b
@@ -2505,41 +2627,397 @@ fn tier_pair_refused_callee_refuses_its_caller() {
                 dst: 2,
                 lhs: 0,
                 rhs: 1,
-            }, // 1: trapping add refuses the writer
+            }, // 1: the trapping word
             ret(2),                        // 2
         ],
     );
     let entry = fix(
         "entry",
         &[
-            SlotType::I64, // 0: x
-            SlotType::I64, // 1: y
+            SlotType::I64, // 0: t
+            SlotType::I64, // 1: o0
+            SlotType::I64, // 2: o1
+        ],
+        0,
+        2,
+        pool,
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(1, 0),                    // 1: o0
+            kimm(2, 1),                    // 2: o1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 3
+            mov(0, 1),                     // 4
+            ret(0),                        // 5
+        ],
+    );
+    vec![boom, entry]
+}
+
+/// The checked add's overflow: the page traps and the report names the
+/// same word's position the dispatcher's fused pair does.
+#[test]
+fn tier_pair_add_overflow_traps_identically() {
+    let defs = overflow_pair(vec![
+        Pool::Int(i64::MAX),
+        Pool::Int(1),
+        Pool::Callee("boom"),
+    ]);
+    assert_tier_trap_pair(MODULE, &defs, "entry", &[], &["boom", "entry"]);
+}
+
+/// A constant-load pair before the trapping word: the dispatcher fuses
+/// the load and attributes the trap to the arith's own pc, the page's
+/// record does the same, and the reports agree.
+#[test]
+fn tier_pair_fused_add_traps_identically() {
+    let boom = fix(
+        "boom",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: t
+            SlotType::I64, // 2: r
+        ],
+        1,
+        1,
+        vec![Pool::Int(i64::MAX)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            kimm(1, 0),                    // 1: t = MAX (the fused load)
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 1,
+                rhs: 0,
+            }, // 2: the fused arith traps at its own pc
+            ret(2),                        // 3
+        ],
+    );
+    let defs = vec![boom];
+    assert_tier_trap_pair(MODULE, &defs, "boom", &[Value::I64(1)], &["boom"]);
+}
+
+/// The divide's two trap edges: the zero divide and the `MIN / -1`
+/// overflow, each rendering the same position both tiers.
+#[test]
+fn tier_pair_div_traps_identically() {
+    let boom = fix(
+        "boom",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
             SlotType::I64, // 2: r
             SlotType::I64, // 3: o0
             SlotType::I64, // 4: o1
         ],
         2,
         2,
-        vec![Pool::Callee("trapping")],
+        vec![],
         vec![
             Uop::Funcf { frame_slots: 5 }, // 0
-            mov(3, 0),                     // 1
-            mov(4, 1),                     // 2
+            Uop::DivI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            ret(2),                        // 2
+        ],
+    );
+    let defs = vec![boom];
+    assert_tier_trap_pair(MODULE, &defs, "boom", &[Value::I64(5), Value::I64(0)], &[
+        "boom",
+    ]);
+    assert_tier_trap_pair(
+        MODULE,
+        &defs,
+        "boom",
+        &[Value::I64(i64::MIN), Value::I64(-1)],
+        &["boom"],
+    );
+    // the remainder's overflow edge over the same operands
+    let rem = fix(
+        "rem",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::ModI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            ret(2),                        // 2
+        ],
+    );
+    let defs = vec![rem];
+    assert_tier_trap_pair(
+        MODULE,
+        &defs,
+        "rem",
+        &[Value::I64(i64::MIN), Value::I64(-1)],
+        &["rem"],
+    );
+}
+
+/// The shift's range edge: an amount past the bit width and a negative
+/// one, both oversized the same way on both tiers.
+#[test]
+fn tier_pair_shift_traps_identically() {
+    let boom = fix(
+        "boom",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::ShlI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            ret(2),                        // 2
+        ],
+    );
+    let defs = vec![boom];
+    assert_tier_trap_pair(MODULE, &defs, "boom", &[Value::I64(1), Value::I64(64)], &[
+        "boom",
+    ]);
+    assert_tier_trap_pair(MODULE, &defs, "boom", &[Value::I64(1), Value::I64(-3)], &[
+        "boom",
+    ]);
+}
+
+/// The f64-to-i64 conversion's range edge: a NaN and a magnitude past
+/// 2^63 trap, and the in-range edges still answer.
+#[test]
+fn tier_pair_f2i_traps_identically() {
+    let cvt = fix(
+        "cvt",
+        &[
+            SlotType::F64, // 0: x
+            SlotType::I64, // 1: r
+        ],
+        1,
+        1,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 2 },  // 0
+            Uop::CvtF2I { dst: 1, src: 0 }, // 1
+            ret(1),                         // 2
+        ],
+    );
+    let defs = vec![cvt];
+    assert_tier_trap_pair(MODULE, &defs, "cvt", &[Value::F64(f64::NAN)], &["cvt"]);
+    assert_tier_trap_pair(
+        MODULE,
+        &defs,
+        "cvt",
+        &[Value::F64(9_223_372_036_854_775_808.0)],
+        &["cvt"],
+    );
+    // -2^63 is exactly i64::MIN and converts on both tiers
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs");
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    on.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs behind the switch");
+    let edge = Value::F64(-9_223_372_036_854_775_808.0);
+    assert_eq!(
+        off.run(MODULE, "cvt", &[edge]),
+        Ok(FrameAnswer::one(Value::I64(i64::MIN)))
+    );
+    assert_eq!(
+        on.run(MODULE, "cvt", &[edge]),
+        Ok(FrameAnswer::one(Value::I64(i64::MIN)))
+    );
+}
+
+/// A page-to-page chain trap: the interpreter's frame calls a compiled
+/// caller page, whose pasted call reaches the trapping leaf's page. The
+/// record propagates verbatim, so the innermost position agrees; the
+/// middle page rides the host stack, so its frame elides from the
+/// report — one fewer row, the first and last frames agreeing.
+#[test]
+fn tier_pair_chain_trap_keeps_the_innermost_position() {
+    let leaf = fix(
+        "leaf",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: the trapping word
+            ret(2),                        // 2
+        ],
+    );
+    let mid = fix(
+        "mid",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: o0
+            SlotType::I64, // 3: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(2, 0),                     // 1: stage x
+            mov(3, 1),                     // 2: stage y
             Uop::Call {
                 callee: ConstIdx(0),
                 nargs: 2,
-            }, // 3
-            mov(2, 3),                     // 4
-            ret(2),                        // 5
+            }, // 3: the leaf's page
+            ret(2),                        // 4
         ],
     );
-    let defs = vec![trapping, entry];
-    assert_tier_pair(
+    // the root stays interpreted through the uncovered word, so the
+    // drive enters the middle's page from the interpreter's own site
+    // the root stays the drive's interpreted entry whatever its own
+    // flip: a run entry always pushes its frame and drives it, and the
+    // chain the report pins starts at the root's call site
+    let root = fix(
+        "root",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: o0
+            SlotType::I64, // 3: o1
+        ],
+        0,
+        2,
+        vec![Pool::Int(i64::MAX), Pool::Int(1), Pool::Callee("mid")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            kimm(2, 0),                    // 1: o0 = MAX
+            kimm(3, 1),                    // 2: o1 = 1
+            Uop::Call {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 3: mid's page
+            ret(2),                        // 4 (dead)
+        ],
+    );
+    let defs = vec![leaf, mid, root];
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs");
+    let off_trap = off
+        .run(MODULE, "root", &[])
+        .expect_err("the switch-off drive traps");
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    on.install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs behind the switch");
+    let on_trap = on
+        .run(MODULE, "root", &[])
+        .expect_err("the switch-on drive traps");
+    assert_eq!(off_trap, on_trap, "the tier states disagree on the trap");
+    let off_frames = off.backtrace();
+    let on_frames = on.backtrace();
+    assert_eq!(
+        off_frames.first(),
+        on_frames.first(),
+        "the innermost frame and position must agree through the chain"
+    );
+    assert_eq!(
+        off_frames.len(),
+        on_frames.len() + 1,
+        "the compiled middle page's frame elides from the report"
+    );
+    assert_eq!(
+        off_frames.last(),
+        on_frames.last(),
+        "the interpreter-side frames keep their positions"
+    );
+}
+
+/// A tail site's page trap: the tail contract already closed the
+/// caller's frame, so the report reuses it on both tiers — the frame
+/// renames the trapping function, the tail chain grows once, and the
+/// rendered rows agree.
+#[test]
+fn tier_pair_tail_trap_reuses_the_frame() {
+    let boom = fix(
+        "boom",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: the trapping word
+            ret(2),                        // 2
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: o0
+            SlotType::I64, // 3: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("boom")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(2, 0),                     // 1: stage a
+            mov(3, 1),                     // 2: stage b
+            Uop::Callt {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3: the tail transfer into the page
+            ret(2),                        // 4 (dead)
+        ],
+    );
+    let defs = vec![boom, entry];
+    assert_tier_trap_pair(
         MODULE,
         &defs,
         "entry",
-        &[Value::I64(3), Value::I64(5)],
-        Some(&[NWord::I(8)]),
-        &[],
+        &[Value::I64(i64::MAX), Value::I64(1)],
+        &["boom", "entry"],
     );
 }

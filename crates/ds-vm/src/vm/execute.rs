@@ -306,6 +306,73 @@ impl Vm {
                         }
                     }};
                 }
+                // a compiled page's trap report: the page named its own
+                // trapping position, so the drive renders the trapping
+                // function's frame where the interpreted dispatch's answer
+                // would — the callee's frame pushed for the report alone
+                // (the fiber is trapped; the backtrace is that frame's
+                // only reader), its return pc the call site's own word.
+                // A push the stack limit refuses leaves the caller's
+                // frame innermost with the caller's position: the
+                // compiled chain never pays the limit the push would,
+                // so that drive is one tier 1 refused before the callee
+                // ran at all. A staging refusal carries no page
+                // position, so the caller's own call-site pc answers,
+                // the same position the interpreted push's refusal
+                // reports.
+                macro_rules! word1_trap {
+                    ($e:expr, $version:expr) => {
+                        match $e.page {
+                            None => ($e.trap, pc),
+                            Some((func, at)) => {
+                                let frame_size = self.registry.pinned($version).functions()
+                                    [func as usize]
+                                    .layout
+                                    .frame_size();
+                                let mut st = stack_state!();
+                                match st.push_frame(
+                                    $version, func, frame_size, body_len, fp, pc.0 + 1,
+                                ) {
+                                    Ok(_) => ($e.trap, CodePc(at)),
+                                    // the push refused at the limit: the
+                                    // caller's frame stays innermost, so the
+                                    // caller's own position answers
+                                    Err(_) => ($e.trap, pc),
+                                }
+                            },
+                        }
+                    };
+                }
+                // a tail site's page trap: the tail contract already
+                // closed the caller's frame, so the report reuses it the
+                // way the interpreted tail call would — the metadata
+                // word takes the trapping function's frame size, the
+                // tail chain grows, and the innermost row renames the
+                // trapping function at the page's position
+                macro_rules! word1_tail_trap {
+                    ($e:expr, $version:expr) => {
+                        match $e.page {
+                            None => return Err(($e.trap, pc)),
+                            Some((func, at)) => {
+                                let frame_size = self.registry.pinned($version).functions()
+                                    [func as usize]
+                                    .layout
+                                    .frame_size();
+                                match &mut self.stack[fp] {
+                                    Word::Meta(meta) => meta.enter_tail_call(frame_size),
+                                    Word::Slot(_) => {
+                                        return Err((Trap::MetaWordCorrupt { fp }, pc))
+                                    },
+                                }
+                                let frame =
+                                    self.callinfo.last_mut().expect("a frame is always live");
+                                frame.module = $version;
+                                frame.func = func;
+                                return Err(($e.trap, CodePc(at)));
+                            },
+                        }
+                    };
+                }
                 // the inline canonicity doors every fast arm shares: each
                 // names the same error the decoder would, without the
                 // cross-crate call per instruction
@@ -1593,20 +1660,23 @@ impl Vm {
                             // descriptor's word 1 names its entry, and the
                             // answer overlays the caller's argument slot 0
                             // exactly where a pushed frame's return would
-                            if self.tier2
-                                && let Some(value) = word1::call(
+                            if self.tier2 {
+                                match word1::call(
                                     &self.registry,
                                     &self.stack,
                                     *version,
                                     *func,
                                     &f.layout,
                                     fp,
-                                )
-                                .map_err(|e| (e, pc))?
-                            {
-                                self.stack[fp + 2 + body_len] = Word::Slot(value);
-                                pc.0 += 1;
-                                continue;
+                                ) {
+                                    Ok(Some(value)) => {
+                                        self.stack[fp + 2 + body_len] = Word::Slot(value);
+                                        pc.0 += 1;
+                                        continue;
+                                    },
+                                    Ok(None) => {},
+                                    Err(e) => return Err(word1_trap!(e, *version)),
+                                }
                             }
                             // a past-limit frame falls to the general path,
                             // which raises the same StackOverflow
@@ -1653,20 +1723,23 @@ impl Vm {
                                 func,
                                 facts,
                             } => {
-                                if self.tier2
-                                    && let Some(value) = word1::call(
+                                if self.tier2 {
+                                    match word1::call(
                                         &self.registry,
                                         &self.stack,
                                         version,
                                         func,
                                         &f.layout,
                                         fp,
-                                    )
-                                    .map_err(|e| (e, pc))?
-                                {
-                                    self.stack[fp + 2 + body_len] = Word::Slot(value);
-                                    pc.0 += 1;
-                                    continue;
+                                    ) {
+                                        Ok(Some(value)) => {
+                                            self.stack[fp + 2 + body_len] = Word::Slot(value);
+                                            pc.0 += 1;
+                                            continue;
+                                        },
+                                        Ok(None) => {},
+                                        Err(e) => return Err(word1_trap!(e, version)),
+                                    }
                                 }
                                 let mut st = stack_state!();
                                 let t = st
@@ -1865,18 +1938,19 @@ impl Vm {
                             // a compiled callee answers the frame's own value
                             // without reusing it: the tail contract's
                             // caller-side effect is the return path alone
-                            if self.tier2
-                                && let Some(value) = word1::call(
+                            if self.tier2 {
+                                match word1::call(
                                     &self.registry,
                                     &self.stack,
                                     version,
                                     func,
                                     &f.layout,
                                     fp,
-                                )
-                                .map_err(|e| (e, pc))?
-                            {
-                                word1_tail_return!(value);
+                                ) {
+                                    Ok(Some(value)) => word1_tail_return!(value),
+                                    Ok(None) => {},
+                                    Err(e) => word1_tail_trap!(e, version),
+                                }
                             }
                             // the observation either transfers away or
                             // returns with the probed entry untouched (nothing
@@ -1924,18 +1998,19 @@ impl Vm {
                             } => {
                                 tail_transfer_observation!();
                                 self.arena_frame_close(fp);
-                                if self.tier2
-                                    && let Some(value) = word1::call(
+                                if self.tier2 {
+                                    match word1::call(
                                         &self.registry,
                                         &self.stack,
                                         version,
                                         func,
                                         &f.layout,
                                         fp,
-                                    )
-                                    .map_err(|e| (e, pc))?
-                                {
-                                    word1_tail_return!(value);
+                                    ) {
+                                        Ok(Some(value)) => word1_tail_return!(value),
+                                        Ok(None) => {},
+                                        Err(e) => word1_tail_trap!(e, version),
+                                    }
                                 }
                                 let mut st = stack_state!();
                                 let t = st
@@ -2309,21 +2384,23 @@ impl Vm {
                         // entry, which answers without a push; a closure
                         // word rides the ordinary path whatever the callee,
                         // its capture block landing in the frame
-                        if self.tier2
-                            && captures.is_none()
-                            && let Some(value) = word1::call(
+                        if self.tier2 && captures.is_none() {
+                            match word1::call(
                                 &self.registry,
                                 &self.stack,
                                 version,
                                 func_id,
                                 &f.layout,
                                 fp,
-                            )
-                            .map_err(|e| (e, pc))?
-                        {
-                            self.stack[fp + 2 + body_len] = Word::Slot(value);
-                            pc.0 += 1;
-                            continue;
+                            ) {
+                                Ok(Some(value)) => {
+                                    self.stack[fp + 2 + body_len] = Word::Slot(value);
+                                    pc.0 += 1;
+                                    continue;
+                                },
+                                Ok(None) => {},
+                                Err(e) => return Err(word1_trap!(e, version)),
+                            }
                         }
                         let target = &self.registry.pinned(version).functions()[func_id as usize];
                         // a closure's capture block lands in the callee's frame

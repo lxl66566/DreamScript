@@ -18,27 +18,49 @@
 //! A function compiles when its body uses only the forms with stencils:
 //! i64/f64/bool constants and the frame-entry zero, wrapping i64
 //! arithmetic and the bitwise trio, f64 arithmetic, the typed comparisons,
-//! the i64-to-f64 conversion, branches, the one-word return, and plain
+//! the i64-to-f64 conversion, the checked i64 arithmetic with its trap
+//! edges (add/sub/mul overflow, divide and remainder over zero and
+//! `MIN / -1`, the shifts past the bit width) and the f64-to-i64
+//! conversion's range trap, branches, the one-word return, and plain
 //! intra-module calls whose callee compiled: a caller reaches the callee's
 //! page through the pasted call stencil, its staged arguments riding the
 //! caller's own scratch array. A call whose callee refused, a module whose
 //! plain calls form a cycle, native and generic callees, callable words,
-//! strings, tags, heap words, placed RC counts, the error mark, and every
-//! trapping arithmetic form refuse: the function stays interpreted, its
-//! entry descriptor never flips, and the refusal is invisible except as
-//! speed. Frame slots hold i64, f64, bool, or tag words only — any other
-//! slot kind refuses the whole function, since the scratch words would
-//! carry values a leaf with such slots could observe.
+//! strings, tags, heap words, placed RC counts, and the error mark refuse:
+//! the function stays interpreted, its entry descriptor never flips, and
+//! the refusal is invisible except as speed. Frame slots hold i64, f64,
+//! bool, or tag words only — any other slot kind refuses the whole
+//! function, since the scratch words would carry values a leaf with such
+//! slots could observe.
+//!
+//! # The trap report path
+//!
+//! A covered body can trap where tier 1 traps it, and the report must
+//! answer the same position. Every page's scratch array holds a
+//! three-word record at its base: the trap kind, the trapping word's
+//! stream pc, and the owning function's table index. The entry clears
+//! the kind word; a checked stencil's trap arm writes the trap record and
+//! jumps to the page's own trap exit; a caller page's pasted take
+//! copies a trapped callee's record verbatim and exits in turn, so the
+//! innermost position stands through any chain of pages. The
+//! interpreter's call seam reads the trap record and raises the trap with the
+//! trapping function and pc — the drive renders the callee's frame where
+//! the interpreted dispatch's answer would. Frames between the trapping
+//! callee and the interpreter's caller page ride the host stack, so the
+//! report elides them: the rendered innermost position and every
+//! interpreter-side caller position agree, the middle frames a later
+//! chain-recording step answers.
 //!
 //! # The entry contract
 //!
 //! The compiled code is a leaf entered by the interpreter's call seam
 //! under the SysV argument registers: `rdi` the scratch word array,
-//! `rsi` the answer word's address. The function's parameters occupy
-//! scratch slots `0..params_len` (every block's parameters are slot-
-//! anchored), so the seam stages the arguments there before the call and
-//! reads the answer word back after it. Non-parameter vregs take fresh
-//! scratch slots past the frame's body span, and an edge's move sequence
+//! `rsi` the answer word's address. The array's first words hold the
+//! trap record; the function's parameters occupy the scratch words past
+//! it (every block's parameters are slot-anchored), so the seam stages
+//! the arguments there before the call and reads the answer word back
+//! after it. Non-parameter vregs take fresh
+//! scratch words past the frame's body span, and an edge's move sequence
 //! transfers the predecessor's exit versions into the target block's
 //! anchored positions before its body runs.
 //!
@@ -104,10 +126,23 @@ mod stencil {
     include!(concat!(env!("OUT_DIR"), "/word1_stencils.rs"));
 }
 
+/// The trap record's shape and kind codes, generated beside the stencil
+/// table so the C stencils, the writer, and the VM call seam share one
+/// spelling. The record sits at the base of every compiled page's scratch
+/// array: kind word, trapping word's stream pc, owning function's table
+/// index — the three words a trap report reads.
+mod trap {
+    include!(concat!(env!("OUT_DIR"), "/word1_trap.rs"));
+}
+
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use page::Page;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use stencil::HoleKind;
+pub use trap::{
+    TRAP_FN_SLOT, TRAP_K_CVT_OUT_OF_RANGE, TRAP_K_DIVIDE_BY_ZERO, TRAP_K_INTEGER_OVERFLOW,
+    TRAP_K_OVERSIZED_SHIFT, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS,
+};
 
 /// Why a function refuses compilation. A refusal stores nothing and flips
 /// no descriptor: the function stays interpreted.
@@ -181,9 +216,10 @@ pub fn available() -> bool {
 }
 
 /// Compiles one lowered function into an executable body, or names the
-/// refusal. The single-function entry links no calls: every call site
-/// refuses with [`Refused::Callee`], and only `compile_module` reaches a
-/// callee's page. The caller flips the function's entry descriptor from
+/// refusal. `func` is the function's table index, the identity a trap
+/// report names. The single-function entry links no calls: every call
+/// site refuses with [`Refused::Callee`], and only `compile_module` reaches
+/// a callee's page. The caller flips the function's entry descriptor from
 /// the answered pointer; a refusal answers no pointer, so the descriptor
 /// stays null and the function stays interpreted.
 ///
@@ -191,14 +227,14 @@ pub fn available() -> bool {
 ///
 /// [`Refused`] names the fact that kept the function interpreted; the
 /// refusal changes no observable state.
-pub fn compile(f: &SsaFunction) -> Result<(CompiledBody, Facts), Refused> {
+pub fn compile(f: &SsaFunction, func: u32) -> Result<(CompiledBody, Facts), Refused> {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     {
-        compile_x64(f, &[])
+        compile_x64(f, &[], func)
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     {
-        let _ = f;
+        let _ = (f, func);
         Err(Refused::NoStencils)
     }
 }
@@ -316,7 +352,8 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
     }
     let mut links: Vec<Option<Link>> = vec![None; n];
     for f in order {
-        if let Ok((body, facts)) = compile_x64(&m.functions[f], &links) {
+        let index = u32::try_from(f).expect("the function table fits u32");
+        if let Ok((body, facts)) = compile_x64(&m.functions[f], &links, index) {
             links[f] = Some(Link {
                 code: body.code_ptr(),
                 scratch: facts.scratch,
@@ -328,7 +365,11 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn compile_x64(f: &SsaFunction, links: &[Option<Link>]) -> Result<(CompiledBody, Facts), Refused> {
+fn compile_x64(
+    f: &SsaFunction,
+    links: &[Option<Link>],
+    func: u32,
+) -> Result<(CompiledBody, Facts), Refused> {
     use ds_abi::SlotType;
     use stencil::AVAILABLE;
 
@@ -412,12 +453,15 @@ fn compile_x64(f: &SsaFunction, links: &[Option<Link>]) -> Result<(CompiledBody,
     } else {
         (0, 0, 0)
     };
-    if scratch > SCRATCH_SLOTS {
+    if TRAP_WORDS + scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);
     }
-
+    // the trap record words sit at the array base, before the params,
+    // so every slot hole the page pastes carries its index plus the
+    // record width — the shift lives in one place, the hole patch
     let mut e = Emitter {
         scratch_of: &scratch_of,
+        func,
         links,
         answer: answer_at,
         spill: spill_at,
@@ -427,6 +471,9 @@ fn compile_x64(f: &SsaFunction, links: &[Option<Link>]) -> Result<(CompiledBody,
         targets: Vec::new(),
         landings: Vec::new(),
         stub_jumps: Vec::new(),
+        exits: Vec::new(),
+        nexts: Vec::new(),
+        trap_exit_at: 0,
         body_at: vec![0; f.blocks.len()],
     };
     // the edges: one landing per (predecessor, target, arm)
@@ -546,6 +593,9 @@ fn compile_x64(f: &SsaFunction, links: &[Option<Link>]) -> Result<(CompiledBody,
         }
     }
 
+    // the page's own trap exit: one bare return every gate and take names
+    e.trap_exit_at = e.out.len();
+    e.paste_simple(stencil::TRAP_EXIT);
     // lay the page, then resolve: slot and immediate holes from the
     // recorded values, jump holes from the landings' absolute addresses
     let page = Page::alloc(e.out.len()).map_err(|()| Refused::NoPage)?;
@@ -568,8 +618,19 @@ fn compile_x64(f: &SsaFunction, links: &[Option<Link>]) -> Result<(CompiledBody,
         let value = base + e.body_at[*block as usize] as u64;
         out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
     }
+    for at in &e.exits {
+        let value = base + e.trap_exit_at as u64;
+        out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    for (at, next) in &e.nexts {
+        let value = base + *next as u64;
+        out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
+    }
     page.copy(&out);
-    Ok((CompiledBody { page }, Facts { scratch, answer }))
+    Ok((CompiledBody { page }, Facts {
+        scratch: TRAP_WORDS + scratch,
+        answer,
+    }))
 }
 
 /// One paste: where each emitted stencil sits, which holes take values
@@ -577,6 +638,8 @@ fn compile_x64(f: &SsaFunction, links: &[Option<Link>]) -> Result<(CompiledBody,
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 struct Emitter<'a> {
     scratch_of: &'a [usize],
+    /// The function's table index, the identity a trap report names.
+    func: u32,
     /// The compiled callees, indexed by the module's function table; a
     /// call site names a callee through this table or refuses.
     links: &'a [Option<Link>],
@@ -595,6 +658,14 @@ struct Emitter<'a> {
     /// Each stub's closing jump: `(imm offset, target block)`, resolved
     /// against the block bodies' offsets after the layout.
     stub_jumps: Vec<(usize, u32)>,
+    /// Each gate and take's exit hole: `(imm offset)`, resolved to the
+    /// page's own trap exit.
+    exits: Vec<usize>,
+    /// Each gate and take's fallthrough hole: `(imm offset, the next
+    /// pasted byte's offset)`, resolved to the paste base plus that byte.
+    nexts: Vec<(usize, usize)>,
+    /// The page's trap exit offset, filled once the layout pastes it.
+    trap_exit_at: usize,
     /// Each block's body offset, filled as the layout emits it.
     body_at: Vec<usize>,
 }
@@ -612,6 +683,33 @@ impl Emitter<'_> {
     fn paste_imm(&mut self, id: usize, dst: usize, imm: u64) {
         let start = self.paste_simple(id);
         self.fill(id, start, &[dst], &[imm]);
+    }
+
+    /// One trap stencil's paste: the slot and immediate holes fill in
+    /// the operand roles' order, the exit hole names the page's own trap
+    /// exit, the fallthrough hole the next pasted byte.
+    fn paste_trap(&mut self, id: usize, slots: &[usize], imms: &[u64]) {
+        let start = self.paste_simple(id);
+        let len = stencil::TABLE[id].len;
+        let mut next_slot = 0;
+        let mut next_imm = 0;
+        for hole in stencil::TABLE[id].holes {
+            let at = start + hole.at as usize;
+            match hole.kind {
+                HoleKind::Slot { scaled } => {
+                    let value = slot_word(slots[next_slot], scaled);
+                    next_slot += 1;
+                    self.values.push((at, value));
+                },
+                HoleKind::Imm => {
+                    let value = imms[next_imm];
+                    next_imm += 1;
+                    self.values.push((at, value));
+                },
+                HoleKind::Tgt => self.exits.push(at),
+                HoleKind::Alt => self.nexts.push((at, start + len)),
+            }
+        }
     }
 
     fn paste_simple(&mut self, id: usize) -> usize {
@@ -665,24 +763,42 @@ impl Emitter<'_> {
             Ins::LoadZero { dst } => {
                 self.paste_imm(LOAD_ZERO, self.scratch_of[dst.0 as usize], 0);
             },
-            Ins::Binary { dst, op, lhs, rhs } => {
+            Ins::Binary {
+                dst,
+                op,
+                lhs,
+                rhs,
+                pc,
+            } => {
                 let (dst, lhs, rhs) = (
                     self.scratch_of[dst.0 as usize],
                     self.scratch_of[lhs.0 as usize],
                     self.scratch_of[rhs.0 as usize],
                 );
                 let id = stencil_of(op)?;
-                self.paste_slots(id, &[dst, lhs, rhs]);
+                if trapping(op) {
+                    // the trapping forms carry the report words — the
+                    // trapping word's stream pc and the owning function's
+                    // index — and exit the page through their own trap
+                    // arms
+                    self.paste_trap(id, &[dst, lhs, rhs], &[u64::from(pc), u64::from(self.func)]);
+                } else {
+                    self.paste_slots(id, &[dst, lhs, rhs]);
+                }
             },
-            Ins::Cvt { dst, op, src } => match op {
-                Cvt::I2F => {
-                    let (dst, src) = (
-                        self.scratch_of[dst.0 as usize],
-                        self.scratch_of[src.0 as usize],
-                    );
-                    self.paste_slots(I2F, &[dst, src]);
-                },
-                Cvt::F2I => return Err(Refused::Instruction),
+            Ins::Cvt { dst, op, src, pc } => {
+                let (dst, src) = (
+                    self.scratch_of[dst.0 as usize],
+                    self.scratch_of[src.0 as usize],
+                );
+                match op {
+                    Cvt::I2F => {
+                        self.paste_slots(I2F, &[dst, src]);
+                    },
+                    Cvt::F2I => {
+                        self.paste_trap(F2I, &[dst, src], &[u64::from(pc), u64::from(self.func)]);
+                    },
+                }
             },
             Ins::Call {
                 dst,
@@ -693,10 +809,10 @@ impl Emitter<'_> {
                     return Err(Refused::Callee);
                 };
                 // stage: each argument lands in the callee's parameter
-                // slot, the region's first words
+                // slot, past the trap record's words at the callee array's base
                 for (index, &arg) in args.iter().enumerate() {
                     let src = self.scratch_of[arg.0 as usize];
-                    self.paste_slots(MOVE, &[self.region + index, src]);
+                    self.paste_slots(MOVE, &[self.region + TRAP_WORDS + index, src]);
                 }
                 // the pasted call: the callee's entry pointer is the
                 // immediate, and the restores ride the answer word's
@@ -707,12 +823,25 @@ impl Emitter<'_> {
                 let answer = i64::try_from(self.answer).expect("a slot index fits i64");
                 let start = self.paste_simple(CALL);
                 let dst_off = (dst - answer) * 8;
-                let base = -answer * 8;
+                // the base's reference frame is the page's entry base, so
+                // trap record's shift counts; the dst offset rides the
+                // answer word's address and cancels it
+                let shifted =
+                    i64::try_from(TRAP_WORDS + self.answer).expect("a slot index fits i64");
+                let base = -shifted * 8;
                 self.fill(CALL, start, &[self.spill, self.region, self.answer], &[
                     link.code as u64,
                     dst_off.cast_unsigned(),
                     base.cast_unsigned(),
                 ]);
+                // the trap take: a trapped callee's report propagates out
+                // of this page verbatim, the callee's record words sitting
+                // at the region's base
+                self.paste_trap(
+                    TRAP_TAKE,
+                    &[self.region, self.region + 1, self.region + 2],
+                    &[],
+                );
             },
             Ins::Call {
                 callee: Callee::Native(_) | Callee::GenericNative(_),
@@ -733,10 +862,13 @@ impl Emitter<'_> {
 }
 
 /// The scratch word a slot hole patches: the addressing carries the byte
-/// scale when the stencil's immediate already holds `8 * index`.
+/// scale when the stencil's immediate already holds `8 * index`. Every
+/// index shifts past the trap record words at the array's base, the one
+/// place the shift lives.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 fn slot_word(slot: usize, scaled: bool) -> u64 {
-    if scaled { slot as u64 * 8 } else { slot as u64 }
+    let at = (slot + TRAP_WORDS) as u64;
+    if scaled { at * 8 } else { at }
 }
 
 /// The covered operation set, one stencil each; every other form refuses.
@@ -768,15 +900,30 @@ fn stencil_of(op: Bin) -> Result<usize, Refused> {
         Bin::GeF64 => GE_F64,
         Bin::EqBool => EQ_BOOL,
         Bin::NeqBool => NEQ_BOOL,
-        Bin::AddI64
-        | Bin::SubI64
-        | Bin::MulI64
-        | Bin::DivI64
-        | Bin::ModI64
-        | Bin::ShlI64
-        | Bin::ShrI64
-        | Bin::StrCat
-        | Bin::EqStr
-        | Bin::NeqStr => return Err(Refused::Instruction),
+        Bin::AddI64 => ADD_I64,
+        Bin::SubI64 => SUB_I64,
+        Bin::MulI64 => MUL_I64,
+        Bin::DivI64 => DIV_I64,
+        Bin::ModI64 => MOD_I64,
+        Bin::ShlI64 => SHL_I64,
+        Bin::ShrI64 => SHR_I64,
+        Bin::StrCat | Bin::EqStr | Bin::NeqStr => return Err(Refused::Instruction),
     })
+}
+
+/// Whether the operation carries a trap edge the tier-1 dispatch raises
+/// over the same words, so the paste writes the report words and follows
+/// the stencil with the gate.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn trapping(op: Bin) -> bool {
+    matches!(
+        op,
+        Bin::AddI64
+            | Bin::SubI64
+            | Bin::MulI64
+            | Bin::DivI64
+            | Bin::ModI64
+            | Bin::ShlI64
+            | Bin::ShrI64
+    )
 }

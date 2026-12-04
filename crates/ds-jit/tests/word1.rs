@@ -8,7 +8,12 @@
 //! seam: the entry contract and the refusal set.
 
 use ds_abi::{ConstIdx, FrameLayout, SlotType, uop::Uop};
-use ds_jit::{lower::lower, ssa::AnswerShape, word1};
+use ds_jit::{
+    lower::lower,
+    ssa::AnswerShape,
+    word1,
+    word1::{TRAP_FN_SLOT, TRAP_K_INTEGER_OVERFLOW, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS},
+};
 use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
 
 /// Whether this target holds a verified stencil build.
@@ -95,12 +100,12 @@ fn a_covered_leaf_compiles_and_answers() {
     }
     let lowered = lower(&leaf_record()).expect("the fixture lowers");
     let ssa = &lowered.functions[0];
-    let (body, facts) = word1::compile(ssa).expect("the covered leaf compiles");
+    let (body, facts) = word1::compile(ssa, 0).expect("the covered leaf compiles");
     assert_eq!(facts.answer, SlotType::I64);
     assert_eq!(ssa.answer, AnswerShape::One);
     for n in [0i64, 1, 2, 10, 100] {
         let mut scratch = vec![0u64; facts.scratch];
-        scratch[0] = n.cast_unsigned();
+        scratch[TRAP_WORDS] = n.cast_unsigned();
         let mut answer = 0;
         unsafe {
             enter(
@@ -118,10 +123,12 @@ fn a_covered_leaf_compiles_and_answers() {
     }
 }
 
-/// Every trapping arithmetic form refuses: a body tier 1 can trap inside
-/// is a body the first writer leaves interpreted.
+/// A trapping arithmetic leaf compiles and reports through its record:
+/// the kind code, the trapping word's stream pc, and the owning
+/// function's table index — the words the call seam reads to raise the
+/// same trap at the same position the dispatch would.
 #[test]
-fn a_trapping_leaf_refuses() {
+fn a_trapping_leaf_compiles_and_reports() {
     if !stencils() {
         return;
     }
@@ -131,21 +138,81 @@ fn a_trapping_leaf_refuses() {
             FrameLayout::new(vec![SlotType::I64; 3], 2, 1).expect("fixture layout"),
             vec![],
             vec![
-                Uop::Funcf { frame_slots: 3 },
+                Uop::Funcf { frame_slots: 3 }, // 0
                 Uop::AddI64 {
                     dst: 2,
                     lhs: 0,
                     rhs: 1,
-                },
-                Uop::Ret { src: 2 },
+                }, // 1: the trapping word's own pc
+                Uop::Ret { src: 2 },           // 2
             ],
         )
         .expect("fixture function");
-        Module::new("w1ref", TargetClass::Bytecode, Hash128::ZERO).with_function(add)
+        Module::new("w1trap", TargetClass::Bytecode, Hash128::ZERO).with_function(add)
     };
-    let lowered = lower(&record()).expect("the trapping body still lowers");
+    let lowered = lower(&record()).expect("the trapping body lowers");
+    let (body, facts) =
+        word1::compile(&lowered.functions[0], 0).expect("the trapping leaf compiles");
+    assert_eq!(facts.answer, SlotType::I64);
+    let enter = |x: i64, y: i64| {
+        let mut scratch = vec![0u64; facts.scratch];
+        scratch[TRAP_WORDS] = x.cast_unsigned();
+        scratch[TRAP_WORDS + 1] = y.cast_unsigned();
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        (scratch, answer)
+    };
+    let (scratch, answer) = enter(3, 4);
+    assert_eq!(answer.cast_signed(), 7, "the clean add answers");
     assert_eq!(
-        word1::compile(&lowered.functions[0]).err(),
+        scratch[TRAP_KIND_SLOT], 0,
+        "a clean page leaves the trap record zero"
+    );
+    let (scratch, _answer) = enter(i64::MAX, 1);
+    assert_eq!(
+        scratch[TRAP_KIND_SLOT], TRAP_K_INTEGER_OVERFLOW as u64,
+        "overflow reports"
+    );
+    assert_eq!(
+        scratch[TRAP_PC_SLOT], 1,
+        "the trap record names the trapping word's pc"
+    );
+    assert_eq!(
+        scratch[TRAP_FN_SLOT], 0,
+        "the trap record names its own function"
+    );
+}
+
+/// A form outside the covered subset still refuses: the error mark has
+/// no stencil, so a body holding it stays interpreted whatever its
+/// arithmetic.
+#[test]
+fn an_uncovered_form_refuses() {
+    if !stencils() {
+        return;
+    }
+    let record = || {
+        let marked = Function::new(
+            "marked",
+            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+            vec![],
+            vec![Uop::Funcf { frame_slots: 2 }, Uop::ErrMark, Uop::Ret {
+                src: 0,
+            }],
+        )
+        .expect("fixture function");
+        Module::new("w1ref", TargetClass::Bytecode, Hash128::ZERO).with_function(marked)
+    };
+    let lowered = lower(&record()).expect("the uncovered body still lowers");
+    assert_eq!(
+        word1::compile(&lowered.functions[0], 0).err(),
         Some(word1::Refused::Instruction)
     );
 }
@@ -169,7 +236,7 @@ fn a_reference_slot_refuses() {
     };
     let lowered = lower(&record()).expect("the reference body still lowers");
     assert_eq!(
-        word1::compile(&lowered.functions[0]).err(),
+        word1::compile(&lowered.functions[0], 0).err(),
         Some(word1::Refused::SlotKind)
     );
 }
@@ -276,8 +343,8 @@ fn a_caller_page_reaches_the_callee_page() {
     assert!(caller_facts.scratch <= word1::SCRATCH_SLOTS);
     for (x, y) in [(3i64, 5i64), (-2i64, 9i64), (0i64, 0i64)] {
         let mut scratch = vec![0u64; caller_facts.scratch];
-        scratch[0] = x.cast_unsigned();
-        scratch[1] = y.cast_unsigned();
+        scratch[TRAP_WORDS] = x.cast_unsigned();
+        scratch[TRAP_WORDS + 1] = y.cast_unsigned();
         let mut answer = 0;
         unsafe {
             enter(
@@ -303,20 +370,13 @@ fn a_refused_callee_refuses_its_caller() {
         return;
     }
     let record = || {
-        let trapping = Function::new(
-            "trapping",
-            FrameLayout::new(vec![SlotType::I64, SlotType::I64, SlotType::I64], 2, 1)
-                .expect("fixture layout"),
+        let uncovered = Function::new(
+            "uncovered",
+            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
             vec![],
-            vec![
-                Uop::Funcf { frame_slots: 3 },
-                Uop::AddI64 {
-                    dst: 2,
-                    lhs: 0,
-                    rhs: 1,
-                },
-                Uop::Ret { src: 2 },
-            ],
+            vec![Uop::Funcf { frame_slots: 2 }, Uop::ErrMark, Uop::Ret {
+                src: 0,
+            }],
         )
         .expect("fixture function");
         let caller = Function::new(
@@ -338,7 +398,7 @@ fn a_refused_callee_refuses_its_caller() {
         )
         .expect("fixture function");
         Module::new("w1refcalle", TargetClass::Bytecode, Hash128::ZERO)
-            .with_function(trapping)
+            .with_function(uncovered)
             .with_function(caller)
     };
     let lowered = lower(&record()).expect("the fixture lowers");

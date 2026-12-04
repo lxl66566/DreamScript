@@ -241,15 +241,22 @@ pub enum Ins {
     /// table index, minted as the scalar Fn word (`KCONST` over a FuncRef
     /// entry). The CALLS seam resolves its target from this word.
     LoadFunc { dst: Vreg, func: u32 },
-    /// `dst = op(lhs, rhs)`.
+    /// `dst = op(lhs, rhs)`. `pc` is the word index in the tier-1 stream,
+    /// the position a trap edge reports.
     Binary {
         dst: Vreg,
         op: Bin,
         lhs: Vreg,
         rhs: Vreg,
+        pc: u32,
     },
-    /// `dst = op(src)`.
-    Cvt { dst: Vreg, op: Cvt, src: Vreg },
+    /// `dst = op(src)`, with the stream word index `pc` a trap edge reports.
+    Cvt {
+        dst: Vreg,
+        op: Cvt,
+        src: Vreg,
+        pc: u32,
+    },
     /// `dst = (src's tag word == tag)`.
     TagTest { dst: Vreg, src: Vreg, tag: u8 },
     /// `dst = (src's tag word != tag)`.

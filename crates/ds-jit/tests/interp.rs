@@ -334,13 +334,24 @@ impl Machine {
                 };
                 frame.vals[dst.index()] = Some(Value::Ref(id));
             },
-            Ins::Binary { dst, op, lhs, rhs } => {
+            Ins::Binary {
+                dst,
+                op,
+                lhs,
+                rhs,
+                pc: _,
+            } => {
                 let x = frame.reg(*lhs);
                 let y = frame.reg(*rhs);
                 let v = self.binary(*op, x, y)?;
                 frame.vals[dst.index()] = Some(v);
             },
-            Ins::Cvt { dst, op, src } => {
+            Ins::Cvt {
+                dst,
+                op,
+                src,
+                pc: _,
+            } => {
                 let x = frame.reg(*src);
                 let v = match (op, x) {
                     #[allow(clippy::cast_precision_loss)]

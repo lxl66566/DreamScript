@@ -905,6 +905,7 @@ impl Lowerer<'_> {
                     dst: v,
                     op: Cvt::I2F,
                     src,
+                    pc,
                 });
                 self.write(env, pc, dst, v)?;
                 Ok(None)
@@ -916,6 +917,7 @@ impl Lowerer<'_> {
                     dst: v,
                     op: Cvt::F2I,
                     src,
+                    pc,
                 });
                 self.write(env, pc, dst, v)?;
                 Ok(None)
@@ -1145,6 +1147,7 @@ impl Lowerer<'_> {
             op,
             lhs,
             rhs,
+            pc,
         });
         self.write(env, pc, dst, v)?;
         Ok(None)

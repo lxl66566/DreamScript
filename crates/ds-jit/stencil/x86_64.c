@@ -24,6 +24,13 @@
 // move the host stack pointer in balanced pairs around it, and writes
 // both persistent registers back.
 //
+// The trap stencils are the second exception, their own contract lines at
+// their definitions: the checked arithmetic reads its trap edge through
+// internal branches, and every trap stencil ends in an indirect jump per
+// arm — the exit hole names the page's trap exit, the alt hole the next
+// pasted byte — the same compiled shape the conditional transfer
+// verified.
+//
 // Both persistent registers are caller-clobbered ones, so the pasted entry
 // is free to destroy them and the host frame keeps no assumption about them.
 
@@ -35,10 +42,13 @@ register uint64_t *slots asm("r11");
 register uint64_t *ans asm("r10");
 
 // The two-argument entry: sets the persistent registers from the call
-// registers. The paste starts here; the trailing return is cut.
+// registers and clears the trap record's kind word, so a caller never
+// reads a stale record from a previous page the same words served. The
+// paste starts here; the trailing return is cut.
 void s_entry(uint64_t *s, uint64_t *a) {
     slots = s;
     ans = a;
+    slots[TRAP_KIND_SLOT] = 0;
 }
 
 // A word copy between scratch slots (block-parameter moves).
@@ -240,4 +250,166 @@ void s_call(void) {
     ans = (uint64_t *)ans[1];
     *(uint64_t *)((char *)at + M(call, DSTOFF)) = word;
     slots = (uint64_t *)((char *)at + M(call, BASE));
+}
+
+// The trap report path out of a page. Every compiled page's scratch array
+// holds a three-word record at its base: the kind code, the trapping
+// word's stream pc, and the owning function's table index. A trap edge
+// writes the trap record and jumps to the page's trap exit through the exit
+// hole; the clean arm writes the answer and falls through to the next
+// pasted byte through the alt hole, the same two-arm shape the
+// conditional transfer verified. The exit answers the caller through the
+// ordinary return, registers and stack untouched beyond that, and the
+// record words are the only communication: the interpreter's call seam
+// and each caller page read them, so a trap propagates out of a
+// page-to-page chain verbatim with the innermost position standing.
+//
+// The record's positions and the kind codes come from the generated
+// header, one spelling with the writer's and the seam's constants.
+
+// Checked i64 arithmetic, trapping exactly where the interpreter's
+// dispatch traps.
+void s_add_i64(void) {
+    int64_t r;
+    if (__builtin_add_overflow((int64_t)slots[M(add_i64, LHS)],
+                               (int64_t)slots[M(add_i64, RHS)], &r)) {
+        slots[TRAP_KIND_SLOT] = TRAP_K_INTEGER_OVERFLOW;
+        slots[TRAP_PC_SLOT] = M(add_i64, PC);
+        slots[TRAP_FN_SLOT] = M(add_i64, FN);
+        goto *(void *)M(add_i64, EXIT);
+    }
+    slots[M(add_i64, DST)] = (uint64_t)r;
+    goto *(void *)M(add_i64, ALT);
+}
+
+void s_sub_i64(void) {
+    int64_t r;
+    if (__builtin_sub_overflow((int64_t)slots[M(sub_i64, LHS)],
+                               (int64_t)slots[M(sub_i64, RHS)], &r)) {
+        slots[TRAP_KIND_SLOT] = TRAP_K_INTEGER_OVERFLOW;
+        slots[TRAP_PC_SLOT] = M(sub_i64, PC);
+        slots[TRAP_FN_SLOT] = M(sub_i64, FN);
+        goto *(void *)M(sub_i64, EXIT);
+    }
+    slots[M(sub_i64, DST)] = (uint64_t)r;
+    goto *(void *)M(sub_i64, ALT);
+}
+
+void s_mul_i64(void) {
+    int64_t r;
+    if (__builtin_mul_overflow((int64_t)slots[M(mul_i64, LHS)],
+                               (int64_t)slots[M(mul_i64, RHS)], &r)) {
+        slots[TRAP_KIND_SLOT] = TRAP_K_INTEGER_OVERFLOW;
+        slots[TRAP_PC_SLOT] = M(mul_i64, PC);
+        slots[TRAP_FN_SLOT] = M(mul_i64, FN);
+        goto *(void *)M(mul_i64, EXIT);
+    }
+    slots[M(mul_i64, DST)] = (uint64_t)r;
+    goto *(void *)M(mul_i64, ALT);
+}
+
+// i64 divide: zero divide and `MIN / -1` are distinct traps, the zero
+// divide answered first, and the guarded divide never raises the
+// hardware's own fault.
+void s_div_i64(void) {
+    int64_t x = (int64_t)slots[M(div_i64, LHS)];
+    int64_t y = (int64_t)slots[M(div_i64, RHS)];
+    // one record-write site serves both trap edges: the kind word selects
+    // branchlessly, so each report hole occurs once
+    uint64_t k = TRAP_K_INTEGER_OVERFLOW;
+    if (y == 0) {
+        k = TRAP_K_DIVIDE_BY_ZERO;
+    }
+    if (y != 0 && !(y == -1 && x == INT64_MIN)) {
+        slots[M(div_i64, DST)] = (uint64_t)(x / y);
+        goto *(void *)M(div_i64, ALT);
+    }
+    slots[TRAP_KIND_SLOT] = k;
+    slots[TRAP_PC_SLOT] = M(div_i64, PC);
+    slots[TRAP_FN_SLOT] = M(div_i64, FN);
+    goto *(void *)M(div_i64, EXIT);
+}
+
+// i64 remainder: same trap split as the divide.
+void s_mod_i64(void) {
+    int64_t x = (int64_t)slots[M(mod_i64, LHS)];
+    int64_t y = (int64_t)slots[M(mod_i64, RHS)];
+    // one record-write site serves both trap edges: the kind word selects
+    // branchlessly, so each report hole occurs once
+    uint64_t k = TRAP_K_INTEGER_OVERFLOW;
+    if (y == 0) {
+        k = TRAP_K_DIVIDE_BY_ZERO;
+    }
+    if (y != 0 && !(y == -1 && x == INT64_MIN)) {
+        slots[M(mod_i64, DST)] = (uint64_t)(x % y);
+        goto *(void *)M(mod_i64, ALT);
+    }
+    slots[TRAP_KIND_SLOT] = k;
+    slots[TRAP_PC_SLOT] = M(mod_i64, PC);
+    slots[TRAP_FN_SLOT] = M(mod_i64, FN);
+    goto *(void *)M(mod_i64, EXIT);
+}
+
+// i64 shifts: the amount must sit in `0..64`, so any negative or
+// oversized word traps; the in-range shift is the plain machine shift
+// (the right one arithmetic).
+void s_shl_i64(void) {
+    uint64_t r = slots[M(shl_i64, RHS)];
+    if (r >= 64) {
+        slots[TRAP_KIND_SLOT] = TRAP_K_OVERSIZED_SHIFT;
+        slots[TRAP_PC_SLOT] = M(shl_i64, PC);
+        slots[TRAP_FN_SLOT] = M(shl_i64, FN);
+        goto *(void *)M(shl_i64, EXIT);
+    }
+    slots[M(shl_i64, DST)] = slots[M(shl_i64, LHS)] << r;
+    goto *(void *)M(shl_i64, ALT);
+}
+
+void s_shr_i64(void) {
+    uint64_t r = slots[M(shr_i64, RHS)];
+    if (r >= 64) {
+        slots[TRAP_KIND_SLOT] = TRAP_K_OVERSIZED_SHIFT;
+        slots[TRAP_PC_SLOT] = M(shr_i64, PC);
+        slots[TRAP_FN_SLOT] = M(shr_i64, FN);
+        goto *(void *)M(shr_i64, EXIT);
+    }
+    slots[M(shr_i64, DST)] = (uint64_t)((int64_t)slots[M(shr_i64, LHS)] >> r);
+    goto *(void *)M(shr_i64, ALT);
+}
+
+// f64 to i64: NaN and the magnitudes at or past 2^63 trap; -2^63 itself
+// is exactly i64::MIN and converts. The bit pattern orders with the
+// value as a signed integer, so the magnitude bounds read off the bits
+// as immediates (no constant in memory), and the all-ones exponent
+// answers NaN and the infinities, which no magnitude compare would
+// exclude.
+void s_f2i(void) {
+    int64_t b = (int64_t)slots[M(f2i, LHS)];
+    if ((b & 0x7ff0000000000000) == 0x7ff0000000000000 || b < (int64_t)0xc3e0000000000000
+        || b >= 0x43e0000000000000) {
+        slots[TRAP_KIND_SLOT] = TRAP_K_CVT_OUT_OF_RANGE;
+        slots[TRAP_PC_SLOT] = M(f2i, PC);
+        slots[TRAP_FN_SLOT] = M(f2i, FN);
+        goto *(void *)M(f2i, EXIT);
+    }
+    slots[M(f2i, DST)] = (uint64_t)(int64_t)(*(double *)&slots[M(f2i, LHS)]);
+    goto *(void *)M(f2i, ALT);
+}
+
+// The post-call trap take: reads the callee's record where its scratch
+// array sits (the caller's region words), copies it verbatim into this
+// page's own record so the innermost position stands through the chain,
+// and exits; a clean callee falls through.
+void s_trap_take(void) {
+    if (slots[M(trap_take, DST)]) {
+        slots[TRAP_KIND_SLOT] = slots[M(trap_take, DST)];
+        slots[TRAP_PC_SLOT] = slots[M(trap_take, LHS)];
+        slots[TRAP_FN_SLOT] = slots[M(trap_take, RHS)];
+        goto *(void *)M(trap_take, EXIT);
+    }
+    goto *(void *)M(trap_take, ALT);
+}
+
+// The page's trap exit: one bare return every gate and take jumps to.
+void s_trap_exit(void) {
 }

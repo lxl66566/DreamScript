@@ -21,6 +21,11 @@ struct StencilSpec {
     end: End,
     /// Operand roles, each occupying one hole.
     ops: &'static [&'static str],
+    /// Whether the body holds internal branches: a checked stencil reads
+    /// its trap edge through them, and the compiler's own branch count is
+    /// its layout business, so the shape takes any count at or above one
+    /// (a lost check also loses its holes, which the hole count refuses).
+    checked: bool,
 }
 
 /// The trailing control flow the paste contract accepts.
@@ -49,9 +54,26 @@ fn op_code(role: &str) -> u64 {
         "ENTRY" => 10,
         "DSTOFF" => 11,
         "BASE" => 12,
+        "PC" => 13,
+        "FN" => 14,
+        "EXIT" => 15,
         other => panic!("unknown stencil operand role {other}"),
     }
 }
+
+/// The trap record's shape and kind codes, shared by the stencil C, the
+/// writer, and the VM call seam: the header carries the C spelling, the
+/// generated trap module the Rust one, so the three cannot drift.
+const TRAP: &[(&str, u64)] = &[
+    ("KIND_SLOT", 0),
+    ("PC_SLOT", 1),
+    ("FN_SLOT", 2),
+    ("WORDS", 3),
+    ("K_DIVIDE_BY_ZERO", 1),
+    ("K_INTEGER_OVERFLOW", 2),
+    ("K_OVERSIZED_SHIFT", 3),
+    ("K_CVT_OUT_OF_RANGE", 4),
+];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
 /// no address-difference folding applies inside one function.
@@ -64,176 +86,279 @@ const STENCILS: &[StencilSpec] = &[
         name: "entry",
         end: End::CutRet,
         ops: &[],
+        checked: false,
     },
     StencilSpec {
         name: "move",
         end: End::CutRet,
         ops: &["DST", "LHS"],
+        checked: false,
     },
     StencilSpec {
         name: "load_i64",
         end: End::CutRet,
         ops: &["DST", "IMM"],
+        checked: false,
     },
     StencilSpec {
         name: "load_f64",
         end: End::CutRet,
         ops: &["DST", "IMM"],
+        checked: false,
     },
     StencilSpec {
         name: "load_bool",
         end: End::CutRet,
         ops: &["DST", "IMM"],
+        checked: false,
     },
     StencilSpec {
         name: "load_zero",
         end: End::CutRet,
         ops: &["DST", "IMM"],
+        checked: false,
     },
     StencilSpec {
         name: "wrap_add",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "wrap_sub",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "wrap_mul",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "bit_and",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "bit_xor",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "bit_or",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "fadd",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "fsub",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "fmul",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "fdiv",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "eq_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "neq_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "lt_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "le_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "gt_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "ge_i64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "eq_f64_bits",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "neq_f64_bits",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "lt_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "le_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "gt_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "ge_f64",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "eq_bool",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "neq_bool",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
     },
     StencilSpec {
         name: "i2f",
         end: End::CutRet,
         ops: &["DST", "LHS"],
+        checked: false,
     },
     StencilSpec {
         name: "jmp",
         end: End::Goto,
         ops: &["TGT"],
+        checked: false,
     },
     StencilSpec {
         name: "jmpif",
         end: End::Goto,
         ops: &["COND", "TGT", "ALT"],
+        checked: false,
     },
     StencilSpec {
         name: "ret_one",
         end: End::KeepRet,
         ops: &["LHS"],
+        checked: false,
     },
     StencilSpec {
         name: "call",
         end: End::CutRet,
         ops: &["SPILL", "REGION", "ANSWER", "ENTRY", "DSTOFF", "BASE"],
+        checked: false,
+    },
+    // The checked i64 arithmetic and the f64-to-i64 conversion: the trap
+    // arm writes the trap record words (the kind code, the word's stream pc,
+    // the owning function's table index) and jumps to the page's trap
+    // exit; the clean arm falls through to the next pasted byte.
+    StencilSpec {
+        name: "add_i64",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    StencilSpec {
+        name: "sub_i64",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    StencilSpec {
+        name: "mul_i64",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    StencilSpec {
+        name: "div_i64",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    StencilSpec {
+        name: "mod_i64",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    StencilSpec {
+        name: "shl_i64",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    StencilSpec {
+        name: "shr_i64",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    StencilSpec {
+        name: "f2i",
+        end: End::Goto,
+        ops: &["DST", "LHS", "PC", "FN", "EXIT", "ALT"],
+        checked: true,
+    },
+    // The post-call trap take: reads the callee's record where its scratch
+    // array sits (the caller's region words), copies it verbatim into this
+    // page's own record, and exits; a clean callee falls through.
+    StencilSpec {
+        name: "trap_take",
+        end: End::Goto,
+        ops: &["DST", "LHS", "RHS", "EXIT", "ALT"],
+        checked: false,
+    },
+    // The page's trap exit: one bare return every gate and take jumps to.
+    StencilSpec {
+        name: "trap_exit",
+        end: End::KeepRet,
+        ops: &[],
+        checked: false,
     },
 ];
 
@@ -257,20 +382,50 @@ fn main() {
     let out = emit_table(extracted);
     let path = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("word1_stencils.rs");
     fs::write(path, out).expect("the build writes its generated table");
+    let trap = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("word1_trap.rs");
+    fs::write(trap, emit_trap()).expect("the build writes its generated trap facts");
+}
+
+/// The trap facts the whole crate shares: record word positions and kind
+/// codes, one `pub` constant per manifest row, generated whatever the
+/// target so the VM call seam compiles wherever the writer does not.
+fn emit_trap() -> String {
+    let mut out = String::new();
+    for (name, value) in TRAP {
+        // one spelling with the C header's defines: TRAP_K_* kind codes,
+        // TRAP_*_SLOT record positions
+        let _ = writeln!(out, "pub const TRAP_{name}: usize = {value};");
+    }
+    out
 }
 
 /// Compiles and verifies the stencils, answering the generated Rust table.
 /// Any failure degrades to the empty table: the writer refuses every
 /// function and no compiled code exists to mistrust.
 fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
+    let mut out = String::from(match extracted {
+        Some(_) => {
+            "pub(super) const AVAILABLE: bool = true;\npub(super) static TABLE: &[Stencil] = &[\n"
+        },
+        None => {
+            "pub(super) const AVAILABLE: bool = false;\npub(super) static TABLE: &[Stencil] = \
+             &[];\n"
+        },
+    });
     let Some(extracted) = extracted else {
-        return "pub(super) const AVAILABLE: bool = false;\npub(super) static TABLE: &[Stencil] = \
-                &[];\n"
-            .to_owned();
+        // the ids land in the empty table too, so a degraded stencil
+        // build still compiles and the writer refuses through the
+        // availability gate alone
+        for (id, spec) in STENCILS.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "pub(super) const {}: usize = {};",
+                spec.name.to_uppercase(),
+                id
+            );
+        }
+        return out;
     };
-    let mut out = String::from(
-        "pub(super) const AVAILABLE: bool = true;\npub(super) static TABLE: &[Stencil] = &[\n",
-    );
     for (id, stencil) in extracted.iter().enumerate() {
         let name = STENCILS[id].name;
         let _ = writeln!(out, "    // {name}");
@@ -381,13 +536,18 @@ fn write_ids_header(path: &Path) -> Result<(), String> {
     );
     for op in [
         "DST", "LHS", "RHS", "COND", "TGT", "ALT", "IMM", "SPILL", "REGION", "ANSWER", "ENTRY",
-        "DSTOFF", "BASE",
+        "DSTOFF", "BASE", "PC", "FN", "EXIT",
     ] {
         let _ = writeln!(text, "#define OP_{op} {}", op_code(op));
     }
     text.push_str("#define M(name, op) MAGIC(S_##name##_ID, OP_##op)\n");
     for (id, spec) in STENCILS.iter().enumerate() {
         let _ = writeln!(text, "#define S_{}_ID {}", spec.name, id);
+    }
+    for (name, value) in TRAP {
+        // one spelling with the generated Rust module: TRAP_K_* kind
+        // codes, TRAP_*_SLOT record positions
+        let _ = writeln!(text, "#define TRAP_{name} {value}");
     }
     fs::write(path, text).map_err(|e| e.to_string())
 }
@@ -554,8 +714,8 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                             "DST" | "LHS" | "RHS" | "COND" | "SPILL" | "REGION" | "ANSWER" => {
                                 HoleKind::Slot { scaled }
                             },
-                            "IMM" | "ENTRY" | "DSTOFF" | "BASE" => HoleKind::Imm,
-                            "TGT" => HoleKind::Tgt,
+                            "IMM" | "ENTRY" | "DSTOFF" | "BASE" | "PC" | "FN" => HoleKind::Imm,
+                            "TGT" | "EXIT" => HoleKind::Tgt,
                             "ALT" => HoleKind::Alt,
                             other => panic!("unknown operand role {other}"),
                         },
@@ -575,6 +735,17 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                     ));
                 }
                 conditional += 1;
+            },
+            // a checked stencil may share its record-write tail through an
+            // internal direct jump; the target must stay inside the bytes
+            FlowControl::UnconditionalBranch if spec.checked => {
+                let target = ins.near_branch_target();
+                if target >= bytes.len() as u64 {
+                    return Err(format!(
+                        "{}: a stencil's internal branch escapes its bytes",
+                        spec.name
+                    ));
+                }
             },
             FlowControl::IndirectBranch => indirect += 1,
             FlowControl::Return => {
@@ -621,7 +792,9 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                     spec.name
                 ));
             }
-            (bytes.len(), if spec.name == "jmpif" { 2 } else { 1 })
+            // the gate and the take hold two arms' jumps like the
+            // conditional transfer; the plain transfer holds one
+            (bytes.len(), if spec.ops.contains(&"ALT") { 2 } else { 1 })
         },
     };
     if indirect != want_indirect {
@@ -630,10 +803,15 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             spec.name
         ));
     }
-    let want_conditional = usize::from(spec.name == "jmpif");
-    if conditional != want_conditional {
+    if spec.checked && conditional == 0 {
         return Err(format!(
-            "{}: only the conditional stencil holds an internal branch",
+            "{}: a checked stencil lost its trap branch",
+            spec.name
+        ));
+    }
+    if !spec.checked && conditional != usize::from(spec.ops.contains(&"ALT")) {
+        return Err(format!(
+            "{}: the stencil's branches disagree with its contract",
             spec.name
         ));
     }
