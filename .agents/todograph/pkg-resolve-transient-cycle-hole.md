@@ -1,11 +1,16 @@
 ---
 id: pkg-resolve-transient-cycle-hole
 description: "A cycle on a transient edge settles with a stale pin: the fetched-set guard skips a returned demand and resolve answers Ok with no edge demanding it"
-status: open
+status: done
 priority: 2
 type: task
 tags: [pkg, resolve]
 created_at: 2026-12-03T18:47:43.116672365Z
-updated_at: 2026-12-03T18:47:43.116672365Z
+updated_at: 2026-12-03T20:27:55.000000Z
+done_at: 2026-12-03T20:27:55.000000Z
 ---
 Review of 3075efb3 (the pkg-retired-dep-edges landing): the fetched-set guard's invariant ("a demand picked twice is demand feedback only a cycle can drive") is false for cycles that live on a transient edge. Repro shape: root demands name@1 (P, pin p1); P demands X; X demands name@2 (P', pin p2); P' demands nothing. The settle resolves name@1=P, then X, then max lifts name to 2 and resolves P'; X is stale (its only declarer was the superseded P) and is removed; the demand returns to key {1,p1}, already in fetched, so the loop breaks with resolved[name]=P'@2. failures is empty, the Settled pass replays only root's {1,p1} pin (compared against nothing), and refuse_cycles sees only root->name@2 — resolve returns Ok with the name settled at a version no settled edge demands: the lock serializes root text demanding name@1/p1 beside a dep row at 2.0, and the root's own pin p1 is never validated (content stays pinned by X's p2, so the impact is contract/consistency, not security). All three new resolve tests keep the lifter in the settled graph, so the lift-then-lifter-drops-out shape is unpinned. Suggested fix: after the loop, refuse when a settled demand's selection disagrees with the resolved table's selection, or extend the cycle check over transient edges. Sibling (same seam, low): the final failure report reads failures.into_iter().next() keyed by name only, so a failure recorded at an obsolete demand key returns a refusal naming a declarer outside the settled graph.
+
+## Landed (2026-12-04, lane pkgfix)
+
+Chosen the settled-demand contract over extending the cycle check across transient edges: after the settle loop, every demand the settled graph records must be exactly the row the resolved table carries, and the disagreement refuses `ResolveError::StaleSelection` (name, declarer, and the demanded/carried `Selection`s — `Selection` promoted to public for the payload). The contract is about the end state — the lock must never serialize a selection no settled edge demands — while a transient-edge cycle is only one way the invariant can break: the same check refuses the shape where a settled demand carries no row at all (which also closes the cycle check's `expect("an edge target is resolved")` panic path behind it) and needs no walk over edges the settled graph does not carry. The sibling went out in the same seam: the final report returns only a failure recorded at the settled demand's own key, so an obsolete failure can no longer name a declarer outside the settled graph. The false invariant the card cites ("a demand picked twice is demand feedback only a cycle can drive") is rewritten in the fetched-set and `DemandKey` comments, and the module and `resolve` docs state the contract. Pins in crates/ds-pkg/tests/resolve.rs: `a_cycle_on_a_transient_edge_refuses_its_stale_selection` (the card's repro: root demands p@1, p@1 demands x, x raises p to @2, p@2 demands nothing — the settle refuses instead of answering Ok with the root's own pin unvalidated) and `a_stale_failure_never_names_outside_the_settled_graph` (the unoffered raise retires its declarer, and the stale `UnsatisfiableBound` naming x is replaced by the settled graph's own refusal).

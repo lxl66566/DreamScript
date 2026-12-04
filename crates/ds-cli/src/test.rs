@@ -2,36 +2,61 @@
 //! .ds file an independent script entry composed with the package's own
 //! members (the member walk never lists `tests/`), run in ascending
 //! order through one fresh `ds test --run-one` child per test. A test
-//! passes when its run exits 0 — a trap report, a refused compile, or a
-//! deliberate nonzero `exit(code)` fails it with its output shown under
-//! a fence — the trailing summary line closes the run, and the exit is
-//! 0 when all passed and 1 otherwise. A root without `tests/` answers a
-//! bare `no tests`, exit 0. The root argument is required — a verb that
-//! names no target has nothing to test, and it refuses with the usage
-//! diagnostic rather than answering over an implicit cwd (the convention
-//! every target-taking subcommand serves; `ds check`'s files and `ds
-//! info`'s target the same). Each re-entry consults the script-mode
-//! caches under the same keys a `ds run` of the same graph composes —
-//! the root artifact keyed on the composed member identity beside the
+//! passes when its run exits 0 — a trap report, a refused compile, a
+//! deliberate nonzero `exit(code)`, or a run wedged past the per-test
+//! budget fails it with its output shown under a fence — the trailing
+//! summary line closes the run, and the exit is 0 when all passed and 1
+//! otherwise. A root without `tests/` answers a bare `no tests`, exit
+//! 0. The root argument is required — a verb that names no target has
+//! nothing to test, and it refuses with the usage diagnostic rather
+//! than answering over an implicit cwd (the convention every
+//! target-taking subcommand serves; `ds check`'s files and `ds info`'s
+//! target the same). Each re-entry consults the script-mode caches
+//! under the same keys a `ds run` of the same graph composes — the
+//! root artifact keyed on the composed member identity beside the
 //! graph's dep identities and artifact pins, the walk's dep-member
 //! artifacts keyed on each member's link name and content — so a warm
 //! package's tests compose from disk and only the changed inputs
-//! recompile. `--no-cache` turns both tiers off. The conformance gate's
-//! per-file `// items:` stage grammar stays the richer opt-in format
-//! for checked expectations; this surface keeps the exit-code contract
-//! only.
+//! recompile. `--no-cache` turns both tiers off. The conformance
+//! gate's per-file `// items:` stage grammar stays the richer opt-in
+//! format for checked expectations; this surface keeps the exit-code
+//! contract only.
 
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
-    time::Instant,
+    process::{Command, ExitCode, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 
 use crate::{package, run, run_cache::RunCache};
+
+/// The per-test budget, the house nextest slow bound: one wedged test
+/// dies named instead of hanging the whole run behind it.
+const TEST_BUDGET: Duration = Duration::from_secs(60);
+
+/// The budget's env override, in whole seconds, the test-pin seam: a
+/// harness turns the budget down so a wedged-test pin stays fast.
+/// Unreadable or nonpositive spellings fall back to the default.
+const TEST_BUDGET_ENV: &str = "DS_TEST_TIMEOUT_SECS";
+
+/// The poll tick while a re-entry child runs.
+const TEST_POLL: Duration = Duration::from_millis(50);
+
+/// The runner's per-test budget: the env override when it names a
+/// positive whole number of seconds, the house slow bound otherwise.
+fn test_budget() -> Duration {
+    std::env::var(TEST_BUDGET_ENV)
+        .ok()
+        .and_then(|spelling| spelling.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map_or(TEST_BUDGET, Duration::from_secs)
+}
 
 /// The `ds test` surface: one package root directory, discovery and
 /// listing flags, the cache bypass, and the runner's own one-test
@@ -61,6 +86,15 @@ impl TestArgs {
     pub(crate) fn runs_one_entry(&self) -> bool {
         self.run_one.is_some()
     }
+}
+
+/// One failed test's captured record: the streams shown under the
+/// fence, and whether the budget killed the run.
+struct Failure {
+    name: String,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    timed_out: bool,
 }
 
 /// Runs the root's tests.
@@ -95,8 +129,9 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
         .root
         .canonicalize()
         .with_context(|| format!("resolving {}", args.root.display()))?;
+    let budget = test_budget();
     let mut failed = 0usize;
-    let mut failures: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut failures: Vec<Failure> = Vec::new();
     for path in &tests {
         let name = display_name(&args.root, path);
         let file = path
@@ -114,25 +149,38 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
         if args.no_cache {
             command.arg("--no-cache");
         }
-        let out = command
-            .output()
-            .with_context(|| format!("spawning the runner for {name}"))?;
+        let (out, timed_out) =
+            run_under_budget(&mut command, budget).with_context(|| format!("running {name}"))?;
         let elapsed = started.elapsed();
-        let passed = out.status.success();
+        let passed = !timed_out && out.status.success();
         if !passed {
             failed += 1;
-            failures.push((name.clone(), out.stdout, out.stderr));
+            failures.push(Failure {
+                name: name.clone(),
+                stdout: out.stdout,
+                stderr: out.stderr,
+                timed_out,
+            });
         }
-        println!(
-            "test {name} ... {} ({:.3}s)",
-            if passed { "ok" } else { "FAILED" },
-            elapsed.as_secs_f64()
-        );
+        let (verdict, timing) = if timed_out {
+            ("FAILED", format!("timed out after {}s", budget.as_secs()))
+        } else if out.status.success() {
+            ("ok", format!("{:.3}s", elapsed.as_secs_f64()))
+        } else {
+            ("FAILED", format!("{:.3}s", elapsed.as_secs_f64()))
+        };
+        println!("test {name} ... {verdict} ({timing})");
     }
-    for (name, stdout, stderr) in &failures {
-        println!("---- {name} ----");
-        print_captured(stdout);
-        print_captured(stderr);
+    for failure in &failures {
+        println!("---- {} ----", failure.name);
+        if failure.timed_out {
+            println!(
+                "the run exceeded the {}s per-test budget and was killed",
+                budget.as_secs()
+            );
+        }
+        print_captured(&failure.stdout);
+        print_captured(&failure.stderr);
     }
     let passed = tests.len() - failed;
     println!(
@@ -141,6 +189,55 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
         tests.len()
     );
     if failed == 0 { Ok(ExitCode::SUCCESS) } else { Ok(ExitCode::FAILURE) }
+}
+
+/// One re-entry run under a wall-clock budget: the child's pipes drain
+/// on their own threads, so a chatty child never wedges on a full pipe
+/// the way a plain poll loop would; the child that exits inside the
+/// budget answers with its collected output, and the child that
+/// doesn't is killed with `timed out` set — one wedged test dies named
+/// instead of hanging the whole run behind it.
+fn run_under_budget(command: &mut Command, budget: Duration) -> Result<(Output, bool)> {
+    let mut child = command.spawn().context("spawning the runner")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("the runner's stdout is piped")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("the runner's stderr is piped")?;
+    // the drain threads answer the collected streams; neither can fail
+    let stdout = thread::spawn(move || drain(stdout));
+    let stderr = thread::spawn(move || drain(stderr));
+    let started = Instant::now();
+    let mut timed_out = false;
+    loop {
+        match child.try_wait().context("waiting on the runner")? {
+            Some(_) => break,
+            None if started.elapsed() >= budget => {
+                timed_out = true;
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            },
+            None => thread::sleep(TEST_POLL),
+        }
+    }
+    let mut output = child
+        .wait_with_output()
+        .context("collecting the runner's output")?;
+    output.stdout = stdout.join().unwrap_or_default();
+    output.stderr = stderr.join().unwrap_or_default();
+    Ok((output, timed_out))
+}
+
+/// One piped stream drained to its end, partial output kept: the bytes
+/// a killed child flushed still show under the failure's fence.
+fn drain<R: Read>(mut pipe: R) -> Vec<u8> {
+    let mut buffered = Vec::new();
+    let _ = pipe.read_to_end(&mut buffered);
+    buffered
 }
 
 /// One test's run: the root's package graph (a manifest root resolves
@@ -219,5 +316,63 @@ fn print_captured(bytes: &[u8]) {
         print!("{text}");
     } else {
         println!("{text}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child that outlives any test budget, per host: `sleep` on the
+    /// unixes, a `ping` delay on windows (no cmd builtin is spawnable
+    /// directly).
+    #[cfg(unix)]
+    fn slow_command() -> Command {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        command
+    }
+
+    #[cfg(windows)]
+    fn slow_command() -> Command {
+        let mut command = Command::new("ping");
+        command.args(["-n", "30", "127.0.0.1"]);
+        command
+    }
+
+    /// A child that answers at once, per host.
+    #[cfg(unix)]
+    fn fast_command() -> Command {
+        let mut command = Command::new("echo");
+        command.arg("done");
+        command
+    }
+
+    #[cfg(windows)]
+    fn fast_command() -> Command {
+        let mut command = Command::new("ping");
+        command.args(["-n", "1", "127.0.0.1"]);
+        command
+    }
+
+    #[test]
+    fn a_wedged_child_dies_marked_timed_out() {
+        let mut slow = slow_command();
+        slow.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (out, timed_out) =
+            run_under_budget(&mut slow, Duration::from_millis(150)).expect("the slow child runs");
+        assert!(timed_out, "the child past the budget is killed");
+        assert!(!out.status.success(), "a killed child never reads success");
+    }
+
+    #[test]
+    fn a_fast_child_answers_untimed_whole() {
+        let mut fast = fast_command();
+        fast.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (out, timed_out) =
+            run_under_budget(&mut fast, Duration::from_secs(30)).expect("the fast child runs");
+        assert!(!timed_out, "a child inside the budget is never killed");
+        assert!(out.status.success(), "the fast child exits clean");
+        assert!(!out.stdout.is_empty(), "the collected output arrives");
     }
 }

@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, fmt::Write, path::Path};
 use ds_diag::FileId;
 use ds_mod::Hash128;
 use ds_pkg::{
-    Demand, Fetched, Manifest, Package, ProvidedPackage, ResolveError, Store, Version,
+    Demand, Fetched, Manifest, Package, ProvidedPackage, ResolveError, Selection, Store, Version,
     canonicalize_bare, fetch_path, resolve,
 };
 
@@ -893,6 +893,76 @@ fn a_served_gap_refuses_naming_its_settled_declarer() {
         name: "ghost".to_owned(),
         demanded: Version::new(1, 0, 0),
         dependent: "multi".to_owned(),
+    });
+}
+
+#[test]
+fn a_cycle_on_a_transient_edge_refuses_its_stale_selection() {
+    // root demands p 1.0.0; p@1 demands x; x raises p to 2.0.0; p@2
+    // demands nothing. The raise retires p@1 and with it x's only
+    // declarer, so the settled graph demands p at 1.0.0 alone — while
+    // the fetched-set guard holds the fixed point at 2.0.0. The settle
+    // refuses: the lock never serializes a selection no settled edge
+    // demands, and the root's own pin must not go unvalidated.
+    let p_20 = package_of(&manifest_of("p", "2.0.0", &[]));
+    let x = package_of(&manifest_of("x", "1.0.0", &[(
+        "p",
+        "2.0.0",
+        p_20.content_hash(),
+    )]));
+    let p_10 = package_of(&manifest_of("p", "1.0.0", &[(
+        "x",
+        "1.0.0",
+        x.content_hash(),
+    )]));
+    let fixtures = graph(vec![p_10, p_20, x], vec![("p", "1.0.0")]);
+    let mut registry = Registry::new(&fixtures.packages);
+    let error = resolve(
+        &fixtures.root,
+        Path::new("."),
+        registry_only(|name, ver| registry.fetch(name, ver)),
+    )
+    .expect_err("the stale selection refuses");
+    assert_eq!(error, ResolveError::StaleSelection {
+        name: "p".to_owned(),
+        dependent: "app".to_owned(),
+        demanded: Selection::Version(Version::new(1, 0, 0)),
+        carried: Some(Selection::Version(Version::new(2, 0, 0))),
+    });
+}
+
+#[test]
+fn a_stale_failure_never_names_outside_the_settled_graph() {
+    // the transient raise to p 2.0.0 is unoffered, so the settle records
+    // the failure at x's demand; then x's only declarer retires and the
+    // settled demand returns to 1.0.0. The refusal speaks for the settled
+    // graph: the obsolete failure (its declarer x is outside it) stays
+    // silent, and the settled demand missing from the resolved table
+    // refuses instead.
+    let x = package_of(&manifest_of("x", "1.0.0", &[(
+        "p",
+        "2.0.0",
+        // the demand is never fetched; any pin serves
+        Hash128::new([0x22; 16]),
+    )]));
+    let p_10 = package_of(&manifest_of("p", "1.0.0", &[(
+        "x",
+        "1.0.0",
+        x.content_hash(),
+    )]));
+    let fixtures = graph(vec![p_10, x], vec![("p", "1.0.0")]);
+    let mut registry = Registry::new(&fixtures.packages);
+    let error = resolve(
+        &fixtures.root,
+        Path::new("."),
+        registry_only(|name, ver| registry.fetch(name, ver)),
+    )
+    .expect_err("the settled demand carries the refusal");
+    assert_eq!(error, ResolveError::StaleSelection {
+        name: "p".to_owned(),
+        dependent: "app".to_owned(),
+        demanded: Selection::Version(Version::new(1, 0, 0)),
+        carried: None,
     });
 }
 

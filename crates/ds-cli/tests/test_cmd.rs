@@ -566,3 +566,44 @@ fn no_cache_runs_the_tests_and_writes_nothing() {
     assert_eq!(artifacts(&cache).len(), 3, "the bypass writes nothing");
     let _ = fs::remove_dir_all(&cache);
 }
+
+/// One wedged test dies named under the per-test budget instead of
+/// hanging the whole run behind it: the runner's env budget override
+/// keeps the pin fast, the per-test line names the test and the
+/// budget, the fence reports the kill, and the summary counts the
+/// failure. The fixture's loop never advances, so the kill — not the
+/// script — bounds the pin.
+#[test]
+fn a_wedged_test_dies_named_under_the_per_test_budget() {
+    let root = support::guarded_dir("ds-cli-test-cmd-budget-");
+    fs::create_dir_all(root.join("tests")).expect("the tests dir creates");
+    fs::write(
+        root.join("tests").join("loop.ds"),
+        "fn main() -> () {\n  var i = 0\n  while i < 1 {\n    i = i + 0\n  }\n}\n",
+    )
+    .expect("the wedged test writes");
+    let root_arg = run_path(&root);
+
+    let produced = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", cache_dir("budget").join("run"))
+        .env("DS_TEST_TIMEOUT_SECS", "3")
+        .arg("test")
+        .arg(&root_arg)
+        .output()
+        .expect("the ds binary runs");
+    assert!(!produced.status.success(), "the wedged test fails the run");
+    let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
+    assert!(
+        stdout.contains("test tests/loop.ds ... FAILED (timed out after 3s)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("---- tests/loop.ds ----"), "{stdout}");
+    assert!(
+        stdout.contains("the run exceeded the 3s per-test budget and was killed"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("test result: failed. 0 passed; 1 failed; 1 total"),
+        "{stdout}"
+    );
+}

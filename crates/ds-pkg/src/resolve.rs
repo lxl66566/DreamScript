@@ -28,7 +28,10 @@
 //! root plus each resolved package at its settled version — so a version a
 //! later demand moved off contributes no edges: only the settled
 //! selection's edges are demanded, and a dep the settled graph never
-//! carries never resolves (nor refuses).
+//! carries never resolves (nor refuses). The fixed point must carry
+//! exactly the settled graph's demands: a selection no settled edge
+//! demands — a cycle riding a transient edge can leave one behind —
+//! refuses.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -164,6 +167,24 @@ pub enum ResolveError {
         /// The cycle's names, the repeated name first and last.
         cycle: Vec<String>,
     },
+    /// The settle's fixed point disagrees with the settled graph: the
+    /// resolved table carries a selection no settled edge demands, or a
+    /// settled demand carries no row at all. The demand that picked the
+    /// carried selection lived only on an edge the settle dropped — a
+    /// cycle riding a transient edge — and the fetched-set guard kept the
+    /// fixed point from returning to the surviving demand. The lock never
+    /// serializes such a selection, so the disagreement refuses.
+    StaleSelection {
+        /// The name whose settled demand disagrees with the table.
+        name: String,
+        /// The surviving demand's first declarer.
+        dependent: String,
+        /// The selection the settled graph demands.
+        demanded: Selection,
+        /// The selection the resolved table carries instead (`None`: no
+        /// row at all).
+        carried: Option<Selection>,
+    },
     /// One artifact name pinned at two identities across the graph —
     /// one version per name; multi-version coexistence is not served.
     ArtifactConflict {
@@ -273,6 +294,23 @@ impl core::fmt::Display for ResolveError {
             ),
             Self::Cycle { cycle } => {
                 write!(f, "cross-package dependency cycle: {}", cycle.join(" -> "))
+            },
+            Self::StaleSelection {
+                name,
+                dependent,
+                demanded,
+                carried,
+            } => match carried {
+                Some(carried) => write!(
+                    f,
+                    "`{dependent}` demands `{name}` at {demanded}, but the settle carries \
+                     `{name}` at {carried}, which no settled edge demands"
+                ),
+                None => write!(
+                    f,
+                    "`{dependent}` demands `{name}` at {demanded}, but the settle carries no \
+                     `{name}` row"
+                ),
             },
             Self::ArtifactConflict {
                 name,
@@ -478,8 +516,10 @@ impl Resolved {
 /// name is demanded at two directories, [`ResolveError::OrphanPath`]
 /// when a fetched package declares a path dep,
 /// [`ResolveError::ArtifactConflict`] when one artifact name carries
-/// two identities across the graph, and [`ResolveError::Cycle`] when
-/// the final graph carries a cross-package cycle.
+/// two identities across the graph, [`ResolveError::Cycle`] when
+/// the final graph carries a cross-package cycle, and
+/// [`ResolveError::StaleSelection`] when the settle's fixed point
+/// carries a selection no settled edge demands.
 pub fn resolve(
     root: &Manifest,
     root_dir: &Path,
@@ -492,8 +532,10 @@ pub fn resolve(
     let mut failures: BTreeMap<String, (DemandKey, ResolveError)> = BTreeMap::new();
     // Every demand the settle fetched: a second pick of one demand is
     // demand feedback (a raise dropping the edge that carried it lower),
-    // which only a cross-package cycle can do, so the selection keeps the
-    // version the max declared minimum picked and the cycle check refuses.
+    // so the selection keeps the version the max declared minimum picked.
+    // A cycle keeps the feedback going, and a cycle riding a transient
+    // edge can settle the name at a selection the surviving edges do not
+    // demand — the settled-vs-table check after the loop refuses that.
     let mut fetched: BTreeSet<(String, DemandKey)> = BTreeSet::new();
     loop {
         let demands = demands_of(root, root_dir, &resolved);
@@ -565,8 +607,35 @@ pub fn resolve(
             settled.record(name, package.dir.as_deref(), dep, bound)?;
         }
     }
-    if let Some((_, (_, error))) = failures.into_iter().next() {
-        return Err(error);
+    // A failure the settled graph still demands at its own key is the
+    // refusal to report; one recorded at an obsolete demand key names a
+    // declarer outside the settled graph and stays silent.
+    let settled_failure = failures.iter().find(|(name, (key, _))| {
+        settled
+            .demands
+            .get(*name)
+            .is_some_and(|row| row.key() == *key)
+    });
+    if let Some((_, (_, error))) = settled_failure {
+        return Err(error.clone());
+    }
+    // The lock never serializes a selection no settled edge demands: the
+    // fetched-set guard can hold the fixed point at a selection a dropped
+    // (transient) edge raised it to, so every settled demand must be
+    // exactly the row the table carries.
+    for (name, row) in &settled.demands {
+        let demanded = row.selection();
+        match resolved.get(name).map(selection_of) {
+            Some(selection) if selection == demanded => {},
+            carried => {
+                return Err(ResolveError::StaleSelection {
+                    name: name.clone(),
+                    dependent: row.dependent().to_owned(),
+                    demanded,
+                    carried,
+                });
+            },
+        }
     }
     refuse_cycles(root, &resolved)?;
     let artifacts = fold_artifacts(root, &resolved)?;
@@ -886,6 +955,14 @@ impl DemandRow {
         }
     }
 
+    /// The demand's first declarer: the subject a refusal about this
+    /// demand names.
+    fn dependent(&self) -> &str {
+        match self {
+            Self::Registry { dependent, .. } | Self::Path { dependent, .. } => dependent,
+        }
+    }
+
     /// The demand's whole identity for the settle's retry bookkeeping: a
     /// registry row carries its pin too, so one version demanded at two
     /// pins is two probes (the settled edge naming the one that counts).
@@ -903,15 +980,27 @@ impl DemandRow {
 /// A name's selection: the exact version a registry demand settled on, or
 /// the directory a path demand read.
 #[derive(Clone, PartialEq, Eq, Debug)]
-enum Selection {
+pub enum Selection {
     /// A registry-resolved row.
     Version(Version),
     /// A directory-resolved row.
     Dir(PathBuf),
 }
 
+impl core::fmt::Display for Selection {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Version(ver) => write!(f, "{ver}"),
+            Self::Dir(dir) => write!(f, "{}", dir.display()),
+        }
+    }
+}
+
 /// One demand's whole identity: its selection plus a registry shape's pin.
-/// A demand picked twice is demand feedback only a cycle can drive.
+/// A demand picked twice is demand feedback (a raise dropping the edge
+/// that carried it lower) — usually a cycle's work, though a cycle riding
+/// a transient edge can instead leave the fixed point at a selection no
+/// settled edge demands, which the settled-vs-table check refuses.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum DemandKey {
     /// A registry demand.

@@ -52,8 +52,8 @@ pub use provider::{Remote, StoreProvider, fetch_path};
 pub use registry::{ArtifactFetch, INDEX_SEGMENT, Registry, RegistryClient};
 pub use remote::GitRegistry;
 pub use resolve::{
-    Demand, Fetched, ProvidedPackage, ResolveError, Resolved, ResolvedPackage, cfg_host_triple,
-    host_triple, resolve,
+    Demand, Fetched, ProvidedPackage, ResolveError, Resolved, ResolvedPackage, Selection,
+    cfg_host_triple, host_triple, resolve,
 };
 pub use store::{ARTIFACT_SEGMENT, SEGMENT, Store, StoreError, artifact_content_hash, cache_root};
 pub use version::{Version, VersionError};
