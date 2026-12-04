@@ -66,6 +66,17 @@ fn nested_source(body: &str) -> String {
 /// back -> install -> run, asserting the check is clean so failures are
 /// the lowerer's or the VM's.
 fn run_source(name: &str, source: &str) -> (Vm, Result<FrameAnswer, ds_vm::Trap>) {
+    run_source_over(name, source, None)
+}
+
+/// [`run_source`] over a supplied builtin table, installed at the VM's
+/// own door: a call site lowered against one row and run against another
+/// is the stale-row refusal's shape.
+fn run_source_over(
+    name: &str,
+    source: &str,
+    table: Option<Vec<native::NativeFunction>>,
+) -> (Vm, Result<FrameAnswer, ds_vm::Trap>) {
     let mut files = Files::new();
     let file_name = format!("{name}.ds");
     let id = files.add_source(&file_name, source);
@@ -91,6 +102,9 @@ fn run_source(name: &str, source: &str) -> (Vm, Result<FrameAnswer, ds_vm::Trap>
     registry.install_platform(Platform::std());
     loader::install(&mut registry, module).expect("the module installs");
     let mut vm = Vm::new(registry);
+    if let Some(table) = table {
+        vm.install_native_module(native::BUILTIN_MODULE, table);
+    }
     if let Some(reactor) = ds_vm::reactor::platform_default() {
         vm.install_reactor(reactor);
     }
@@ -5285,5 +5299,52 @@ fn a_claimed_list_refuses_the_copy_before_write() {
         vm.captured_output(),
         b"dying 2\ndying 1\n",
         "the refused element's fact fires at the refusal, the pushed element's at the list's death"
+    );
+}
+
+/// A store site stages the claim spend and the hook stamp before its
+/// `CALL`, so no native ever owns the fact when the site's own arity gate
+/// refuses: the stale row (a table demanding more named words than the
+/// linked call site staged) answers `ArityMismatch`, and the refusal
+/// queues the staged fact for the trap's drain — the payload's hook fires
+/// once instead of the deinit being lost with the frame.
+#[test]
+fn a_refused_store_arity_fires_its_staged_fact() {
+    let mut table = native::builtin_module();
+    table[ds_abi::native::BUILTIN_LIST_SET as usize].params = &[
+        ds_abi::SlotType::Ref,
+        ds_abi::SlotType::Raw,
+        ds_abi::SlotType::Raw,
+        ds_abi::SlotType::Raw,
+        ds_abi::SlotType::Raw,
+        ds_abi::SlotType::Raw,
+    ];
+    let (mut vm, got) = run_source_over(
+        "deinit_list_set_stale_arity",
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_set(0, res { id: 2 })\n",
+            "  0\n",
+            "}\n",
+        )),
+        Some(table),
+    );
+    let Err(trap) = got else {
+        panic!("the stale row's arity gate refuses the site")
+    };
+    let ds_vm::Trap::ArityMismatch { expected, given } = trap else {
+        panic!("the refusal names the row's named words: {trap:?}")
+    };
+    assert_eq!(
+        (expected, given),
+        (6, 5),
+        "the row demands six named words, the site staged five"
+    );
+    vm.release_interrupted(ds_vm::FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"dying 2\n",
+        "the refused element's fact fires at the trap's drain"
     );
 }

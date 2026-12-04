@@ -876,3 +876,103 @@ fn a_deinit_carrying_tuple_answer_keys_unshared_and_fires_each_element_hook() {
         vm.objects().len()
     );
 }
+
+/// A callee instantiation's types key by their word span: two same-word
+/// enums staged through one generic call share the one body, because the
+/// body bakes no tag of them and the callee's own key carries its
+/// dispatch, while a key word of another width still plans its own.
+#[test]
+fn a_callee_instantiation_shares_the_one_body_its_word_span_names() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "enum tone { quiet, loud }\n",
+        "enum mood { low, high }\n",
+        "struct list[t]\n",
+        "struct map[k, v]\n",
+        "extern fn println (s: string) -> ()\n",
+        "extern fn map_keys[k, v] (m: map[k, v]) -> list[k]\n",
+        "extern fn list_len[t] (xs: list[t]) -> int\n",
+        "fn width_of[k, v] (m: map[k, v]) -> int {\n",
+        "  const ks = map_keys(m)\n",
+        "  list_len(ks)\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  const a: map[string, tone] = map[string, tone]()\n",
+        "  const b: map[string, mood] = map[string, mood]()\n",
+        "  const c: map[int, tone] = map[int, tone]()\n",
+        "  println(\"${width_of(a)} ${width_of(b)} ${width_of(c)}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    let lowered = lower_clean("callee_instantiation", source);
+    let widths = instances_of(&lowered, "width_of");
+    assert_eq!(
+        widths.len(),
+        2,
+        "the two same-word instantiations share one body while the int-keyed one plans its own: \
+         {widths:?}"
+    );
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("callee_instantiation", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"0 0 0\n" as &[u8],
+        "both staged shapes key the same empty maps"
+    );
+}
+
+/// A dispatched word stays in the key: two same-word enums returned
+/// through the body's own union answer plan their own bodies, each
+/// re-span testing its own member's tag — the fork a word span alone
+/// cannot see.
+#[test]
+fn a_dispatched_word_keeps_its_own_body() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "tag bool\n",
+        "extern fn println (s: string) -> ()\n",
+        "enum tone { quiet, loud }\n",
+        "enum mood { low, high }\n",
+        "fn wrap[t] (x: t) -> t | none { x }\n",
+        "fn main() -> int {\n",
+        "  match wrap(quiet) {\n",
+        "    quiet => println(\"quiet\"),\n",
+        "    _ => println(\"none\"),\n",
+        "  }\n",
+        "  match wrap(low) {\n",
+        "    low => println(\"low\"),\n",
+        "    _ => println(\"none\"),\n",
+        "  }\n",
+        "  0\n",
+        "}\n",
+    );
+    let lowered = lower_clean("dispatched_word", source);
+    let wraps = instances_of(&lowered, "wrap");
+    assert_eq!(
+        wraps.len(),
+        2,
+        "the two answer unions dispatch their own members, so each plans its own body: {wraps:?}"
+    );
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("dispatched_word", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"quiet\nlow\n" as &[u8],
+        "each body's re-span writes its own member's tag"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}

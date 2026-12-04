@@ -57,7 +57,7 @@ impl Vm {
         // the key's own fact and the value span and its optional stamp:
         // the key's fact leads behind its marker, the value's trails —
         // the staged words strip down to the spans the store takes
-        let mut words = (2..usize::from(nargs))
+        let mut words = (map.staged_prefix_words()..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
         let key_hook = take_key_stamp(&mut words, version, module)?;

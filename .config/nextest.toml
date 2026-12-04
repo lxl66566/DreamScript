@@ -1,13 +1,23 @@
 # The workspace gate policy: any test wedging past the slow bound is killed
 # instead of hanging the run. The measured debug ceiling is 30s (the fuzz-exec
-# oracle mirrors); the TCO and dispatch-tail stress fixtures run 9-19s, and the
-# rest of the measured suite answers under 8s — the bind and dispatch e2e legs
-# included, whose fixture cdylibs compile in under 0.35s per test measured
-# serially. So the default flags slow at 60s and kills at 120s, and the stress
-# fixtures alone carry the wide bound a loaded machine needs. A kill names a
-# hang (a dead-waiting net or io probe), never a loaded run. A renamed test
-# must move its bound with it: `crates/ds-cli/tests/nextest_profile.rs` reds on
-# a filter name no live test answers.
+# repetition arm at its 300-program default: 29.585s on the 32-core dev host);
+# the TCO and dispatch-tail stress fixtures run 9-19s, and the rest of the
+# measured suite answers under 8s — the bind and dispatch e2e legs included,
+# whose fixture cdylibs compile in under 0.35s per test measured serially. So
+# the default flags slow at 60s and kills at 120s, and the stress fixtures
+# alone carry the wide bound a loaded machine needs. A kill names a hang (a
+# dead-waiting net or io probe), never a loaded run. A renamed test must move
+# its bound with it: `crates/ds-cli/tests/nextest_profile.rs` reds on a filter
+# name no live test answers.
+#
+# The wide bound's fuzz-exec member buys its edge from the campaign knob: the
+# repetition arm is wall-linear at 98.6ms/program (300 programs in 29.585s)
+# and 101.1ms/program at the 1500-program edge (151.613s), so 102ms/program is
+# the marginal cost on this host. The two-core CI runner class applies the
+# pin-bake budget's 2.5x clock factor: 255ms/program. Spending at most 100s of
+# the 120s slow period gives 100s / 0.255s = 392 programs, so
+# `crates/ds-lower/tests/fuzz_exec_gen.rs` caps `FUZZ_RUNS` at 390 and refuses
+# a larger count; the 240s kill keeps a 140s margin.
 
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 2 }

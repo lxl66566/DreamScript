@@ -239,6 +239,9 @@ pub(crate) enum WordKey {
 /// over its own case atoms: a payloaded case's atom is the application's
 /// own mint and a bare case's the unit atom every application shares, so
 /// two applications share a body exactly while their case atoms agree.
+/// A type the body only instantiates a callee over keys by its word span
+/// alone ([`ShapeKey::Staged`]): the entering site stages it as words and
+/// bakes no atom of it.
 /// A type still naming a type variable refuses: the substitution
 /// resolved every recorded type of the body.
 /// One union member's key entry: the member's atom with its payload
@@ -288,6 +291,11 @@ pub(crate) enum ShapeKey {
     /// different member or impl bodies, so the identities join the key
     /// unshared — the ord seam's precedent.
     DispatchAtoms(Vec<Vec<TypeId>>),
+    /// The word span of a type the entering site only instantiates a
+    /// callee over: the words alone, no atom. The site stages such a
+    /// type as arguments and evidence words and bakes no tag id of it,
+    /// while the callee's own body keys the dispatch it runs.
+    Staged(SpanWords),
 }
 
 /// The key one union takes: each member's atom with its payload fields'
@@ -612,13 +620,7 @@ impl<'a> Shapes<'a> {
     /// every recorded type of the body, so one reaching here skipped the
     /// substitution.
     pub(crate) fn type_key(&mut self, ty: Ty) -> Result<ShapeKey, LowerError> {
-        if crate::types::has_variables(self.universe, ty) {
-            return Err(unsupported(
-                "an instance key",
-                "the type still names a type variable the instantiation does not substitute; \
-                 report the construct",
-            ));
-        }
+        self.refuse_key_variables(ty)?;
         match self.universe.members(ty) {
             // the empty type never flows; it keys as its one inert word
             [] => return Ok(ShapeKey::Word(WordKey::Slot(SlotType::I64))),
@@ -632,6 +634,29 @@ impl<'a> Shapes<'a> {
             ));
         };
         Ok(union_key(union))
+    }
+
+    /// The key one recorded type takes where the body only instantiates a
+    /// callee over it: its span's word types, no atom. The entering site
+    /// stages such a type as an argument or an evidence word — never as a
+    /// value its own body reads — so the callee's own body keys the tag
+    /// dispatch it runs and the caller's code cannot differ on an atom.
+    pub(crate) fn staged_key(&mut self, ty: Ty) -> Result<ShapeKey, LowerError> {
+        self.refuse_key_variables(ty)?;
+        Ok(ShapeKey::Staged(self.words(ty)?))
+    }
+
+    /// Refuses one instance-key type that still names a type variable the
+    /// instantiation does not substitute.
+    fn refuse_key_variables(&self, ty: Ty) -> Result<(), LowerError> {
+        if crate::types::has_variables(self.universe, ty) {
+            return Err(unsupported(
+                "an instance key",
+                "the type still names a type variable the instantiation does not substitute; \
+                 report the construct",
+            ));
+        }
+        Ok(())
     }
 
     /// Whether one nominal atom or application's constructor declares a
@@ -886,6 +911,13 @@ impl<'a> Shapes<'a> {
                     }
                     out.push(']');
                 }
+            },
+            ShapeKey::Staged(words) => {
+                out.push_str("staged(");
+                for slot in words.iter() {
+                    write!(out, "{slot:?};").expect("a String write");
+                }
+                out.push(')');
             },
             ShapeKey::Union(members) => {
                 out.push_str("union(");

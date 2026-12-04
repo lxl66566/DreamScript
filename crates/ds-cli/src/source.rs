@@ -27,11 +27,13 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use ds_check::{Analyzed, DeclaredRows, Effect, EffectRow};
-use ds_diag::{Diagnostic, ErrorCode, Files, render};
+use ds_diag::{Diagnostic, ErrorCode, Files};
 use ds_dsi::ServedPrefix;
 use ds_lower::{ComptimeValues, LowerError, Lowered, lower_with_comptime, lower_with_served};
 use ds_mod::Hash128;
 use ds_parse::{ItemKind, parse, parse_script};
+
+use crate::report::{self, ErrorFormat};
 
 /// The reserved native module stems: a source file with either stem
 /// would shadow pool FuncRefs the lowered bodies emit (the VM's `builtin`
@@ -575,6 +577,7 @@ pub fn compile(
     path: &Path,
     no_ambient: bool,
     prefix_cache: Option<&crate::dsi_cache::PrefixCache>,
+    error_format: ErrorFormat,
     after: BundleAfter,
 ) -> Result<CompiledSource> {
     let source =
@@ -593,6 +596,7 @@ pub fn compile(
         prefix_cache,
         dep_dsi: None,
         graph: None,
+        error_format,
     };
     compile_text(
         &inputs,
@@ -627,6 +631,8 @@ struct CompileOptions<'a> {
     /// The resolved graph whose linked packages validate and bind this
     /// compile's own imports.
     graph: Option<&'a crate::package::Graph>,
+    /// How diagnostics and refusals render.
+    error_format: ErrorFormat,
 }
 
 /// The dep identities a plain script supplies: none — every name but the
@@ -684,6 +690,7 @@ pub fn compile_linked(
     graph: Option<&crate::package::Graph>,
     prefix_cache: Option<&crate::dsi_cache::PrefixCache>,
     dep_dsi: Option<&crate::run_cache::RunCache>,
+    error_format: ErrorFormat,
     after: BundleAfter,
 ) -> Result<CompiledSource> {
     if name.is_empty() {
@@ -711,6 +718,7 @@ pub fn compile_linked(
         prefix_cache,
         dep_dsi,
         graph,
+        error_format,
     };
     compile_text(&inputs, members, &options, after)
 }
@@ -808,12 +816,26 @@ fn compile_text(
         asts.push(std::sync::Arc::new(if options.script && at == 0 {
             match parse_script(&files, id) {
                 Ok(ast) => ast,
-                Err(diags) => return Err(reject(&files, &diags, "the source has syntax errors")),
+                Err(diags) => {
+                    return Err(reject(
+                        &files,
+                        &diags,
+                        "the source has syntax errors",
+                        options.error_format,
+                    ))
+                },
             }
         } else {
             match parse(&files, id) {
                 Ok(ast) => ast,
-                Err(diags) => return Err(reject(&files, &diags, "the source has syntax errors")),
+                Err(diags) => {
+                    return Err(reject(
+                        &files,
+                        &diags,
+                        "the source has syntax errors",
+                        options.error_format,
+                    ))
+                },
             }
         }));
         preexpanded.push(false);
@@ -856,7 +878,12 @@ fn compile_text(
             .filter(|diag| diag.severity == ds_diag::Severity::Error)
             .cloned()
             .collect();
-        return Err(reject(&files, &errors, "the source does not check clean"));
+        return Err(reject(
+            &files,
+            &errors,
+            "the source does not check clean",
+            options.error_format,
+        ));
     }
     // A link-time warning reports and the compile stands: the shadowing
     // it names resolved by the link layering, never silently.
@@ -866,7 +893,7 @@ fn compile_text(
         .iter()
         .filter(|diag| diag.severity == ds_diag::Severity::Warning)
     {
-        eprint!("{}", render::human(warning, &files));
+        report::emit_diagnostic(options.error_format, warning, &files);
     }
     // The affine walk: the same pass `ds check` and `ds repl`
     // consult before committing, refusing here before anything lowers
@@ -902,6 +929,7 @@ fn compile_text(
             &files,
             &linear.diags,
             "the source fails the linearity check",
+            options.error_format,
         ));
     }
     // Every later pass walks the analyzer's own trees: derive attributes
@@ -956,6 +984,7 @@ fn compile_text(
             &files,
             &platform,
             "the source fails the platform check",
+            options.error_format,
         ));
     }
     // The pooled-body refusal: a fork-join combinator's element
@@ -969,6 +998,7 @@ fn compile_text(
             &files,
             &pooled,
             "the source fails the pooled-body check",
+            options.error_format,
         ));
     }
     let name = inputs.name.clone();
@@ -976,8 +1006,15 @@ fn compile_text(
     // The comptime evaluator: comptime calls run on the fenced VM
     // here, their answers embedding at the call sites below — a package
     // with no comptime call evaluates nothing.
-    let comptime = ds_comptime::evaluate(&name, source_hash, asts, &analyzed, &effects)
-        .map_err(|diags| reject(&files, &diags, "the source fails the comptime fence"))?;
+    let comptime =
+        ds_comptime::evaluate(&name, source_hash, asts, &analyzed, &effects).map_err(|diags| {
+            reject(
+                &files,
+                &diags,
+                "the source fails the comptime fence",
+                options.error_format,
+            )
+        })?;
     // The dep-side const evaluation: a linked member's exported
     // computed consts evaluate here, on the producer's own compile, so
     // their values ride the export surface as link facts — the run path
@@ -987,7 +1024,14 @@ fn compile_text(
         HashMap::new()
     } else {
         ds_comptime::evaluate_consts(&name, source_hash, asts, &analyzed, &effects, ambient_files)
-            .map_err(|diags| reject(&files, &diags, "the exported consts refuse to evaluate"))?
+            .map_err(|diags| {
+            reject(
+                &files,
+                &diags,
+                "the exported consts refuse to evaluate",
+                options.error_format,
+            )
+        })?
     };
     // The checked-in dsmod splices its pre-lowered bodies in when it
     // verifies against this build; every miss (identity, format, name,
@@ -1017,7 +1061,7 @@ fn compile_text(
         &linear,
         &comptime,
     )
-    .map_err(|error| lower_error(&files, &error))?;
+    .map_err(|error| lower_error(&files, &error, options.error_format))?;
     // The dep list rides the header: the artifact names the source's
     // imports, so a load walk over it resolves its deps without
     // re-deriving them from source.
@@ -1057,6 +1101,7 @@ fn compile_text(
             &files,
             &diags,
             "the exported trait default bodies refuse the link walk",
+            options.error_format,
         ));
     }
     let exports = exports_of(
@@ -1328,10 +1373,13 @@ where
 
 /// Renders every diagnostic to stderr and summarizes the report as one
 /// error; the rendered diagnostics are the message.
-fn reject(files: &Files, diags: &[Diagnostic], summary: &str) -> anyhow::Error {
-    for diag in diags {
-        eprint!("{}", render::human(diag, files));
-    }
+fn reject(
+    files: &Files,
+    diags: &[Diagnostic],
+    summary: &str,
+    format: ErrorFormat,
+) -> anyhow::Error {
+    report::emit_diagnostics(format, diags, files);
     anyhow!("{summary} ({} diagnostic(s))", diags.len())
 }
 
@@ -1365,9 +1413,9 @@ pub(crate) fn lower_diagnostic(error: &LowerError) -> Option<Diagnostic> {
 /// One lowering failure: spanned constructs render as diagnostics; the
 /// replay seam's typed refusals render their own registered codes; the
 /// package-level errors stay one line.
-pub(crate) fn lower_error(files: &Files, error: &LowerError) -> anyhow::Error {
+pub(crate) fn lower_error(files: &Files, error: &LowerError, format: ErrorFormat) -> anyhow::Error {
     if let Some(diagnostic) = lower_diagnostic(error) {
-        eprint!("{}", render::human(&diagnostic, files));
+        report::emit_diagnostic(format, &diagnostic, files);
         return anyhow!("the source does not lower under the M3 contract");
     }
     anyhow!("{error}")
@@ -1521,6 +1569,7 @@ mod tests {
     use super::{
         BundleAfter, CompileOptions, CompiledSource, Inputs, NO_DEPS, compile_linked, compile_text,
     };
+    use crate::report::ErrorFormat;
 
     /// The script-shaped test compile: one source, script parsing, no
     /// resolved graph.
@@ -1537,6 +1586,7 @@ mod tests {
             prefix_cache: None,
             dep_dsi: None,
             graph: None,
+            error_format: ErrorFormat::Human,
         };
         compile_text(
             inputs,
@@ -1627,7 +1677,7 @@ mod tests {
     /// same graph takes no blob and parses fresh.
     #[test]
     fn a_cold_script_session_serves_the_merged_tree() {
-        let graph = crate::package::implicit_std_graph();
+        let graph = crate::package::implicit_std_graph(ErrorFormat::Human);
         let identities = crate::package::implicit_std_identities();
         let compile = |script: bool| {
             compile_linked(
@@ -1644,6 +1694,7 @@ mod tests {
                 Some(&graph),
                 None,
                 None,
+                ErrorFormat::Human,
                 BundleAfter::Drop,
             )
             .expect("the session gate compiles")
@@ -1694,6 +1745,7 @@ mod tests {
             prefix_cache: None,
             dep_dsi: None,
             graph: None,
+            error_format: ErrorFormat::Human,
         };
         let served = compile_text(&inputs, &members, &options, BundleAfter::Drop)
             .expect("the bundle compiles");
@@ -1718,6 +1770,7 @@ mod tests {
             prefix_cache: None,
             dep_dsi: None,
             graph: None,
+            error_format: ErrorFormat::Human,
         };
         let fresh = compile_text(&inputs, &members, &fresh_options, BundleAfter::Drop)
             .expect("the fresh bundle compiles");
@@ -2089,6 +2142,7 @@ mod tests {
             None,
             None,
             None,
+            ErrorFormat::Human,
             BundleAfter::Drop,
         )
         .expect("compiles");

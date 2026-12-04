@@ -2,4 +2,4 @@ error[DS1014]: top-level statements are legal only in the entry file under scrip
  --> tests/fixtures/negative/entry/ds1014_top_level_statement.ds:6:1
   |
 6 | answer
-  | ^^^^^^ here
+  | ^^^^^^ top-level statement

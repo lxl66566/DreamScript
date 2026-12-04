@@ -28,12 +28,13 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use ds_diag::{Diagnostic, Files, render};
+use ds_diag::{Diagnostic, Files};
 use ds_parse::{ItemKind, parse};
 use ds_pkg::{DepBound, Package, Store, Version};
 
 use crate::{
     package::{self, MANIFEST_FILE},
+    report::{self, CompileArgs, ErrorFormat},
     scaffold, source,
 };
 
@@ -42,6 +43,8 @@ use crate::{
 pub struct SaveArgs {
     /// Path of the package root: the directory holding ds.pkg
     dir: PathBuf,
+    #[command(flatten)]
+    pub(crate) format: CompileArgs,
 }
 
 /// Installs one package root's bundle into the store.
@@ -58,9 +61,9 @@ pub fn save(args: &SaveArgs) -> Result<()> {
     let dir = ds_pkg::canonicalize_bare(&args.dir);
     let manifest_path = dir.join(MANIFEST_FILE);
     if !manifest_path.is_file() {
-        generate_manifest(&dir, &manifest_path)?;
+        generate_manifest(&dir, &manifest_path, args.format.error_format)?;
     }
-    let manifest = package::read_manifest(&manifest_path)?;
+    let manifest = package::read_manifest(&manifest_path, args.format.error_format)?;
     if manifest.name == ds_stdlib::STD_PACKAGE_NAME {
         bail!(
             "`{}` is the reserved standard-library package name; the toolchain's default install \
@@ -85,7 +88,7 @@ pub fn save(args: &SaveArgs) -> Result<()> {
     let hash = bundle
         .content_hash()
         .map_err(|error| anyhow!("the bundle does not frame: {error}"))?;
-    package::compile_for_save(&dir, &manifest.name, &texts, hash)
+    package::compile_for_save(&dir, &manifest.name, &texts, hash, args.format.error_format)
         .context("ds save refuses to install a package a consumer's link compile would refuse")?;
     let store = Store::open(&root);
     let identity = store.install(&bundle).map_err(|error| anyhow!("{error}"))?;
@@ -118,7 +121,7 @@ pub fn save(args: &SaveArgs) -> Result<()> {
 /// package-member grammar, a directory whose name no manifest can
 /// carry, and a manifest already at the path (a concurrent writer's
 /// race; the ordinary path refuses the same way).
-fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
+fn generate_manifest(dir: &Path, manifest_path: &Path, format: ErrorFormat) -> Result<()> {
     let mut manifest = scaffold::scaffold_manifest(dir)?;
     let texts = member_texts(&collect_members(dir)?)?;
     let mut files = Files::new();
@@ -127,8 +130,8 @@ fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
     let mut used: Vec<(String, bool)> = Vec::new();
     for (path, text) in &texts {
         let file = files.add_source(path.clone(), text);
-        let ast =
-            parse(&files, file).map_err(|diags| member_parse_refusal(path, &diags, &files))?;
+        let ast = parse(&files, file)
+            .map_err(|diags| member_parse_refusal(path, &diags, &files, format))?;
         for block in &ast.blocks {
             for item in &block.items {
                 let ItemKind::Import(import) = &item.kind else {
@@ -183,10 +186,13 @@ fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
 /// A member outside the package-member grammar refuses the generation,
 /// its diagnostics rendering the way the manifest's own drift
 /// diagnostics render.
-fn member_parse_refusal(path: &str, diags: &[Diagnostic], files: &Files) -> anyhow::Error {
-    for diag in diags {
-        eprint!("{}", render::human(diag, files));
-    }
+fn member_parse_refusal(
+    path: &str,
+    diags: &[Diagnostic],
+    files: &Files,
+    format: ErrorFormat,
+) -> anyhow::Error {
+    report::emit_diagnostics(format, diags, files);
     anyhow!(
         "member `{path}` does not parse ({} diagnostic(s))",
         diags.len()

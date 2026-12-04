@@ -2,4 +2,4 @@ error[DS1019]: comparison operators do not chain (`a < b < c`); parenthesize the
  --> tests/fixtures/negative/ds1019_comparison_chain.ds:6:3
   |
 6 |   a < b < c
-  |   ^^^^^^^^^ here
+  |   ^^^^^^^^^ comparison chain

@@ -101,7 +101,7 @@ The pipeline runs end to end through M7: front end and checker, Perceus memory, 
 | ---------------- | ----------------------------------------------------------------------------------------------------- |
 | `ds run file.ds` | parse, check, lower, and execute on the tier-1 VM                                                     |
 | `ds build`       | compile to a dsmod module (blake3-checked, mmap-loaded); `ds run` loads it back with identical output |
-| `ds check`       | static checks alone, `--error-format json` for tools                                                  |
+| `ds check`       | static checks alone                                                                                   |
 | `ds fmt`         | formatter with zero style options                                                                     |
 | `ds save`        | install a package into the content-addressed store                                                    |
 | `ds bind`        | bind an installed artifact's native library and report its exported C symbols                         |
@@ -109,6 +109,8 @@ The pipeline runs end to end through M7: front end and checker, Perceus memory, 
 | `ds dev`         | run with hot reload                                                                                   |
 | `ds repl`        | interactive session                                                                                   |
 | `ds lsp`         | language server                                                                                       |
+
+`--error-format=human|json` renders diagnostics and refusals for `ds run`, `ds build`, `ds save`, `ds bind`, `ds info`, `ds doc`, and `ds check`; JSON prints one object per line on stderr. `ds test`, `ds repl`, `ds fmt`, and `ds dev` own their output.
 
 Entry points default to `main`.
 

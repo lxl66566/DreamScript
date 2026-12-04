@@ -68,7 +68,9 @@ fn linked_member_provider() -> ds_lsp::ImportProvider {
                 held.remove(&root);
                 // resolution and the dep compiles run outside the lock
                 drop(held);
-                let graph = crate::package::open(doc, false).ok().flatten()?;
+                let graph = crate::package::open(doc, false, crate::report::ErrorFormat::Human)
+                    .ok()
+                    .flatten()?;
                 held = graphs.lock().ok()?;
                 held.insert(root.clone(), (print, graph));
             }
@@ -109,7 +111,11 @@ fn linked_member_provider() -> ds_lsp::ImportProvider {
 /// `ds run` invocation pays.
 fn linked_providers() -> (ds_lsp::SurfaceProvider, ds_lsp::LinkNamesProvider) {
     providers_over(
-        |doc| crate::package::resolve_identities(doc).ok().flatten(),
+        |doc| {
+            crate::package::resolve_identities(doc, crate::report::ErrorFormat::Human)
+                .ok()
+                .flatten()
+        },
         crate::package::resolution_fingerprint,
     )
 }

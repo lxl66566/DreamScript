@@ -1,12 +1,12 @@
 ---
 id: instance-key-tag-precision
 description: Shape keys mint payload atoms a body never tag-dispatches on; zero-tag-word bodies of one member key apart — word-structure keying is the missing precision
-status: open
+status: done
 priority: 3
 type: task
 tags: [M6, performance, lowering]
 created_at: 2026-12-02T22:45:55.352237226Z
-updated_at: 2026-12-04T12:01:31.248067501Z
+updated_at: 2026-12-04T15:00:13.706410136Z
 ---
 Found by the item 171 measurement (2026-12-03, lane m171, filed on card 171's body): the corpus's only shareable bodies — 8 of 15 multi-shape instances, all `map[k,v]#keys` applications — are byte-identical after masking TAG_TEST/TAG_TEST_NOT/TAG_NEW operands, yet key apart because the shape key folds each application's minted payload atoms even where the body runs zero tag uops. The 171 ruling (staged tag words) does not address this class: the bodies need a key over word STRUCTURE (frame layout + the tag ids a body actually tests), not staged tags.
 
@@ -21,3 +21,7 @@ Same audit, fixed: `handler_handled` reaches the `.err`/`.ok` dispatch through t
 Same audit, pinned: a tuple element that is a generic application keys its own case atoms (two applications plan two bodies, each arm testing its own tag), and a deinit-carrying tuple answer keys unshared with each answered element's hook firing once at the frame exit (`crates/ds-lower/tests/shape_instantiation_e2e.rs`).
 
 Residual (parked, unchanged): word-structure keying — payload atoms a body never tag-dispatches on still split same-structure bodies (card 171's measurement).
+
+2026-12-04 (lane lane-keyprecision, landed): the measured class keys by the callee instantiation's word span, not its shape. The §171 measurement's 8 shareable bodies all fork on one row: a generic call's solved argument types (`map_keys[k, v]`'s `k`/`v` in the ambient's `map#keys`), which the entering site stages as argument and evidence words and never bakes a tag id of — the callee's own instance key carries the dispatch it runs. So `body_types` now splits the recorded types into value types (an expression's, a binder's, a handler's, a place's — a tag dispatch can meet them inside the body, so their shape keys stand verbatim) and callee instantiation types (a generic call's solved arguments, a member clause's), and the staged ones fold as `ShapeKey::Staged`: the type's span word types alone (`Shapes::staged_key`). The differential: a body staging `map[string, tone]` and `map[string, mood]` through one generic call now plans one body where it planned two (3 -> 2 bodies in the pin), while `map[int, tone]`'s key word still plans its own; `fn wrap[t](x: t) -> t | none` over two same-word enums keeps two bodies and each re-span writes its own member's tag, because the answer union is a value type. No body that shared before forks now: the staged fold is a projection of the shape fold (equal shapes imply equal word spans).
+
+Cost. Sharing gained: every same-word instantiation pair (the ambient's `keys` body is the only staged body in the checked-in artifacts, and its bytes stayed 172 functions / 48071 bytes — only the body's table name digest moved). Key size: a staged row replaced a `ShapeKey` tree (union member atoms included) with one `Staged(SpanWords)` list, so keys carrying staged rows shrink and every such body takes a new table-name digest (the two dsmods regenerate over it). No body lost sharing. Residual (unchanged by this slice): a *value* type still keys by its shape atoms, so a union a body merely flows — never dispatches on, never re-spans, never returns — still forks by its label. Narrowing that needs the body's tag-operand set at plan time, which is a lowering-time fact: every tag immediate site (`pattern`, `is`, the handler/extraction rows, the union constructions, the tail and re-span destinations, a binder's widening destination, a call's union parameter) would have to be predicted, and a missed site silently shares a body that bakes another atom. The staged rows are the part of that set that is provable at plan time, which is why they landed alone.

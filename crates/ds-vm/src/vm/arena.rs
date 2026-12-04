@@ -51,7 +51,7 @@ impl Vm {
         // the element span and its optional stamp: the element's whole
         // word span after the receiver, the stamp trailing it — the staged
         // words strip down to the span the store takes
-        let mut words = (1..usize::from(nargs))
+        let mut words = (arena.staged_prefix_words()..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
         let hook = take_hook_stamp(&mut words, version, module)?;

@@ -34,11 +34,15 @@ use ds_diag::Files;
 use ds_mod::Hash128;
 use ds_parse::parse;
 
+use crate::report::CompileArgs;
+
 /// The `ds info` surface: one package root or one .ds source file.
 #[derive(Debug, Args)]
 pub struct InfoArgs {
     /// Path of the package root directory or one .ds source file
     target: PathBuf,
+    #[command(flatten)]
+    pub(crate) format: CompileArgs,
 }
 
 /// Renders the target's `.dsi` to stdout.
@@ -49,7 +53,7 @@ pub struct InfoArgs {
 /// no .ds source.
 pub fn info(args: &InfoArgs) -> Result<()> {
     if args.target.is_file()
-        && let Some(served) = cached_surface(&args.target)
+        && let Some(served) = cached_surface(&args.target, args.format.error_format)
     {
         if served.is_empty() {
             note_empty_surface(&args.target);
@@ -64,8 +68,9 @@ pub fn info(args: &InfoArgs) -> Result<()> {
         let source =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let file = files.add_source(path.to_string_lossy().into_owned(), &source);
-        let ast = parse(&files, file)
-            .map_err(|diags| crate::package::rendered_refusal(&diags, &files))?;
+        let ast = parse(&files, file).map_err(|diags| {
+            crate::package::rendered_refusal(&diags, &files, args.format.error_format)
+        })?;
         asts.push((ast, file));
     }
     let mut out = String::new();
@@ -102,19 +107,20 @@ fn note_empty_surface(target: &Path) {
 /// root registers a wider member set than this one-member registration,
 /// so it stays a miss and the source rendering answers. Any miss is
 /// `None`, the source rendering's cue.
-fn cached_surface(target: &Path) -> Option<String> {
+fn cached_surface(target: &Path, error_format: crate::report::ErrorFormat) -> Option<String> {
     let source = fs::read_to_string(target).ok()?;
-    let (identities, artifacts, script) = match crate::package::resolve_identities(target) {
-        Ok(Some(keys)) => (keys.identities, keys.artifact_pins, false),
-        // a manifest-free target keys the implicit @std identity the
-        // run path's script resolution folds (the bare-specifier
-        // switch), so the artifact the same source's run wrote serves
-        _ => (
-            crate::package::implicit_std_identities(),
-            BTreeMap::new(),
-            true,
-        ),
-    };
+    let (identities, artifacts, script) =
+        match crate::package::resolve_identities(target, error_format) {
+            Ok(Some(keys)) => (keys.identities, keys.artifact_pins, false),
+            // a manifest-free target keys the implicit @std identity the
+            // run path's script resolution folds (the bare-specifier
+            // switch), so the artifact the same source's run wrote serves
+            _ => (
+                crate::package::implicit_std_identities(),
+                BTreeMap::new(),
+                true,
+            ),
+        };
     let cache =
         crate::dsi_cache::PrefixCache::discover_linked(true, &crate::run_cache::CacheKeys {
             identities: &identities,

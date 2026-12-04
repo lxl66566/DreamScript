@@ -122,7 +122,7 @@ pub fn link(args: &LinkArgs) -> Result<()> {
             target.display()
         );
     }
-    let declared = package::read_manifest(&target_manifest)?;
+    let declared = package::read_manifest(&target_manifest, crate::report::ErrorFormat::Human)?;
     if declared.name == ds_stdlib::STD_PACKAGE_NAME {
         bail!(
             "`{}` is the reserved standard-library package name; the toolchain's own package owns \
@@ -132,7 +132,7 @@ pub fn link(args: &LinkArgs) -> Result<()> {
     }
     let manifest_path = dir.join(MANIFEST_FILE);
     let mut manifest = if manifest_path.is_file() {
-        package::read_manifest(&manifest_path)?
+        package::read_manifest(&manifest_path, crate::report::ErrorFormat::Human)?
     } else {
         let manifest = scaffold_manifest(&dir)?;
         println!(

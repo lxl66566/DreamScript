@@ -61,29 +61,24 @@ pub(crate) struct GenericMember {
     pub(crate) default_of: Option<DefId>,
 }
 
-/// Every type the checker recorded for one member body, in a fixed
-/// order: the declared parameters' binder facts, the solved return,
-/// then every expression type, binder type, and call-site record inside
-/// the body's block span. The discovery substitutes exactly these, and
-/// the instance key reads exactly these — a type the walk reads and
-/// this list misses refuses at the walk instead of lowering a
-/// variable's word.
-fn member_body_types(analyzed: &Analyzed, generic: &GenericMember) -> Vec<Ty> {
+/// Every type the checker recorded for one member body: the declared
+/// parameters' binder facts, the solved return, then every expression
+/// type, binder type, and call-site record inside the body's block span,
+/// split the way [`BodyTypes`] documents.
+fn member_body_types(analyzed: &Analyzed, generic: &GenericMember) -> BodyTypes {
     let span = generic.body.span();
     let inside = |at: Span| at.file == span.file && at.start >= span.start && at.end <= span.end;
-    let mut out = Vec::new();
+    let mut out = BodyTypes::default();
     for param in generic.params.iter() {
         if let Some(fact) = analyzed.checked.binders.get(&param.name.span) {
-            out.push(fact.ty);
+            out.values.push(fact.ty);
         }
     }
     if let Some(&ret) = analyzed.decls.impl_fn_rets.get(&generic.decl_span) {
-        out.push(ret);
+        out.values.push(ret);
     }
     instance::fill_body_types(analyzed, &inside, &mut out);
-    out.sort_unstable_by_key(|ty: &Ty| ty.index());
-    out.dedup();
-    out
+    out.sorted()
 }
 
 /// The impl's generic variables bound by one concrete receiver: the
@@ -581,14 +576,14 @@ impl Plan {
     }
 
     /// One generic member's recorded types, collected once per member.
-    fn member_body_types(&mut self, analyzed: &Analyzed, generic: &GenericMember) -> Rc<[Ty]> {
+    fn member_body_types(&mut self, analyzed: &Analyzed, generic: &GenericMember) -> Rc<BodyTypes> {
         if let Some(types) = self
             .member_types
             .get(&(generic.impl_site, generic.member.clone()))
         {
             return Rc::clone(types);
         }
-        let types: Rc<[Ty]> = member_body_types(analyzed, generic).into();
+        let types = Rc::new(member_body_types(analyzed, generic));
         self.member_types.insert(
             (generic.impl_site, generic.member.clone()),
             Rc::clone(&types),

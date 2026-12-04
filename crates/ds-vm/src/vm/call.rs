@@ -1,7 +1,7 @@
 //! The call ABI: the staged-word facts a call site reads, closure staging,
 //! the native invocation seam, and the overlay and bound-call checks.
 
-use super::*;
+use super::{cell::take_hook_stamp, *};
 
 /// One `Raw`-staged word a call site reads per call: the parameter
 /// position (the mismatch trap's index), the staged slot's u8 address, and
@@ -159,6 +159,44 @@ pub(super) fn invoke_native(
         }
     }
     (nf.func)(heaps, out, args)
+}
+
+impl Vm {
+    /// Queues the hook fact a refused call site staged: the site mints the
+    /// claim spend and the trailing stamp between its argument moves and
+    /// its `CALL`, so a refusal the call site answers itself leaves the
+    /// payload with no frame drop site and the fact fires nowhere.
+    /// `prefix` is the row's staged leading words, the payload span the
+    /// staged span behind them with the trailing stamp stripped. The fire
+    /// is count-free — the staged words stay the caller frame's own — so
+    /// the trap's drain releases them. A staged span the strip cannot
+    /// decode answers no fire: the refusal trap stands.
+    pub(super) fn queue_refused_call_fact(
+        &mut self,
+        caller: &FrameLayout,
+        fp: usize,
+        nargs: u8,
+        version: VersionIdx,
+        prefix: usize,
+    ) {
+        if usize::from(nargs) <= prefix {
+            return;
+        }
+        let Ok(mut words) = (prefix..usize::from(nargs))
+            .map(|index| control_word(&self.stack, fp, caller, index))
+            .collect::<Result<Vec<_>, Trap>>()
+        else {
+            return;
+        };
+        let module = self
+            .registry
+            .module_id(self.registry.pinned(version).name())
+            .unwrap_or(u32::MAX);
+        let Ok(hook) = take_hook_stamp(&mut words, version, module) else {
+            return;
+        };
+        self.queue_refused_fire(hook.as_ref(), &words);
+    }
 }
 
 /// Places a native's result on the caller's outgoing-argument overlay:

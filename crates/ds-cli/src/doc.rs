@@ -20,6 +20,8 @@ use clap::Args;
 use ds_diag::{ErrorClass, ErrorCode, Files};
 use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, TraitMember, Trivia, Vis};
 
+use crate::report::CompileArgs;
+
 /// The `ds doc` surface: an optional target, an `--errors` switch.
 #[derive(Debug, Args)]
 pub struct DocArgs {
@@ -29,6 +31,8 @@ pub struct DocArgs {
     /// A .ds file or a package root; without it the toolchain's own
     /// language and @std surface renders
     target: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) format: CompileArgs,
 }
 
 /// The checked-in language and @std reference's header. No timestamps, no
@@ -61,8 +65,8 @@ pub fn doc(args: &DocArgs) -> Result<()> {
         errors_reference()
     } else {
         match &args.target {
-            Some(target) => target_reference(target)?,
-            None => toolchain_reference()?,
+            Some(target) => target_reference(target, args.format.error_format)?,
+            None => toolchain_reference(args.format.error_format)?,
         }
     };
     print!("{text}");
@@ -136,13 +140,14 @@ impl Family {
 /// `@std` package's own members. The faces composed into the bundle's
 /// core member parse beside the shrunk core's names, so the package
 /// section never re-serves the core's own declarations.
-fn toolchain_reference() -> Result<String> {
+fn toolchain_reference(format: crate::report::ErrorFormat) -> Result<String> {
     let mut language = Vec::new();
     let mut std = Vec::new();
     collect_source(
         &mut language,
         ds_stdlib::AMBIENT_FILE,
         ds_stdlib::AMBIENT_CORE_SOURCE,
+        format,
     )?;
     for (file, source) in [
         (ds_stdlib::JSON_FILE, ds_stdlib::JSON_SOURCE),
@@ -152,7 +157,7 @@ fn toolchain_reference() -> Result<String> {
         (ds_stdlib::ERROR_FILE, ds_stdlib::ERROR_SOURCE),
         (ds_stdlib::STD_MEMBERS_FILE, ds_stdlib::STD_MEMBERS_SOURCE),
     ] {
-        collect_source(&mut std, file, source)?;
+        collect_source(&mut std, file, source, format)?;
     }
     sort_entries(&mut language);
     sort_entries(&mut std);
@@ -166,12 +171,12 @@ fn toolchain_reference() -> Result<String> {
 
 /// One target's reference: the file itself, or every .ds member below a
 /// root in the walk `ds save` collects, merged into one sorted surface.
-fn target_reference(target: &Path) -> Result<String> {
+fn target_reference(target: &Path, format: crate::report::ErrorFormat) -> Result<String> {
     let mut entries = Vec::new();
     for path in crate::package::member_files(target)? {
         let source =
             fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        collect_source(&mut entries, &path.display().to_string(), &source)?;
+        collect_source(&mut entries, &path.display().to_string(), &source, format)?;
     }
     sort_entries(&mut entries);
     let mut out = String::new();
@@ -239,11 +244,16 @@ const fn class_heading(class: ErrorClass) -> &'static str {
 
 /// Parses one member and appends its entries. A parse failure bails with
 /// the diagnostics rendered as the run path renders them.
-fn collect_source(out: &mut Vec<Entry>, name: &str, source: &str) -> Result<()> {
+fn collect_source(
+    out: &mut Vec<Entry>,
+    name: &str,
+    source: &str,
+    format: crate::report::ErrorFormat,
+) -> Result<()> {
     let mut files = Files::new();
     let file = files.add_source(name.to_owned(), source);
     let ast = ds_parse::parse(&files, file)
-        .map_err(|diags| crate::package::rendered_refusal(&diags, &files))?;
+        .map_err(|diags| crate::package::rendered_refusal(&diags, &files, format))?;
     collect(out, source, &ds_diag::line_starts_of(source), &ast);
     Ok(())
 }

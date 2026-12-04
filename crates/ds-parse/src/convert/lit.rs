@@ -42,6 +42,7 @@ impl Ctx {
                 self.err(
                     span,
                     ErrorCode::InvalidLiteral,
+                    "char escape",
                     "escape is not a valid Unicode scalar value",
                 );
                 Literal::Char('\0')
@@ -61,6 +62,7 @@ impl Ctx {
                 self.err(
                     span,
                     ErrorCode::InvalidLiteral,
+                    "byte literal",
                     format!(
                         "`{}` is not an ASCII byte; a byte literal takes one ASCII char or a \
                          `\\u{{..}}` escape naming 0-255",
@@ -73,6 +75,7 @@ impl Ctx {
                 self.err(
                     span,
                     ErrorCode::InvalidLiteral,
+                    "byte escape",
                     format!("`\\u{{{value:x}}}` names {value}, past the byte range 0-255"),
                 );
                 Literal::Byte(0)
@@ -81,6 +84,7 @@ impl Ctx {
                 self.err(
                     span,
                     ErrorCode::InvalidLiteral,
+                    "byte escape",
                     "escape is not a valid Unicode scalar value",
                 );
                 Literal::Byte(0)
@@ -112,6 +116,7 @@ impl Ctx {
                             self.err(
                                 self.span(&c),
                                 ErrorCode::InvalidEscape,
+                                "string escape",
                                 "escape is not a valid Unicode scalar value",
                             );
                         },
@@ -131,7 +136,9 @@ impl Ctx {
                         .map(|e| self.expr(e));
                     parts.push(StrPart::Expr {
                         span: hspan,
-                        expr: Box::new(hole_expr.unwrap_or_else(|| self.invalid(hspan))),
+                        expr: Box::new(
+                            hole_expr.unwrap_or_else(|| self.invalid(hspan, "interpolation hole")),
+                        ),
                     });
                 },
                 Rule::interp_simple => {

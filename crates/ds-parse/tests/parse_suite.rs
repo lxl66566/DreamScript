@@ -2875,3 +2875,105 @@ fn interior_comments_reach_the_deep_trivia_pool() {
     assert_eq!(interior, ["/* arg */"]);
     assert_eq!(texts(&ast.blocks[0].items[0], &src), Vec::<String>::new());
 }
+
+/// Every conversion refusal names the node kind its caret covers, so the
+/// primary label reads as the construct rather than a bare `here`.
+#[test]
+fn conversion_refusals_name_their_node() {
+    let mut cases = vec![
+        (
+            "answer\n",
+            ErrorCode::TopLevelStatement,
+            "top-level statement",
+        ),
+        (
+            "const greet = (name: int) -> int { name }\n",
+            ErrorCode::NamedConstLambda,
+            "top-level binding",
+        ),
+        (
+            "fn between(a: int, b: int, c: int) -> bool {\n  a < b < c\n}\n",
+            ErrorCode::ComparisonChain,
+            "comparison chain",
+        ),
+        (
+            "fn f() { g(x: 1, x: 2) }\n",
+            ErrorCode::DuplicateArgument,
+            "duplicate argument",
+        ),
+        (
+            "fn f() { g(x: 1, 2) }\n",
+            ErrorCode::UnexpectedToken,
+            "argument order",
+        ),
+        (
+            "platform \"\"\n",
+            ErrorCode::InvalidLiteral,
+            "platform name",
+        ),
+        (
+            "extern \"\" fn f() -> ()\n",
+            ErrorCode::InvalidLiteral,
+            "extern bind target",
+        ),
+        (
+            "fn f(a: int = n) -> ()\n",
+            ErrorCode::NonLiteralDefault,
+            "default argument",
+        ),
+        (
+            "trait t { const x = (a: int) -> int }\n",
+            ErrorCode::InvalidImplMember,
+            "trait member",
+        ),
+        (
+            "impl int {\n  const x = 1\n}\n",
+            ErrorCode::InvalidImplMember,
+            "impl member",
+        ),
+        (
+            "const v: list[\"${x}\"] = 0\n",
+            ErrorCode::InvalidLiteral,
+            "foreign type name",
+        ),
+        (
+            "fn f(x: bool) {\n  match x {\n    -true => 1\n  }\n}\n",
+            ErrorCode::InvalidLiteral,
+            "literal pattern",
+        ),
+        (
+            "const c = '\\u{d800}'\n",
+            ErrorCode::InvalidLiteral,
+            "char escape",
+        ),
+        (
+            "const b = b'\u{e9}'\n",
+            ErrorCode::InvalidLiteral,
+            "byte literal",
+        ),
+        (
+            "const b = b'\\u{100}'\n",
+            ErrorCode::InvalidLiteral,
+            "byte escape",
+        ),
+        (
+            "const s = \"\\u{d800}\"\n",
+            ErrorCode::InvalidEscape,
+            "string escape",
+        ),
+    ];
+    let deep_chain = format!("fn f() -> int {{ {}1 }}\n", "1 + ".repeat(128));
+    cases.push((
+        deep_chain.as_str(),
+        ErrorCode::NestingTooDeep,
+        "operator chain",
+    ));
+    for (src, code, label) in cases {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, code, "source: {src}");
+        assert_eq!(d.labels[0].label, label, "source: {src}");
+    }
+}

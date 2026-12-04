@@ -73,14 +73,66 @@ fn rng_bytes(seed: u64, len: usize) -> Vec<u8> {
 
 /// Case count for `repeated_generated_programs`; a CI fuzz job can crank
 /// it with `FUZZ_RUNS=<n> cargo nextest run`. One run compiles and
-/// executes a whole generated program, so the knob is capped like the
-/// checker leg's. Invalid or unset values keep the default.
-fn fuzz_runs() -> u64 {
-    std::env::var("FUZZ_RUNS")
-        .ok()
+/// executes a whole generated program, and the arm's wall is linear in
+/// the count, so the knob is bounded by the binary's nextest slow period.
+/// Invalid or unset values keep the default.
+const DEFAULT_FUZZ_RUNS: u64 = 300;
+
+/// The largest count the leg budgets on a two-core CI runner: the marginal
+/// program costs 102ms on a 32-core dev host (300 answered 29.6s, 1500
+/// answered 151.6s), the slower shared clock multiplies that by 2.5, and
+/// spending at most 100s of the binary's 120s slow period answers
+/// 100s / 0.255s = 392, capped at 390 with the remaining margin.
+const MAX_FUZZ_RUNS: u64 = 390;
+
+/// Parses the campaign knob: invalid or unset values keep the default and
+/// a count above the leg's budget refuses with the budget in the message,
+/// so a campaign cannot outrun the harness bound.
+fn fuzz_runs_from(raw: Option<&str>) -> Result<u64, String> {
+    let runs = raw
         .and_then(|value| value.parse().ok())
-        .unwrap_or(300)
-        .min(1500)
+        .unwrap_or(DEFAULT_FUZZ_RUNS);
+    if runs <= MAX_FUZZ_RUNS {
+        return Ok(runs);
+    }
+    Err(format!(
+        "FUZZ_RUNS={runs} exceeds the {MAX_FUZZ_RUNS}-program budget this leg fits inside its \
+         120s nextest slow period; lower the count or drive the campaign through the cargo-fuzz \
+         target"
+    ))
+}
+
+fn fuzz_runs() -> u64 {
+    match fuzz_runs_from(std::env::var("FUZZ_RUNS").ok().as_deref()) {
+        Ok(runs) => runs,
+        Err(refusal) => panic!("{refusal}"),
+    }
+}
+
+/// The knob rule is pure: unset or invalid keeps the default, a count up
+/// to the budget runs, and one past it refuses naming both numbers.
+#[test]
+fn the_campaign_knob_stays_inside_the_leg_budget() {
+    assert_eq!(
+        fuzz_runs_from(None).expect("unset keeps the default"),
+        DEFAULT_FUZZ_RUNS
+    );
+    assert_eq!(
+        fuzz_runs_from(Some("many")).expect("invalid keeps the default"),
+        DEFAULT_FUZZ_RUNS
+    );
+    assert_eq!(fuzz_runs_from(Some("0")).expect("zero is a count"), 0);
+    let budget = MAX_FUZZ_RUNS.to_string();
+    assert_eq!(
+        fuzz_runs_from(Some(&budget)).expect("the budget itself runs"),
+        MAX_FUZZ_RUNS
+    );
+    let over = (MAX_FUZZ_RUNS + 1).to_string();
+    let refusal = fuzz_runs_from(Some(&over)).expect_err("one past the budget refuses");
+    assert!(
+        refusal.contains(&over) && refusal.contains(&budget),
+        "the refusal names the requested count and the budget: {refusal}"
+    );
 }
 
 /// The sweep: every seed's program answers its oracle and drains, and

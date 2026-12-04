@@ -254,6 +254,19 @@ pub enum CellNative {
     Set,
 }
 
+impl CellNative {
+    /// How many words the staged span leads with before the held value's
+    /// own span: the construction stages the value alone, the store its
+    /// receiver first.
+    #[must_use]
+    pub fn staged_prefix_words(self) -> usize {
+        match self {
+            Self::New => 0,
+            Self::Set => 1,
+        }
+    }
+}
+
 /// The list store's hooked seams the dispatcher intercepts: the element
 /// stores mint the stored element's deinit hook fact, whose version row
 /// and module id are the calling frame's own (the owning container's
@@ -270,6 +283,19 @@ pub enum ListNative {
     Insert,
 }
 
+impl ListNative {
+    /// How many words the staged span leads with before the element's own
+    /// span: the receiver alone, or the receiver and the store's index
+    /// word.
+    #[must_use]
+    pub fn staged_prefix_words(self) -> usize {
+        match self {
+            Self::Push => 1,
+            Self::Set | Self::Insert => 2,
+        }
+    }
+}
+
 /// The map store's hooked seams the dispatcher intercepts: the value
 /// store mints the stored value's deinit hook fact, whose version row
 /// and module id are the calling frame's own (the owning container's
@@ -282,6 +308,18 @@ pub enum MapNative {
     Set,
 }
 
+impl MapNative {
+    /// How many words the staged span leads with before the value's own
+    /// span: the receiver and the key word, which stages its own fact
+    /// behind them.
+    #[must_use]
+    pub fn staged_prefix_words(self) -> usize {
+        match self {
+            Self::Set => 2,
+        }
+    }
+}
+
 /// The arena store's hooked seam the dispatcher intercepts: the element
 /// insert mints the stored element's deinit hook fact, whose version row
 /// and module id are the calling frame's own (the owning container's
@@ -291,6 +329,17 @@ pub enum ArenaNative {
     /// `arena_insert`: the element's whole span behind the receiver, then
     /// the optional hook-fact stamp; answers the packed handle.
     Insert,
+}
+
+impl ArenaNative {
+    /// How many words the staged span leads with before the element's own
+    /// span: the receiver.
+    #[must_use]
+    pub fn staged_prefix_words(self) -> usize {
+        match self {
+            Self::Insert => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -494,6 +543,22 @@ pub struct NativeFunction {
     pub arena: Option<ArenaNative>,
     /// The body.
     pub func: NativeFn,
+}
+
+impl NativeFunction {
+    /// How many words the staged span leads with before a hooked payload's
+    /// own span, `None` for a row that never stages a hook fact: only the
+    /// container stores mint the trailing stamp `take_hook_stamp` decodes,
+    /// so only their rows name a payload boundary. The channel seams mint a
+    /// band their own strip reads, and a seam-less row stages none.
+    #[must_use]
+    pub fn staged_prefix_words(&self) -> Option<usize> {
+        self.list
+            .map(ListNative::staged_prefix_words)
+            .or_else(|| self.map.map(MapNative::staged_prefix_words))
+            .or_else(|| self.arena.map(ArenaNative::staged_prefix_words))
+            .or_else(|| self.cell.map(CellNative::staged_prefix_words))
+    }
 }
 
 macro_rules! reserved {

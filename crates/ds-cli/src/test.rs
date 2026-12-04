@@ -282,9 +282,9 @@ fn run_one(
     no_cache: bool,
     scheduler: &SchedulerArgs,
 ) -> Result<ExitCode> {
-    let graph = match package::open_root(root, false)? {
+    let graph = match package::open_root(root, false, crate::report::ErrorFormat::Human)? {
         Some(graph) => graph,
-        None => package::implicit_std_graph(),
+        None => package::implicit_std_graph(crate::report::ErrorFormat::Human),
     };
     let pins = graph.artifact_pins();
     let cache = RunCache::discover_linked(!no_cache, &CacheKeys {

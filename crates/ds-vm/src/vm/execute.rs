@@ -1682,7 +1682,7 @@ impl Vm {
                         let resolved = match call_native(site) {
                             Some((table, index)) => Resolved::Native { table, index },
                             None => match self
-                                .resolve_site(pool, caller, &f.layout, pc.0, callee, nargs)
+                                .resolve_site(pool, caller, &f.layout, pc.0, fp, callee, nargs)
                             {
                                 Ok(resolved) => resolved,
                                 // the shadow door covers the resolution
@@ -1961,16 +1961,17 @@ impl Vm {
                             pc = CodePc(0);
                             continue 'transfer;
                         }
-                        let resolved =
-                            match self.resolve_site(pool, caller, &f.layout, pc.0, callee, nargs) {
-                                Ok(resolved) => resolved,
-                                // the shadow door covers the resolution
-                                // itself, exactly the CALL arm's
-                                Err(_e) if self.shadow_dispatch => {
-                                    return Ok(self.park_preempted(&active, pc));
-                                },
-                                Err(e) => return Err((e, pc)),
-                            };
+                        let resolved = match self
+                            .resolve_site(pool, caller, &f.layout, pc.0, fp, callee, nargs)
+                        {
+                            Ok(resolved) => resolved,
+                            // the shadow door covers the resolution
+                            // itself, exactly the CALL arm's
+                            Err(_e) if self.shadow_dispatch => {
+                                return Ok(self.park_preempted(&active, pc));
+                            },
+                            Err(e) => return Err((e, pc)),
+                        };
                         // the host-shadow bounce, before any staging or
                         // commit: the tail site parks Preempted at the
                         // transfer instruction and the host re-executes it
@@ -2620,6 +2621,7 @@ impl Vm {
                                 active.version,
                                 &f.layout,
                                 pc.0,
+                                fp,
                                 nargs,
                             )
                             .map_err(|e| (e, pc))?;
@@ -2890,6 +2892,7 @@ impl Vm {
                                 active.version,
                                 &f.layout,
                                 pc.0,
+                                fp,
                                 nargs,
                             )
                             .map_err(|e| (e, pc))?;

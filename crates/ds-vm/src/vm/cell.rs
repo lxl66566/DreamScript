@@ -52,7 +52,7 @@ impl Vm {
         match cell {
             CellNative::New => {
                 let count = usize::from(nargs);
-                let mut words = (0..count)
+                let mut words = (cell.staged_prefix_words()..count)
                     .map(|index| control_word(&self.stack, fp, caller, index))
                     .collect::<Result<Vec<_>, Trap>>()?;
                 // the shared cell's mint (`cell[t](v)`): the leading
@@ -78,7 +78,7 @@ impl Vm {
                     return Err(Trap::UnknownObject { obj: 0 });
                 };
                 let count = usize::from(nargs);
-                let mut words = (1..count)
+                let mut words = (cell.staged_prefix_words()..count)
                     .map(|index| control_word(&self.stack, fp, caller, index))
                     .collect::<Result<Vec<_>, Trap>>()?;
                 let hook = take_hook_stamp(&mut words, version, module)?;

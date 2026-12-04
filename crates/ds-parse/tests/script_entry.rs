@@ -35,8 +35,8 @@ fn script(src: &str) -> Ast {
     })
 }
 
-/// One source's first diagnostic: its code, label positions, label count.
-fn err(src: &str, entry: bool) -> (ErrorCode, Vec<Location>, usize) {
+/// One source's first diagnostic: its code, label positions, label texts.
+fn err(src: &str, entry: bool) -> (ErrorCode, Vec<Location>, Vec<String>) {
     let mut files = Files::new();
     let file = files.add_source("t.ds", src);
     let diags = if entry {
@@ -52,7 +52,7 @@ fn err(src: &str, entry: bool) -> (ErrorCode, Vec<Location>, usize) {
             .iter()
             .map(|l| files.location(l.span.file, l.span.start))
             .collect(),
-        first.labels.len(),
+        first.labels.iter().map(|l| l.label.clone()).collect(),
     )
 }
 
@@ -90,7 +90,7 @@ fn library_mode_rejects_a_top_level_statement() {
     // exception is a mode choice, so the same text parses as the entry.
     let (code, at, labels) = err("answer\n", false);
     assert_eq!(code, ErrorCode::TopLevelStatement);
-    assert_eq!(labels, 1);
+    assert_eq!(labels, ["top-level statement"]);
     assert_eq!((at[0].line, at[0].col), (1, 1));
     assert_eq!(script("answer\n").blocks.len(), 1);
 }
@@ -144,7 +144,7 @@ fn a_written_main_collides_with_the_fold() {
     ] {
         let (code, at, labels) = err(src, true);
         assert_eq!(code, ErrorCode::ScriptMainConflict);
-        assert_eq!(labels, 1);
+        assert_eq!(labels, ["script entry statement"]);
         assert_eq!(
             at[0].line, line,
             "the label names the first statement: {src}"

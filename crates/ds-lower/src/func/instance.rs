@@ -302,65 +302,96 @@ fn free_callee_def(
     }
 }
 
-/// Every type the checker recorded for one generic fn's body, in a fixed
-/// order: the signature, then every expression type, binder type, and
-/// call-site record inside the body's span. The discovery substitutes
-/// exactly these, and the instance key reads exactly these — a type the
-/// walk reads and this list misses refuses at the walk instead of
-/// lowering a variable's word.
-fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> Vec<Ty> {
+/// The recorded types of one generic body, split by what the body does
+/// with them. A value's type — an expression's, a binder's, a handler's
+/// result, a place's — can meet a tag dispatch inside the body, so its
+/// atom identity is part of the code. A callee instantiation's types —
+/// a generic call's solved arguments, a member clause's — only name the
+/// shape the site stages as words: the caller bakes no tag of them and
+/// the callee's own body keys the dispatch it runs, so two shapes whose
+/// staged types take one word span share the body.
+///
+/// Both lists sit in a fixed order (the type index, no duplicate), cover
+/// the whole substitution domain, and the instance key reads exactly
+/// them: a type the walk reads and these lists miss refuses at the walk
+/// instead of lowering a variable's word.
+#[derive(Default)]
+pub(super) struct BodyTypes {
+    /// Value types, the body's own reads.
+    pub(super) values: Vec<Ty>,
+    /// Callee instantiation types, staged as words.
+    pub(super) staged: Vec<Ty>,
+}
+
+impl BodyTypes {
+    /// Both lists in the type index order, no duplicate: the fixed order
+    /// the instance key, its digest, and the substitution cache read.
+    pub(super) fn sorted(mut self) -> Self {
+        for list in [&mut self.values, &mut self.staged] {
+            list.sort_unstable_by_key(|ty: &Ty| ty.index());
+            list.dedup();
+        }
+        self
+    }
+
+    /// Both lists' types, the substitution domain.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Ty> {
+        self.values.iter().chain(self.staged.iter())
+    }
+}
+
+/// Every type the checker recorded for one generic fn's body.
+fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> BodyTypes {
     let span = generic.lambda.span();
     let inside = |at: Span| at.file == span.file && at.start >= span.start && at.end <= span.end;
-    let mut out = Vec::new();
+    let mut out = BodyTypes::default();
     if let Some(&fn_ty) = analyzed.checked.def_types.get(&generic.def)
         && let Some((params, ret)) = fn_sig_of(&analyzed.decls.universe, fn_ty)
     {
-        out.extend_from_slice(params);
-        out.push(ret);
+        out.values.extend_from_slice(params);
+        out.values.push(ret);
     }
     // A replayed body reads the decoded bundle: the producer's records
     // rebased onto this compile's tables, never the consumer-checked
     // rows a producer body holds none of.
     let Some(replay) = &generic.replay else {
         fill_body_types(analyzed, &inside, &mut out);
-        out.sort_unstable_by_key(|ty: &Ty| ty.index());
-        out.dedup();
-        return out;
+        return out.sorted();
     };
     let checked = &replay.records;
     for val in checked.expr_types.values() {
-        out.push(val.ty);
+        out.values.push(val.ty);
     }
     for fact in checked.binders.values() {
-        out.push(fact.ty);
+        out.values.push(fact.ty);
     }
     for solved in checked.generic_calls.values() {
-        out.extend(solved.iter().copied());
+        out.staged.extend(solved.iter().copied());
     }
     for bounds in checked.generic_call_bounds.values() {
-        out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
+        out.values.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
     }
     for call in checked.trait_calls.values() {
-        out.push(call.recv);
+        out.values.push(call.recv);
     }
     for params in checked.member_call_params.values() {
-        out.extend(params.iter().copied());
+        out.values.extend(params.iter().copied());
     }
     for solved in checked.member_call_clauses.values() {
-        out.extend(solved.iter().copied());
+        out.staged.extend(solved.iter().copied());
     }
     for ty in checked.is_tests.values() {
-        out.push(*ty);
+        out.values.push(*ty);
     }
     for ty in checked.handler_handled.values() {
-        out.push(*ty);
+        out.values.push(*ty);
     }
     for store in checked.place_stores.values() {
-        out.push(store.root_ty);
+        out.values.push(store.root_ty);
         for step in &store.steps {
             match step {
                 PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
-                    out.push(*ty);
+                    out.values.push(*ty);
                 },
             }
         }
@@ -368,51 +399,49 @@ fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> Vec<Ty> {
     for rec in checked.comptime_records.values() {
         push_copy_types(rec, &mut out);
     }
-    out.sort_unstable_by_key(|ty: &Ty| ty.index());
-    out.dedup();
-    out
+    out.sorted()
 }
 
 /// The checked-record types of one `for comptime` copy record, the
 /// body-walk's own order: every keyed read's type joins the
 /// substitution domain.
-fn push_copy_types(rec: &ds_check::type_of::CopyRecords, out: &mut Vec<Ty>) {
+fn push_copy_types(rec: &ds_check::type_of::CopyRecords, out: &mut BodyTypes) {
     if let Some(val) = &rec.val {
-        out.push(val.ty);
+        out.values.push(val.ty);
     }
     if let Some(fact) = &rec.binder {
-        out.push(fact.ty);
+        out.values.push(fact.ty);
     }
     if let Some(solved) = &rec.generic_call {
-        out.extend(solved.iter().copied());
+        out.staged.extend(solved.iter().copied());
     }
     if let Some(bounds) = &rec.generic_bounds {
-        out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
+        out.values.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
     }
     if let Some(call) = &rec.trait_call {
-        out.push(call.recv);
+        out.values.push(call.recv);
     }
     if let Some(params) = &rec.member_params {
-        out.extend(params.iter().copied());
+        out.values.extend(params.iter().copied());
     }
     if let Some(solved) = &rec.member_clause {
-        out.extend(solved.iter().copied());
+        out.staged.extend(solved.iter().copied());
     }
     if let Some(ty) = rec.is_test {
-        out.push(ty);
+        out.values.push(ty);
     }
     if let Some(store) = &rec.place_store {
-        out.push(store.root_ty);
+        out.values.push(store.root_ty);
         for step in &store.steps {
             match step {
                 PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
-                    out.push(*ty);
+                    out.values.push(*ty);
                 },
             }
         }
     }
     if let Some(ty) = rec.handler_handled {
-        out.push(ty);
+        out.values.push(ty);
     }
 }
 
@@ -467,63 +496,63 @@ pub(super) fn walk_atom<S>(
 pub(super) fn fill_body_types(
     analyzed: &Analyzed,
     inside: &impl Fn(Span) -> bool,
-    out: &mut Vec<Ty>,
+    out: &mut BodyTypes,
 ) {
     let checked = &analyzed.checked;
     for (at, val) in &checked.expr_types {
         if inside(*at) {
-            out.push(val.ty);
+            out.values.push(val.ty);
         }
     }
     for (at, fact) in &checked.binders {
         if inside(*at) {
-            out.push(fact.ty);
+            out.values.push(fact.ty);
         }
     }
     for (at, solved) in &checked.generic_calls {
         if inside(*at) {
-            out.extend(solved);
+            out.staged.extend(solved);
         }
     }
     for (at, bounds) in &checked.generic_call_bounds {
         if inside(*at) {
-            out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
+            out.values.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
         }
     }
     for (at, call) in &checked.trait_calls {
         if inside(*at) {
-            out.push(call.recv);
+            out.values.push(call.recv);
         }
     }
     for (at, params) in &checked.member_call_params {
         if inside(*at) {
-            out.extend(params);
+            out.values.extend(params);
         }
     }
     for (at, solved) in &checked.member_call_clauses {
         if inside(*at) {
-            out.extend(solved);
+            out.staged.extend(solved);
         }
     }
     for (at, ty) in &checked.is_tests {
         if inside(*at) {
-            out.push(*ty);
+            out.values.push(*ty);
         }
     }
     // the handler's handled set: the difference rule's tag dispatch, a
     // record the lowering reads through the lens like every other row
     for (at, ty) in &checked.handler_handled {
         if inside(*at) {
-            out.push(*ty);
+            out.values.push(*ty);
         }
     }
     for (at, store) in &checked.place_stores {
         if inside(*at) {
-            out.push(store.root_ty);
+            out.values.push(store.root_ty);
             for step in &store.steps {
                 match step {
                     PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
-                        out.push(*ty);
+                        out.values.push(*ty);
                     },
                 }
             }
@@ -537,41 +566,41 @@ pub(super) fn fill_body_types(
             continue;
         }
         if let Some(val) = &rec.val {
-            out.push(val.ty);
+            out.values.push(val.ty);
         }
         if let Some(fact) = &rec.binder {
-            out.push(fact.ty);
+            out.values.push(fact.ty);
         }
         if let Some(solved) = &rec.generic_call {
-            out.extend(solved.iter().copied());
+            out.staged.extend(solved.iter().copied());
         }
         if let Some(bounds) = &rec.generic_bounds {
-            out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
+            out.values.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
         }
         if let Some(call) = &rec.trait_call {
-            out.push(call.recv);
+            out.values.push(call.recv);
         }
         if let Some(params) = &rec.member_params {
-            out.extend(params.iter().copied());
+            out.values.extend(params.iter().copied());
         }
         if let Some(solved) = &rec.member_clause {
-            out.extend(solved.iter().copied());
+            out.staged.extend(solved.iter().copied());
         }
         if let Some(ty) = rec.is_test {
-            out.push(ty);
+            out.values.push(ty);
         }
         if let Some(store) = &rec.place_store {
-            out.push(store.root_ty);
+            out.values.push(store.root_ty);
             for step in &store.steps {
                 match step {
                     PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
-                        out.push(*ty);
+                        out.values.push(*ty);
                     },
                 }
             }
         }
         if let Some(ty) = rec.handler_handled {
-            out.push(ty);
+            out.values.push(ty);
         }
         // A copy's directed label atom is a TypeId, not a Ty — the
         // label's tag use lowers through the same shapes the val records
@@ -738,11 +767,11 @@ impl Plan {
     }
 
     /// One generic fn's recorded types, collected once.
-    fn generic_body_types(&mut self, analyzed: &Analyzed, generic: &GenericFn) -> Rc<[Ty]> {
+    fn generic_body_types(&mut self, analyzed: &Analyzed, generic: &GenericFn) -> Rc<BodyTypes> {
         if let Some(types) = self.body_types.get(&generic.def) {
             return Rc::clone(types);
         }
-        let types: Rc<[Ty]> = body_types(analyzed, generic).into();
+        let types = Rc::new(body_types(analyzed, generic));
         self.body_types.insert(generic.def, Rc::clone(&types));
         types
     }
@@ -777,12 +806,13 @@ impl Plan {
 
 /// The shape key of one generic body under one substitution: every
 /// recorded type's shape, over the substituted type the discovery
-/// resolved it to, plus the ord seams the body bakes at lowering.
+/// resolved it to, plus the ord seams the body bakes at lowering. A
+/// callee instantiation's types key by their word span alone.
 pub(super) fn instance_key(
     plan: &Plan,
     found: &mut Discovery<'_, '_>,
     subst: &Subst,
-    body: &[Ty],
+    body: &BodyTypes,
     within: Span,
     tree: &Expr,
     scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
@@ -819,23 +849,20 @@ struct KeyFold {
 /// computation finite under it.
 const CALLEE_KEY_DEPTH: usize = 64;
 
-#[allow(clippy::too_many_arguments)]
-fn key_fold_keys(
-    plan: &Plan,
-    found: &mut Discovery<'_, '_>,
+/// One list of a body's recorded types keyed under the fold's
+/// strictness rule: the substituted type, skipped where it still names a
+/// variable the callee fold never binds. A staged list keys by its word
+/// span alone ([`Shapes::staged_key`]).
+fn fold_type_list(
+    keys: &mut Vec<ShapeKey>,
+    probe: &mut Shapes<'_>,
+    found: &Discovery<'_, '_>,
     subst: &Subst,
-    body: &[Ty],
-    within: Span,
-    tree: &Expr,
-    scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
-    replay: Option<&ReplayBody>,
+    types: &[Ty],
     strict: bool,
-    fold: &mut KeyFold,
-) -> Result<Vec<ShapeKey>, LowerError> {
-    let deinits = found.deinits.clone();
-    let mut probe = Shapes::new(found.analyzed, found.types, deinits);
-    let mut keys = Vec::with_capacity(body.len());
-    for &ty in body {
+    staged: bool,
+) -> Result<(), LowerError> {
+    for &ty in types {
         let ty = found.types.substituted(subst, ty).unwrap_or(ty);
         // The strict fold is the planned instance's own key: a type the
         // substitution never binds refuses there, the loud belt the
@@ -846,8 +873,45 @@ fn key_fold_keys(
         if !strict && crate::types::has_variables(found.types.universe(), ty) {
             continue;
         }
-        keys.push(probe.type_key(ty)?);
+        keys.push(if staged { probe.staged_key(ty)? } else { probe.type_key(ty)? });
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn key_fold_keys(
+    plan: &Plan,
+    found: &mut Discovery<'_, '_>,
+    subst: &Subst,
+    body: &BodyTypes,
+    within: Span,
+    tree: &Expr,
+    scope: Option<&(ds_check::type_of::InstanceBody, &[Ty])>,
+    replay: Option<&ReplayBody>,
+    strict: bool,
+    fold: &mut KeyFold,
+) -> Result<Vec<ShapeKey>, LowerError> {
+    let deinits = found.deinits.clone();
+    let mut probe = Shapes::new(found.analyzed, found.types, deinits);
+    let mut keys = Vec::with_capacity(body.values.len() + body.staged.len());
+    fold_type_list(
+        &mut keys,
+        &mut probe,
+        found,
+        subst,
+        &body.values,
+        strict,
+        false,
+    )?;
+    fold_type_list(
+        &mut keys,
+        &mut probe,
+        found,
+        subst,
+        &body.staged,
+        strict,
+        true,
+    )?;
     ord_seam_keys(found, subst, within, &mut keys)?;
     copy_dispatch_keys(found, scope, within, &mut keys);
     copy_bound_keys(plan, found, subst, scope, within, tree, &mut keys)?;

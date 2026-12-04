@@ -228,6 +228,7 @@ fn script_stmt_expr(ctx: &mut Ctx, c: Pair<'_, Rule>, pending: &mut Vec<Trivia>)
         ctx.err(
             span,
             ErrorCode::TopLevelStatement,
+            "top-level statement",
             "top-level statements are legal only in the entry file under script mode; wrap them \
              in a function body, or run the file as the entry with `ds run`",
         );
@@ -313,20 +314,27 @@ impl Ctx {
         out
     }
 
-    fn err(&mut self, span: Span, code: ErrorCode, msg: impl Into<String>) {
+    /// Records one conversion refusal; `label` names the node kind the
+    /// primary span covers, so the caret says what was refused.
+    fn err(&mut self, span: Span, code: ErrorCode, label: &'static str, msg: impl Into<String>) {
         self.diags
-            .push(Diagnostic::error(code, msg).with_primary(span, "here"));
+            .push(Diagnostic::error(code, msg).with_primary(span, label));
     }
 
-    /// The [`Expr::Invalid`] placeholder for a shape the pair tree cannot
+    /// The [`Expr::Invalid`] placeholder for a `shape` the pair tree cannot
     /// contain. Every insertion records a diagnostic, so a tree holding
     /// one never leaves a successful parse — a placeholder that slipped
     /// through would corrupt a formatter's output or a later pass's read.
     /// The branches reaching for it sit behind mandatory grammar children
     /// today; the recorded diagnostic keeps that contract true if the
     /// grammar ever relaxes.
-    fn invalid(&mut self, span: Span) -> Expr {
-        self.err(span, ErrorCode::UnexpectedToken, "malformed expression");
+    fn invalid(&mut self, span: Span, shape: &'static str) -> Expr {
+        self.err(
+            span,
+            ErrorCode::UnexpectedToken,
+            shape,
+            format!("malformed {shape}"),
+        );
         Expr::Invalid(span)
     }
 
@@ -341,6 +349,7 @@ impl Ctx {
         self.err(
             span,
             ErrorCode::NestingTooDeep,
+            "operator chain",
             format!(
                 "an operator chain of {terms} terms exceeds the parser limit of {MAX_CHAIN_TERMS}"
             ),
@@ -449,6 +458,7 @@ impl Ctx {
             self.err(
                 first,
                 ErrorCode::ScriptMainConflict,
+                "script entry statement",
                 "script statements compile into the synthesized `main` entry function, but the \
                  file already declares `main`",
             );
@@ -744,6 +754,7 @@ impl Ctx {
                         self.err(
                             nspan,
                             ErrorCode::InvalidLiteral,
+                            "platform name",
                             "a platform name is one plain string literal",
                         );
                     }
@@ -901,7 +912,7 @@ impl Ctx {
             mutable,
             pat,
             ty,
-            init: init.unwrap_or_else(|| self.invalid(span)),
+            init: init.unwrap_or_else(|| self.invalid(span, "binding initializer")),
         }
     }
 
@@ -920,6 +931,7 @@ impl Ctx {
             self.err(
                 local.span,
                 ErrorCode::NamedConstLambda,
+                "top-level binding",
                 format!(
                     "a top-level binding cannot name a lambda; {name}, so declare it `fn \
                      name(params) -> ret {{ ... }}`"
@@ -998,6 +1010,7 @@ impl Ctx {
                         self.err(
                             nspan,
                             ErrorCode::InvalidLiteral,
+                            "extern bind target",
                             "an extern's bind target is one plain string literal",
                         );
                     }
@@ -1129,6 +1142,7 @@ impl Ctx {
             self.err(
                 span,
                 ErrorCode::NonLiteralDefault,
+                "default argument",
                 "default arguments are literal-only; compute non-literal values in the body",
             );
         }
@@ -1410,6 +1424,7 @@ impl Ctx {
                                 self.err(
                                     self.span(&m),
                                     ErrorCode::InvalidImplMember,
+                                    "trait member",
                                     "trait members are `fn` declarations; spell the signature `fn \
                                      name(params) -> ret`",
                                 );
@@ -1516,6 +1531,7 @@ impl Ctx {
         self.err(
             local.span,
             ErrorCode::InvalidImplMember,
+            "impl member",
             "impl members are `fn` declarations; a `const`/`var` member is not a member form",
         );
         None
@@ -1668,6 +1684,7 @@ impl Ctx {
                         _ => self.err(
                             span,
                             ErrorCode::InvalidLiteral,
+                            "foreign type name",
                             "interpolation is not allowed in a foreign type name",
                         ),
                     }
@@ -1683,7 +1700,7 @@ fn inner_or_invalid(ctx: &mut Ctx, p: &Pair<'_, Rule>) -> Expr {
         ctx.expr(c)
     } else {
         let span = ctx.span(p);
-        ctx.invalid(span)
+        ctx.invalid(span, "expression")
     }
 }
 

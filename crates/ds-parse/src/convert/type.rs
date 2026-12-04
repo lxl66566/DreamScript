@@ -271,6 +271,7 @@ impl Ctx {
         self.err(
             span,
             ErrorCode::InvalidLiteral,
+            "literal pattern",
             "a negative sign in a pattern applies only to int and float literals",
         );
     }

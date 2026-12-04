@@ -33,7 +33,7 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use ds_check::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface};
-use ds_diag::{FileId, Files, render};
+use ds_diag::{FileId, Files};
 use ds_mod::{Hash128, Module};
 use ds_parse::ItemKind;
 use ds_pkg::{
@@ -41,7 +41,10 @@ use ds_pkg::{
     Version, fetch_path, resolve,
 };
 
-use crate::source::{self, CompiledSource, Export, ExportKind, rebase_sig, rebase_span};
+use crate::{
+    report::{self, ErrorFormat},
+    source::{self, CompiledSource, Export, ExportKind, rebase_sig, rebase_span},
+};
 
 /// The manifest's file name inside a package root.
 pub(crate) const MANIFEST_FILE: &str = ds_pkg::MANIFEST_FILE;
@@ -148,6 +151,9 @@ pub(crate) struct Graph {
     /// their export enumerations read from here).
     store: Store,
     no_ambient: bool,
+    /// How diagnostics and refusals render: the verb's flag, carried to
+    /// every linked package compile the graph's walk drives.
+    error_format: ErrorFormat,
     linked: RefCell<BTreeMap<String, Arc<LinkedPackage>>>,
     /// The link names currently compiling: a source-import cycle (a
     /// package importing itself or a chain of packages importing each
@@ -237,11 +243,11 @@ pub(crate) fn apply_target_override(target: Option<&str>) {
 ///
 /// An unreadable or drifting manifest, an unresolvable cache root, and
 /// every resolution refusal the store's own knowledge reports.
-fn resolve_front(entry: &Path) -> Result<Option<Front>> {
+fn resolve_front(entry: &Path, error_format: ErrorFormat) -> Result<Option<Front>> {
     let Some(manifest_path) = manifest_beside(entry) else {
         return Ok(None);
     };
-    let manifest = read_manifest(&manifest_path)?;
+    let manifest = read_manifest(&manifest_path, error_format)?;
     if manifest.name == ds_stdlib::STD_PACKAGE_NAME {
         bail!(
             "`{}` is the reserved standard-library package name; a user package cannot be run, \
@@ -370,8 +376,11 @@ fn versions_of(resolved: &ds_pkg::Resolved) -> BTreeMap<String, String> {
 /// unreadable or drifting manifest, an unresolvable cache root, and a
 /// resolution refusal (a dep whose bundle folds no servable member set
 /// included, the provider's own refusal).
-pub(crate) fn resolve_identities(entry: &Path) -> Result<Option<GraphKeys>> {
-    let Some(front) = resolve_front(entry)? else {
+pub(crate) fn resolve_identities(
+    entry: &Path,
+    error_format: ErrorFormat,
+) -> Result<Option<GraphKeys>> {
+    let Some(front) = resolve_front(entry, error_format)? else {
         return Ok(None);
     };
     let identities = identities_of(&front.resolved);
@@ -522,8 +531,12 @@ fn fold_path_deps(
 ///
 /// An unreadable or drifting manifest, an unresolvable cache root, and
 /// every resolution refusal the store's own knowledge reports.
-pub(crate) fn open(entry: &Path, no_ambient: bool) -> Result<Option<Graph>> {
-    let Some(front) = resolve_front(entry)? else {
+pub(crate) fn open(
+    entry: &Path,
+    no_ambient: bool,
+    error_format: ErrorFormat,
+) -> Result<Option<Graph>> {
+    let Some(front) = resolve_front(entry, error_format)? else {
         return Ok(None);
     };
     // the graph's native artifacts install before the walk serves: each
@@ -561,6 +574,7 @@ pub(crate) fn open(entry: &Path, no_ambient: bool) -> Result<Option<Graph>> {
         path_dirs,
         store: front.store,
         no_ambient,
+        error_format,
         linked: RefCell::new(BTreeMap::new()),
         in_progress: RefCell::new(BTreeSet::new()),
     }))
@@ -607,8 +621,12 @@ pub(crate) fn reads_as_script(entry: &Path) -> bool {
 /// # Errors
 ///
 /// Every refusal [`open`] reports.
-pub(crate) fn open_root(root: &Path, no_ambient: bool) -> Result<Option<Graph>> {
-    open(&root.join(MANIFEST_FILE), no_ambient)
+pub(crate) fn open_root(
+    root: &Path,
+    no_ambient: bool,
+    error_format: ErrorFormat,
+) -> Result<Option<Graph>> {
+    open(&root.join(MANIFEST_FILE), no_ambient, error_format)
 }
 
 /// The save-time compile gate over one package root: the same linked
@@ -638,8 +656,9 @@ pub(crate) fn compile_for_save(
     name: &str,
     sources: &[(String, String)],
     identity: Hash128,
+    error_format: ErrorFormat,
 ) -> Result<()> {
-    let Some(front) = resolve_front(&root.join(MANIFEST_FILE))? else {
+    let Some(front) = resolve_front(&root.join(MANIFEST_FILE), error_format)? else {
         return Ok(());
     };
     let graph = Graph {
@@ -651,6 +670,7 @@ pub(crate) fn compile_for_save(
         path_dirs: front.resolved.path_dirs(),
         store: front.store,
         no_ambient: false,
+        error_format,
         linked: RefCell::new(BTreeMap::new()),
         in_progress: RefCell::new(BTreeSet::new()),
     };
@@ -665,6 +685,7 @@ pub(crate) fn compile_for_save(
         Some(&graph),
         None,
         None,
+        error_format,
         source::BundleAfter::Drop,
     )?;
     validate_links(name, compiled.lowered.module().deps(), graph.identities())
@@ -706,7 +727,7 @@ pub(crate) fn implicit_std_identities() -> BTreeMap<String, Hash128> {
 /// stays unknown. The bundle's members ride in-process at the generated
 /// member identity, built on the first linked-name demand; a store root
 /// never enters (a script runs with no cache at all).
-pub(crate) fn implicit_std_graph() -> Graph {
+pub(crate) fn implicit_std_graph(error_format: ErrorFormat) -> Graph {
     Graph {
         members: MemberSets::ImplicitStd(OnceLock::new()),
         identities: BTreeMap::from([(
@@ -729,6 +750,7 @@ pub(crate) fn implicit_std_graph() -> Graph {
         store: ds_pkg::store::cache_root()
             .map_or_else(|| Store::open(Path::new("")), |root| Store::open(&root)),
         no_ambient: false,
+        error_format,
         linked: RefCell::new(BTreeMap::new()),
         in_progress: RefCell::new(BTreeSet::new()),
     }
@@ -791,17 +813,19 @@ pub(crate) fn member_files(target: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Every diagnostic of one refusal rendered into the error the CLI
-/// prints: the human rendering of each diagnostic concatenated — the
+/// prints: each diagnostic in the selected rendering concatenated — the
 /// fold `ds info` and `ds doc` share over a target whose member refuses
 /// to parse.
-pub(crate) fn rendered_refusal(diags: &[ds_diag::Diagnostic], files: &Files) -> anyhow::Error {
-    anyhow!(
-        "{}",
-        diags
-            .iter()
-            .map(|diag| render::human(diag, files))
-            .collect::<String>()
-    )
+pub(crate) fn rendered_refusal(
+    diags: &[ds_diag::Diagnostic],
+    files: &Files,
+    format: ErrorFormat,
+) -> anyhow::Error {
+    let text = diags
+        .iter()
+        .map(|diag| report::diagnostic_string(format, diag, files))
+        .collect::<String>();
+    anyhow::Error::new(report::RenderedRefusal::new(text))
 }
 
 /// The members one package-root entry carries (one package, one
@@ -909,16 +933,14 @@ fn relative_path(root: &Path, path: &Path) -> String {
 /// # Errors
 ///
 /// An unreadable manifest, and the drift diagnostics the parse reports.
-pub(crate) fn read_manifest(path: &Path) -> Result<Manifest> {
+pub(crate) fn read_manifest(path: &Path, error_format: ErrorFormat) -> Result<Manifest> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let mut files = Files::new();
     let id = files.add_source(path.display().to_string(), &text);
     match Manifest::parse(&text, id) {
         Ok(manifest) => Ok(manifest),
         Err(diags) => {
-            for diag in &diags {
-                eprint!("{}", render::human(diag, &files));
-            }
+            report::emit_diagnostics(error_format, &diags, &files);
             bail!(
                 "the manifest does not parse ({} diagnostic(s))",
                 diags.len()
@@ -1262,6 +1284,7 @@ impl Graph {
             Some(self),
             None,
             dep_dsi,
+            self.error_format,
             source::BundleAfter::Drop,
         )?;
         validate_links(name, compiled.lowered.module().deps(), &self.identities)?;
@@ -1880,6 +1903,7 @@ pub(crate) fn compile_root(
         Some(graph),
         prefix_cache,
         dep_dsi,
+        graph.error_format,
         source::BundleAfter::Keep,
     )?;
     validate_links(&name, compiled.lowered.module().deps(), graph.identities())?;
@@ -1931,6 +1955,7 @@ pub(crate) fn compile_test(
         Some(graph),
         None,
         None,
+        graph.error_format,
         source::BundleAfter::Keep,
     )?;
     validate_links(&name, compiled.lowered.module().deps(), graph.identities())?;
@@ -1979,6 +2004,7 @@ mod tests {
     use ds_mod::Hash128;
 
     use super::{GraphKeys, Member, identities_of, member_identity};
+    use crate::report::ErrorFormat;
 
     /// The package tests' one staged store root: `$DS_CACHE` is
     /// process-global, and the resolution front reads it, so the tests that
@@ -2007,7 +2033,7 @@ mod tests {
     /// compile memo stays empty — nothing compiled.
     #[test]
     fn the_std_demand_serves_the_embedded_module_ahead_of_the_compile() {
-        let graph = super::implicit_std_graph();
+        let graph = super::implicit_std_graph(ErrorFormat::Human);
         let served = graph
             .serve(ds_stdlib::STD_PACKAGE_NAME, None)
             .expect("the walk demand resolves")
@@ -2094,10 +2120,10 @@ mod tests {
         )
         .expect("the entry writes");
         let entry = root.join("main.ds");
-        let heavy = super::open(&entry, false)
+        let heavy = super::open(&entry, false, ErrorFormat::Human)
             .expect("the heavy entry resolves")
             .expect("the root carries a manifest");
-        let light = super::resolve_identities(&entry)
+        let light = super::resolve_identities(&entry, ErrorFormat::Human)
             .expect("the light entry resolves")
             .expect("the root carries a manifest");
         std::fs::remove_dir_all(&work).expect("the work dir removes");
@@ -2291,7 +2317,7 @@ mod tests {
         std::fs::write(own.join("main.ds"), format!("{pick}\n{body}"))
             .expect("the own entry writes");
         let compile = |entry: &Path| {
-            let graph = super::open(entry, false)
+            let graph = super::open(entry, false, ErrorFormat::Human)
                 .expect("the entry resolves")
                 .expect("the root carries a manifest");
             let members = super::root_members(entry).expect("the root's members walk");

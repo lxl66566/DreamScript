@@ -38,6 +38,7 @@ use ds_vm::{
 
 use crate::{
     ambient_dsmod, package,
+    report::CompileArgs,
     run_cache::{AmbientMode, CacheKeys, RunCache},
     scheduler::SchedulerArgs,
     shutdown::ShutdownWatch,
@@ -88,6 +89,8 @@ pub struct RunArgs {
     print_result: bool,
     #[command(flatten)]
     scheduler: SchedulerArgs,
+    #[command(flatten)]
+    pub(crate) format: CompileArgs,
     /// The target triple whose artifact rows the run selects, overriding
     /// the host triple (the `DS_TARGET` spelling)
     #[arg(long, value_name = "TRIPLE")]
@@ -396,11 +399,15 @@ fn install_module(module: Module) -> Result<PreparedRun> {
 /// installs without the front end — then the in-process compile exactly
 /// as before, caching what a later run of the same inputs can serve.
 fn run_source(args: &RunArgs) -> Result<PreparedRun> {
-    if let Some(graph) = package::open(&args.file, args.no_ambient)? {
+    if let Some(graph) = package::open(&args.file, args.no_ambient, args.format.error_format)? {
         return run_package(args, &graph, false);
     }
     if !args.no_ambient {
-        return run_package(args, &package::implicit_std_graph(), true);
+        return run_package(
+            args,
+            &package::implicit_std_graph(args.format.error_format),
+            true,
+        );
     }
     let cache = RunCache::discover(!args.no_cache, args.no_ambient);
     let prefix = crate::dsi_cache::PrefixCache::discover(!args.no_cache, args.no_ambient);
@@ -412,6 +419,7 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
         &args.file,
         args.no_ambient,
         Some(&prefix),
+        args.format.error_format,
         source::BundleAfter::Keep,
     )?;
     let sidecar = crate::verdict::encode(&compiled.verdicts);

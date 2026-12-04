@@ -2,4 +2,4 @@ error[DS1013]: a top-level binding cannot name a lambda; `greet` is a function, 
  --> tests/fixtures/negative/ds1013_named_const_lambda.ds:5:1
   |
 5 | const greet = (name: int) -> int { name }
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ here
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ top-level binding

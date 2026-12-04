@@ -38,9 +38,9 @@
 use std::{path::PathBuf, process::ExitCode};
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, ValueEnum};
+use clap::Args;
 use ds_check::{DefKind, corpus};
-use ds_diag::{Diagnostic, LabelStyle, render};
+use ds_diag::{Diagnostic, LabelStyle};
 use ds_query::{
     Analyzed, BlockIndex, Db, DefId, DefIndex, EffectsOf, LinearityCheck, PackageId, ParseFile,
     PlatformCheck, Resolve, TypeOf,
@@ -49,6 +49,7 @@ use ds_query::{
 // the host-shared focus and query helpers repl.rs publishes, the same
 // pair dev.rs consumes
 use crate::repl::{block_key_overflow, focus, query};
+use crate::report::{self, CompileArgs};
 
 /// The `ds check` surface: the package's source files and the diagnostic
 /// rendering.
@@ -62,17 +63,8 @@ pub struct CheckArgs {
     /// Check the files alone, without the stdlib ambient package member
     #[arg(long)]
     no_ambient: bool,
-    /// How diagnostics render
-    #[arg(long, value_enum, default_value = "human")]
-    error_format: ErrorFormat,
-}
-
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum ErrorFormat {
-    /// Plain text with source excerpts (the ds-diag human renderer)
-    Human,
-    /// One JSON object per line (the ds-diag json renderer)
-    Json,
+    #[command(flatten)]
+    pub(crate) format: CompileArgs,
 }
 
 /// One collected diagnostic plus its fatality.
@@ -231,10 +223,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     // among equals.
     reports.sort_by_key(|report| focus(&report.diag));
     for report in &reports {
-        match args.error_format {
-            ErrorFormat::Human => eprint!("{}", render::human(&report.diag, db.files())),
-            ErrorFormat::Json => eprintln!("{}", render::to_json(&report.diag, db.files())),
-        }
+        report::emit_diagnostic(args.format.error_format, &report.diag, db.files());
     }
 
     if reports.iter().any(|report| report.fatal) {

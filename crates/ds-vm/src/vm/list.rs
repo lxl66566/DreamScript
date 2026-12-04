@@ -54,10 +54,7 @@ impl Vm {
         // word span after the receiver (and the store's index word), the
         // stamp trailing it — the staged words strip down to the span the
         // store takes
-        let skip = match list {
-            ListNative::Push => 1,
-            ListNative::Set | ListNative::Insert => 2,
-        };
+        let skip = list.staged_prefix_words();
         let mut words = (skip..usize::from(nargs))
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;

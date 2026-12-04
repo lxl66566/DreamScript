@@ -388,7 +388,8 @@ impl DevSession {
         ) {
             Ok(lowered) => lowered,
             Err(error) => {
-                let error = source::lower_error(db.files(), &error);
+                let error =
+                    source::lower_error(db.files(), &error, crate::report::ErrorFormat::Human);
                 eprintln!("dev: {error:#}");
                 return Ok(None);
             },
@@ -420,7 +421,7 @@ impl DevSession {
     /// (empty for a pin-only graph) when the round installs, and `None`
     /// when it refuses — reported, the installed version untouched.
     fn reload_package(path: &Path, no_ambient: bool, vm: &mut Vm) -> Option<Vec<PathBuf>> {
-        let graph = match package::open(path, no_ambient) {
+        let graph = match package::open(path, no_ambient, crate::report::ErrorFormat::Human) {
             Ok(Some(graph)) => graph,
             Ok(None) => {
                 eprintln!(

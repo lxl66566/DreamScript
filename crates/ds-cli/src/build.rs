@@ -17,6 +17,7 @@ use ds_mod::{Hash128, Module};
 
 use crate::{
     package,
+    report::CompileArgs,
     run_cache::{AmbientMode, CacheKeys, RunCache},
     source,
 };
@@ -32,6 +33,8 @@ pub struct BuildArgs {
     /// Compile without the stdlib ambient package member
     #[arg(long)]
     no_ambient: bool,
+    #[command(flatten)]
+    pub(crate) format: CompileArgs,
     /// The target triple whose artifact rows the build selects,
     /// overriding the host triple (the `DS_TARGET` spelling)
     #[arg(long, value_name = "TRIPLE")]
@@ -48,31 +51,38 @@ pub struct BuildArgs {
 /// module value in debug builds instead.
 pub fn build(args: &BuildArgs) -> Result<()> {
     package::apply_target_override(args.target.as_deref());
-    let (module, identities) = match package::open(&args.file, args.no_ambient)? {
-        Some(graph) => {
-            let compiled = build_root(&args.file, &graph, args.no_ambient, false)?;
-            fill_shared_dep_tier(&graph, args.no_ambient);
-            let identities = (!args.no_ambient).then(|| graph.identities().clone());
-            (compiled.lowered.into_module(), identities)
-        },
-        // the bare-specifier switch: a manifest-free source builds over
-        // the implicit `@std` graph, the same resolution its run takes —
-        // the dep-list writer records its `@std` row off that resolution
-        None if !args.no_ambient => {
-            let compiled = build_root(&args.file, &package::implicit_std_graph(), false, true)?;
-            (compiled.lowered.into_module(), None)
-        },
-        None => {
-            let prefix = crate::dsi_cache::PrefixCache::discover(true, args.no_ambient);
-            let compiled = source::compile(
-                &args.file,
-                args.no_ambient,
-                Some(&prefix),
-                source::BundleAfter::Keep,
-            )?;
-            (compiled.lowered.into_module(), None)
-        },
-    };
+    let (module, identities) =
+        match package::open(&args.file, args.no_ambient, args.format.error_format)? {
+            Some(graph) => {
+                let compiled = build_root(&args.file, &graph, args.no_ambient, false)?;
+                fill_shared_dep_tier(&graph, args.no_ambient);
+                let identities = (!args.no_ambient).then(|| graph.identities().clone());
+                (compiled.lowered.into_module(), identities)
+            },
+            // the bare-specifier switch: a manifest-free source builds over
+            // the implicit `@std` graph, the same resolution its run takes —
+            // the dep-list writer records its `@std` row off that resolution
+            None if !args.no_ambient => {
+                let compiled = build_root(
+                    &args.file,
+                    &package::implicit_std_graph(args.format.error_format),
+                    false,
+                    true,
+                )?;
+                (compiled.lowered.into_module(), None)
+            },
+            None => {
+                let prefix = crate::dsi_cache::PrefixCache::discover(true, args.no_ambient);
+                let compiled = source::compile(
+                    &args.file,
+                    args.no_ambient,
+                    Some(&prefix),
+                    args.format.error_format,
+                    source::BundleAfter::Keep,
+                )?;
+                (compiled.lowered.into_module(), None)
+            },
+        };
     let module = with_ambient_dep_row(module, identities.as_ref());
     let bytes = ds_mod::write(&module);
     verify_written(&bytes, &module);

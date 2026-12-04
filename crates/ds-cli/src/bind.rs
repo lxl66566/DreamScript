@@ -20,6 +20,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use ds_pkg::{ArtifactBound, Store};
 
+use crate::report::CompileArgs;
+
 /// The `ds bind` surface: one package-shaped root, optionally one
 /// named artifact of it.
 #[derive(Debug, Args)]
@@ -34,6 +36,8 @@ pub struct BindArgs {
     /// Bind every declared target variant, not the host-selected rows
     #[arg(long, conflicts_with = "artifact")]
     all: bool,
+    #[command(flatten)]
+    pub(crate) format: CompileArgs,
     /// The target triple whose rows bind, overriding the host triple (the
     /// `DS_TARGET` spelling)
     #[arg(long = "target", value_name = "TRIPLE")]
@@ -52,7 +56,7 @@ pub struct BindArgs {
 pub fn bind(args: &BindArgs) -> Result<()> {
     crate::package::apply_target_override(args.target_triple.as_deref());
     let entry = entry_of(&args.root)?;
-    let Some(graph) = crate::package::open(&entry, false)? else {
+    let Some(graph) = crate::package::open(&entry, false, args.format.error_format)? else {
         bail!(
             "{} declares no package: no ds.pkg sits beside it, so nothing declares an artifact",
             args.root.display()

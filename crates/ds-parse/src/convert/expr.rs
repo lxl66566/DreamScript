@@ -61,7 +61,7 @@ impl Ctx {
                     }
                 }
                 let Some(operand) = operand else {
-                    return self.invalid(span);
+                    return self.invalid(span, "unary expression");
                 };
                 // Fold innermost-first so every node spans exactly its own
                 // operator token through the operand's end (`!`x`` inside
@@ -82,7 +82,7 @@ impl Ctx {
                     self.lambda_form(c)
                 } else {
                     let span = self.span(&p);
-                    self.invalid(span)
+                    self.invalid(span, "lambda")
                 }
             },
             Rule::lambda_paren | Rule::lambda_bare => self.lambda_form(p),
@@ -175,7 +175,7 @@ impl Ctx {
                         key: Box::new(self.bracket_arg(key)),
                         value: Box::new(self.bracket_arg(value)),
                     },
-                    _ => self.invalid(span),
+                    _ => self.invalid(span, "map application"),
                 }
             },
             Rule::path_atom | Rule::path => {
@@ -215,7 +215,9 @@ impl Ctx {
             expect_operand = !expect_operand;
         }
         // Right fold: `a = b = c` is `a = (b = c)`.
-        let mut acc = operands.pop().unwrap_or_else(|| self.invalid(span));
+        let mut acc = operands
+            .pop()
+            .unwrap_or_else(|| self.invalid(span, "assignment"));
         while let (Some(op), Some(lhs)) = (ops.pop(), operands.pop()) {
             let s = join(lhs.span(), acc.span());
             acc = Expr::Assign {
@@ -255,7 +257,7 @@ impl Ctx {
                 end: Box::new(end),
             },
             (Some(start), None) => start,
-            _ => self.invalid(span),
+            _ => self.invalid(span, "range"),
         }
     }
 
@@ -272,7 +274,7 @@ impl Ctx {
         let mut iter = children.into_iter();
         let first = match iter.next() {
             Some(c) if is_operand_rule(&c) => self.expr(c),
-            _ => return self.invalid(span),
+            _ => return self.invalid(span, "`is` expression"),
         };
         let mut acc = first;
         while let Some(c) = iter.next() {
@@ -300,7 +302,7 @@ impl Ctx {
         let mut iter = children.into_iter();
         let mut acc = match iter.next() {
             Some(c) => self.expr(c),
-            None => self.invalid(span),
+            None => self.invalid(span, "binary expression"),
         };
         for c in iter {
             let e = self.expr(c);
@@ -332,6 +334,7 @@ impl Ctx {
             self.err(
                 span,
                 ErrorCode::ComparisonChain,
+                "comparison chain",
                 "comparison operators do not chain (`a < b < c`); parenthesize the grouping or \
                  join the separate tests with `&&`",
             );
@@ -347,7 +350,7 @@ impl Ctx {
         let mut iter = children.into_iter();
         let mut acc = match iter.next() {
             Some(c) => self.expr(c),
-            None => self.invalid(span),
+            None => self.invalid(span, "comparison"),
         };
         while let Some(c) = iter.next() {
             match c.as_rule() {
@@ -432,7 +435,7 @@ impl Ctx {
         // always false here; the recorded diagnostic keeps the placeholder
         // contract if that ever changes.
         if first {
-            return self.invalid(span);
+            return self.invalid(span, "operator chain");
         }
         acc
     }
@@ -448,7 +451,7 @@ impl Ctx {
         let mut iter = children.into_iter();
         let first = match iter.next() {
             Some(c) => self.expr(c),
-            None => return self.invalid(span),
+            None => return self.invalid(span, "postfix chain"),
         };
         let mut acc = first;
         for c in iter {
@@ -606,10 +609,13 @@ impl Ctx {
                             _ => v = Some(self.expr(c)),
                         }
                     }
-                    (n, v.unwrap_or_else(|| self.invalid(aspan)))
+                    (
+                        n,
+                        v.unwrap_or_else(|| self.invalid(aspan, "named argument")),
+                    )
                 },
                 Some(e) => (None, self.expr(e)),
-                None => (None, self.invalid(aspan)),
+                None => (None, self.invalid(aspan, "call argument")),
             };
             out.push(CallArg {
                 span: aspan,
@@ -626,6 +632,7 @@ impl Ctx {
                         self.err(
                             n.span,
                             ErrorCode::DuplicateArgument,
+                            "duplicate argument",
                             format!("argument `{}` is passed twice by name", n.name),
                         );
                     } else {
@@ -636,6 +643,7 @@ impl Ctx {
                 None if named_seen => self.err(
                     a.span,
                     ErrorCode::UnexpectedToken,
+                    "argument order",
                     "positional argument follows a named argument; named arguments come last",
                 ),
                 None => {},
@@ -702,7 +710,9 @@ impl Ctx {
             }
         }
         if items.len() == 1 && !trailing {
-            let inner_e = items.pop().unwrap_or_else(|| self.invalid(span));
+            let inner_e = items
+                .pop()
+                .unwrap_or_else(|| self.invalid(span, "parenthesized expression"));
             return Expr::Paren {
                 span,
                 inner: Box::new(inner_e),
@@ -744,7 +754,7 @@ impl Ctx {
                 params: vec![param],
                 ret: None,
                 arrow: true,
-                body: Box::new(body.unwrap_or_else(|| self.invalid(span))),
+                body: Box::new(body.unwrap_or_else(|| self.invalid(span, "lambda body"))),
             }
         } else {
             let mut generics = Vec::new();
@@ -771,7 +781,7 @@ impl Ctx {
                 params,
                 ret,
                 arrow,
-                body: Box::new(body.unwrap_or_else(|| self.invalid(span))),
+                body: Box::new(body.unwrap_or_else(|| self.invalid(span, "lambda body"))),
             }
         }
     }
@@ -781,7 +791,7 @@ impl Ctx {
             self.expr(c)
         } else {
             let span = self.span(&p);
-            self.invalid(span)
+            self.invalid(span, "lambda body")
         }
     }
 
@@ -825,7 +835,7 @@ impl Ctx {
         }
         Expr::If {
             span,
-            cond: Box::new(cond.unwrap_or_else(|| self.invalid(span))),
+            cond: Box::new(cond.unwrap_or_else(|| self.invalid(span, "if condition"))),
             then: then.unwrap_or_else(|| empty_block(span)),
             else_,
         }
@@ -856,7 +866,7 @@ impl Ctx {
         }
         Expr::Match {
             span,
-            scrutinee: Box::new(scrutinee.unwrap_or_else(|| self.invalid(span))),
+            scrutinee: Box::new(scrutinee.unwrap_or_else(|| self.invalid(span, "match scrutinee"))),
             arms,
         }
     }
@@ -895,7 +905,7 @@ impl Ctx {
                         self.expr(b)
                     } else {
                         let bspan = self.span(&c);
-                        self.invalid(bspan)
+                        self.invalid(bspan, "match arm body")
                     });
                 },
                 _ => {},
@@ -906,7 +916,7 @@ impl Ctx {
             pat,
             ann,
             guard,
-            body: body.unwrap_or_else(|| self.invalid(span)),
+            body: body.unwrap_or_else(|| self.invalid(span, "match arm body")),
         }
     }
 
@@ -926,7 +936,7 @@ impl Ctx {
         }
         Expr::While {
             span,
-            cond: Box::new(cond.unwrap_or_else(|| self.invalid(span))),
+            cond: Box::new(cond.unwrap_or_else(|| self.invalid(span, "while condition"))),
             body,
         }
     }
@@ -949,8 +959,8 @@ impl Ctx {
             return Expr::For {
                 span,
                 pat: Pattern::Wildcard(span),
-                iter: Box::new(self.invalid(span)),
-                body: Box::new(self.invalid(span)),
+                iter: Box::new(self.invalid(span, "for iterable")),
+                body: Box::new(self.invalid(span, "for body")),
                 comptime,
             };
         };
@@ -972,8 +982,8 @@ impl Ctx {
         Expr::For {
             span,
             pat,
-            iter: Box::new(iter.unwrap_or_else(|| self.invalid(span))),
-            body: Box::new(body.unwrap_or_else(|| self.invalid(span))),
+            iter: Box::new(iter.unwrap_or_else(|| self.invalid(span, "for iterable"))),
+            body: Box::new(body.unwrap_or_else(|| self.invalid(span, "for body"))),
             comptime,
         }
     }

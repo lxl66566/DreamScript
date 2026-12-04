@@ -128,7 +128,7 @@ pub(crate) struct Plan {
     /// Every generic member's recorded types, in a fixed order: the
     /// declared parameters, the solved return, and every type the
     /// checker recorded inside the body's block span.
-    pub(super) member_types: HashMap<(Span, String), Rc<[Ty]>>,
+    pub(super) member_types: HashMap<(Span, String), Rc<BodyTypes>>,
     /// The instance of each generic fn at one shape key: the function
     /// table's index of the body lowered over that shape.
     pub(super) instances: HashMap<(DefId, Rc<InstanceKey>), u32>,
@@ -137,7 +137,7 @@ pub(crate) struct Plan {
     pub(super) instance_args: HashMap<(DefId, Vec<Ty>), u32>,
     /// Every generic fn's recorded types, in a fixed order: the signature
     /// and every type the checker recorded inside the body's span.
-    pub(super) body_types: HashMap<DefId, Rc<[Ty]>>,
+    pub(super) body_types: HashMap<DefId, Rc<BodyTypes>>,
     /// The instances whose evidence words this module bakes statically:
     /// a dispatch site's solved instance word or an evidence-chain route
     /// naming the impl's body. The link layering reads the set as the

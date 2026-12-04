@@ -477,6 +477,32 @@ impl Vm {
         current.content_unique(old.content_hash())
     }
 
+    /// Queues the fact a refused call site staged: the pool entry names the
+    /// native row the site staged against, and the row's seam names where
+    /// the payload begins in that staged span (a uop body installed over
+    /// the row's name still stages the row's span). A plain row stages no
+    /// hook fact, so a refusal against one queues nothing.
+    fn refuse_call_arity(
+        &mut self,
+        entry: &ConstFuncRef,
+        caller_layout: &FrameLayout,
+        fp: usize,
+        nargs: u8,
+        version: VersionIdx,
+    ) {
+        let ConstFuncRef::Named { module, func } = entry else {
+            return;
+        };
+        let prefix = self
+            .registry
+            .native_table(module)
+            .and_then(|table| usize::try_from(*func).ok().and_then(|at| table.get(at)))
+            .and_then(NativeFunction::staged_prefix_words);
+        if let Some(prefix) = prefix {
+            self.queue_refused_call_fact(caller_layout, fp, nargs, version, prefix);
+        }
+    }
+
     /// Resolves a pool FuncRef for the CALL/CALLT dispatch: the per-site
     /// inline cache first — the entry keyed on the caller function's
     /// identity and pc, validated against the registry's install
@@ -501,6 +527,7 @@ impl Vm {
         caller: CallerAt,
         caller_layout: &FrameLayout,
         pc: u32,
+        fp: usize,
         kidx: ConstIdx,
         nargs: u8,
     ) -> Result<Resolved, Trap> {
@@ -511,7 +538,7 @@ impl Vm {
             .is_some_and(|e| e.caller == caller.func && e.pc == pc && e.stamp == stamp);
         if !hit {
             let entry =
-                self.resolve_site_full(pool, caller, caller_layout, pc, kidx, nargs, stamp)?;
+                self.resolve_site_full(pool, caller, caller_layout, pc, fp, kidx, nargs, stamp)?;
             self.call_cache[at] = Some(entry);
         }
         Ok(
@@ -553,12 +580,14 @@ impl Vm {
     /// index and FuncRef kind were proved at install (module.rs's body
     /// validation), so the fetch indexes directly and the kind arm is the
     /// corrupted-pool tripwire.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_site_full(
-        &self,
+        &mut self,
         pool: &[Const],
         caller: CallerAt,
         caller_layout: &FrameLayout,
         pc: u32,
+        fp: usize,
         kidx: ConstIdx,
         nargs: u8,
         stamp: u64,
@@ -629,6 +658,7 @@ impl Vm {
             let target = &self.registry.pinned(version).functions()[func_id as usize];
             debug_assert_eq!(target.entry.tier1_prologue(), func_id as usize);
             if usize::from(nargs) != target.layout.params_len() {
+                self.refuse_call_arity(entry, caller_layout, fp, nargs, caller.row);
                 return Err(Trap::ArityMismatch {
                     expected: target.layout.params_len(),
                     given: usize::from(nargs),
@@ -674,18 +704,20 @@ impl Vm {
                 module: module.to_owned(),
                 func,
             })?;
-        let native = &table[func as usize];
         // a variadic native takes at least its named parameters (the
         // staged tail is one element's whole word span, its width the
         // call site's static fact); every other native takes exactly them
-        let arity_ok = if native.variadic {
-            usize::from(nargs) >= native.params.len()
-        } else {
-            usize::from(nargs) == native.params.len()
+        let (variadic, named) = {
+            let row = &table[func as usize];
+            (row.variadic, row.params.len())
         };
+        let table = Arc::clone(table);
+        let arity_ok =
+            if variadic { usize::from(nargs) >= named } else { usize::from(nargs) == named };
         if !arity_ok {
+            self.refuse_call_arity(entry, caller_layout, fp, nargs, caller.row);
             return Err(Trap::ArityMismatch {
-                expected: native.params.len(),
+                expected: named,
                 given: usize::from(nargs),
             });
         }
@@ -693,10 +725,7 @@ impl Vm {
             caller: caller.func,
             pc,
             stamp,
-            callee: CachedCallee::Native {
-                table: Arc::clone(table),
-                index: func,
-            },
+            callee: CachedCallee::Native { table, index: func },
         })
     }
 
@@ -728,6 +757,7 @@ impl Vm {
         caller_row: VersionIdx,
         caller_layout: &FrameLayout,
         pc: u32,
+        fp: usize,
         nargs: u8,
     ) -> Result<DispatchResolved, Trap> {
         let at = pc as usize & (CALL_CACHE_SLOTS - 1);
@@ -781,6 +811,7 @@ impl Vm {
             let target = &self.registry.pinned(version).functions()[func_id as usize];
             debug_assert_eq!(target.entry.tier1_prologue(), func_id as usize);
             if usize::from(nargs) > target.layout.params_len() {
+                self.refuse_call_arity(entry, caller_layout, fp, nargs, caller_row);
                 return Err(Trap::ArityMismatch {
                     expected: target.layout.params_len(),
                     given: usize::from(nargs),

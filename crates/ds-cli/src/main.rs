@@ -33,6 +33,7 @@ mod info;
 mod lsp;
 mod package;
 mod repl;
+mod report;
 mod run;
 mod run_cache;
 mod save;
@@ -109,10 +110,28 @@ impl Command {
             _ => false,
         }
     }
+
+    /// The reporting format the subcommand serves, when it carries the
+    /// compile-facing flag: every refusal main prints then renders
+    /// through the shared writer. `ds test` and `ds repl` own their
+    /// rendering and answer `None`.
+    fn error_format(&self) -> Option<report::ErrorFormat> {
+        match self {
+            Self::Check(args) => Some(args.format.error_format),
+            Self::Run(args) => Some(args.format.error_format),
+            Self::Build(args) => Some(args.format.error_format),
+            Self::Save(args) => Some(args.format.error_format),
+            Self::Bind(args) => Some(args.format.error_format),
+            Self::Info(args) => Some(args.format.error_format),
+            Self::Doc(args) => Some(args.format.error_format),
+            _ => None,
+        }
+    }
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let error_format = cli.command.error_format();
     // The run paths install the shutdown door on the thread that runs
     // them, and a signal mask is per-thread: the block must already
     // stand on this process's own main thread before the CLI body thread
@@ -163,7 +182,7 @@ fn main() -> ExitCode {
         // engine errors, structured diagnostics already open with
         // `error[DSxxxx]`), so no extra prefix
         Err(error) => {
-            eprintln!("{error:#}");
+            report::refusal(error_format, &error);
             ExitCode::FAILURE
         },
     }
