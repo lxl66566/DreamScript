@@ -94,7 +94,7 @@ impl FnLower<'_, '_, '_> {
                     ))
                 },
                 Expr::Index { recv, index, .. } => {
-                    self.index_read_value(recv, index, val.ty)?.place
+                    self.index_read_value(recv, index, val.ty, e.span())?.place
                 },
                 Expr::Range { .. } => {
                     return Err(

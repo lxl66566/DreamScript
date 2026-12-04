@@ -833,8 +833,13 @@ impl<'a> Lin<'a> {
                 self.expr(name, false);
                 false
             },
+            // A value-position subscript is a borrowing element read
+            // (the element rides the generic `get` CALL seam, a transient
+            // window over the receiver), so the receiver never moves at
+            // the read — the same discipline the checked `get` member's
+            // plain `self` borrow and the place store's root read keep.
             Expr::Index { recv, index, .. } => {
-                self.expr(recv, consuming);
+                self.expr(recv, false);
                 self.expr(index, true);
                 false
             },

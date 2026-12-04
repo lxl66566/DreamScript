@@ -5105,6 +5105,53 @@ fn a_map_get_over_a_deinit_value_row_refuses_the_answer() {
     );
 }
 
+/// A value-position subscript read over a deinit-carrying element
+/// refuses at the same contract the checked `get` answer keeps: the read
+/// hands the plain deinit element out with no boundary hand-off, so the
+/// read word's death and the container's own hook row would both fire
+/// the deinit — the two spellings of one read refuse together.
+#[test]
+fn a_deinit_element_refuses_the_value_position_subscript_read() {
+    refused(
+        &list_source(concat!(
+            "fn main() -> int {\n",
+            "  const xs = [res { id: 1 }, res { id: 2 }]\n",
+            "  const h = xs[0]\n",
+            "  println(\"read ${h.id}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying subscript element",
+    );
+}
+
+/// A claim-free `~Copyable` element reads through the value-position
+/// subscript with the container staying usable: the read borrows the
+/// receiver, the element word hands off under its own count, and the
+/// follow-on member call answers over the live container.
+#[test]
+fn a_claim_free_linear_element_reads_with_the_container_staying_usable() {
+    acceptance(
+        "subscript_linear_read",
+        &list_source(concat!(
+            "struct bare: ~Copyable {\n",
+            "  n: int\n",
+            "}\n",
+            "\n",
+            "fn take (move b: bare) -> int { b.n }\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const xs = [bare { n: 1 }, bare { n: 2 }]\n",
+            "  const n = take(xs[0])\n",
+            "  println(\"took ${n} len ${xs.list_len()}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"took 1 len 2\n",
+    );
+}
+
 /// The store's copy-before-write door refuses a claimed map: a caller
 /// whose binding survives the call stages the callee a shared count, and
 /// the shared receiver cannot duplicate the rows' facts (one value's

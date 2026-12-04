@@ -2125,3 +2125,48 @@ fn an_unmarked_struct_without_claims_keeps_its_window() {
     assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
     assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
 }
+
+/// The value-position subscript and the checked `get` member are two
+/// spellings of one borrowing element read: neither moves the receiver,
+/// so a `~Copyable` container stays usable after either, and the
+/// element word hands off under its own move discipline alone.
+#[test]
+fn a_value_position_subscript_read_borrows_the_container() {
+    let surface = concat!(
+        "pub struct list[t]\n",
+        "pub extern fn list_len[t] (xs: list[t]) -> int\n",
+        "pub extern fn list_take[t] (move xs: list[t]) -> int\n",
+        "impl[t] list[t] {\n",
+        "  fn get (self, i: int) -> t | none\n",
+        "}\n",
+    );
+    for body in [
+        // the subscript reads the element without moving the container
+        "  const xs = [open_handle(p), open_handle(p)]\n  const h = xs[0]\n  list_len(xs)\n  \
+         h.fd\n",
+        // the checked `get` member keeps the same borrowed receiver
+        "  const xs = [open_handle(p), open_handle(p)]\n  const cell = xs.get(0)\n  \
+         list_len(xs)\n  0\n",
+        // the element word hands off into a consuming call while the
+        // container stays usable
+        "  const xs = [open_handle(p), open_handle(p)]\n  const n = take_handle(xs[0])\n  \
+         list_len(xs)\n  n\n",
+    ] {
+        let source = format!("{PRELUDE}{surface}fn go(p: string) -> int {{\n{body}}}\n");
+        let (checked, lin) = check(&source);
+        assert!(
+            checked.diags.is_empty(),
+            "{source} checks clean: {:#?}",
+            checked.diags
+        );
+        assert!(lin.diags.is_empty(), "{source} borrows: {:#?}", lin.diags);
+    }
+    // a consuming hand-off of the whole container still moves it
+    let source = format!(
+        "{PRELUDE}{surface}fn go(p: string) -> int {{\n  const xs = [open_handle(p), \
+         open_handle(p)]\n  const n = list_take(xs)\n  list_len(xs)\n  n\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+}

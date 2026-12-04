@@ -305,12 +305,31 @@ impl FnLower<'_, '_, '_> {
     /// checked `get` members alone keep the `t | none` spelling. An
     /// anonymous receiver's or probe's count dies after the read, once
     /// per evaluation; a named binding keeps its own death.
+    /// A deinit-carrying element refuses here: the read copies a
+    /// plain deinit value out with no boundary hand-off, so the read
+    /// word's death and the container's own hook row would both fire
+    /// the deinit — the same contract the checked `get` answer and the
+    /// subscript store keep.
+    fn guard_deinit_read(&mut self, elem: Ty, span: Span) -> Result<(), LowerError> {
+        if !self.deinit_claims(elem, span)?.is_empty() {
+            return Err(LowerError::unsupported(
+                span,
+                "a deinit-carrying subscript element",
+                "the read hands a plain deinit element out with no boundary hand-off, so the read \
+                 word's death and the container's own hook row both fire the deinit",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn index_read_value(
         &mut self,
         recv: &Expr,
         probe: &Expr,
         elem: Ty,
+        span: Span,
     ) -> Result<TypedPlace, LowerError> {
+        self.guard_deinit_read(elem, span)?;
         let recv_tp = self.value(recv)?;
         let probe_tp = self.value(probe)?;
         let native = match self.shapes.builtin_instance(recv_tp.ty) {
