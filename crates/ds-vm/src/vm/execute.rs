@@ -2762,56 +2762,19 @@ impl Vm {
                         let body_len = f.layout.body_len();
                         let start = f.layout.arg_area().start;
                         // the staged arguments and evidence words copy inline
-                        // (generic call sites sit well under the inline width),
-                        // with the heap buffer the oversized fallback
-                        let mut inline = [Value::I64(0); INLINE_WORDS];
-                        let mut heap = Vec::new();
-                        let args: &[Value] = if usize::from(nargs) <= INLINE_WORDS {
-                            for (i, word) in inline.iter_mut().enumerate().take(usize::from(nargs))
-                            {
-                                let slot = u8::try_from(start + i).expect("slot index fits u8");
-                                *word = read_value(&self.stack, fp, slot, slots, body_len)
-                                    .map_err(|e| (e, pc))?;
-                            }
-                            &inline[..usize::from(nargs)]
-                        } else {
-                            heap.reserve(usize::from(nargs));
-                            for i in 0..usize::from(nargs) {
-                                let slot = u8::try_from(start + i).expect("slot index fits u8");
-                                heap.push(
-                                    read_value(&self.stack, fp, slot, slots, body_len)
-                                        .map_err(|e| (e, pc))?,
-                                );
-                            }
-                            &heap
-                        };
+                        // (generic call sites sit well under the inline width)
+                        let mut arg_words = StagedWords::new();
+                        let args = arg_words.stage(usize::from(nargs), |i| {
+                            let slot = u8::try_from(start + i).expect("slot index fits u8");
+                            read_value(&self.stack, fp, slot, slots, body_len).map_err(|e| (e, pc))
+                        })?;
                         generic_kind_check(g, args).map_err(|e| (e, pc))?;
-                        let mut ev_inline = [Value::I64(0); INLINE_WORDS];
-                        let mut ev_heap = Vec::new();
-                        let evidence: &[Value] = if usize::from(g.evidence) <= INLINE_WORDS {
-                            for (i, word) in ev_inline
-                                .iter_mut()
-                                .enumerate()
-                                .take(usize::from(g.evidence))
-                            {
-                                let slot = u8::try_from(start + usize::from(nargs) + i)
-                                    .expect("slot fits u8");
-                                *word = read_value(&self.stack, fp, slot, slots, body_len)
-                                    .map_err(|e| (e, pc))?;
-                            }
-                            &ev_inline[..usize::from(g.evidence)]
-                        } else {
-                            ev_heap.reserve(usize::from(g.evidence));
-                            for i in 0..usize::from(g.evidence) {
-                                let slot = u8::try_from(start + usize::from(nargs) + i)
-                                    .expect("slot fits u8");
-                                ev_heap.push(
-                                    read_value(&self.stack, fp, slot, slots, body_len)
-                                        .map_err(|e| (e, pc))?,
-                                );
-                            }
-                            &ev_heap
-                        };
+                        let mut evidence_words = StagedWords::new();
+                        let evidence = evidence_words.stage(usize::from(g.evidence), |i| {
+                            let slot =
+                                u8::try_from(start + usize::from(nargs) + i).expect("slot fits u8");
+                            read_value(&self.stack, fp, slot, slots, body_len).map_err(|e| (e, pc))
+                        })?;
                         // the body takes the whole VM: the pure bodies
                         // split off the heap and sink themselves, the
                         // lambda-taking combinators reenter the
@@ -3055,54 +3018,18 @@ impl Vm {
                             ));
                         }
                         let start = f.layout.arg_area().start;
-                        let mut inline = [Value::I64(0); INLINE_WORDS];
-                        let mut heap = Vec::new();
-                        let args: &[Value] = if usize::from(nargs) <= INLINE_WORDS {
-                            for (i, word) in inline.iter_mut().enumerate().take(usize::from(nargs))
-                            {
-                                let slot = u8::try_from(start + i).expect("slot index fits u8");
-                                *word = read_value(&self.stack, fp, slot, slots, body_len)
-                                    .map_err(|e| (e, pc))?;
-                            }
-                            &inline[..usize::from(nargs)]
-                        } else {
-                            heap.reserve(usize::from(nargs));
-                            for i in 0..usize::from(nargs) {
-                                let slot = u8::try_from(start + i).expect("slot index fits u8");
-                                heap.push(
-                                    read_value(&self.stack, fp, slot, slots, body_len)
-                                        .map_err(|e| (e, pc))?,
-                                );
-                            }
-                            &heap
-                        };
+                        let mut arg_words = StagedWords::new();
+                        let args = arg_words.stage(usize::from(nargs), |i| {
+                            let slot = u8::try_from(start + i).expect("slot index fits u8");
+                            read_value(&self.stack, fp, slot, slots, body_len).map_err(|e| (e, pc))
+                        })?;
                         generic_kind_check(g, args).map_err(|e| (e, pc))?;
-                        let mut ev_inline = [Value::I64(0); INLINE_WORDS];
-                        let mut ev_heap = Vec::new();
-                        let evidence: &[Value] = if usize::from(g.evidence) <= INLINE_WORDS {
-                            for (i, word) in ev_inline
-                                .iter_mut()
-                                .enumerate()
-                                .take(usize::from(g.evidence))
-                            {
-                                let slot = u8::try_from(start + usize::from(nargs) + i)
-                                    .expect("slot fits u8");
-                                *word = read_value(&self.stack, fp, slot, slots, body_len)
-                                    .map_err(|e| (e, pc))?;
-                            }
-                            &ev_inline[..usize::from(g.evidence)]
-                        } else {
-                            ev_heap.reserve(usize::from(g.evidence));
-                            for i in 0..usize::from(g.evidence) {
-                                let slot = u8::try_from(start + usize::from(nargs) + i)
-                                    .expect("slot fits u8");
-                                ev_heap.push(
-                                    read_value(&self.stack, fp, slot, slots, body_len)
-                                        .map_err(|e| (e, pc))?,
-                                );
-                            }
-                            &ev_heap
-                        };
+                        let mut evidence_words = StagedWords::new();
+                        let evidence = evidence_words.stage(usize::from(g.evidence), |i| {
+                            let slot =
+                                u8::try_from(start + usize::from(nargs) + i).expect("slot fits u8");
+                            read_value(&self.stack, fp, slot, slots, body_len).map_err(|e| (e, pc))
+                        })?;
                         let result = (g.func)(self, evidence, args).map_err(|e| (e, pc))?;
                         // the answer's whole word span rides a boundary
                         // return (the hosted seam's result channel); every

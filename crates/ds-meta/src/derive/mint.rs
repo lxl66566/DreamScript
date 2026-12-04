@@ -12,22 +12,27 @@ use super::*;
 /// written use would key two resolutions into one span. Distinct
 /// slices keep the checker's span-keyed tables (name uses, expression
 /// types, trait calls, binder facts, member fns' solved returns)
-/// collision-free. A pass spends one span per byte; a spent pass is
-/// followed by one over one-byte-longer spans, so the budget grows
-/// with the square of the item's length while every synthesized node —
-/// the member fn declarations included — mints only a few spans per
-/// part (the `from_json` walk's few dozen against a part's few bytes),
-/// leaving the budget better than two spans per span spent on every
-/// reachable declaration: the wrap never runs out, its cycle start-over
-/// degrading a diagnostic's span only.
+/// collision-free. The item's span and its attributes' spans are
+/// skipped too: the synthesized impl carries its attribute's span as
+/// its own item span and the `show` family's receiver keeps that same
+/// span, while an attribute records no name use of its own. A pass
+/// spends one span per byte; a spent pass is followed by one over
+/// one-byte-longer spans, so the budget grows with the square of the
+/// item's length while every synthesized node — the member fn
+/// declarations included — mints only a few spans per part (the
+/// `from_json` walk's few dozen against a part's few bytes), leaving
+/// the budget better than two spans per span spent on every reachable
+/// declaration: the wrap never runs out, its cycle start-over degrading
+/// a diagnostic's span only.
 pub(super) struct Mint {
     pub(super) file: ds_diag::FileId,
     pub(super) start: u32,
     pub(super) next: u32,
     pub(super) end: u32,
     pub(super) len: u32,
-    /// The declaration's written identifier and type spans, skipped by
-    /// every mint: the resolver records a use per one of them.
+    /// The item's span, its attributes' spans, and the declaration's
+    /// written identifier and type spans: the anchor and the uses no
+    /// mint may repeat.
     pub(super) forbidden: std::collections::HashSet<Span>,
 }
 
@@ -35,6 +40,9 @@ impl Mint {
     pub(super) fn new(item: &Item) -> Self {
         let mut forbidden = std::collections::HashSet::new();
         forbidden.insert(item.span);
+        for attr in &item.attrs {
+            forbidden.insert(attr.span);
+        }
         written_spans(item, &mut forbidden);
         Self {
             file: item.span.file,
@@ -426,12 +434,12 @@ pub(super) fn key_literal(mint: &mut Mint, key: &str) -> Expr {
 
 /// The written spans of one attributed declaration that the resolver
 /// records name uses at: the declaration's identifiers and its types'
-/// own nodes. The mint never allocates a synthesized span equal to one
-/// of these — the skip list the span allocator searches against — so a
-/// resolution record inside the declaration's range is written source
-/// exactly when it carries one of these spans. The editor position
-/// answers read this contract to tell a written occurrence from a
-/// minted one.
+/// own nodes. No mint allocates a span equal to one of these — they
+/// join the allocator's skip list beside the item's own span and its
+/// attributes' — so a resolution record inside the declaration's range
+/// is written source exactly when it carries one of these spans. The
+/// editor position answers read this contract to tell a written
+/// occurrence from a minted one.
 #[must_use]
 pub fn written_use_spans(item: &Item) -> std::collections::HashSet<Span> {
     let mut out = std::collections::HashSet::new();
@@ -1108,7 +1116,8 @@ pub(super) fn doc_seed_local(mint: &mut Mint, driver: &str) -> Stmt {
 
 #[cfg(test)]
 mod tests {
-    use ds_diag::FileId;
+    use ds_diag::{FileId, Files};
+    use ds_parse::parse;
 
     use super::{Mint, Span};
 
@@ -1131,6 +1140,29 @@ mod tests {
         assert_eq!(mint.span(), Span::new(FileId::new(0), 7, 8));
         // a follow-up mint answers the same fallback, never a later byte
         assert_eq!(mint.span(), Span::new(FileId::new(0), 7, 8));
+    }
+
+    /// The skip list holds every written span of the item, its
+    /// attributes included: the synthesized impl carries its attribute's
+    /// span as its own item span and the `show` receiver keeps that same
+    /// span, so a mint landing there would repeat a node the expansion
+    /// already placed.
+    #[test]
+    fn the_skip_list_covers_the_items_attributes() {
+        let mut files = Files::new();
+        let id = files.add_source("m.ds", "#[derive(show)] #[inline] struct p { x: int }\n");
+        let ast = parse(&files, id).unwrap_or_else(|diags| panic!("parses: {diags:?}"));
+        let item = &ast.blocks[0].items[0];
+        assert_eq!(item.attrs.len(), 2, "the source's attributes parse");
+        let mint = Mint::new(item);
+        assert!(mint.forbidden.contains(&item.span));
+        for attr in &item.attrs {
+            assert!(
+                mint.forbidden.contains(&attr.span),
+                "the skip list covers the attribute at {:?}",
+                attr.span
+            );
+        }
     }
 
     /// The ordinary mint walks the item's bytes in order, skipping the

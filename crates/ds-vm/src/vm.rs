@@ -185,10 +185,10 @@ struct Transfer {
     func: u32,
 }
 
-/// Words a native argument list or closure capture block holds before the
-/// staging falls back to the heap: every native table entry and every
-/// lowered capture shape sits well under this, so the per-call heap
-/// allocations disappear from the common cases.
+/// Words a staged span holds before the staging falls back to the heap:
+/// every native table entry, every bound call's argument list, and every
+/// lowered capture and generic call shape sits well under this, so the
+/// per-call heap allocations disappear from the common cases.
 const INLINE_WORDS: usize = 8;
 
 /// Stages a closure's capture block for a CALLS copy-in without a heap
@@ -220,6 +220,46 @@ impl CaptureStaging {
             self.heap.extend_from_slice(block);
             &self.heap
         }
+    }
+}
+
+/// Stages a span of words read from `n` word sources: the reads land in
+/// the inline array while the span fits [`INLINE_WORDS`] and only a wider
+/// span falls back to the heap buffer. The walk is the span's own order
+/// in either arm, so a trapping source answers its own trap.
+struct StagedWords {
+    inline: [Value; INLINE_WORDS],
+    heap: Vec<Value>,
+}
+
+impl StagedWords {
+    fn new() -> Self {
+        Self {
+            inline: [Value::I64(0); INLINE_WORDS],
+            heap: Vec::new(),
+        }
+    }
+
+    /// Reads `n` words through `word` and answers the staged slice, valid
+    /// until the next `stage`.
+    #[inline]
+    fn stage<E>(
+        &mut self,
+        n: usize,
+        mut word: impl FnMut(usize) -> Result<Value, E>,
+    ) -> Result<&[Value], E> {
+        if n <= INLINE_WORDS {
+            for (i, at) in self.inline.iter_mut().enumerate().take(n) {
+                *at = word(i)?;
+            }
+            return Ok(&self.inline[..n]);
+        }
+        self.heap.clear();
+        self.heap.reserve(n);
+        for i in 0..n {
+            self.heap.push(word(i)?);
+        }
+        Ok(&self.heap)
     }
 }
 
@@ -1435,6 +1475,51 @@ mod tests {
                 frame_slots: 257,
             })
         );
+    }
+
+    /// The staged-span helper: a span up to the inline width reads into the
+    /// inline array with no heap allocation, a wider one into the heap
+    /// buffer, and both arms answer the words in the span's own order.
+    #[test]
+    fn a_staged_span_reads_in_order_from_either_buffer() {
+        let word = |i: usize| Value::I64(i64::from(u8::try_from(i).expect("index fits u8")));
+        for width in [0, INLINE_WORDS, INLINE_WORDS + 3] {
+            let mut staging = StagedWords::new();
+            let span = staging
+                .stage(width, |i| Ok::<Value, Trap>(word(i)))
+                .expect("an infallible read stages");
+            let expected: Vec<Value> = (0..width).map(word).collect();
+            assert_eq!(span, expected.as_slice());
+            assert_eq!(staging.heap.is_empty(), width <= INLINE_WORDS);
+            if width <= INLINE_WORDS {
+                assert_eq!(
+                    staging.heap.capacity(),
+                    0,
+                    "the inline arm allocates nothing"
+                );
+            }
+        }
+    }
+
+    /// A span whose read traps answers that trap from either arm, and no
+    /// word past the trapping one is read.
+    #[test]
+    fn a_staged_span_answers_the_first_trapping_source() {
+        let at = 3;
+        let trap = Trap::SlotOutOfRange {
+            slot: 3,
+            frame_slots: 1,
+        };
+        for width in [INLINE_WORDS, INLINE_WORDS + 3] {
+            let mut staging = StagedWords::new();
+            let reads = std::cell::Cell::new(0usize);
+            let answer = staging.stage(width, |i| {
+                reads.set(reads.get() + 1);
+                if i == at { Err(trap.clone()) } else { Ok(Value::I64(0)) }
+            });
+            assert_eq!(answer.err(), Some(trap.clone()));
+            assert_eq!(reads.get(), at + 1, "the walk stops at the trapping word");
+        }
     }
 
     /// The dispatcher's canonicity fallback: a word no fast arm serves answers

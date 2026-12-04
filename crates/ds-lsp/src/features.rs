@@ -177,9 +177,10 @@ impl CrossSet {
 
 /// One attributed declaration's minted range: the derive families mint
 /// their synthesized trees' nodes inside the attributed declaration's
-/// own byte range, and every minted span avoids exactly the
-/// declaration's written identifier and type spans (the mint's skip
-/// list, read back through `ds_meta::derive::written_use_spans`).
+/// own byte range, and every minted span avoids the declaration's
+/// written identifier and type spans beside the item's own and its
+/// attributes' (the mint's skip list; the written uses come back
+/// through `ds_meta::derive::written_use_spans`).
 struct MintedRange {
     file: FileId,
     start: u32,

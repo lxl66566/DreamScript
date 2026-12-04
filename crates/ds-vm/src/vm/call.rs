@@ -140,28 +140,11 @@ pub(super) fn invoke_native(
     // a variadic native reads the whole staged span (its `params` cover the
     // named prefix), every other native exactly its parameter count
     let words = if nf.variadic { staged } else { nf.params.len() };
-    let mut inline = [Value::I64(0); INLINE_WORDS];
-    let mut heap = Vec::new();
-    let args: &[Value] = if words <= INLINE_WORDS {
-        for (i, word) in inline.iter_mut().enumerate().take(words) {
-            let slot = u8::try_from(start + i).expect("slot index fits u8");
-            *word = read_value_staged(stack, fp, slot, caller.slots(), body_len)?;
-        }
-        &inline[..words]
-    } else {
-        heap.reserve(words);
-        for i in 0..words {
-            let slot = u8::try_from(start + i).expect("slot index fits u8");
-            heap.push(read_value_staged(
-                stack,
-                fp,
-                slot,
-                caller.slots(),
-                body_len,
-            )?);
-        }
-        &heap
-    };
+    let mut staged_words = StagedWords::new();
+    let args = staged_words.stage(words, |i| {
+        let slot = u8::try_from(start + i).expect("slot index fits u8");
+        read_value_staged(stack, fp, slot, caller.slots(), body_len)
+    })?;
     for (index, (&value, &want)) in args.iter().zip(nf.params).enumerate() {
         // a `Raw` parameter is the wildcard: the native's argument kind
         // varies by call site (list_push's element), so the body receives
@@ -354,34 +337,19 @@ pub(super) fn invoke_bound(
     let body_len = caller.body_len();
     check_bound_call_site(caller, staged, usize::from(ret.answer_words()))?;
     let start = caller.arg_area().start;
-    let mut inline = [Value::I64(0); INLINE_WORDS];
-    let mut heap = Vec::new();
-    let args: &[Value] = if staged <= INLINE_WORDS {
-        for (i, word) in inline.iter_mut().enumerate().take(staged) {
-            let slot = u8::try_from(start + i).expect("slot index fits u8");
-            *word = read_value_staged(stack, fp, slot, caller.slots(), body_len)?;
-        }
-        &inline[..staged]
-    } else {
-        heap.reserve(staged);
-        for i in 0..staged {
-            let slot = u8::try_from(start + i).expect("slot index fits u8");
-            heap.push(read_value_staged(
-                stack,
-                fp,
-                slot,
-                caller.slots(),
-                body_len,
-            )?);
-        }
-        &heap
-    };
+    let mut staged_words = StagedWords::new();
+    let args = staged_words.stage(staged, |i| {
+        let slot = u8::try_from(start + i).expect("slot index fits u8");
+        read_value_staged(stack, fp, slot, caller.slots(), body_len)
+    })?;
     let outside = |word: &'static str| Trap::BoundMarshaling {
         symbol: module.name(index).to_owned(),
         reason: word,
     };
-    // the marshaled arguments stage inline like a native's, with the heap
-    // buffer the oversized fallback
+    // the marshaled arguments stage inline like the staged words, with the
+    // heap buffer the oversized fallback; the marshaling list keeps its own
+    // buffer because each entry is written in place from the marshaling
+    // match, where a staged span is read through a word source
     let mut inline = [ds_ffi::Arg::Int(0); INLINE_WORDS];
     let mut heap = Vec::new();
     let marshaled: &mut [ds_ffi::Arg<'_>] = if args.len() <= INLINE_WORDS {
