@@ -9,7 +9,7 @@ use ds_vm::{
     FrameAnswer, ModuleRegistry, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
-        SlotType::{Bool, I64},
+        SlotType::{Bool, I64, Ref},
         uop::Uop,
     },
 };
@@ -103,7 +103,7 @@ fn vm_over(functions: Vec<Function>) -> Vm {
 fn a_runaway_drive_answers_the_fuel_trap() {
     let mut vm = vm_over(vec![spin_fn()]);
     assert_eq!(
-        vm.run_with_budget("budget", "spin", &[], 1_000),
+        vm.run_with_budget("budget", "spin", &[], 1_000, 0),
         Err(Trap::OutOfFuel),
         "the runaway loop exhausts the budget instead of hanging"
     );
@@ -115,7 +115,7 @@ fn a_runaway_drive_answers_the_fuel_trap() {
 fn a_budget_below_one_run_refuses_the_entry() {
     let mut vm = vm_over(vec![count_fn(100)]);
     assert_eq!(
-        vm.run_with_budget("budget", "count", &[], 3),
+        vm.run_with_budget("budget", "count", &[], 3, 0),
         Err(Trap::OutOfFuel),
         "the budget runs out before the body finishes"
     );
@@ -125,7 +125,7 @@ fn a_budget_below_one_run_refuses_the_entry() {
 fn a_generous_budget_drives_to_completion() {
     let mut vm = vm_over(vec![count_fn(100)]);
     assert_eq!(
-        vm.run_with_budget("budget", "count", &[], 1 << 32),
+        vm.run_with_budget("budget", "count", &[], 1 << 32, 0),
         Ok(FrameAnswer::one(Value::I64(5050))),
         "the ordinary loop answers under a generous budget"
     );
@@ -139,7 +139,7 @@ fn a_generous_budget_drives_to_completion() {
 fn the_budget_leaves_the_unbounded_run_untouched() {
     let mut vm = vm_over(vec![spin_fn(), count_fn(100)]);
     assert_eq!(
-        vm.run_with_budget("budget", "spin", &[], 10),
+        vm.run_with_budget("budget", "spin", &[], 10, 0),
         Err(Trap::OutOfFuel),
     );
     assert_eq!(
@@ -148,8 +148,81 @@ fn the_budget_leaves_the_unbounded_run_untouched() {
         "the ordinary run keeps its unbounded drive"
     );
     assert_eq!(
-        vm.run_with_budget("budget", "count", &[], 1 << 32),
+        vm.run_with_budget("budget", "count", &[], 1 << 32, 0),
         Ok(FrameAnswer::one(Value::I64(5050))),
         "a later budgeted drive sees a fresh budget"
     );
+}
+
+/// `grow()`: s = "ab"; loop { s = s ++ s } — every pass allocates a fresh
+/// string object, so the drive stays inside a small step budget while its
+/// payload grows without bound.
+fn grow_fn() -> Function {
+    Function::new(
+        "grow",
+        layout(&[Ref, Ref], 0, 0),
+        vec![Constant::Str("ab".to_owned())],
+        vec![
+            Uop::Funcf { frame_slots: 2 },
+            Uop::Kstr { dst: 0, kidx: k(0) },
+            Uop::StrCat {
+                dst: 1,
+                lhs: 0,
+                rhs: 0,
+            },
+            Uop::Mov { dst: 0, src: 1 },
+            Uop::Jmp { target: 2 },
+        ],
+    )
+    .expect("valid function")
+}
+
+/// `twice()`: s = "ab"; s ++ s — one allocation inside any cap above it.
+fn twice_fn() -> Function {
+    Function::new(
+        "twice",
+        layout(&[Ref, Ref], 0, 0),
+        vec![Constant::Str("ab".to_owned())],
+        vec![
+            Uop::Funcf { frame_slots: 2 },
+            Uop::Kstr { dst: 0, kidx: k(0) },
+            Uop::StrCat {
+                dst: 1,
+                lhs: 0,
+                rhs: 0,
+            },
+            Uop::Ret { src: 1 },
+        ],
+    )
+    .expect("valid function")
+}
+
+/// The budgeted drive's object-heap cap: a body that allocates every pass
+/// answers [`Trap::OutOfHeap`] with the measured count instead of
+/// exhausting the host's memory, while the same body under a cap above its
+/// allocation keeps the step trap alone — the two bounds are the drive's
+/// own, each answering its own class.
+#[test]
+fn a_growing_drive_answers_the_heap_trap() {
+    let mut vm = vm_over(vec![grow_fn(), twice_fn()]);
+    let Err(trap) = vm.run_with_budget("budget", "grow", &[], 24, 3) else {
+        panic!("the growing drive refuses");
+    };
+    let Trap::OutOfHeap { words, cap } = trap else {
+        panic!("the heap cap answers its own class: {trap:?}");
+    };
+    assert_eq!(cap, 3, "the trap carries the drive's cap");
+    assert!(words > cap, "the trap carries the measured count: {words}");
+
+    // the cap bounds the allocation, never the steps: the same body under
+    // a cap it does not reach answers the step trap
+    assert_eq!(
+        vm.run_with_budget("budget", "grow", &[], 24, 1 << 32),
+        Err(Trap::OutOfFuel),
+        "the heap cap leaves the step budget's own trap"
+    );
+
+    // a body inside its cap drives to completion
+    let answer = vm.run_with_budget("budget", "twice", &[], 1 << 10, 2);
+    assert!(answer.is_ok(), "the bounded allocation passes: {answer:?}");
 }

@@ -110,16 +110,9 @@ impl Objects {
             return Err(Trap::UnknownObject { obj });
         }
         // the acquire happens before the store: a bogus element
-        // reference leaves the arena untouched
-        for word in words {
-            if let Value::Ref(word) = *word {
-                if word.fiber() == self.owner {
-                    self.inc(word.id())?;
-                } else {
-                    self.pending.push_back(ForeignOp::Inc(word));
-                }
-            }
-        }
+        // reference leaves the arena untouched, releasing the counts the
+        // span's earlier words took
+        self.acquire_span(words)?;
         let (index, generation) = self.arena_take_slot(header);
         match self.heap.payload_mut::<Object>(header) {
             Object::Arena(data) => {
@@ -131,6 +124,7 @@ impl Objects {
             },
             _ => unreachable!("the kind check precedes the store"),
         }
+        self.charge_span(words.len());
         Ok((i64::from(generation) << 32) | i64::from(index))
     }
 

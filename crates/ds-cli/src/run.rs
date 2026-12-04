@@ -1447,6 +1447,10 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::OutOfFuel => "a budgeted drive ran past its step limit (the comptime fence's cap; a \
                             run drive carries none)"
             .to_owned(),
+        Trap::OutOfHeap { words, cap } => format!(
+            "a budgeted drive materialized {words} payload words, past its {cap}-word object-heap \
+             cap (the comptime fence's bound; a run drive carries none)"
+        ),
         Trap::Shutdown => "the host's shutdown event cut the drive (the engine decides nothing; \
                            the host owns the status)"
             .to_owned(),

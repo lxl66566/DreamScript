@@ -120,6 +120,29 @@ pub(super) enum Object {
     Cell(CellData),
 }
 
+impl Object {
+    /// The payload words this object charges the store's materialized-word
+    /// count: one per `Value` the payload holds (a list's elements, a
+    /// map's keys and values, a closure's and a channel's spans, a cell's
+    /// held span) and a string's or a bytes payload's bytes at one word
+    /// per [`Value`], rounded up. An arena charges per inserted element,
+    /// so the container itself charges nothing.
+    pub(super) fn counted_words(&self) -> u64 {
+        let words = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
+        let bytes = |len: usize| words(len.div_ceil(size_of::<Value>()));
+        match self {
+            Object::Str(data) => bytes(data.text.len()),
+            Object::Bytes(payload) => bytes(payload.len()),
+            Object::Closure(closure) => words(closure.captures.len()),
+            Object::List(data) => words(data.elems.len()),
+            Object::Map(data) => words(data.keys.len() + data.values.len()),
+            Object::Chan(data) => words(data.elems.len()),
+            Object::Arena(_) => 0,
+            Object::Cell(data) => words(data.words.len()),
+        }
+    }
+}
+
 /// Whether `words` holds at least one `Ref` word: the list payloads' one
 /// derivation of the fact, spent once per general birth and once per
 /// staged store span.

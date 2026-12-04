@@ -59,17 +59,10 @@ impl Objects {
             });
         }
         // the acquire happens before the store: a bogus element
-        // reference leaves the buffer untouched (a foreign element word
-        // queues, so the owning heap takes the buffer's count)
-        for value in words {
-            if let Value::Ref(id) = value {
-                if id.fiber() == self.owner {
-                    self.inc(id.id())?;
-                } else {
-                    self.pending.push_back(ForeignOp::Inc(*id));
-                }
-            }
-        }
+        // reference leaves the buffer untouched, releasing the counts the
+        // span's earlier words took (a foreign element word queues, so the
+        // owning heap takes the buffer's count)
+        self.acquire_span(words)?;
         match self.heap.payload_mut::<Object>(header) {
             Object::Chan(data) => {
                 if data.stride == 0 {
@@ -90,7 +83,9 @@ impl Objects {
                 Ok(())
             },
             _ => Err(Trap::UnknownObject { obj }),
-        }
+        }?;
+        self.charge_span(words.len());
+        Ok(())
     }
 
     /// Pops one payload element off channel object `obj`'s buffer head

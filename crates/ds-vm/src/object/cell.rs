@@ -117,15 +117,10 @@ impl Objects {
         if !matches!(self.heap.payload::<Object>(header), Object::Cell(_)) {
             return Err(Trap::UnknownObject { obj });
         }
-        for value in words {
-            if let Value::Ref(word) = value {
-                if word.fiber() == self.owner {
-                    self.inc(word.id())?;
-                } else {
-                    self.pending.push_back(ForeignOp::Inc(*word));
-                }
-            }
-        }
+        // the acquire happens before the swap: a bogus incoming reference
+        // leaves the container untouched, releasing the counts the span's
+        // earlier words took
+        self.acquire_span(words)?;
         let (old, old_hook) = match self.heap.payload_mut::<Object>(header) {
             Object::Cell(data) => (
                 std::mem::replace(&mut data.words, words.to_vec()),
@@ -133,6 +128,7 @@ impl Objects {
             ),
             _ => return Err(Trap::UnknownObject { obj }),
         };
+        self.charge_span(words.len().saturating_sub(old.len()));
         match old_hook {
             // the replaced value's hook fires before its counts release:
             // the fire holds the span's `Ref` words back from the plain

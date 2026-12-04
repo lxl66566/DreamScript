@@ -74,6 +74,17 @@ use admission::Admission;
 /// count while a runaway fenced run answers in ~14 s instead of hanging.
 const COMPTIME_FUEL: u64 = 1 << 28;
 
+/// The fenced run's object-heap cap, in payload words (one per `Value` a
+/// payload holds; a string's or a bytes payload's bytes at one word per
+/// `Value`). The worst case a step budget admits is one allocated word per
+/// decoded step, so `COMPTIME_FUEL` steps allow 2^28 words — 4 GiB at the
+/// 16-byte word — from a single site, the compiler's own OOM. The fence
+/// charges a 64th of it: 2^22 words, 64 MiB, which a legitimate comptime
+/// body stays far below (a million-element list is 8 MiB), while a body
+/// that grows a payload every iteration (a list grown in place, a string
+/// doubled by concatenation) refuses here instead of exhausting memory.
+const COMPTIME_HEAP_WORDS: u64 = COMPTIME_FUEL / 64;
+
 /// Evaluates every comptime call in the package: the answers keyed by
 /// each call's span, or the diagnostics that refuse the evaluation. The
 /// `module_name` and `source_hash` are the runtime module's own — the
@@ -96,6 +107,31 @@ pub fn evaluate<T>(
     asts: &[T],
     analyzed: &Analyzed,
     effects: &ds_check::Effects,
+) -> Result<ComptimeValues, Vec<Diagnostic>>
+where
+    T: std::borrow::Borrow<Ast>,
+{
+    evaluate_with_heap_cap(
+        module_name,
+        source_hash,
+        asts,
+        analyzed,
+        effects,
+        COMPTIME_HEAP_WORDS,
+    )
+}
+
+/// [`evaluate`] under an explicit object-heap word cap: the production
+/// entry charges [`COMPTIME_HEAP_WORDS`], and the parameter lets a pin
+/// drive a low cap so the heap refusal is reachable without materializing
+/// the production bound.
+pub fn evaluate_with_heap_cap<T>(
+    module_name: &str,
+    source_hash: Hash128,
+    asts: &[T],
+    analyzed: &Analyzed,
+    effects: &ds_check::Effects,
+    heap_words: u64,
 ) -> Result<ComptimeValues, Vec<Diagnostic>>
 where
     T: std::borrow::Borrow<Ast>,
@@ -223,7 +259,13 @@ where
             );
             continue;
         };
-        match vm.run_with_budget(module_name, &function.name, &staged, COMPTIME_FUEL) {
+        match vm.run_with_budget(
+            module_name,
+            &function.name,
+            &staged,
+            COMPTIME_FUEL,
+            heap_words,
+        ) {
             Ok(answer) => {
                 // the call's own checked type gates the embed (the runtime
                 // lowering stages each element literal from it); the host
@@ -248,6 +290,19 @@ where
                                 "the comptime evaluation ran past its {COMPTIME_FUEL}-step \
                                  budget: a pure fn's non-terminating loop or recursion never \
                                  answers on its own"
+                            ),
+                        )
+                        .with_primary(site.span, "the comptime call"),
+                    );
+                } else if let ds_vm::Trap::OutOfHeap { words, cap } = trap {
+                    diags.push(
+                        Diagnostic::error(
+                            ErrorCode::ComptimeEvalRefusal,
+                            format!(
+                                "the comptime evaluation materialized {words} payload words, past \
+                                 its {cap}-word object-heap budget: a pure fn's loop that grows a \
+                                 payload every iteration (a list grown in place, a string \
+                                 concatenated onto itself) allocates without bound"
                             ),
                         )
                         .with_primary(site.span, "the comptime call"),
@@ -342,7 +397,13 @@ where
     let mut diags = Vec::new();
     for site in &sites {
         let ty = analyzed.checked.def_types.get(&site.def).copied();
-        match vm.run_with_budget(module_name, &site.name, &[], COMPTIME_FUEL) {
+        match vm.run_with_budget(
+            module_name,
+            &site.name,
+            &[],
+            COMPTIME_FUEL,
+            COMPTIME_HEAP_WORDS,
+        ) {
             Ok(answer) if answer.as_slice().is_empty() => diags.push(site_refusal(
                 site,
                 "the initializer answers no word: a unit-typed const carries no value fact, so \
@@ -367,6 +428,14 @@ where
                 &format!(
                     "the initializer's evaluation ran past its {COMPTIME_FUEL}-step budget: a \
                      pure initializer's non-terminating loop or recursion never answers on its own"
+                ),
+            )),
+            Err(ds_vm::Trap::OutOfHeap { words, cap }) => diags.push(site_refusal(
+                site,
+                &format!(
+                    "the initializer's evaluation materialized {words} payload words, past its \
+                     {cap}-word object-heap budget: a pure initializer's loop that grows a \
+                     payload every iteration allocates without bound"
                 ),
             )),
             Err(trap) => diags.push(site_refusal(

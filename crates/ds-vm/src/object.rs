@@ -198,6 +198,13 @@ pub struct Objects {
     heap: Heap,
     free_head: Option<u32>,
     live: usize,
+    /// The payload words every allocation and payload growth has charged
+    /// since the store's birth: one per `Value` a payload holds, a
+    /// string's or a bytes payload's bytes at one word per `Value`
+    /// rounded up. A free credits nothing back, so the count bounds the
+    /// store's live payload from above — a capped drive reads it whole
+    /// instead of walking the table.
+    materialized: u64,
     /// The next arena identity mint this store hands out, monotone and
     /// wrapping at 2^32: the object id space reuses ids, the mint does not
     /// reuse its identity.

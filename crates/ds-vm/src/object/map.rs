@@ -469,6 +469,7 @@ impl Objects {
             },
             _ => return Err(Trap::UnknownObject { obj }),
         }
+        self.charge_span(value.len() + 1);
         Ok(())
     }
 

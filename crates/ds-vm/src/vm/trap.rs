@@ -453,6 +453,18 @@ pub enum Trap {
     /// terminates while its stack stays flat (a loop forgetting its
     /// decrement). The unbounded drives never raise it.
     OutOfFuel,
+    /// A budgeted drive ([`Vm::run_with_budget`]) materialized past its
+    /// object-heap word cap: a compile-time evaluation whose body
+    /// allocates payloads without bound (a list grown every iteration, a
+    /// string doubled by concatenation) while its stack stays flat. The
+    /// unbounded drives never raise it.
+    OutOfHeap {
+        /// The payload words the drive materialized past its entry, one
+        /// per `Value` the store's payloads hold.
+        words: u64,
+        /// The drive's word cap.
+        cap: u64,
+    },
     /// The host's shutdown event cut the drive: the host's own registered interest — the CLI's
     /// signalfd — woke the reactor, every parked fiber answered the
     /// cancel sentinel at its resume-shaped point with its deinit

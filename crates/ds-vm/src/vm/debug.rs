@@ -128,7 +128,7 @@ impl Vm {
     /// drives to completion; interactive stepping is
     /// [`Vm::resume_fiber`].
     pub fn run(&mut self, module: &str, func: &str, args: &[Value]) -> Result<FrameAnswer, Trap> {
-        self.run_budgeted(module, func, args, None)
+        self.run_budgeted(module, func, args, None, 0)
     }
 
     /// The debugger's drive: exactly [`Vm::run`], except an armed
@@ -147,7 +147,7 @@ impl Vm {
         args: &[Value],
     ) -> Result<DebugStop, Trap> {
         self.debug_stops = true;
-        let answer = self.run_budgeted(module, func, args, None);
+        let answer = self.run_budgeted(module, func, args, None, 0);
         self.debug_stops = false;
         match answer {
             Ok(_a) if self.breakpoint_park => {
@@ -341,28 +341,36 @@ impl Vm {
     /// charges one step per decoded instruction, and a drive past the
     /// budget answers [`Trap::OutOfFuel`] instead of hanging — a pure
     /// fn whose loop never terminates while its stack stays flat has
-    /// no other termination witness. The budget is the calling host's
-    /// policy, never a property of the code; every unbounded drive
-    /// keeps [`Vm::run`].
+    /// no other termination witness. `heap_words` caps the payload words
+    /// the drive may materialize (`0` leaves the heap unbounded): the
+    /// same instantiation reads the store's materialized count against
+    /// the cap and answers [`Trap::OutOfHeap`] past it, so a body that
+    /// stays inside its steps while allocating without bound refuses
+    /// instead of exhausting the host's memory. Both budgets are the
+    /// calling host's policy, never a property of the code; every
+    /// unbounded drive keeps [`Vm::run`].
     pub fn run_with_budget(
         &mut self,
         module: &str,
         func: &str,
         args: &[Value],
         fuel: u64,
+        heap_words: u64,
     ) -> Result<FrameAnswer, Trap> {
-        self.run_budgeted(module, func, args, Some(fuel))
+        self.run_budgeted(module, func, args, Some(fuel), heap_words)
     }
 
     /// The two run entries' shared setup and drive: `fuel` selects the
     /// dispatch loop's instantiation, so the unbounded run's dispatch
-    /// cost stays untouched (the pin table's contract).
+    /// cost stays untouched (the pin table's contract), and `heap_words`
+    /// arms that instantiation's object-heap cap beside it.
     pub(super) fn run_budgeted(
         &mut self,
         module: &str,
         func: &str,
         args: &[Value],
         fuel: Option<u64>,
+        heap_words: u64,
     ) -> Result<FrameAnswer, Trap> {
         self.trap_pc = None;
         let (version, func_id) = self.resolve_entry(module, func, args)?;
@@ -400,11 +408,14 @@ impl Vm {
         let answer = match fuel {
             Some(fuel) => {
                 self.fuel = fuel;
+                self.heap_cap = heap_words;
+                self.heap_base = self.objects.materialized_words();
                 self.root_drive::<true>(active)
             },
             None => self.root_drive::<false>(active),
         };
         self.fuel = 0;
+        self.heap_cap = 0;
         // the blocking twin's stop flag answers the same shutdown trap
         // the reactor path's wake does: record the observation so the
         // host reads one fact whatever door the event came through

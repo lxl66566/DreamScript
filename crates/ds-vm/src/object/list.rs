@@ -125,19 +125,12 @@ impl Objects {
             });
         }
         // the acquire happens before the store: a bogus element reference
-        // leaves the list untouched (a foreign element word queues, so
-        // the owning heap takes the list's count)
+        // leaves the list untouched, releasing the counts the span's
+        // earlier words took (a foreign element word queues, so the owning
+        // heap takes the list's count)
         let incoming = span_holds_ref(words);
         if incoming {
-            for value in words {
-                if let Value::Ref(word) = value {
-                    if word.fiber() == self.owner {
-                        self.inc(word.id())?;
-                    } else {
-                        self.pending.push_back(ForeignOp::Inc(*word));
-                    }
-                }
-            }
+            self.acquire_span(words)?;
         }
         match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
@@ -152,6 +145,7 @@ impl Objects {
             },
             _ => return Err(Trap::UnknownObject { obj }),
         }
+        self.charge_span(words.len());
         Ok(())
     }
 
@@ -216,15 +210,7 @@ impl Objects {
         }
         let incoming = span_holds_ref(words);
         if incoming {
-            for value in words {
-                if let Value::Ref(word) = value {
-                    if word.fiber() == self.owner {
-                        self.inc(word.id())?;
-                    } else {
-                        self.pending.push_back(ForeignOp::Inc(*word));
-                    }
-                }
-            }
+            self.acquire_span(words)?;
         }
         // only the replaced span's `Ref` words outlive the payload borrow:
         // the incoming span overwrites the rest in place. A displaced fact
@@ -388,15 +374,7 @@ impl Objects {
         }
         let incoming = span_holds_ref(words);
         if incoming {
-            for value in words {
-                if let Value::Ref(word) = value {
-                    if word.fiber() == self.owner {
-                        self.inc(word.id())?;
-                    } else {
-                        self.pending.push_back(ForeignOp::Inc(*word));
-                    }
-                }
-            }
+            self.acquire_span(words)?;
         }
         match self.heap.payload_mut::<Object>(header) {
             Object::List(data) => {
@@ -415,6 +393,7 @@ impl Objects {
             },
             _ => return Err(Trap::UnknownObject { obj }),
         }
+        self.charge_span(words.len());
         Ok(())
     }
 

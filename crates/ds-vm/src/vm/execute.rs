@@ -26,9 +26,11 @@ impl Vm {
     /// nested drive answers it when its reentry frame returns.
     /// `FUELED` selects the budgeted instantiation ([`Vm::run_with_budget`]
     /// alone drives it): `true` charges `fuel` one step per decoded
-    /// instruction and answers [`Trap::OutOfFuel`] at zero; `false` compiles
-    /// the charge away entirely, keeping the unbounded drives' dispatch
-    /// cost (the pin table's contract) untouched.
+    /// instruction and answers [`Trap::OutOfFuel`] at zero, and reads the
+    /// live store's materialized payload words against the drive's
+    /// object-heap cap, answering [`Trap::OutOfHeap`] past it; `false`
+    /// compiles both charges away entirely, keeping the unbounded drives'
+    /// dispatch cost (the pin table's contract) untouched.
     // One flat match over the whole uop set is the point of a dispatch loop;
     // splitting arms into helpers would fragment it and add a call
     // per op in debug builds. The bias word re-reads u16 as i16 (the
@@ -85,6 +87,24 @@ impl Vm {
                     match self.fuel {
                         0 => return Err((Trap::OutOfFuel, pc)),
                         _ => self.fuel -= 1,
+                    }
+                    // the heap cap rides the same charge point: the live
+                    // store's materialized payload words past the drive's
+                    // entry baseline against the cap
+                    if self.heap_cap != 0 {
+                        let words = self
+                            .objects
+                            .materialized_words()
+                            .saturating_sub(self.heap_base);
+                        if words > self.heap_cap {
+                            return Err((
+                                Trap::OutOfHeap {
+                                    words,
+                                    cap: self.heap_cap,
+                                },
+                                pc,
+                            ));
+                        }
                     }
                 }
                 let idx = pc.0 as usize;
@@ -1359,14 +1379,29 @@ impl Vm {
                             .unwrap_or(u32::MAX);
                         let hooks = cell::take_hook_stamps(&mut captures, active.version, module)
                             .map_err(|e| (e, pc))?;
-                        for word in &captures {
-                            if let Value::Ref(obj) = *word {
-                                if wrapped.contains(&obj) {
-                                    continue;
+                        for (at, word) in captures.iter().enumerate() {
+                            let Value::Ref(obj) = *word else { continue };
+                            if wrapped.contains(&obj) {
+                                continue;
+                            }
+                            // the object adopts the block: one edge count
+                            // per Ref capture, no frame claim
+                            if let Err(trap) = self.inc_edge(obj) {
+                                // the closure is never allocated: the
+                                // stripped facts answer to the refusal
+                                // queue, and the captures the block
+                                // already adopted release
+                                for hook in &hooks {
+                                    self.queue_refused_fire(Some(hook), &captures);
                                 }
-                                // the object adopts the block: one edge
-                                // count per Ref capture, no frame claim
-                                self.inc_edge(obj).map_err(|e| (e, pc))?;
+                                for earlier in captures[..at].iter().rev() {
+                                    let Value::Ref(obj) = *earlier else { continue };
+                                    if wrapped.contains(&obj) {
+                                        continue;
+                                    }
+                                    self.dec_edge(obj).map_err(|e| (e, pc))?;
+                                }
+                                return Err((trap, pc));
                             }
                         }
                         let obj = self.objects.alloc_closure_hooked(funcref, captures, hooks);

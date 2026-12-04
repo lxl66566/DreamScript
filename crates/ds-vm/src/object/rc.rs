@@ -49,6 +49,7 @@ impl Objects {
             heap: Heap::default(),
             free_head: None,
             live: 0,
+            materialized: 0,
             arena_mint: 0,
             pending: VecDeque::new(),
             scratch: DeathScratch::default(),
@@ -146,6 +147,36 @@ impl Objects {
         }
     }
 
+    /// Acquires one count per `Ref` word of a span a store is about to
+    /// adopt, routing each word like [`Objects::acquire_stored`]. A word
+    /// naming no live object refuses the whole span: the counts the trial
+    /// already took release through [`Objects::release_stored`], so a
+    /// refused store leaves no edge behind for the span it never adopts.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] naming the word that refused.
+    pub(super) fn acquire_span(&mut self, words: &[Value]) -> Result<(), Trap> {
+        for (at, value) in words.iter().enumerate() {
+            let Value::Ref(word) = *value else { continue };
+            let acquired = if word.fiber() == self.owner {
+                self.inc(word.id())
+            } else {
+                self.pending.push_back(ForeignOp::Inc(word));
+                Ok(())
+            };
+            if let Err(trap) = acquired {
+                for earlier in words[..at].iter().rev() {
+                    if let Value::Ref(word) = *earlier {
+                        self.release_stored(word);
+                    }
+                }
+                return Err(trap);
+            }
+        }
+        Ok(())
+    }
+
     /// Releases one count a stored `Ref` word carried, routing by the
     /// word's owner the same way [`Objects::acquire_stored`] acquires.
     pub(super) fn release_stored(&mut self, word: RefId) {
@@ -161,6 +192,25 @@ impl Objects {
     #[must_use]
     pub fn len(&self) -> usize {
         self.live
+    }
+
+    /// The payload words this store has materialized: every allocation and
+    /// payload growth charges its own words and a free credits none back,
+    /// so the count bounds the live payload from above and a capped drive
+    /// reads it as one total.
+    #[must_use]
+    pub fn materialized_words(&self) -> u64 {
+        self.materialized
+    }
+
+    /// Charges `words` payload words to the store's materialized count.
+    pub(super) fn charge_words(&mut self, words: u64) {
+        self.materialized = self.materialized.saturating_add(words);
+    }
+
+    /// Charges one word per `Value` the span carries.
+    pub(super) fn charge_span(&mut self, words: usize) {
+        self.charge_words(u64::try_from(words).unwrap_or(u64::MAX));
     }
 
     /// Whether the heap holds no live object.
@@ -215,6 +265,7 @@ impl Objects {
     /// birth count is 1 — the caller owns the object.
     #[allow(clippy::let_and_return)]
     pub(super) fn alloc(&mut self, object: Object) -> u32 {
+        self.charge_words(object.counted_words());
         let header = self.heap.alloc_store(object, Some(drop_deinit::<Object>()));
         let id = if let Some(id) = self.free_head {
             let Slot::Free(next) = self.table[id as usize] else {

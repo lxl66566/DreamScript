@@ -2144,3 +2144,198 @@ fn the_map_mutation_door_copies_at_a_shared_count_and_reuses_at_a_unique_one() {
         "the door leaves no count behind on either path"
     );
 }
+
+/// The store's materialized-word count: every allocation path charges its
+/// payload, every payload growth charges the words it adds, and a free
+/// credits nothing back — the count bounds the live payload from above,
+/// which is what a capped drive reads. One word per `Value`, a string's
+/// or a bytes payload's bytes at one word per `Value`, rounded up.
+#[test]
+fn every_allocation_path_charges_its_payload_words() {
+    let mut current = Objects::new(FIBER_ROOT);
+    assert_eq!(current.materialized_words(), 0);
+
+    // a list charges one word per element, the in-place append its span
+    let list = current.alloc_list(vec![Value::I64(1), Value::I64(2)]);
+    assert_eq!(current.materialized_words(), 2);
+    current
+        .push_list(list, &[Value::I64(3)])
+        .expect("the append");
+    assert_eq!(current.materialized_words(), 3);
+    current
+        .insert_list(list, 0, &[Value::I64(4)])
+        .expect("the insert");
+    assert_eq!(current.materialized_words(), 4);
+
+    // a map charges each fresh row's key and value words, never the
+    // replaced row
+    let map = current.alloc_map();
+    current
+        .set_map(map, Value::I64(1), &ResolvedKey::Word, &[Value::I64(2)])
+        .expect("the row stores");
+    assert_eq!(current.materialized_words(), 6);
+    current
+        .set_map(map, Value::I64(1), &ResolvedKey::Word, &[Value::I64(3)])
+        .expect("the row replaces");
+    assert_eq!(current.materialized_words(), 6);
+
+    // a string or a bytes payload charges its bytes at one word per
+    // `Value`, rounded up (17 bytes is two words)
+    let text = current.alloc_str("abcdefghijklmnopq".to_owned());
+    assert_eq!(current.materialized_words(), 8);
+    let bytes = current.alloc_bytes(vec![0_u8; 17].into_boxed_slice());
+    assert_eq!(current.materialized_words(), 10);
+
+    // a channel charges its buffer, a container its held span (a replace
+    // charges only a wider span's extra words), a closure its captures,
+    // an arena each inserted element
+    let chan = current.alloc_chan(4);
+    current
+        .chan_deposit(chan, &[Value::I64(1)], None)
+        .expect("the deposit");
+    assert_eq!(current.materialized_words(), 11);
+    let cell = current.alloc_cell(vec![Value::I64(1)], None);
+    current
+        .set_cell(cell, &[Value::I64(1), Value::I64(2)], None)
+        .expect("the store");
+    assert_eq!(current.materialized_words(), 13);
+    let closure = current.alloc_closure(FuncRef::new(0, 0), vec![Value::I64(1)]);
+    assert_eq!(current.materialized_words(), 14);
+    let arena = current.alloc_arena();
+    current
+        .arena_insert(arena, &[Value::I64(1)])
+        .expect("the insert");
+    assert_eq!(current.materialized_words(), 15);
+
+    // a free credits nothing back: the count stands as the whole heap's
+    // materialized payload
+    for word in [list, map, text, bytes, chan, cell, closure, arena] {
+        current.dec(word).expect("the object drops");
+    }
+    assert!(current.is_empty(), "every object died with its count");
+    assert_eq!(
+        current.materialized_words(),
+        15,
+        "the frees credit nothing back"
+    );
+}
+
+
+/// A `Ref` word naming an object this store already freed: the hand-built
+/// span a typed source can never stage, the seam's own refusal probe.
+fn dead_word(objects: &mut Objects) -> RefId {
+    let id = objects.alloc_str("gone".to_owned());
+    objects.dec(id).expect("the probe's word frees");
+    RefId::new(FIBER_ROOT, id)
+}
+
+/// Every hooked store acquires one count per `Ref` word of the span it is
+/// about to adopt, so a word naming no live object refuses the whole span
+/// and the counts the earlier words took release: the refused store leaves
+/// no edge behind for the span it never adopts, and its payload stays as
+/// it was.
+#[test]
+fn a_refused_list_store_releases_the_counts_the_span_already_took() {
+    let mut objects = Objects::new(FIBER_ROOT);
+    let held = objects.alloc_str("held".to_owned());
+    let held_word = RefId::new(FIBER_ROOT, held);
+    let appended = objects.alloc_list(Vec::new());
+    let replaced = objects.alloc_list_strided(vec![Value::I64(1), Value::I64(2)], 2);
+    let spliced = objects.alloc_list(Vec::new());
+    let dead = dead_word(&mut objects);
+    let refused = [Value::Ref(held_word), Value::Ref(dead)];
+    let trap = Err(Trap::UnknownObject { obj: dead.id() });
+    assert_eq!(objects.push_list(appended, &refused), trap);
+    assert_eq!(objects.rc_at(held), Ok(1), "the append released its edge");
+    assert_eq!(
+        objects.list_at(appended),
+        Ok(&[][..]),
+        "the refused span never stored"
+    );
+    assert_eq!(objects.set_list(replaced, 0, &refused), trap);
+    assert_eq!(objects.rc_at(held), Ok(1), "the replace released its edge");
+    assert_eq!(
+        objects.list_at(replaced),
+        Ok(&[Value::I64(1), Value::I64(2)][..]),
+        "the replaced span stays"
+    );
+    assert_eq!(objects.insert_list(spliced, 0, &refused), trap);
+    assert_eq!(objects.rc_at(held), Ok(1), "the insert released its edge");
+    assert_eq!(
+        objects.list_at(spliced),
+        Ok(&[][..]),
+        "the refused span never spliced"
+    );
+}
+
+/// [`a_refused_list_store_releases_the_counts_the_span_already_took`]
+/// over the owning container's whole-span store.
+#[test]
+fn a_refused_cell_store_releases_the_counts_the_span_already_took() {
+    let mut objects = Objects::new(FIBER_ROOT);
+    let held = objects.alloc_str("held".to_owned());
+    let cell = objects.alloc_cell(vec![Value::I64(1)], None);
+    let dead = dead_word(&mut objects);
+    assert_eq!(
+        objects.set_cell(
+            cell,
+            &[Value::Ref(RefId::new(FIBER_ROOT, held)), Value::Ref(dead)],
+            None
+        ),
+        Err(Trap::UnknownObject { obj: dead.id() })
+    );
+    assert_eq!(objects.rc_at(held), Ok(1), "the store released its edge");
+    assert_eq!(
+        objects.cell_words(cell),
+        Ok(ElementSpan::One(Value::I64(1))),
+        "the refused span never stored"
+    );
+}
+
+/// [`a_refused_list_store_releases_the_counts_the_span_already_took`]
+/// over the arena's element store.
+#[test]
+fn a_refused_arena_insert_releases_the_counts_the_span_already_took() {
+    let mut objects = Objects::new(FIBER_ROOT);
+    let held = objects.alloc_str("held".to_owned());
+    let arena = objects.alloc_arena();
+    let dead = dead_word(&mut objects);
+    assert_eq!(
+        objects.arena_insert(arena, &[
+            Value::Ref(RefId::new(FIBER_ROOT, held)),
+            Value::Ref(dead)
+        ]),
+        Err(Trap::UnknownObject { obj: dead.id() })
+    );
+    assert_eq!(objects.rc_at(held), Ok(1), "the insert released its edge");
+    assert_eq!(
+        objects.arena_len(arena),
+        Ok(0),
+        "the slot never took a span"
+    );
+}
+
+/// [`a_refused_list_store_releases_the_counts_the_span_already_took`]
+/// over the channel's deposit seam.
+#[test]
+fn a_refused_chan_deposit_releases_the_counts_the_span_already_took() {
+    let mut objects = Objects::new(FIBER_ROOT);
+    let held = objects.alloc_str("held".to_owned());
+    let chan = objects.alloc_chan(2);
+    let dead = dead_word(&mut objects);
+    assert_eq!(
+        objects.chan_deposit(
+            chan,
+            &[
+                Value::I64(1),
+                Value::Ref(RefId::new(FIBER_ROOT, held)),
+                Value::Ref(dead)
+            ],
+            None
+        ),
+        Err(Trap::UnknownObject { obj: dead.id() })
+    );
+    assert_eq!(objects.rc_at(held), Ok(1), "the deposit released its edge");
+    assert_eq!(objects.chan_pop(chan), Ok(None), "the buffer never took it");
+}
+

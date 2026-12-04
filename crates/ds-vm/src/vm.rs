@@ -555,6 +555,12 @@ pub struct Vm {
     /// of the dispatch loop alone, so every unbounded drive ignores it
     /// and its dispatch cost is unchanged.
     fuel: u64,
+    /// The budgeted drive's object-heap word cap (`0` disarms it) and the
+    /// materialized-word count its entry observed: the drive charges the
+    /// payload words the store allocates past that baseline, so the cap
+    /// bounds one drive's allocations rather than the store's life.
+    heap_cap: u64,
+    heap_base: u64,
     /// The fork-join worker pool opt-in: off by default — the sequential
     /// interlock drive is the backend — and when on, a
     /// `par_map` frame whose children hold routeable entry words —
@@ -873,6 +879,8 @@ impl Vm {
             fuel_tick: FUEL_QUANTA,
             samples: BTreeMap::new(),
             fuel: 0,
+            heap_cap: 0,
+            heap_base: 0,
             fork_pool: false,
             fork_pool_drives: 0,
             multithread_executor: false,
