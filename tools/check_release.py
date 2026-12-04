@@ -177,23 +177,24 @@ def parse_workflow(text: str):
     return value
 
 
+def _body(text: str, start: int) -> str:
+    """The manifest text from `start` up to the next table header."""
+    rest = text[start:]
+    end = re.search(r"^\[", rest, re.MULTILINE)
+    return rest[: end.start()] if end else rest
+
+
 def _table(text: str, header: str) -> str:
     """The lines of the TOML table `header`, up to the next table."""
     match = re.search(rf"^\[{re.escape(header)}\]\s*$", text, re.MULTILINE)
-    if match is None:
-        return ""
-    rest = text[match.end() :]
-    end = re.search(r"^\[", rest, re.MULTILINE)
-    return rest[: end.start()] if end else rest
+    return _body(text, match.end()) if match else ""
 
 
 def _tables(text: str, header: str) -> list[str]:
     """The lines of every repeated `[[header]]` table, in order."""
     bodies = []
     for match in re.finditer(rf"^\[\[{re.escape(header)}\]\]\s*$", text, re.MULTILINE):
-        rest = text[match.end() :]
-        end = re.search(r"^\[", rest, re.MULTILINE)
-        bodies.append(rest[: end.start()] if end else rest)
+        bodies.append(_body(text, match.end()))
     return bodies
 
 
@@ -242,14 +243,31 @@ def read_crates(root: Path) -> dict[str, Crate]:
     return crates
 
 
+# A target-gated table header: the gate spelling up to the last dot, the
+# table kind after it (`[target.'cfg(windows)'.dependencies]` and the
+# triple-spelling form both carry a `dependencies` kind).
+TARGET_TABLE = re.compile(r"^\[target\.(?P<target>[^\]]+)\]\s*$", re.MULTILINE)
+
+
 def _dep_names(text: str, headers: tuple[str, ...]) -> set[str]:
-    """The crate names a manifest's dependency tables spell."""
+    """The crate names a manifest's dependency tables spell, the
+    target-gated tables of the same kinds included: a row a single
+    platform builds still orders the publish and answers the
+    publishability check."""
     names = set()
+    for match in TARGET_TABLE.finditer(text):
+        gate, _, kind = match.group("target").rpartition(".")
+        if not gate or kind not in headers:
+            continue
+        for row in _body(text, match.end()).splitlines():
+            row_match = DEP_ROW.match(row.strip())
+            if row_match:
+                names.add(row_match.group("name"))
     for header in headers:
         for row in _table(text, header).splitlines():
-            match = DEP_ROW.match(row.strip())
-            if match:
-                names.add(match.group("name"))
+            row_match = DEP_ROW.match(row.strip())
+            if row_match:
+                names.add(row_match.group("name"))
     return names
 
 

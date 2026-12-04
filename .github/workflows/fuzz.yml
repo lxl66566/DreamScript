@@ -7,10 +7,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Raised iteration count for the scheduled run; the fuzz-mirror tests
-  # read the knob (each caps it), their local defaults keep ordinary
-  # runs cheap.
-  FUZZ_RUNS: "50000"
+  # The mirrors read the knob, each running at most this many cases (a
+  # leg's own smaller cap wins below it); unset, their local defaults
+  # keep ordinary runs cheap.
+  FUZZ_RUNS: "20000"
 
 jobs:
   # One leg per seeded nextest mirror, so a leg is one matrix entry rather

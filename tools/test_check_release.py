@@ -306,7 +306,50 @@ def test_publish_order(tmp: Path) -> None:
     assert problems == [], problems
     assert order == ["one", "two"], order
     assert dev == ["one", "two"], dev
-    print("ok: a cycle, an unpublished dependency, and a dev-only cycle are told apart")
+
+    # A target-gated dependency row joins the graph: it orders the
+    # publish and the publishability check reads it, and a gated
+    # dev-dependencies row stays a dev edge.
+    root = tree(tmp / "gated")
+    rewrite(root, "crates/two/Cargo.toml", 'one = { path = "../one" }\n', "")
+    rewrite(
+        root,
+        "crates/one/Cargo.toml",
+        'path = "src/main.rs"',
+        'path = "src/main.rs"\n\n[target.\'cfg(windows)\'.dependencies]\ntwo = { path = "../two" }',
+    )
+    crates = cr.read_crates(root)
+    assert cr.publish_order(crates, cr._graph(crates, dev=False)) == ["two", "one"], crates
+    problems, order, _ = cr.publish_problems(crates)
+    assert problems == [], problems
+    assert order == ["two", "one"], order
+
+    root = tree(tmp / "gated-dev")
+    rewrite(
+        root,
+        "crates/one/Cargo.toml",
+        'path = "src/main.rs"',
+        'path = "src/main.rs"\n\n[target.\'cfg(windows)\'.dev-dependencies]\ntwo = { path = "../two" }',
+    )
+    crates = cr.read_crates(root)
+    assert "two" not in crates["one"].deps, crates["one"].deps
+    assert "two" in crates["one"].dev_deps, crates["one"].dev_deps
+
+    root = tree(tmp / "gated-unpublished")
+    rewrite(root, "crates/two/Cargo.toml", 'one = { path = "../one" }\n', "")
+    rewrite(root, "crates/two/Cargo.toml", 'name = "two"', 'name = "two"\npublish = false')
+    rewrite(
+        root,
+        "crates/one/Cargo.toml",
+        'path = "src/main.rs"',
+        'path = "src/main.rs"\n\n[target.\'cfg(windows)\'.dependencies]\ntwo = { path = "../two" }',
+    )
+    problems, _, _ = cr.publish_problems(cr.read_crates(root))
+    assert any(
+        "crates/one is publishable but depends on two, which sets publish = false" in line
+        for line in problems
+    ), problems
+    print("ok: a cycle, an unpublished dependency, a dev-only cycle, and target-gated rows are told apart")
 
 
 def test_extension(tmp: Path) -> None:

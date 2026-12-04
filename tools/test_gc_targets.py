@@ -27,6 +27,9 @@ DAY = 86400.0
 
 
 def make_unit(build: Path, pkg: str, name: str, age_days: float) -> Path:
+    # every fabricated profile root carries cargo's .cargo-lock marker
+    build.mkdir(parents=True, exist_ok=True)
+    (build.parent / ".cargo-lock").write_bytes(b"")
     unit = build / pkg / name
     (unit / "fingerprint").mkdir(parents=True, exist_ok=True)
     (unit / "fingerprint" / "f").write_bytes(b"abc")
@@ -205,6 +208,25 @@ def test_linked_profile(tmp: Path) -> None:
     print("ok: a linked profile's build tree stays unentered")
 
 
+def test_non_profile_build_dir(tmp: Path) -> None:
+    """A directory with a build child but no .cargo-lock is not a profile
+    and is never swept."""
+    target = tmp / "lane" / "target"
+    make_unit(target / "debug" / "build", "pkg-a", "0000old", 10.0)
+    stray = target / "stray"
+    (stray / "build" / "pkg-x" / "0000old" / "fingerprint").mkdir(parents=True)
+    stale = stray / "build" / "pkg-x" / "0000old" / "fingerprint" / "f"
+    stale.write_bytes(b"abc")
+    when = time.time() - 10.0 * DAY
+    os.utime(stray / "build" / "pkg-x" / "0000old" / "fingerprint", (when, when))
+    rc, out = run_quiet(["--apply", str(target)])
+    assert rc == 0, (rc, out)
+    assert "deleted 1 unit dirs" in out, out
+    assert not (target / "debug" / "build" / "pkg-a" / "0000old").exists()
+    assert (stray / "build" / "pkg-x" / "0000old" / "fingerprint" / "f").is_file()
+    print("ok: a non-profile directory with a build child is not swept")
+
+
 def main() -> None:
     gc._configure_streams()
     for test in (
@@ -216,6 +238,7 @@ def main() -> None:
         test_bad_target,
         test_profile_trees,
         test_linked_profile,
+        test_non_profile_build_dir,
     ):
         with tempfile.TemporaryDirectory(prefix="gc_targets_selftest_") as td:
             test(Path(td))

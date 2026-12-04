@@ -8,7 +8,9 @@ directory mtime is older than a cutoff (default 7 days) and deletes them. The
 fingerprint lives inside the unit directory, so a deletion can only force a
 rebuild of that unit, never a wrong build. Every profile directory carrying a
 build tree is swept (debug, release, bench, and any other profile), since a
-build script's host units and a release or bench build age the same way.
+build script's host units and a release or bench build age the same way; a
+profile is recognized by cargo's own `.cargo-lock` beside the build tree, so a
+stray directory with a build child stays untouched.
 
 Usage:
   python tools/gc_targets.py [--days N] [--apply] [--incremental] TARGET [TARGET ...]
@@ -184,7 +186,8 @@ def _within(root: Path, path: Path) -> bool:
 
 
 def _profile_dirs(root: Path, report: TargetReport) -> list:
-    """Every profile directory under root that carries a build tree."""
+    """Every profile directory under root that carries a build tree and
+    cargo's own .cargo-lock marker."""
     profiles = []
     try:
         with os.scandir(root) as it:
@@ -198,6 +201,11 @@ def _profile_dirs(root: Path, report: TargetReport) -> list:
             continue
         build_st = _lstat(Path(entry.path) / "build")
         if build_st is None or not stat_mod.S_ISDIR(build_st.st_mode) or _stat_is_link(build_st):
+            continue
+        # a cargo profile root always carries cargo's own directory lock;
+        # without it a directory with a build child is not cargo's and is
+        # never swept
+        if _lstat(Path(entry.path) / ".cargo-lock") is None:
             continue
         profiles.append(Path(entry.path))
     return profiles
