@@ -10,8 +10,10 @@
 //! checked-API convention): `substring` answers the slice between the
 //! two positions when `0 <= start <= end` holds inside the string's
 //! char count, `char_at` the char at an in-range position, and every
-//! out-of-range request answers the [`PLATFORM_NONE`] member with the
-//! rejected index as the payload — never clamping, never a trap.
+//! out-of-range request answers the [`PLATFORM_NONE`] member — never
+//! clamping, never a trap. The miss payload names the requested
+//! `start` (the one word a caller can act on), whatever bound refused;
+//! `char_at`'s names the rejected index.
 //!
 //! `concat` is the callable face of the `STRCAT` uop: interpolation
 //! chains emit STRCAT directly, while both call spellings (`a.concat(b)`
@@ -191,10 +193,14 @@ pub(super) fn parse_float_fn(
     })
 }
 
-/// The position a float reader gives up at: the first char the decimal
-/// grammar refuses (sign, mantissa digits with one dot, exponent), or
-/// the text's end when the shape held but the value did not. The
-/// non-decimal spellings (`inf`, `nan`) scan as their word prefixes.
+/// The position a float reader gives up at, a char index like every
+/// other string position: the first char the decimal grammar refuses
+/// (sign, mantissa digits with one dot, exponent), or the text's end
+/// when the shape held but the value did not. The non-decimal spellings
+/// (`inf`, `nan`) scan as their word prefixes, the longest spelling
+/// first, so the position names the char past the whole word — a char
+/// index even over multi-byte text behind it, since the scan only ever
+/// consumes ASCII.
 pub(super) fn float_stop(text: &str) -> i64 {
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -202,9 +208,11 @@ pub(super) fn float_stop(text: &str) -> i64 {
         i += 1;
     }
     let lower: Vec<u8> = text.to_ascii_lowercase().as_bytes()[i..].to_vec();
-    for word in [b"inf".as_slice(), b"infinity".as_slice(), b"nan".as_slice()] {
+    for word in [b"infinity".as_slice(), b"inf".as_slice(), b"nan".as_slice()] {
         if lower.len() >= word.len() && &lower[..word.len()] == word {
-            return i64::try_from(text.len()).expect("the index fits i64");
+            // the sign and the word are ASCII, so the word's byte length
+            // is its char length
+            return i64::try_from(i + word.len()).expect("the index fits i64");
         }
     }
     // where the mantissa's first digit was required: a text with no
@@ -518,7 +526,7 @@ pub(super) fn utf8_decode_fn(
 }
 
 /// How `split` cuts the subject and `join` renders around it. The
-/// surface separator is a `char` (one scalar value), and an empty string
+/// surface separator is the `char | string` union, and an empty string
 /// one splits per character rather than trap.
 pub(super) enum SplitSep {
     /// An empty separator: one part per character. The empty spelling
@@ -632,8 +640,8 @@ pub(super) fn char_at_fn(
     let id = ref_arg(args, 0)?;
     let index = i64_arg(args, 1)?;
     // the checked char read in `list_get`'s span shape: an in-range index
-    // answers the one-scalar char word (the hit payload a one-char
-    // string Ref rides, exactly the word `char_of` mints), either side
+    // answers the one-scalar char word (the hit payload the code point in
+    // the integer slot, exactly the word `char_of` mints), either side
     // out of range the `none` member with the rejected index — never a
     // trap
     let n = heaps.char_count(id)?;
@@ -645,6 +653,8 @@ pub(super) fn char_at_fn(
     }
     let i = usize::try_from(index).expect("in-range index fits usize");
     let (begin, stop) = heaps.char_byte_range(id, i, i + 1)?;
+    // the range is exactly one scalar's bytes, so the map serves a whole
+    // code point here
     let code = heaps.str_at(id)?[begin..stop]
         .chars()
         .next()

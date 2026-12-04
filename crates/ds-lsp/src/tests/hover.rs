@@ -390,3 +390,55 @@ fn the_hovered_documents_own_import_binds_the_linked_name() {
         answer.contents
     );
 }
+
+/// A hover answers the edited package's model, never the pre-edit one:
+/// the declaration tier reads the link pass stamped at the engine
+/// revision, so a sibling member's save re-keys it.
+#[test]
+fn hover_answers_the_edited_model() {
+    let mut session = Session::new();
+    open(
+        &mut session,
+        "lib.ds",
+        "/// Old.\npub fn twice(x: int) -> int { x + x }\n",
+    );
+    let user = open(&mut session, "main.ds", "const four: int = twice(2)\n");
+    // `twice` sits at chars 18..23; the cursor lands on its `i`.
+    let answer = session
+        .hover(&doc_path("main.ds"), user, 0, 20)
+        .expect("the pass runs")
+        .expect("the call covers the position");
+    assert!(answer.contents.contains("Old."), "{}", answer.contents);
+    assert!(
+        answer.contents.contains("fn twice(x: int) -> int"),
+        "{}",
+        answer.contents
+    );
+    // The same package's sibling member is edited: the signature and
+    // the doc run both move.
+    session
+        .set(
+            &doc_path("lib.ds"),
+            "/// New.\npub fn twice(x: string) -> int { 0 }\n",
+        )
+        .expect("the edit runs");
+    let answer = session
+        .hover(&doc_path("main.ds"), user, 0, 20)
+        .expect("the pass runs")
+        .expect("the call still covers the position");
+    assert!(
+        answer.contents.contains("fn twice(x: string) -> int"),
+        "the edited signature answers: {}",
+        answer.contents
+    );
+    assert!(
+        answer.contents.contains("New."),
+        "the edited doc run answers: {}",
+        answer.contents
+    );
+    assert!(
+        !answer.contents.contains("Old."),
+        "the pre-edit doc run never answers: {}",
+        answer.contents
+    );
+}

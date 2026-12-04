@@ -1032,6 +1032,390 @@ mod tests {
         }
     }
 
+    /// The parts of a list-object answer word, read out after the list
+    /// borrow ends.
+    fn text_parts(heaps: &mut Heaps, list: Value) -> Vec<String> {
+        let Value::Ref(list) = list else {
+            panic!("a list ref, got {list:?}")
+        };
+        let (elems, stride) = heaps.list_at(list).expect("a list word");
+        assert!(stride <= 1, "one word per string element, {stride} given");
+        let elems = elems.to_vec();
+        elems
+            .iter()
+            .map(|elem| match elem {
+                Value::Ref(id) => heaps.str_at(*id).expect("a string element").to_owned(),
+                other => panic!("string elements, got {other:?}"),
+            })
+            .collect()
+    }
+
+    /// The search family indexes unicode scalars, never bytes: `index_of`
+    /// answers the char count of the text ahead of the hit, so its answer
+    /// composes with the char-indexed `substring`/`char_at` directly, and
+    /// `replace` swaps every non-overlapping occurrence in one
+    /// left-to-right pass (the inserted text never re-scanned).
+    #[test]
+    fn the_search_family_counts_scalars_never_bytes() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        for (haystack, needle, hit, at, replaced) in [
+            // a two-byte scalar ahead of the hit shifts the answer off
+            // the byte offset
+            ("héllo", "l", true, Some(2_i64), "héXXo"),
+            ("héllo", "é", true, Some(1), "hXllo"),
+            ("漢字語言夢", "語", true, Some(2), "漢字X言夢"),
+            ("a👍b🚀", "🚀", true, Some(3), "a👍bX"),
+            // a multi-byte needle of two scalars
+            ("a👍b🚀", "👍b", true, Some(1), "aX🚀"),
+            // non-overlapping, left to right
+            ("aaa", "aa", true, Some(0), "Xa"),
+            ("banana", "na", true, Some(2), "baXX"),
+            // the empty needle always occurs at 0 and inserts at every
+            // char boundary
+            ("abc", "", true, Some(0), "XaXbXcX"),
+            ("abc", "z", false, None, "abc"),
+        ] {
+            let hay = heaps.new_intern(haystack);
+            let needle = heaps.new_intern(needle);
+            assert_eq!(
+                contains_fn(&mut heaps, &mut out, &[hay, needle]),
+                Ok(NativeResult::Word(Value::Bool(hit))),
+                "contains {haystack:?} {needle:?}"
+            );
+            let want = match at {
+                Some(index) => NativeResult::Tag {
+                    tag: PLATFORM_IO_OK,
+                    payload: Value::I64(index),
+                },
+                None => NativeResult::Tag {
+                    tag: PLATFORM_NONE,
+                    payload: Value::I64(0),
+                },
+            };
+            assert_eq!(
+                index_of_fn(&mut heaps, &mut out, &[hay, needle]),
+                Ok(want),
+                "index_of {haystack:?} {needle:?}"
+            );
+            let with = heaps.new_intern("X");
+            let Value::Ref(swapped) = replace_fn(&mut heaps, &mut out, &[hay, needle, with])
+                .expect("the swap runs")
+                .word()
+                .expect("a single word")
+            else {
+                panic!("a string ref")
+            };
+            assert_eq!(
+                heaps.str_at(swapped),
+                Ok(replaced),
+                "replace {haystack:?} {needle:?}"
+            );
+        }
+    }
+
+    /// `split` cuts on char-validated boundaries for both separator
+    /// widths: a multi-byte char, a one-scalar string (the narrowing
+    /// arm), a multi-scalar multi-byte text, and the empty separator,
+    /// which answers one part per scalar.
+    #[test]
+    fn split_cuts_every_separator_on_char_boundaries() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        // the separator union's staged span: the tag word beside one region
+        // word per member kind, the text member's `Ref` beside the char
+        // member's code point, then the char member's own tag id
+        let text_member = Value::Tag(0);
+        let char_member = Value::Tag(1);
+        let char_tag = Value::I64(1);
+        let dead_word = heaps.new_intern("");
+        let parts = |heaps: &mut Heaps, out: &mut OutputSink, args: &[Value; 5]| {
+            let answer = split_fn(heaps, out, args)
+                .expect("split runs")
+                .word()
+                .expect("a single word");
+            text_parts(heaps, answer)
+        };
+        for (subject, sep, want) in [
+            ("héllo", "é", vec!["h", "llo"]),
+            ("漢字語言", "語", vec!["漢字", "言"]),
+            ("a👍b", "👍", vec!["a", "b"]),
+            ("a💥💥b", "💥💥", vec!["a", "b"]),
+            ("aaa", "aa", vec!["", "a"]),
+            ("abc", "z", vec!["abc"]),
+            ("hé", "", vec!["h", "é"]),
+            ("", "", Vec::<&str>::new()),
+        ] {
+            let text = heaps.new_intern(subject);
+            let sep_word = heaps.new_intern(sep);
+            let args = [text, text_member, sep_word, Value::I64(0), char_tag];
+            assert_eq!(
+                parts(&mut heaps, &mut out, &args),
+                want,
+                "split {subject:?} on {sep:?}"
+            );
+        }
+        for (subject, sep, want) in [
+            ("a→b→c", '→', vec!["a", "b", "c"]),
+            ("a👍b👍c", '👍', vec!["a", "b", "c"]),
+            ("alpha;beta", ';', vec!["alpha", "beta"]),
+            ("abc", 'X', vec!["abc"]),
+            // a separator that never occurs leaves the whole subject as
+            // the one part, the empty subject's own empty part included
+            ("", ';', vec![""]),
+        ] {
+            let text = heaps.new_intern(subject);
+            let code = Value::I64(i64::from(u32::from(sep)));
+            let args = [text, char_member, code, dead_word, char_tag];
+            assert_eq!(
+                parts(&mut heaps, &mut out, &args),
+                want,
+                "split {subject:?} on {sep:?}"
+            );
+        }
+    }
+
+    /// A char read is one unicode scalar, never a grapheme cluster: a base
+    /// letter and its combining mark are two positions, so a slice between
+    /// them answers the bare base and the caller composes the cluster, and
+    /// the ZWJ family counts its scalars. `char_of` refuses the surrogate
+    /// range and every code past the scalar range by name of the rejected
+    /// word, `code_of` reads the word straight back.
+    #[test]
+    fn the_char_reads_stay_unicode_scalars() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let read = |heaps: &mut Heaps, text: Value, index: i64| {
+            char_at_fn(heaps, &mut OutputSink::captured(), &[
+                text,
+                Value::I64(index),
+            ])
+            .expect("the char read runs")
+        };
+        let mark = heaps.new_intern("e\u{301}");
+        assert_eq!(
+            read(&mut heaps, mark, 0),
+            NativeResult::Tag {
+                tag: PLATFORM_IO_OK,
+                payload: Value::I64(0x65),
+            },
+            "the base letter alone"
+        );
+        assert_eq!(
+            read(&mut heaps, mark, 1),
+            NativeResult::Tag {
+                tag: PLATFORM_IO_OK,
+                payload: Value::I64(0x301),
+            },
+            "the combining mark is its own position"
+        );
+        assert_eq!(read(&mut heaps, mark, 2), NativeResult::Tag {
+            tag: PLATFORM_NONE,
+            payload: Value::I64(2),
+        });
+        // a slice between the base and its mark cannot split a code point
+        // and carries no cluster
+        let NativeResult::Tag { tag, payload } =
+            substring_fn(&mut heaps, &mut out, &[mark, Value::I64(0), Value::I64(1)])
+                .expect("the slice runs")
+        else {
+            panic!("the ok/none span")
+        };
+        let Value::Ref(sliced) = payload else {
+            panic!("a string ref")
+        };
+        assert_eq!(tag, PLATFORM_IO_OK);
+        assert_eq!(heaps.str_at(sliced), Ok("e"));
+        // the ZWJ family: three emoji and two joiners, five scalars
+        let family = heaps.new_intern("👨\u{200d}👩\u{200d}👧");
+        let Value::Ref(family_id) = family else {
+            panic!("an interned word")
+        };
+        assert_eq!(heaps.char_count(family_id), Ok(5));
+        assert_eq!(
+            read(&mut heaps, family, 1),
+            NativeResult::Tag {
+                tag: PLATFORM_IO_OK,
+                payload: Value::I64(0x200d),
+            },
+            "the joiner is a position of its own"
+        );
+        // the codepoint reader's range: the surrogate block and every
+        // code past the scalar range answer none with the rejected code
+        for code in [0xd800_i64, 0x0011_0000, -1] {
+            assert_eq!(
+                char_of_fn(&mut heaps, &mut out, &[Value::I64(code)]),
+                Ok(NativeResult::Tag {
+                    tag: PLATFORM_NONE,
+                    payload: Value::I64(code),
+                }),
+                "char_of({code:#x})"
+            );
+        }
+        for code in [0_i64, 0x301, 0x1f680] {
+            assert_eq!(
+                char_of_fn(&mut heaps, &mut out, &[Value::I64(code)]),
+                Ok(NativeResult::Tag {
+                    tag: PLATFORM_IO_OK,
+                    payload: Value::I64(code),
+                }),
+                "char_of({code:#x})"
+            );
+            assert_eq!(
+                code_of_fn(&mut heaps, &mut out, &[Value::I64(code)]),
+                Ok(NativeResult::Word(Value::I64(code)))
+            );
+        }
+    }
+
+    /// The bytes bridge validates on the way back: a lone continuation
+    /// byte and a truncated scalar answer the `utf8_err` tag with a
+    /// message word, never a mangled string, and every well-formed
+    /// payload decodes.
+    #[test]
+    fn the_utf8_decode_refuses_every_truncated_scalar() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let text = heaps.new_intern("héllo");
+        let Value::Ref(encoded) = utf8_encode_fn(&mut heaps, &mut out, &[text])
+            .expect("the encode runs")
+            .word()
+            .expect("a single word")
+        else {
+            panic!("a bytes ref")
+        };
+        // the payload is the text's own UTF-8 bytes, the two-byte scalar
+        // verbatim
+        assert_eq!(
+            heaps.bytes_at(encoded),
+            Ok([b'h', 0xc3, 0xa9, b'l', b'l', b'o'].as_slice())
+        );
+        for (payload, accepted) in [
+            (vec![0x80], false),                  // a lone continuation byte
+            (vec![0xc3], false),                  // a truncated lead byte
+            (vec![0xf0, 0x9f, 0x91], false),      // a truncated four-byte scalar
+            (vec![0xc3, 0xa9], true),             // one two-byte scalar
+            (vec![0xf0, 0x9f, 0x91, 0x80], true), // one four-byte scalar
+            (Vec::new(), true),                   // the empty payload
+        ] {
+            let bytes = heaps.new_bytes(payload.into_boxed_slice());
+            let NativeResult::Tag { tag, payload } =
+                utf8_decode_fn(&mut heaps, &mut out, &[bytes]).expect("the bridge runs")
+            else {
+                panic!("the ok/none span")
+            };
+            assert_eq!(
+                tag,
+                if accepted { PLATFORM_IO_OK } else { PLATFORM_UTF8_ERR }
+            );
+            // both arms carry a counted string word: the hit the minted
+            // text, the refusal its message
+            assert!(matches!(payload, Value::Ref(_)), "a string word either way");
+        }
+    }
+
+    /// The case pair follows the full Unicode mappings, so a case change
+    /// can move the char count of its answer: a sharp s uppercases to two
+    /// scalars, a final sigma lowercases as one, and a dotted capital i
+    /// lowercases to a base letter plus its combining mark.
+    #[test]
+    fn case_conversion_follows_the_full_unicode_mappings() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let sharp = heaps.new_intern("ß");
+        let Value::Ref(upper) = to_upper_fn(&mut heaps, &mut out, &[sharp])
+            .expect("the case change runs")
+            .word()
+            .expect("a single word")
+        else {
+            panic!("a string ref")
+        };
+        assert_eq!(heaps.str_at(upper), Ok("SS"));
+        assert_eq!(heaps.char_count(upper), Ok(2), "the case change grew");
+        let sigma = heaps.new_intern("ΟΣ");
+        let Value::Ref(lower) = to_lower_fn(&mut heaps, &mut out, &[sigma])
+            .expect("the case change runs")
+            .word()
+            .expect("a single word")
+        else {
+            panic!("a string ref")
+        };
+        assert_eq!(heaps.str_at(lower), Ok("ος"), "the final sigma mapping");
+        let dotted = heaps.new_intern("İ");
+        let Value::Ref(lowered) = to_lower_fn(&mut heaps, &mut out, &[dotted])
+            .expect("the case change runs")
+            .word()
+            .expect("a single word")
+        else {
+            panic!("a string ref")
+        };
+        assert_eq!(heaps.str_at(lowered), Ok("i\u{307}"));
+        assert_eq!(heaps.char_count(lowered), Ok(2), "the case change split");
+    }
+
+    /// A parse's failure position is a char index, so it composes with the
+    /// char-indexed read: the reader gives up on the first scalar the
+    /// grammar refuses (the text's end when the shape held and the value
+    /// did not), and multi-byte text behind the failure never shifts the
+    /// answer the way a byte offset would.
+    #[test]
+    fn the_parse_positions_are_char_indexes() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        // (text, the rejected scalar the position names, read as a float)
+        for (text, rejected, float) in [
+            ("12x", 'x', false),
+            ("é12", 'é', false),
+            ("12é", 'é', false),
+            // a broken digit after a two-byte scalar keeps the byte walk
+            // and the char count apart
+            ("12.5é", 'é', true),
+            // the non-decimal spellings: the position sits past the whole
+            // word, multi-byte text behind it included
+            ("nané", 'é', true),
+            ("INFINITY1", '1', true),
+            ("-infx", 'x', true),
+        ] {
+            let word = heaps.new_intern(text);
+            let read = if float { parse_float_fn } else { parse_int_fn };
+            let NativeResult::Tag { tag, payload } =
+                read(&mut heaps, &mut out, &[word]).expect("the reader runs")
+            else {
+                panic!("the fallible span")
+            };
+            assert_eq!(tag, PLATFORM_PARSE_ERR, "{text:?} refuses");
+            let Value::I64(pos) = payload else {
+                panic!("the position word")
+            };
+            assert_eq!(
+                char_at_fn(&mut heaps, &mut out, &[word, Value::I64(pos)]),
+                Ok(NativeResult::Tag {
+                    tag: PLATFORM_IO_OK,
+                    payload: Value::I64(i64::from(u32::from(rejected))),
+                }),
+                "{text:?} names the char at {pos}"
+            );
+        }
+    }
+
     /// The float math family answers IEEE over the f64 word and stays
     /// total: a negative `sqrt`, a NaN propagation, and a negative base
     /// to a non-integer exponent all answer NaN, never a trap; `floor`/

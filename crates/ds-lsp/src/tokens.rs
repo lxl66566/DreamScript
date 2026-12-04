@@ -412,11 +412,17 @@ impl Walker<'_> {
 
     /// One identifier use in type position: the in-scope type variables
     /// (and a bound `Self`) answer as type parameters ahead of the type
-    /// namespace; the universe builtins (`none`) answer nothing.
+    /// and case namespaces (a bare case label is a legal type-directed
+    /// spelling in `is` tests, arms, and annotations); the universe
+    /// builtins (`none`) answer nothing.
     fn type_use(&mut self, ident: &Ident, scopes: &TypeScopes) {
         let tok = if scopes.binds(&ident.name) {
             Tok::TypeParam
-        } else if let Some(id) = self.package.lookup_type(&ident.name) {
+        } else if let Some(id) = self
+            .package
+            .lookup_type_in(self.file, &ident.name)
+            .or_else(|| self.package.lookup_case_in(self.file, &ident.name))
+        {
             self.def_tok(id, false).0
         } else {
             return;
@@ -804,12 +810,21 @@ impl Visit for Walker<'_> {
     /// One type expression's own surface.
     fn at_type(&mut self, ty: &Type, scopes: &TypeScopes) {
         match ty {
-            Type::Path { path, .. } => {
-                // Multi-segment type paths are module paths the resolver
-                // refuses; only the single form resolves.
-                if path.segments.len() == 1 {
-                    self.type_use(&path.segments[0], scopes);
-                }
+            Type::Path { path, .. } => match path.segments.as_slice() {
+                [only] => self.type_use(only, scopes),
+                // A qualified case reference (`enm::case`): the head
+                // names the enum, the tail its case.
+                [head, tail] => {
+                    if let Some(id) = self.package.lookup_type_in(self.file, &head.name) {
+                        self.push(head.span, self.def_tok(id, false).0, 0);
+                    }
+                    if let Some(id) = self.package.lookup_case_in(self.file, &tail.name) {
+                        self.push(tail.span, self.def_tok(id, false).0, 0);
+                    }
+                },
+                // Every other multi-segment spelling is a module path
+                // the resolver refuses.
+                _ => {},
             },
             Type::Optional { span, inner, .. } => {
                 self.between(inner.span().end, span.end, "?", Tok::Operator);

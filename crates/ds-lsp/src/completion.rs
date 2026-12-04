@@ -37,7 +37,7 @@
 use ds_check::{Analyzed, DefKind, MethodOwner, Package, ScopeEntry, ScopeKind, Val};
 use ds_diag::{FileId, Span};
 use ds_parse::{Ast, Expr, ItemKind, StructMember, TraitMember, Type};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tower_lsp::lsp_types as lsp;
 
 use crate::{
@@ -468,8 +468,23 @@ pub(crate) fn members(analyzed: &Analyzed, recv: Val) -> Vec<lsp::CompletionItem
         }
     };
     // The declaring def of every member atom: nominal atoms map directly,
-    // applications through their constructor. The def names key the
-    // inherent and UFCS tiers; the shapes key the fields and cases.
+    // applications through their constructor, and a case atom through its
+    // enum (the nominal enum's name denotes its case atoms, so a receiver
+    // spells those and no head atom). The def names key the inherent and
+    // UFCS tiers; the shapes key the fields and cases.
+    let mut enum_owners: FxHashMap<ds_check::TypeId, ds_check::DefId> = FxHashMap::default();
+    for (raw, def) in package.defs().enumerate() {
+        if def.kind != DefKind::Enum {
+            continue;
+        }
+        let Ok(id) = u32::try_from(raw) else {
+            break;
+        };
+        let id = ds_check::DefId::from_raw(id);
+        for atom in decls.enum_case_atoms(package, id).unwrap_or_default() {
+            enum_owners.entry(atom).or_insert(id);
+        }
+    }
     let mut owner_names: Vec<&str> = Vec::new();
     for &atom in universe.members(recv.ty) {
         let Ok(decl) = universe.atom_decl(atom) else {
@@ -496,6 +511,15 @@ pub(crate) fn members(analyzed: &Analyzed, recv: Val) -> Vec<lsp::CompletionItem
                     for (name, ..) in &shape.cases {
                         push(name, lsp::CompletionItemKind::ENUM_MEMBER);
                     }
+                }
+            },
+            // A case atom names its enum's case; the enum head keys the
+            // inherent and UFCS tiers for the receiver.
+            DefKind::Case => {
+                push(&owner.name, lsp::CompletionItemKind::ENUM_MEMBER);
+                if let Some(enum_def) = enum_owners.get(&atom) {
+                    owner_names.push(package.def(*enum_def).name.as_str());
+                    continue;
                 }
             },
             // Tags carry no shape; traits and aliases are not receivers.

@@ -737,3 +737,78 @@ fn a_comment_line_keeps_the_scope_answer() {
         "the served export never leaks into a comment's answer: {labels:?}"
     );
 }
+
+/// A nominal enum receiver answers its enum's cases: the written name
+/// denotes the case atoms, so the case defs map back to their enum head
+/// for the inherent tier. A union of enums answers both case sets.
+#[test]
+fn completion_answers_the_cases_of_an_enum_union() {
+    let mut session = Session::new();
+    let file = open(
+        &mut session,
+        "a.ds",
+        concat!(
+            "enum color { red, green }\n",
+            "enum tone { loud, quiet }\n",
+            "impl tone {\n",
+            "  fn volume(self) -> int { 1 }\n",
+            "}\n",
+            "fn f(x: color | tone) -> int {\n",
+            "  const r = x.loud\n",
+            "  0\n",
+            "}\n",
+        ),
+    );
+    // The cursor sits between the dot and the member of `x.loud`.
+    let items = session.completion(file, 6, 14).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    let idx = |name: &str| {
+        labels
+            .iter()
+            .position(|got| *got == name)
+            .unwrap_or_else(|| panic!("`{name}` answers: {labels:?}"))
+    };
+    let case = lsp::CompletionItemKind::ENUM_MEMBER;
+    for name in ["red", "green", "loud", "quiet"] {
+        assert_eq!(items[idx(name)].kind, Some(case), "{items:?}");
+    }
+    assert!(idx("red") < idx("green"), "declaration order: {labels:?}");
+    assert!(idx("green") < idx("loud"), "atom order: {labels:?}");
+    // The head keys the inherent tier: the enum's own impl member rides
+    // the receiver.
+    assert_eq!(
+        items[idx("volume")].kind,
+        Some(lsp::CompletionItemKind::METHOD),
+        "{items:?}"
+    );
+}
+
+/// A member answer reads the edited declaration: the checked tables the
+/// slice rides carry the engine revision, so a save re-keys them.
+#[test]
+fn completion_answers_the_edited_member_rows() {
+    let mut session = Session::new();
+    let file = open(
+        &mut session,
+        "a.ds",
+        "struct point { x: int }\nfn f(p: point) -> int {\n  p.x\n}\n",
+    );
+    let labels = |session: &mut Session| -> Vec<String> {
+        session
+            .completion(file, 2, 4)
+            .expect("the pass runs")
+            .into_iter()
+            .map(|item| item.label)
+            .collect()
+    };
+    let before = labels(&mut session);
+    assert_eq!(before, ["x", "f"], "the pre-edit rows: {before:?}");
+    session
+        .set(
+            &doc_path("a.ds"),
+            "struct point { x: int, y: int }\nfn f(p: point) -> int {\n  p.y\n}\n",
+        )
+        .expect("the edit runs");
+    let after = labels(&mut session);
+    assert_eq!(after, ["x", "y", "f"], "the edited rows: {after:?}");
+}

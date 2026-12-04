@@ -310,3 +310,33 @@ fn semantic_tokens_answer_from_the_revision_cache() {
         "the unchanged document still answers its stream"
     );
 }
+
+/// A case label in a type position colors as the enum member it names:
+/// the bare `is` spelling through the case namespace, a qualified
+/// reference through its enum head and case label alike.
+#[test]
+fn semantic_tokens_color_case_labels_in_type_positions() {
+    use tokens::Tok as T;
+
+    let mut session = Session::new();
+    let source = concat!(
+        "enum tone { loud, quiet }\n",
+        "fn bare(v: tone) -> int {\n  if v is loud { 1 } else { 0 }\n}\n",
+        "fn qualified(v: tone) -> int {\n  if v is tone::quiet { 1 } else { 0 }\n}\n",
+    );
+    let file = open(&mut session, "a.ds", source);
+    let data = session.semantic_tokens(file).expect("the pass runs");
+    let got = decode_tokens(source, &data);
+    let count = |text: &str, tok: tokens::Tok| {
+        got.iter()
+            .filter(|(got, ty, _)| got == text && *ty == tok.index())
+            .count()
+    };
+    // Each case label spells its declaration and its type use — the
+    // bare `is` test and the qualified reference alike.
+    assert_eq!(count("loud", T::EnumMember), 2, "{got:?}");
+    assert_eq!(count("quiet", T::EnumMember), 2, "{got:?}");
+    // `tone` spells the enum declaration and three type uses (the two
+    // parameter annotations and the qualified head).
+    assert_eq!(count("tone", T::Enum), 4, "{got:?}");
+}
