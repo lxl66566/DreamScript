@@ -4,7 +4,9 @@
 //! parameter word kinds, staging disciplines, and result shapes the VM installs from. This module
 //! re-exports them and adds the one thing a row cannot say, because it is a fact of the source
 //! surface rather than of the call: the failure classes' ambient spelling — the member name each
-//! class tag lands on, and the prefix an unhandled failure prints.
+//! class tag lands on, and the prefix an unhandled failure prints — and the ambient members'
+//! routing table, the `(target, member) -> native` mapping the bodiless member calls lower
+//! through and the comptime fence's member door admits from.
 
 pub(crate) use ds_abi::native::{
     BUILTIN_MODULE as BUILTIN_MODULE_NAME, COMPTIME_MODULE as COMPTIME_MODULE_NAME,
@@ -13,113 +15,135 @@ pub(crate) use ds_abi::native::{
     STD_PLATFORM_NAME as DEFAULT_PLATFORM_NAME, lookup, lookup_generic,
 };
 
-/// Whether an inherent member of a builtin face routes to its native
-/// seam (the bodiless ambient collection spellings the lowering serves
-/// through the free natives those members moved onto, each addressed
-/// through the ambient's own extern bind), answering the seam's native name.
-/// The authoritative table lives in `func::calls::evidence`'s
-/// `AMBIENT_MEMBER_SEAMS` (the lowering's own routing, with the window and
-/// element-first staging marks beside each row); this mirror serves the
-/// comptime fence's member door, which must admit exactly the members
-/// that lowering would serve. Drift fails visibly in both directions —
-/// the fence refusing a member the seam serves, or the belt refusing
-/// one the fence admitted — so an edit here must land beside an edit
-/// there, and the unit test beside the routing table pins the two
-/// tables' agreement.
-pub(crate) const MEMBER_SEAMS: &[(&str, &str, &str)] = &[
-    ("list", "get", "list_get"),
-    ("list", "contains", "list_contains"),
-    ("list", "set", "list_set"),
-    ("list", "push", "list_push"),
-    ("list", "insert", "list_insert"),
-    ("list", "remove", "list_remove"),
-    ("list", "clear", "list_clear"),
-    ("list", "concat", "list_concat"),
-    ("map", "get", "map_get"),
-    ("map", "set", "map_set"),
-    ("map", "remove", "map_remove"),
-    ("map", "contains", "map_contains"),
-    ("map", "entries", "map_entries"),
-    ("chan", "send", "chan_send"),
-    ("chan", "recv", "chan_recv"),
-    ("chan", "send_deadline", "chan_send_deadline"),
-    ("chan", "recv_deadline", "chan_recv_deadline"),
-    ("arena", "insert", "arena_insert"),
-    ("arena", "remove", "arena_remove"),
-    ("arena", "at", "arena_at"),
-    ("arena", "ref", "arena_ref"),
-    ("ref", "deref", "ref_deref"),
-    ("box", "get", "box_get"),
-    ("cell", "get", "box_get"),
-    ("box", "unbox", "box_take"),
-    ("box", "set", "box_set"),
-    ("cell", "set", "box_set"),
-    ("list", "map", "list_map"),
-    ("list", "cons", "list_cons"),
-    ("list", "tail", "list_tail"),
-    ("list", "collect", "list_collect"),
-    ("list", "first", "list_first"),
-    ("list", "filter", "list_filter"),
-    ("list", "count", "list_count"),
-    ("map", "count", "map_count"),
-    ("list", "partition", "list_partition"),
-    ("list", "reduce", "list_reduce"),
-    ("list", "sort_by", "list_sort_by"),
-    ("list", "join", "list_join"),
-    ("list", "len", "coll_len"),
-    ("map", "len", "coll_len"),
-    ("string", "len", "coll_len"),
-    ("bytes", "len", "coll_len"),
-    ("arena", "len", "coll_len"),
-    ("string", "concat", "str_concat"),
-    ("float", "sqrt", "float_sqrt"),
-    ("float", "sin", "float_sin"),
-    ("float", "cos", "float_cos"),
-    ("float", "tan", "float_tan"),
-    ("float", "atan2", "float_atan2"),
-    ("float", "floor", "float_floor"),
-    ("float", "ceil", "float_ceil"),
-    ("float", "round", "float_round"),
-    ("float", "trunc", "float_trunc"),
-    ("float", "ln", "float_ln"),
-    ("float", "exp", "float_exp"),
-    ("float", "pow", "float_pow"),
-    ("float", "str_fixed", "str_fixed"),
-    ("float", "abs", "num_abs"),
-    ("int", "abs", "num_abs"),
-    ("float", "to_int", "float_to_int"),
-    ("int", "to_float", "int_to_float"),
-    ("string", "trim", "str_trim"),
-    ("string", "parse_int", "str_parse_int"),
-    ("string", "parse_float", "str_parse_float"),
-    ("string", "split", "str_split"),
-    ("string", "substring", "str_substring"),
-    ("string", "to_upper", "str_to_upper"),
-    ("string", "to_lower", "str_to_lower"),
-    ("string", "char_at", "str_char_at"),
-    ("string", "contains", "str_contains"),
-    ("string", "index_of", "str_index_of"),
-    ("string", "replace", "str_replace"),
-    ("int", "hex", "int_hex"),
-    ("string", "pad_left", "str_pad_left"),
-    ("string", "pad_right", "str_pad_right"),
-    ("string", "view", "str_view"),
-    ("string_view", "len", "view_len"),
-    ("string_view", "char_at", "view_char_at"),
-    ("string_view", "slice", "view_slice"),
-    ("string_view", "eq", "view_eq"),
-    ("string_view", "text", "view_text"),
+/// One ambient collection member's routing row: the `(target,
+/// member)` pair the inherent dispatch resolves, the native seam
+/// the bodiless member lowers through (exactly the native's own
+/// retired free spelling — the receiver feeding the first
+/// argument), and the staging marks: `window` marks the in-place
+/// mutations whose member answer re-answers the receiver after the
+/// native's unit word, and `element_first` the member whose native
+/// takes the receiver at its second parameter (`cons`: the element
+/// stages first, the list `Ref` trailing it), so the member route
+/// reorders the written arguments behind the receiver swap.
+pub(crate) struct AmbientMemberSeam {
+    pub(crate) target: &'static str,
+    pub(crate) member: &'static str,
+    pub(crate) native: &'static str,
+    pub(crate) window: bool,
+    pub(crate) element_first: bool,
+}
+
+/// The ambient collection members' routing table, the authoritative
+/// `(target, member) -> native` mapping with the staging marks
+/// beside each row. The comptime fence's member door ([`member_seam`])
+/// reads the same table, so the door admits exactly the members the
+/// routing serves; the checker's consuming-door rows name members
+/// this table serves, and the unit test beside the table pins the
+/// agreement — a door added without its routing row fails there,
+/// never a silent borrow of a consuming staging.
+#[rustfmt::skip]
+const AMBIENT_MEMBER_SEAMS: &[AmbientMemberSeam] = &[
+    AmbientMemberSeam { target: "list", member: "get", native: "list_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "contains", native: "list_contains", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "set", native: "list_set", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "push", native: "list_push", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "insert", native: "list_insert", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "remove", native: "list_remove", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "clear", native: "list_clear", window: true, element_first: false },
+    AmbientMemberSeam { target: "list", member: "concat", native: "list_concat", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "get", native: "map_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "set", native: "map_set", window: true, element_first: false },
+    AmbientMemberSeam { target: "map", member: "remove", native: "map_remove", window: true, element_first: false },
+    AmbientMemberSeam { target: "map", member: "contains", native: "map_contains", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "entries", native: "map_entries", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "send", native: "chan_send", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "recv", native: "chan_recv", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "send_deadline", native: "chan_send_deadline", window: false, element_first: false },
+    AmbientMemberSeam { target: "chan", member: "recv_deadline", native: "chan_recv_deadline", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "insert", native: "arena_insert", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "remove", native: "arena_remove", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "at", native: "arena_at", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "ref", native: "arena_ref", window: false, element_first: false },
+    AmbientMemberSeam { target: "ref", member: "deref", native: "ref_deref", window: false, element_first: false },
+    AmbientMemberSeam { target: "box", member: "get", native: "box_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "cell", member: "get", native: "box_get", window: false, element_first: false },
+    AmbientMemberSeam { target: "box", member: "unbox", native: "box_take", window: false, element_first: false },
+    AmbientMemberSeam { target: "box", member: "set", native: "box_set", window: true, element_first: false },
+    AmbientMemberSeam { target: "cell", member: "set", native: "box_set", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "map", native: "list_map", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "cons", native: "list_cons", window: false, element_first: true },
+    AmbientMemberSeam { target: "list", member: "tail", native: "list_tail", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "collect", native: "list_collect", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "first", native: "list_first", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "filter", native: "list_filter", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "count", native: "list_count", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "count", native: "map_count", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "partition", native: "list_partition", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "reduce", native: "list_reduce", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "sort_by", native: "list_sort_by", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "join", native: "list_join", window: false, element_first: false },
+    AmbientMemberSeam { target: "list", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "map", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "bytes", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "arena", member: "len", native: "coll_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "concat", native: "str_concat", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "sqrt", native: "float_sqrt", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "sin", native: "float_sin", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "cos", native: "float_cos", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "tan", native: "float_tan", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "atan2", native: "float_atan2", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "floor", native: "float_floor", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "ceil", native: "float_ceil", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "round", native: "float_round", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "trunc", native: "float_trunc", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "ln", native: "float_ln", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "exp", native: "float_exp", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "pow", native: "float_pow", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "str_fixed", native: "str_fixed", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "abs", native: "num_abs", window: false, element_first: false },
+    AmbientMemberSeam { target: "int", member: "abs", native: "num_abs", window: false, element_first: false },
+    AmbientMemberSeam { target: "float", member: "to_int", native: "float_to_int", window: false, element_first: false },
+    AmbientMemberSeam { target: "int", member: "to_float", native: "int_to_float", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "trim", native: "str_trim", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "parse_int", native: "str_parse_int", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "parse_float", native: "str_parse_float", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "split", native: "str_split", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "substring", native: "str_substring", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "to_upper", native: "str_to_upper", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "to_lower", native: "str_to_lower", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "char_at", native: "str_char_at", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "contains", native: "str_contains", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "index_of", native: "str_index_of", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "replace", native: "str_replace", window: false, element_first: false },
+    AmbientMemberSeam { target: "int", member: "hex", native: "int_hex", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "pad_left", native: "str_pad_left", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "pad_right", native: "str_pad_right", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "view", native: "str_view", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "len", native: "view_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "char_at", native: "view_char_at", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "slice", native: "view_slice", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "eq", native: "view_eq", window: false, element_first: false },
+    AmbientMemberSeam { target: "string_view", member: "text", native: "view_text", window: false, element_first: false },
 ];
 
-/// The comptime fence's member door: one `MEMBER_SEAMS`
-/// row's native name, the door admitting exactly the members the
-/// lowering's routing serves.
+/// The routing row of one ambient collection member, with the
+/// staging marks its call's lowering reads.
+pub(crate) fn ambient_member_seam(
+    target: &str,
+    member: &str,
+) -> Option<&'static AmbientMemberSeam> {
+    AMBIENT_MEMBER_SEAMS
+        .iter()
+        .find(|seam| seam.target == target && seam.member == member)
+}
+
+/// The comptime fence's member door: one [`AMBIENT_MEMBER_SEAMS`]
+/// row's native name — the door admits exactly the members the
+/// lowering's routing serves, because both read the one table.
 #[must_use]
 pub fn member_seam(target: &str, member: &str) -> Option<&'static str> {
-    MEMBER_SEAMS
-        .iter()
-        .find(|&&(t, m, _)| t == target && m == member)
-        .map(|&(_, _, native)| native)
+    ambient_member_seam(target, member).map(|seam| seam.native)
 }
 
 /// The ambient spelling of one failure family: the unhandled-failure line's prefix, and one
@@ -233,6 +257,41 @@ mod tests {
     #[test]
     fn the_comptime_module_name_is_the_vm_reservation() {
         assert_eq!(COMPTIME_MODULE_NAME, ds_vm::comptime::COMPTIME_MODULE);
+    }
+
+    /// The checker's consuming-door rows name ambient container members
+    /// this routing serves: every door's container is a row of the shared
+    /// heap-reference vocabulary and its member routes through the seam,
+    /// so a door added without its routing row fails here — never a
+    /// silent borrow of a consuming staging.
+    #[test]
+    fn the_consuming_doors_route_through_the_member_seam() {
+        for &(target, member, doors) in ds_check::AMBIENT_CONSUMING_DOORS {
+            assert!(
+                ds_check::import::heap_ref(target).is_some(),
+                "{target} is no shared heap-reference container"
+            );
+            assert!(
+                member_seam(target, member).is_some(),
+                "{target}.{member} carries consuming doors {doors:?} but no routing row"
+            );
+        }
+    }
+
+    /// The routing table names each ambient member once: two rows over
+    /// one `(target, member)` pair would answer whichever lookup lands
+    /// first.
+    #[test]
+    fn the_member_routing_names_each_member_once() {
+        let mut seen = std::collections::HashSet::new();
+        for seam in AMBIENT_MEMBER_SEAMS {
+            assert!(
+                seen.insert((seam.target, seam.member)),
+                "{}.{} routes twice",
+                seam.target,
+                seam.member
+            );
+        }
     }
 
     /// The tag ceiling sits at the reserved run's floor, and the claim band's pair and the hook

@@ -534,7 +534,7 @@ pub struct Vm {
     /// The thread that last drove a worker-owned fiber for this VM (the
     /// ran-on-a-worker witness, the drive counter's identity half).
     last_worker_thread: Option<std::thread::ThreadId>,
-    /// The tier switch (the tiering ruling's tier-off switch): off by
+    /// The tier switch (the tiering decision's tier-off switch): off by
     /// default, and the only surface it arms today is the module load
     /// path's tier-2 SSA construction — the stored lowering is consumed
     /// by nothing until the word-1 writer lands, so a switch-on VM still

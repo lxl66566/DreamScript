@@ -1102,11 +1102,7 @@ impl FnLower<'_, '_, '_> {
         let sep = params
             .and_then(|types| types.get(1).copied())
             .ok_or_else(|| {
-                LowerError::unsupported(
-                    span,
-                    "a separator call",
-                    "the call site carries no solved parameter record; report the construct",
-                )
+                LowerError::internal("a separator call site carries no solved parameter record")
             })?;
         let Shape::Union(u) = &*self.shapes.shape(sep)? else {
             return Err(mismatch("a separator call's union parameter"));
@@ -1150,14 +1146,11 @@ impl FnLower<'_, '_, '_> {
     /// Why a resolved local has no lowered place. Inside a synthesized
     /// lambda body the missing binder is an enclosing one the capture
     /// walk did not collect — a capture shape the collector missed, so
-    /// the walk reports it at its use span instead of misbinding it.
+    /// the walk refuses under the internal face instead of misbinding
+    /// it.
     pub(super) fn missing_binder(&self, span: Span) -> LowerError {
         if self.synth {
-            LowerError::unsupported(
-                span,
-                "a captured binding",
-                "the capture collector missed this use's shape; report the construct",
-            )
+            LowerError::internal("the capture collector missed this use's shape")
         } else {
             LowerError::unsupported(span, "a local", "it has no lowered place")
         }

@@ -3,11 +3,11 @@
 //!
 //! The uop contract names this crate's role: the tier-1 dispatch loop
 //! (`ds-vm`), the copy-and-patch stencils, and the bytecode-to-SSA lowering
-//! all consume the one uop set, and H1 binds one bytecode-to-SSA lowering
+//! all consume the one uop set, and one bytecode-to-SSA lowering is
 //! shared by every tier. This crate carries that lowering and its IR. The
 //! VM does not call it yet — the landing is additive, and the codegen and
 //! tiering door (J-variants, loop-body OSR, stencils) waits on its own
-//! ruling.
+//! decision.
 //!
 //! # The IR in one paragraph
 //!

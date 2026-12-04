@@ -5061,9 +5061,9 @@ fn a_claimed_arena_slot_refuses_the_copy_out() {
     let _ = vm;
 }
 
-// ---- the map door residuals ----------------------------------------------------
+// ---- the map door refusals -----------------------------------------------------
 //
-// The four shapes the value-row round's review left unpinned: the banded
+// The four shapes left unpinned: the banded
 // key store's refusal, the claimed value row's read door, the store's
 // copy-before-write door over a claimed map, and a both-sides row
 // removal.

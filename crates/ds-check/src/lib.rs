@@ -184,8 +184,8 @@ pub use instance::{
     Condition, InherentBounds, InstanceBody, InstanceDecl, InstanceEnv, InstanceId, ServedInstance,
 };
 pub use linearity::{
-    BinderFact, DropSite, LastUse, Linearity, Move, ServedLinearity, check, linearity_check,
-    linearity_check_served,
+    AMBIENT_CONSUMING_DOORS, BinderFact, DropSite, LastUse, Linearity, Move, ServedLinearity,
+    check, consuming_doors, linearity_check, linearity_check_served,
 };
 pub use park::Park;
 pub use pooled::check_pooled_bodies;

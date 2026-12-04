@@ -1,11 +1,14 @@
 ---
 id: checkaudit-member-doors-stringly-table
-description: The affine pass's consuming door table keys @std container members by bare name pairs, a second stringly copy of the routing seam
-status: open
+description: The door table keys the resolved member declaration; the stringly fence mirror folds into the one routing table; landed in 388628b0
+status: done
 priority: 3
 type: task
 tags: [audit, design, ds-check]
+assignee: lane-doors
 created_at: 2026-12-04T04:57:54.099177746Z
-updated_at: 2026-12-04T04:57:54.099177746Z
+updated_at: 2026-12-04T05:49:17.880342987Z
+done_at: 2026-12-04T05:49:17.880342987Z
 ---
 crates/ds-check/src/linearity/walk.rs:1851 member_doors hardcodes ('list','push'), ('arena','insert'), ('list','set'/'insert'), ('map','set') as the members whose borrow-mode parameters consume a deinit-carrying claim at staging. The authoritative member routing lives in the call ABI (the ds-abi native table) and its lowering mirror (ds-lower func/calls/evidence AMBIENT_MEMBER_SEAMS, pinned against ds-lower native.rs MEMBER_SEAMS), so a new storing door on the ambient surface must be edited in a stringly table inside ds-check too, and a miss silently borrows a consuming staging (a claim spent twice). ds-check does not depend on ds-abi today, so the slice needs a ruling first: either key the door table by the ambient member's resolved identity (method id) and derive the door set from the ambient declaration surface the checker already reads, or move the consuming-door facts beside the native routing rows in ds-abi and give ds-check the dep. The door set is exactly the members whose native stores a deinit-carrying element; the current coverage over the surface is complete (no missing door today).
+2026-12-04 (lane-doors): landed on lane/doors in 388628b0. (1) The door table: ds-check linearity.rs exports AMBIENT_CONSUMING_DOORS + consuming_doors; walk.rs threads the converged MethodId through member_call/member_args and keys the doors on the resolved member declaration (owner head plus member name from the package's method table), dropping the receiver-spelling container_head — the same resolved facts the lowerer's routing and the comptime fence key. (2) The seam: ds-lower's stringly MEMBER_SEAMS fence mirror is gone; native.rs owns the one AMBIENT_MEMBER_SEAMS routing table (with its staging marks) and both member_seam and evidence.rs's native_member_def read it, so the fence admits exactly the members the routing serves by construction and the two-table agreement test is subsumed. New pins in ds-lower native.rs tests: the_consuming_doors_route_through_the_member_seam (every checker door row's container is a shared heap-reference row and its member routes through the seam — a door added without a routing row fails the build, never a silent borrow of a consuming staging) and the_member_routing_names_each_member_once. Both dsmods re-keyed over the ds-check/ds-lower src edits and are reseated in the commit. Behavior identical: 607 ds-check tests, 1005 ds-lower tests, 19 ds-cli identity/dsmod tests, comment-refs green over the re-baselined budget. Split off (ruled this round): chan-container-exemption-resolved-id (the shape.rs chan atom-spelling exemption buys nothing until a linked surface can carry the chan word) and consuming-door-facts-into-ds-abi (the terminal unification needs the ds-check→ds-abi dep ruling; the lowerer's stage.rs/ctor.rs native-name-keyed element doors are the same fact family's other view).

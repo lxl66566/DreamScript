@@ -328,6 +328,8 @@ error_codes! {
     ImportMintRefused => "DS4028", Module,
     /// A linked module's tag-table row cannot join this compile's own table: two linked modules disagreeing on one id (their code immediates frozen in their artifacts), or a row reaching the platform's reserved range. The message names the row and the import that served it.
     LinkedTagRowRefused => "DS4029", Module,
+    /// The lowering's own machinery failed: its walk and the plan's discovery disagreed over a site the checker accepted, or a record the walk assumed (a solved dispatch, a parameter record, a use's shape) is missing. Never a judgment about the source's construct; the message asks for a bug report.
+    InternalLowerError => "DS4030", Module,
 }
 
 #[cfg(test)]
@@ -463,6 +465,7 @@ mod tests {
             ("ReplayAtomUnresolved", "DS4027", ErrorClass::Module),
             ("ImportMintRefused", "DS4028", ErrorClass::Module),
             ("LinkedTagRowRefused", "DS4029", ErrorClass::Module),
+            ("InternalLowerError", "DS4030", ErrorClass::Module),
         ];
         assert_eq!(
             ErrorCode::ALL.len(),
@@ -479,7 +482,7 @@ mod tests {
     /// Machine checks the snapshot cannot express alone: every code string is
     /// a well-formed `DSnnnn`, its number sits inside its class's thousands
     /// range, strings are unique, `ALL` is strictly ascending, and the table
-    /// is terminal at DS4029.
+    /// is terminal at DS4030.
     #[test]
     fn all_codes_well_formed_in_range_unique_and_ascending() {
         let mut prev = 0;
@@ -500,6 +503,6 @@ mod tests {
             assert!(n > prev, "{code} ({n}) breaks ascending order after {prev}");
             prev = n;
         }
-        assert_eq!(prev, 4029, "the table's highest code is DS4029");
+        assert_eq!(prev, 4030, "the table's highest code is DS4030");
     }
 }

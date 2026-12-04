@@ -590,7 +590,7 @@ fn an_all_scalar_aggregate_parameter_lowers() {
 }
 
 /// An aggregate past the two-eightbyte envelope stays outside the slice:
-/// a third GP word rides the C memory-class tier, refused this round at
+/// a third GP word rides the C memory-class tier, refused at
 /// the same seam.
 #[test]
 fn an_aggregate_past_the_envelope_parameter_refuses() {
@@ -670,7 +670,7 @@ fn an_all_scalar_aggregate_return_lowers_to_the_wide_word() {
 }
 
 /// A return past the two-eightbyte envelope refuses: a third GP word
-/// rides the C hidden-return-pointer tier, refused this round at the
+/// rides the C hidden-return-pointer tier, refused at the
 /// same seam.
 #[test]
 fn an_aggregate_past_the_envelope_return_refuses() {
@@ -693,7 +693,7 @@ fn an_aggregate_past_the_envelope_return_refuses() {
 /// A union parameter refuses permanently: the C ABI spells no
 /// cross-language tag convention, so the bodied-wrapper idiom (a bodied
 /// fn wrapping the plain extern, owning the tag and the guarded claim)
-/// is the supported composition — the refusal names the ruling, never a
+/// is the supported composition — the refusal names the rule, never a
 /// round that might land it.
 #[test]
 fn a_union_parameter_refuses_permanently() {
@@ -710,7 +710,7 @@ fn a_union_parameter_refuses_permanently() {
 }
 
 /// A union return (the `?` containment included) refuses permanently at
-/// the same seam, naming the ruling and the demand-gated reopen path.
+/// the same seam, naming the rule and the demand-gated reopen path.
 #[test]
 fn a_union_return_refuses_permanently() {
     let source = format!(

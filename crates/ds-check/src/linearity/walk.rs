@@ -1488,17 +1488,17 @@ impl<'a> Lin<'a> {
                 // tier when the free fn's first parameter cannot contain
                 // the receiver, and this pass reads the same decision
                 // without the solver (a disjoint nominal head).
-                let member_sigs: Vec<Arc<FnSig>> =
+                let member_sigs: Vec<(MethodId, Arc<FnSig>)> =
                     if fed_param == 0 && !self.free_serves_call(func, recv) {
                         self.receiver_members(recv, name, &[])
                             .into_iter()
-                            .filter_map(|id| self.member_sig(id))
+                            .filter_map(|id| self.member_sig(id).map(|sig| (id, sig)))
                             .collect()
                     } else {
                         Vec::new()
                     };
                 if !member_sigs.is_empty() {
-                    self.member_call(recv, name, &member_sigs, args, trailing);
+                    self.member_call(recv, &member_sigs, args, trailing);
                     return false;
                 }
                 if let Some(sig) = self.decls.fns.get(&func).cloned() {
@@ -1518,11 +1518,11 @@ impl<'a> Lin<'a> {
             },
             Res::Dot(DotRes::Methods { candidates }) => {
                 let candidates = self.receiver_members(recv, name, &candidates);
-                let sigs: Vec<Arc<FnSig>> = candidates
-                    .iter()
-                    .filter_map(|id| self.member_sig(*id))
+                let sigs: Vec<(MethodId, Arc<FnSig>)> = candidates
+                    .into_iter()
+                    .filter_map(|id| self.member_sig(id).map(|sig| (id, sig)))
                     .collect();
-                self.member_call(recv, name, &sigs, args, trailing);
+                self.member_call(recv, &sigs, args, trailing);
                 false
             },
             Res::Dot(DotRes::Static { candidates }) => {
@@ -1621,19 +1621,18 @@ impl<'a> Lin<'a> {
     fn member_call(
         &mut self,
         recv: &'a Expr,
-        name: &Ident,
-        sigs: &[Arc<FnSig>],
+        sigs: &[(MethodId, Arc<FnSig>)],
         args: &'a [CallArg],
         trailing: Option<&'a Expr>,
     ) {
-        let receiver_consumes = sigs.iter().all(|sig| {
+        let receiver_consumes = sigs.iter().all(|(_, sig)| {
             sig.params
                 .first()
                 .is_some_and(|p| matches!(p.mode, ParamMode::Consume(_)))
         });
         self.expr(recv, receiver_consumes);
         match sigs {
-            [sig] => self.member_args(sig, recv, name, args, trailing),
+            [(method, sig)] => self.member_args(sig, *method, args, trailing),
             _ => self.borrow_args(args, trailing),
         }
     }
@@ -1819,12 +1818,11 @@ impl<'a> Lin<'a> {
     fn member_args(
         &mut self,
         sig: &FnSig,
-        recv: &'a Expr,
-        name: &Ident,
+        method: MethodId,
         args: &'a [CallArg],
         trailing: Option<&'a Expr>,
     ) {
-        let doors = self.member_doors(recv, name);
+        let doors = self.member_doors(method);
         let slots = Self::slots(None, 1, args, trailing, sig);
         for (index, (slot, param)) in slots.iter().zip(sig.params.iter()).enumerate() {
             if let Some(arg) = slot {
@@ -1842,36 +1840,16 @@ impl<'a> Lin<'a> {
         }
     }
 
-    /// The consuming door parameters of one member: the receiver head and
-    /// the member name pick the positions whose staging spends the
-    /// payload's deinit claim at the call — the collection store's element
-    /// (push, insert, set), the map row's key and value, the arena's
-    /// insert. Members outside the table own no claim-spending door (a
-    /// probe reads the element and never stores it).
-    fn member_doors(&self, recv: &'a Expr, name: &Ident) -> &'static [usize] {
-        let Some(head) = self.container_head(recv) else {
+    /// The consuming door parameters of one resolved member: the
+    /// member's own declaration — the owner head and the member name the
+    /// package's method table carries — keys [`consuming_doors`], so the
+    /// call site's spelling never reaches the match.
+    fn member_doors(&self, method: MethodId) -> &'static [usize] {
+        let decl = self.package.method(method);
+        let crate::MethodOwner::Inherent(target) = &decl.owner else {
             return &[];
         };
-        match (head, name.name.as_str()) {
-            ("list", "push") | ("arena", "insert") => &[1],
-            ("list", "set" | "insert") => &[2],
-            ("map", "set") => &[1, 2],
-            _ => &[],
-        }
-    }
-
-    /// The receiver head's container name: the solved application's
-    /// constructor atom.
-    fn container_head(&self, recv: &Expr) -> Option<&str> {
-        let val = self.expr_types.get(&recv.span())?;
-        let [only] = self.decls.universe.members(val.ty) else {
-            return None;
-        };
-        let decl = self.decls.universe.atom_decl(*only).ok()?;
-        let AtomKind::Apply(ctor, _) = &decl.kind else {
-            return None;
-        };
-        Some(self.decls.universe.atom_decl(*ctor).ok()?.name.as_str())
+        consuming_doors(target, &decl.name).unwrap_or(&[])
     }
 
     /// Whether one call argument's own words carry a deinit claim — the

@@ -1,10 +1,13 @@
-//! Lowering errors: constructs the runtime contract does not yet cover.
+//! Lowering errors: constructs the runtime contract does not yet cover,
+//! plus the lowering's own internal-invariant refusals.
 
 use ds_diag::Span;
 
 /// Why a checked package cannot be lowered under the current runtime
 /// contract. Every variant names the surface seam that would cover it;
-/// none of them is a checker gap — the package checked clean first.
+/// none of them is a checker gap — the package checked clean first —
+/// except [`LowerError::Internal`], which names a lowering invariant
+/// breach (a compiler bug) and asks for a report instead of a seam.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LowerError {
     /// A construct with no runtime contract yet.
@@ -19,6 +22,23 @@ pub enum LowerError {
         what: &'static str,
         /// Which seam the construct needs.
         reason: &'static str,
+    },
+    /// The lowering's own passes disagreed over a site the checker
+    /// accepted clean: the walk and the plan's discovery planned
+    /// different bodies, or a record the walk assumed — a solved
+    /// dispatch, a parameter record, a use's shape — is missing. A
+    /// compiler bug in this crate, never the source's construct, so
+    /// the refusal asks for a bug report instead of naming a seam. The
+    /// site's span is dropped on purpose: an internal refusal renders
+    /// bare, the parser's own internal-error shape, so it never points
+    /// at the user's code as if the source were at fault.
+    #[error(
+        "internal lowering error: {detail} — a lowering invariant breach, not a source problem; \
+         report the construct as a bug"
+    )]
+    Internal {
+        /// What disagreed.
+        detail: &'static str,
     },
     /// A bound extern's declaration refuses at the C-ABI seam: the
     /// artifact the graph resolves, the symbol the library exports, or
@@ -133,9 +153,9 @@ pub enum LowerError {
 
 impl LowerError {
     /// The refusal's registered code when it names a typed door of the
-    /// link seam (a replay refusal, a linked tag row); `None` for every
-    /// other package-level condition that renders one line without a
-    /// code.
+    /// link seam (a replay refusal, a linked tag row) or the lowering's
+    /// own internal invariant breach; `None` for every other
+    /// package-level condition that renders one line without a code.
     #[must_use]
     pub fn code(&self) -> Option<ds_diag::ErrorCode> {
         match self {
@@ -147,6 +167,7 @@ impl LowerError {
             },
             Self::ReplayAtomUnresolved { .. } => Some(ds_diag::ErrorCode::ReplayAtomUnresolved),
             Self::LinkedTagRow { .. } => Some(ds_diag::ErrorCode::LinkedTagRowRefused),
+            Self::Internal { .. } => Some(ds_diag::ErrorCode::InternalLowerError),
             _ => None,
         }
     }
@@ -169,6 +190,11 @@ impl LowerError {
     /// An [`LowerError::Unsupported`] shorthand.
     pub(crate) fn unsupported(span: Span, what: &'static str, reason: &'static str) -> Self {
         Self::Unsupported { span, what, reason }
+    }
+
+    /// A [`LowerError::Internal`] shorthand.
+    pub(crate) fn internal(detail: &'static str) -> Self {
+        Self::Internal { detail }
     }
 
     /// Forces a [`Self::Unsupported`]'s span to `span`: a refusal minted
@@ -207,5 +233,41 @@ impl LowerError {
             },
             other => other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The internal-invariant refusals answer under their own face: the
+    /// dedicated internal code, no span to point at the user's code, and
+    /// a render naming the lowering invariant breach and asking for a
+    /// bug report.
+    #[test]
+    fn the_internal_invariant_refusal_answers_under_its_own_face() {
+        let err = LowerError::internal("the walk and the discovery disagree over a site");
+        assert_eq!(err.code(), Some(ds_diag::ErrorCode::InternalLowerError));
+        assert_eq!(err.span(), None);
+        let face = err.to_string();
+        assert!(face.starts_with("internal lowering error: "), "{face}");
+        assert!(face.ends_with("report the construct as a bug"), "{face}");
+    }
+
+    /// A genuine construct refusal keeps the runtime-contract face: the
+    /// construct's own span and no code, so the two classes never share
+    /// one rendered shape.
+    #[test]
+    fn a_construct_refusal_keeps_the_runtime_contract_face() {
+        let span = Span::new(ds_diag::FileId::new(1), 4, 8);
+        let err = LowerError::unsupported(span, "a struct payload field", "a seam it needs");
+        assert_eq!(err.code(), None);
+        assert_eq!(err.span(), Some(span));
+        assert!(
+            err.to_string()
+                .contains("is outside the M3 runtime contract"),
+            "{}",
+            err
+        );
     }
 }

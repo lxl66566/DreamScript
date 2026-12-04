@@ -104,11 +104,9 @@ impl FnLower<'_, '_, '_> {
     pub(super) fn hole_word(&mut self, span: Span, val: &TypedPlace) -> Result<u8, LowerError> {
         let members = self.members(val.ty);
         let [atom] = members else {
-            return Err(LowerError::unsupported(
-                span,
-                "an interpolation hole",
-                "the operand's type is not a printable primitive and carries no solved `show` \
-                 dispatch; report the construct",
+            return Err(LowerError::internal(
+                "an interpolation hole's operand is no printable primitive and carries no solved \
+                 `show` dispatch",
             ));
         };
         let name = self
@@ -142,11 +140,9 @@ impl FnLower<'_, '_, '_> {
             "int" | "byte" => self.str_native_word("str_int", SlotType::I64, val, span),
             "float" => self.str_native_word("str_float", SlotType::F64, val, span),
             "bool" => self.str_native_word("str_bool", SlotType::Bool, val, span),
-            _ => Err(LowerError::unsupported(
-                span,
-                "an interpolation hole",
-                "the operand's type is not a printable primitive and carries no solved `show` \
-                 dispatch; report the construct",
+            _ => Err(LowerError::internal(
+                "an interpolation hole's operand is no printable primitive and carries no solved \
+                 `show` dispatch",
             )),
         }
     }

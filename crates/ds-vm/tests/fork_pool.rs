@@ -2086,7 +2086,7 @@ fn fp_registry_with_bound(bound: BoundModule, ds_add: u32) -> ModuleRegistry {
 }
 
 /// A call THROUGH the value inside a fork-join pooled child keeps the
-/// ruled bound-call behavior verbatim. The sequential drive answers —
+/// bound-call behavior verbatim. The sequential drive answers —
 /// the par element's `CALLS` enters the stub, the stub's one bound CALL
 /// marshals over the installed artifact — while the pooled child's own
 /// snapshot strips the bound tier, so the same CALL refuses like a

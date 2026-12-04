@@ -792,7 +792,6 @@ impl FnLower<'_, '_, '_> {
         generic: &Rc<GenericMember>,
         recv: Ty,
         call: Span,
-        what: Span,
     ) -> Result<u32, LowerError> {
         let universe = self.universe();
         let concrete = !crate::types::has_variables(universe, recv);
@@ -810,11 +809,9 @@ impl FnLower<'_, '_, '_> {
         target
             .or_else(|| self.plan.impl_body(generic.impl_site, &generic.member))
             .ok_or_else(|| {
-                LowerError::unsupported(
-                    what,
-                    "a member dispatch into a generic impl body",
-                    "the plan's discovery planned no body for this site; the walk and the \
-                     discovery disagree — report the construct",
+                LowerError::internal(
+                    "the plan's discovery planned no body for this member dispatch into a generic \
+                     impl body; the walk and the discovery disagree",
                 )
             })
     }

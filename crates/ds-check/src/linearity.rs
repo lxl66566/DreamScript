@@ -108,6 +108,37 @@ pub struct Linearity {
     pub last_uses: Vec<LastUse>,
 }
 
+/// The ambient container members whose borrow-mode parameters consume a
+/// deinit-carrying argument at the call: one row per member — the
+/// container's name in the shared heap-reference vocabulary, the
+/// member's own declared name, and the parameter positions (the receiver
+/// at 0) whose staging spends the argument's deinit claim (a second
+/// store of one binding reads a claim the first store already spent).
+/// The door set is exactly the members whose native stores a
+/// deinit-carrying element; a member outside the table owns no
+/// claim-spending door (a probe reads the element and never stores it).
+/// The lowerer's member routing serves every row, and the unit test
+/// beside that seam pins the agreement, so a door added here lands
+/// beside a routing row there.
+pub const AMBIENT_CONSUMING_DOORS: &[(&str, &str, &[usize])] = &[
+    ("list", "push", &[1]),
+    ("list", "set", &[2]),
+    ("list", "insert", &[2]),
+    ("map", "set", &[1, 2]),
+    ("arena", "insert", &[1]),
+];
+
+/// The consuming door positions of one resolved member's owner head and
+/// declared name: `None` names a member the door table carries no row
+/// for.
+#[must_use]
+pub fn consuming_doors(target: &str, member: &str) -> Option<&'static [usize]> {
+    AMBIENT_CONSUMING_DOORS
+        .iter()
+        .find(|&&(row_target, row_member, _)| row_target == target && row_member == member)
+        .map(|&(_, _, doors)| doors)
+}
+
 /// The full static check of one package: bidirectional types then the
 /// affine pass. Callers wanting every diagnostic read both lists.
 pub fn check<T>(files: &ds_diag::Files, asts: &[T]) -> (Checked, Linearity)
