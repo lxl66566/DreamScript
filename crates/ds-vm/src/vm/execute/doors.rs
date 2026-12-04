@@ -37,31 +37,67 @@ impl Vm {
     /// level-triggered, the next parked pump's poll re-reports it — so a
     /// mid-drive drain never consumes a parked fiber's wake.
     pub(super) fn observe_shutdown_door(&mut self) {
-        if self.shutdown || !(self.shutdown_interest || self.shutdown_flag.is_some()) {
+        if !self.shutdown_door_stands() {
             return;
         }
-        if self
-            .shutdown_flag
-            .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-        {
-            self.shutdown_raised();
+        if self.shutdown_flag_raised() {
             return;
         }
         if self.shutdown_interest {
             self.drain_tick = self.drain_tick.wrapping_sub(1);
             if self.drain_tick == 0 {
                 self.drain_tick = DOOR_DRAIN_QUANTA;
-                let Some(mut installed) = self.reactor.take() else {
-                    return;
-                };
-                let woken = crate::reactor::poll_shutdown_wake(installed.driver());
-                self.reactor = Some(installed);
-                if woken {
-                    self.shutdown_raised();
-                }
+                self.shutdown_wake_standing();
             }
         }
+    }
+
+    /// Whether a host shutdown door still stands to be read: a reactor
+    /// interest or a stop flag, neither raised yet.
+    #[inline]
+    pub(crate) fn shutdown_door_stands(&self) -> bool {
+        !self.shutdown && (self.shutdown_interest || self.shutdown_flag.is_some())
+    }
+
+    /// The stop-flag door: one relaxed load, the drive raised when it
+    /// stands.
+    fn shutdown_flag_raised(&mut self) -> bool {
+        let raised = self
+            .shutdown_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed));
+        if raised {
+            self.shutdown_raised();
+        }
+        raised
+    }
+
+    /// The reactor door's one zero-timeout drain of its reserved
+    /// interest, the drive raised on a standing wake.
+    fn shutdown_wake_standing(&mut self) {
+        let Some(mut installed) = self.reactor.take() else {
+            return;
+        };
+        let woken = crate::reactor::poll_shutdown_wake(installed.driver());
+        self.reactor = Some(installed);
+        if woken {
+            self.shutdown_raised();
+        }
+    }
+
+    /// The parked wait loop's shutdown read: a timer-only wait holds no
+    /// reactor interest at all, so the loop is the only reader of the
+    /// host's door between the wait's arming and its deadline — it
+    /// reads both doors whole each round instead of the dispatch
+    /// cadence's ticked drain.
+    pub(crate) fn poll_shutdown_door(&mut self) {
+        if !self.shutdown_door_stands() {
+            return;
+        }
+        if self.shutdown_flag_raised() {
+            return;
+        }
+        self.shutdown_wake_standing();
     }
 
     /// Whether the batch pump raised the running cargo's stop door: one

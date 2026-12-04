@@ -895,6 +895,15 @@ impl Vm {
             // thread waits the nearest deadline out — a broken or
             // absent reactor cannot strand a timer
             if self.sched.io_interests == 0 {
+                // the host's shutdown door: no interest of this branch
+                // reports it and nothing else polls the reactor between
+                // the wait's arming and its deadline, so a parked timer
+                // reads the door itself each nap round ([`TIMER_DOOR_POLL`]
+                // slices the nap)
+                self.poll_shutdown_door();
+                if self.shutdown {
+                    return Ok(true);
+                }
                 // the threadpool bridge's offloaded twin posts its answer on its own cell:
                 // the executor waits there rather than on the wheel, and the twin's own
                 // configured bound is what ends a quiet wait
@@ -922,7 +931,12 @@ impl Vm {
                 match self.sched.next_deadline() {
                     Some(at) => {
                         let left = at.saturating_duration_since(Instant::now());
-                        let nap = budget.map_or(left, |budget| budget.min(left));
+                        let mut nap = budget.map_or(left, |budget| budget.min(left));
+                        // a standing door owns the nap's ceiling: the
+                        // loop top reads it once per slice
+                        if self.shutdown_door_stands() {
+                            nap = nap.min(TIMER_DOOR_POLL);
+                        }
                         std::thread::sleep(nap);
                     },
                     None => return Err(Trap::SchedulerDeadlock),

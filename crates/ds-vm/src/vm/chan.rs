@@ -125,8 +125,14 @@ impl Vm {
                 if !self.heaps().chan_room(chan)? && !self.chan_live_receiver(chan)? {
                     // the deadline bounds only the wait: a full channel
                     // beside a past deadline answers the failure span at once,
-                    // no park
+                    // no park — and the staged span never enters the
+                    // channel, so the fact the staging minted (its claim
+                    // spent there) fires here, the loss the wheel's own
+                    // door fires
                     if nanos <= 0 {
+                        if let Some(hook) = hook {
+                            self.queue_span_fire(hook, payload);
+                        }
                         return Ok(ChanStep::Answer(timeout_failure_span()));
                     }
                     self.heaps()
@@ -468,9 +474,17 @@ impl Vm {
     /// wake's loss shape.
     pub(crate) fn queue_sender_fire(&mut self, sender: ChanSender) {
         if let Some(hook) = sender.hook {
-            self.chan_fires
-                .push(ChanFire::count_free(hook, sender.payload, false));
+            self.queue_span_fire(hook, sender.payload);
         }
+    }
+
+    /// Queues one staged span's fact as a fire whose counts stay where
+    /// they staged: a parked sender's loss door and the deadline send's
+    /// at-once refusal, neither of which the channel ever takes the
+    /// span over for.
+    fn queue_span_fire(&mut self, hook: ChanHook, payload: Vec<Value>) {
+        self.chan_fires
+            .push(ChanFire::count_free(hook, payload, false));
     }
 
     /// The cut door's sweep: every entry the dying fiber parked on some

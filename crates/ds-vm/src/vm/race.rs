@@ -312,3 +312,113 @@ impl Vm {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ds_abi::SlotType::{I64, Raw};
+
+    use super::*;
+    use crate::{
+        abi::uop::Uop,
+        module::{ModuleRegistry, ModuleVersion},
+        native::{BUILTIN_TIMEOUT, PLATFORM_IO_OK},
+        platform::Platform,
+        program::{Const, ConstFuncRef, FunctionDef, assemble},
+    };
+
+    /// The fixture module's function table: the racer the caller races.
+    const THUNK: u32 = 0;
+
+    fn native(module: &str, func: u32) -> Const {
+        Const::FuncRef(ConstFuncRef::Named {
+            module: module.into(),
+            func,
+        })
+    }
+
+    fn def(
+        name: &str,
+        slots: &[SlotType],
+        params: usize,
+        args: usize,
+        body: &[Uop],
+    ) -> FunctionDef {
+        FunctionDef {
+            name: name.into(),
+            layout: FrameLayout::new(slots.to_vec(), params, args).expect("valid fixture layout"),
+            pool: vec![
+                native("builtin", BUILTIN_TIMEOUT),
+                native("to", THUNK),
+                Const::I64(42),
+                Const::I64(5_000_000_000),
+            ],
+            code: assemble(body).expect("fixture body encodes"),
+        }
+    }
+
+    /// `() -> int`: the racer that answers at its first step.
+    fn thunk_def() -> FunctionDef {
+        def("thunk", &[I64], 0, 0, &[
+            Uop::Funcf { frame_slots: 1 },
+            Uop::Kimm {
+                dst: 0,
+                kidx: ConstIdx(2),
+            },
+            Uop::Ret { src: 0 },
+        ])
+    }
+
+    /// `(nanos: int) -> tag`: one race over `thunk`, the answer's
+    /// discriminant read back out of the parked site.
+    fn caller_def() -> FunctionDef {
+        def("caller", &[I64, Raw, Raw], 1, 2, &[
+            Uop::Funcf { frame_slots: 3 },
+            Uop::Mov { dst: 1, src: 0 },
+            Uop::Kconst {
+                dst: 2,
+                kidx: ConstIdx(1),
+            },
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            },
+            Uop::Ret { src: 1 },
+        ])
+    }
+
+    /// A racer that answers before its wheel row is due: the win door's
+    /// delivery drops the owner's wait row, so the row the wheel still
+    /// holds is stale — the first pop drops it without firing, and no
+    /// delivery stands aimed at a fiber that already took its answer.
+    #[test]
+    fn a_racer_that_answers_first_leaves_no_live_wheel_row() {
+        let mut reg = ModuleRegistry::new();
+        reg.install_platform(Platform::std());
+        reg.install(
+            ModuleVersion::new("to", vec![thunk_def(), caller_def()]).expect("valid module"),
+        );
+        let mut vm = Vm::new(reg);
+        assert_eq!(
+            vm.run("to", "caller", &[Value::I64(5_000_000_000)]),
+            Ok(FrameAnswer::one(Value::Tag(PLATFORM_IO_OK))),
+            "the racer answered first"
+        );
+        assert!(vm.sched.waits.is_empty(), "the win door dropped the wait");
+        assert!(
+            vm.sched.deliveries.is_empty(),
+            "the answer landed, no delivery stays"
+        );
+        assert_eq!(
+            vm.sched.timers.len(),
+            1,
+            "the wheel's row outlives the wait, its drop lazy"
+        );
+        assert!(
+            vm.sched
+                .pop_expired(Instant::now() + Duration::from_secs(3_600))
+                .is_empty(),
+            "a row with no standing wait never fires"
+        );
+        assert!(vm.sched.timers.is_empty(), "the pop dropped it");
+    }
+}

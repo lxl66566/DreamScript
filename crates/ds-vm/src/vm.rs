@@ -146,6 +146,13 @@ const FUEL_QUANTA: u32 = 16_384;
 /// amortized past the pin band.
 const DOOR_DRAIN_QUANTA: u8 = 8;
 
+/// The longest nap a parked timer's wait takes while the host's shutdown
+/// door stands: such a wait registers no reactor interest, so the wait
+/// loop's own poll is the only reader of the door between the deadline's
+/// arming and its firing, and an unsliced nap would hold the host's
+/// signal back for the whole span.
+const TIMER_DOOR_POLL: Duration = Duration::from_millis(20);
+
 /// Default value-stack limit: 1 Mi words (8 MiB on 64-bit targets).
 const DEFAULT_STACK_LIMIT: usize = 1 << 20;
 

@@ -56,17 +56,19 @@ type entry = map[string, string]
 
 The ambient predeclares the fallible-read taxonomy — `io_err` and `net_err` as declaration-keyed enums whose cases are the failure classes (`io_err { not_found { path: string }, permission_denied { path: string }, already_exists { path: string }, timed_out, unexpected_eof, io_other { msg: string } }`, the path classes carrying the path they failed on and the OS message string riding the `*_other` floors alone), `parse_err` carrying its position payload, `utf8_err` one bare tag — beside `none` and the `json` family; redeclaring one is a duplicate-definition error.
 
-Construction is fixed per declaration: structs brace form only, enum cases call form only, unit tags bare, cross-spellings checker errors, and struct braces support punning.
+Construction is fixed per declaration: structs brace form only, enum cases call form only, unit tags bare, cross-spellings checker errors, struct braces support punning, and a case payload fills its fields by name after the positional ones (`loud(volume: 3)`), the one named-argument position v1 has.
 
 ```ts
 struct page { url: string, body: string }
 enum parse_error { bad_number(string), missing_field(string) }
+enum tone { loud { volume: int }, quiet }
 
 none                                       // unit tag: bare
 bad_number("nan")                          // enum case: call form only
 page { url: "https://ds.dev", body: "" }   // struct: brace form only
 const url = "https://ds.dev"
 const home = page { url, body: "" }        // punning: the field fills from the local
+const level = loud(volume: 3)              // a case payload fills its fields by name
 ```
 
 `T?` is exactly `T | none`, legal in every annotation position; `none` is an ordinary unit tag, so optionals, error unions, and enums share one mechanism (narrowing, matching, one extraction family), and no `?.` exists. A lone unit tag spells one Tag word in every value position (a struct field, a tuple element, a case payload), while a field or payload slot whose written type is `none` alone refuses at its own span (DS2042: the absent member, never a field's whole type), `t | none` and `t?` agreeing as field spellings.
@@ -97,7 +99,7 @@ Lists and tuples: `[1, 2, 3]` is a `list[int]` literal and `list[page]()` the em
 
 ## Functions
 
-`fn` is the only named-function declaration, at top level and as trait/impl members, the name in scope inside its own body, so recursion is direct. Parameters are `name: t`, returns `-> t`, and union returns parse as `-> a | b`. The body's final expression is the return value, `return e` exits early, `()` is the unit type, and a function returning nothing may omit the annotation. Signatures are required on top-level and public definitions; locals, lambdas, and match arms are inferred. Anonymous functions are const-arrow lambdas, the only other function spelling, named by a binding inside any block; top level names functions with `fn` only.
+`fn` is the only named-function declaration — at top level, as a trait/impl member, and inside any block, the name in scope inside its own body, so recursion is direct. Parameters are `name: t`, returns `-> t`, and union returns parse as `-> a | b`. The body's final expression is the return value, `return e` exits early, `()` is the unit type, and a function returning nothing may omit the annotation. Signatures are required on top-level and public definitions; locals, lambdas, and match arms are inferred. A block-local `fn` binds its name from the declaration to the block's end (a use before it or past the block is an unknown name), requires a written return type, and takes its captures from the lambda rules, so a captured `var` moves like any lambda's capture. Anonymous functions are const-arrow lambdas, the only other function spelling, named by a binding inside any block; top level names functions with `fn` only.
 
 Functions are values end to end: a named fn binds and passes like any value, `fn(t) -> r` names a fn type in either position, and any callable (named fn, lambda, capturing closure) inhabits the slot with one call spelling. The capture is affine: a lambda capturing a `var` binding moves the binding into the closure, so a later use in the enclosing scope refuses with the two-span move error (DS3001), while read-only captures keep the copy spellings. `cell[t](init)` is the same-fiber shared cell: a `const` binder copies the handle into every capturing closure, so two closures share one counter with no move error, while `c.get()` copies the held value out and `c.set(x)` replaces it in place; assignment to the cell binding, a `mut` window over it, and a cross-fiber carry (`spawn` capture, channel payload) refuse. The payload is `Copyable` in v1. A fn-typed return builds factories: `(k: int) => (x: int) => x + k`.
 
@@ -142,6 +144,19 @@ const d = connect("db.local")     // the omitted default stages at the call site
 fn twice(f: fn() -> int) -> int { f() + f() }
 const k = 10
 const t = twice { k + 11 }        // trailing block: the written trailing lambda, staged the same
+```
+
+A block-local `fn` is an ordinary declaration: it recurses through its own name, its siblings call it, and a trailing block stages on it like on any callee.
+
+```ts
+fn run() -> int {
+  fn step(n: int) -> int {
+    if n < 1 { 0 } else { step(n - 1) + 1 }
+  }
+  fn twice(f: fn() -> int) -> int { f() + f() }
+  twice { step(3) }
+}
+println("${run()}")
 ```
 
 ## Control flow
@@ -245,6 +260,24 @@ println("${cfg.host} ${port} ${p2} ${require_name(map[string, string]()).err((e)
 
 The @std extraction family (`unwrap_or`, `unwrap_or_else`, `ok_or`, `map_err`) plus `.err`/`.ok` are UFCS-callable generic functions with fully local typing. Bugs panic unhandleably: the fiber aborts, linear deinits run during the frame walk, and the trap surfaces at the nursery or supervisor boundary. Deliberate abort is `panic(msg)`, an ambient declaration over the builtin trap primitive that every source sharing @std reaches, library packages included — the @std assert family composes over it (`assert(cond, msg)` the bool gate; the equality pair spells one concrete member per scalar width, `assert_eq_int`/`assert_eq_float`/`assert_eq_string`/`assert_eq_bool`, the message rendering over a type variable the concrete members' seam while the generic abort arm typechecks over `never`), while `die(msg)` stays a host provision the `ds` CLI installs for `run`/`dev`/`repl` and withholds from tests, embedders, and `--no-ambient`. The process face rides the `proc` capability of `platform "std"`: `args()` answers the process arguments `ds run --args` stages, `env(name)` reads one variable into the checked none member, `read_line()` answers stdin's next line, `eprint`/`eprintln` write stderr, `proc_run(cmd, args)` answers a spawned child's exit status, and piped `proc_spawn(cmd, args)` answers `proc_handle | io_err`, the handle linear — `write` feeds the child's stdin, `read_out`/`read_err` take the captured output and diagnostics (the empty string a pipe's orderly end), `close_in` is the idempotent end-of-input while the handle stays live, `wait` answers the exit status idempotently, `try_wait` the non-blocking `int | none` poll, and the closing deinit kills and reaps a still-running child. `exit(code)` ends the process with a deliberate status through the proc capability's own op row, so a host refusing the capability refuses the spelling at install; the installing CLI owns what the code means: 0 clean, 1 trapped; a negative code traps — the run answers 1 with the standard trap note, a deliberate failure never reading as clean success — and a code above 255 wraps to its low byte, POSIX process semantics. The entry's answer is the program's verdict, keyed on the entry's declared return type: a declared `()` answer exits 0 silent; a declared `int` answer is the exit code itself — a value outside 0..=255 clamps to 255, and `--print-result` still prints the value, the print and the verdict orthogonal — and a member of the standard failure family (`io_err`, `net_err`, `parse_err`, `utf8_err`, plus the error box's `box_err`) landing on the boundary renders the same failure line the folded script entry prints plus the armed error trace and exits 1, an exit the outside world cannot tell from a trap — and a script whose last top-level statement hands back a pure failure union with no `?` (a bare `cleanup()` answering `io_err`) halts through that same boundary, so a bare failure tail never reads as a silent success; every other declared answer is data, printing under `--print-result` and exiting 0, so a bool, record, or custom-union answer never becomes a status or an error. The never-returning calls — `exit`, `die`, `panic`, and the ambient's private `trap` — declare `-> never`, so the call sits in any value position: a block tail against an annotated return, a match arm (its answer stays out of the widened result), a handler body, and a script's folded main all take it, the deliberate status or the trap line the run's own answer. No value inhabits the type: a binding annotation, a parameter, a field, or a case payload typed `never` refuses (DS2053), and a generic return variable no parameter mentions — the retired wildcard spelling — refuses at the declaration (DS2054).
 
+The application boundary's catch-all is the ambient error box: `box_err` is one tag carrying any member of the failure taxonomy (`any_err` is exactly `io_err | net_err | parse_err | utf8_err`) beside the boundary's own message. The conversion is never implicit — `box_err.of(e, msg)` inside a `map_err` handler — and `?` then carries the box out like any other member, so a box site's return union names `box_err` and an un-converted failure still refuses the containment check; the payload extracts whole through `b.payload` and the member arms.
+
+```ts
+fn parse_port(text: string) -> int | box_err {
+  text.trim().parse_int().map_err((e: parse_err) => box_err.of(e, "port is not a number"))?
+}
+
+const port = parse_port("eighty")
+if port is box_err {
+  match port.payload {
+    parse_err { pos } => println("${port.msg} at ${pos}"),
+    _ => println(port.msg),
+  }
+} else {
+  println("port ${port}")
+}
+```
+
 The library-boundary idiom: a package exports one alias as its whole error surface (`pub type http_err = io_err::timed_out | net_err::refused | net_err::net_other` over the taxonomy's enum members, the qualified case spelling carrying the per-function precision), and callers write their own wider unions around it — `?`'s checked containment absorbs the alias's growth, so the library adding a member never edits its callers, and an exhaustive `match` over the alias is the only caller surface a new member breaks (the same blast radius an enum variant carries anywhere).
 
 ## Linearity
@@ -252,6 +285,8 @@ The library-boundary idiom: a package exports one alias as its whole error surfa
 Every value is affine: moving it into a new binding, a consume-mode call, or a return kills the old binding, and use-after-move is a compile error rendered as a two-span linear diagnostic. Checking is one intraprocedural forward pass over last uses, with no lifetime annotations and no mode syntax at call sites.
 
 `~Copyable` is a negated set constraint marking real resources (file descriptors, locks, foreign memory): such values cannot be copied or lost, `deinit` running exactly once at the unique instance's death, on every path including early return, panic, and cancellation teardown. The ambient's resources carry the pattern: `open_file` answers `file_handle | io_err`, `net_connect` answers `net_handle | net_err` served by `send`/`recv`/`close_conn` (fallible reads answering `() | net_err` and `string | net_err`), and `net_listen` answers `net_listener | net_err` served by `accept` (answering `net_handle | net_err`), `close_listener`, and `local_addr` (the bound `host:port`, a port-0 bind's report). The handle is a union member and its claim rides the union: a value whose tag names the handle member runs the member's deinit, a class member runs none, and the body binds the handle behind `is` or a member arm (`match l { ... l => l, }`) before using it. A deinit closes what an explicit close already closed. Phantom-state unions (`file[open] | file[closed]`) typestate on the same marker; explicit `drop` is a debug and FFI tool.
+
+`box[t]` is the one explicit owning pointer: `box[t](x)` moves one value into one heap object, `b.get()` borrows it (no count, its reach ending with the statement), `b.set(x)` replaces it in place, and `b.unbox()` moves it out whole-span at the last share. A recursive declaration spells its recursion through a container word (`box[t]`, `list[t]`), a field nesting back into its own declaration with none refusing (DS2059). A deinit-carrying held value rides the container as one hook fact fired at exactly one door: the container's death, the store's replaced value, or the take's answer, whose own claim owns the hook from there.
 
 A union may carry one deinit-carrying member (`lease | expired`). The value stays affine, so the handle has exactly one owner, and the lowering reserves that member's payload span so the tag word is the hook's guard: a death reads the tag, fires the member's `deinit` only on the arm holding it, and the error arm carries no claim, releasing its fields like any data. The consumer surface is the ordinary one — `?` hands the handle out on the arm the return union keeps, `.ok(f)` and `.err(f)` carry the one claim onto their answer, and a `match` arm narrowing to the member keeps it. The single claim word buys two costs: the reservation can widen an existing union's region so no other member's field shares the handle's words, and every death of such a value spends one tag test.
 
@@ -273,6 +308,32 @@ fn describe(move l: lease | expired) -> string {
 println(describe(acquire(1)))                // the handler's arm lets the handle die there
 println(describe(renew_twice(acquire(7))))   // the kept arm carries the new handle out
 println(describe(expired))                   // the error arm fires no hook
+```
+
+```ts
+struct freed: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+struct node { v: int, next: box[node] | none }
+
+fn release() {
+  const b = box[freed](freed { id: 0 })
+  println("made")            // the container's death fires the held claim
+}
+
+const chain = box[node](node { v: 1, next: box[node](node { v: 2, next: none }) })
+println("chain ${chain.get().v} ${chain.get().next.ok((b: box[node]) => b.get().v).err((_) => 0)}")
+release()
+const held = box[freed](freed { id: 1 })
+println("read ${held.get().id}")            // the read borrows: no hook
+held.set(freed { id: 2 })                 // the store's replaced value fires
+const out = held.unbox()                  // the take's answer owns the claim and fires at its death
+println("took ${out.id}")
+```
+
+```ts refuses
+struct node { v: int, next: node }   // the recursion must spell through a container word
 ```
 
 Mutation has one channel, a named call on an owned receiver with a `mut` mode, lexically visible at the call. Parameter modes are fixed at the definition site: default borrow (immutable), `mut` (an exclusive re-storable window, where the callee may re-seat its parameter and the caller never observes it), and `move` (a consuming hand-off, the deinit claim riding the move). Call sites carry zero mode syntax; inside a window are zero runtime checks, alias-freeness being proven, and outside it everything is shared-immutable.
@@ -425,7 +486,27 @@ struct stack[t] { items: list[t] }
 fn push[t: ~Copyable](s: stack[t], x: t) -> stack[t] { stack { items: s.items.cons(x) } }
 ```
 
-Trait dispatch, generic impls, and transitively chained nested dispatch are legal; a generic body entered through a variable-naming site keeps the one-word runtime-evidence seam, so a multi-word substitution there refuses at the entering site. A user-declared generic struct or enum's application constructs, reads, and narrows like the nominal head. A generic fn used as a value, a generic lambda value, and a builtin generic native (`cons`, `first`) over a bare variable refuse at lowering.
+Trait dispatch, generic impls, and transitively chained nested dispatch are legal; a generic body entered through a variable-naming site keeps the one-word runtime-evidence seam, so a multi-word substitution there refuses at the entering site. A user-declared generic struct or enum's application constructs, reads, and narrows like the nominal head: a multi-case application's value is the union over its cases, so a wider union's arm dispatches the application's tag before the case's, while a single-case application lays out as its sole case's shape with no tag word, so `is` narrows it out of a wider union. A generic fn used as a value, a generic lambda value, and a builtin generic native (`cons`, `first`) over a bare variable refuse at lowering.
+
+```ts
+enum opt[t] { some(t), nada }
+enum only_one[t] { only(t) }
+tag note
+
+fn total(u: opt[int] | note) -> int {
+  match u {
+    some(n) => n,
+    nada => 0,
+    note => -1,
+  }
+}
+
+fn unwrap(u: only_one[int] | note) -> int {
+  if u is only_one[int] { match u { only(n) => n } } else { -1 }
+}
+
+println("${total(some(7))} ${total(nada)} ${total(note)} ${unwrap(only(3))} ${unwrap(note)}")
+```
 
 Operators are fixed traits — `+` to `add`, indexing to `index` — over a closed token set under the frozen precedence table, `==` never overloadable, and the operator traits are surface only (user `+` refuses at the checker). Derives cover the mechanical cases (`hash`, `show`, `ord` as field-order lexicographic, `clone`, `default`, and the serialization pair `to_<driver>`/`from_<driver>` — `to_json`/`from_json` the first driver's spelling, any package's document type binding the shared codec face routing through the same synthesis), and `==` never derives. An enum's `default()` answers its first case, or the one `#[default]` annotates, which also settles a defaulting struct field typing the union; an un-annotated union-typed field refuses as ambiguous. A generic struct admits at the attribute — the trait families' parts dispatch through the added bound — and refuses at the doors: lowering owns the member's receiver frame, `default`'s construction, and `from_json`'s answer (a concrete application of a user generic struct has no runtime value), while a variable part of the type-keyed families (`default` and the json pair, their members never bound) refuses at the attribute. A unit-only generic enum derives `show`/`ord`/`hash`/`to_json`, the arms resolving their unit-case atoms over every application of the head, while a payloaded case over the generic head and a generic enum under the constructing families `clone`/`default`/`from_json` keep the attribute refusal (a constructed case types as its own atom, never the applied head). A zero-case enum hosts every family over the empty head but `default` (an empty enum has no value): the trait families vacuously, the json walks with `from_json` answering `parse_err` unconditionally and `to_json` vacuous.
 
@@ -590,13 +671,26 @@ match pages {
 
 Parallelism is fork-join over the sendability substrate: a linear value is sendable by construction and an immutable value shareable, so race-freedom is static. The pooled combinators sit behind their admission round and are absent from the surface meanwhile: every collection transform runs sequentially, mapping and folding in input order on one thread, and a program written against that sequential contract stays deterministic and replayable when the parallel tier returns.
 
-Shared state between fibers is one shape, the bounded channel: no lock, mutex, or atomic exists, the window discipline already making cross-fiber shared mutation unrepresentable. `chan[t](cap)` is the one type application taking a value argument — the bound, a channel being one opaque word — with `send(x)` answering unit and `recv()` the payload; a send onto a full channel and a receive from an empty one park in the channel's own waiter queue, the waking peer the resumer, no reactor interest and no deadline. The payload rides its whole word span (a multi-word record or tuple crosses whole, and a deinit-carrying payload stages its hook fact beside the span, fired once at whichever door ends its wait), a negative bound traps, and a zero bound is the rendezvous: a send parks its staged payload until a receive takes it whole, a receive parks until a send pairs directly, the buffer never holding an element. A program whose every fiber waits on a channel no live fiber serves is the honest deadlock the stall guard reports.
+Shared state between fibers is one shape, the bounded channel: no lock, mutex, or atomic exists, the window discipline already making cross-fiber shared mutation unrepresentable. `chan[t](cap)` is the one type application taking a value argument — the bound, a channel being one opaque word — with `send(x)` answering unit and `recv()` the payload; a send onto a full channel and a receive from an empty one park in the channel's own waiter queue, the waking peer the resumer, no reactor interest and no deadline. The payload rides its whole word span (a multi-word record or tuple crosses whole, and a deinit-carrying payload stages its hook fact beside the span at the send, fired once at whichever door ends the wait: the delivery, the never-delivered channel's death, a cut or deadline-cut sender, or the teardown drain), a negative bound traps, and a zero bound is the rendezvous: a send parks its staged payload until a receive takes it whole, a receive parks until a send pairs directly, the buffer never holding an element. A program whose every fiber waits on a channel no live fiber serves is the honest deadlock the stall guard reports.
 
 ```ts
 const ch = chan[int](1)
 const _ = nursery {
   spawn { println("woke ${ch.recv()}") }   // parks empty; the sibling's send resumes it
   spawn { ch.send(42) }
+}
+```
+
+```ts
+struct freed: ~Copyable {
+  id: int
+  deinit { println("free ${self.id}") }
+}
+
+const ch = chan[freed](0)                 // the rendezvous: the send parks its staged payload
+const _ = nursery {
+  spawn { const taken = ch.recv() }        // the delivery fires the hook once, in the receiver's scope
+  spawn { ch.send(freed { id: 5 }) }
 }
 ```
 

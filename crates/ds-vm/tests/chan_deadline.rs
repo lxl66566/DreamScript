@@ -6,7 +6,8 @@
 //!
 //! - the at-once letter: a past deadline answers the failure span in place, no park, while a
 //!   servable channel answers the ok span under the same past deadline (the deadline bounds only
-//!   the wait).
+//!   the wait) — a refused send's staged span never entering the channel, the hook fact its staging
+//!   minted fires at that door too, exactly once.
 //! - the ok answer spans: the send's unit word under the ok discriminant, the recv's element word
 //!   under it, both at the parked call site.
 //! - the wheel's deadline door: a parked recv on the empty channel and a parked send on the full
@@ -27,7 +28,8 @@ use ds_vm::{
     Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
-        SlotType::{I64, Raw, Ref},
+        SlotType::{Bool, I64, Raw, Ref},
+        native::HOOK_STAMP,
         uop::Uop,
     },
     assemble,
@@ -331,6 +333,116 @@ const SPARE: i64 = 5_000_000_000;
 /// The sequencing sleep: past the loser's deadline, inside the generous
 /// one.
 const MARGIN: i64 = 150_000_000;
+
+/// The hook fixture's pool: the deadline send beside the console, the hook's
+/// line, its scalar answer, the filler and the refused payload, and the past
+/// deadline. The sender and its hook live in one module, the fact naming the
+/// hook by its own table index.
+fn hook_pool() -> Vec<Const> {
+    vec![
+        Const::FuncRef(ConstFuncRef::Named {
+            module: STD_NAME.into(),
+            func: 0,
+        }), // k0: println
+        Const::Str("fired".into()),          // k1
+        Const::Bool(false),                  // k2: the hook's scalar answer
+        builtin(BUILTIN_CHAN_SEND_DEADLINE), // k3
+        Const::I64(7),                       // k4: the refused payload
+        Const::I64(0),                       // k5: the past deadline
+        Const::I64(0),                       // k6: the hook's table index
+    ]
+}
+
+fn hook_def(
+    name: &str,
+    slots: &[SlotType],
+    params: usize,
+    args: usize,
+    body: &[Uop],
+) -> FunctionDef {
+    FunctionDef {
+        name: name.into(),
+        layout: FrameLayout::new(slots.to_vec(), params, args).expect("valid fixture layout"),
+        pool: hook_pool(),
+        code: assemble(body).expect("fixture body encodes"),
+    }
+}
+
+/// The fixture's `$deinit` body: its staged span arrives as one `I64`
+/// parameter, its console line is the fire the test reads, and its answer is
+/// the scalar the fire door hands back.
+fn hook_body_def() -> FunctionDef {
+    hook_def("send$deinit", &[I64, Bool, Raw], 1, 1, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::KstrBorrow { dst: 2, kidx: k(1) },
+        Uop::Call {
+            callee: k(0),
+            nargs: 1,
+        },
+        Uop::Kconst { dst: 1, kidx: k(2) },
+        Uop::Ret { src: 1 },
+    ])
+}
+
+/// `senddl_at_once(ch: Ref) -> tag`: one deadline send of the deinit-carrying
+/// payload 7 under a zero deadline against the full channel, the flat stamp
+/// trailing the span in the lowering's order — the payload word, the hook's
+/// function index, the tag.
+fn senddl_at_once_def() -> FunctionDef {
+    hook_def("senddl_at_once", &[Ref, Raw, Raw, Raw, Raw, Raw], 1, 5, &[
+        Uop::Funcf { frame_slots: 6 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::Kimm { dst: 2, kidx: k(5) },
+        Uop::Kimm { dst: 3, kidx: k(4) },
+        Uop::Kimm { dst: 4, kidx: k(6) },
+        Uop::TagNew {
+            dst: 5,
+            tag: HOOK_STAMP,
+        },
+        Uop::Call {
+            callee: k(3),
+            nargs: 5,
+        },
+        Uop::Ret { src: 1 },
+    ])
+}
+
+#[test]
+fn the_past_deadlines_send_fires_its_staged_fact() {
+    // the refused span never enters the channel, so the fact the staging
+    // minted (its claim spent there) must fire at the refusal door: a lost
+    // fire leaves the payload's deinit unrun, a double fire repeats the line
+    // the hook's console line rides the console capability
+    let mut reg = ModuleRegistry::new();
+    reg.install_platform(Platform::new(STD_NAME, &[
+        Capability::Time,
+        Capability::Console,
+    ]));
+    reg.install(
+        ModuleVersion::new("dl", vec![
+            hook_body_def(),
+            make_def(),
+            send_plain_def(),
+            senddl_at_once_def(),
+        ])
+        .expect("valid fixture module"),
+    );
+    let mut vm = Vm::new(reg);
+    vm.capture_output();
+    let ch = channel_of(&mut vm, 1);
+    vm.run("dl", "send_plain", &[ch, Value::I64(5)])
+        .expect("the fill deposits");
+    assert_eq!(
+        vm.run("dl", "senddl_at_once", &[ch]),
+        Ok(FrameAnswer::one(Value::Tag(PLATFORM_IO_TIMED_OUT))),
+        "the past deadline answers the failure span"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"fired\n",
+        "the refused payload's hook fired exactly once"
+    );
+}
 
 #[test]
 fn a_past_deadline_answers_the_failure_span_at_once() {

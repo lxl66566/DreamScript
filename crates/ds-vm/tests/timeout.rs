@@ -13,6 +13,8 @@
 //! - a racer that never parks is cut at its back-edge by the interpreter's deadline poll — the
 //!   wheel fires only between drives, so the poll is the never-parking racer's door.
 //! - a deadline already past answers the failure span at once, no racer spawning, no park.
+//! - a racer that parks on a race of its own is cut where it parks: the outer deadline reaches a
+//!   nested owner through the same wheel door, its inner racer dying with the outer one.
 //! - a trapping racer's trap re-raises on the caller.
 //! - the wheel alone drives the race: with no reactor installed the identical program answers the
 //!   same.
@@ -70,6 +72,10 @@ const TRAPPER: u32 = 4;
 const SPIN_LOOPER: u32 = 5;
 /// The tail looper: its own pool word names its own index.
 const TAIL_LOOPER: u32 = 6;
+/// The nested racer: its body opens a race of its own over `INNER`.
+const NESTED_RACER: u32 = 8;
+/// The nested racer's own thunk: a park far past the inner deadline.
+const NESTED_INNER: u32 = 7;
 /// The napper's park: far inside every generous deadline the tests arm.
 const NAP: i64 = 20_000_000;
 /// The sleeper's park: far past every deadline, and the bound a runaway
@@ -122,6 +128,39 @@ fn racer_defs() -> Vec<FunctionDef> {
             Uop::Kimm { dst: 1, kidx: k(0) },
             Uop::Jmp { target: 1 },
         ]),
+        // the nested racer's thunk: a long park inside the inner race
+        def(
+            "nested_inner",
+            &[I64, Raw],
+            0,
+            1,
+            park_pool(LONG),
+            &park_body(),
+        ),
+        // the nested racer: one race of its own over the inner thunk,
+        // its own answer discarded — the racer parks on the inner
+        // deadline, which is the park the outer wheel meets
+        def(
+            "nested_racer",
+            &[I64, Raw],
+            0,
+            2,
+            vec![
+                native("builtin", BUILTIN_TIMEOUT),
+                native("to", NESTED_INNER),
+                Const::I64(LONG),
+            ],
+            &[
+                Uop::Funcf { frame_slots: 2 },
+                Uop::Kimm { dst: 0, kidx: k(2) },
+                Uop::Kconst { dst: 1, kidx: k(1) },
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 2,
+                },
+                Uop::Ret { src: 0 },
+            ],
+        ),
         // the tail looper: one self tail call per iteration — no
         // backward branch and no park anywhere, so neither the wheel
         // nor the back-edge poll ever meets it — the transfer's own
@@ -211,6 +250,7 @@ fn defs() -> Vec<FunctionDef> {
         ("race_trapper", TRAPPER),
         ("race_spin_looper", SPIN_LOOPER),
         ("race_tail_looper", TAIL_LOOPER),
+        ("race_nested", NESTED_RACER),
     ] {
         defs.push(race_disc_def(name, racer));
     }
@@ -410,6 +450,41 @@ fn a_deadline_already_past_answers_the_failure_at_once() {
         Ok(FrameAnswer::one(Value::I64(0))),
         "the failure span's payload is the inert unit word"
     );
+}
+
+/// A racer parked on a race of its own: the outer deadline's wheel door cuts it where it parks, its
+/// inner racer dying with the outer one — the same door the flat racer answers at, one owner level
+/// down.
+#[test]
+fn the_deadline_cuts_a_racer_parked_on_its_own_race() {
+    if !parks() {
+        return;
+    }
+    let mut vm = scheduled_vm();
+    let started = Instant::now();
+    assert_eq!(
+        answer(&mut vm, "race_nested", SOON),
+        Ok(FrameAnswer::one(Value::Tag(PLATFORM_IO_TIMED_OUT))),
+        "the outer deadline answers the failure span over the nested racer"
+    );
+    let elapsed = started.elapsed().as_nanos();
+    assert!(
+        elapsed >= u128::try_from(SOON).expect("test span fits") * 3 / 4,
+        "the deadline was waited out"
+    );
+    assert!(
+        elapsed < u128::try_from(LONG).expect("test span fits") / 4,
+        "the nested racer was cut at its inner park, the inner span never ran out"
+    );
+    // both racers died at the cut: the outer's child and the inner
+    // race's, no parked fiber of either level left behind
+    for slot in 0..4 {
+        let state = vm.fiber_state(FiberId(slot));
+        assert!(
+            matches!(state, None | Some(FiberState::Dead)),
+            "slot {slot} left {state:?}"
+        );
+    }
 }
 
 #[test]

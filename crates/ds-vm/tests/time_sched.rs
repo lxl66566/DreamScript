@@ -16,12 +16,21 @@
 //! - the entry frame's own tail park on a sleep delivers the unit word as the run's result.
 //! - parked-sleep cancellation: a sibling's trap cuts the sleeping child, its wait dropped from the
 //!   wheel's table without a reactor interest to deregister.
+//! - the host's stop door: a timer-only park registers no reactor interest, so the wait loop reads
+//!   the door itself each nap round — a flipped stop flag cuts the sleeping frame long before its
+//!   deadline instead of holding the signal for the whole span.
 //! - no reactor installed: the identical program parks the same way — the timer-only wait rides the
 //!   deadline wheel on every host, so the span is waited and cut without a driver. The
 //!   parking-shape tests early-return on a host with no reactor driver — the Linux path is primary,
 //!   the gap recorded in the docs.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 use ds_vm::{
     Const, ConstFuncRef, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
@@ -266,6 +275,40 @@ fn parked_sleep_siblings_overlap_their_waits() {
         "the waits overlapped ({elapsed:?} vs {:?} serialized)",
         2 * wait
     );
+}
+
+/// The host's stop door during a timer-only park: the sleep registers no
+/// reactor interest, so the executor's wait loop is the only reader of
+/// the door — a flipped stop flag cuts the sleeping frame at the next nap
+/// slice instead of waiting the whole span out. The flag is a real
+/// thread's write and the sleep a real span; the assertion only a wide
+/// bound beside both (the cut lands in the nap slice, the unfixed twin
+/// waits the five-second span out and answers clean).
+#[test]
+fn a_timer_only_park_observes_the_stop_door() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut vm = Vm::new(registry(vec![sleep_tail_entry_def()]));
+    vm.capture_output();
+    vm.set_shutdown_flag(Arc::clone(&flag));
+    let setter = Arc::clone(&flag);
+    let raised = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        setter.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    let run = vm.run("io", "sleep_tail_entry", &[Value::I64(5_000_000_000)]);
+    let elapsed = started.elapsed();
+    raised.join().expect("the flag thread joins");
+    assert_eq!(
+        run,
+        Err(ds_vm::Trap::Shutdown),
+        "the stop flag cut the parked sleep"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "the cut landed near the flag, not at the deadline: {elapsed:?}"
+    );
+    assert!(vm.shutdown_observed(), "the host reads the observation");
 }
 
 /// The entry frame's own tail park on a sleep: the run parks with the
