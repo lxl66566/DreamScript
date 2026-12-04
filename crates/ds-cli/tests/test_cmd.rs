@@ -153,10 +153,7 @@ fn run_path(path: &Path) -> String {
 #[test]
 fn list_prints_the_discovered_tests_in_ascending_order() {
     let stdout = out(ds().arg("test").arg(fixture("test_pkg")).arg("--list"));
-    assert_eq!(
-        stdout,
-        "tests/fail_exit.ds\ntests/fail_trap.ds\ntests/pass.ds\n"
-    );
+    assert_eq!(stdout, "fail_exit.ds\nfail_trap.ds\npass.ds\n");
 }
 
 #[test]
@@ -199,6 +196,173 @@ fn a_tests_path_of_another_shape_refuses() {
     }
 }
 
+/// Discovery recurses the `tests/` tree the member walk's way: a nested
+/// entry runs, and the listing and every per-test line name it by its
+/// path relative to `tests/` alone.
+#[test]
+fn a_nested_test_runs_named_by_its_path_below_tests() {
+    let root = fixture("test_pkg_nested");
+    let stdout = out(ds().arg("test").arg(&root).arg("--list"));
+    assert_eq!(stdout, "nested/deep.ds\ntop.ds\n");
+
+    let mut command = ds();
+    command.arg("test").arg(&root);
+    let produced = command.output().expect("the binary runs");
+    assert!(
+        produced.status.success(),
+        "the nested entry passes: {produced:?}"
+    );
+    let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
+    assert!(stdout.contains("test nested/deep.ds ... ok ("), "{stdout}");
+    assert!(stdout.contains("test top.ds ... ok ("), "{stdout}");
+    assert!(
+        stdout.contains("test result: ok. 2 passed; 0 failed; 2 total"),
+        "{stdout}"
+    );
+}
+
+/// `--filter` drives a subset of the discovered relative names: the
+/// listing and the run select exactly the matching cases.
+#[test]
+fn a_filter_selects_exactly_the_matching_cases() {
+    let root = fixture("test_pkg_nested");
+    let listed = out(ds()
+        .arg("test")
+        .arg(&root)
+        .arg("--list")
+        .arg("--filter")
+        .arg("nested/"));
+    assert_eq!(
+        listed, "nested/deep.ds\n",
+        "the listing is the filtered set"
+    );
+
+    let mut command = ds();
+    command
+        .arg("test")
+        .arg(&root)
+        .arg("--filter")
+        .arg("nested/");
+    let produced = command.output().expect("the binary runs");
+    assert!(
+        produced.status.success(),
+        "the filtered run passes: {produced:?}"
+    );
+    let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
+    assert!(stdout.contains("test nested/deep.ds ... ok ("), "{stdout}");
+    assert!(
+        !stdout.contains("test top.ds"),
+        "the filter excluded top.ds: {stdout}"
+    );
+    assert!(
+        stdout.contains("test result: ok. 1 passed; 0 failed; 1 total"),
+        "{stdout}"
+    );
+}
+
+/// A filter matching none of the discovered tests refuses in both modes:
+/// an empty listing or an empty green run would hide the mistyped filter.
+#[test]
+fn a_zero_match_filter_refuses_in_both_modes() {
+    let root = fixture("test_pkg_nested");
+    for flag in [None, Some("--list")] {
+        let mut command = ds();
+        command.arg("test").arg(&root).arg("--filter").arg("typo");
+        if let Some(flag) = flag {
+            command.arg(flag);
+        }
+        let produced = command.output().expect("the binary runs");
+        assert_eq!(
+            produced.status.code(),
+            Some(1),
+            "{flag:?}: a bare filter refuses"
+        );
+        assert_eq!(produced.stdout, [] as [u8; 0], "{flag:?}: no clean line");
+        let stderr = String::from_utf8_lossy(&produced.stderr);
+        assert!(
+            stderr.contains("--filter typo") && stderr.contains("matches none of the 2"),
+            "{flag:?}: the refusal names the filter and the count: {stderr}"
+        );
+    }
+}
+
+/// An absent `tests/` entry keeps the bare `no tests` answer whatever a
+/// filter spells: there is no discovery to filter.
+#[test]
+fn an_absent_tests_entry_answers_no_tests_whatever_the_filter_spells() {
+    let mut command = ds();
+    command
+        .arg("test")
+        .arg(fixture("test_pkg_notests"))
+        .arg("--filter")
+        .arg("anything");
+    let produced = command.output().expect("the binary runs");
+    assert!(produced.status.success(), "no tests stays a clean answer");
+    assert_eq!(String::from_utf8_lossy(&produced.stdout), "no tests\n");
+}
+
+/// A `tests/` entry that can never be a test refuses instead of standing
+/// outside the selection: a misspelled extension, a compiled `.dsmod`
+/// artifact (a test runs from source), and an empty directory.
+#[test]
+fn a_tests_entry_that_can_never_run_refuses() {
+    let typo = support::guarded_dir("ds-cli-test-cmd-typo-");
+    fs::create_dir_all(typo.join("tests")).expect("the tests dir creates");
+    fs::write(typo.join("tests/pass.dsx"), "fn main() -> () {\n}\n")
+        .expect("the misspelled entry writes");
+    let artifact = support::guarded_dir("ds-cli-test-cmd-dsmod-");
+    fs::create_dir_all(artifact.join("tests")).expect("the tests dir creates");
+    fs::write(artifact.join("tests/built.dsmod"), b"a compiled module")
+        .expect("the artifact writes");
+    let empty = support::guarded_dir("ds-cli-test-cmd-emptydir-");
+    fs::create_dir_all(empty.join("tests/empty")).expect("the empty tests dir creates");
+
+    let cases = [
+        (typo, "is not a `.ds` script"),
+        (artifact, "a `.dsmod` is a compiled artifact"),
+        (empty, "holds no test"),
+    ];
+    for (root, message) in &cases {
+        for flag in [None, Some("--list")] {
+            let mut command = ds();
+            command.arg("test").arg(root);
+            if let Some(flag) = flag {
+                command.arg(flag);
+            }
+            let produced = command.output().expect("the binary runs");
+            assert_eq!(
+                produced.status.code(),
+                Some(1),
+                "{message}: {flag:?} refuses"
+            );
+            assert_eq!(produced.stdout, [] as [u8; 0], "{message}: no clean line");
+            let stderr = String::from_utf8_lossy(&produced.stderr);
+            assert!(
+                stderr.contains(*message),
+                "{message}: the refusal states the rule: {stderr}"
+            );
+        }
+    }
+}
+
+/// An existing but empty `tests/` directory is a tree mistake the author
+/// can fix; only an absent one is the legitimate no-suite case.
+#[test]
+fn an_empty_tests_directory_refuses() {
+    let root = support::guarded_dir("ds-cli-test-cmd-notestsdir-");
+    fs::create_dir_all(root.join("tests")).expect("the empty tests dir creates");
+    let mut command = ds();
+    command.arg("test").arg(&root);
+    let produced = command.output().expect("the binary runs");
+    assert_eq!(produced.status.code(), Some(1), "an empty tests/ refuses");
+    assert_eq!(produced.stdout, [] as [u8; 0], "no clean line");
+    let stderr = String::from_utf8_lossy(&produced.stderr);
+    assert!(
+        stderr.contains("holds no test") && stderr.contains("tests"),
+        "the refusal names the directory: {stderr}"
+    );
+}
+
 #[test]
 fn a_rootless_invocation_refuses_at_the_usage_gate() {
     let mut command = ds();
@@ -225,19 +389,19 @@ fn the_runner_pins_the_lines_the_fence_and_the_summary() {
     let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
     // ascending order, one line per test, the wall time trailing
     assert!(
-        stdout.contains("test tests/fail_exit.ds ... FAILED ("),
+        stdout.contains("test fail_exit.ds ... FAILED ("),
         "{stdout}"
     );
     assert!(
-        stdout.contains("test tests/fail_trap.ds ... FAILED ("),
+        stdout.contains("test fail_trap.ds ... FAILED ("),
         "{stdout}"
     );
-    assert!(stdout.contains("test tests/pass.ds ... ok ("), "{stdout}");
+    assert!(stdout.contains("test pass.ds ... ok ("), "{stdout}");
     // the failing runs' captured output shows under its fence, the
     // passing run's output stays swallowed
-    assert!(stdout.contains("---- tests/fail_trap.ds ----"), "{stdout}");
+    assert!(stdout.contains("---- fail_trap.ds ----"), "{stdout}");
     assert!(stdout.contains("trap: die: boom"), "{stdout}");
-    assert!(stdout.contains("---- tests/fail_exit.ds ----"), "{stdout}");
+    assert!(stdout.contains("---- fail_exit.ds ----"), "{stdout}");
     assert!(!stdout.contains("unreached"), "{stdout}");
     // the trailing summary closes the run
     assert!(
@@ -245,10 +409,8 @@ fn the_runner_pins_the_lines_the_fence_and_the_summary() {
         "{stdout}"
     );
     // the fence and the summary follow every per-test line
-    let last_line = stdout.find("test tests/pass.ds ... ok").expect("pass line");
-    let fence = stdout
-        .find("---- tests/fail_trap.ds ----")
-        .expect("the fence");
+    let last_line = stdout.find("test pass.ds ... ok").expect("pass line");
+    let fence = stdout.find("---- fail_trap.ds ----").expect("the fence");
     let summary = stdout.find("test result:").expect("the summary");
     assert!(last_line < fence && fence < summary, "{stdout}");
 }
@@ -260,7 +422,7 @@ fn an_all_pass_root_exits_clean_and_swallows_the_output() {
     let produced = command.output().expect("the binary runs");
     assert!(produced.status.success(), "all-pass exits 0");
     let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
-    assert!(stdout.contains("test tests/pass.ds ... ok ("), "{stdout}");
+    assert!(stdout.contains("test pass.ds ... ok ("), "{stdout}");
     assert!(
         stdout.contains("test result: ok. 1 passed; 0 failed; 1 total"),
         "{stdout}"
@@ -353,7 +515,7 @@ fn an_edit_between_runs_rekeys_the_verdict() {
     let (ok, out, err) = ds_at(&cache, &["test", &root_arg]);
     assert!(!ok, "the moved dep fails the run (stderr: {err})");
     assert!(
-        out.contains("test tests/pass.ds ... FAILED"),
+        out.contains("test pass.ds ... FAILED"),
         "the stale assertion surfaces: {out}"
     );
     assert!(
@@ -621,10 +783,10 @@ fn a_wedged_test_dies_named_under_the_per_test_budget() {
     assert!(!produced.status.success(), "the wedged test fails the run");
     let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
     assert!(
-        stdout.contains("test tests/loop.ds ... FAILED (timed out after 3s)"),
+        stdout.contains("test loop.ds ... FAILED (timed out after 3s)"),
         "{stdout}"
     );
-    assert!(stdout.contains("---- tests/loop.ds ----"), "{stdout}");
+    assert!(stdout.contains("---- loop.ds ----"), "{stdout}");
     assert!(
         stdout.contains("the run exceeded the 3s per-test budget and was killed"),
         "{stdout}"
@@ -703,7 +865,7 @@ fn the_target_flag_folds_the_host_selection_on_test() {
     );
     let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
     assert!(
-        stdout.contains("test tests/ok.ds ... ok")
+        stdout.contains("test ok.ds ... ok")
             && stdout.contains("test result: ok. 1 passed; 0 failed; 1 total"),
         "the tests pass under the folded row (stdout: {stdout})"
     );

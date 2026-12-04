@@ -216,7 +216,7 @@ fn the_test_runner_takes_the_flag() {
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "the run exits clean: stdout {stdout}");
     assert!(
-        stdout.contains("test tests/bridge_flag.ds ... ok"),
+        stdout.contains("test bridge_flag.ds ... ok"),
         "the test ran: stdout {stdout:?}"
     );
     assert!(

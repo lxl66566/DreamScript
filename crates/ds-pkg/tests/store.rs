@@ -1,15 +1,17 @@
 //! The content-addressed store pinned: an install lands atomically under
-//! its own identity with no temp file surviving, validation recomputes
-//! from the installed file's own bytes, a disagreement refuses naming
-//! the file, a refetch repairs disagreeing bytes, and the store's rows
-//! self-describe while drifted files serve nothing.
+//! its own identity with no temp file surviving, a refused write removes
+//! its temp file too, a model that frames no canonical bundle never
+//! lands, validation recomputes from the installed file's own bytes, a
+//! disagreement refuses naming the file, a refetch repairs disagreeing
+//! bytes, and the store's rows self-describe while drifted files serve
+//! nothing.
 
 use std::path::Path;
 
 use ds_diag::FileId;
 use ds_mod::Hash128;
 use ds_pkg::{
-    Manifest, Package, Store, StoreError, bundle_content_hash,
+    BundleError, Manifest, Package, Store, StoreError, bundle_content_hash,
     store::{ARTIFACT_SEGMENT, InstalledRow, SEGMENT},
 };
 
@@ -70,6 +72,38 @@ fn an_install_lands_atomically_under_its_own_identity() {
     // a repeated install is the same identity, still exactly one file
     assert_eq!(store.install(&package).unwrap(), identity);
     assert_eq!(entries(&store), [format!("{identity}.pkg")]);
+}
+
+#[test]
+fn a_refused_write_leaves_no_temp_beside_the_target() {
+    let root = tempfile::tempdir().expect("temp root");
+    let store = Store::open(root.path());
+    let package = package_of("app", "1.0.0", "fn main() {}");
+    let identity = package.content_hash().expect("the fixture hashes");
+    // a directory under the identity's own path: the rename cannot land
+    std::fs::create_dir_all(store.path_of(identity)).expect("the target directory creates");
+    assert!(matches!(
+        store.install(&package),
+        Err(StoreError::Io { path, .. }) if path == store.path_of(identity)
+    ));
+    // the refused write removes its temp file: the segment holds the
+    // target alone and nothing a later read could mistake for content
+    assert_eq!(entries(&store), [format!("{identity}.pkg")]);
+}
+
+#[test]
+fn a_model_without_the_reserved_member_never_installs() {
+    let root = tempfile::tempdir().expect("temp root");
+    let store = Store::open(root.path());
+    // the empty model frames no bundle: the bytes it would emit are the
+    // bytes a load refuses, so the install refuses before any file lands
+    assert!(matches!(
+        store.install(&Package::default()),
+        Err(StoreError::Framing {
+            error: BundleError::MissingManifest
+        })
+    ));
+    assert!(!store.dir().exists());
 }
 
 #[test]

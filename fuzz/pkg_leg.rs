@@ -4,7 +4,10 @@
 //! manifest face: arbitrary bytes parse through [`Manifest::parse`]
 //! without panicking, and every manifest it accepts is the fixed point
 //! of its own canonical serialization (the lock's bytes are a pure
-//! function of the model). The registry-row face: a row file of
+//! function of the model). The bundle face: every accepted manifest
+//! beside one member frames the canonical bundle the decoder answers back
+//! equal, byte for byte, while a model carrying no reserved member frames
+//! nothing. The registry-row face: a row file of
 //! arbitrary bytes read through [`Registry::fetch`] answers the
 //! structured taxonomy and never a found bundle (the bundle segment is
 //! never written, so a found answer would mean a malformed row parsed),
@@ -20,7 +23,10 @@ use std::{
 };
 
 use ds_diag::Files;
-use ds_pkg::{manifest::Manifest, provider::Remote, registry::Registry, version::Version};
+use ds_pkg::{
+    BundleError, bundle_content_hash, manifest::Manifest, package::Package, provider::Remote,
+    registry::Registry, version::Version,
+};
 
 /// The per-run counts, for the mirror's census.
 #[derive(Default)]
@@ -30,6 +36,9 @@ pub struct PkgDrawn {
     /// Accepted manifests that re-parsed their canonical serialization
     /// to an equal model.
     pub manifest_identities: u32,
+    /// Accepted manifests that framed a bundle the decoder answered back
+    /// to the same model.
+    pub bundles_framed: u32,
     /// Known-malformed row files that refused at fetch.
     pub rows_refused: u32,
     /// Structured row answers over noise and the valid listing.
@@ -196,7 +205,42 @@ pub fn exercise(data: &[u8]) -> PkgDrawn {
             "the canonical serialization is a fixed point\n--- canonical:\n{canonical}"
         );
         drawn.manifest_identities += 1;
+        // the bundle face: the accepted manifest beside one member is
+        // the saved twin's bytes, its identity is that framing's hash,
+        // and the decoder answers the model back byte for byte
+        let package = Package::new(&model, [("fuzz.ds".to_owned(), noise.as_bytes().to_vec())])
+            .unwrap_or_else(|error| panic!("an accepted manifest frames a bundle: {error}"));
+        let bytes = package
+            .to_bytes()
+            .unwrap_or_else(|error| panic!("the framed bundle answers: {error}"));
+        assert_eq!(
+            Package::from_bytes(&bytes).expect("the framed bytes decode"),
+            package,
+            "the framed bytes decode to the model they framed"
+        );
+        assert_eq!(
+            Package::from_bytes(&bytes)
+                .expect("the framed bytes decode")
+                .to_bytes()
+                .expect("a decoded bundle re-frames"),
+            bytes,
+            "the framing is a fixed point"
+        );
+        assert_eq!(
+            package.content_hash().expect("the fixture hashes"),
+            bundle_content_hash(&bytes),
+            "the content identity is the framed bytes' hash"
+        );
+        drawn.bundles_framed += 1;
     }
+
+    // a model carrying no reserved member frames nothing: the bytes it
+    // would emit are the bytes a load refuses, so no store may land them
+    assert_eq!(
+        Package::default().to_bytes(),
+        Err(BundleError::MissingManifest),
+        "a bundle without its reserved member frames nothing"
+    );
 
     // the grammar's own malformed classes refuse, never accept
     for (name, transform) in MANIFEST_MUTATIONS {

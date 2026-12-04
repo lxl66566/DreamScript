@@ -71,8 +71,10 @@ pub enum StoreError {
         error: BundleError,
     },
     /// The bundle refused its own canonical framing: a member count or
-    /// member length the framing's u32 words cannot express, so nothing
-    /// installs under any identity.
+    /// member length the framing's u32 words cannot express, or a model
+    /// carrying no reserved `ds.pkg` member, so nothing installs under
+    /// any identity — the decoder refuses the bytes the frame would
+    /// emit.
     #[error("the bundle does not frame: {error}")]
     Framing {
         /// The framing refusal.
@@ -192,7 +194,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// [`StoreError::Io`] when the write cannot land.
+    /// [`StoreError::Framing`] when the model frames no canonical bundle,
+    /// and [`StoreError::Io`] when the write cannot land.
     pub fn install(&self, package: &Package) -> Result<Hash128, StoreError> {
         let bytes = package
             .to_bytes()

@@ -96,15 +96,23 @@ impl Package {
     }
 
     /// The canonical bundle bytes: magic, version, member count, then per
-    /// member (ascending path order) the framed path and content.
+    /// member (ascending path order) the framed path and content. The
+    /// bytes a model frames are exactly the bytes [`Package::from_bytes`]
+    /// decodes back to it, so a model the decoder would refuse frames
+    /// nothing.
     ///
     /// # Errors
     ///
-    /// [`BundleError::TooManyMembers`] when the member count exceeds the
-    /// framing's u32 count word, and [`BundleError::MemberTooLarge`] for
-    /// a member whose path or content exceeds the u32 length words (a
-    /// member over 4 GiB cannot be framed).
+    /// [`BundleError::MissingManifest`] when the model carries no
+    /// reserved `ds.pkg` member, [`BundleError::TooManyMembers`] when the
+    /// member count exceeds the framing's u32 count word, and
+    /// [`BundleError::MemberTooLarge`] for a member whose path or content
+    /// exceeds the u32 length words (a member over 4 GiB cannot be
+    /// framed).
     pub fn to_bytes(&self) -> Result<Vec<u8>, BundleError> {
+        if !self.members.contains_key(MANIFEST_MEMBER) {
+            return Err(BundleError::MissingManifest);
+        }
         let count = u32::try_from(self.members.len()).map_err(|_| BundleError::TooManyMembers {
             count: self.members.len(),
         })?;
@@ -349,7 +357,7 @@ pub enum BundleError {
         /// What drifted.
         reason: &'static str,
     },
-    /// The reserved `ds.pkg` member is absent.
+    /// A bundle carries no reserved `ds.pkg` member.
     #[error("the reserved ds.pkg member is missing")]
     MissingManifest,
     /// A source member claimed the reserved path.
@@ -598,7 +606,9 @@ mod tests {
                 reason: "trailing bytes after the last member"
             }
         );
-        // a valid bundle with the manifest member renamed away
+        // a model whose manifest member is renamed away both decodes to
+        // the missing-manifest refusal and refuses the frame: a bundle
+        // never leaves without its reserved member
         let stripped = Package {
             members: [
                 ("app.ds".to_owned(), b"fn main() {}".to_vec()),
@@ -610,8 +620,19 @@ mod tests {
             .into_iter()
             .collect(),
         };
+        assert_eq!(stripped.to_bytes(), Err(BundleError::MissingManifest));
+        let mut renamed = Vec::new();
+        renamed.extend_from_slice(&MAGIC);
+        renamed.push(FORMAT_VERSION);
+        renamed.extend_from_slice(&2u32.to_le_bytes());
+        frame_member(&mut renamed, "app.ds", b"fn main() {}");
+        frame_member(
+            &mut renamed,
+            "zz.pkg",
+            b"name = \"app\"\nversion = \"1.0.0\"\n",
+        );
         assert_eq!(
-            Package::from_bytes(&stripped.to_bytes().expect("the fixture frames")).unwrap_err(),
+            Package::from_bytes(&renamed).unwrap_err(),
             BundleError::MissingManifest
         );
     }

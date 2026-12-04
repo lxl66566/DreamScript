@@ -1,19 +1,26 @@
-//! The `ds test` subcommand: one package root's `tests/` directory, each
-//! .ds file an independent script entry composed with the package's own
-//! members (the member walk never lists `tests/`), run in ascending
-//! order through one fresh `ds test --run-one` child per test. A test
+//! The `ds test` subcommand: one package root's `tests/` tree, each .ds
+//! file below it an independent script entry composed with the package's
+//! own members (the member walk never lists `tests/`), run in ascending
+//! name order through one fresh `ds test --run-one` child per test. A
+//! test's name is its `/`-separated path relative to `tests/`, so a
+//! nested entry is named under the directories holding it. A test
 //! passes when its run exits 0 — a trap report, a refused compile, a
 //! deliberate nonzero `exit(code)`, or a run wedged past the per-test
 //! budget fails it with its output shown under a fence — the trailing
 //! summary line closes the run, and the exit is 0 when all passed and 1
-//! otherwise. A root without `tests/` answers a bare `no tests`, exit
-//! 0; a `tests` path of any other shape (a file, a link resolving
-//! nowhere) refuses instead, since the same clean line would hide the
-//! tree mistake. The root argument is required — a verb that names no target has
-//! nothing to test, and it refuses with the usage diagnostic rather
+//! otherwise. `--filter <substring>` keeps the discovered names holding
+//! the substring; a filter selecting none of them refuses, since the
+//! empty selection would read as a green run or an empty listing. A root
+//! without `tests/` answers a bare `no tests`, exit 0; a `tests` path of
+//! any other shape (a file, a link resolving nowhere) refuses instead,
+//! since the same clean line would hide the tree mistake. The root argument is required — a verb
+//! that names no target has nothing to test, and it refuses with the usage diagnostic rather
 //! than answering over an implicit cwd (the convention every
 //! target-taking subcommand serves; `ds check`'s files and `ds info`'s
-//! target the same). Each re-entry consults the script-mode caches
+//! target the same). The hidden `--run-one` re-entry runs the script path
+//! it is given and never re-checks `tests/` membership, so the runner's
+//! children alone drive it and a path outside `tests/` runs there too.
+//! Each re-entry consults the script-mode caches
 //! under the same keys a `ds run` of the same graph composes — the
 //! root artifact keyed on the composed member identity beside the
 //! graph's dep identities and artifact pins, the walk's dep-member
@@ -76,12 +83,17 @@ pub struct TestArgs {
     /// Print the discovered tests, run nothing
     #[arg(long)]
     list: bool,
+    /// Run only the discovered tests whose name (the path below `tests/`)
+    /// holds this substring; a filter matching none of them refuses
+    #[arg(long, value_name = "SUBSTRING")]
+    filter: Option<String>,
     /// Run the tests without consulting the script-mode caches (the
     /// dsmod artifact and the dep members)
     #[arg(long)]
     no_cache: bool,
     /// Run exactly this one test file against the root's package (the
-    /// runner spawns one per discovered test; not a hand surface)
+    /// runner spawns one per discovered test; not a hand surface, and the
+    /// path is not re-checked against `tests/`)
     #[arg(long, hide = true)]
     run_one: Option<PathBuf>,
     #[command(flatten)]
@@ -101,6 +113,14 @@ impl TestArgs {
     }
 }
 
+/// One discovered test: the source file and its name, the `/`-separated
+/// path relative to the root's `tests/` directory (the name `--filter`
+/// matches and every printed line carries).
+struct TestCase {
+    path: PathBuf,
+    name: String,
+}
+
 /// One failed test's captured record: the streams shown under the
 /// fence, and whether the budget killed the run.
 struct Failure {
@@ -114,8 +134,9 @@ struct Failure {
 ///
 /// # Errors
 ///
-/// A root that is not a directory, an unreadable `tests/` directory, a
-/// failed spawn, and the re-entry's compile and run refusals.
+/// A root that is not a directory, an unreadable or unrepresentable
+/// `tests/` tree, a filter selecting no discovered test, a failed spawn,
+/// and the re-entry's compile and run refusals.
 pub fn test(args: &TestArgs) -> Result<ExitCode> {
     package::apply_target_override(args.target.as_deref());
     if let Some(one) = &args.run_one {
@@ -127,10 +148,10 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
             args.root.display()
         );
     }
-    let tests = discover(&args.root)?;
+    let tests = select(discover(&args.root)?, args.filter.as_deref())?;
     if args.list {
-        for path in &tests {
-            println!("{}", display_name(&args.root, path));
+        for test in &tests {
+            println!("{}", test.name);
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -146,11 +167,12 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
     let budget = test_budget();
     let mut failed = 0usize;
     let mut failures: Vec<Failure> = Vec::new();
-    for path in &tests {
-        let name = display_name(&args.root, path);
-        let file = path
+    for test in &tests {
+        let name = &test.name;
+        let file = test
+            .path
             .canonicalize()
-            .with_context(|| format!("resolving {}", path.display()))?;
+            .with_context(|| format!("resolving {}", test.path.display()))?;
         let started = Instant::now();
         let mut command = Command::new(&exe);
         command
@@ -270,7 +292,9 @@ fn drain<R: Read>(mut pipe: R) -> Vec<u8> {
 /// run's dep artifacts serve the tests and a test's fill serves the
 /// runs — then the cached artifact or the fresh compile through the
 /// deps-first walk. All output prints live; the exit code is the
-/// test's whole verdict.
+/// test's whole verdict. The file is the script the run compiles as
+/// given: `tests/` membership is the runner's discovery, never
+/// re-validated here.
 ///
 /// # Errors
 ///
@@ -310,12 +334,17 @@ fn run_one(
     )
 }
 
-/// The root's `tests/*.ds` entries, ascending path order — the run's
-/// deterministic order. The flat directory is the convention; deeper
-/// nesting stays future surface. A root with no `tests` entry answers
-/// the empty selection (`no tests`); a `tests` path of any other shape
-/// refuses, since the bare clean line would hide the tree mistake.
-fn discover(root: &Path) -> Result<Vec<PathBuf>> {
+/// The root's test cases, ascending name order — the run's deterministic
+/// order. The walk is the package member walk's policy applied to the
+/// `tests/` tree: real subdirectories recurse, a directory link never
+/// expands, and a `.ds` link joins only when it resolves to a file inside
+/// the tree. Every walked entry that could never be a test refuses
+/// instead of being skipped silently: a non-`.ds` entry (a compiled
+/// `.dsmod` or any data file is not a source entry) and a directory
+/// holding nothing. A root with no `tests` entry answers the empty
+/// selection (`no tests`); a `tests` path of any other shape refuses,
+/// since the bare clean line would hide the tree mistake.
+fn discover(root: &Path) -> Result<Vec<TestCase>> {
     let dir = root.join("tests");
     match fs::symlink_metadata(&dir) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -324,30 +353,93 @@ fn discover(root: &Path) -> Result<Vec<PathBuf>> {
     }
     if !dir.is_dir() {
         bail!(
-            "`{}` is not a directory; ds test runs the flat `tests/*.ds` entries",
+            "`{}` is not a directory; ds test runs the .ds entries below a package root's `tests/`",
             dir.display()
         );
     }
-    let mut tests = Vec::new();
-    for entry in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
-        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
-        let path = entry.path();
-        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("ds") {
-            tests.push(path);
-        }
-    }
-    tests.sort();
+    let inside = dir
+        .canonicalize()
+        .with_context(|| format!("resolving {}", dir.display()))?;
+    let mut paths = Vec::new();
+    walk_tests(&dir, &inside, &mut paths)?;
+    let mut tests: Vec<TestCase> = paths
+        .into_iter()
+        .map(|path| {
+            let name = package::relative_path(&dir, &path);
+            TestCase { path, name }
+        })
+        .collect();
+    tests.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(tests)
 }
 
-/// The test's display name: the `/`-separated path below the root.
-fn display_name(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
+/// Collects the `.ds` entries below one `tests/` directory, the walk
+/// policy above: a real subdirectory recurses, and a link never expands
+/// (a `.ds` link joins only when it resolves to a file inside the tree,
+/// and any other link is a non-source entry). A directory holding no
+/// entry refuses — an author's misplaced tree is never a silent skip.
+fn walk_tests(dir: &Path, inside: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .collect::<std::io::Result<Vec<_>>>()
+        .with_context(|| format!("reading {}", dir.display()))?;
+    if entries.is_empty() {
+        bail!(
+            "`{}` holds no test; an empty directory below `tests/` can never run",
+            dir.display()
+        );
+    }
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("reading {}", path.display()))?;
+        if file_type.is_dir() {
+            walk_tests(&path, inside, paths)?;
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("ds") {
+            bail!(
+                "`{}` is not a `.ds` script; a `tests/` entry runs only as DreamScript source (a \
+                 `.dsmod` is a compiled artifact, never a test)",
+                path.display()
+            );
+        }
+        if file_type.is_symlink()
+            && !path
+                .canonicalize()
+                .is_ok_and(|target| target.is_file() && target.strip_prefix(inside).is_ok())
+        {
+            bail!(
+                "`{}` is a `.ds` link resolving outside `tests/`; the test walk admits only a \
+                 link to a source file inside it",
+                path.display()
+            );
+        }
+        paths.push(path);
+    }
+    Ok(())
+}
+
+/// The run's selection: the discovered cases whose name holds the filter
+/// substring, every case when no filter stands. A filter selecting none
+/// of a non-empty discovery refuses, since an empty selection would read
+/// as a green run or an empty listing; a root with no `tests/` entry
+/// keeps its bare `no tests` answer whatever the filter spells.
+fn select(tests: Vec<TestCase>, filter: Option<&str>) -> Result<Vec<TestCase>> {
+    let Some(filter) = filter else {
+        return Ok(tests);
+    };
+    let discovered = tests.len();
+    let selected: Vec<TestCase> = tests
+        .into_iter()
+        .filter(|test| test.name.contains(filter))
+        .collect();
+    if selected.is_empty() && discovered > 0 {
+        bail!("`--filter {filter}` matches none of the {discovered} discovered test(s)");
+    }
+    Ok(selected)
 }
 
 /// One captured stream under a failure's fence, verbatim, the missing

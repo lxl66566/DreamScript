@@ -2,7 +2,8 @@
 //! the cargo-fuzz target `fuzz_pkg` (the shared leg in `fuzz/pkg_leg.rs`,
 //! included by path so target and mirror can never drift): fuzz bytes
 //! parse through the manifest parser (an accepted manifest re-parses its
-//! canonical serialization to an equal model) and land as a registry row
+//! canonical serialization to an equal model and frames a bundle the
+//! decoder answers back to the same model) and land as a registry row
 //! file (the fetch answers the structured taxonomy and never a found
 //! bundle for a malformed listing). Every run also drives the
 //! known-malformed classes the manifest and row grammars' own tests pin
@@ -92,6 +93,7 @@ fn biased_and_noise_inputs() {
     let runs = fuzz_runs();
     let mut accepted = 0u64;
     let mut identities = 0u64;
+    let mut bundles = 0u64;
     let mut rows_refused = 0u64;
     let mut rows_structured = 0u64;
     for seed in 0..runs {
@@ -116,6 +118,7 @@ fn biased_and_noise_inputs() {
         let drawn = exercise(&input);
         accepted += u64::from(drawn.manifest_accepted);
         identities += u64::from(drawn.manifest_identities);
+        bundles += u64::from(drawn.bundles_framed);
         rows_refused += u64::from(drawn.rows_refused);
         rows_structured += u64::from(drawn.rows_structured);
     }
@@ -136,5 +139,9 @@ fn biased_and_noise_inputs() {
     assert!(
         identities > 0,
         "accepted manifests must re-parses their canonical serialization"
+    );
+    assert!(
+        bundles > 0,
+        "accepted manifests must frame a bundle the decoder answers back"
     );
 }

@@ -584,7 +584,7 @@ Definitions (the identity and visibility unit) live in files (a namespace spelli
 
 Module bodies are pure compile-time declarations; in script mode only, the entry file's top-level statements compile into a synthesized `main`, and imported files stay pure.
 
-A package's `tests/` directory holds its tests: each `.ds` file is an independent script entry composed beside the package's own members, `ds test .` runs them all in ascending order, and a test passes when its run exits clean — a trap or a deliberate nonzero `exit` fails it with its output shown. `ds test . --list` prints the discovery; a package root without `tests/` answers `no tests`.
+A package's `tests/` directory holds its tests: every `.ds` file below it, at any depth, is an independent script entry composed beside the package's own members and named by its path relative to `tests/`, `ds test .` runs them all in ascending name order, and a test passes when its run exits clean — a trap or a deliberate nonzero `exit` fails it with its output shown. `ds test . --filter <substring>` runs only the discovered names holding the substring, `ds test . --list` prints the run set without running, and a filter matching none of them refuses. A package root without `tests/` answers `no tests`, while a `tests/` entry that can never be a test — a non-`.ds` file (a compiled `.dsmod` included) or an empty directory — refuses instead of being skipped.
 
 A line-initial `##` at top level separates blocks (the rest of the line is free text); definitions are order-independent, and a file without separators is one block. `///` is a doc comment attaching to the next definition, member or field included; `//` is the ordinary comment.
 

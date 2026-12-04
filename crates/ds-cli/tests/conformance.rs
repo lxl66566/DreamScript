@@ -1180,7 +1180,7 @@ fn the_tested_library_package_passes_its_ds_test_suite() {
     assert!(out.status.success(), "the list run exits clean");
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "tests/edit_distance.ds\ntests/freq.ds\ntests/slug.ds\ntests/title.ds\ntests/wrap.ds\n"
+        "edit_distance.ds\nfreq.ds\nslug.ds\ntitle.ds\nwrap.ds\n"
     );
     let out = ds()
         .arg("test")
@@ -1200,9 +1200,8 @@ fn the_tested_library_package_passes_its_ds_test_suite() {
     let pinned = normalized.join("\n") + "\n";
     assert_eq!(
         pinned,
-        "test tests/edit_distance.ds ... ok\ntest tests/freq.ds ... ok\ntest tests/slug.ds ... \
-         ok\ntest tests/title.ds ... ok\ntest tests/wrap.ds ... ok\ntest result: ok. 5 passed; 0 \
-         failed; 5 total\n"
+        "test edit_distance.ds ... ok\ntest freq.ds ... ok\ntest slug.ds ... ok\ntest title.ds \
+         ... ok\ntest wrap.ds ... ok\ntest result: ok. 5 passed; 0 failed; 5 total\n"
     );
 }
 
