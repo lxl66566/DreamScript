@@ -19,7 +19,8 @@
 //!   file's tree — the arm member-test rule reads the resolved package, and derive-synthesized
 //!   items skip — keeping one frame per value scope the resolver pushes (with each binding's
 //!   visible-from offset) — the substrate completion's position slice reads, so the walk runs once
-//!   per file; an unparseable file answers empty frames.
+//!   per file; an unparseable member file answers empty frames, and a registered display file (no
+//!   package member) refuses the file grain.
 //! * `expanded` reads every registered file's parse (and the file-set input through
 //!   [`Ctx::members`]) and runs the ds-check derive expansion: the one place the package's trees
 //!   expand, so every package-grain pass below checks the same synthesized impls. Package grain —
@@ -58,9 +59,10 @@
 //!   declaration and body diagnostics whose primary labels address the definition's block, plus the
 //!   solved type of each binding it holds. The slice's dependencies are the checked package and the
 //!   definition file's block index, so deep verification walks three keys however many files or
-//!   definitions the package has.
+//!   definitions the package has; a registered display file refuses the definition grain.
 //! * `linearity_check` reads the package's `package_linearity` value and the block index, and
-//!   slices out the definition's facts. Same per-definition dependency shape as `type_of`.
+//!   slices out the definition's facts. Same per-definition dependency shape and membership door as
+//!   `type_of`.
 //! * `effects_of` reads `package_effects` and answers one definition's row by its package index.
 //! * `platform_check` reads the expanded value and `package_effects`, and runs
 //!   `ds_check::check_platform` over the same trees against the package's platform declaration.
@@ -79,7 +81,7 @@ use ds_parse::Ast;
 
 use crate::{
     db::Ctx,
-    error::QueryError,
+    error::{Grain, QueryError},
     facts::{BlockFacts, primary_label_spans},
     key::{BlockId, DefId, PackageId, QueryKey},
     query::{BlockIndex, ParseFile},
@@ -100,6 +102,21 @@ fn single_package(package: PackageId) -> Result<(), QueryError> {
         return Ok(());
     }
     Err(QueryError::UnknownPackage(package))
+}
+
+/// The membership door of the fact queries: an unregistered file refuses
+/// like every file query, and a registered non-member (a display file, the
+/// import surface's span carrier) has no package facts to answer — the
+/// package-grain passes walk the member set alone, so an empty value there
+/// would read as "no bindings in scope" or "nothing typed".
+fn member(ctx: &Ctx<'_>, file: FileId, grain: Grain) -> Result<(), QueryError> {
+    if !ctx.is_registered(file) {
+        return Err(QueryError::UnknownFile(file));
+    }
+    if !ctx.is_member(file) {
+        return Err(QueryError::NonMember { file, grain });
+    }
+    Ok(())
 }
 
 /// The parsed trees of every package member, in file order; a file
@@ -177,17 +194,17 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Qu
 /// grain through the expansion and resolution like the resolve family:
 /// the dependency is the whole expansion plus the resolved package, so
 /// an edit anywhere re-derives this file's frames and renews them through
-/// frame equality when the walk repeats itself; a file whose parse failed
-/// contributes no tree and answers empty frames, and a file the registry
-/// never saw refuses like every other file-grain query — an empty frame
-/// list there would read as "no bindings in scope".
+/// frame equality when the walk repeats itself; a member file whose parse
+/// failed contributes no tree and answers empty frames, and a file the
+/// registry never saw refuses like every other file-grain query — an empty
+/// frame list there would read as "no bindings in scope". A registered
+/// display file is no package member, so it refuses the file grain: the
+/// editor's display band is published by the link pass, never queried here.
 pub(crate) fn scope_index(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::ScopeIndex(file) = key else {
         return Err(QueryError::KindMismatch(key));
     };
-    if !ctx.is_registered(file) {
-        return Err(QueryError::UnknownFile(file));
-    }
+    member(ctx, file, Grain::File)?;
     let expanded = ctx.get::<crate::query::Expanded>(PackageId::new(0))?;
     let resolved = ctx.get::<crate::query::Resolve>(PackageId::new(0))?;
     let frames = expanded
@@ -203,9 +220,12 @@ pub(crate) fn scope_index(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue
 
 /// The block span of one definition: `DefId` packs `(file << 8) | block`
 /// until real definition identity arrives, and a file's block indices are
-/// dense in source order, so the block index is a direct lookup.
+/// dense in source order, so the block index is a direct lookup. The file
+/// is the package member the slice is drawn from, so a registry file that
+/// is no member refuses the definition grain here.
 fn def_block(ctx: &mut Ctx<'_>, def: DefId) -> Result<(BlockId, Span), QueryError> {
     let file = FileId::new(def.as_u32() >> 8);
+    member(ctx, file, Grain::Definition)?;
     let block = BlockId {
         file,
         index: def.as_u32() & 0xff,
@@ -286,12 +306,13 @@ pub(crate) fn analyzed(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
 /// The type story of one definition: a slice of the checked package
 /// into the definition's block. `DefId` packs `(file << 8) | block` like
 /// [`queries::linearity_check`](crate), so the definition is its block
-/// until real definition identity arrives.
+/// until real definition identity arrives; a registered non-member file
+/// refuses the definition grain ([`QueryError::NonMember`]).
 ///
-/// A file that fails to parse contributes no tree to the package, so no
-/// diagnostic or binding address its blocks and every one of its stories
-/// is empty: syntax diagnostics are the parse query's data and flow
-/// through it.
+/// A member file that fails to parse contributes no tree to the package,
+/// so no diagnostic or binding address its blocks and every one of its
+/// stories is empty: syntax diagnostics are the parse query's data and
+/// flow through it.
 pub(crate) fn type_of(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::TypeOf(def) = key else {
         return Err(QueryError::KindMismatch(key));
@@ -636,11 +657,12 @@ pub(crate) fn block_source(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValu
 /// Slices one definition's facts out of the package's linearity pass.
 /// `DefId` packs `(file, block)` until the real definition table lands, so
 /// the definition is its block and its facts are those the block's bucket
-/// holds.
+/// holds; a registered non-member file refuses the definition grain
+/// ([`QueryError::NonMember`]).
 ///
-/// A file that fails to parse yields empty facts for every definition:
-/// it contributes no tree to the expansion, so no fact addresses its
-/// blocks.
+/// A member file that fails to parse yields empty facts for every
+/// definition: it contributes no tree to the expansion, so no fact
+/// addresses its blocks.
 pub(crate) fn linearity_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::LinearityCheck(def) = key else {
         return Err(QueryError::KindMismatch(key));

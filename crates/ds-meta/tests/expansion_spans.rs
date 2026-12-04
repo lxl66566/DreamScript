@@ -2,13 +2,17 @@
 //! receiver, target, and trait reference carries a span inside the
 //! attributed declaration's own byte range, outside the spans its
 //! written uses occupy, and distinct from every sibling node's (the
-//! reason one `Mint` per attributed item exists). `written_use_spans`
-//! is the set `ds-lsp`'s rename reads to tell a written occurrence from
-//! a minted one, so a drift here silently edits synthesized source.
+//! reason one `Mint` per attributed item exists). The contract holds for
+//! the nodes below the member fn declaration too: `show` answers its
+//! construction spelling as one string expression over match arms, and
+//! every arm, pattern, and string part mints like the rest.
+//! `written_use_spans` is the set `ds-lsp`'s rename reads to tell a
+//! written occurrence from a minted one, so a drift here silently edits
+//! synthesized source.
 
 use ds_diag::{Files, Span};
 use ds_meta::{derive::written_use_spans, expand_derives};
-use ds_parse::{Ast, FieldDecl, Item, ItemKind, StructMember, parse};
+use ds_parse::{Ast, Expr, FieldDecl, Item, ItemKind, Pattern, StrPart, StructMember, parse};
 
 /// One declaration per family, every family at least once: the trait
 /// families cover the struct, enum, and tag shapes, and the driver pair
@@ -91,9 +95,75 @@ fn declaration<'a>(items: &[&'a Item], impl_item: &Item) -> &'a Item {
         .unwrap_or_else(|| panic!("no declaration owns the impl at {:?}", impl_item.span))
 }
 
+/// One synthesized expression's span-carrying nodes: each match arm, its
+/// pattern, and every string part, recursed through the arm bodies.
+fn expression_spans(expr: &Expr, out: &mut Vec<(&'static str, Span)>) {
+    match expr {
+        Expr::Str { parts, .. } => {
+            for part in parts {
+                match part {
+                    StrPart::Text { span, .. } => out.push(("text part", *span)),
+                    StrPart::Ident { span, .. } => out.push(("string hole", *span)),
+                    // A hole's part span is the expression's own.
+                    StrPart::Expr { expr, .. } => expression_spans(expr, out),
+                }
+            }
+        },
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                out.push(("arm", arm.span));
+                pattern_spans(&arm.pat, out);
+                expression_spans(&arm.body, out);
+            }
+        },
+        _ => {},
+    }
+}
+
+/// One pattern's span and its payload sub-patterns': a path pattern
+/// shares its span with the path it names, so the name use never joins
+/// the walk twice.
+fn pattern_spans(pat: &Pattern, out: &mut Vec<(&'static str, Span)>) {
+    match pat {
+        Pattern::Wildcard(span)
+        | Pattern::Binding { span, .. }
+        | Pattern::Literal { span, .. }
+        | Pattern::Str { span, .. }
+        | Pattern::RawStr { span, .. }
+        | Pattern::Path { span, .. }
+        | Pattern::Call { span, .. }
+        | Pattern::Struct { span, .. }
+        | Pattern::Tuple { span, .. }
+        | Pattern::Or { span, .. } => out.push(("pattern", *span)),
+    }
+    match pat {
+        Pattern::Call { args, .. }
+        | Pattern::Tuple { pats: args, .. }
+        | Pattern::Or { pats: args, .. } => {
+            for arg in args {
+                pattern_spans(arg, out);
+            }
+        },
+        Pattern::Struct { fields, .. } => {
+            for (_, field) in fields {
+                if let Some(field) = field {
+                    pattern_spans(field, out);
+                }
+            }
+        },
+        Pattern::Wildcard(_)
+        | Pattern::Binding { .. }
+        | Pattern::Literal { .. }
+        | Pattern::Str { .. }
+        | Pattern::RawStr { .. }
+        | Pattern::Path { .. } => {},
+    }
+}
+
 /// One synthesized impl's span-carrying nodes: the member fn
-/// declaration, the target, the trait reference, and the receiver where
-/// the family spells one.
+/// declaration, the target, the trait reference, the receiver where the
+/// family spells one, and — for `show` — every arm, pattern, and string
+/// part of the member's body.
 fn synthesized_spans(impl_item: &Item) -> Vec<(&'static str, Span)> {
     let ItemKind::Impl(decl) = &impl_item.kind else {
         panic!("a synthesized item is an impl");
@@ -107,6 +177,17 @@ fn synthesized_spans(impl_item: &Item) -> Vec<(&'static str, Span)> {
         && receiver.name.name == "self"
     {
         out.push(("receiver", receiver.span));
+    }
+    if family(impl_item) == "show" {
+        let body = member
+            .body
+            .as_ref()
+            .unwrap_or_else(|| panic!("the synthesized member spells a body"));
+        for stmt in &body.stmts {
+            if let ds_parse::StmtKind::Expr(expr) = &stmt.kind {
+                expression_spans(expr, &mut out);
+            }
+        }
     }
     out
 }

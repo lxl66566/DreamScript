@@ -116,7 +116,8 @@ pub struct chan[t] { }
 #### `field`
 
 One `fields` row: a declared name, its type as a type value,
-and its bare atom's name (empty for composite types).
+and its tag — a field's bare atom's name (empty for composite
+types), a case's own constructor tag.
 
 ```ds
 pub struct field {
@@ -128,9 +129,9 @@ pub struct field {
 
 - `name`: The field's or case's declared name.
 
-- `type`: The declared type, as a type value.
+- `type`: The field's declared type, or a case's payload atom (`none` when the case constructs bare).
 
-- `tag`: The bare atom's name; empty for composite types.
+- `tag`: A field's bare atom's name (empty for composite types), or a case's constructor tag.
 
 #### `file_handle`
 
@@ -161,7 +162,7 @@ pub struct http_resp {
 
 #### `list`
 
-The growable ordered list, one heap-backed word per value.
+The growable ordered list: one heap block, every value stored whole at its own word span.
 
 ```ds
 pub struct list[t] { }
@@ -623,6 +624,8 @@ pub extern fn fields(t: type) -> list[field]
 
 #### `file_exists`
 
+Whether the path names an entry, or its io failure.
+
 ```ds
 pub extern fn file_exists(path: string) -> bool | io_err
 ```
@@ -986,7 +989,8 @@ pub fn read_err(p: proc_handle, max_bytes: int) -> string | io_err
 
 #### `read_exact`
 
-Reads up to n bytes from the file, or its io failure.
+Reads exactly n bytes from the file, or its io failure; a short
+read at the end of input answers `unexpected_eof`.
 
 ```ds
 pub fn read_exact(f: file_handle, n: int) -> bytes | io_err
@@ -1019,7 +1023,8 @@ pub fn read_out(p: proc_handle, max_bytes: int) -> string | io_err
 
 #### `read_raw`
 
-Reads up to n bytes from the raw descriptor, or its io failure.
+Reads exactly n bytes from the raw descriptor, or its io failure;
+a short read at the end of input answers `unexpected_eof`.
 
 ```ds
 pub extern fn read_raw(fd: int, n: int) -> bytes | io_err
@@ -1096,7 +1101,9 @@ pub extern fn sleep(nanos: int) -> ()
 
 #### `str`
 
-Any value's rendered text.
+The rendered text of a printable primitive — `string`, `char`,
+`int`, `byte`, `float`, `bool`; any other operand refuses at the
+lowering.
 
 ```ds
 pub extern fn str[t](v: t) -> string
@@ -1668,8 +1675,8 @@ impl[t] chan[t] {
 }
 ```
 
-The thunk-list race pair: the first arrival and the arrival-order
-collection.
+The thunk-list race tier: the first arrival, the arrival-order
+collection, and the bounded race.
 
 ```ds
 impl[t] list[fn() -> t] {

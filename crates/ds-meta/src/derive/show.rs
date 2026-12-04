@@ -101,20 +101,22 @@ fn show_impl_item(
 }
 
 /// The member body of a struct derive: `"{ x: ${self.x}, y: ${self.y} }"`
-/// over the printable parts, a `.show()` dispatch over the rest.
+/// over the printable parts, a `.show()` dispatch over the rest. Every
+/// part mints its own span: the separators spell structure, and the
+/// written field spans stay the declaration's uses.
 fn struct_body(name: &str, fields: &[&FieldDecl], mint: &mut Mint) -> Expr {
     if fields.is_empty() {
         return name_body(name, mint);
     }
-    let mut parts = vec![text(fields[0].span, &format!("{name} {{ "))];
+    let mut parts = vec![text(mint.span(), &format!("{name} {{ "))];
     for (index, field) in fields.iter().enumerate() {
         if index > 0 {
-            parts.push(text(field.span, ", "));
+            parts.push(text(mint.span(), ", "));
         }
-        parts.push(text(field.span, &format!("{}: ", field.name.name)));
+        parts.push(text(mint.span(), &format!("{}: ", field.name.name)));
         parts.push(field_hole(&field.name, &field.ty, mint));
     }
-    parts.push(text(fields[fields.len() - 1].span, " }"));
+    parts.push(text(mint.span(), " }"));
     str_expr(mint.span(), parts)
 }
 
@@ -138,9 +140,11 @@ fn enum_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
 }
 
 /// One match arm: `circle(r0) => "circle(${r0})"`, `dot => "dot"`, or
-/// `rect { w, h } => "rect { w: ${w}, h: ${h} }"`. The case path is a
-/// name use, so each arm mints its own span — the written case spans
-/// stay the declaration's uses (resolution records one use per span).
+/// `rect { w, h } => "rect { w: ${w}, h: ${h} }"`. Every node mints its
+/// own span: the case path and each binder are name uses resolution
+/// records, and the arm, its pattern, and the string parts spell
+/// structure of their own, so the written case and field spans stay the
+/// declaration's uses.
 fn arm(case: &EnumCase, mint: &mut Mint) -> MatchArm {
     let pat_span = mint.span();
     let path = Path {
@@ -150,18 +154,18 @@ fn arm(case: &EnumCase, mint: &mut Mint) -> MatchArm {
             name: case.name.name.clone(),
         }],
     };
-    let mut parts = vec![text(case.span, &case.name.name)];
+    let mut parts = vec![text(mint.span(), &case.name.name)];
     let pat = match &case.payload {
         EnumPayload::None => Pattern::Path {
             span: pat_span,
             path,
         },
         EnumPayload::Tuple(items) => {
-            parts.push(text(case.span, "("));
+            parts.push(text(mint.span(), "("));
             let mut args = Vec::new();
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    parts.push(text(case.span, ", "));
+                    parts.push(text(mint.span(), ", "));
                 }
                 let binder = Ident {
                     span: mint.span(),
@@ -173,35 +177,34 @@ fn arm(case: &EnumCase, mint: &mut Mint) -> MatchArm {
                 });
                 parts.push(binder_hole(&binder, item, mint));
             }
-            parts.push(text(case.span, ")"));
+            parts.push(text(mint.span(), ")"));
             Pattern::Call {
-                span: case.span,
+                span: mint.span(),
                 path,
                 args,
             }
         },
         EnumPayload::Struct(fields) => {
-            parts.push(text(case.span, " { "));
+            parts.push(text(mint.span(), " { "));
             let mut pat_fields = Vec::new();
             for (index, field) in fields.iter().enumerate() {
                 if index > 0 {
-                    parts.push(text(field.span, ", "));
+                    parts.push(text(mint.span(), ", "));
                 }
-                parts.push(text(field.span, &format!("{}: ", field.name.name)));
+                parts.push(text(mint.span(), &format!("{}: ", field.name.name)));
                 pat_fields.push((field.name.clone(), None));
                 parts.push(binder_hole(&field.name, &field.ty, mint));
             }
-            let closer = fields.last().map_or(case.span, |f| f.span);
-            parts.push(text(closer, " }"));
+            parts.push(text(mint.span(), " }"));
             Pattern::Struct {
-                span: case.span,
+                span: mint.span(),
                 path,
                 fields: pat_fields,
             }
         },
     };
     MatchArm {
-        span: case.span,
+        span: mint.span(),
         pat,
         ann: None,
         guard: None,

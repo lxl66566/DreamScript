@@ -1,9 +1,31 @@
 //! Errors reported by the query engine.
 
+use std::fmt;
+
 use ds_diag::FileId;
 use thiserror::Error;
 
 use crate::key::{BlockId, DefIndex, PackageId, QueryKey};
+
+/// The grain at which a fact query answers: one file's own scope frames, or
+/// one definition's typed and affine facts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grain {
+    /// One file's local scopes ([`QueryKey::ScopeIndex`]).
+    File,
+    /// One definition's facts ([`QueryKey::TypeOf`],
+    /// [`QueryKey::LinearityCheck`]).
+    Definition,
+}
+
+impl fmt::Display for Grain {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::File => "file",
+            Self::Definition => "definition",
+        })
+    }
+}
 
 /// Everything the engine can fail with. Query computes that fail for
 /// language reasons report `ds-diag` diagnostics through their values
@@ -24,6 +46,18 @@ pub enum QueryError {
     /// No file with the given id was ever registered.
     #[error("no file with id {}", .0.as_u32())]
     UnknownFile(FileId),
+    /// The file is registered but is no package member: it has a parse and a
+    /// block index, but the package-grain passes never walk it, so there are
+    /// no facts to answer. A display file — a linked member's source an
+    /// import surface's spans address — is the registered non-member, and an
+    /// empty value would read as "no bindings in scope" or "nothing typed".
+    #[error("file {} is no package member: no {grain} facts to answer", .file.as_u32())]
+    NonMember {
+        /// The registered non-member's file id.
+        file: FileId,
+        /// The grain the refused query answers at.
+        grain: Grain,
+    },
     /// No block with the given id exists in the file's block index.
     #[error("no block {} in file {}", .0.index, .0.file.as_u32())]
     UnknownBlock(BlockId),

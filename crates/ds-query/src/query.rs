@@ -74,7 +74,10 @@ impl Query for BlockIndex {
 
 /// Marker for the scope-index query: [`QueryKey::ScopeIndex`]. The key is
 /// the file; the value is its local scope frames, the substrate
-/// completion's position slice reads.
+/// completion's position slice reads. A registered file that is no
+/// package member (a display file) refuses
+/// [`QueryError::NonMember`](crate::QueryError::NonMember) at the file
+/// grain.
 pub struct ScopeIndex;
 
 impl Query for ScopeIndex {
@@ -93,7 +96,10 @@ impl Query for ScopeIndex {
     }
 }
 
-/// Marker for the linearity-check query: [`QueryKey::LinearityCheck`].
+/// Marker for the linearity-check query: [`QueryKey::LinearityCheck`]. A
+/// definition whose file is no package member refuses
+/// [`QueryError::NonMember`](crate::QueryError::NonMember) at the
+/// definition grain.
 pub struct LinearityCheck;
 
 impl Query for LinearityCheck {
@@ -158,7 +164,10 @@ impl Query for Resolve {
 
 /// Marker for the type-of query: [`QueryKey::TypeOf`]. The key is the
 /// definition's block packed `(file << 8) | block` (see
-/// [`QueryKey::TypeOf`]); the value is its typed story.
+/// [`QueryKey::TypeOf`]); the value is its typed story. A definition whose
+/// file is no package member refuses
+/// [`QueryError::NonMember`](crate::QueryError::NonMember) at the
+/// definition grain.
 pub struct TypeOf;
 
 impl Query for TypeOf {

@@ -730,8 +730,8 @@ impl[r] list[list[r]] {
 /// own answer is no such failure — a thunk answering `io_err::timed_out`
 /// keeps that member inside `t`.
 pub tag race_err
-/// The thunk-list race pair: the first arrival and the arrival-order
-/// collection.
+/// The thunk-list race tier: the first arrival, the arrival-order
+/// collection, and the bounded race.
 impl[t] list[fn() -> t] {
   /// Races the thunks in spawned children, answering the first
   /// arrival.
@@ -974,7 +974,7 @@ pub tag bytes
 /// The unsigned 32-bit integer type; constructed through `u32.of`.
 pub tag u32
 
-/// The growable ordered list, one heap-backed word per value.
+/// The growable ordered list: one heap block, every value stored whole at its own word span.
 pub struct list[t]
 /// The insertion-ordered key-value map.
 pub struct map[k, v]
@@ -1206,13 +1206,16 @@ pub struct net_handle: ~Copyable {
 // constructor tag name. The two builtins run inside comptime functions
 // only; the checker refuses calls elsewhere.
 /// One `fields` row: a declared name, its type as a type value,
-/// and its bare atom's name (empty for composite types).
+/// and its tag — a field's bare atom's name (empty for composite
+/// types), a case's own constructor tag.
 pub struct field {
   /// The field's or case's declared name.
   name: string
-  /// The declared type, as a type value.
+  /// The field's declared type, or a case's payload atom (`none`
+  /// when the case constructs bare).
   type: type
-  /// The bare atom's name; empty for composite types.
+  /// A field's bare atom's name (empty for composite types), or a
+  /// case's constructor tag.
   tag: string
 }
 /// A struct's fields or an enum's cases, one row each; comptime
@@ -1559,7 +1562,9 @@ pub extern fn min[t: ord] (a: t, b: t) -> t
 extern fn list_sort[t: ord] (xs: list[t]) -> list[t]
 // The explicit-comparator sort's native seam, `sort_by`'s own.
 extern fn list_sort_by[t] (xs: list[t], cmp: fn(t, t) -> int) -> list[t]
-/// Any value's rendered text.
+/// The rendered text of a printable primitive — `string`, `char`,
+/// `int`, `byte`, `float`, `bool`; any other operand refuses at the
+/// lowering.
 pub extern fn str[t] (v: t) -> string
 /// The IEEE total order over two floats: negative, zero, or
 /// positive.
@@ -1609,11 +1614,11 @@ pub extern fn read_file (path: string) -> string | io_err
 /// Writes the text to the path, replacing what is there;
 /// answers unit or the io failure.
 pub extern fn write_file (path: string, contents: string) -> () | io_err
-/// Whether the path names an entry, or its io failure.
 // The existence probe answers `bool | io_err`: a path the process can
 // stat answers its presence, an absent path the false side, and a
 // stat failure its io_err class (a directory the process cannot read
 // answering `permission_denied` with the path it failed on).
+/// Whether the path names an entry, or its io failure.
 pub extern fn file_exists (path: string) -> bool | io_err
 /// The directory's entry names, sorted, or its io failure.
 pub extern fn fs_list (dir: string) -> list[string] | io_err
@@ -1638,7 +1643,8 @@ pub extern fn open_file (path: string) -> file_handle | io_err
 /// the linear handle or its io failure; the handle writes and seeks,
 /// reading riding the read open.
 pub extern fn open_write (path: string) -> file_handle | io_err
-/// Reads up to n bytes from the raw descriptor, or its io failure.
+/// Reads exactly n bytes from the raw descriptor, or its io failure;
+/// a short read at the end of input answers `unexpected_eof`.
 pub extern fn read_raw (fd: int, n: int) -> bytes | io_err
 /// Writes the bytes to the raw descriptor at its position, or its io
 /// failure.
@@ -1773,7 +1779,8 @@ pub extern fn map_err[t, e, e2] (x: t | e, f: fn(e) -> e2) -> t | e2
 // explicit `close_file` already closed, idempotently). The read's
 // failure rides the io_err union out to the caller, so `?`, the
 // `.ok`/`.err` handlers, is-narrowing, and match all extract it.
-/// Reads up to n bytes from the file, or its io failure.
+/// Reads exactly n bytes from the file, or its io failure; a short
+/// read at the end of input answers `unexpected_eof`.
 pub fn read_exact (f: file_handle, n: int) -> bytes | io_err {
   const b = read_raw(f.fd, n)
   b

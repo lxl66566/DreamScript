@@ -729,6 +729,87 @@ const OP_STRCAT: u8 = 0xd2;
 const OP_STRCAT_ARENA: u8 = 0xd4;
 const OP_RC_INC: u8 = 0xe0;
 const OP_RC_DEC: u8 = 0xe1;
+
+/// One entry of the dispatch's arm list: a single-opcode arm, or the one
+/// span arm the shift and bitwise quintet shares.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+enum ServedArm {
+    /// One `OP_*` constant matched as its own arm.
+    One(u8),
+    /// `OP_SHL_I64..=OP_BITOR_I64`.
+    Range(u8, u8),
+}
+
+/// The dispatcher's arm list in the order `execute` spells it: one entry per
+/// `match` arm, the shift and bitwise quintet folded into the one range arm.
+/// The pin in the test module holds the bytes it covers equal to the
+/// decoder's canonical set, so a variant added to ds-abi reds there until
+/// its arm is listed, and a listed arm kept past its variant reds too.
+#[cfg(test)]
+const DISPATCH_ARMS: &[ServedArm] = &[
+    ServedArm::One(OP_KIMM),
+    ServedArm::One(OP_KCONST),
+    ServedArm::One(OP_KSTR),
+    ServedArm::One(OP_KSTR_BORROW),
+    ServedArm::One(OP_ADD_I64),
+    ServedArm::One(OP_SUB_I64),
+    ServedArm::One(OP_MUL_I64),
+    ServedArm::One(OP_DIV_I64),
+    ServedArm::One(OP_MOD_I64),
+    ServedArm::One(OP_WRAPADD_I64),
+    ServedArm::One(OP_WRAPSUB_I64),
+    ServedArm::One(OP_WRAPMUL_I64),
+    ServedArm::Range(OP_SHL_I64, OP_BITOR_I64),
+    ServedArm::One(OP_ADD_F64),
+    ServedArm::One(OP_SUB_F64),
+    ServedArm::One(OP_MUL_F64),
+    ServedArm::One(OP_DIV_F64),
+    ServedArm::One(OP_EQ_I64),
+    ServedArm::One(OP_NEQ_I64),
+    ServedArm::One(OP_LT_I64),
+    ServedArm::One(OP_GE_I64),
+    ServedArm::One(OP_LE_I64),
+    ServedArm::One(OP_GT_I64),
+    ServedArm::One(OP_EQ_F64),
+    ServedArm::One(OP_NEQ_F64),
+    ServedArm::One(OP_LT_F64),
+    ServedArm::One(OP_GE_F64),
+    ServedArm::One(OP_LE_F64),
+    ServedArm::One(OP_GT_F64),
+    ServedArm::One(OP_EQ_BOOL),
+    ServedArm::One(OP_NEQ_BOOL),
+    ServedArm::One(OP_TAG_TEST),
+    ServedArm::One(OP_TAG_TEST_NOT),
+    ServedArm::One(OP_TAG_NEW),
+    ServedArm::One(OP_CVT_I2F),
+    ServedArm::One(OP_CVT_F2I),
+    ServedArm::One(OP_MOV),
+    ServedArm::One(OP_JMPIF),
+    ServedArm::One(OP_JMPIF_NOT),
+    ServedArm::One(OP_JMP),
+    ServedArm::One(OP_ARENA_MARK),
+    ServedArm::One(OP_ARENA_RESTORE),
+    ServedArm::One(OP_CALL),
+    ServedArm::One(OP_CALLT),
+    ServedArm::One(OP_RET),
+    ServedArm::One(OP_RET_SPAN),
+    ServedArm::One(OP_CALLG),
+    ServedArm::One(OP_CALLTG),
+    ServedArm::One(OP_CALLS),
+    ServedArm::One(OP_FUNCF),
+    ServedArm::One(OP_ERR_MARK),
+    ServedArm::One(OP_HALT),
+    ServedArm::One(OP_EQ_STR),
+    ServedArm::One(OP_NEQ_STR),
+    ServedArm::One(OP_STRCAT),
+    ServedArm::One(OP_STRCAT_ARENA),
+    ServedArm::One(OP_CLOSURE_NEW),
+    ServedArm::One(OP_CAPTURE_STORE),
+    ServedArm::One(OP_RC_INC),
+    ServedArm::One(OP_RC_DEC),
+];
+
 impl Vm {
     /// A VM with the default stack limit.
     #[must_use]
@@ -1573,6 +1654,91 @@ mod tests {
         vm.registry
             .install(ModuleVersion::unvalidated("m", vec![body(mark)]));
         assert_eq!(vm.run("m", "bad", &[]), Ok(FrameAnswer::one(Value::I64(0))));
+    }
+
+    /// The decoder's canonical opcode bytes: a byte is canonical exactly
+    /// when some canonical word carries it, so the sweep takes the set from
+    /// the one encoding authority instead of a second variant table. The
+    /// candidate operand halves are the canonicity rules' edge shapes: zero
+    /// fields for the plain ops, `0x8000` for the jumps' zero bias, and a
+    /// one-word span for RETSPAN (`b == 0`, `c != 0`).
+    fn canonical_opcode_bytes() -> Vec<u8> {
+        (0u32..=0xff)
+            .filter(|byte| {
+                [0x0000u32, 0x8000, 0x0001]
+                    .iter()
+                    .any(|bc| Inst::decode(0, *byte << 24 | *bc).is_ok())
+            })
+            .map(|byte| u8::try_from(byte).expect("a byte fits u8"))
+            .collect()
+    }
+
+    /// The six variants no lowering emits, by dispatch byte so the exemption
+    /// is reviewed rather than the arms read as dead: the negated integer,
+    /// float, and string comparisons lower as the equality op plus NEQBOOL
+    /// against `true`, the negated tag test lowers as TAG_TEST plus the
+    /// negated branch, and source-level conversion is the `to_float`/
+    /// `to_int` natives. They stay in the ISA by contract: the XOR-negated
+    /// pairs are the compare-and-branch fusion's foundation and the
+    /// conversions are the tier-2 differential's operands.
+    const EMISSION_LESS: [u8; 6] = [
+        OP_NEQ_I64,
+        OP_NEQ_F64,
+        OP_NEQ_STR,
+        OP_TAG_TEST_NOT,
+        OP_CVT_I2F,
+        OP_CVT_F2I,
+    ];
+
+    /// Every canonical opcode byte reaches exactly one dispatch arm, every
+    /// listed byte is a canonical opcode, and the shift and bitwise quintet's
+    /// one range arm covers its five bytes. The arm list mirrors the `match`;
+    /// the decoder is the canonical authority.
+    #[test]
+    fn every_canonical_opcode_has_exactly_one_serving_arm() {
+        let arms = DISPATCH_ARMS;
+        assert_eq!(
+            arms.iter()
+                .filter(|arm| matches!(arm, ServedArm::Range(..)))
+                .count(),
+            1,
+            "the quintet is the one span arm"
+        );
+        assert_eq!(
+            (OP_SHL_I64, OP_BITOR_I64),
+            (0x18, 0x1c),
+            "the span arm covers the shift and bitwise quintet"
+        );
+        let mut served: Vec<u8> = Vec::new();
+        for arm in arms {
+            match *arm {
+                ServedArm::One(byte) => served.push(byte),
+                ServedArm::Range(lo, hi) => {
+                    assert!(lo <= hi, "a span arm runs upward");
+                    served.extend(lo..=hi);
+                },
+            }
+        }
+        let mut sorted = served.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted.len(), served.len(), "no byte is served twice");
+        let canonical = canonical_opcode_bytes();
+        let missing: Vec<u8> = canonical
+            .iter()
+            .filter(|byte| !sorted.contains(byte))
+            .copied()
+            .collect();
+        let stale: Vec<u8> = sorted
+            .iter()
+            .filter(|byte| !canonical.contains(byte))
+            .copied()
+            .collect();
+        assert!(missing.is_empty(), "no arm serves {missing:#04x?}");
+        assert!(stale.is_empty(), "no variant owns {stale:#04x?}");
+        assert_eq!(sorted.len(), canonical.len(), "62 uops plus the RC pair");
+        for byte in EMISSION_LESS {
+            assert!(sorted.contains(&byte), "byte {byte:#04x} unserved");
+        }
     }
 
     /// The peek-next fusion's opcode bytes are ds-abi encoding facts, never

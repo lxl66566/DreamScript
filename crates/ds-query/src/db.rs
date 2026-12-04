@@ -478,6 +478,15 @@ impl Ctx<'_> {
         self.db.is_registered(file)
     }
 
+    /// Whether the file is a package member. Registration-time metadata
+    /// (the member set only grows, and an evicted document stays a member
+    /// with empty content), so no dependency is recorded: the file-set
+    /// input is what invalidates the package-grain walks.
+    #[must_use]
+    pub fn is_member(&self, file: FileId) -> bool {
+        self.db.members.contains(&file)
+    }
+
     /// The package members' file ids, in registration order — the package
     /// grain of the checker queries — recording the file-set dependency
     /// like every input read: registering another member invalidates the
