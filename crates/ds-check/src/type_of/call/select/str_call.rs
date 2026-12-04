@@ -4,14 +4,15 @@
 use super::super::super::*;
 
 impl Bodies<'_> {
-    /// Whether a def is the ambient `str` conversion's shape: the name, one
-    /// generic parameter, and that parameter written as the one parameter's
-    /// whole type. The lowering routes the same shape, so the two passes
-    /// never disagree.
+    /// Whether a def is the ambient `str` conversion's shape: the shared
+    /// recognition row ([`STR_CONVERSION`] — the same row the lowerer's
+    /// ambient-`str` routing reads), plus that sole parameter written as
+    /// the one generic's whole type.
     pub(in crate::type_of) fn str_conversion(&self, def: DefId, sig: &FnSig) -> bool {
-        self.package.def(def).name == "str"
-            && sig.generics.len() == 1
-            && sig.params.len() == 1
+        let (name, generics, params) = STR_CONVERSION;
+        self.package.def(def).name == name
+            && sig.generics.len() == generics
+            && sig.params.len() == params
             && matches!(
                 sig.params[0].ty.as_ref(),
                 Some(Type::Path { path, args, .. })

@@ -258,10 +258,13 @@ impl Bodies<'_> {
                     let mut arms = Vec::new();
                     self.bound_traits(bound, &mut arms);
                     for trait_id in arms {
-                        let satisfied = self.trait_satisfied(trait_id, ty, span);
+                        // An abandoned clause reports its inference failure
+                        // alone: the bound gate below diagnoses on its
+                        // own, never beside the failure it rides.
                         if solved.is_empty() {
                             continue;
                         }
+                        let satisfied = self.trait_satisfied(trait_id, ty, span);
                         let served = if satisfied {
                             self.instance_resolution(trait_id, ty).solved()
                         } else {

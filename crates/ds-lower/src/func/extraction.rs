@@ -733,7 +733,17 @@ impl FnLower<'_, '_, '_> {
                     AmbientExtern::Max | AmbientExtern::Min => {
                         sig.generics.len() == 1 && sig.params.len() == 2
                     },
-                    _ => sig.generics.len() == 1 && sig.params.len() == 1,
+                    // The explicit-`str` spelling types through the
+                    // checker's own recognition row, so the routing
+                    // reads the same arities the checker keys on (the
+                    // name match above rides the row's own pin test).
+                    AmbientExtern::Str => {
+                        sig.generics.len() == ds_check::STR_CONVERSION.1
+                            && sig.params.len() == ds_check::STR_CONVERSION.2
+                    },
+                    AmbientExtern::Cancel | AmbientExtern::Exit | AmbientExtern::Sort => {
+                        sig.generics.len() == 1 && sig.params.len() == 1
+                    },
                 })
     }
 
@@ -1056,5 +1066,24 @@ impl FnLower<'_, '_, '_> {
             return None;
         }
         Extraction::of_name(&self.analyzed.package.def(def).name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AmbientExtern;
+
+    /// The ambient-`str` routing keys on the checker's own recognition
+    /// row: the routing's ambient name equals the name the explicit
+    /// `str(v)` spelling types through, and the arities come from the
+    /// same row — a renamed or re-shaped conversion fails here instead
+    /// of stranding a checked call the routing would miss.
+    #[test]
+    fn the_ambient_str_routing_keys_on_the_checker_recognition() {
+        assert_eq!(
+            AmbientExtern::Str.name(),
+            ds_check::STR_CONVERSION.0,
+            "the routing and the checker key on one ambient `str` name"
+        );
     }
 }

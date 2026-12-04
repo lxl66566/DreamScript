@@ -74,14 +74,24 @@ impl Bodies<'_> {
                 poisoned: false,
             };
         }
-        let slots = self.arg_slots(fed, 0, args, trailing, &sig.params, span);
-        let Some(slots) = slots else {
-            return Val {
-                ty: self.empty(),
-                diverges: false,
-                poisoned: false,
-            };
-        };
+        // A generic call hands the whole spelling to the clause solver
+        // before any staging here — the solver stages the slots itself,
+        // so the site maps its arguments onto the signature once — the
+        // dot-call's fed receiver filling slot zero.
+        if !sig.generics.is_empty() {
+            return self.solve_clause(
+                ClauseSite::Free {
+                    def,
+                    name: &callee_name,
+                },
+                &sig,
+                fed,
+                0,
+                args,
+                trailing,
+                span,
+            );
+        }
         // A comptime call's arguments name types: the type-value
         // reading opens for exactly these argument positions.
         let outer = self.comptime;
@@ -89,59 +99,51 @@ impl Bodies<'_> {
             .params
             .iter()
             .any(|p| matches!(p.mode, ds_parse::ParamMode::Comptime(_)));
-        if sig.generics.is_empty() {
-            self.check_mut_window_args(&slots, &sig.params);
-            let mut param_tys = Vec::with_capacity(sig.params.len());
-            for param in &sig.params {
-                if let Some(solved) = param.ty.as_ref().and_then(|t| self.solve_here(t)) {
-                    param_tys.push(Some(solved));
-                } else {
-                    if !self.take_solve_reported() {
-                        self.error(
-                            ErrorCode::InferenceFailed,
-                            "a parameter type does not solve; annotate it".to_owned(),
-                            span,
-                            "unannotated parameter",
-                        );
-                    }
-                    param_tys.push(None);
-                }
-            }
-            // The site's solved parameter types for the call-site
-            // staging's widening family: recorded when every parameter
-            // solves, so a union parameter's argument re-spans into the
-            // parameter's whole region whatever member the caller wrote.
-            if param_tys.iter().all(Option::is_some) {
-                self.call_params
-                    .insert(span, param_tys.iter().filter_map(|ty| *ty).collect());
-            }
-            let ret = sig
-                .ret
-                .as_ref()
-                .and_then(|r| self.solve_here(r))
-                .unwrap_or_else(|| self.unit());
-            self.check_slots(&slots, &sig.params, &param_tys);
+        let slots = self.arg_slots(fed, 0, args, trailing, &sig.params, span);
+        let Some(slots) = slots else {
             self.comptime = outer;
             return Val {
-                ty: ret,
-                diverges: self.decls.universe.is_empty(ret),
+                ty: self.empty(),
+                diverges: false,
                 poisoned: false,
             };
+        };
+        self.check_mut_window_args(&slots, &sig.params);
+        let mut param_tys = Vec::with_capacity(sig.params.len());
+        for param in &sig.params {
+            if let Some(solved) = param.ty.as_ref().and_then(|t| self.solve_here(t)) {
+                param_tys.push(Some(solved));
+            } else {
+                if !self.take_solve_reported() {
+                    self.error(
+                        ErrorCode::InferenceFailed,
+                        "a parameter type does not solve; annotate it".to_owned(),
+                        span,
+                        "unannotated parameter",
+                    );
+                }
+                param_tys.push(None);
+            }
         }
+        // The site's solved parameter types for the call-site
+        // staging's widening family: recorded when every parameter
+        // solves, so a union parameter's argument re-spans into the
+        // parameter's whole region whatever member the caller wrote.
+        if param_tys.iter().all(Option::is_some) {
+            self.call_params
+                .insert(span, param_tys.iter().filter_map(|ty| *ty).collect());
+        }
+        let ret = sig
+            .ret
+            .as_ref()
+            .and_then(|r| self.solve_here(r))
+            .unwrap_or_else(|| self.unit());
+        self.check_slots(&slots, &sig.params, &param_tys);
         self.comptime = outer;
-        // Generic: the clause solver both call spellings share, the
-        // dot-call's fed receiver filling slot zero.
-        self.solve_clause(
-            ClauseSite::Free {
-                def,
-                name: &callee_name,
-            },
-            &sig,
-            fed,
-            0,
-            args,
-            trailing,
-            span,
-        )
+        Val {
+            ty: ret,
+            diverges: self.decls.universe.is_empty(ret),
+            poisoned: false,
+        }
     }
 }

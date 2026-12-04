@@ -124,6 +124,25 @@ fn const_refused(name: &str, source: &str) -> String {
     }
 }
 
+/// The dep-side const evaluation's heap-cap refusal rendered with its
+/// codes: the same entry under a low object-heap word cap, so a pin
+/// reaches the bound without materializing the production one.
+fn const_refused_with_cap(name: &str, source: &str, heap_words: u64) -> String {
+    let (asts, analyzed, hash) = checked(name, source);
+    match ds_comptime::evaluate_consts_with_heap_cap(
+        name,
+        hash,
+        &asts,
+        &analyzed,
+        &rows_of(&asts, &analyzed),
+        0,
+        heap_words,
+    ) {
+        Ok(_) => panic!("the const evaluation refuses"),
+        Err(diags) => rendered(&diags),
+    }
+}
+
 /// The evaluation's heap-cap refusal rendered with its codes: the same
 /// entry under a low object-heap word cap, so a pin reaches the bound
 /// without materializing the production one.
@@ -1158,6 +1177,36 @@ fn a_growing_comptime_body_refuses_at_the_heap_cap() {
     assert!(
         rendered.contains("DS2034") && rendered.contains("object-heap budget"),
         "the growing body answers the heap-cap refusal: {rendered}"
+    );
+}
+
+/// A growing exported const's initializer answers the object-heap cap
+/// instead of the step budget: the initializer's loop allocates without
+/// bound while its step count stays low, so the word cap — not the fuel
+/// budget — refuses it. The pin drives a low cap through the same
+/// explicit-cap entry the call side reads, so the production bound is
+/// never materialized.
+#[test]
+fn a_growing_const_initializer_refuses_at_the_heap_cap() {
+    let rendered = const_refused_with_cap(
+        "const_heap_growth",
+        &source(concat!(
+            "fn grow(n: int) -> int {\n",
+            "  var xs = [1, 2]\n",
+            "  var i = 0\n",
+            "  while i < n {\n",
+            "    list_push(xs, i)\n",
+            "    i = i + 1\n",
+            "  }\n",
+            "  i\n",
+            "}\n",
+            "pub const seed: int = grow(1000)\n",
+        )),
+        8,
+    );
+    assert!(
+        rendered.contains("DS2043") && rendered.contains("object-heap budget"),
+        "the growing initializer answers the heap-cap refusal: {rendered}"
     );
 }
 

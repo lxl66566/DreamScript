@@ -334,7 +334,9 @@ where
 /// homogeneous list over one scalar word); everything else — a tuple, a
 /// nested answer — refuses here, honestly, the same vocabulary line the
 /// literal fact holds. `ambient_files` is the compile's ambient band:
-/// the ambient's own definitions never export.
+/// the ambient's own definitions never export. The fenced run charges
+/// [`COMPTIME_HEAP_WORDS`], the same object-heap word cap the comptime
+/// path's production entry charges.
 ///
 /// # Errors
 ///
@@ -351,6 +353,33 @@ pub fn evaluate_consts<T>(
     analyzed: &Analyzed,
     effects: &ds_check::Effects,
     ambient_files: usize,
+) -> Result<HashMap<DefId, ds_check::ConstFact>, Vec<Diagnostic>>
+where
+    T: std::borrow::Borrow<Ast>,
+{
+    evaluate_consts_with_heap_cap(
+        module_name,
+        source_hash,
+        asts,
+        analyzed,
+        effects,
+        ambient_files,
+        COMPTIME_HEAP_WORDS,
+    )
+}
+
+/// [`evaluate_consts`] under an explicit object-heap word cap: the
+/// production entry charges [`COMPTIME_HEAP_WORDS`], and the parameter
+/// lets a pin drive a low cap so an initializer's heap refusal is
+/// reachable without materializing the production bound.
+pub fn evaluate_consts_with_heap_cap<T>(
+    module_name: &str,
+    source_hash: Hash128,
+    asts: &[T],
+    analyzed: &Analyzed,
+    effects: &ds_check::Effects,
+    ambient_files: usize,
+    heap_words: u64,
 ) -> Result<HashMap<DefId, ds_check::ConstFact>, Vec<Diagnostic>>
 where
     T: std::borrow::Borrow<Ast>,
@@ -397,13 +426,7 @@ where
     let mut diags = Vec::new();
     for site in &sites {
         let ty = analyzed.checked.def_types.get(&site.def).copied();
-        match vm.run_with_budget(
-            module_name,
-            &site.name,
-            &[],
-            COMPTIME_FUEL,
-            COMPTIME_HEAP_WORDS,
-        ) {
+        match vm.run_with_budget(module_name, &site.name, &[], COMPTIME_FUEL, heap_words) {
             Ok(answer) if answer.as_slice().is_empty() => diags.push(site_refusal(
                 site,
                 "the initializer answers no word: a unit-typed const carries no value fact, so \

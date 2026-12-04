@@ -179,6 +179,12 @@ pub type InherentCallBounds = Vec<(TypeId, TraitId, Option<InstanceId>)>;
 /// the lowering's demand walk take the table by this name.
 pub type HoleShowDispatches = FxHashMap<Span, MethodId>;
 
+/// The ambient `str` conversion's recognition shape: the ambient name,
+/// the generic count, and the parameter count the explicit-`str(v)`
+/// recognition keys on. The lowerer's ambient-`str` routing reads the
+/// same row, so the two passes cannot disagree on the shape.
+pub const STR_CONVERSION: (&str, usize, usize) = ("str", 1, 1);
+
 /// The per-call-site runtime-evidence record of a call into a free
 /// generic fn's body: one entry per trait-bound generic parameter whose
 /// substitution solved — the parameter's minted variable atom, its

@@ -189,7 +189,8 @@ impl<'a> Admission<'a> {
     }
 
     /// Walks every comptime fn's and evaluation site's reaches; the
-    /// first refusal wins.
+    /// first refusal wins. The walk takes the admission's roots, so it
+    /// runs once: a second call walks nothing and answers `None`.
     pub(super) fn check(&mut self, fns: &[ComptimeFn]) -> Option<Diagnostic> {
         for (def, file, body) in std::mem::take(&mut self.roots) {
             let Some(f) = fns.iter().find(|f| f.def == def) else {
