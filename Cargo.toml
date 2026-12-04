@@ -17,6 +17,7 @@ categories   = ["compilers"]
 anyhow         = "1"
 arbitrary      = "1"
 blake3         = "1"
+cargo-husky    = { version = "1", default-features = false, features = ["precommit-hook", "run-cargo-fmt"] }
 clap           = { version = "4", features = ["derive"] }
 ds-check       = { path = "crates/ds-check" }
 ds-comptime    = { path = "crates/ds-comptime" }
