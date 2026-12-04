@@ -280,19 +280,25 @@ impl Session {
         }
         let mut evicted = None;
         if self.docs.len() >= DOCS_CAP
-            && let Some(oldest) = self.open_order.pop_front()
-            && let Some(doc) = self.docs.remove(&oldest)
+            && let Some(oldest) = self.open_order.front().cloned()
+            && let Some(doc) = self.docs.get(&oldest)
         {
             // The oldest registration retires like a close does: the
-            // table's rows leave, and the content empties in place so
-            // the file stops contributing declarations as a package
-            // member (the file id stays registered for a later reopen).
-            // The answer names the URI, since the protocol layer holds
-            // the document open until it drops its own entry.
-            self.by_file.remove(&doc.file);
-            self.token_cache.remove(&doc.file);
-            self.db.set_file_content(doc.file, "")?;
-            evicted = Some(doc.uri);
+            // content empties in place so the file stops contributing
+            // declarations as a package member (the file id stays
+            // registered for a later reopen). The emptying runs before
+            // the table's rows leave, so a failed emptying returns with
+            // the registration whole instead of half-retired. The
+            // answer names the URI, since the protocol layer holds the
+            // document open until it drops its own entry.
+            let file = doc.file;
+            let uri = doc.uri.clone();
+            self.db.set_file_content(file, "")?;
+            self.open_order.pop_front();
+            self.docs.remove(&oldest);
+            self.by_file.remove(&file);
+            self.token_cache.remove(&file);
+            evicted = Some(uri);
         }
         let name = path.to_string_lossy();
         let file = if reads_as_script(path) {

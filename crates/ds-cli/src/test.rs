@@ -400,6 +400,15 @@ fn walk_tests(dir: &Path, inside: &Path, paths: &mut Vec<PathBuf>) -> Result<()>
             continue;
         }
         if path.extension().and_then(|ext| ext.to_str()) != Some("ds") {
+            // A directory link never expands, and its refusal names the
+            // directory it resolves to instead of the source shape.
+            if fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                bail!(
+                    "`{}` is a directory, not a test script; a `tests/` directory link never \
+                     expands, so it can never run",
+                    path.display()
+                );
+            }
             bail!(
                 "`{}` is not a `.ds` script; a `tests/` entry runs only as DreamScript source (a \
                  `.dsmod` is a compiled artifact, never a test)",

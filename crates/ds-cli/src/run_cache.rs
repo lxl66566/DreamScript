@@ -775,9 +775,9 @@ fn read_verdict_sidecar(artifact: &Path) -> Option<Vec<u8>> {
 /// the temp-plus-rename discipline every `$DS_CACHE` writer shares
 /// (this helper and the prefix cache's `.dsi` store both ride it):
 /// concurrent writers race to byte-identical content and a reader
-/// never sees a partial file. Windows rename refuses to replace, so a
-/// lost race (or a repair over a corrupt artifact) removes and retries
-/// once; a file that cannot be removed waits for a later run.
+/// never sees a partial file. The rename replaces an existing target,
+/// so a lost race and a repair over a corrupt artifact both land the
+/// identical bytes.
 /// Every failure is silent — the caller's run already succeeded.
 pub(crate) fn write_atomic(artifact: &Path, bytes: &[u8]) {
     let Some(dir) = artifact.parent() else {
@@ -792,13 +792,7 @@ pub(crate) fn write_atomic(artifact: &Path, bytes: &[u8]) {
     if temp.write_all(bytes).is_err() {
         return;
     }
-    if let Err(persist) = temp.persist(artifact)
-        && persist.error.kind() == std::io::ErrorKind::AlreadyExists
-    {
-        let _ = std::fs::remove_file(artifact);
-        let temp = persist.file;
-        let _ = temp.persist(artifact);
-    }
+    let _ = temp.persist(artifact);
 }
 
 /// The module name the source path derives (the file stem, lossily) —

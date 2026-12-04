@@ -29,7 +29,8 @@
 #
 # The warm and load stages prime a private cache root (never the user's
 # $DS_CACHE); DS_BENCH_CACHE names one to reuse across invocations, and
-# the default mktemp dir is removed at exit.
+# the default mktemp dir is removed at exit — a DS_BENCH_CACHE root the
+# caller named is never removed.
 #
 # Numbers are meaningful ONLY under an exclusive lock with the machine
 # otherwise idle (same discipline as run.sh bench: an exclusive `flock` on
@@ -197,16 +198,21 @@ stats_row() {
 
 # ---- artifact-load stage --------------------------------------------------------
 # The cache-hit cold start over one primed private cache, the artifact read stage
-# measured beside it: every timed run carries DS_RUN_CACHE_DEBUG, whose
-# artifact-load lines answer the read stage's own wall time, and the fault probes
-# re-run the cell under `perf stat` for the page-fault bill the read pays.
+# measured beside it: the timed runs carry no DS_RUN_CACHE_DEBUG, so their
+# medians stay comparable with bench mode's warm stage, and one untimed
+# debug pass per timed run answers the artifact-load lines' own wall time; the
+# fault probes re-run the cell under `perf stat` for the page-fault bill the read
+# pays.
 
 # One cache-hit cold start; the elapsed nanoseconds land in `elapsed_ns`, stderr
-# in `$errtmp`.
+# in `$errtmp`. The `debug` argument additionally carries DS_RUN_CACHE_DEBUG,
+# whose artifact-load lines answer the read stage's own wall time.
 run_warm() {
+    debug=${1:-}
     (
         t0=$(date +%s%N)
-        DS_RUN_CACHE_DEBUG=1 DS_CACHE=$warm_cache \
+        [ "$debug" = debug ] && export DS_RUN_CACHE_DEBUG=1
+        DS_CACHE=$warm_cache \
             TIMEOUT "$ds_bin" run --print-result "$sdir/trivial.ds" >"$outtmp" 2>"$errtmp"
         status=$?
         t1=$(date +%s%N)
@@ -229,15 +235,17 @@ load_stage_ns() {
 }
 
 # One timed cell: run, verify against the fixture's golden, and append the run's
-# wall time and its load-stage wall time to their sample files.
+# wall time and its load-stage wall time to their sample files. The load stage
+# rides an untimed debug pass, so the timed wall never carries the debug print.
 time_warm() {
     values=$1
     loads=$2
     run_warm || die "load: run exited $?"
     check_stage warm
+    printf '%s\n' "$elapsed_ns" >>"$values"
+    run_warm debug || die "load: debug run exited $?"
     load_ns=$(load_stage_ns)
     [ -n "$load_ns" ] || die "load: no artifact-load line on stderr (did the run take the cache?)"
-    printf '%s\n' "$elapsed_ns" >>"$values"
     printf '%s\n' "$load_ns" >>"$loads"
 }
 
@@ -311,8 +319,10 @@ floorvals=$(mktemp 2>/dev/null) || floorvals="/tmp/ds-startup-floor.$$"
 warmvals=$(mktemp 2>/dev/null) || warmvals="/tmp/ds-startup-warm.$$"
 warmloads=$(mktemp 2>/dev/null) || warmloads="/tmp/ds-startup-warm-load.$$"
 warm_cache=${DS_BENCH_CACHE:-}
+warm_cache_owned=0
 if [ -z "$warm_cache" ]; then
     warm_cache=$(mktemp -d 2>/dev/null) || warm_cache="/tmp/ds-startup-warm.$$"
+    warm_cache_owned=1
 fi
 mkdir -p "$warm_cache"
 
@@ -354,7 +364,11 @@ kill_tree() {
 cleanup() {
     rm -f "$outtmp" "$valstmp" "$nstmp" "$errtmp" "$faulttmp" \
         "$floorvals" "$warmvals" "$warmloads"
-    rm -rf "$warm_cache"
+    # a DS_BENCH_CACHE root the caller named stays: the script removes
+    # only the cache it created
+    if [ "$warm_cache_owned" = 1 ]; then
+        rm -rf "$warm_cache"
+    fi
 }
 
 # A trap cannot fire while the shell waits on a foreground command, so every

@@ -177,9 +177,10 @@ times_bin() {
 }
 
 # The median of one integer per line on stdin, in whole nanoseconds. An
-# even count averages the middle pair, the rule startup.sh's medians use.
+# even count averages the middle pair, and a .5 average prints with its
+# fraction instead of truncating.
 median_of() {
-    sort -n | awk '{a[NR] = $1} END {if (NR) printf "%d", (NR % 2) ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'
+    sort -n | awk '{a[NR] = $1} END {if (NR) printf "%.1f", (NR % 2) ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'
 }
 
 # One side's build identity: the digest `ds --version` spells as

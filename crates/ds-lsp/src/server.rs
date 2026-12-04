@@ -144,16 +144,26 @@ impl Backend {
     /// evicted to seat a registration: its entry publishes the empty set
     /// (clearing the client's markers and ending the document's scheduled
     /// timers) and then leaves the table, while the caller's republish
-    /// fanout covers the documents still open. The eviction stays
-    /// recorded, so the next change shipped for the URI is refused by
-    /// name.
+    /// fanout covers the documents still open. The retirement holds the
+    /// document's change section for its whole run, the ordering a
+    /// close's eviction takes: an edit already past its re-check
+    /// completes before the eviction lands, and an edit queued behind
+    /// the retirement re-checks the table and finds the entry gone.
+    /// The eviction stays recorded, so the next change shipped for the
+    /// URI is refused by name.
     async fn retire(&self, uri: &lsp::Url, stamp: u64) {
+        let state = self.state(uri);
+        let changes = match &state {
+            Some(state) => Some(state.changes.lock().await),
+            None => None,
+        };
         self.publish_now(uri, None).await;
         self.evict(uri, stamp);
         self.retired
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(uri.clone());
+        drop(changes);
     }
 
     /// Refuses a change the client shipped for a document the session's
@@ -1178,6 +1188,49 @@ mod tests {
                 })
                 .await;
             assert_eq!(held(backend), 0, "a save registers no document");
+        }
+    }
+
+    /// The cap's retirement holds the evicted document's change section:
+    /// an in-flight edit that already passed its re-check finishes its
+    /// worker round-trip before the eviction lands, and the entry stays
+    /// whole until the section frees (a failed emptying never leaves a
+    /// half-retired row, so the retirement waits the section out).
+    #[tokio::test]
+    async fn the_cap_retirement_waits_out_an_in_flight_edit() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let uri = document_uri("ds_lsp_cap_busy");
+            backend
+                .did_open(did_open(uri.clone(), "const a = 1\n"))
+                .await;
+            let state = backend.state(&uri).expect("the open registers the entry");
+            let changes = state.changes.lock().await;
+            let mut retire = Box::pin(backend.retire(&uri, backend.stamp()));
+            // The retirement parks on the held section: the bounded wait
+            // ends without the eviction landing.
+            let parked = tokio::time::timeout(Duration::from_millis(200), retire.as_mut()).await;
+            assert!(parked.is_err(), "the retirement waits the held section out");
+            assert!(
+                backend.state(&uri).is_some(),
+                "the entry stays while the section is held"
+            );
+            drop(changes);
+            retire.await;
+            assert!(
+                backend.state(&uri).is_none(),
+                "the release lets the retirement evict the entry"
+            );
+            assert!(
+                backend
+                    .retired
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(&uri),
+                "the retirement is recorded for the next change"
+            );
         }
     }
 

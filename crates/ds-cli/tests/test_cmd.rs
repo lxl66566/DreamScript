@@ -301,9 +301,30 @@ fn an_absent_tests_entry_answers_no_tests_whatever_the_filter_spells() {
     assert_eq!(String::from_utf8_lossy(&produced.stdout), "no tests\n");
 }
 
+/// Creates a directory link at `link` naming `target`: a junction on
+/// Windows (no privilege), a symlink on Unix.
+fn link_dir(target: &Path, link: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link.as_os_str())
+            .arg(target.as_os_str())
+            .output()
+            .is_ok_and(|output| output.status.success())
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+}
+
 /// A `tests/` entry that can never be a test refuses instead of standing
 /// outside the selection: a misspelled extension, a compiled `.dsmod`
-/// artifact (a test runs from source), and an empty directory.
+/// artifact (a test runs from source), a directory link (never expanded,
+/// named as the directory it is), and an empty directory.
 #[test]
 fn a_tests_entry_that_can_never_run_refuses() {
     let typo = support::guarded_dir("ds-cli-test-cmd-typo-");
@@ -314,12 +335,20 @@ fn a_tests_entry_that_can_never_run_refuses() {
     fs::create_dir_all(artifact.join("tests")).expect("the tests dir creates");
     fs::write(artifact.join("tests/built.dsmod"), b"a compiled module")
         .expect("the artifact writes");
+    let linked = support::guarded_dir("ds-cli-test-cmd-dirlink-");
+    fs::create_dir_all(linked.join("tests")).expect("the tests dir creates");
+    fs::create_dir_all(linked.join("elsewhere")).expect("the link target creates");
+    assert!(
+        link_dir(&linked.join("elsewhere"), &linked.join("tests/linked")),
+        "the platform creates directory links"
+    );
     let empty = support::guarded_dir("ds-cli-test-cmd-emptydir-");
     fs::create_dir_all(empty.join("tests/empty")).expect("the empty tests dir creates");
 
     let cases = [
         (typo, "is not a `.ds` script"),
         (artifact, "a `.dsmod` is a compiled artifact"),
+        (linked, "is a directory, not a test script"),
         (empty, "holds no test"),
     ];
     for (root, message) in &cases {

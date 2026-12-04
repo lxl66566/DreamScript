@@ -99,10 +99,11 @@ fn assert_library_corpus_clean(rel: &str, noise: usize) {
 ///   vocabulary.
 /// * syntax_ts_heart: run items only — the `.map` chain's partition seam (partition's one-`t`
 ///   signature keeps the error members in `users`, so the later field accesses name the union that
-///   wants narrowing), and the member-tier reduce over the poisoned chain leaves its lambda
-///   parameters unbound, so the total binder's `()` follow-ons name the chain's cascade (the tuple
-///   arm's element test reports once for the distribution, not once per member); the config/rows
-///   readers resolve through the file's own externs.
+///   wants narrowing), the member-tier reduce over the poisoned chain leaves its lambda parameters
+///   unbound, so the total binder's `()` follow-ons name the chain's cascade (the tuple arm's
+///   element test reports once for the distribution, not once per member), and the two explicit
+///   `str` calls over a non-printable union name their operand (the show dispatch the interpolation
+///   holes share); the config/rows readers resolve through the file's own externs.
 /// * linearity_modes_rc: run items only — the ambient's `open_file` is named apart from the file's
 ///   own `open` (the unknown-name pair), its `read_exact` answering the dot call over the file's
 ///   `file`-typed receiver with the `not contained` item (the file's face predates the ambient's;
@@ -172,7 +173,7 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // and externs are declarations, not script statements), so it stages
     // under conformance/library/ beside its own ds.pkg and checks in
     // place — the same beside-a-manifest reading every verb takes
-    assert_library_corpus_clean("../../conformance/library/syntax_ts_heart.ds", 9);
+    assert_library_corpus_clean("../../conformance/library/syntax_ts_heart.ds", 11);
     assert_corpus_clean("linearity_modes_rc.ds", 9);
     assert_corpus_clean("effects_nursery.ds", 0);
     assert_corpus_clean("range_for.ds", 0);
