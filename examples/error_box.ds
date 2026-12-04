@@ -1,0 +1,42 @@
+// The @std open error box: a concrete failure member converts through
+// `box_err.of(e, msg)` inside a `map_err` handler, `?` carries the box
+// member out of a domain fn unchanged, and the boundary narrows it with
+// `is` before reading the message field and matching the payload's own
+// class. A boxed failure never halts the run: the handler decides what
+// it prints.
+
+fn parse_port(text: string) -> int | box_err {
+  text.trim().parse_int().map_err((e: parse_err) => box_err.of(e, "port is not a number"))?
+}
+
+fn listen_on(text: string) -> string | box_err {
+  const port = parse_port(text)?
+  "listening on ${port}"
+}
+
+fn decode_name(raw: bytes) -> string | box_err {
+  utf8_decode(raw).map_err((e: utf8_err) => box_err.of(e, "name is not utf-8"))?
+}
+
+fn report(r: string | box_err) -> string {
+  if r is box_err {
+    match r.payload {
+      parse_err { pos } => "${r.msg} (position ${str(pos)})",
+      utf8_err => r.msg,
+      _ => "failed: ${r.msg}",
+    }
+  } else {
+    r
+  }
+}
+
+fn main() -> () {
+  println(report(listen_on("8080")))
+  println(report(listen_on("eighty")))
+  println(report(decode_name(utf8_encode("ada"))))
+  println(report(decode_name(bytes_of([b'\u{ff}']))))
+  const failed = listen_on("eighty")
+  if failed is box_err {
+    println("message ${failed.msg}")
+  }
+}

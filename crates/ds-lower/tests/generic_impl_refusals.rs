@@ -479,7 +479,8 @@ fn a_mut_parameter_over_the_type_variable_lands() {
 /// substituted words, and the ONE Raw-word body a variable-written
 /// receiver enters carries the parameter as one Raw word — the
 /// free-generic shape. The mut clause re-stores through the same owning
-/// copy in the ONE body and in the instance.
+/// copy in the ONE body and in the instance; its parameter opens a `mut`
+/// window over the argument, so the generic caller passes a mutable root.
 #[test]
 fn an_impl_member_parameter_over_the_variable_lands_in_every_mode() {
     lands_and_runs(
@@ -530,7 +531,7 @@ fn an_impl_member_parameter_over_the_variable_lands_in_every_mode() {
             "    x\n",
             "  }\n",
             "}\n",
-            "fn enter[t: shows] (xs: list[t], x: t, y: t) -> t { xs.bump(x, y) }\n",
+            "fn enter[t: shows] (xs: list[t], mut x: t, y: t) -> t { xs.bump(x, y) }\n",
             "fn main() -> int {\n",
             "  println(enter([1], 2, 3).show())\n",
             "  0\n",

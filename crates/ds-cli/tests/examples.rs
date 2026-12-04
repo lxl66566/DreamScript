@@ -455,6 +455,46 @@ fn generic_dispatch_tells_through_the_staged_evidence() {
 }
 
 #[test]
+fn generic_values_construct_through_their_applications() {
+    // the generic-value surface: a user generic struct and enum
+    // construct through their applications, the applied enum's bare
+    // and payloaded cases match at the position's application, the
+    // single-case application re-stores through a `var`, widens into a
+    // union, and narrows back with `is` over a tagless layout, and a
+    // struct-shaped case payload fills by name at construction
+    assert_eq!(
+        run_ok(ds().arg("run").arg(example("generic_values.ds"))),
+        "pair 7 y\nslot 0 9\nsingle 6\nnarrowed 7\nmiss -1\ndot 10 20\n"
+    );
+}
+
+#[test]
+fn ordering_sorts_by_the_derived_ord_and_the_written_comparator() {
+    // the ordering surface over user records: the derived `ord` sorts
+    // field by field, `sort_by` stages the written comparator word and
+    // reenters it per comparison, both answer fresh lists beside the
+    // input list, and `map` keeps the task fields in hand
+    assert_eq!(
+        run_ok(ds().arg("run").arg(example("ordering.ds"))),
+        "declared deploy boot audit\nderived boot audit deploy\nexplicit audit deploy \
+         boot\nurgent deploy audit\n"
+    );
+}
+
+#[test]
+fn error_box_converts_and_propagates_its_payload() {
+    // the @std open error box: `map_err` converts a concrete failure
+    // member through `box_err.of`, `?` carries the box member out of a
+    // domain fn unchanged, and the boundary reads the message field
+    // and matches the payload's own class without halting the run
+    assert_eq!(
+        run_ok(ds().arg("run").arg(example("error_box.ds"))),
+        "listening on 8080\nport is not a number (position 0)\nada\nname is not utf-8\nmessage \
+         port is not a number\n"
+    );
+}
+
+#[test]
 fn records_list_reads_stage_whole_word_spans() {
     // the record-element list over the native result span channel:
     // list_push stages whole inline item words, the checked list_get

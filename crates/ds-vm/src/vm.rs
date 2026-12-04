@@ -15,8 +15,9 @@
 //! [`ds_abi::uop::Uop::decode`] stays the canonicity authority: the hot
 //! arms name the same causes it would, and anything they refuse falls to
 //! one slow arm that routes through the decoders, so a dispatch-time
-//! [`Trap::BadEncoding`] is a canonicity violation, not a slow path. The
-//! bias arithmetic is branch-free.
+//! [`Trap::BadEncoding`] is a canonicity violation, not a slow path. A
+//! canonical byte whose arm the dispatch lacks answers the same structured
+//! report, never a panic. The bias arithmetic is branch-free.
 //!
 //! # Fibers and nurseries
 //!
@@ -1427,6 +1428,59 @@ mod tests {
                 frame_slots: 257,
             })
         );
+    }
+
+    /// The dispatcher's canonicity fallback: a word no fast arm serves answers
+    /// the structured cause its own decoder names, never a panic. Load
+    /// validation refuses such a word up front (`validate_body`), so the
+    /// unvalidated install seam is the only route to it — the seam the
+    /// entry-cap pin above uses. The propagation mark's two reserved operand
+    /// bytes are its own door: the arm re-checks them like every sibling arm.
+    #[test]
+    fn a_word_no_fast_arm_serves_answers_its_structured_cause() {
+        let funcf = Uop::Funcf { frame_slots: 1 }.encode(0).expect("encodes");
+        let ret = Uop::Ret { src: 0 }.encode(2).expect("encodes");
+        let body = |word: u32| crate::program::FunctionDef {
+            name: "bad".into(),
+            layout: FrameLayout::new(vec![SlotType::I64], 0, 0).expect("valid layout"),
+            pool: Vec::new(),
+            code: vec![funcf, word, ret],
+        };
+        for (word, cause) in [
+            // an unassigned major
+            (0xf0_00_00_00, DecodeError::UnknownOpcode {
+                major: 0xf,
+                minor: 0,
+            }),
+            // a reserved field on a served arm
+            (0x80_00_00_01, DecodeError::ReservedField),
+            // an unassigned minor inside the RC major
+            (0xe2_00_00_00, DecodeError::UnknownOpcode {
+                major: 0xe,
+                minor: 2,
+            }),
+            // a reserved field inside the RC major
+            (0xe0_00_01_00, DecodeError::ReservedField),
+            // the propagation mark's two reserved operands
+            (0xb1_01_00_00, DecodeError::ReservedField),
+            (0xb1_00_00_01, DecodeError::ReservedField),
+        ] {
+            let mut vm = Vm::new(ModuleRegistry::new());
+            vm.registry
+                .install(ModuleVersion::unvalidated("m", vec![body(word)]));
+            assert_eq!(
+                vm.run("m", "bad", &[]),
+                Err(Trap::BadEncoding { pc: 1, cause }),
+                "word {word:#010x} answers its structured cause"
+            );
+        }
+        // the canonical mark still executes: its operands are what the door
+        // proves, not the opcode
+        let mark = Uop::ErrMark.encode(1).expect("encodes");
+        let mut vm = Vm::new(ModuleRegistry::new());
+        vm.registry
+            .install(ModuleVersion::unvalidated("m", vec![body(mark)]));
+        assert_eq!(vm.run("m", "bad", &[]), Ok(FrameAnswer::one(Value::I64(0))));
     }
 
     /// The peek-next fusion's opcode bytes are ds-abi encoding facts, never

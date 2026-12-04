@@ -475,8 +475,12 @@ impl Vm {
                     // Armed, the hop joins the running fiber's private
                     // ring, innermost first, the oldest dropping past the
                     // cap; disarmed, the mark falls through — the switch
-                    // is VM state, so the same body runs either way.
+                    // is VM state, so the same body runs either way. Both
+                    // operand bytes are reserved.
                     OP_ERR_MARK => {
+                        if fa != 0 || fd != 0 {
+                            reserved!();
+                        }
                         if self.trace_errors {
                             let fiber = &mut self.pool[self.current.index()];
                             let ring = &mut fiber.err_ring;
@@ -3450,7 +3454,14 @@ impl Vm {
                                     DecodeError::UnknownOpcode { major, minor }
                                 },
                                 Err(RcDecodeError::ReservedField) => DecodeError::ReservedField,
-                                Ok(_) => unreachable!("every canonical RC byte is a fast arm"),
+                                // a canonical RC word no fast arm serves: the
+                                // arm set, not the decoder, refused it, and the
+                                // report names the byte the stream holds rather
+                                // than unwinding
+                                Ok(_) => DecodeError::UnknownOpcode {
+                                    major: byte >> 4,
+                                    minor: byte & 0x0f,
+                                },
                             }
                         } else {
                             DecodeError::UnknownOpcode {

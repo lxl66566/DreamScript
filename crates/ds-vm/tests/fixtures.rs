@@ -925,3 +925,58 @@ fn run_entry_checks_and_halt_report_the_slot_value() {
         })
     );
 }
+
+/// The `?` error leg's propagation mark: armed, each mark hops into the
+/// running fiber's private ring in execution order; past the ring's cap the
+/// oldest drop; disarmed, the mark falls through and records nothing. The
+/// body marks more hops than the cap and ends on a zero divide, so the drive
+/// returns with the ring in place.
+#[test]
+fn the_propagation_mark_records_its_hops_into_the_error_ring() {
+    // the dispatch's ring cap (`ERR_RING_CAP` in fiber.rs): this pin owns the
+    // number, so a cap change re-baselines it rather than passing silently
+    const RING_CAP: usize = 64;
+    let hops = RING_CAP + 2;
+    let mut body = vec![Uop::Funcf { frame_slots: 1 }];
+    body.extend(std::iter::repeat_n(Uop::ErrMark, hops));
+    body.push(Uop::DivI64 {
+        dst: 0,
+        lhs: 0,
+        rhs: 0,
+    }); // the zero divide that ends the drive
+    let reg = registry("mark", &[Const::I64(0)], vec![def(
+        "hops",
+        &[I64],
+        0,
+        0,
+        &body,
+    )]);
+    let mut vm = Vm::new(reg);
+    assert_eq!(vm.run("mark", "hops", &[]), Err(Trap::DivideByZero));
+    assert!(
+        vm.error_trace().is_empty(),
+        "the disarmed mark records nothing"
+    );
+    vm.set_trace_errors(true);
+    assert_eq!(vm.run("mark", "hops", &[]), Err(Trap::DivideByZero));
+    let trace = vm.error_trace();
+    assert_eq!(
+        trace.len(),
+        RING_CAP,
+        "the ring keeps its cap, not the body's"
+    );
+    // the two oldest hops dropped: the ring's first entry is the third mark
+    assert_eq!(trace[0].pc, 3);
+    assert_eq!(
+        trace[RING_CAP - 1].pc,
+        u32::try_from(hops).expect("the hop count fits u32")
+    );
+    assert!(
+        trace.iter().enumerate().all(|(at, frame)| frame.pc
+            == u32::try_from(at).expect("a hop index fits u32") + 3
+            && frame.module == "mark"
+            && frame.func == "hops"
+            && frame.location.is_none()),
+        "the hops stand in execution order, innermost first: {trace:?}"
+    );
+}

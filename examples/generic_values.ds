@@ -1,0 +1,69 @@
+// The generic-value surface: a user generic struct and enum construct
+// through their applications (`pair[int] { ... }`), the applied enum's
+// payloaded and bare cases construct and match through the position's
+// application, and a single-case enum's application lays out tagless,
+// so it re-stores through a `var`, widens into a union, and narrows
+// back with `is`. A case whose payload is a struct fills its fields by
+// name at construction.
+
+struct pair[t] {
+  left: t
+  right: t
+}
+
+enum slot[t] {
+  empty
+  filled(t)
+}
+
+enum wrapped[t] {
+  only(t)
+}
+
+enum shape {
+  dot { x: int, y: int }
+  blank
+}
+
+tag miss
+
+fn sum(p: pair[int]) -> int {
+  p.left + p.right
+}
+
+fn read(s: slot[int]) -> int {
+  match s {
+    empty => 0
+    filled(n) => n
+  }
+}
+
+fn unwrap(w: wrapped[int] | miss) -> int {
+  match w {
+    only(n) => n
+    miss => -1
+  }
+}
+
+fn main() -> () {
+  const p: pair[int] = pair { left: 3, right: 4 }
+  var q: pair[string] = pair { left: "a", right: "b" }
+  q = pair { left: "x", right: "y" }
+  println("pair ${sum(p)} ${q.right}")
+  const vacant: slot[int] = empty
+  const taken: slot[int] = filled(9)
+  println("slot ${read(vacant)} ${read(taken)}")
+  var w: wrapped[int] = only(5)
+  w = only(6)
+  println("single ${unwrap(w)}")
+  const widened: wrapped[int] | miss = only(7)
+  if widened is wrapped[int] {
+    println("narrowed ${unwrap(widened)}")
+  }
+  println("miss ${unwrap(miss)}")
+  const d: shape = dot(y: 20, x: 10)
+  match d {
+    dot { x, y } => println("dot ${x} ${y}")
+    blank => println("blank")
+  }
+}
