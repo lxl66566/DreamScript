@@ -346,3 +346,38 @@ async fn a_wrong_jsonrpc_version_refuses_and_the_neighbors_survive() {
     .await
     .expect("the cycle finishes");
 }
+
+/// A `Content-Length` no byte count can hold (a header block plus a body
+/// past the machine's address space) names no frame that can ever
+/// complete: it answers `-32700` and the session lives, instead of
+/// overflowing the frame's extent.
+#[tokio::test]
+async fn an_unrepresentable_content_length_answers_parse_error_and_the_session_lives() {
+    timeout(Duration::from_secs(120), async {
+        let uri = document_uri("ds_lsp_badlength");
+        let uri = uri.as_str();
+        let (server, mut client) = tokio::io::duplex(16 << 10);
+        let (stdin, stdout) = tokio::io::split(server);
+        tokio::spawn(async move {
+            ds_lsp::serve(stdin, stdout)
+                .await
+                .expect("the server serves");
+        });
+
+        handshake(&mut client, uri).await;
+
+        // The largest length the platform's own parser accepts: the
+        // header block's extent plus it fits no `usize`.
+        let header = format!("Content-Length: {}\r\n\r\n", usize::MAX);
+        client
+            .write_all(header.as_bytes())
+            .await
+            .expect("the client writes the header");
+        let reply = expect(&mut client, Wanted::ParseError).await;
+        assert_eq!(reply["id"], Value::Null, "{reply}");
+
+        the_session_still_answers(&mut client, uri).await;
+    })
+    .await
+    .expect("the cycle finishes");
+}

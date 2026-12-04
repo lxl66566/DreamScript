@@ -31,9 +31,13 @@
 //! refuse. An undecodable frame is swallowed and its `-32700` reply,
 //! built from tower-lsp's own `Response::from_error`, is handed to
 //! the write half, which interleaves it with the server's real output
-//! at frame boundaries. Resync after a refused header block scans
-//! ahead for the next `Content-Length`, the way the pinned codec's
-//! own recovery did when it still recovered.
+//! at frame boundaries. A `Content-Length` the header block's own
+//! extent cannot be added to names no frame the process could ever
+//! hold, so it refuses instead of overflowing the frame's extent (the
+//! pinned codec alone would wait for bytes no client sends). Resync
+//! after a refused header block scans ahead for the next
+//! `Content-Length`, the way the pinned codec's own recovery did when
+//! it still recovered.
 //!
 //! The body check mirrors the pinned crate's JSON-RPC message shape,
 //! which is crate-private: a response object (`jsonrpc: "2.0"`, an
@@ -215,7 +219,14 @@ fn step(buf: &[u8]) -> Step {
             }
         },
         Some(content_len) => {
-            let total = headers_len + content_len;
+            // A `Content-Length` no byte count can hold names a frame that
+            // can never complete: it refuses like any other undecodable
+            // block instead of overflowing the frame's extent.
+            let Some(total) = headers_len.checked_add(content_len) else {
+                return Step::Bad {
+                    resync: headers_len,
+                };
+            };
             if buf.len() < total {
                 return Step::Wait;
             }

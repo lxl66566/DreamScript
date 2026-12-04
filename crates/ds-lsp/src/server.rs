@@ -68,9 +68,12 @@ struct Publish {
 pub(crate) struct Backend {
     client: Client,
     tx: mpsc::Sender<Request>,
-    /// The per-document state. A close evicts the entry once its own
-    /// publish has answered and retired the document's scheduled
-    /// timers; a reopen re-inserts trivially.
+    /// The per-document state of the open documents alone: the open
+    /// registers an entry, a close evicts it once its own publish has
+    /// answered and ended the document's scheduled timers, and a
+    /// change or save for a document nobody opened finds none (so a
+    /// client racing its own close grows nothing). The open/close
+    /// republish walks this table.
     docs: Mutex<FxHashMap<lsp::Url, Arc<DocState>>>,
 }
 
@@ -85,8 +88,18 @@ impl Backend {
         }
     }
 
-    /// The document's state entry.
-    fn state(&self, uri: &lsp::Url) -> Arc<DocState> {
+    /// The document's state entry, when the document is open.
+    fn state(&self, uri: &lsp::Url) -> Option<Arc<DocState>> {
+        self.docs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(uri)
+            .cloned()
+    }
+
+    /// The document's state entry, registering the open document's when
+    /// the table holds none (a reopen starts a fresh gate).
+    fn register(&self, uri: &lsp::Url) -> Arc<DocState> {
         let mut docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
         docs.entry(uri.clone())
             .or_insert_with(|| Arc::new(DocState::default()))
@@ -126,10 +139,36 @@ impl Backend {
     /// scheduled publish (the generation bump retires its timer). Open
     /// and close ride this path: both are once-per-event notifications.
     async fn publish_now(&self, uri: &lsp::Url, version: Option<i32>) {
-        let state = self.state(uri);
+        let Some(state) = self.state(uri) else {
+            return;
+        };
         let mut gate = state.publish.lock().await;
         gate.generation += 1;
         ship(&self.client, &self.tx, &mut gate, uri, version).await;
+    }
+
+    /// Republishes the diagnostics of every open document but `skip`: all
+    /// open documents are one package namespace, so an open or a close
+    /// moves the verdicts of the documents still open (a name two of them
+    /// declare reports in both) and a marker must not outlive the event
+    /// that caused it. Each publish rides its own gate at the version last
+    /// shipped — the shipped content is the current text either way — and
+    /// the generation bump ends a scheduled publish the same text would
+    /// re-ship.
+    async fn republish_open(&self, skip: &lsp::Url) {
+        let open: Vec<(lsp::Url, Arc<DocState>)> = {
+            let docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
+            docs.iter()
+                .filter(|(uri, _)| *uri != skip)
+                .map(|(uri, state)| (uri.clone(), Arc::clone(state)))
+                .collect()
+        };
+        for (uri, state) in open {
+            let mut gate = state.publish.lock().await;
+            gate.generation += 1;
+            let version = gate.last;
+            ship(&self.client, &self.tx, &mut gate, &uri, version).await;
+        }
     }
 
     /// Schedules the document's diagnostics publish at the trailing
@@ -140,7 +179,9 @@ impl Backend {
     /// diagnostics pull alone — so a request arriving mid-window
     /// answers the client's current text.
     async fn schedule_publish(&self, uri: &lsp::Url, version: Option<i32>) {
-        let state = self.state(uri);
+        let Some(state) = self.state(uri) else {
+            return;
+        };
         let generation = {
             let mut gate = state.publish.lock().await;
             gate.generation += 1;
@@ -386,7 +427,11 @@ impl LanguageServer for Backend {
         if opened.await.is_err() {
             return;
         }
+        // The document is open from here on: its entry is what a change
+        // or save finds, and what the next open or close republishes.
+        self.register(&doc.uri);
         self.publish_now(&doc.uri, Some(doc.version)).await;
+        self.republish_open(&doc.uri).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -403,7 +448,10 @@ impl LanguageServer for Backend {
         // document in arrival order, so a client's ordered edits apply
         // in order.
         let state = self.state(&uri);
-        let changes = state.changes.lock().await;
+        let changes = match &state {
+            Some(state) => Some(state.changes.lock().await),
+            None => None,
+        };
         let edited = self.call(move |reply| Request::Edit {
             path,
             changes: params.content_changes,
@@ -454,9 +502,11 @@ impl LanguageServer for Backend {
         }
         // The clear publishes through the entry's own gate — retiring
         // every scheduled timer for the document — and then the entry
-        // leaves the table.
+        // leaves the table; the documents still open republish, since the
+        // closed document's names leave the shared namespace.
         self.publish_now(&uri, None).await;
         self.evict(&uri);
+        self.republish_open(&uri).await;
     }
 
     async fn goto_definition(
@@ -692,8 +742,8 @@ mod tests {
         LanguageServer, LspService,
         lsp_types::{
             DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-            TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
-            VersionedTextDocumentIdentifier,
+            DidSaveTextDocumentParams, TextDocumentContentChangeEvent, TextDocumentIdentifier,
+            TextDocumentItem, VersionedTextDocumentIdentifier,
         },
     };
 
@@ -811,11 +861,45 @@ mod tests {
             backend
                 .did_open(did_open(uri.clone(), "const a = 1\n"))
                 .await;
-            let state = backend.state(&uri);
+            let state = backend.state(&uri).expect("the open registers the entry");
             let changes = state.changes.lock().await;
             backend.did_close(did_close(uri)).await;
             assert_eq!(held(backend), 1, "the held change lock keeps the entry");
             drop(changes);
+        }
+    }
+
+    /// A change or a save for a document nobody opened keeps no entry:
+    /// the table holds the open documents alone, and a client racing its
+    /// own close grows it with nothing.
+    #[tokio::test]
+    async fn a_notification_for_an_unopened_document_holds_no_entry() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let uri = document_uri("ds_lsp_unopened");
+            backend
+                .did_change(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: "const a = 1\n".to_owned(),
+                    }],
+                })
+                .await;
+            assert_eq!(held(backend), 0, "a change registers no document");
+            backend
+                .did_save(DidSaveTextDocumentParams {
+                    text_document: TextDocumentIdentifier { uri },
+                    text: None,
+                })
+                .await;
+            assert_eq!(held(backend), 0, "a save registers no document");
         }
     }
 }
