@@ -352,6 +352,9 @@ fn body_types(analyzed: &Analyzed, generic: &GenericFn) -> Vec<Ty> {
     for ty in checked.is_tests.values() {
         out.push(*ty);
     }
+    for ty in checked.handler_handled.values() {
+        out.push(*ty);
+    }
     for store in checked.place_stores.values() {
         out.push(store.root_ty);
         for step in &store.steps {
@@ -503,6 +506,13 @@ pub(super) fn fill_body_types(
         }
     }
     for (at, ty) in &checked.is_tests {
+        if inside(*at) {
+            out.push(*ty);
+        }
+    }
+    // the handler's handled set: the difference rule's tag dispatch, a
+    // record the lowering reads through the lens like every other row
+    for (at, ty) in &checked.handler_handled {
         if inside(*at) {
             out.push(*ty);
         }

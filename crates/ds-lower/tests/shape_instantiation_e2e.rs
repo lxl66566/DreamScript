@@ -772,3 +772,107 @@ fn tuple_fields_and_var_wide_elements_lower_inside_an_instance() {
         vm.objects().len()
     );
 }
+
+/// A tuple element that is a generic application keys its own case atoms:
+/// the tuple key recurses into every non-word element, so the two
+/// applications plan two instances and each site's arm tests its own
+/// application's tag.
+#[test]
+fn a_tuple_element_over_a_variable_keys_its_own_application_instance() {
+    let source = concat!(
+        "tag int\n",
+        "tag bool\n",
+        "tag string\n",
+        "extern fn println (s: string) -> ()\n",
+        "enum opt[t] { some(t), none }\n",
+        "fn hits[t] (p: (opt[t], int)) -> int {\n",
+        "  const (o, _) = p\n",
+        "  match o {\n",
+        "    some(_) => 1,\n",
+        "    none => 0,\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  const a: (opt[int], int) = (some(1), 2)\n",
+        "  const b: (opt[bool], int) = (some(true), 3)\n",
+        "  const c: (opt[int], int) = (none, 4)\n",
+        "  println(\"${hits(a)} ${hits(b)} ${hits(c)}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    let lowered = lower_clean("tuple_element_application", source);
+    let hits = instances_of(&lowered, "hits");
+    assert_eq!(
+        hits.len(),
+        2,
+        "the two applications stay apart while the int shape's two sites share one body: {hits:?}"
+    );
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("tuple_element_application", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        b"1 1 0\n" as &[u8],
+        "each application's arm tests its own tag, the absent member matching none"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// A tuple answer carrying the fn's own variable: the deinit-carrying
+/// entering shape keys unshared, and each answered element's claim fires
+/// its own struct's hook exactly once at the frame exit — the
+/// consuming-parameter story of the deinit key through the return path.
+#[test]
+fn a_deinit_carrying_tuple_answer_keys_unshared_and_fires_each_element_hook() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "trait Copyable { }\n",
+        "extern fn println (s: string) -> ()\n",
+        "struct held: ~Copyable {\n",
+        "  n: int\n",
+        "  deinit { println(\"die-held\") }\n",
+        "}\n",
+        "struct other: ~Copyable {\n",
+        "  m: int\n",
+        "  deinit { println(\"die-other\") }\n",
+        "}\n",
+        "fn pair_of[t] (move x: t) -> (t, int) { (x, 1) }\n",
+        "fn main() -> int {\n",
+        "  const (a, k) = pair_of(held { n: 1 })\n",
+        "  const (b, j) = pair_of(other { m: 2 })\n",
+        "  println(\"${k + j}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    let lowered = lower_clean("deinit_tuple_answer", source);
+    let pair_of = instances_of(&lowered, "pair_of");
+    assert_eq!(
+        pair_of.len(),
+        2,
+        "two deinit structs of one field shape stay two bodies: {pair_of:?}"
+    );
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("deinit_tuple_answer", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        concat!("2\n", "die-held\n", "die-other\n",).as_bytes(),
+        "each answered element's claim fires its own struct's hook exactly once"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}

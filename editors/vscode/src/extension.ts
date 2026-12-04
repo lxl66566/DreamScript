@@ -8,6 +8,7 @@ import {
 
 import { terminalLine } from './commands';
 import { resolveServer } from './server';
+import { START_TIMEOUT_MS, startClient } from './startup';
 
 let client: LanguageClient | undefined;
 
@@ -37,10 +38,13 @@ export function activate(context: vscode.ExtensionContext): void {
       serverOptions,
       clientOptions,
     );
-    client.start().catch((error: unknown) => {
-      void vscode.window.showErrorMessage(
-        `DreamScript: language server failed to start: ${String(error)}`,
-      );
+    startClient(client, {
+      launch: [server.command, ...server.args].join(' '),
+      outputChannel: outputChannel.name,
+      report(message) {
+        void vscode.window.showErrorMessage(message);
+      },
+      timeoutMs: START_TIMEOUT_MS,
     });
     context.subscriptions.push(client);
   } else {

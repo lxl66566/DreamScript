@@ -6,7 +6,7 @@ No webview: the extension's surface is the language client plus four terminal co
 
 ## Requirements
 
-The `ds` binary (from the DreamScript repository) on `PATH`, or the `dreamscript.serverPath` setting pointing at it. The path is resolved once at activation; after changing the setting, reload the window.
+The `ds` binary (from the DreamScript repository) on `PATH`, or the `dreamscript.serverPath` setting pointing at it. The path is resolved once at activation; after changing the setting, reload the window. The first start is bounded at ten seconds: a server that spawns but never answers `initialize` raises an error naming the configured command and the `DreamScript` output channel, while the client stays pending.
 
 ## Commands
 

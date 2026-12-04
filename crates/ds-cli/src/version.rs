@@ -49,17 +49,14 @@ pub fn build_id(args: &BuildIdArgs) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let manifest = args.root.join("crates").join("ds-cli");
-    match build_inputs::fold_build_id(&manifest) {
-        Some(id) => {
-            println!("{id}");
-            ExitCode::SUCCESS
-        },
-        None => {
-            eprintln!(
-                "ds build-id: {} folds no identity (a bytecode crate's tree or the lock is absent)",
-                args.root.display()
-            );
-            ExitCode::FAILURE
-        },
+    if let Some(id) = build_inputs::fold_build_id(&manifest) {
+        println!("{id}");
+        ExitCode::SUCCESS
+    } else {
+        eprintln!(
+            "ds build-id: {} folds no identity (a bytecode crate's tree or the lock is absent)",
+            args.root.display()
+        );
+        ExitCode::FAILURE
     }
 }
