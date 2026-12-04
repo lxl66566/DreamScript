@@ -531,6 +531,21 @@ impl Objects {
         }
     }
 
+    /// [`Objects::map_keys`] for a walk that reads the key words as probes
+    /// alone (the structural content compare): it hands none out and
+    /// adopts no count, so a key fact does not refuse here where the
+    /// copy-out door must.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap::UnknownObject`] when the reference names no map object.
+    pub(crate) fn map_keys_borrowed(&self, obj: u32) -> Result<&[Value], Trap> {
+        match self.payload_of(obj) {
+            Some(Object::Map(data)) => Ok(&data.keys),
+            _ => Err(Trap::UnknownObject { obj }),
+        }
+    }
+
     /// Removes the row stored under `key`, when present: the removed
     /// key and value span release one count per `Ref` word (the map's
     /// rows own their counts, the `set` store's contract), each side's

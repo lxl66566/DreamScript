@@ -1,0 +1,4 @@
+# The corpus holds wire bytes, not text: a frame's header lines end in CRLF
+# and a checkout that normalized them would hand the fuzzer seeds no frame
+# decoder accepts.
+corpus/** -text

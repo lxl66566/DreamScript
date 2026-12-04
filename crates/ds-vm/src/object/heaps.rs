@@ -1249,6 +1249,13 @@ impl<'a> Heaps<'a> {
         Ok(self.store(map)?.map_keys(map.id())?.to_vec())
     }
 
+    /// [`Heaps::map_keys`] for the content compare's row walk, which reads
+    /// the key words as probes alone: the copy-out door's claim refusal
+    /// does not apply to a word handed to no one.
+    pub(crate) fn map_keys_for_compare(&mut self, map: RefId) -> Result<Vec<Value>, Trap> {
+        Ok(self.store(map)?.map_keys_borrowed(map.id())?.to_vec())
+    }
+
     /// Removes the row stored under `key` in map object `map`, routed,
     /// with the queues drained: the removed key and value span release
     /// their counts on the words' own heaps, a missing key a no-op.
@@ -1480,11 +1487,15 @@ impl<'a> Heaps<'a> {
                         continue;
                     }
                     assumed.push((a, b));
-                    let (front, _) = self.list_at(a)?;
+                    let (front, front_stride) = self.list_at(a)?;
                     left.clear();
                     left.extend_from_slice(front);
-                    let (back, _) = self.list_at(b)?;
-                    if left.len() != back.len() {
+                    let (back, back_stride) = self.list_at(b)?;
+                    // the stride is the element's word shape, so two lists
+                    // over differently shaped elements never compare: the
+                    // word count alone would pair one list's tag word
+                    // against the other's payload word
+                    if front_stride != back_stride || left.len() != back.len() {
                         return Ok(false);
                     }
                     pending.extend(left.iter().copied().zip(back.iter().copied()));
@@ -1497,7 +1508,7 @@ impl<'a> Heaps<'a> {
                     if self.map_len(a)? != self.map_len(b)? {
                         return Ok(false);
                     }
-                    for key in self.map_keys(a)? {
+                    for key in self.map_keys_for_compare(a)? {
                         // each row lands in a reused buffer, so the walk pays
                         // no per-row vector, and a key foreign to either
                         // map resolves by borrowing (no key text copy per

@@ -99,6 +99,13 @@ name  = "fuzz_lower"
 path  = "fuzz_targets/fuzz_lower.rs"
 test  = false
 
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_lsp_frame"
+path  = "fuzz_targets/fuzz_lsp_frame.rs"
+test  = false
+
 [dependencies]
 ds-abi        = { path = "../crates/ds-abi" }
 ds-check      = { path = "../crates/ds-check" }
@@ -106,6 +113,7 @@ ds-diag       = { path = "../crates/ds-diag", features = ["json"] }
 ds-fmt        = { path = "../crates/ds-fmt" }
 ds-jit        = { path = "../crates/ds-jit" }
 ds-lower      = { path = "../crates/ds-lower" }
+ds-lsp        = { path = "../crates/ds-lsp" }
 ds-meta       = { path = "../crates/ds-meta" }
 ds-mod        = { path = "../crates/ds-mod" }
 ds-parse      = { path = "../crates/ds-parse" }
@@ -113,3 +121,6 @@ ds-pkg        = { path = "../crates/ds-pkg" }
 ds-query      = { path = "../crates/ds-query" }
 ds-vm         = { path = "../crates/ds-vm" }
 libfuzzer-sys = "0.4"
+# The frame leg's output decoding and its session's in-process streams.
+serde_json    = "1"
+tokio         = { version = "1", features = ["io-util", "rt", "time"] }

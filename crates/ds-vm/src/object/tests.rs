@@ -152,6 +152,113 @@ fn float_elements_compare_bit_structurally_through_the_content_walk() {
     );
 }
 
+/// The list compare reads the element shape before any word: two lists
+/// over a different element stride hold the same word count but no
+/// comparable pair — a stride-1 `[1, 2]` against a one-element stride-2
+/// `[(1, 2)]` answers unequal instead of pairing the first list's tag
+/// word against the other's payload word.
+#[test]
+fn differently_strided_lists_never_compare_equal() {
+    let mut current = Objects::new(FIBER_ROOT);
+    let flat = current.alloc_list(vec![Value::I64(1), Value::I64(2)]);
+    let wide = current.alloc_list_strided(vec![Value::I64(1), Value::I64(2)], 2);
+    let wide_copy = current.alloc_list_strided(vec![Value::I64(1), Value::I64(2)], 2);
+    let mut pool = vec![Fiber::empty(FIBER_ROOT)];
+    let mut claims = vec![ClaimTable::new(FIBER_ROOT)];
+    let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+    let w = |id: u32| RefId::new(FIBER_ROOT, id);
+    assert_eq!(
+        heaps.content_eq(w(flat), w(wide)),
+        Ok(false),
+        "the word count agrees, the element shape does not"
+    );
+    assert_eq!(
+        heaps.content_eq(w(wide), w(flat)),
+        Ok(false),
+        "and reversed"
+    );
+    assert_eq!(
+        heaps.content_eq(w(wide), w(wide_copy)),
+        Ok(true),
+        "the same element shape compares word for word"
+    );
+}
+
+/// The map compare reads keys as probes alone, so a key side carrying a
+/// deinit fact does not refuse it: the copy-out `map_keys` door still
+/// answers `ClaimCopy`, while `==` walks both maps' rows and moves no
+/// count and no fire.
+#[test]
+fn the_map_compare_walks_claimed_keys() {
+    let hook = |func: u32| ChanHook {
+        version: VersionIdx(0),
+        module: 0,
+        func,
+        width: 1,
+        guard: None,
+    };
+    let mut current = Objects::new(FIBER_ROOT);
+    let key = current.alloc_list(Vec::new());
+    let other_key = current.alloc_list(Vec::new());
+    let (word, other_word) = (
+        RefId::new(FIBER_ROOT, key),
+        RefId::new(FIBER_ROOT, other_key),
+    );
+    let fill = |objects: &mut Objects, key: RefId, value: i64, func: u32| -> u32 {
+        let map = objects.alloc_map();
+        objects
+            .set_map_hooked(
+                map,
+                Value::Ref(key),
+                &ResolvedKey::Word,
+                &[Value::I64(value)],
+                Some(hook(func)),
+                None,
+            )
+            .expect("the claimed key stores");
+        map
+    };
+    let (a, b) = (
+        fill(&mut current, word, 1, 7),
+        fill(&mut current, word, 1, 8),
+    );
+    let (swapped, distinct) = (
+        fill(&mut current, word, 2, 7),
+        fill(&mut current, other_word, 1, 7),
+    );
+    let mut pool = vec![Fiber::empty(FIBER_ROOT)];
+    let mut claims = vec![ClaimTable::new(FIBER_ROOT)];
+    let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+    let w = |id: u32| RefId::new(FIBER_ROOT, id);
+    assert_eq!(
+        heaps.content_eq(w(a), w(b)),
+        Ok(true),
+        "one claimed key and one value span compare equal"
+    );
+    assert_eq!(heaps.content_eq(w(b), w(a)), Ok(true), "symmetric");
+    assert_eq!(
+        heaps.content_eq(w(a), w(swapped)),
+        Ok(false),
+        "a swapped value answers unequal"
+    );
+    assert_eq!(
+        heaps.content_eq(w(a), w(distinct)),
+        Ok(false),
+        "a distinct claimed key names another row"
+    );
+    assert_eq!(
+        heaps.map_keys(w(a)),
+        Err(Trap::ClaimCopy { obj: a }),
+        "the copy-out door keeps its refusal"
+    );
+    assert_eq!(
+        current.rc_at(key),
+        Ok(1 + 3),
+        "the caller's and the three rows'"
+    );
+    assert!(!current.fires_pending(), "the compare fires nothing");
+}
+
 /// The shared-borrow reads route cross-heap: a string borrowed from
 /// one heap compares by content against another heap's through the
 /// live door, the parked door serves a pool-resident word, and the
