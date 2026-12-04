@@ -256,7 +256,7 @@ impl Vm {
             else {
                 continue;
             };
-            let sites = self.hook_sites_for(version, func, module_id);
+            let sites = self.hook_sites_for(version, func);
             if sites.is_empty() {
                 continue;
             }
@@ -429,13 +429,10 @@ impl Vm {
 
     /// The derived deinit-claim directory of one function (crates/ds-vm/
     /// src/claims.rs), cached per (version, function) and swept wholesale
-    /// when the registry generation moves — the kstr cache's discipline.
-    pub(crate) fn hook_sites_for(
-        &mut self,
-        version: VersionIdx,
-        func: u32,
-        own_id: u32,
-    ) -> Arc<Vec<HookSite>> {
+    /// when the registry generation moves — the kstr cache's discipline. The
+    /// key leaves out the version's module id, which the pinned row's name
+    /// derives here alone.
+    pub(crate) fn hook_sites_for(&mut self, version: VersionIdx, func: u32) -> Arc<Vec<HookSite>> {
         let generation = self.registry.generation();
         if self.hook_dirs_stamp != generation {
             self.hook_dirs.clear();
@@ -451,6 +448,9 @@ impl Vm {
         }
         let sites = {
             let registry = &self.registry;
+            let own_id = registry
+                .module_id(pinned.name())
+                .expect("a pinned row's name keeps its module id");
             let resolve = DepResolve {
                 id_version: &|id| registry.id_version(id),
                 name_id: &|name| registry.module_id(name),
@@ -512,5 +512,83 @@ impl Vm {
             },
             _ => {},
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ds_abi::{ConstIdx, Inst, Uop};
+
+    use super::*;
+    use crate::program::{Const, ConstFuncRef, FunctionDef, assemble};
+
+    /// One module carrying a lowered deinit drop shape: `owner` stages body
+    /// slot 1 into the overlay and calls the synthesized `resource$deinit`.
+    fn hook_module() -> ModuleVersion {
+        let body_len = 2_u8;
+        let owner = FunctionDef {
+            name: "owner".into(),
+            layout: FrameLayout::new(vec![SlotType::I64, SlotType::Ref, SlotType::Raw], 1, 1)
+                .expect("valid layout"),
+            pool: vec![Const::FuncRef(ConstFuncRef::Named {
+                module: "m".into(),
+                func: 1,
+            })],
+            code: assemble(&[
+                Inst::Uop(Uop::Mov {
+                    dst: body_len,
+                    src: 1,
+                }),
+                Inst::Uop(Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 1,
+                }),
+            ])
+            .expect("encodes"),
+        };
+        let deinit = FunctionDef {
+            name: "res$deinit".into(),
+            layout: FrameLayout::new(vec![SlotType::Ref], 1, 0).expect("valid layout"),
+            pool: Vec::new(),
+            code: assemble(&[Inst::Uop(Uop::Funcf { frame_slots: 1 })]).expect("encodes"),
+        };
+        ModuleVersion::new("m", vec![owner, deinit]).expect("valid module")
+    }
+
+    /// The directory is cleared when the generation moves, before its first
+    /// post-install read. An install that moves no uop version (a native
+    /// table's replacement) leaves the key's pinned address standing, so
+    /// only the clear stands between an address the allocator hands out
+    /// again and the previous generation's sites.
+    #[test]
+    fn the_hook_directory_clears_before_its_first_post_install_read() {
+        let mut vm = Vm::new(ModuleRegistry::new());
+        let row = vm.registry.install(hook_module());
+        let pinned = std::ptr::from_ref(vm.registry.pinned(row));
+        let cold = vm.hook_sites_for(row, 0);
+        assert_eq!(cold.len(), 1, "the fixture's drop shape derives one site");
+        assert!(
+            Arc::ptr_eq(&cold, &vm.hook_sites_for(row, 0)),
+            "the same generation's second read is warm"
+        );
+        vm.registry.install_native("probe", Vec::new());
+        assert!(
+            std::ptr::eq(pinned, std::ptr::from_ref(vm.registry.pinned(row))),
+            "the key's version half survives a native-table install"
+        );
+        let fresh = vm.hook_sites_for(row, 0);
+        assert!(
+            !Arc::ptr_eq(&cold, &fresh),
+            "the generation move cleared the entry before the read"
+        );
+        assert_eq!(
+            fresh.as_slice(),
+            cold.as_slice(),
+            "the fresh derivation answers the same sites"
+        );
+        assert!(
+            Arc::ptr_eq(&fresh, &vm.hook_sites_for(row, 0)),
+            "the stamp moved with the clear, so the next read is warm again"
+        );
     }
 }

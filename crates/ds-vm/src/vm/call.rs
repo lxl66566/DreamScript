@@ -452,6 +452,9 @@ pub(super) fn invoke_bound(
                 ds_ffi::MarshalError::Kind { .. } => {
                     "a staged word disagrees with its parameter's marshaling encoding"
                 },
+                ds_ffi::MarshalError::Count { .. } => {
+                    "the staged argument count disagrees with the callee's signature"
+                },
                 ds_ffi::MarshalError::Prep => {
                     "the libffi call interface refused to prepare the marshaled signature"
                 },

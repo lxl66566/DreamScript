@@ -157,9 +157,8 @@ pub enum Answer {
 
 /// Why a marshaled call refused: the libffi interface refused to
 /// prepare the call, an argument disagrees with its parameter's
-/// encoding (a count disagreement names the first index past the
-/// shorter side), or the answer's pair does not describe a readable
-/// buffer.
+/// encoding, the argument count disagrees with the signature, or the
+/// answer's pair does not describe a readable buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MarshalError {
     /// The libffi call interface refused to prepare the signature.
@@ -169,6 +168,13 @@ pub enum MarshalError {
     #[error("the argument at {index} disagrees with its parameter's marshaling")]
     Kind {
         /// The first disagreeing argument's index.
+        index: usize,
+    },
+    /// The argument count disagrees with the signature: `index` is the
+    /// first position past the shorter side, where no argument lives.
+    #[error("the argument count disagrees with the signature at {index}")]
+    Count {
+        /// The first position past the shorter side.
         index: usize,
     },
     /// The answer's pair does not describe a readable buffer: a null
@@ -285,13 +291,14 @@ impl Symbol {
     /// # Errors
     ///
     /// [`MarshalError::Kind`] when an argument's shape disagrees with
-    /// its parameter's encoding, [`MarshalError::Pair`] or
-    /// [`MarshalError::Text`] when a pair answer is unreadable or not
-    /// UTF-8, and [`MarshalError::Prep`] when the libffi interface
-    /// refuses to prepare the call.
+    /// its parameter's encoding, [`MarshalError::Count`] when the
+    /// argument count disagrees with the signature,
+    /// [`MarshalError::Pair`] or [`MarshalError::Text`] when a pair
+    /// answer is unreadable or not UTF-8, and [`MarshalError::Prep`]
+    /// when the libffi interface refuses to prepare the call.
     pub fn call(&self, sig: &Sig, args: &[Arg<'_>]) -> Result<Answer, MarshalError> {
         if args.len() != sig.params.len() {
-            return Err(MarshalError::Kind {
+            return Err(MarshalError::Count {
                 index: args.len().min(sig.params.len()),
             });
         }
@@ -642,11 +649,11 @@ mod tests {
     }
 
     /// An argument disagreeing with its parameter's encoding refuses
-    /// with the first disagreeing index; a count disagreement names the
-    /// first index past the shorter side. The kind check runs on both
-    /// dispatch tiers.
+    /// with the first disagreeing index; a count disagreement refuses
+    /// past the shorter side, where no argument lives. The kind check
+    /// runs on both dispatch tiers.
     #[test]
-    fn a_disagreeing_argument_refuses_with_its_index() {
+    fn a_disagreeing_argument_or_count_refuses_with_its_index() {
         let sig = Sig {
             params: vec![Param::Int, Param::Str],
             ret: Ret::Unit,
@@ -658,7 +665,11 @@ mod tests {
         let error = crate::test_symbol(0)
             .call(&sig, &[Arg::Int(0)])
             .expect_err("the missing argument refuses");
-        assert_eq!(error, MarshalError::Kind { index: 1 });
+        assert_eq!(error, MarshalError::Count { index: 1 });
+        let error = crate::test_symbol(0)
+            .call(&sig, &[Arg::Int(0), Arg::Str("ds"), Arg::Int(2)])
+            .expect_err("the extra argument refuses");
+        assert_eq!(error, MarshalError::Count { index: 2 });
         let wide = Sig {
             params: vec![Param::Int; 5],
             ret: Ret::Unit,
@@ -666,6 +677,6 @@ mod tests {
         let error = crate::test_symbol(0)
             .call(&wide, &[Arg::Int(0); 4])
             .expect_err("the short argument list refuses past the boundary too");
-        assert_eq!(error, MarshalError::Kind { index: 4 });
+        assert_eq!(error, MarshalError::Count { index: 4 });
     }
 }

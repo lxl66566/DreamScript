@@ -518,7 +518,7 @@ impl Vm {
             .registry
             .module_id(self.registry.pinned(version).name())
             .expect("the entry resolved through a registered module name");
-        let sites = self.hook_sites_for(version, func_id, module_id);
+        let sites = self.hook_sites_for(version, func_id);
         let site = sites
             .iter()
             .copied()

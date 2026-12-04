@@ -1,12 +1,12 @@
 ---
 id: nativeaudit-residuals
-description: "Lane nativeaudit residuals: the ds-lower NetUtf8 pin gap, the dead list_set/list_insert arity guards, and the export reader's silent drop of non-UTF-8 names"
+description: "Lane nativeaudit residuals: the NetUtf8 pin gap, the dead arity guards, the non-UTF-8 export drop, and the FFI data-kind seam"
 status: open
 priority: 3
 type: task
 tags: [audit, vm, ffi]
 created_at: 2026-12-04T07:48:01.319623494Z
-updated_at: 2026-12-04T09:28:39.833079402Z
+updated_at: 2026-12-04T10:30:59.688128029Z
 ---
 Read-audit residuals from the native-surface lane (ds-vm/ds-ffi, 2026-12-04). The lane's landed fixes: the net argument guards (a port outside the u16 vocabulary, a non-positive read bound) answered `net_err::refused` and now floor on `net_other`, pinned by `argument_guards_floor_on_net_other`; the builtin gap pin `the_builtin_table_is_row_driven` hand-listed its reserved slots and missed 115/116/124/125 (sort_by, min, list_count, map_count), now covered.
 
@@ -18,5 +18,5 @@ Residuals outside this lane's crates or below its bar:
 FFI boundary residuals (lane ffiaudit2, 2026-12-04, the fresh contract audit; the landed fixes are the marshaling shapes' pins in `crates/ds-ffi/tests/marshal_shapes.rs`, the class-disagreement trap in `crates/ds-ffi/src/word.rs`, and the darwin refusal pin in `crates/ds-ffi/tests/fixture_dylib.rs`):
 
 4. A global data export is indistinguishable from a callable at every seam: the ELF reader filters on binding and definition alone (an `STT_OBJECT` global passes), the PE export directory carries no kind, and `Library::symbol` resolves a data address the same way — so an `extern fn` declared over a library's global object lowers and binds, and the call transmutes a data address into a function pointer (UB, no diagnostic possible at the call). The seam's blind spot is pinned by `DS_COUNTER` in `crates/ds-ffi/tests/fixture_dylib.rs` (the enumeration and the loader both report it). A ruling is needed before any filter: the ELF side can test `STT_FUNC`/`STT_GNU_IFUNC`, but `STT_NOTYPE` is both a linker alias and a hand-written assembly symbol, so a kind filter can drop a real function, while the PE side has no signal at all.
-5. `MarshalError::Kind` carries two refusals under one variant: a kind disagreement at an index, and a count disagreement whose reported index is the first position past the shorter side, where no argument lives. Splitting the count into its own variant needs an arm in ds-vm's exhaustive match (`invoke_bound`, `crates/ds-vm/src/vm/call.rs`), so the fix belongs to a ds-vm round.
+5. Landed 2026-12-04 (lane cacheresidual): the count disagreement carries its own `MarshalError::Count { index }` variant (the first position past the shorter side, where no argument lives), `Symbol::call` refuses the mismatched count under it, and ds-vm's exhaustive `invoke_bound` match names the arm. `a_disagreeing_argument_or_count_refuses_with_its_index` pins both sides' indices: the kind refusal at 1, the count refusals at 1 under a short list, 2 over a long one, and 4 past the word boundary.
 6. `BoundModule::bind` is all-or-nothing over the enumerated set: one export the loader cannot resolve (`BindError::MissingSymbol` — a PE forwarder to a missing DLL, an ELF name whose only version is non-default) refuses the whole artifact, while the compile-time fold never checks resolvability. A source whose own extern resolves cleanly then reads an artifact-that-does-not-bind refusal at run. Per-name resolution at the install (or a resolvability check in the fold) is the fix; both sites are outside ds-ffi.
