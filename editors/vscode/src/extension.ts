@@ -23,6 +23,7 @@ export function activate(context: vscode.ExtensionContext): void {
     });
     context.subscriptions.push(outputChannel);
     const serverOptions: ServerOptions = {
+      args: [...server.args],
       command: server.command,
       transport: TransportKind.stdio,
     };

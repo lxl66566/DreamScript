@@ -68,12 +68,14 @@ describe('resolveServer', () => {
     const hit = tempDir();
     const empty = tempDir();
     expect(resolveServer('ds', { PATH: empty }, 'linux')).toEqual({
+      args: ['lsp'],
       command: 'ds',
       found: false,
     });
     expect(resolveServer('my-ds', { PATH: hit }, 'linux').found).toBe(false);
     executable('my-ds', hit);
     expect(resolveServer('my-ds', { PATH: hit }, 'linux')).toEqual({
+      args: ['lsp'],
       command: 'my-ds',
       found: true,
     });
@@ -83,11 +85,13 @@ describe('resolveServer', () => {
     const dir = tempDir();
     const file = executable('ds', dir);
     expect(resolveServer(file, {}, 'linux')).toEqual({
+      args: ['lsp'],
       command: file,
       found: true,
     });
     const missing = join(dir, 'missing-ds');
     expect(resolveServer(missing, {}, 'linux')).toEqual({
+      args: ['lsp'],
       command: missing,
       found: false,
     });

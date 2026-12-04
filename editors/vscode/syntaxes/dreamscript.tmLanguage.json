@@ -172,7 +172,7 @@
     },
     "ambient-collections": {
       "name": "entity.name.type.ds",
-      "match": "\\b(?:arena|box|chan|list|map|string_view)\\b"
+      "match": "\\b(?:arena|box|cell|chan|list|map|ref|string_view)\\b"
     },
     "keywords": {
       "patterns": [
@@ -182,7 +182,7 @@
         },
         {
           "name": "keyword.other.ds",
-          "match": "\\b(?:const|enum|extern|fn|impl|import|mut|platform|pub|struct|tag|trait|type|var)\\b"
+          "match": "\\b(?:const|comptime|deinit|enum|extern|fn|impl|import|mut|platform|pub|struct|tag|trait|type|var)\\b"
         },
         {
           "name": "variable.language.ds",

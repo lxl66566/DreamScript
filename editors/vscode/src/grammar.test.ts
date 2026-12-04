@@ -114,6 +114,23 @@ describe('the dreamscript fallback grammar', () => {
     expectScope(tokens, 'count', 'variable.other.member');
   });
 
+  it('colors the comptime and deinit surface forms and the ref and cell heads', () => {
+    const surface = tokenize(
+      [
+        'struct pool {',
+        '  slot: cell[int],',
+        '  deinit { }',
+        '}',
+        'fn fill(comptime n: int, r: ref[list[int]]) -> () { }',
+        '',
+      ].join('\n'),
+    );
+    expectScope(surface, 'comptime', 'keyword.other');
+    expectScope(surface, 'deinit', 'keyword.other');
+    expectScope(surface, 'cell', 'entity.name.type');
+    expectScope(surface, 'ref', 'entity.name.type');
+  });
+
   it('embeds full expression highlighting inside brace interpolation holes', () => {
     expectScope(tokens, 'n: ', 'string.quoted.double');
     expectScope(tokens, 'xs', 'variable.other.readwrite');

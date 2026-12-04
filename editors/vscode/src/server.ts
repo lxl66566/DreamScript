@@ -6,8 +6,13 @@ import { isAbsolute, join } from 'node:path';
 
 export const DEFAULT_SERVER = 'ds';
 
+/** The subcommand that serves the language protocol on stdio. */
+const LSP_ARGS: readonly string[] = ['lsp'];
+
 export interface ResolvedServer {
-  /** The command handed to the language client and the terminal. */
+  /** The arguments that start the language server on stdio. */
+  args: readonly string[];
+  /** The binary handed to the language client and the terminal. */
   command: string;
   /** Whether the command resolves to a file right now. */
   found: boolean;
@@ -58,7 +63,8 @@ export function findOnPath(
 /**
  * Resolves the configured server spelling: a plain name stays a command
  * (the OS resolves it on spawn) and its existence is checked on `PATH`; an
- * explicit path is used as-is and checked in place.
+ * explicit path is used as-is and checked in place. The launch arguments
+ * ride the answer, so a caller cannot spawn the binary bare.
  */
 export function resolveServer(
   configured: string | undefined,
@@ -74,9 +80,9 @@ export function resolveServer(
         platform === 'win32' ? env.PATHEXT : undefined,
         platform,
       ) !== undefined;
-    return { command, found };
+    return { args: LSP_ARGS, command, found };
   }
-  return { command, found: isRunnable(command, platform) };
+  return { args: LSP_ARGS, command, found: isRunnable(command, platform) };
 }
 
 /** A name without separators resolves through `PATH`; anything else is a path. */
