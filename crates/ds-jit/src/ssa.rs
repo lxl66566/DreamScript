@@ -1,0 +1,423 @@
+//! The typed SSA IR over the tier-1 body semantics.
+//!
+//! One function lowers to blocks of instructions over typed virtual
+//! registers. The register type vocabulary is the frame slot's own
+//! ([`SlotType`]): the uop contract gives every operand a compile-time
+//! type, and the SSA keeps that fact on the register so a later tier reads
+//! it without re-deriving the layout.
+//!
+//! # Block parameters are the whole frame environment
+//!
+//! Every block except the entry takes one parameter per body slot — slots
+//! `0..body_len` of the function's frame, parameters then locals — in slot
+//! order, and every incoming edge transfers the predecessor's exit versions
+//! of exactly those slots. No edge argument vector is stored anywhere: the
+//! edge is defined by the predecessor's exit environment. Two consequences
+//! a reader should hold onto:
+//!
+//! - SSA construction cannot be wrong about a loop-carried slot: the back edge names the slot's
+//!   version at the loop tail, the head's parameter is the joined value, and both arms of an `if`
+//!   write their version into the same parameter.
+//! - The transfer is the running frame's state in slot order, which is exactly the list an OSR
+//!   entry replays and a J-variant stencil patches against. Nothing here needs redesign when those
+//!   land.
+//!
+//! Slots past `body_len` (the outgoing-argument area) are staging words:
+//! they carry no parameters, and the lowering refuses any read the current
+//! block did not define (tier 1 leaves call-overlay garbage there).
+
+use ds_abi::{RcOp, SlotType};
+
+/// A virtual register: the index into [`SsaFunction::vregs`], which holds
+/// the register's [`SlotType`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Vreg(pub u32);
+
+impl Vreg {
+    /// The register table index. The u32 index names any table a frame's
+    /// slot count bounds, so the widening is lossless on every target.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// A block index: the position in [`SsaFunction::blocks`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlockId(pub u32);
+
+impl BlockId {
+    /// The block table index, lossless for the same reason as
+    /// [`Vreg::index`].
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// The typed binary operations, uop-shaped: every variant's operand and
+/// result types are static facts, so no dynamic arithmetic variant exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Bin {
+    /// i64 add, trapping on overflow.
+    AddI64,
+    /// i64 subtract, trapping on overflow and `MIN - 1`.
+    SubI64,
+    /// i64 multiply, trapping on overflow.
+    MulI64,
+    /// i64 divide, trapping on zero divide and `MIN / -1`.
+    DivI64,
+    /// i64 remainder, trapping on zero divide and `MIN % -1`.
+    ModI64,
+    /// i64 wrapping add, the one add form that never traps.
+    WrapAddI64,
+    /// i64 wrapping subtract, never traps.
+    WrapSubI64,
+    /// i64 wrapping multiply, never traps.
+    WrapMulI64,
+    /// i64 left shift; traps when the shift amount leaves `0..64`.
+    ShlI64,
+    /// i64 arithmetic (sign-propagating) right shift, same shift trap.
+    ShrI64,
+    /// i64 bitwise and, total.
+    BitAndI64,
+    /// i64 bitwise xor, total.
+    BitXorI64,
+    /// i64 bitwise or, total.
+    BitOrI64,
+    /// f64 add.
+    AddF64,
+    /// f64 subtract.
+    SubF64,
+    /// f64 multiply.
+    MulF64,
+    /// f64 divide.
+    DivF64,
+    /// i64 equality.
+    EqI64,
+    /// i64 inequality.
+    NeqI64,
+    /// i64 less-than.
+    LtI64,
+    /// i64 greater-or-equal.
+    GeI64,
+    /// i64 less-or-equal.
+    LeI64,
+    /// i64 greater-than.
+    GtI64,
+    /// f64 equality, bit-structural (reflexive, total, dict-safe): `0.0`
+    /// and `-0.0` differ, a NaN equals only its own payload.
+    EqF64,
+    /// f64 inequality, bit-structural.
+    NeqF64,
+    /// f64 less-than; the partial order, so NaN answers false.
+    LtF64,
+    /// f64 greater-or-equal; NaN answers false.
+    GeF64,
+    /// f64 less-or-equal; NaN answers false.
+    LeF64,
+    /// f64 greater-than; NaN answers false.
+    GtF64,
+    /// bool equality.
+    EqBool,
+    /// bool inequality.
+    NeqBool,
+    /// string equality: the referenced contents' byte equality, not object
+    /// identity.
+    EqStr,
+    /// string inequality, the contents' comparison.
+    NeqStr,
+    /// a fresh heap string holding the operands' concatenated bytes.
+    /// Allocating, so its order is observable.
+    StrCat,
+}
+
+impl Bin {
+    /// The result's word kind.
+    #[must_use]
+    pub const fn result_ty(self) -> SlotType {
+        match self {
+            Self::AddI64
+            | Self::SubI64
+            | Self::MulI64
+            | Self::DivI64
+            | Self::ModI64
+            | Self::WrapAddI64
+            | Self::WrapSubI64
+            | Self::WrapMulI64
+            | Self::ShlI64
+            | Self::ShrI64
+            | Self::BitAndI64
+            | Self::BitXorI64
+            | Self::BitOrI64 => SlotType::I64,
+            Self::AddF64 | Self::SubF64 | Self::MulF64 | Self::DivF64 => SlotType::F64,
+            Self::StrCat => SlotType::Ref,
+            _ => SlotType::Bool,
+        }
+    }
+
+    /// Both operands' word kind: one kind per operation, the uop contract's
+    /// typed-operand rule.
+    #[must_use]
+    pub const fn operand_ty(self) -> SlotType {
+        match self {
+            Self::AddI64
+            | Self::SubI64
+            | Self::MulI64
+            | Self::DivI64
+            | Self::ModI64
+            | Self::WrapAddI64
+            | Self::WrapSubI64
+            | Self::WrapMulI64
+            | Self::ShlI64
+            | Self::ShrI64
+            | Self::BitAndI64
+            | Self::BitXorI64
+            | Self::BitOrI64
+            | Self::EqI64
+            | Self::NeqI64
+            | Self::LtI64
+            | Self::GeI64
+            | Self::LeI64
+            | Self::GtI64 => SlotType::I64,
+            Self::AddF64
+            | Self::SubF64
+            | Self::MulF64
+            | Self::DivF64
+            | Self::EqF64
+            | Self::NeqF64
+            | Self::LtF64
+            | Self::GeF64
+            | Self::LeF64
+            | Self::GtF64 => SlotType::F64,
+            // the string trio reads reference words; the contents walk is
+            // the op's own semantics
+            Self::EqStr | Self::NeqStr | Self::StrCat => SlotType::Ref,
+            Self::EqBool | Self::NeqBool => SlotType::Bool,
+        }
+    }
+}
+
+/// The typed conversions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Cvt {
+    /// i64 to f64.
+    I2F,
+    /// f64 to i64, trapping when the value leaves the i64 range.
+    F2I,
+}
+
+/// A call's resolved target: a function of the lowered module, or a builtin
+/// row addressed by its table index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Callee {
+    /// The lowered module's function at this table index.
+    Uop(u32),
+    /// A builtin plain native row (the CALL dispatch).
+    Native(u32),
+    /// A builtin generic row: the one body a CALLG site's evidence words
+    /// select.
+    GenericNative(u32),
+}
+
+/// One instruction. Every variant names its results (`dst`/`dsts`) as
+/// freshly defined registers; the register types join [`SsaFunction::vregs`]
+/// at construction.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ins {
+    /// The pool's i64 entry, inline as a pure constant.
+    LoadI64 { dst: Vreg, imm: i64 },
+    /// The pool's f64 entry, inline as a pure constant.
+    LoadF64 { dst: Vreg, imm: f64 },
+    /// The pool's bool entry, inline as a pure constant.
+    LoadBool { dst: Vreg, imm: bool },
+    /// Heap-string materialization from the function's pool: interned, one
+    /// object per distinct content. Allocating, so it stays an instruction
+    /// and keeps its order — never a pure constant.
+    LoadStr { dst: Vreg, pool: u16 },
+    /// `dst = op(lhs, rhs)`.
+    Binary {
+        dst: Vreg,
+        op: Bin,
+        lhs: Vreg,
+        rhs: Vreg,
+    },
+    /// `dst = op(src)`.
+    Cvt { dst: Vreg, op: Cvt, src: Vreg },
+    /// `dst = (src's tag word == tag)`.
+    TagTest { dst: Vreg, src: Vreg, tag: u8 },
+    /// `dst = (src's tag word != tag)`.
+    TagTestNot { dst: Vreg, src: Vreg, tag: u8 },
+    /// `dst = tag`: the discriminant word of a tag+payload union; the
+    /// payload words are ordinary register definitions in the following
+    /// instructions.
+    TagNew { dst: Vreg, tag: u8 },
+    /// A one-word answer call.
+    Call {
+        dst: Vreg,
+        callee: Callee,
+        args: Vec<Vreg>,
+    },
+    /// A multi-word answer call: the words overlay `dsts` in order in the
+    /// tier-1 spelling (a native span channel's discriminant plus payload,
+    /// or a span-returning callee).
+    CallSpan {
+        dsts: Vec<Vreg>,
+        callee: Callee,
+        args: Vec<Vreg>,
+    },
+    /// CALLG/CALLTG: `args` are the real arguments, `evidence` the staged
+    /// words past them — the generic row's dispatch facts, or the callee
+    /// body's trailing evidence parameters. The solved instance word a user
+    /// dispatch validates past the evidence params rides no register: it is
+    /// dead staging by the time the callee's frame claims its slots.
+    CallGeneric {
+        dsts: Vec<Vreg>,
+        callee: Callee,
+        args: Vec<Vreg>,
+        evidence: Vec<Vreg>,
+    },
+    /// A frame-entry zero word for a local slot: the value stack's grow
+    /// default (a zero of the slot's own kind). Reference and callable
+    /// slots take no zero — an unwritten word of those kinds reads as a
+    /// lowering refusal, never as a fake null.
+    LoadZero { dst: Vreg },
+    /// A placed RC word: a count effect with no results and no dataflow.
+    /// The ordering stays in the block (dup/drop balance is an effect
+    /// ordering), and an interpreting reader skips it.
+    Rc(RcOp),
+}
+
+/// A block's terminator: the only control flow there is. Every edge names
+/// its argument registers explicitly — one per body slot, in slot order,
+/// the predecessor's current version of each — so a reader (the
+/// interpreter, a stencil patcher, an OSR entry) never re-derives the
+/// slot-to-register map.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Term {
+    /// Transfer to `target`, carrying `args`.
+    Jmp { target: BlockId, args: Vec<Vreg> },
+    /// Test `cond` and transfer to `target` carrying `targs`, or to
+    /// `otherwise` carrying `oargs`.
+    Jmpif {
+        cond: Vreg,
+        target: BlockId,
+        targs: Vec<Vreg>,
+        otherwise: BlockId,
+        oargs: Vec<Vreg>,
+    },
+    /// Return one word.
+    Ret { word: Vreg },
+    /// Return the span `words`, overlay order preserved.
+    RetSpan { words: Vec<Vreg> },
+    /// Stop and report one word as the run result.
+    Halt { word: Vreg },
+}
+
+/// One block: parameters (the whole frame environment, slot-ordered), the
+/// ordered instructions, one terminator.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    /// The block's parameter registers: one per body slot, in slot order.
+    /// The entry block's parameters past the function's own arguments are
+    /// the frame-entry zero words its own [`Ins::LoadZero`] instructions
+    /// define (a never-written reference local leaves its parameter
+    /// unbound — its reads refuse statically, and an edge transfers the
+    /// frame's zero word, exactly what the tier-1 value stack grew).
+    pub params: Vec<Vreg>,
+    /// The instructions, in order.
+    pub insts: Vec<Ins>,
+    /// The terminator.
+    pub term: Term,
+}
+
+/// A function's answer width: one word, or a span of this many.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnswerShape {
+    /// A single word (`RET`).
+    One,
+    /// A whole span of this many words (`RETSPAN`).
+    Span(u8),
+}
+
+/// One pool entry, the SSA's view of the function's constant pool.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PoolConst {
+    /// An i64 immediate (`KIMM`).
+    I64(i64),
+    /// An f64 immediate (`KCONST`).
+    F64(f64),
+    /// A bool immediate (`KCONST`).
+    Bool(bool),
+    /// A string constant (`KSTR`/`KSTR_BORROW` materialize it).
+    Str(String),
+    /// The enclosing module's function at this table index: a CALL/CALLT/
+    /// CALLG callee or a callable word. Cross-module callees do not lower
+    /// in this slice.
+    UopFunc(u32),
+    /// A builtin row addressed by its table index; the dispatching opcode
+    /// (CALL vs CALLG) picks the plain or the generic table row.
+    Builtin(u32),
+}
+
+/// One lowered function: the frame's static facts, the pool, and the body
+/// in SSA form.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SsaFunction {
+    /// The function's name.
+    pub name: String,
+    /// The frame's slot kinds, parameters then locals then the
+    /// outgoing-argument area (the layout's own order).
+    pub slot_tys: Vec<SlotType>,
+    /// How many leading slots are parameters.
+    pub params_len: usize,
+    /// Parameters plus locals: the span below the frame's call word, and
+    /// the width of every block's parameter list.
+    pub body_len: usize,
+    /// The lowered constant pool, indexed by uop `ConstIdx` operands.
+    pub pool: Vec<PoolConst>,
+    /// The register table: one [`SlotType`] per register.
+    pub vregs: Vec<SlotType>,
+    /// The blocks; index 0 is the entry.
+    pub blocks: Vec<Block>,
+    /// The answer width every return path carries.
+    pub answer: AnswerShape,
+}
+
+impl SsaFunction {
+    /// A register's word kind.
+    #[must_use]
+    pub fn ty(&self, v: Vreg) -> SlotType {
+        self.vregs[v.index()]
+    }
+
+    /// A block's parameter register for a body slot.
+    #[must_use]
+    pub fn param_of(&self, block: BlockId, slot: u8) -> Option<Vreg> {
+        self.blocks
+            .get(block.index())
+            .and_then(|b| b.params.get(usize::from(slot)).copied())
+    }
+}
+
+/// One lowered module: the functions in table order, callees indexed within.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoweredModule {
+    /// The module's name.
+    pub name: String,
+    /// The functions, in the module's table order.
+    pub functions: Vec<SsaFunction>,
+}
+
+impl LoweredModule {
+    /// The function table index of a name, or `None`.
+    #[must_use]
+    pub fn index_of(&self, name: &str) -> Option<u32> {
+        self.functions
+            .iter()
+            .position(|f| f.name == name)
+            .map(|i| u32::try_from(i).expect("function table fits u32"))
+    }
+}

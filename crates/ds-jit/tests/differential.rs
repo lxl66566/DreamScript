@@ -1,0 +1,1726 @@
+//! The differential harness: one fixture body runs on tier 1 (the real
+//! dispatch loop over `ds-vm`) and on the lowered SSA (the test-only
+//! interpreter over `ds-jit`), and the answers must agree — values, spans,
+//! tags, and which runs trap. The fixtures are hand-written bodies speaking
+//! the exact tier-1 body vocabulary the entry slice lowers, each pc
+//! annotated: pool constants, typed arithmetic, locals and branches,
+//! loops with carried slots, plain and tail calls, CALLG with evidence
+//! words (a user generic body's trailing evidence parameters, and the
+//! checked container rows), tag construction and tests, a span-returning
+//! constructor, list and map basics over the real builtin natives, and
+//! placed RC words. Reference words never cross the comparison: the
+//! fixtures answer scalars and tags only, their heap objects observed
+//! through the modeled natives.
+
+mod interp;
+
+use ds_abi::{
+    ConstIdx, FrameLayout, Inst, SlotType,
+    uop::{RcOp, Uop},
+};
+use ds_jit::lower::lower;
+use ds_mod::{Constant, FuncRefKey, Hash128, Module, TargetClass};
+use ds_vm::{
+    Const, ConstFuncRef, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
+};
+use interp::{Answer, Machine, Value as Word};
+
+const MODULE: &str = "jitdiff";
+const TRAPS: &str = "jitdiff_traps";
+
+/// The instance words the generic rows' evidence slots carry.
+const LIST_INSTANCE: i64 = ds_abi::BuiltinInstance::List as i64;
+const MAP_INSTANCE: i64 = ds_abi::BuiltinInstance::Map as i64;
+const INT_INSTANCE: i64 = ds_abi::BuiltinInstance::Int as i64;
+
+/// The ok/none discriminants the checked reads answer.
+const IO_OK: u8 = ds_abi::native::PLATFORM_IO_OK;
+
+/// The builtin rows the fixtures address.
+mod rows {
+    pub const LIST_NEW: u32 = ds_abi::native::BUILTIN_LIST_NEW;
+    pub const LIST_GET: u32 = ds_abi::native::BUILTIN_LIST_GET;
+    pub const LIST_PUSH: u32 = ds_abi::native::BUILTIN_LIST_PUSH;
+    pub const MAP_NEW: u32 = ds_abi::native::BUILTIN_MAP_NEW;
+    pub const MAP_GET: u32 = ds_abi::native::BUILTIN_MAP_GET;
+    pub const MAP_SET: u32 = ds_abi::native::BUILTIN_MAP_SET;
+    pub const MAP_LEN: u32 = ds_abi::native::BUILTIN_MAP_LEN;
+    pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
+    /// `coll_len`, the one body per instance the evidence word selects.
+    pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
+}
+
+/// One pool entry in the fixture DSL, materialized per tier.
+#[derive(Clone, Copy)]
+enum Pool {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(&'static str),
+    /// The fixture module's own function (the same-module callee).
+    Callee(&'static str),
+    /// A builtin row's table index.
+    Builtin(u32),
+}
+
+struct FnFix {
+    name: &'static str,
+    slots: Vec<SlotType>,
+    params: usize,
+    args: usize,
+    pool: Vec<Pool>,
+    body: Vec<Inst>,
+}
+
+/// Builds a fixture whose body is pure uops.
+fn fix(
+    name: &'static str,
+    slots: &[SlotType],
+    params: usize,
+    args: usize,
+    pool: Vec<Pool>,
+    body: Vec<Uop>,
+) -> FnFix {
+    FnFix {
+        name,
+        slots: slots.to_vec(),
+        params,
+        args,
+        pool,
+        body: body.into_iter().map(Inst::from).collect(),
+    }
+}
+
+/// Builds a fixture whose body mixes uops with placed RC words.
+fn fix_insts(
+    name: &'static str,
+    slots: &[SlotType],
+    params: usize,
+    args: usize,
+    pool: Vec<Pool>,
+    body: Vec<Inst>,
+) -> FnFix {
+    FnFix {
+        name,
+        slots: slots.to_vec(),
+        params,
+        args,
+        pool,
+        body,
+    }
+}
+
+fn func_index(defs: &[FnFix], name: &str) -> u32 {
+    u32::try_from(
+        defs.iter()
+            .position(|d| d.name == name)
+            .unwrap_or_else(|| panic!("fixture callee {name} is in the module")),
+    )
+    .expect("function table fits u32")
+}
+
+fn tier1_pool(defs: &[FnFix], pool: &[Pool]) -> Vec<Const> {
+    pool.iter()
+        .map(|entry| match entry {
+            Pool::Int(v) => Const::I64(*v),
+            Pool::Float(v) => Const::F64(*v),
+            Pool::Bool(v) => Const::Bool(*v),
+            Pool::Str(s) => Const::Str((*s).to_owned()),
+            Pool::Callee(name) => Const::FuncRef(ConstFuncRef::Named {
+                module: MODULE.to_owned(),
+                func: func_index(defs, name),
+            }),
+            Pool::Builtin(index) => Const::FuncRef(ConstFuncRef::Named {
+                module: "builtin".to_owned(),
+                func: *index,
+            }),
+        })
+        .collect()
+}
+
+fn mod_pool(defs: &[FnFix], pool: &[Pool]) -> Vec<Constant> {
+    pool.iter()
+        .map(|entry| match entry {
+            Pool::Int(v) => Constant::I64(*v),
+            Pool::Float(v) => Constant::F64(*v),
+            Pool::Bool(v) => Constant::Bool(*v),
+            Pool::Str(s) => Constant::Str((*s).to_owned()),
+            // position 0: the enclosing module
+            Pool::Callee(name) => Constant::FuncRef {
+                key: FuncRefKey::Dep(0),
+                func: func_index(defs, name),
+            },
+            Pool::Builtin(index) => Constant::FuncRef {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: *index,
+            },
+        })
+        .collect()
+}
+
+/// The normalized answer word both tiers compare on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NWord {
+    I(i64),
+    F(u64),
+    B(bool),
+    T(u8),
+}
+
+fn of_vm(v: &Value) -> NWord {
+    match *v {
+        Value::I64(x) => NWord::I(x),
+        Value::F64(x) => NWord::F(x.to_bits()),
+        Value::Bool(b) => NWord::B(b),
+        Value::Tag(t) => NWord::T(t),
+        Value::Ref(_) | Value::Fn(_) | Value::Arena(_) => {
+            panic!("fixture answers stay comparable: got {v:?}")
+        },
+    }
+}
+
+fn of_word(v: &Word) -> NWord {
+    match *v {
+        Word::I64(x) => NWord::I(x),
+        Word::F64(x) => NWord::F(x.to_bits()),
+        Word::Bool(b) => NWord::B(b),
+        Word::Tag(t) => NWord::T(t),
+        Word::Ref(_) => panic!("fixture answers stay comparable: got {v:?}"),
+    }
+}
+
+fn vm_words(answer: &FrameAnswer) -> Vec<NWord> {
+    match answer {
+        FrameAnswer::Words { head, n } => head[..*n].iter().map(of_vm).collect(),
+        FrameAnswer::Wide(words) => words.iter().map(of_vm).collect(),
+    }
+}
+
+fn ssa_words(answer: &Answer) -> Vec<NWord> {
+    match answer {
+        Answer::One(v) => vec![of_word(v)],
+        Answer::Span(words) => words.iter().map(of_word).collect(),
+    }
+}
+
+/// Runs one fixture entry on both tiers and asserts the answers agree,
+/// then checks the golden expectation when one is given. `both_trap` says
+/// the fixture's own semantics end in a trap on both tiers.
+fn assert_same(
+    module: &str,
+    defs: &[FnFix],
+    entry: &str,
+    args: &[Value],
+    expected: Option<&[NWord]>,
+    both_trap: bool,
+) {
+    // tier 1: the real dispatch loop
+    let version = ModuleVersion::new(
+        module,
+        defs.iter()
+            .map(|f| FunctionDef {
+                name: f.name.to_owned(),
+                layout: FrameLayout::new(f.slots.clone(), f.params, f.args)
+                    .expect("fixture layout"),
+                pool: tier1_pool(defs, &f.pool),
+                code: ds_vm::assemble(&f.body).expect("fixture body encodes"),
+            })
+            .collect(),
+    )
+    .expect("fixture module builds");
+    let mut reg = ModuleRegistry::new();
+    reg.install(version);
+    let mut vm = Vm::new(reg);
+    let tier1 = vm.run(module, entry, args);
+
+    // the SSA side: the same bodies through the dsmod record, lowered
+    let mut record_module = Module::new(module, TargetClass::Bytecode, Hash128::ZERO);
+    for f in defs {
+        let record = ds_mod::Function::new(
+            f.name,
+            FrameLayout::new(f.slots.clone(), f.params, f.args).expect("fixture layout"),
+            mod_pool(defs, &f.pool),
+            f.body.iter().copied(),
+        )
+        .expect("fixture record builds");
+        record_module = record_module.with_function(record);
+    }
+    let lowered = lower(&record_module).expect("fixture lowers");
+    let entry_idx = lowered
+        .index_of(entry)
+        .unwrap_or_else(|| panic!("fixture entry {entry} is in the module"));
+    let interp_args: Vec<Word> = args
+        .iter()
+        .map(|v| match *v {
+            Value::I64(x) => Word::I64(x),
+            Value::F64(x) => Word::F64(x),
+            Value::Bool(b) => Word::Bool(b),
+            Value::Tag(t) => Word::Tag(t),
+            Value::Ref(_) | Value::Fn(_) | Value::Arena(_) => {
+                panic!("entry args stay comparable")
+            },
+        })
+        .collect();
+    let ssa = Machine::new().run(&lowered, entry_idx, &interp_args);
+
+    match (tier1, ssa) {
+        (Ok(a), Ok(b)) => {
+            let wa = vm_words(&a);
+            let wb = ssa_words(&b);
+            assert_eq!(wa, wb, "{module}.{entry}: the tiers disagree on the answer");
+            if let Some(expected) = expected {
+                assert_eq!(
+                    wa,
+                    expected.to_vec(),
+                    "{module}.{entry}: the golden drifted"
+                );
+            }
+        },
+        (Err(_), Err(_)) => {
+            assert!(
+                both_trap,
+                "{module}.{entry}: both tiers trapped but the fixture did not say so"
+            );
+        },
+        (Ok(_), Err(e)) => panic!("{module}.{entry}: the SSA trapped where tier 1 answered: {e:?}"),
+        (Err(t), Ok(_)) => panic!("{module}.{entry}: tier 1 trapped where the SSA answered: {t:?}"),
+    }
+}
+
+// ---- small body spellings the fixtures reuse ----
+
+/// `slots[dst] = slots[src]`
+fn mov(dst: u8, src: u8) -> Uop {
+    Uop::Mov { dst, src }
+}
+
+/// `slots[dst] =` pool i64 `k`
+fn kimm(dst: u8, k: u16) -> Uop {
+    Uop::Kimm {
+        dst,
+        kidx: ConstIdx(k),
+    }
+}
+
+fn kconst(dst: u8, k: u16) -> Uop {
+    Uop::Kconst {
+        dst,
+        kidx: ConstIdx(k),
+    }
+}
+
+fn ret(src: u8) -> Uop {
+    Uop::Ret { src }
+}
+
+// ---- the fixtures ----
+
+#[test]
+fn int_arithmetic_agrees() {
+    // slots: a b | add sub mul div mod shl shr and xor | ov  (12, args 1)
+    let defs = vec![fix("mix", &[SlotType::I64; 12], 2, 1, vec![], vec![
+        Uop::Funcf { frame_slots: 12 }, // 0
+        Uop::AddI64 {
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        }, // 1
+        Uop::SubI64 {
+            dst: 3,
+            lhs: 0,
+            rhs: 1,
+        }, // 2
+        Uop::MulI64 {
+            dst: 4,
+            lhs: 2,
+            rhs: 3,
+        }, // 3
+        Uop::DivI64 {
+            dst: 5,
+            lhs: 2,
+            rhs: 1,
+        }, // 4
+        Uop::ModI64 {
+            dst: 6,
+            lhs: 2,
+            rhs: 1,
+        }, // 5
+        Uop::ShlI64 {
+            dst: 7,
+            lhs: 2,
+            rhs: 1,
+        }, // 6
+        Uop::ShrI64 {
+            dst: 8,
+            lhs: 2,
+            rhs: 1,
+        }, // 7
+        Uop::BitAndI64 {
+            dst: 9,
+            lhs: 7,
+            rhs: 8,
+        }, // 8
+        Uop::BitXorI64 {
+            dst: 10,
+            lhs: 9,
+            rhs: 4,
+        }, // 9
+        Uop::BitOrI64 {
+            dst: 10,
+            lhs: 10,
+            rhs: 6,
+        }, // 10
+        Uop::WrapAddI64 {
+            dst: 10,
+            lhs: 10,
+            rhs: 5,
+        }, // 11
+        mov(11, 10),                    // 12
+        ret(11),                        // 13
+    ])];
+    // b = 3 keeps the divisions and the shift window honest; -9 and 0
+    // cover the signed shift and the zero-dividend edges
+    for (a, b) in [(21i64, 3i64), (-9, 2), (0, 7), (63, 6)] {
+        assert_same(
+            MODULE,
+            &defs,
+            "mix",
+            &[Value::I64(a), Value::I64(b)],
+            None,
+            false,
+        );
+    }
+}
+
+#[test]
+fn int_comparisons_and_bool_folds_agree() {
+    // slots: x y | lt gt le ge | t | ov  (8, args 0)
+    let defs = vec![fix(
+        "icmps",
+        &[
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+        ],
+        0,
+        0,
+        vec![Pool::Int(1), Pool::Int(2)],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            kimm(0, 0),                    // 1: x = 1
+            kimm(1, 1),                    // 2: y = 2
+            Uop::LtI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: T
+            Uop::GtI64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: F
+            Uop::LeI64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 1,
+            }, // 5: T
+            Uop::GeI64 {
+                dst: 5,
+                lhs: 0,
+                rhs: 1,
+            }, // 6: F
+            Uop::EqBool {
+                dst: 2,
+                lhs: 2,
+                rhs: 4,
+            }, // 7: T
+            Uop::NeqBool {
+                dst: 3,
+                lhs: 3,
+                rhs: 5,
+            }, // 8: F
+            Uop::EqBool {
+                dst: 2,
+                lhs: 2,
+                rhs: 3,
+            }, // 9: F
+            Uop::NeqBool {
+                dst: 7,
+                lhs: 2,
+                rhs: 2,
+            }, // 10: F
+            ret(7),                        // 11
+        ],
+    )];
+    assert_same(MODULE, &defs, "icmps", &[], Some(&[NWord::B(false)]), false);
+}
+
+#[test]
+fn wrap_arithmetic_agrees() {
+    // slots: max one two four w  (5, args 0)
+    let defs = vec![fix(
+        "wraps",
+        &[SlotType::I64; 5],
+        0,
+        0,
+        vec![
+            Pool::Int(i64::MAX),
+            Pool::Int(1),
+            Pool::Int(2),
+            Pool::Int(4),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            kimm(0, 0),                    // 1: MAX
+            kimm(1, 1),                    // 2: 1
+            kimm(2, 2),                    // 3: 2
+            kimm(3, 3),                    // 4: 4
+            Uop::WrapAddI64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 1,
+            }, // 5: MIN
+            Uop::WrapMulI64 {
+                dst: 0,
+                lhs: 4,
+                rhs: 2,
+            }, // 6: 0
+            Uop::WrapSubI64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 3,
+            }, // 7: -4
+            ret(4),                        // 8
+        ],
+    )];
+    assert_same(MODULE, &defs, "wraps", &[], Some(&[NWord::I(-4)]), false);
+}
+
+#[test]
+fn float_arithmetic_conversions_agree() {
+    // slots: a b | quo round | cmp | int | ov  (7, args 1)
+    let defs = vec![fix(
+        "fmix",
+        &[
+            SlotType::F64,
+            SlotType::F64,
+            SlotType::F64,
+            SlotType::F64,
+            SlotType::Bool,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        2,
+        1,
+        vec![Pool::Int(100), Pool::Int(200)],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::AddF64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: 4.75
+            Uop::DivF64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 2,
+            }, // 2: 1.0
+            Uop::CvtF2I { dst: 5, src: 2 }, // 3: 1
+            Uop::CvtI2F { dst: 3, src: 5 }, // 4: 1.0
+            Uop::EqF64 {
+                dst: 4,
+                lhs: 3,
+                rhs: 2,
+            }, // 5: T (bit-structural)
+            Uop::JmpifNot { cond: 4, target: 9 }, // 6
+            kimm(6, 0),                    // 7
+            ret(6),                        // 8 -> 100
+            kimm(6, 1),                    // 9
+            ret(6),                        // 10 -> 200
+        ],
+    )];
+    assert_same(
+        MODULE,
+        &defs,
+        "fmix",
+        &[Value::F64(3.5), Value::F64(1.25)],
+        Some(&[NWord::I(100)]),
+        false,
+    );
+}
+
+#[test]
+fn float_bit_equality_and_nan_order_agree() {
+    // slots: f0 f1 f2 | eqf neqf ltf lef gtf | x y  (10, args 0)
+    let defs = vec![fix(
+        "feq",
+        &[
+            SlotType::F64,
+            SlotType::F64,
+            SlotType::F64,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+        ],
+        0,
+        0,
+        vec![Pool::Float(0.0), Pool::Float(-0.0), Pool::Float(f64::NAN)],
+        vec![
+            Uop::Funcf { frame_slots: 10 }, // 0
+            kconst(0, 0),                   // 1: 0.0
+            kconst(1, 1),                   // 2: -0.0
+            kconst(2, 2),                   // 3: NaN
+            Uop::EqF64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: F (the bits differ)
+            Uop::NeqF64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 1,
+            }, // 5: T
+            Uop::LtF64 {
+                dst: 5,
+                lhs: 2,
+                rhs: 0,
+            }, // 6: F
+            Uop::LeF64 {
+                dst: 6,
+                lhs: 0,
+                rhs: 2,
+            }, // 7: F
+            Uop::GtF64 {
+                dst: 7,
+                lhs: 2,
+                rhs: 0,
+            }, // 8: F
+            Uop::NeqBool {
+                dst: 8,
+                lhs: 3,
+                rhs: 4,
+            }, // 9: T
+            Uop::EqBool {
+                dst: 9,
+                lhs: 5,
+                rhs: 6,
+            }, // 10: T
+            Uop::EqBool {
+                dst: 8,
+                lhs: 8,
+                rhs: 9,
+            }, // 11: T
+            Uop::EqBool {
+                dst: 9,
+                lhs: 7,
+                rhs: 5,
+            }, // 12: T
+            Uop::EqBool {
+                dst: 8,
+                lhs: 8,
+                rhs: 9,
+            }, // 13: T
+            ret(8),                         // 14
+        ],
+    )];
+    assert_same(MODULE, &defs, "feq", &[], Some(&[NWord::B(true)]), false);
+}
+
+#[test]
+fn trapping_edges_trap_on_both_tiers() {
+    let defs = vec![
+        fix(
+            "add_ov",
+            &[SlotType::I64; 3],
+            0,
+            0,
+            vec![Pool::Int(i64::MAX), Pool::Int(1)],
+            vec![
+                Uop::Funcf { frame_slots: 3 },
+                kimm(0, 0),
+                kimm(1, 1),
+                Uop::AddI64 {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                ret(2),
+            ],
+        ),
+        fix(
+            "div_zero",
+            &[SlotType::I64; 3],
+            0,
+            0,
+            vec![Pool::Int(5), Pool::Int(0)],
+            vec![
+                Uop::Funcf { frame_slots: 3 },
+                kimm(0, 0),
+                kimm(1, 1),
+                Uop::DivI64 {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                ret(2),
+            ],
+        ),
+        fix(
+            "min_div",
+            &[SlotType::I64; 3],
+            0,
+            0,
+            vec![Pool::Int(i64::MIN), Pool::Int(-1)],
+            vec![
+                Uop::Funcf { frame_slots: 3 },
+                kimm(0, 0),
+                kimm(1, 1),
+                Uop::DivI64 {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                ret(2),
+            ],
+        ),
+        fix(
+            "shl_big",
+            &[SlotType::I64; 3],
+            0,
+            0,
+            vec![Pool::Int(1), Pool::Int(64)],
+            vec![
+                Uop::Funcf { frame_slots: 3 },
+                kimm(0, 0),
+                kimm(1, 1),
+                Uop::ShlI64 {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                ret(2),
+            ],
+        ),
+        fix(
+            "shl_neg",
+            &[SlotType::I64; 3],
+            0,
+            0,
+            vec![Pool::Int(1), Pool::Int(-3)],
+            vec![
+                Uop::Funcf { frame_slots: 3 },
+                kimm(0, 0),
+                kimm(1, 1),
+                Uop::ShlI64 {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                },
+                ret(2),
+            ],
+        ),
+        fix(
+            "cvt_huge",
+            &[SlotType::F64, SlotType::I64],
+            0,
+            0,
+            vec![Pool::Float(2.0e30)],
+            vec![
+                Uop::Funcf { frame_slots: 2 },
+                kconst(0, 0),
+                Uop::CvtF2I { dst: 1, src: 0 },
+                ret(1),
+            ],
+        ),
+    ];
+    for (entry, both) in [
+        ("add_ov", true),
+        ("div_zero", true),
+        ("min_div", true),
+        ("shl_big", true),
+        ("shl_neg", true),
+        ("cvt_huge", true),
+    ] {
+        assert_same(TRAPS, &defs, entry, &[], None, both);
+    }
+}
+
+#[test]
+fn branch_join_agrees() {
+    // slots: a bound one t r ov  (6, args 1); the join block's parameter
+    // carries `r` across both arms
+    let defs = vec![fix(
+        "pick",
+        &[
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::Bool,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        1,
+        1,
+        vec![Pool::Int(10), Pool::Int(100), Pool::Int(1)],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(1, 0),                    // 1: bound = 10
+            kimm(2, 2),                    // 2: one = 1
+            Uop::GtI64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: a > 10
+            Uop::JmpifNot { cond: 3, target: 8 }, // 4: small arm at 8
+            kimm(4, 1),                    // 5: big: r = 100
+            Uop::AddI64 {
+                dst: 4,
+                lhs: 4,
+                rhs: 0,
+            }, // 6:     + a
+            Uop::Jmp { target: 9 },        // 7
+            Uop::AddI64 {
+                dst: 4,
+                lhs: 1,
+                rhs: 0,
+            }, // 8: small: r = 10 + a
+            Uop::AddI64 {
+                dst: 4,
+                lhs: 4,
+                rhs: 2,
+            }, // 9: join: r + 1
+            mov(5, 4),                     // 10
+            ret(5),                        // 11
+        ],
+    )];
+    assert_same(
+        MODULE,
+        &defs,
+        "pick",
+        &[Value::I64(50)],
+        Some(&[NWord::I(151)]),
+        false,
+    );
+    assert_same(
+        MODULE,
+        &defs,
+        "pick",
+        &[Value::I64(3)],
+        Some(&[NWord::I(14)]),
+        false,
+    );
+}
+
+#[test]
+fn loop_carried_slots_agree() {
+    // slots: n i acc t one ov  (6, args 1); i and acc are the carried pair
+    let defs = vec![fix(
+        "sum",
+        &[
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::Bool,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        1,
+        1,
+        vec![Pool::Int(1), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(1, 0),                    // 1: i = 1
+            kimm(2, 1),                    // 2: acc = 0
+            kimm(4, 0),                    // 3: one = 1
+            Uop::LeI64 {
+                dst: 3,
+                lhs: 1,
+                rhs: 0,
+            }, // 4: loop head
+            Uop::JmpifNot { cond: 3, target: 9 }, // 5
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 1,
+            }, // 6: acc += i
+            Uop::AddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 4,
+            }, // 7: i += one
+            Uop::Jmp { target: 4 },        // 8: back edge
+            mov(5, 2),                     // 9: exit
+            ret(5),                        // 10
+        ],
+    )];
+    assert_same(
+        MODULE,
+        &defs,
+        "sum",
+        &[Value::I64(10)],
+        Some(&[NWord::I(55)]),
+        false,
+    );
+    assert_same(
+        MODULE,
+        &defs,
+        "sum",
+        &[Value::I64(0)],
+        Some(&[NWord::I(0)]),
+        false,
+    );
+    assert_same(
+        MODULE,
+        &defs,
+        "sum",
+        &[Value::I64(1)],
+        Some(&[NWord::I(1)]),
+        false,
+    );
+}
+
+#[test]
+fn plain_and_tail_calls_agree() {
+    let defs = vec![
+        fix("add", &[SlotType::I64; 3], 2, 1, vec![], vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            ret(2),                        // 2
+        ]),
+        fix("mul", &[SlotType::I64; 3], 2, 1, vec![], vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            Uop::MulI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1
+            ret(2),                        // 2
+        ]),
+        fix(
+            "entry",
+            &[SlotType::I64; 4],
+            2,
+            2,
+            vec![Pool::Callee("add"), Pool::Callee("mul")],
+            vec![
+                Uop::Funcf { frame_slots: 4 }, // 0
+                mov(2, 0),                     // 1: stage a
+                mov(3, 1),                     // 2: stage b
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 2,
+                }, // 3: a + b at 2
+                mov(3, 0),                     // 4: stage a again
+                Uop::Callt {
+                    callee: ConstIdx(1),
+                    nargs: 2,
+                }, // 5: tail mul(a+b, a)
+                ret(2),                        // 6 (dead: the tail transfer ends the frame)
+            ],
+        ),
+    ];
+    // the tail call's answer is the entry's answer: mul(a+b, a) = (3+4)*3
+    assert_same(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(3), Value::I64(4)],
+        Some(&[NWord::I(21)]),
+        false,
+    );
+}
+
+#[test]
+fn generic_user_body_evidence_agrees() {
+    // pick(x, y, ev): the trailing evidence parameter selects the int
+    // instance's add against the float instance's mul — the ONE body the
+    // dispatch reads its evidence words through
+    let pick = fix(
+        "pick",
+        &[
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::Bool,
+            SlotType::I64,
+        ],
+        3,
+        1,
+        vec![Pool::Int(INT_INSTANCE)],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kimm(3, 0),                    // 1: inst = int instance
+            Uop::EqI64 {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            }, // 2: ev == inst
+            Uop::JmpifNot { cond: 4, target: 6 }, // 3
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 0,
+                rhs: 1,
+            }, // 4
+            ret(5),                        // 5
+            Uop::MulI64 {
+                dst: 5,
+                lhs: 0,
+                rhs: 1,
+            }, // 6
+            ret(5),                        // 7
+        ],
+    );
+    // slots: a b s | o0 o1 o2 o3  (7, args 4): args, evidence, and the
+    // instance word the dispatch validates past them
+    let entry = fix(
+        "entry",
+        &[SlotType::I64; 7],
+        2,
+        4,
+        vec![Pool::Callee("pick"), Pool::Int(INT_INSTANCE)],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            mov(3, 0),                     // 1
+            mov(4, 1),                     // 2
+            kimm(5, 1),                    // 3: the evidence word
+            kimm(6, 1),                    // 4: the instance word
+            Uop::Callg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 5
+            ret(3),                        // 6
+        ],
+    );
+    let entry_float = fix(
+        "entry_float",
+        &[SlotType::I64; 7],
+        2,
+        4,
+        vec![
+            Pool::Callee("pick"),
+            Pool::Int(ds_abi::BuiltinInstance::Float as i64),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            mov(3, 0),                     // 1
+            mov(4, 1),                     // 2
+            kimm(5, 1),                    // 3: evidence = float
+            kimm(6, 1),                    // 4: the instance word
+            Uop::Calltg {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 5: the tail form
+            ret(3),                        // 6
+        ],
+    );
+    let defs = vec![pick, entry, entry_float];
+    assert_same(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(3), Value::I64(4)],
+        Some(&[NWord::I(7)]),
+        false,
+    );
+    assert_same(
+        MODULE,
+        &defs,
+        "entry_float",
+        &[Value::I64(3), Value::I64(4)],
+        Some(&[NWord::I(12)]),
+        false,
+    );
+}
+
+#[test]
+fn enum_construct_and_match_agrees() {
+    // slots: flag zero t tg p r ov  (7, args 1); both arms write the same
+    // tag+payload pair and the join block's parameters carry them
+    let defs = vec![fix(
+        "shape",
+        &[
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::Bool,
+            SlotType::Tag,
+            SlotType::I64,
+            SlotType::I64,
+            SlotType::I64,
+        ],
+        1,
+        1,
+        vec![Pool::Int(0), Pool::Int(41), Pool::Int(24)],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            kimm(1, 0),                    // 1: zero = 0
+            Uop::GtI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 2: flag > 0
+            Uop::JmpifNot { cond: 2, target: 7 }, // 3: else arm at 7
+            Uop::TagNew { dst: 3, tag: 7 }, // 4: the some tag
+            kimm(4, 1),                    // 5: payload = 41
+            Uop::Jmp { target: 9 },        // 6
+            Uop::TagNew { dst: 3, tag: 9 }, // 7: the none tag
+            kimm(4, 2),                    // 8: payload = 24
+            Uop::TagTest {
+                dst: 2,
+                src: 3,
+                tag: 7,
+            }, // 9: the match test
+            Uop::JmpifNot {
+                cond: 2,
+                target: 14,
+            }, // 10
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 4,
+                rhs: 4,
+            }, // 11
+            mov(6, 5),                     // 12
+            ret(6),                        // 13
+            Uop::MulI64 {
+                dst: 5,
+                lhs: 4,
+                rhs: 4,
+            }, // 14
+            mov(6, 5),                     // 15
+            ret(6),                        // 16
+        ],
+    )];
+    assert_same(
+        MODULE,
+        &defs,
+        "shape",
+        &[Value::I64(5)],
+        Some(&[NWord::I(82)]),
+        false,
+    );
+    assert_same(
+        MODULE,
+        &defs,
+        "shape",
+        &[Value::I64(-3)],
+        Some(&[NWord::I(576)]),
+        false,
+    );
+}
+
+#[test]
+fn struct_span_return_agrees() {
+    let defs = vec![
+        fix("mkpair", &[SlotType::I64; 4], 2, 2, vec![], vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(2, 0),                     // 1: the span's word 0
+            mov(3, 1),                     // 2: the span's word 1
+            Uop::RetSpan { src: 2, n: 2 }, // 3
+        ]),
+        fix(
+            "entry",
+            &[SlotType::I64; 5],
+            2,
+            2,
+            vec![Pool::Callee("mkpair")],
+            vec![
+                Uop::Funcf { frame_slots: 5 }, // 0
+                mov(3, 0),                     // 1: stage x
+                mov(4, 1),                     // 2: stage y
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 2,
+                }, // 3: the span at 3..5
+                Uop::AddI64 {
+                    dst: 2,
+                    lhs: 3,
+                    rhs: 4,
+                }, // 4: the fields add
+                ret(2),                        // 5
+            ],
+        ),
+    ];
+    assert_same(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(6), Value::I64(7)],
+        Some(&[NWord::I(13)]),
+        false,
+    );
+}
+
+/// The list module's shared pool and slot shape: the list word, the loop
+/// pair, the accumulator, the length, and a three-word overlay staging
+/// every call shape (`Raw`, so every word kind lands).
+fn list_module_defs() -> Vec<FnFix> {
+    let slots = vec![
+        SlotType::Ref,  // 0: xs
+        SlotType::I64,  // 1: i
+        SlotType::I64,  // 2: bound
+        SlotType::Bool, // 3: t
+        SlotType::I64,  // 4: acc
+        SlotType::I64,  // 5: len
+        SlotType::Raw,  // 6: overlay head
+        SlotType::Raw,  // 7
+        SlotType::Raw,  // 8: the evidence slot
+    ];
+    let pool = vec![
+        Pool::Builtin(rows::LIST_NEW),  // 0
+        Pool::Builtin(rows::LIST_PUSH), // 1
+        Pool::Builtin(rows::LIST_GET),  // 2
+        Pool::Builtin(rows::COLL_LEN),  // 3
+        Pool::Int(5),                   // 4
+        Pool::Int(1),                   // 5
+        Pool::Int(LIST_INSTANCE),       // 6
+        Pool::Int(1000),                // 7
+        Pool::Int(0),                   // 8
+        Pool::Int(7),                   // 9
+        Pool::Int(99),                  // 10
+        Pool::Int(-1),                  // 11
+        Pool::Int(1),                   // 12: the increment's one
+    ];
+    let build = fix_insts("list_cycle", &slots, 0, 3, pool.clone(), vec![
+        Uop::Funcf { frame_slots: 9 }.into(), // 0
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 0,
+        }
+        .into(), // 1: the empty list
+        mov(0, 6).into(),                     // 2: xs = list
+        kimm(2, 4).into(),                    // 3: bound = 5
+        kimm(1, 5).into(),                    // 4: i = 1
+        Uop::LeI64 {
+            dst: 3,
+            lhs: 1,
+            rhs: 2,
+        }
+        .into(), // 5: build head
+        Uop::JmpifNot {
+            cond: 3,
+            target: 14,
+        }
+        .into(), // 6
+        mov(6, 0).into(),                     // 7: stage xs
+        mov(7, 1).into(),                     // 8: stage the element
+        kimm(8, 5).into(),                    // 9: one (o2 free here)
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }
+        .into(), // 10: push
+        mov(0, 6).into(),                     // 11: xs = answer
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 8,
+        }
+        .into(), // 12: i += one
+        Uop::Jmp { target: 5 }.into(),        // 13: back edge
+        kimm(1, 8).into(),                    // 14: the index from 0
+        kimm(4, 8).into(),                    // 15: acc = 0
+        Uop::LtI64 {
+            dst: 3,
+            lhs: 1,
+            rhs: 2,
+        }
+        .into(), // 16: index < bound
+        Uop::JmpifNot {
+            cond: 3,
+            target: 29,
+        }
+        .into(), // 17
+        mov(6, 0).into(),                     // 18: stage xs
+        mov(7, 1).into(),                     // 19: stage the index
+        kimm(8, 6).into(),                    // 20: evidence = list
+        Uop::Callg {
+            callee: ConstIdx(2),
+            nargs: 2,
+        }
+        .into(), // 21: ok/none span
+        Uop::TagTest {
+            dst: 3,
+            src: 6,
+            tag: IO_OK,
+        }
+        .into(), // 22
+        mov(5, 7).into(),                     // 23: the payload into a slot
+        Uop::JmpifNot {
+            cond: 3,
+            target: 29,
+        }
+        .into(), // 24
+        Uop::AddI64 {
+            dst: 4,
+            lhs: 4,
+            rhs: 5,
+        }
+        .into(), // 25: acc += element
+        kimm(8, 12).into(),                   // 26: one (the increment's block)
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 8,
+        }
+        .into(), // 27: i += one
+        Uop::Jmp { target: 16 }.into(),       // 28: back edge
+        mov(6, 0).into(),                     // 29: stage xs
+        kimm(7, 6).into(),                    // 30: evidence = list
+        Uop::Callg {
+            callee: ConstIdx(3),
+            nargs: 1,
+        }
+        .into(), // 31: coll_len
+        mov(5, 6).into(),                     // 32: len
+        kimm(7, 7).into(),                    // 33: 1000
+        Uop::MulI64 {
+            dst: 7,
+            lhs: 5,
+            rhs: 7,
+        }
+        .into(), // 34
+        Uop::AddI64 {
+            dst: 4,
+            lhs: 4,
+            rhs: 7,
+        }
+        .into(), // 35: acc += len*1000
+        Inst::Rc(RcOp::Inc { src: 0 }),       // 36: the staging pair
+        Inst::Rc(RcOp::Dec { src: 0 }),       // 37
+        mov(6, 4).into(),                     // 38
+        ret(6).into(),                        // 39
+    ]);
+    let miss = fix_insts("list_miss", &slots, 0, 3, pool, vec![
+        Uop::Funcf { frame_slots: 9 }.into(), // 0
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 0,
+        }
+        .into(), // 1
+        mov(0, 6).into(),                     // 2
+        kimm(7, 9).into(),                    // 3: the element 7
+        mov(6, 0).into(),                     // 4: stage xs
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 2,
+        }
+        .into(), // 5: push
+        mov(0, 6).into(),                     // 6
+        mov(6, 0).into(),                     // 7: stage xs
+        kimm(7, 10).into(),                   // 8: the index 99
+        kimm(8, 6).into(),                    // 9: evidence = list
+        Uop::Callg {
+            callee: ConstIdx(2),
+            nargs: 2,
+        }
+        .into(), // 10: the none span
+        Uop::TagTest {
+            dst: 3,
+            src: 6,
+            tag: IO_OK,
+        }
+        .into(), // 11
+        mov(5, 7).into(),                     // 12: the payload into a slot
+        Uop::JmpifNot {
+            cond: 3,
+            target: 17,
+        }
+        .into(), // 13
+        kimm(5, 8).into(),                    // 14: (dead hit arm: 0)
+        mov(6, 5).into(),                     // 15
+        ret(6).into(),                        // 16
+        mov(6, 5).into(),                     // 17: the miss payload (99)
+        ret(6).into(),                        // 18
+    ]);
+    vec![build, miss]
+}
+
+#[test]
+fn list_basics_agree() {
+    let defs = list_module_defs();
+    // 1..=5 pushed, read back through the checked get: 15 + 5*1000
+    assert_same(
+        MODULE,
+        &defs,
+        "list_cycle",
+        &[],
+        Some(&[NWord::I(5015)]),
+        false,
+    );
+    // the out-of-range read answers the none span's payload: the index
+    assert_same(
+        MODULE,
+        &defs,
+        "list_miss",
+        &[],
+        Some(&[NWord::I(99)]),
+        false,
+    );
+}
+
+#[test]
+fn map_basics_agree() {
+    // slots: m acc t tmp val | o0..o3  (9, args 4); every checked read's
+    // payload moves into `val` before its branch, and each join re-stages
+    // its own overlay words
+    let slots = vec![
+        SlotType::Ref,  // 0: m
+        SlotType::I64,  // 1: acc
+        SlotType::Bool, // 2: t
+        SlotType::Bool, // 3: tmp
+        SlotType::I64,  // 4: val
+        SlotType::Raw,  // 5: overlay head
+        SlotType::Raw,  // 6
+        SlotType::Raw,  // 7
+        SlotType::Raw,  // 8: the second evidence slot
+    ];
+    let pool = vec![
+        Pool::Builtin(rows::MAP_NEW),      // 0
+        Pool::Builtin(rows::MAP_SET),      // 1
+        Pool::Builtin(rows::MAP_GET),      // 2
+        Pool::Builtin(rows::MAP_CONTAINS), // 3
+        Pool::Builtin(rows::MAP_LEN),      // 4
+        Pool::Int(1),                      // 5
+        Pool::Int(10),                     // 6
+        Pool::Int(2),                      // 7
+        Pool::Int(20),                     // 8
+        Pool::Int(99),                     // 9
+        Pool::Int(5),                      // 10
+        Pool::Int(9),                      // 11
+        Pool::Int(MAP_INSTANCE),           // 12
+        Pool::Int(100),                    // 13
+        Pool::Int(200),                    // 14
+        Pool::Int(10000),                  // 15
+        Pool::Int(0),                      // 16
+    ];
+    let defs = vec![fix_insts("map_cycle", &slots, 0, 4, pool, vec![
+        Uop::Funcf { frame_slots: 9 }.into(), // 0
+        Uop::Call {
+            callee: ConstIdx(0),
+            nargs: 0,
+        }
+        .into(), // 1: the empty map
+        mov(0, 5).into(),                     // 2: m = map
+        kimm(1, 16).into(),                   // 3: acc = 0
+        mov(5, 0).into(),                     // 4: stage m
+        kimm(6, 5).into(),                    // 5: key 1
+        kimm(7, 6).into(),                    // 6: value 10
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 3,
+        }
+        .into(), // 7: set
+        mov(0, 5).into(),                     // 8
+        mov(5, 0).into(),                     // 9
+        kimm(6, 7).into(),                    // 10: key 2
+        kimm(7, 8).into(),                    // 11: value 20
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 3,
+        }
+        .into(), // 12: set
+        mov(0, 5).into(),                     // 13
+        mov(5, 0).into(),                     // 14
+        kimm(6, 5).into(),                    // 15: key 1 again
+        kimm(7, 9).into(),                    // 16: value 99 (re-store)
+        Uop::Call {
+            callee: ConstIdx(1),
+            nargs: 3,
+        }
+        .into(), // 17
+        mov(0, 5).into(),                     // 18
+        mov(5, 0).into(),                     // 19: stage m
+        kimm(6, 7).into(),                    // 20: key 2
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }
+        .into(), // 21: contains -> T
+        mov(3, 5).into(),                     // 22
+        Uop::JmpifNot {
+            cond: 3,
+            target: 26,
+        }
+        .into(), // 23 (skip +100)
+        kimm(6, 13).into(),                   // 24: +100
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 6,
+        }
+        .into(), // 25
+        mov(5, 0).into(),                     // 26: join: stage m
+        kimm(6, 10).into(),                   // 27: key 5
+        Uop::Call {
+            callee: ConstIdx(3),
+            nargs: 2,
+        }
+        .into(), // 28: contains -> F
+        mov(3, 5).into(),                     // 29
+        Uop::JmpifNot {
+            cond: 3,
+            target: 33,
+        }
+        .into(), // 30 (skip +200)
+        kimm(6, 14).into(),                   // 31: +200
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 6,
+        }
+        .into(), // 32
+        mov(5, 0).into(),                     // 33: join: stage m
+        kimm(6, 7).into(),                    // 34: key 2
+        kimm(7, 12).into(),                   // 35: evidence k
+        kimm(8, 12).into(),                   // 36: evidence v
+        Uop::Callg {
+            callee: ConstIdx(2),
+            nargs: 2,
+        }
+        .into(), // 37: ok/none span
+        Uop::TagTest {
+            dst: 2,
+            src: 5,
+            tag: IO_OK,
+        }
+        .into(), // 38
+        mov(4, 6).into(),                     // 39: the payload into val
+        Uop::JmpifNot {
+            cond: 2,
+            target: 43,
+        }
+        .into(), // 40 (skip +20)
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 4,
+        }
+        .into(), // 41: acc += 20
+        Uop::Jmp { target: 43 }.into(),       // 42
+        mov(5, 0).into(),                     // 43: join: stage m
+        kimm(6, 11).into(),                   // 44: key 9
+        kimm(7, 12).into(),                   // 45: evidence k
+        kimm(8, 12).into(),                   // 46: evidence v
+        Uop::Callg {
+            callee: ConstIdx(2),
+            nargs: 2,
+        }
+        .into(), // 47: the miss span
+        Uop::TagTest {
+            dst: 2,
+            src: 5,
+            tag: IO_OK,
+        }
+        .into(), // 48
+        mov(4, 6).into(),                     // 49: the payload into val
+        Uop::Jmpif {
+            cond: 2,
+            target: 54,
+        }
+        .into(), // 50 (dead hit arm)
+        kimm(4, 15).into(),                   // 51: +10000
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 4,
+        }
+        .into(), // 52
+        Uop::Jmp { target: 56 }.into(),       // 53
+        kimm(4, 16).into(),                   // 54: +0
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 4,
+        }
+        .into(), // 55
+        mov(5, 0).into(),                     // 56: join: stage m
+        kimm(6, 12).into(),                   // 57: evidence k
+        kimm(7, 12).into(),                   // 58: evidence v
+        Uop::Callg {
+            callee: ConstIdx(4),
+            nargs: 1,
+        }
+        .into(), // 59: len -> 2
+        kimm(6, 13).into(),                   // 60: 100
+        Uop::MulI64 {
+            dst: 6,
+            lhs: 5,
+            rhs: 6,
+        }
+        .into(), // 61
+        Uop::AddI64 {
+            dst: 1,
+            lhs: 1,
+            rhs: 6,
+        }
+        .into(), // 62: acc += 200
+        mov(5, 1).into(),                     // 63
+        ret(5).into(),                        // 64
+    ])];
+    // 100 (contains 2) + 20 (get 2) + 10000 (miss 9) + 200 (len 2 * 100)
+    assert_same(
+        MODULE,
+        &defs,
+        "map_cycle",
+        &[],
+        Some(&[NWord::I(10320)]),
+        false,
+    );
+}
+
+#[test]
+fn string_equality_agrees() {
+    // slots: s0 s1 s2 | b0 b1 b2 | ov  (7, args 0)
+    let defs = vec![fix(
+        "streq",
+        &[
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Ref,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+            SlotType::Bool,
+        ],
+        0,
+        0,
+        vec![
+            Pool::Str("abc"),
+            Pool::Str("abc"),
+            Pool::Str("xyz"),
+            Pool::Bool(true),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::Kstr {
+                dst: 0,
+                kidx: ConstIdx(0),
+            }, // 1
+            Uop::Kstr {
+                dst: 1,
+                kidx: ConstIdx(1),
+            }, // 2
+            Uop::Kstr {
+                dst: 2,
+                kidx: ConstIdx(2),
+            }, // 3
+            Uop::EqStr {
+                dst: 3,
+                lhs: 0,
+                rhs: 1,
+            }, // 4: T
+            Uop::NeqStr {
+                dst: 4,
+                lhs: 0,
+                rhs: 2,
+            }, // 5: T
+            Uop::EqStr {
+                dst: 5,
+                lhs: 1,
+                rhs: 2,
+            }, // 6: F
+            Uop::EqBool {
+                dst: 3,
+                lhs: 3,
+                rhs: 4,
+            }, // 7: T
+            Uop::NeqBool {
+                dst: 3,
+                lhs: 3,
+                rhs: 5,
+            }, // 8: T
+            kconst(4, 3),                  // 9: true
+            Uop::EqBool {
+                dst: 6,
+                lhs: 3,
+                rhs: 4,
+            }, // 10: T
+            ret(6),                        // 11
+        ],
+    )];
+    assert_same(MODULE, &defs, "streq", &[], Some(&[NWord::B(true)]), false);
+}
+
+/// The lowering refuses the uops outside the entry slice's boundary with
+/// typed errors — a smoke pin on the honest boundary (CALLS names the
+/// callable-word call form).
+#[test]
+fn unsupported_call_form_refuses_loudly() {
+    let module = Module::new(MODULE, TargetClass::Bytecode, Hash128::ZERO).with_function(
+        ds_mod::Function::new(
+            "calls_form",
+            FrameLayout::new(vec![SlotType::Fn, SlotType::Raw], 1, 1).expect("layout"),
+            vec![],
+            [
+                Uop::Funcf { frame_slots: 2 },
+                Uop::Calls {
+                    callee_slot: 0,
+                    nargs: 0,
+                },
+                ret(1),
+            ],
+        )
+        .expect("record builds"),
+    );
+    match lower(&module) {
+        Err(ds_jit::LowerError::Unsupported { op: "CALLS", .. }) => {},
+        other => panic!("CALLS must refuse with Unsupported, got {other:?}"),
+    }
+}
+
+/// The raw uop lists the fixtures above spell by hand must stay consistent
+/// with their pc annotations: every jump target below the body's length and
+/// every leader reachable. The tier-1 loader and the lowering both check
+/// this on every differential run; this test pins one extra case — the
+/// implicit fallthrough a block takes when no jump closes it.
+#[test]
+fn implicit_fallthrough_lowers_as_an_edge() {
+    let module = Module::new(MODULE, TargetClass::Bytecode, Hash128::ZERO).with_function(
+        ds_mod::Function::new(
+            "fall",
+            FrameLayout::new(vec![SlotType::I64, SlotType::Bool, SlotType::I64], 0, 0)
+                .expect("layout"),
+            vec![Constant::I64(9)],
+            [
+                Uop::Funcf { frame_slots: 3 },
+                kimm(0, 0),
+                Uop::LtI64 {
+                    dst: 1,
+                    lhs: 0,
+                    rhs: 0,
+                },
+                Uop::JmpifNot { cond: 1, target: 5 },
+                kimm(2, 0),
+                ret(2),
+            ],
+        )
+        .expect("record builds"),
+    );
+    let lowered = lower(&module).expect("lowers");
+    let func = &lowered.functions[0];
+    // the taken arm's block falls through: its terminator is the implicit
+    // edge, the join block carries the whole environment as parameters
+    assert_eq!(func.blocks.len(), 3, "entry, taken arm, join");
+    let term = &func.blocks[1].term;
+    match term {
+        ds_jit::Term::Jmp { target, args } => {
+            assert_eq!(*target, ds_jit::BlockId(2));
+            assert_eq!(args.len(), func.body_len, "the edge carries the whole env");
+        },
+        other => panic!("the taken arm falls through: {other:?}"),
+    }
+    assert_eq!(func.blocks[2].params.len(), func.body_len);
+}

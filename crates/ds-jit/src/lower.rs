@@ -1,0 +1,1239 @@
+//! The lowering from the dsmod v6 function record into the SSA.
+//!
+//! One [`ds_mod::Function`] lowers to one [`SsaFunction`]. The record is
+//! already validated (canonical encodings, in-body jumps, pool kinds — the
+//! loader's checks), so the lowering re-derives only structure: it decodes
+//! the word stream once, cuts blocks at the jump targets and the
+//! post-terminator leaders, and walks each block keeping the frame slots'
+//! current registers. A slot write rebinds the register; `MOV` is nothing
+//! but a rebinding and emits no instruction. A block that reaches its
+//! successor without a jump falls through — the implicit edge is the
+//! terminator.
+//!
+//! Word kinds follow the tier-1 contract exactly: a read demands its
+//! operation's kind but accepts a `Raw` register (the staging word whose
+//! kind the runtime checks), and a write admits per the slot's own rule —
+//! the declared kind, `Raw` admitting everything, or the `Fn` slot's
+//! callable-defaulted `Ref` pairing. A call's answer registers take the
+//! callee's answer word kinds: the callee's own overlay slot kinds for a
+//! module function, the builtin row's result shape for a native. Where a
+//! row's width is a call-site fact the table only floors (`TaglessTotal`,
+//! `Borrowed`), the lowering refuses rather than guessing.
+//!
+//! `CALLT`/`CALLTG` lower onto the same call instructions as their
+//! non-tail twins: the tail contract is a stack discipline, invisible in
+//! answers, and its label-loop spelling is a codegen-slice concern.
+
+use ds_abi::{
+    ConstIdx, FrameLayout, SlotType,
+    native::{GENERIC_NATIVES, NATIVES, NativeModule, NativeShape},
+    uop::{Inst, Uop},
+};
+use ds_mod::{Constant, FuncRefKey, Function, Module};
+
+use crate::ssa::{
+    AnswerShape, Bin, Block, BlockId, Callee, Cvt, Ins, PoolConst, SsaFunction, Term, Vreg,
+};
+
+/// The builtin native surface's reserved name, the one module key whose
+/// rows this slice lowers.
+const BUILTIN: &str = "builtin";
+
+/// Why a function record cannot lower into the SSA.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LowerError {
+    /// A body word does not decode.
+    Decode {
+        /// The word's pc.
+        pc: u32,
+    },
+    /// The body never opens with the frame declaration.
+    MissingFuncf,
+    /// `FUNCF` declares a slot count the layout disagrees with.
+    FuncfSlotMismatch {
+        /// The layout's slot count.
+        declared: usize,
+        /// `FUNCF`'s count.
+        frame_slots: u16,
+    },
+    /// A pool operand addresses past the function's pool (or a callee index
+    /// past the module's function table).
+    PoolIndexOutOfRange {
+        /// The instruction's pc.
+        pc: u32,
+        /// The out-of-range index.
+        kidx: u16,
+    },
+    /// A pool operand addresses an entry of the wrong kind (the loader's
+    /// pool-kind validation, restated for the lowering's own reads).
+    PoolKindMismatch {
+        /// The instruction's pc.
+        pc: u32,
+        /// The pool index.
+        kidx: u16,
+        /// The kind the instruction needs.
+        expected: PoolKind,
+        /// The kind the entry carries.
+        found: PoolKind,
+    },
+    /// A pool callee this slice does not lower: a cross-module dependency,
+    /// a native surface other than the builtin core, or a bound extern.
+    PoolCalleeUnsupported {
+        /// The instruction's pc.
+        pc: u32,
+    },
+    /// A builtin row no table names at the addressed index.
+    UnknownBuiltinRow {
+        /// The instruction's pc.
+        pc: u32,
+        /// The addressed table index.
+        index: u32,
+    },
+    /// A builtin row whose answer width is a call-site fact the table only
+    /// floors: the lowering refuses instead of guessing a width.
+    IndeterminateAnswerWidth {
+        /// The instruction's pc.
+        pc: u32,
+        /// The row's table index.
+        index: u32,
+    },
+    /// A uop outside this slice's boundary: the callable-word call form,
+    /// the arena pair, the error trace mark.
+    Unsupported {
+        /// The instruction's pc.
+        pc: u32,
+        /// The uop's name.
+        op: &'static str,
+    },
+    /// A read of a frame slot no value reaches on the current path: a call
+    /// overlay word past the answer span (tier 1 leaves stale staging
+    /// there), or an unwritten reference-typed local (tier 1 leaves the
+    /// zero word, which is no valid reference).
+    UndefSlotRead {
+        /// The instruction's pc.
+        pc: u32,
+        /// The slot read.
+        slot: u8,
+    },
+    /// A word's kind disagrees with its slot or its operation — the static
+    /// counterpart of the slot-type mismatch tier 1 traps at the read or
+    /// the write.
+    SlotTypeMismatch {
+        /// The instruction's pc.
+        pc: u32,
+        /// The expected kind.
+        expected: SlotType,
+        /// The found kind.
+        found: SlotType,
+    },
+    /// CALLG stages more evidence words than the callee's parameter count
+    /// can absorb behind the real arguments.
+    EvidenceUnderflow {
+        /// The instruction's pc.
+        pc: u32,
+        /// The call's real argument count.
+        nargs: u8,
+        /// The callee's parameter count.
+        params_len: usize,
+    },
+    /// A call's staged span (arguments, evidence, the solved instance word
+    /// a user dispatch validates) writes past the frame's outgoing-argument
+    /// area.
+    StagingOverflow {
+        /// The instruction's pc.
+        pc: u32,
+        /// The overlay words the call needs.
+        needed: usize,
+        /// The area's width.
+        arg_area_len: usize,
+    },
+    /// A block no edge reaches (a follower of a terminator no jump names).
+    UnreachableBlock {
+        /// The unreachable block.
+        block: BlockId,
+    },
+    /// The body's last block runs past its end without a terminator.
+    MissingTerminator {
+        /// The block's first pc.
+        pc: u32,
+    },
+    /// A conditional branch's fallthrough runs past the body's end.
+    FallthroughEscapes {
+        /// The branch's pc.
+        pc: u32,
+    },
+    /// The function's return paths disagree about the answer width.
+    AnswerShapeConflict {
+        /// The function's name.
+        name: String,
+        /// The first path's width.
+        first: AnswerShape,
+        /// The conflicting path's width.
+        second: AnswerShape,
+    },
+    /// No return path exists: the body ends without a terminator.
+    NoAnswerPath {
+        /// The function's name.
+        name: String,
+    },
+}
+
+/// A pool entry's kind, the lowering's own view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolKind {
+    /// An i64 entry.
+    I64,
+    /// An f64 entry.
+    F64,
+    /// A bool entry.
+    Bool,
+    /// A string entry.
+    Str,
+    /// A callee entry.
+    FuncRef,
+}
+
+impl PoolKind {
+    fn of(entry: &PoolConst) -> Self {
+        match entry {
+            PoolConst::I64(_) => Self::I64,
+            PoolConst::F64(_) => Self::F64,
+            PoolConst::Bool(_) => Self::Bool,
+            PoolConst::Str(_) => Self::Str,
+            PoolConst::UopFunc(_) | PoolConst::Builtin(_) => Self::FuncRef,
+        }
+    }
+}
+
+/// One lowered module: the functions in table order, callees indexed within.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoweredModule {
+    /// The module's name.
+    pub name: String,
+    /// The functions, in the module's table order.
+    pub functions: Vec<SsaFunction>,
+}
+
+impl LoweredModule {
+    /// The function table index of a name, or `None`.
+    #[must_use]
+    pub fn index_of(&self, name: &str) -> Option<u32> {
+        self.functions
+            .iter()
+            .position(|f| f.name == name)
+            .and_then(|i| u32::try_from(i).ok())
+    }
+}
+
+/// Lowers a whole module: every function record into SSA form, callees
+/// resolved within the module.
+///
+/// # Errors
+///
+/// [`LowerError`] names the pc and the fact the lowering cannot honor. The
+/// module lowers whole or not at all: one refused function fails the
+/// module.
+pub fn lower(module: &Module) -> Result<LoweredModule, LowerError> {
+    let records = module.functions();
+    // pass 1: decode every body once, fix each function's answer width, and
+    // stage the layouts (callers read a callee's width and answer kinds
+    // while lowering their own bodies)
+    let mut decoded = Vec::with_capacity(records.len());
+    let mut shapes = Vec::with_capacity(records.len());
+    let mut layouts = Vec::with_capacity(records.len());
+    for record in records {
+        decoded.push(decode_body(record)?);
+        shapes.push(answer_shape(record.name(), record)?);
+        layouts.push(record.layout());
+    }
+    // pass 2: lower each body
+    let mut functions = Vec::with_capacity(records.len());
+    for (index, record) in records.iter().enumerate() {
+        functions.push(lower_function(record, &decoded[index], &shapes, &layouts)?);
+    }
+    Ok(LoweredModule {
+        name: module.name().to_owned(),
+        functions,
+    })
+}
+
+fn decode_body(record: &Function) -> Result<Vec<Inst>, LowerError> {
+    let mut body = Vec::with_capacity(record.code().len());
+    for (pc, &word) in record.code().iter().enumerate() {
+        let pc = u32::try_from(pc).expect("pc fits u32");
+        body.push(Inst::decode(pc, word).map_err(|_| LowerError::Decode { pc })?);
+    }
+    Ok(body)
+}
+
+/// The answer width a function's return paths agree on. The opcode byte's
+/// major is free to read: RC words (0xE) carry no terminator, and pass 1
+/// already decoded every remaining word.
+fn answer_shape(name: &str, record: &Function) -> Result<AnswerShape, LowerError> {
+    let mut shape: Option<AnswerShape> = None;
+    for (pc, &word) in record.code().iter().enumerate() {
+        if word >> 28 == 0xe {
+            continue;
+        }
+        let pc = u32::try_from(pc).expect("pc fits u32");
+        let Inst::Uop(uop) = Inst::decode(pc, word).expect("pass 1 decoded every word") else {
+            continue;
+        };
+        let found = match uop {
+            Uop::Ret { .. } | Uop::Halt { .. } => Some(AnswerShape::One),
+            Uop::RetSpan { n, .. } => Some(AnswerShape::Span(n)),
+            _ => None,
+        };
+        if let Some(found) = found {
+            match shape {
+                None => shape = Some(found),
+                Some(first) if first != found => {
+                    return Err(LowerError::AnswerShapeConflict {
+                        name: name.to_owned(),
+                        first,
+                        second: found,
+                    });
+                },
+                Some(_) => {},
+            }
+        }
+    }
+    shape.ok_or_else(|| LowerError::NoAnswerPath {
+        name: name.to_owned(),
+    })
+}
+
+/// The frame's static facts the lowering reads per instruction.
+struct FuncFacts {
+    slots: usize,
+    params_len: usize,
+    body_len: usize,
+    arg_area_len: usize,
+    slot_tys: Vec<SlotType>,
+}
+
+fn facts_of(record: &Function) -> FuncFacts {
+    let layout = record.layout();
+    FuncFacts {
+        slots: layout.slots().len(),
+        params_len: layout.params_len(),
+        body_len: layout.body_len(),
+        arg_area_len: layout.arg_area_len(),
+        slot_tys: layout.slots().to_vec(),
+    }
+}
+
+/// The slot write rule tier 1 enforces at every write: the declared kind,
+/// `Raw` admitting everything, or the callable-defaulted pairing.
+fn write_admits(declared: SlotType, actual: SlotType) -> bool {
+    declared == actual
+        || declared == SlotType::Raw
+        // a `Raw` register's word kind is the runtime's own check (the
+        // differential still guards it: tier 1 traps where the static
+        // view could not)
+        || actual == SlotType::Raw
+        || (declared == SlotType::Fn && actual == SlotType::Ref)
+}
+
+struct Lowerer<'a> {
+    facts: FuncFacts,
+    shapes: &'a [AnswerShape],
+    layouts: &'a [&'a FrameLayout],
+    pool: Vec<PoolConst>,
+    vregs: Vec<SlotType>,
+    /// The entry block's parameter registers, one per body slot: the
+    /// fallback a terminator's edge names when the walk's environment
+    /// carries no version (the never-written reference local).
+    entry_params: Option<Vec<Vreg>>,
+}
+
+impl Lowerer<'_> {
+    fn vreg(&mut self, ty: SlotType) -> Vreg {
+        let v = Vreg(u32::try_from(self.vregs.len()).expect("vreg table fits u32"));
+        self.vregs.push(ty);
+        v
+    }
+
+    fn pool_entry(&self, pc: u32, kidx: ConstIdx) -> Result<&PoolConst, LowerError> {
+        self.pool
+            .get(usize::from(kidx.0))
+            .ok_or(LowerError::PoolIndexOutOfRange { pc, kidx: kidx.0 })
+    }
+
+    fn pool_kind(
+        &self,
+        pc: u32,
+        kidx: ConstIdx,
+        expected: PoolKind,
+    ) -> Result<&PoolConst, LowerError> {
+        let entry = self.pool_entry(pc, kidx)?;
+        let found = PoolKind::of(entry);
+        if found != expected {
+            return Err(LowerError::PoolKindMismatch {
+                pc,
+                kidx: kidx.0,
+                expected,
+                found,
+            });
+        }
+        Ok(entry)
+    }
+
+    /// Reads a slot's current register. The demand mirrors the tier-1 read:
+    /// the operation's kind, with a `Raw` register admitted as the word the
+    /// runtime itself checks.
+    fn read(
+        &self,
+        env: &[Option<Vreg>],
+        pc: u32,
+        slot: u8,
+        want: Option<SlotType>,
+    ) -> Result<Vreg, LowerError> {
+        let v = env
+            .get(usize::from(slot))
+            .copied()
+            .flatten()
+            .ok_or(LowerError::UndefSlotRead { pc, slot })?;
+        if let Some(want) = want {
+            let found = self.vregs[v.index()];
+            if found != want && found != SlotType::Raw {
+                return Err(LowerError::SlotTypeMismatch {
+                    pc,
+                    expected: want,
+                    found,
+                });
+            }
+        }
+        Ok(v)
+    }
+
+    /// Writes a slot, enforcing the tier-1 write rule statically.
+    fn write(
+        &self,
+        env: &mut [Option<Vreg>],
+        pc: u32,
+        slot: u8,
+        v: Vreg,
+    ) -> Result<(), LowerError> {
+        let declared = self
+            .facts
+            .slot_tys
+            .get(usize::from(slot))
+            .copied()
+            .ok_or(LowerError::UndefSlotRead { pc, slot })?;
+        let actual = self.vregs[v.index()];
+        if !write_admits(declared, actual) {
+            return Err(LowerError::SlotTypeMismatch {
+                pc,
+                expected: declared,
+                found: actual,
+            });
+        }
+        env[usize::from(slot)] = Some(v);
+        Ok(())
+    }
+
+    /// The edge args a terminator carries: the current version of every
+    /// body slot, in slot order. The one slot that can carry no version is
+    /// the entry's never-written reference local — its own parameter
+    /// register transfers, whose runtime value stays the frame's zero word.
+    fn exit_env(
+        &self,
+        pc: u32,
+        env: &[Option<Vreg>],
+        is_entry: bool,
+    ) -> Result<Vec<Vreg>, LowerError> {
+        let mut args = Vec::with_capacity(self.facts.body_len);
+        for slot in 0..self.facts.body_len {
+            let slot_u8 = u8::try_from(slot).expect("slot fits u8");
+            match env.get(slot).copied().flatten() {
+                Some(v) => args.push(v),
+                // only the entry block's never-written reference local is
+                // unbound; a later block's empty slot is a genuine read bug
+                None if is_entry => {
+                    args.push(
+                        self.entry_params
+                            .as_ref()
+                            .expect("the entry records its params")[slot],
+                    );
+                },
+                None => {
+                    return Err(LowerError::UndefSlotRead { pc, slot: slot_u8 });
+                },
+            }
+        }
+        Ok(args)
+    }
+
+    fn block_of_pc(block_at: &[Option<BlockId>], pc: u32) -> Result<BlockId, LowerError> {
+        block_at
+            .get(pc as usize)
+            .copied()
+            .flatten()
+            .ok_or(LowerError::FallthroughEscapes { pc })
+    }
+
+    /// Resolves a plain CALL/CALLT callee and its answer word kinds.
+    fn resolve_plain(
+        &self,
+        pc: u32,
+        callee: ConstIdx,
+    ) -> Result<(Callee, Vec<SlotType>), LowerError> {
+        match self.pool_kind(pc, callee, PoolKind::FuncRef)? {
+            PoolConst::UopFunc(index) => {
+                let at = usize::try_from(*index)
+                    .ok()
+                    .filter(|&i| i < self.shapes.len())
+                    .ok_or(LowerError::PoolIndexOutOfRange { pc, kidx: callee.0 })?;
+                Ok((Callee::Uop(*index), self.answer_kinds(at, self.shapes[at])))
+            },
+            PoolConst::Builtin(index) => {
+                let row = NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *index)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
+                let kinds = match row.shape {
+                    NativeShape::TaglessTotal | NativeShape::Borrowed => {
+                        return Err(LowerError::IndeterminateAnswerWidth { pc, index: *index });
+                    },
+                    NativeShape::Total(kind) => vec![kind],
+                    NativeShape::Fallible { payload, .. } => vec![SlotType::Tag, payload],
+                    NativeShape::Checked => vec![SlotType::Tag, SlotType::Raw],
+                    NativeShape::TotalByInstance
+                    | NativeShape::TotalByResultType
+                    | NativeShape::FallibleByResultType { .. } => vec![SlotType::Raw],
+                };
+                Ok((Callee::Native(*index), kinds))
+            },
+            _ => Err(LowerError::PoolCalleeUnsupported { pc }),
+        }
+    }
+
+    /// Resolves a CALLG/CALLTG callee, its evidence word count, and its
+    /// answer word kinds. A user body's evidence words are the callee's
+    /// trailing parameters plus one validated instance word past them; a
+    /// generic row declares its own count.
+    fn resolve_generic(
+        &self,
+        pc: u32,
+        callee: ConstIdx,
+        nargs: u8,
+    ) -> Result<(Callee, usize, Vec<SlotType>), LowerError> {
+        match self.pool_kind(pc, callee, PoolKind::FuncRef)? {
+            PoolConst::UopFunc(index) => {
+                let at = usize::try_from(*index)
+                    .ok()
+                    .filter(|&i| i < self.layouts.len())
+                    .ok_or(LowerError::PoolIndexOutOfRange { pc, kidx: callee.0 })?;
+                let layout = self.layouts[at];
+                let params_len = layout.params_len();
+                if usize::from(nargs) > params_len {
+                    return Err(LowerError::EvidenceUnderflow {
+                        pc,
+                        nargs,
+                        params_len,
+                    });
+                }
+                let ev_count = params_len - usize::from(nargs);
+                let staged = usize::from(nargs) + ev_count + 1;
+                if staged > self.facts.arg_area_len {
+                    return Err(LowerError::StagingOverflow {
+                        pc,
+                        needed: staged,
+                        arg_area_len: self.facts.arg_area_len,
+                    });
+                }
+                Ok((
+                    Callee::Uop(*index),
+                    ev_count,
+                    self.answer_kinds(at, self.shapes[at]),
+                ))
+            },
+            PoolConst::Builtin(index) => {
+                let row = GENERIC_NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *index)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
+                let staged = usize::from(nargs) + usize::from(row.evidence);
+                if staged > self.facts.arg_area_len {
+                    return Err(LowerError::StagingOverflow {
+                        pc,
+                        needed: staged,
+                        arg_area_len: self.facts.arg_area_len,
+                    });
+                }
+                let kinds = match row.shape {
+                    NativeShape::Total(kind) => vec![kind],
+                    NativeShape::Checked => vec![SlotType::Tag, SlotType::Raw],
+                    NativeShape::Fallible { payload, .. } => vec![SlotType::Tag, payload],
+                    _ => vec![SlotType::Raw],
+                };
+                Ok((
+                    Callee::GenericNative(*index),
+                    usize::from(row.evidence),
+                    kinds,
+                ))
+            },
+            _ => Err(LowerError::PoolCalleeUnsupported { pc }),
+        }
+    }
+
+    /// A module function's answer word kinds: its own overlay slots carry
+    /// them (the same rule this lowering applies transitively).
+    fn answer_kinds(&self, index: usize, shape: AnswerShape) -> Vec<SlotType> {
+        let layout = self.layouts[index];
+        let base = layout.body_len();
+        let width = match shape {
+            AnswerShape::One => 1,
+            AnswerShape::Span(n) => usize::from(n),
+        };
+        (0..width)
+            .map(|offset| {
+                layout
+                    .slots()
+                    .get(base + offset)
+                    .copied()
+                    .unwrap_or(SlotType::Raw)
+            })
+            .collect()
+    }
+
+    /// Emits a call: the staged arguments (and evidence words) off the
+    /// overlay, the answer registers typed by the callee's answer kinds and
+    /// written through the caller's own slot rule.
+    fn emit_call(
+        &mut self,
+        pc: u32,
+        callee: Callee,
+        nargs: u8,
+        ev_count: usize,
+        kinds: &[SlotType],
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+    ) -> Result<(), LowerError> {
+        let base = self.facts.body_len;
+        let staged = usize::from(nargs) + ev_count;
+        if staged > self.facts.arg_area_len {
+            return Err(LowerError::StagingOverflow {
+                pc,
+                needed: staged,
+                arg_area_len: self.facts.arg_area_len,
+            });
+        }
+        let mut args = Vec::with_capacity(usize::from(nargs));
+        for slot in base..base + usize::from(nargs) {
+            let slot = u8::try_from(slot).expect("slot fits u8");
+            args.push(self.read(env, pc, slot, None)?);
+        }
+        let mut evidence = Vec::with_capacity(ev_count);
+        for offset in 0..ev_count {
+            let slot = u8::try_from(base + usize::from(nargs) + offset).expect("slot fits u8");
+            // the dispatch reads i64 evidence words, the VM's own check
+            evidence.push(self.read(env, pc, slot, Some(SlotType::I64))?);
+        }
+        let dsts: Vec<Vreg> = kinds.iter().map(|&ty| self.vreg(ty)).collect();
+        let ins = match (kinds.len(), evidence.is_empty()) {
+            (1, true) => {
+                let dst = dsts[0];
+                Ins::Call { dst, callee, args }
+            },
+            (_, true) => Ins::CallSpan {
+                dsts: dsts.clone(),
+                callee,
+                args,
+            },
+            (_, false) => Ins::CallGeneric {
+                dsts: dsts.clone(),
+                callee,
+                args,
+                evidence,
+            },
+        };
+        insts.push(ins);
+        for (offset, &dst) in dsts.iter().enumerate() {
+            let slot = u8::try_from(base + offset).expect("slot fits u8");
+            self.write(env, pc, slot, dst)?;
+        }
+        Ok(())
+    }
+
+    /// Lowers one instruction, appending SSA instructions and possibly a
+    /// terminator. Returns the terminator when the block ends here. The
+    /// body is the uop set's own arms, one to one — the size is the
+    /// instruction set's, not a refactor smell.
+    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_inst(
+        &mut self,
+        block_at: &[Option<BlockId>],
+        pc: u32,
+        inst: Inst,
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+        is_entry: bool,
+    ) -> Result<Option<Term>, LowerError> {
+        let uop = match inst {
+            Inst::Uop(uop) => uop,
+            // an RC word: count effect, no dataflow, order kept
+            Inst::Rc(op) => {
+                insts.push(Ins::Rc(op));
+                return Ok(None);
+            },
+        };
+        match uop {
+            Uop::Funcf { frame_slots } => {
+                if pc != 0 {
+                    return Err(LowerError::Unsupported {
+                        pc,
+                        op: "FUNCF (not at entry)",
+                    });
+                }
+                if usize::from(frame_slots) != self.facts.slots {
+                    return Err(LowerError::FuncfSlotMismatch {
+                        declared: self.facts.slots,
+                        frame_slots,
+                    });
+                }
+                Ok(None)
+            },
+            Uop::Kimm { dst, kidx } => {
+                let PoolConst::I64(imm) = self.pool_kind(pc, kidx, PoolKind::I64)? else {
+                    return Err(LowerError::PoolKindMismatch {
+                        pc,
+                        kidx: kidx.0,
+                        expected: PoolKind::I64,
+                        found: PoolKind::I64,
+                    });
+                };
+                let imm = *imm;
+                let v = self.vreg(SlotType::I64);
+                insts.push(Ins::LoadI64 { dst: v, imm });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::Kconst { dst, kidx } => {
+                let found = PoolKind::of(self.pool_entry(pc, kidx)?);
+                match found {
+                    PoolKind::F64 => {
+                        let PoolConst::F64(imm) = self.pool_entry(pc, kidx)? else {
+                            return Err(LowerError::PoolKindMismatch {
+                                pc,
+                                kidx: kidx.0,
+                                expected: PoolKind::F64,
+                                found: PoolKind::F64,
+                            });
+                        };
+                        let imm = *imm;
+                        let v = self.vreg(SlotType::F64);
+                        insts.push(Ins::LoadF64 { dst: v, imm });
+                        self.write(env, pc, dst, v)?;
+                        Ok(None)
+                    },
+                    PoolKind::Bool => {
+                        let PoolConst::Bool(imm) = self.pool_entry(pc, kidx)? else {
+                            return Err(LowerError::PoolKindMismatch {
+                                pc,
+                                kidx: kidx.0,
+                                expected: PoolKind::F64,
+                                found: PoolKind::Bool,
+                            });
+                        };
+                        let imm = *imm;
+                        let v = self.vreg(SlotType::Bool);
+                        insts.push(Ins::LoadBool { dst: v, imm });
+                        self.write(env, pc, dst, v)?;
+                        Ok(None)
+                    },
+                    // a callable word load rides the CALLS seam, out of this
+                    // slice
+                    _ => Err(LowerError::PoolKindMismatch {
+                        pc,
+                        kidx: kidx.0,
+                        expected: PoolKind::F64,
+                        found,
+                    }),
+                }
+            },
+            // KSTR_BORROW is KSTR without the count claim: no dataflow
+            // difference, so one SSA spelling serves both
+            Uop::Kstr { dst, kidx } | Uop::KstrBorrow { dst, kidx } => {
+                self.pool_kind(pc, kidx, PoolKind::Str)?;
+                let v = self.vreg(SlotType::Ref);
+                insts.push(Ins::LoadStr {
+                    dst: v,
+                    pool: kidx.0,
+                });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::AddI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::AddI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::SubI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::SubI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::MulI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::MulI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::DivI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::DivI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::ModI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::ModI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::WrapAddI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::WrapAddI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::WrapSubI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::WrapSubI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::WrapMulI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::WrapMulI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::ShlI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::ShlI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::ShrI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::ShrI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::BitAndI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::BitAndI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::BitXorI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::BitXorI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::BitOrI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::BitOrI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::AddF64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::AddF64, dst, lhs, rhs, env, insts)
+            },
+            Uop::SubF64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::SubF64, dst, lhs, rhs, env, insts)
+            },
+            Uop::MulF64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::MulF64, dst, lhs, rhs, env, insts)
+            },
+            Uop::DivF64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::DivF64, dst, lhs, rhs, env, insts)
+            },
+            Uop::EqI64 { dst, lhs, rhs } => self.binary(pc, Bin::EqI64, dst, lhs, rhs, env, insts),
+            Uop::NeqI64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::NeqI64, dst, lhs, rhs, env, insts)
+            },
+            Uop::LtI64 { dst, lhs, rhs } => self.binary(pc, Bin::LtI64, dst, lhs, rhs, env, insts),
+            Uop::GeI64 { dst, lhs, rhs } => self.binary(pc, Bin::GeI64, dst, lhs, rhs, env, insts),
+            Uop::LeI64 { dst, lhs, rhs } => self.binary(pc, Bin::LeI64, dst, lhs, rhs, env, insts),
+            Uop::GtI64 { dst, lhs, rhs } => self.binary(pc, Bin::GtI64, dst, lhs, rhs, env, insts),
+            Uop::EqF64 { dst, lhs, rhs } => self.binary(pc, Bin::EqF64, dst, lhs, rhs, env, insts),
+            Uop::NeqF64 { dst, lhs, rhs } => {
+                self.binary(pc, Bin::NeqF64, dst, lhs, rhs, env, insts)
+            },
+            Uop::LtF64 { dst, lhs, rhs } => self.binary(pc, Bin::LtF64, dst, lhs, rhs, env, insts),
+            Uop::GeF64 { dst, lhs, rhs } => self.binary(pc, Bin::GeF64, dst, lhs, rhs, env, insts),
+            Uop::LeF64 { dst, lhs, rhs } => self.binary(pc, Bin::LeF64, dst, lhs, rhs, env, insts),
+            Uop::GtF64 { dst, lhs, rhs } => self.binary(pc, Bin::GtF64, dst, lhs, rhs, env, insts),
+            Uop::EqBool { dst, lhs, rhs } => {
+                self.binary(pc, Bin::EqBool, dst, lhs, rhs, env, insts)
+            },
+            Uop::NeqBool { dst, lhs, rhs } => {
+                self.binary(pc, Bin::NeqBool, dst, lhs, rhs, env, insts)
+            },
+            Uop::EqStr { dst, lhs, rhs } => self.binary(pc, Bin::EqStr, dst, lhs, rhs, env, insts),
+            Uop::NeqStr { dst, lhs, rhs } => {
+                self.binary(pc, Bin::NeqStr, dst, lhs, rhs, env, insts)
+            },
+            Uop::StrCat { dst, lhs, rhs } => {
+                self.binary(pc, Bin::StrCat, dst, lhs, rhs, env, insts)
+            },
+            Uop::CvtI2F { dst, src } => {
+                let src = self.read(env, pc, src, Some(SlotType::I64))?;
+                let v = self.vreg(SlotType::F64);
+                insts.push(Ins::Cvt {
+                    dst: v,
+                    op: Cvt::I2F,
+                    src,
+                });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::CvtF2I { dst, src } => {
+                let src = self.read(env, pc, src, Some(SlotType::F64))?;
+                let v = self.vreg(SlotType::I64);
+                insts.push(Ins::Cvt {
+                    dst: v,
+                    op: Cvt::F2I,
+                    src,
+                });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::TagTest { dst, src, tag } | Uop::TagTestNot { dst, src, tag } => {
+                let src = self.read(env, pc, src, Some(SlotType::Tag))?;
+                let v = self.vreg(SlotType::Bool);
+                insts.push(if matches!(uop, Uop::TagTestNot { .. }) {
+                    Ins::TagTestNot { dst: v, src, tag }
+                } else {
+                    Ins::TagTest { dst: v, src, tag }
+                });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::TagNew { dst, tag } => {
+                let v = self.vreg(SlotType::Tag);
+                insts.push(Ins::TagNew { dst: v, tag });
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            // a MOV is a rebinding: the value's register is the slot's now
+            Uop::Mov { dst, src } => {
+                let v = self.read(env, pc, src, None)?;
+                self.write(env, pc, dst, v)?;
+                Ok(None)
+            },
+            Uop::Jmp { target } => Ok(Some(Term::Jmp {
+                target: Self::block_of_pc(block_at, target)?,
+                args: self.exit_env(pc, env, is_entry)?,
+            })),
+            // JMPIF jumps on true; JMPIF_NOT on false — the same predicate,
+            // its arms swapped
+            Uop::Jmpif { cond, target } => {
+                let cond = self.read(env, pc, cond, Some(SlotType::Bool))?;
+                let target = Self::block_of_pc(block_at, target)?;
+                let otherwise = Self::block_of_pc(block_at, pc + 1)?;
+                let targs = self.exit_env(pc, env, is_entry)?;
+                let oargs = targs.clone();
+                Ok(Some(Term::Jmpif {
+                    cond,
+                    target,
+                    targs,
+                    otherwise,
+                    oargs,
+                }))
+            },
+            Uop::JmpifNot { cond, target } => {
+                let cond = self.read(env, pc, cond, Some(SlotType::Bool))?;
+                let otherwise = Self::block_of_pc(block_at, target)?;
+                let target = Self::block_of_pc(block_at, pc + 1)?;
+                let targs = self.exit_env(pc, env, is_entry)?;
+                let oargs = targs.clone();
+                Ok(Some(Term::Jmpif {
+                    cond,
+                    target,
+                    targs,
+                    otherwise,
+                    oargs,
+                }))
+            },
+            Uop::Ret { src } => {
+                let word = self.read(env, pc, src, None)?;
+                Ok(Some(Term::Ret { word }))
+            },
+            Uop::RetSpan { src, n } => {
+                let mut words = Vec::with_capacity(usize::from(n));
+                for offset in 0..u16::from(n) {
+                    let slot = u8::try_from(u16::from(src) + offset)
+                        .map_err(|_| LowerError::UndefSlotRead { pc, slot: u8::MAX })?;
+                    words.push(self.read(env, pc, slot, None)?);
+                }
+                Ok(Some(Term::RetSpan { words }))
+            },
+            Uop::Halt { slot } => {
+                let word = self.read(env, pc, slot, None)?;
+                Ok(Some(Term::Halt { word }))
+            },
+            Uop::Call { callee, nargs } | Uop::Callt { callee, nargs } => {
+                self.lower_plain_call(pc, callee, nargs, env, insts)
+            },
+            Uop::Callg { callee, nargs } | Uop::Calltg { callee, nargs } => {
+                self.lower_generic_call(pc, callee, nargs, env, insts)
+            },
+            Uop::ErrMark
+            | Uop::ArenaMark { .. }
+            | Uop::ArenaRestore { .. }
+            | Uop::StrCatArena { .. }
+            | Uop::Calls { .. }
+            | Uop::ClosureNew { .. }
+            | Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
+                pc,
+                op: uop_name(uop),
+            }),
+        }
+    }
+
+    /// A plain CALL/CALLT: resolve the callee, emit the call.
+    fn lower_plain_call(
+        &mut self,
+        pc: u32,
+        callee: ConstIdx,
+        nargs: u8,
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+    ) -> Result<Option<Term>, LowerError> {
+        let (callee, kinds) = self.resolve_plain(pc, callee)?;
+        self.emit_call(pc, callee, nargs, 0, &kinds, env, insts)?;
+        Ok(None)
+    }
+
+    /// A CALLG/CALLTG: resolve the callee and its evidence count, emit the
+    /// generic call.
+    fn lower_generic_call(
+        &mut self,
+        pc: u32,
+        callee: ConstIdx,
+        nargs: u8,
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+    ) -> Result<Option<Term>, LowerError> {
+        let (callee, ev_count, kinds) = self.resolve_generic(pc, callee, nargs)?;
+        self.emit_call(pc, callee, nargs, ev_count, &kinds, env, insts)?;
+        Ok(None)
+    }
+
+    fn binary(
+        &mut self,
+        pc: u32,
+        op: Bin,
+        dst: u8,
+        lhs: u8,
+        rhs: u8,
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+    ) -> Result<Option<Term>, LowerError> {
+        let want = op.operand_ty();
+        let lhs = self.read(env, pc, lhs, Some(want))?;
+        let rhs = self.read(env, pc, rhs, Some(want))?;
+        let v = self.vreg(op.result_ty());
+        insts.push(Ins::Binary {
+            dst: v,
+            op,
+            lhs,
+            rhs,
+        });
+        self.write(env, pc, dst, v)?;
+        Ok(None)
+    }
+}
+
+fn uop_name(uop: Uop) -> &'static str {
+    match uop {
+        Uop::ErrMark => "ERR_MARK",
+        Uop::ArenaMark { .. } => "ARENA_MARK",
+        Uop::ArenaRestore { .. } => "ARENA_RESTORE",
+        Uop::StrCatArena { .. } => "STRCAT_ARENA",
+        Uop::Calls { .. } => "CALLS",
+        Uop::ClosureNew { .. } => "CLOSURE_NEW",
+        Uop::CaptureStore { .. } => "CAPTURE_STORE",
+        _ => "unreachable uop naming",
+    }
+}
+
+/// The frame-entry zero word a slot kind admits, or `None` for the kinds
+/// whose zero is a lie (a reference or callable word).
+fn zeroable(ty: SlotType) -> bool {
+    matches!(
+        ty,
+        SlotType::I64
+            | SlotType::I32
+            | SlotType::F64
+            | SlotType::Bool
+            | SlotType::Tag
+            | SlotType::Raw
+    )
+}
+
+fn lower_function(
+    record: &Function,
+    body: &[Inst],
+    shapes: &[AnswerShape],
+    layouts: &[&FrameLayout],
+) -> Result<SsaFunction, LowerError> {
+    let facts = facts_of(record);
+    let slot_tys = facts.slot_tys.clone();
+    let body_len = facts.body_len;
+    let pool = lower_pool(record, shapes.len())?;
+
+    // leaders: the body's first word, every jump target, every word after a
+    // terminator
+    let mut leader = vec![false; body.len()];
+    leader[0] = true;
+    for (pc, inst) in body.iter().enumerate() {
+        let jumps = match *inst {
+            Inst::Uop(
+                Uop::Jmp { target } | Uop::Jmpif { target, .. } | Uop::JmpifNot { target, .. },
+            ) => Some(target as usize),
+            _ => None,
+        };
+        let ends = matches!(
+            *inst,
+            Inst::Uop(
+                Uop::Jmp { .. }
+                    | Uop::Jmpif { .. }
+                    | Uop::JmpifNot { .. }
+                    | Uop::Ret { .. }
+                    | Uop::RetSpan { .. }
+                    | Uop::Halt { .. }
+            )
+        );
+        if let Some(target) = jumps {
+            leader[target] = true;
+        }
+        if ends {
+            let next = pc + 1;
+            if next < body.len() {
+                leader[next] = true;
+            }
+        }
+    }
+    let mut block_at: Vec<Option<BlockId>> = vec![None; body.len()];
+    let mut leaders = Vec::new();
+    for (pc, &is_leader) in leader.iter().enumerate() {
+        if is_leader {
+            let id = BlockId(u32::try_from(leaders.len()).expect("block count fits u32"));
+            block_at[pc] = Some(id);
+            leaders.push(pc);
+        }
+    }
+
+    let mut lowerer = Lowerer {
+        facts,
+        shapes,
+        layouts,
+        pool,
+        vregs: Vec::new(),
+        entry_params: None,
+    };
+    let mut blocks: Vec<Block> = Vec::with_capacity(leaders.len());
+    let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); leaders.len()];
+
+    for (index, &start) in leaders.iter().enumerate() {
+        let id = BlockId(u32::try_from(index).expect("block count fits u32"));
+        let mut params = Vec::new();
+        let mut env: Vec<Option<Vreg>> = vec![None; lowerer.facts.slots];
+        let mut insts = Vec::new();
+        if index == 0 {
+            // the entry: the parameters are the frame's leading slots, the
+            // locals start at the frame-entry zero word (the value stack's
+            // grow default — its own LoadZero word), and every body slot
+            // enters the parameter list so the exit environment transfers
+            // uniformly; a never-written reference local keeps its
+            // parameter unbound — reads refuse statically, edges transfer
+            // the zero word
+            for slot in 0..body_len {
+                let ty = slot_tys[slot];
+                let v = lowerer.vreg(ty);
+                params.push(v);
+                if slot < lowerer.facts.params_len {
+                    env[slot] = Some(v);
+                } else if zeroable(ty) {
+                    insts.push(Ins::LoadZero { dst: v });
+                    env[slot] = Some(v);
+                }
+            }
+            lowerer.entry_params = Some(params.clone());
+        } else {
+            for slot in 0..body_len {
+                let v = lowerer.vreg(slot_tys[slot]);
+                params.push(v);
+                env[slot] = Some(v);
+            }
+        }
+        // walk the block's words; a block that reaches its successor
+        // without a jump falls through, and the implicit edge is the
+        // terminator
+        let mut term: Option<Term> = None;
+        let mut pc = start;
+        while pc < body.len() {
+            let inst = body[pc];
+            let pc_u32 = u32::try_from(pc).expect("pc fits u32");
+            if let Some(ended) =
+                lowerer.lower_inst(&block_at, pc_u32, inst, &mut env, &mut insts, index == 0)?
+            {
+                term = Some(ended);
+                break;
+            }
+            pc += 1;
+            if pc < body.len() && leader[pc] {
+                // the implicit fallthrough edge is the terminator
+                let fallthrough_pc = u32::try_from(pc).expect("pc fits u32");
+                term = Some(Term::Jmp {
+                    target: block_at[pc].expect("a leader carries its block id"),
+                    args: lowerer
+                        .exit_env(fallthrough_pc, &env, index == 0)
+                        .expect("a fallthrough transfers the walk's own environment"),
+                });
+                break;
+            }
+        }
+        let Some(term) = term else {
+            return Err(LowerError::MissingTerminator {
+                pc: u32::try_from(start).expect("pc fits u32"),
+            });
+        };
+        match &term {
+            Term::Jmp { target, .. } => preds[target.index()].push(id),
+            Term::Jmpif {
+                target, otherwise, ..
+            } => {
+                preds[target.index()].push(id);
+                preds[otherwise.index()].push(id);
+            },
+            _ => {},
+        }
+        blocks.push(Block {
+            params,
+            insts,
+            term,
+        });
+    }
+
+    // every block except the entry needs at least one edge
+    for (id, block_preds) in preds.iter().enumerate().skip(1) {
+        if block_preds.is_empty() {
+            return Err(LowerError::UnreachableBlock {
+                block: BlockId(u32::try_from(id).expect("block count fits u32")),
+            });
+        }
+    }
+
+    let answer = answer_shape(record.name(), record)?;
+    Ok(SsaFunction {
+        name: record.name().to_owned(),
+        slot_tys,
+        params_len: lowerer.facts.params_len,
+        body_len,
+        pool: lowerer.pool,
+        vregs: lowerer.vregs,
+        blocks,
+        answer,
+    })
+}
+
+fn lower_pool(record: &Function, func_count: usize) -> Result<Vec<PoolConst>, LowerError> {
+    record
+        .constants()
+        .iter()
+        .map(|constant| match constant {
+            Constant::I64(v) => Ok(PoolConst::I64(*v)),
+            Constant::F64(v) => Ok(PoolConst::F64(*v)),
+            Constant::Bool(v) => Ok(PoolConst::Bool(*v)),
+            Constant::Str(text) => Ok(PoolConst::Str(text.clone())),
+            Constant::FuncRef { key, func } => match key {
+                // position 0: the enclosing module, callees resolved within
+                FuncRefKey::Dep(0) => {
+                    if usize::try_from(*func).is_ok_and(|f| f < func_count) {
+                        Ok(PoolConst::UopFunc(*func))
+                    } else {
+                        Err(LowerError::PoolIndexOutOfRange {
+                            pc: 0,
+                            kidx: u16::try_from(*func).unwrap_or(u16::MAX),
+                        })
+                    }
+                },
+                FuncRefKey::Native(name) if name == BUILTIN => Ok(PoolConst::Builtin(*func)),
+                _ => Err(LowerError::PoolCalleeUnsupported { pc: 0 }),
+            },
+            Constant::Bound { .. } => Err(LowerError::PoolCalleeUnsupported { pc: 0 }),
+        })
+        .collect()
+}

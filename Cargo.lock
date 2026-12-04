@@ -521,6 +521,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ds-jit"
+version = "0.3.0"
+dependencies = [
+ "ds-abi",
+ "ds-mod",
+ "ds-vm",
+]
+
+[[package]]
 name = "ds-lower"
 version = "0.3.0"
 dependencies = [

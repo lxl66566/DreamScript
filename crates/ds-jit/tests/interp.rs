@@ -1,0 +1,707 @@
+//! The test-only SSA interpreter: a direct walk of [`ds_jit::LoweredModule`]
+//! over a small deterministic heap, so the differential harness can run one
+//! fixture body on both tiers and compare answers.
+//!
+//! The interpreter models exactly the vocabulary the entry slice lowers: the
+//! scalar words, tag words, interned pool strings, the list and map objects
+//! the checked container natives answer, and the trapping edges the tier-1
+//! dispatch carries (overflow, zero divide, the shift window, the f64-to-i64
+//! range). Counts do not exist here: RC words are ordered effects the walk
+//! skips, and the interpreter heap drops with the machine.
+
+use std::collections::HashMap;
+
+use ds_abi::native::{PLATFORM_IO_OK, PLATFORM_NONE};
+use ds_jit::{Bin, Callee, Cvt, Ins, LoweredModule, SsaFunction, Term, Vreg};
+
+/// The builtin row indices the modeled natives occupy.
+mod rows {
+    pub const LIST_NEW: u32 = ds_abi::native::BUILTIN_LIST_NEW;
+    pub const LIST_LEN: u32 = ds_abi::native::BUILTIN_LIST_LEN;
+    pub const LIST_GET: u32 = ds_abi::native::BUILTIN_LIST_GET;
+    pub const LIST_PUSH: u32 = ds_abi::native::BUILTIN_LIST_PUSH;
+    pub const MAP_NEW: u32 = ds_abi::native::BUILTIN_MAP_NEW;
+    pub const MAP_GET: u32 = ds_abi::native::BUILTIN_MAP_GET;
+    pub const MAP_SET: u32 = ds_abi::native::BUILTIN_MAP_SET;
+    pub const MAP_LEN: u32 = ds_abi::native::BUILTIN_MAP_LEN;
+    pub const MAP_CONTAINS: u32 = ds_abi::native::BUILTIN_MAP_CONTAINS;
+    /// `coll_len`, the one body per instance the evidence word selects.
+    pub const COLL_LEN: u32 = ds_abi::native::BUILTIN_LEN;
+}
+
+/// One word, the interpreter's value vocabulary.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// An i64 word.
+    I64(i64),
+    /// An f64 word.
+    F64(f64),
+    /// A bool word.
+    Bool(bool),
+    /// A union discriminant word.
+    Tag(u8),
+    /// A heap reference: the owning machine's object index.
+    Ref(usize),
+}
+
+/// One heap object.
+enum Obj {
+    /// A pool string (contents equality is the only observable).
+    Str(String),
+    /// A list: element words at a one-word stride, entry order kept.
+    List(Vec<Value>),
+    /// A map: rows in first-store order; a re-store replaces in place.
+    Map(Vec<(Value, Vec<Value>)>),
+}
+
+/// Why a walk cannot proceed — the trap edges the tier-1 dispatch carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trap {
+    /// Checked i64 arithmetic overflowed.
+    Overflow,
+    /// Zero divide.
+    DivideByZero,
+    /// A shift amount left `0..64`.
+    ShiftRange,
+    /// An f64-to-i64 conversion out of range (NaN included).
+    CvtRange,
+    /// A word's kind disagrees with its operation.
+    Type,
+    /// A call's argument count disagrees with the callee's parameters.
+    Arity,
+    /// A builtin row the interpreter does not model.
+    UnknownNative,
+}
+
+/// A run's answer: one word or a whole span.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    /// One word (`RET`).
+    One(Value),
+    /// The span's words, overlay order (`RETSPAN`).
+    Span(Vec<Value>),
+}
+
+/// The interpreter: one heap, one drive at a time.
+pub struct Machine {
+    heap: Vec<Obj>,
+    interns: HashMap<String, usize>,
+}
+
+/// One activation: the function, the walk position, the register values.
+struct Frame<'m> {
+    func: &'m SsaFunction,
+    block: u32,
+    /// The index into the block's instruction list the walk sits at.
+    at: usize,
+    /// One value per register of the function's register table.
+    vals: Vec<Option<Value>>,
+}
+
+impl<'m> Frame<'m> {
+    fn entry(func: &'m SsaFunction, args: &[Value]) -> Result<Self, Trap> {
+        let mut vals: Vec<Option<Value>> = vec![None; func.vregs.len()];
+        if args.len() != func.params_len {
+            return Err(Trap::Arity);
+        }
+        let params = &func.blocks[0].params;
+        for (param, value) in params.iter().zip(args) {
+            vals[param.index()] = Some(value.clone());
+        }
+        Ok(Self {
+            func,
+            block: 0,
+            at: 0,
+            vals,
+        })
+    }
+
+    /// Enters a block: its parameters bind the incoming environment, one
+    /// value per body slot in slot order.
+    fn enter_block(&mut self, block: u32, incoming: &[Value]) -> Result<(), Trap> {
+        let params = self.func.blocks[block as usize].params.as_slice();
+        if params.len() != incoming.len() {
+            return Err(Trap::Type);
+        }
+        for (param, value) in params.iter().zip(incoming) {
+            self.vals[param.index()] = Some(value.clone());
+        }
+        self.block = block;
+        self.at = 0;
+        Ok(())
+    }
+
+    fn reg(&self, v: Vreg) -> Value {
+        self.vals[v.index()]
+            .clone()
+            .expect("every register binds before its read")
+    }
+}
+
+/// What one executed instruction does to the walk.
+enum Flow {
+    /// Nothing: the walk continues inside the block.
+    Next,
+    /// The frame returns its answer to its caller.
+    Return(Answer),
+    /// The whole drive stops and reports the word (the HALT edge).
+    Halt(Value),
+}
+
+impl Machine {
+    /// A fresh machine with an empty heap.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            heap: Vec::new(),
+            interns: HashMap::new(),
+        }
+    }
+
+    fn alloc(&mut self, obj: Obj) -> Value {
+        let id = self.heap.len();
+        self.heap.push(obj);
+        Value::Ref(id)
+    }
+
+    fn obj<'a>(heap: &'a [Obj], v: &Value) -> Result<&'a Obj, Trap> {
+        let Value::Ref(id) = v else {
+            return Err(Trap::Type);
+        };
+        heap.get(*id).ok_or(Trap::Type)
+    }
+
+    fn obj_mut<'a>(heap: &'a mut [Obj], v: &Value) -> Result<&'a mut Obj, Trap> {
+        let Value::Ref(id) = v else {
+            return Err(Trap::Type);
+        };
+        heap.get_mut(*id).ok_or(Trap::Type)
+    }
+
+    /// Drives one function to its `RET`/`HALT`, answers whole.
+    ///
+    /// # Errors
+    ///
+    /// [`Trap`] on the walk's trap edges, mirroring the tier-1 dispatch's
+    /// own.
+    pub fn run(
+        &mut self,
+        module: &LoweredModule,
+        func: u32,
+        args: &[Value],
+    ) -> Result<Answer, Trap> {
+        let entry = module
+            .functions
+            .get(func as usize)
+            .ok_or(Trap::UnknownNative)?;
+        let mut frame = Frame::entry(entry, args)?;
+        let mut stack: Vec<Frame> = Vec::new();
+        loop {
+            match self.advance(&mut frame, module)? {
+                Flow::Next => {},
+                Flow::Return(answer) => {
+                    let Some(caller) = stack.pop() else {
+                        return Ok(answer);
+                    };
+                    frame = caller;
+                    let words = match answer {
+                        Answer::One(v) => vec![v],
+                        Answer::Span(ws) => ws,
+                    };
+                    Self::write_call_results(&mut frame, &words)?;
+                },
+                Flow::Halt(v) => return Ok(Answer::One(v)),
+            }
+        }
+    }
+
+    /// Steps one instruction, or runs the current block's terminator when
+    /// the instruction list is done.
+    fn advance(&mut self, frame: &mut Frame, module: &LoweredModule) -> Result<Flow, Trap> {
+        let block = &frame.func.blocks[frame.block as usize];
+        if frame.at < block.insts.len() {
+            let inst = block.insts[frame.at].clone();
+            frame.at += 1;
+            return self.step(&inst, frame, module);
+        }
+        let term = block.term.clone();
+        Ok(match term {
+            Term::Jmp { target, args } => {
+                let incoming = Self::edge_args(&args, frame);
+                frame.enter_block(target.0, &incoming)?;
+                Flow::Next
+            },
+            Term::Jmpif {
+                cond,
+                target,
+                targs,
+                otherwise,
+                oargs,
+            } => {
+                let Value::Bool(pick) = frame.reg(cond) else {
+                    return Err(Trap::Type);
+                };
+                let (next, args) = if pick { (target, targs) } else { (otherwise, oargs) };
+                let incoming = Self::edge_args(&args, frame);
+                frame.enter_block(next.0, &incoming)?;
+                Flow::Next
+            },
+            Term::Ret { word } => Flow::Return(Answer::One(frame.reg(word))),
+            Term::RetSpan { words } => {
+                let mut vals = Vec::with_capacity(words.len());
+                for w in &words {
+                    vals.push(frame.reg(*w));
+                }
+                Flow::Return(Answer::Span(vals))
+            },
+            Term::Halt { word } => Flow::Halt(frame.reg(word)),
+        })
+    }
+
+    /// Materializes an edge's argument values: the named registers, with
+    /// the entry's never-written reference local transferring the frame's
+    /// zero word (the tier-1 value stack's grow default).
+    fn edge_args(args: &[Vreg], frame: &Frame) -> Vec<Value> {
+        args.iter().map(|v| Self::val_of(frame, *v)).collect()
+    }
+
+    fn val_of(frame: &Frame, v: Vreg) -> Value {
+        frame.vals[v.index()].clone().unwrap_or(Value::I64(0))
+    }
+
+    /// Writes a call's answer words into the caller's result registers, in
+    /// the order the call instruction declared them. The walk sits exactly
+    /// past the call instruction.
+    fn write_call_results(frame: &mut Frame, results: &[Value]) -> Result<(), Trap> {
+        let at = frame.at.checked_sub(1).ok_or(Trap::Type)?;
+        let dsts = match &frame.func.blocks[frame.block as usize].insts[at] {
+            Ins::Call { dst, .. } => vec![*dst],
+            Ins::CallSpan { dsts, .. } | Ins::CallGeneric { dsts, .. } => dsts.clone(),
+            _ => return Err(Trap::Type),
+        };
+        if dsts.len() != results.len() {
+            return Err(Trap::Arity);
+        }
+        for (dst, value) in dsts.iter().zip(results) {
+            frame.vals[dst.index()] = Some(value.clone());
+        }
+        Ok(())
+    }
+
+    /// Executes one non-effect instruction.
+    fn step(
+        &mut self,
+        inst: &Ins,
+        frame: &mut Frame,
+        module: &LoweredModule,
+    ) -> Result<Flow, Trap> {
+        match inst {
+            Ins::LoadI64 { dst, imm } => {
+                frame.vals[dst.index()] = Some(Value::I64(*imm));
+            },
+            Ins::LoadF64 { dst, imm } => {
+                frame.vals[dst.index()] = Some(Value::F64(*imm));
+            },
+            Ins::LoadBool { dst, imm } => {
+                frame.vals[dst.index()] = Some(Value::Bool(*imm));
+            },
+            Ins::LoadZero { dst } => {
+                // the frame-entry zero word: the value stack's grow default
+                // (a zero i64 whatever the slot's kind reads it as)
+                frame.vals[dst.index()] = Some(Value::I64(0));
+            },
+            Ins::LoadStr { dst, pool } => {
+                let ds_jit::PoolConst::Str(text) = &frame.func.pool[*pool as usize] else {
+                    return Err(Trap::Type);
+                };
+                let id = if let Some(&id) = self.interns.get(text) {
+                    id
+                } else {
+                    let id = self.heap.len();
+                    self.heap.push(Obj::Str(text.clone()));
+                    self.interns.insert(text.clone(), id);
+                    id
+                };
+                frame.vals[dst.index()] = Some(Value::Ref(id));
+            },
+            Ins::Binary { dst, op, lhs, rhs } => {
+                let x = frame.reg(*lhs);
+                let y = frame.reg(*rhs);
+                let v = self.binary(*op, x, y)?;
+                frame.vals[dst.index()] = Some(v);
+            },
+            Ins::Cvt { dst, op, src } => {
+                let x = frame.reg(*src);
+                let v = match (op, x) {
+                    #[allow(clippy::cast_precision_loss)]
+                    (Cvt::I2F, Value::I64(x)) => Value::F64(x as f64),
+                    (Cvt::F2I, Value::F64(x)) => {
+                        // the tier-1 predicate: NaN and the magnitudes at or
+                        // past 2^63 trap; -2^63 itself converts
+                        const EDGE: f64 = 9_223_372_036_854_775_808.0;
+                        if x.is_nan() || x >= EDGE || x < -EDGE {
+                            return Err(Trap::CvtRange);
+                        }
+                        #[allow(clippy::cast_possible_truncation)]
+                        Value::I64(x as i64)
+                    },
+                    _ => return Err(Trap::Type),
+                };
+                frame.vals[dst.index()] = Some(v);
+            },
+            Ins::TagTest { dst, src, tag } => {
+                let word = frame.reg(*src);
+                let Value::Tag(word) = word else {
+                    return Err(Trap::Type);
+                };
+                frame.vals[dst.index()] = Some(Value::Bool(word == *tag));
+            },
+            Ins::TagTestNot { dst, src, tag } => {
+                let word = frame.reg(*src);
+                let Value::Tag(word) = word else {
+                    return Err(Trap::Type);
+                };
+                frame.vals[dst.index()] = Some(Value::Bool(word != *tag));
+            },
+            Ins::TagNew { dst, tag } => {
+                frame.vals[dst.index()] = Some(Value::Tag(*tag));
+            },
+            Ins::Call { dst, callee, args } => {
+                let answer = self.dispatch(*callee, args, &[], frame, module)?;
+                let Answer::One(v) = answer else {
+                    return Err(Trap::Type);
+                };
+                frame.vals[dst.index()] = Some(v);
+            },
+            Ins::CallSpan { dsts, callee, args } => {
+                let words = match self.dispatch(*callee, args, &[], frame, module)? {
+                    Answer::One(v) => vec![v],
+                    Answer::Span(words) => words,
+                };
+                if words.len() != dsts.len() {
+                    return Err(Trap::Type);
+                }
+                for (dst, v) in dsts.iter().zip(words) {
+                    frame.vals[dst.index()] = Some(v);
+                }
+            },
+            Ins::CallGeneric {
+                dsts,
+                callee,
+                args,
+                evidence,
+            } => {
+                let words = match self.dispatch(*callee, args, evidence, frame, module)? {
+                    // a user generic body's RET answers one word through the
+                    // same generic instruction
+                    Answer::One(v) => vec![v],
+                    Answer::Span(words) => words,
+                };
+                if words.len() != dsts.len() {
+                    return Err(Trap::Type);
+                }
+                for (dst, v) in dsts.iter().zip(words) {
+                    frame.vals[dst.index()] = Some(v);
+                }
+            },
+            // an RC word: ordered count effect, the walk skips it
+            Ins::Rc(_) => {},
+        }
+        Ok(Flow::Next)
+    }
+
+    fn binary(&mut self, op: Bin, x: Value, y: Value) -> Result<Value, Trap> {
+        match op {
+            Bin::AddI64 => int2(x, y, |a, b| a.checked_add(b).ok_or(Trap::Overflow)),
+            Bin::SubI64 => int2(x, y, |a, b| a.checked_sub(b).ok_or(Trap::Overflow)),
+            Bin::MulI64 => int2(x, y, |a, b| a.checked_mul(b).ok_or(Trap::Overflow)),
+            Bin::DivI64 => int2(x, y, |a, b| {
+                if b == 0 {
+                    Err(Trap::DivideByZero)
+                } else {
+                    a.checked_div(b).ok_or(Trap::Overflow)
+                }
+            }),
+            Bin::ModI64 => int2(x, y, |a, b| {
+                if b == 0 {
+                    Err(Trap::DivideByZero)
+                } else {
+                    a.checked_rem(b).ok_or(Trap::Overflow)
+                }
+            }),
+            Bin::WrapAddI64 => int2(x, y, |a, b| Ok(a.wrapping_add(b))),
+            Bin::WrapSubI64 => int2(x, y, |a, b| Ok(a.wrapping_sub(b))),
+            Bin::WrapMulI64 => int2(x, y, |a, b| Ok(a.wrapping_mul(b))),
+            Bin::ShlI64 => int2(x, y, |a, b| {
+                let shift = u32::try_from(b)
+                    .ok()
+                    .filter(|&s| s < 64)
+                    .ok_or(Trap::ShiftRange)?;
+                Ok(a << shift)
+            }),
+            Bin::ShrI64 => int2(x, y, |a, b| {
+                let shift = u32::try_from(b)
+                    .ok()
+                    .filter(|&s| s < 64)
+                    .ok_or(Trap::ShiftRange)?;
+                Ok(a >> shift)
+            }),
+            Bin::BitAndI64 => int2(x, y, |a, b| Ok(a & b)),
+            Bin::BitXorI64 => int2(x, y, |a, b| Ok(a ^ b)),
+            Bin::BitOrI64 => int2(x, y, |a, b| Ok(a | b)),
+            Bin::AddF64 => float2(x, y, |a, b| a + b),
+            Bin::SubF64 => float2(x, y, |a, b| a - b),
+            Bin::MulF64 => float2(x, y, |a, b| a * b),
+            Bin::DivF64 => float2(x, y, |a, b| a / b),
+            Bin::EqI64 => icmp(x, y, |a, b| a == b),
+            Bin::NeqI64 => icmp(x, y, |a, b| a != b),
+            Bin::LtI64 => icmp(x, y, |a, b| a < b),
+            Bin::GeI64 => icmp(x, y, |a, b| a >= b),
+            Bin::LeI64 => icmp(x, y, |a, b| a <= b),
+            Bin::GtI64 => icmp(x, y, |a, b| a > b),
+            Bin::EqF64 => float_bits(x, y, |a, b| a.to_bits() == b.to_bits()),
+            Bin::NeqF64 => float_bits(x, y, |a, b| a.to_bits() != b.to_bits()),
+            Bin::LtF64 => float_cmp(x, y, |a, b| a < b),
+            Bin::GeF64 => float_cmp(x, y, |a, b| a >= b),
+            Bin::LeF64 => float_cmp(x, y, |a, b| a <= b),
+            Bin::GtF64 => float_cmp(x, y, |a, b| a > b),
+            Bin::EqBool => Ok(Value::Bool(x == y)),
+            Bin::NeqBool => Ok(Value::Bool(x != y)),
+            Bin::StrCat => {
+                let (Value::Ref(a), Value::Ref(b)) = (x, y) else {
+                    return Err(Trap::Type);
+                };
+                let joined = match (&self.heap[a], &self.heap[b]) {
+                    (Obj::Str(sa), Obj::Str(sb)) => format!("{sa}{sb}"),
+                    _ => return Err(Trap::Type),
+                };
+                Ok(self.alloc(Obj::Str(joined)))
+            },
+            Bin::EqStr | Bin::NeqStr => {
+                let (Value::Ref(a), Value::Ref(b)) = (x, y) else {
+                    return Err(Trap::Type);
+                };
+                let hit = match (&self.heap[a], &self.heap[b]) {
+                    (Obj::Str(sa), Obj::Str(sb)) => sa == sb,
+                    _ => return Err(Trap::Type),
+                };
+                Ok(Value::Bool(if op == Bin::EqStr { hit } else { !hit }))
+            },
+        }
+    }
+
+    /// Dispatches one call: a uop function of the module, or a modeled
+    /// builtin row. `evidence` is empty for the plain forms.
+    fn dispatch(
+        &mut self,
+        callee: Callee,
+        args: &[Vreg],
+        evidence: &[Vreg],
+        frame: &Frame,
+        module: &LoweredModule,
+    ) -> Result<Answer, Trap> {
+        let mut arg_words: Vec<Value> = Vec::with_capacity(args.len());
+        for v in args {
+            arg_words.push(frame.reg(*v));
+        }
+        match callee {
+            Callee::Uop(index) => {
+                let callee_fn = &module.functions[index as usize];
+                if evidence.is_empty() {
+                    if arg_words.len() != callee_fn.params_len {
+                        return Err(Trap::Arity);
+                    }
+                    return self.drive_callee(module, index, &arg_words);
+                }
+                // a user generic body: the evidence words are the callee's
+                // trailing parameter slots
+                for v in evidence {
+                    arg_words.push(frame.reg(*v));
+                }
+                if arg_words.len() != callee_fn.params_len {
+                    return Err(Trap::Arity);
+                }
+                self.drive_callee(module, index, &arg_words)
+            },
+            Callee::Native(index) => self.native(index, &arg_words),
+            Callee::GenericNative(index) => {
+                let ev_words: Vec<Value> = {
+                    let mut words = Vec::with_capacity(evidence.len());
+                    for v in evidence {
+                        words.push(frame.reg(*v));
+                    }
+                    words
+                };
+                self.generic_native(index, &arg_words, &ev_words)
+            },
+        }
+    }
+
+    /// Drives a uop callee as a nested activation of the same machine.
+    fn drive_callee(
+        &mut self,
+        module: &LoweredModule,
+        index: u32,
+        args: &[Value],
+    ) -> Result<Answer, Trap> {
+        let callee_fn = &module.functions[index as usize];
+        let mut frame = Frame::entry(callee_fn, args)?;
+        loop {
+            match self.advance(&mut frame, module)? {
+                Flow::Next => {},
+                Flow::Return(answer) => return Ok(answer),
+                Flow::Halt(word) => return Ok(Answer::One(word)),
+            }
+        }
+    }
+
+    /// The modeled builtin natives: the list and map basics the fixtures
+    /// use, the checked reads answering the ok/none span shape.
+    fn native(&mut self, index: u32, args: &[Value]) -> Result<Answer, Trap> {
+        match index {
+            rows::LIST_NEW => Ok(Answer::One(self.alloc(Obj::List(Vec::new())))),
+            rows::LIST_PUSH => {
+                let receiver = args[0].clone();
+                let elems = args[1..].to_vec();
+                match Self::obj_mut(&mut self.heap, &receiver)? {
+                    Obj::List(xs) => xs.extend(elems),
+                    Obj::Str(_) | Obj::Map(_) => return Err(Trap::Type),
+                }
+                // the receiver's word is the answer (the fixture discipline
+                // keeps every list single-owner)
+                Ok(Answer::One(receiver))
+            },
+            rows::MAP_NEW => Ok(Answer::One(self.alloc(Obj::Map(Vec::new())))),
+            rows::MAP_SET => {
+                let key = args[1].clone();
+                let value = args[2..].to_vec();
+                let receiver = args[0].clone();
+                match Self::obj_mut(&mut self.heap, &receiver)? {
+                    Obj::Map(rows) => {
+                        // first-store order; a re-store replaces in place
+                        match rows.iter_mut().find(|(k, _)| *k == key) {
+                            Some(row) => row.1 = value,
+                            None => rows.push((key, value)),
+                        }
+                    },
+                    Obj::Str(_) | Obj::List(_) => return Err(Trap::Type),
+                }
+                Ok(Answer::One(receiver))
+            },
+            rows::MAP_CONTAINS => {
+                let key = args[1].clone();
+                let hit = match Self::obj(&self.heap, &args[0])? {
+                    Obj::Map(rows) => rows.iter().any(|(k, _)| *k == key),
+                    Obj::Str(_) | Obj::List(_) => return Err(Trap::Type),
+                };
+                Ok(Answer::One(Value::Bool(hit)))
+            },
+            _ => Err(Trap::UnknownNative),
+        }
+    }
+
+    /// The CALLG rows: the length bodies per their evidence instances, and
+    /// the checked reads answering the ok/none span shape.
+    fn generic_native(
+        &mut self,
+        index: u32,
+        args: &[Value],
+        _evidence: &[Value],
+    ) -> Result<Answer, Trap> {
+        match index {
+            rows::COLL_LEN | rows::LIST_LEN | rows::MAP_LEN => {
+                let n = match Self::obj(&self.heap, &args[0])? {
+                    Obj::List(xs) => xs.len(),
+                    Obj::Map(rows) => rows.len(),
+                    Obj::Str(_) => return Err(Trap::Type),
+                };
+                let n = i64::try_from(n).map_err(|_| Trap::Overflow)?;
+                Ok(Answer::One(Value::I64(n)))
+            },
+            rows::LIST_GET => {
+                let Value::I64(at) = args[1] else {
+                    return Err(Trap::Type);
+                };
+                let hit = match Self::obj(&self.heap, &args[0])? {
+                    Obj::List(xs) => usize::try_from(at)
+                        .ok()
+                        .filter(|&a| a < xs.len())
+                        .map(|a| xs[a].clone()),
+                    Obj::Str(_) | Obj::Map(_) => return Err(Trap::Type),
+                };
+                Ok(Answer::Span(match hit {
+                    Some(word) => vec![Value::Tag(PLATFORM_IO_OK), word],
+                    None => vec![Value::Tag(PLATFORM_NONE), Value::I64(at)],
+                }))
+            },
+            rows::MAP_GET => {
+                let key = args[1].clone();
+                let hit = match Self::obj(&self.heap, &args[0])? {
+                    Obj::Map(rows) => rows
+                        .iter()
+                        .find(|(k, _)| *k == key)
+                        .map(|(_, v)| v[0].clone()),
+                    Obj::Str(_) | Obj::List(_) => return Err(Trap::Type),
+                };
+                Ok(Answer::Span(match hit {
+                    Some(word) => vec![Value::Tag(PLATFORM_IO_OK), word],
+                    None => vec![Value::Tag(PLATFORM_NONE), key],
+                }))
+            },
+            _ => Err(Trap::UnknownNative),
+        }
+    }
+}
+
+impl Default for Machine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn int2(
+    lhs: Value,
+    rhs: Value,
+    compute: impl FnOnce(i64, i64) -> Result<i64, Trap>,
+) -> Result<Value, Trap> {
+    let (Value::I64(left), Value::I64(right)) = (lhs, rhs) else {
+        return Err(Trap::Type);
+    };
+    compute(left, right).map(Value::I64)
+}
+
+fn icmp(lhs: Value, rhs: Value, compare: impl FnOnce(i64, i64) -> bool) -> Result<Value, Trap> {
+    let (Value::I64(left), Value::I64(right)) = (lhs, rhs) else {
+        return Err(Trap::Type);
+    };
+    Ok(Value::Bool(compare(left, right)))
+}
+
+fn float2(lhs: Value, rhs: Value, compute: impl FnOnce(f64, f64) -> f64) -> Result<Value, Trap> {
+    let (Value::F64(left), Value::F64(right)) = (lhs, rhs) else {
+        return Err(Trap::Type);
+    };
+    Ok(Value::F64(compute(left, right)))
+}
+
+fn float_bits(
+    lhs: Value,
+    rhs: Value,
+    compare: impl FnOnce(f64, f64) -> bool,
+) -> Result<Value, Trap> {
+    let (Value::F64(left), Value::F64(right)) = (lhs, rhs) else {
+        return Err(Trap::Type);
+    };
+    Ok(Value::Bool(compare(left, right)))
+}
+
+fn float_cmp(
+    lhs: Value,
+    rhs: Value,
+    compare: impl FnOnce(f64, f64) -> bool,
+) -> Result<Value, Trap> {
+    let (Value::F64(left), Value::F64(right)) = (lhs, rhs) else {
+        return Err(Trap::Type);
+    };
+    Ok(Value::Bool(compare(left, right)))
+}

@@ -1,0 +1,21 @@
+[package]
+name                   = "ds-jit"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+description            = "The tier-2 arc's shared lowering: a typed SSA over the tier-1 body semantics, the one IR every tier consumes"
+readme.workspace       = true
+repository.workspace   = true
+license.workspace      = true
+keywords.workspace     = true
+categories.workspace   = true
+
+[dependencies]
+ds-abi = { path = "../ds-abi" }
+ds-mod = { workspace = true }
+
+[dev-dependencies]
+ds-vm = { path = "../ds-vm" }
+
+[lints]
+workspace = true
