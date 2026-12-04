@@ -13,7 +13,7 @@ use std::{
     ptr::NonNull,
 };
 
-use ds_rt::{Arena, FIRST_CHUNK, MAX_CHUNK, MIN_ALIGN, RestoreOnDrop};
+use ds_rt::{Arena, ArenaMisuse, FIRST_CHUNK, MAX_CHUNK, MIN_ALIGN, Mark, RestoreOnDrop};
 
 /// Reads one live grant.
 ///
@@ -468,4 +468,118 @@ fn create_grow_drop_repeats_cleanly() {
         arena.alloc_slice_fill::<u8>(3 * FIRST_CHUNK, 0); // ladder growth
         arena.restore(mark);
     } // Drop frees both lists every iteration.
+}
+
+// The checked faces over hand-packed positions: the VM's arena word carries a
+// (chunk, offset) cursor a lowered `ARENA_RESTORE` and every packed-handle read
+// reconstruct through `Mark::at`, so the misuse classes are the trap names the
+// interpreter raises rather than internal assertions.
+
+#[test]
+fn concat_serves_the_joined_bytes_at_its_own_mark() {
+    let arena = Arena::new();
+    let at = arena.alloc_concat(b"left", b"right");
+    let bytes = arena.bytes_at(at, 9).expect("the grant is live");
+    // SAFETY: the grant is live and no restore ran since the allocation.
+    assert_eq!(unsafe { &*bytes }, b"leftright");
+    // a second concat lands after the first and keeps it readable
+    let more = arena.alloc_concat(b"-", b"tail");
+    // SAFETY: same live grant, no restore since.
+    assert_eq!(unsafe { &*bytes }, b"leftright");
+    let tail = arena.bytes_at(more, 5).expect("the second grant is live");
+    // SAFETY: the second grant is live too.
+    assert_eq!(unsafe { &*tail }, b"-tail");
+}
+
+#[test]
+fn bytes_at_names_its_misuse_class() {
+    let arena = Arena::new();
+    let at = arena.alloc_concat(b"abc", b"de");
+    assert_eq!(
+        arena.bytes_at(Mark::at(at.chunk(), at.offset() + MIN_ALIGN), 2),
+        Err(ArenaMisuse::Range),
+        "a range past the chunk's cursor is the cursor class"
+    );
+    assert_eq!(
+        arena.bytes_at(Mark::at(at.chunk() + 1, 0), 1),
+        Err(ArenaMisuse::Chunk),
+        "a chunk index the arena never grew is the chunk class"
+    );
+    // a restore frees the range for the next grant: the reader refuses it
+    arena.restore(Mark::at(0, 0));
+    assert_eq!(
+        arena.bytes_at(at, 5),
+        Err(ArenaMisuse::Range),
+        "the restored range reads as past the cursor"
+    );
+}
+
+#[test]
+fn try_restore_refuses_the_same_classes_without_panicking() {
+    let arena = Arena::new();
+    let base = arena.mark();
+    assert_eq!(
+        arena.try_restore(base),
+        Ok(()),
+        "the empty arena's base mark restores"
+    );
+    assert_eq!(
+        arena.try_restore(Mark::at(1, 0)),
+        Err(ArenaMisuse::Chunk),
+        "no chunk stands"
+    );
+    arena.alloc_slice_fill::<u64>(4, 7);
+    let after = arena.mark();
+    assert_eq!(
+        arena.try_restore(Mark::at(0, after.offset() + 1)),
+        Err(ArenaMisuse::Range),
+        "a cursor past the bump is the range class"
+    );
+    assert_eq!(
+        arena.try_restore(Mark::at(2, 0)),
+        Err(ArenaMisuse::Chunk),
+        "a chunk index past the list is the chunk class"
+    );
+    assert_eq!(arena.try_restore(after), Ok(()), "the live cursor restores");
+    assert_eq!(
+        arena.stats().used_bytes,
+        after.offset(),
+        "the refused restores moved nothing"
+    );
+}
+
+#[test]
+fn frame_marks_restore_in_reverse_and_release_all_clears_them() {
+    let arena = Arena::new();
+    let live = arena.alloc(1u64);
+    arena.push_frame_mark(); // the first frame's entry
+    arena.alloc(2u64);
+    arena.push_frame_mark(); // the nested frame's entry
+    arena.alloc(3u64);
+    arena.pop_frame_mark();
+    assert_eq!(arena.stats().used_bytes, 2 * MIN_ALIGN);
+    arena.pop_frame_mark();
+    assert_eq!(
+        arena.stats().used_bytes,
+        MIN_ALIGN,
+        "the outer frame's temporaries died at its pop"
+    );
+    assert_eq!(read(live), 1);
+    // release_all is the death doors' wholesale reset: it rewinds to the base
+    // position and drops every standing mark, so the next pop finds nothing
+    let base = arena.mark();
+    arena.push_frame_mark();
+    arena.alloc(4u64);
+    arena.release_all();
+    assert_eq!(arena.stats().used_bytes, 0);
+    let popped = catch_unwind(AssertUnwindSafe(|| arena.pop_frame_mark()));
+    assert!(popped.is_err(), "the released mark stack is empty");
+    // the base grant died with the rewind: the next allocation reclaims it
+    let again = arena.alloc(5u64);
+    assert_eq!(again.addr(), live.addr());
+    assert_eq!(
+        base.offset(),
+        MIN_ALIGN,
+        "the live allocation stands below the rewind"
+    );
 }
