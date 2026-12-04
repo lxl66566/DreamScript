@@ -18,6 +18,7 @@ const AMBIENT: &str = concat!(
     "pub extern fn flat_map[t, r] (xs: list[t], f: fn(t) -> list[r]) -> list[r]\n",
     "pub extern fn pick[t, r] (xs: list[t], f: fn(t) -> (r, int)) -> (r, int)\n",
     "pub extern fn app[t, r] (f: fn(t) -> r) -> (t, r)\n",
+    "pub extern fn hold[t, r] (f: fn(t) -> r) -> int\n",
     "pub extern fn opt_head[t, r] (xs: list[t], f: fn(t) -> r | none) -> list[r]\n",
 );
 
@@ -155,6 +156,79 @@ fn the_solved_instantiation_records_the_matched_return() {
         })
         .collect();
     assert_eq!(recorded, ["string,string"]);
+}
+
+/// Both call spellings solve one clause: the member's own clause answers
+/// the routed lambda's settling and the unbound-variable refusal exactly
+/// as the free fn's does.
+#[test]
+fn a_member_clause_settles_its_routed_lambda_like_a_free_clause() {
+    let free = check("fn probe() -> int { hold((n) => [n]) }\n");
+    let member = check(concat!(
+        "struct carrier {\n}\n",
+        "impl carrier {\n",
+        "  fn keep[t, r] (self, f: fn(t) -> r) -> int { 1 }\n",
+        "}\n",
+        "fn probe(c: carrier) -> int { c.keep((n) => [n]) }\n",
+    ));
+    assert_eq!(free, member, "both spellings settle alike");
+    assert_eq!(free, ["DS2002 cannot infer `t`, `r` from this call's \
+                       arguments"
+        .to_owned()]);
+}
+
+/// A member clause records its solved row beside the call exactly as a
+/// free call records its instantiation: the row the lowering's discovery
+/// keys the callee's per-shape body by, the same solved types either way.
+#[test]
+fn a_member_clause_records_its_solved_row() {
+    let source = concat!(
+        "fn free_wrap[i] (seed: i, x: list[i]) -> list[i] { x }\n",
+        "struct carrier {\n}\n",
+        "impl carrier {\n",
+        "  fn wrap[i] (self, seed: i, x: list[i]) -> list[i] { x }\n",
+        "}\n",
+        "fn free_side() -> list[int] { free_wrap(1, [2]) }\n",
+        "fn member_side(c: carrier) -> list[int] { c.wrap(1, [2]) }\n",
+    );
+    let mut files = Files::new();
+    let amb = files.add_source("ambient.ds", AMBIENT);
+    let src = files.add_source("probe.ds", source);
+    let asts = [
+        parse(&files, amb).expect("the ambient parses"),
+        parse(&files, src).expect("the probe parses"),
+    ];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the fixture checks clean"
+    );
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&asts[1]);
+    let free: Vec<String> = spans
+        .iter()
+        .filter_map(|span| analyzed.checked.generic_calls.get(span))
+        .map(|types| {
+            types
+                .iter()
+                .map(|ty| universe.render(*ty))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    let member: Vec<String> = spans
+        .iter()
+        .filter_map(|span| analyzed.checked.member_call_clauses.get(span))
+        .map(|types| {
+            types
+                .iter()
+                .map(|ty| universe.render(*ty))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+    assert_eq!(free, ["int"]);
+    assert_eq!(member, ["int"], "the member row names the free row's types");
 }
 
 /// Every call span in a top-level `fn` body, in walk order.
