@@ -206,6 +206,9 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
         return Err(ReadError::UnsupportedVersion { found: version });
     }
     let tag = p.u8()?;
+    // The class is refused at its own byte: an unknown tag must not answer
+    // as some field behind it ending the input.
+    let class = TargetClass::from_tag(tag).ok_or(ReadError::BadTargetClass { tag })?;
     let flags = Flags::from_bits(p.u8()?).map_err(|unknown| ReadError::UnknownFlags { unknown })?;
     let collector_flags = p.u8()?;
     let slot0 = p.u64le()?;
@@ -215,11 +218,9 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
     let ir_checksum = p.u32le()?;
     // The variable header fields follow the fixed prefix; the triple string
     // comes first among them, before the module name.
-    let target = match tag {
-        0 => TargetClass::Bytecode,
-        1 => TargetClass::Wasm,
-        2 => TargetClass::Triple(p.utf8()?.to_owned()),
-        _ => return Err(ReadError::BadTargetClass { tag }),
+    let target = match class {
+        TargetClass::Triple(_) => TargetClass::Triple(p.utf8()?.to_owned()),
+        class => class,
     };
     let name = p.utf8()?.to_owned();
     let dep_count = p.count()?;
@@ -356,7 +357,9 @@ fn parse_templates(bytes: &[u8], offset: usize, len: usize) -> Result<Vec<Templa
     }
     let count = p.count()?;
     let mut templates = Vec::with_capacity(p.capacity_for(count, 8));
-    let mut seen: HashSet<&str> = HashSet::with_capacity(count);
+    // the declared count runs ahead of the rows it counts, so the reservation
+    // holds no more than the bytes left can spell
+    let mut seen: HashSet<&str> = HashSet::with_capacity(p.capacity_for(count, 4));
     for _ in 0..count {
         let name_at = p.abs();
         let name = p.utf8()?;

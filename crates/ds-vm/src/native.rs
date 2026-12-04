@@ -997,6 +997,155 @@ mod tests {
         }
     }
 
+    /// The float's rendered text is the shortest round-trip decimal with
+    /// no exponent form: the integral values spell without a fraction
+    /// (`2.0` answers `2`, so a literal-preserving consumer re-adds the
+    /// point), a negative zero keeps its sign, the non-finite values are
+    /// `NaN`/`inf`/`-inf`, and the extremes keep their whole decimal
+    /// expansion. Every spelling reads back as the same bits through the
+    /// float reader.
+    #[test]
+    fn float_spellings_are_the_shortest_round_trip_decimal() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let render = |heaps: &mut Heaps, out: &mut OutputSink, v: f64| -> String {
+            let Value::Ref(word) = str_float_fn(heaps, out, &[Value::F64(v)])
+                .expect("float converts")
+                .word()
+                .expect("a single word")
+            else {
+                panic!("a string ref")
+            };
+            heaps.str_at(word).expect("a live string").to_owned()
+        };
+        for (value, want) in [
+            (0.0, "0"),
+            (-0.0, "-0"),
+            (1.0, "1"),
+            (2.5, "2.5"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (1e-7, "0.0000001"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (f64::NAN, "NaN"),
+        ] {
+            assert_eq!(render(&mut heaps, &mut out, value), want, "{value:?}");
+        }
+        // the extremes never spell an exponent form
+        let huge = render(&mut heaps, &mut out, 1e300);
+        assert_eq!(huge.len(), 301, "the whole expansion, no exponent");
+        assert!(huge.starts_with('1') && huge[1..].bytes().all(|b| b == b'0'));
+        let tiny = render(&mut heaps, &mut out, f64::from_bits(1));
+        assert_eq!(tiny.len(), 326, "the subnormal's whole expansion");
+        assert!(tiny.starts_with("0.") && tiny.ends_with('5'));
+        // every spelling reads back as the same value
+        for value in [f64::from_bits(1), f64::MAX, -0.0, 0.1 + 0.2] {
+            let text = render(&mut heaps, &mut out, value);
+            let id = heaps.current().intern(&text);
+            let read = parse_float_fn(&mut heaps, &mut out, &[Value::Ref(RefId::new(
+                FIBER_ROOT, id,
+            ))])
+            .expect("the reader runs");
+            let back = match read {
+                NativeResult::Tag {
+                    tag: PLATFORM_IO_OK,
+                    payload: Value::F64(back),
+                } => back,
+                other => panic!("{text} does not read back: {other:?}"),
+            };
+            assert_eq!(back.to_bits(), value.to_bits(), "{text}");
+        }
+    }
+
+    /// The fixed-point width clamps at the widest exact `f64` fraction:
+    /// the smallest subnormal's exact expansion reaches the 1074th decimal
+    /// place, so a wider request answers trailing zeros and a narrower one
+    /// rounds away digits the value carries.
+    #[test]
+    fn str_fixed_clamps_at_the_widest_exact_fraction() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let render = |heaps: &mut Heaps, out: &mut OutputSink, v: f64, digits: i64| -> String {
+            let Value::Ref(word) = str_fixed_fn(heaps, out, &[Value::F64(v), Value::I64(digits)])
+                .expect("the formatter runs")
+                .word()
+                .expect("a single word")
+            else {
+                panic!("a string ref")
+            };
+            heaps.str_at(word).expect("a live string").to_owned()
+        };
+        let tiny = f64::from_bits(1);
+        let exact = render(&mut heaps, &mut out, tiny, 1074);
+        assert_eq!(exact.len(), 1076, "0. plus the 1074 exact places");
+        assert!(exact.ends_with("65625"), "the exact expansion's tail");
+        assert_eq!(
+            render(&mut heaps, &mut out, tiny, 5000),
+            exact,
+            "past the window only zeros"
+        );
+        assert_ne!(
+            render(&mut heaps, &mut out, tiny, 767),
+            exact,
+            "767 rounds the tail away"
+        );
+        assert_eq!(
+            render(&mut heaps, &mut out, tiny, -3),
+            render(&mut heaps, &mut out, tiny, 0)
+        );
+        // NaN and the infinities answer the `str` spelling's words at any width
+        for (value, want) in [
+            (f64::NAN, "NaN"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+        ] {
+            assert_eq!(render(&mut heaps, &mut out, value, 2), want, "{value:?}");
+        }
+        // half-to-even at the cut
+        assert_eq!(render(&mut heaps, &mut out, 2.5, 0), "2");
+        assert_eq!(render(&mut heaps, &mut out, 3.5, 0), "4");
+        assert_eq!(render(&mut heaps, &mut out, 0.5, 0), "0");
+    }
+
+    /// A char word renders its UTF-8 encoding: the NUL, the backslash, and
+    /// the one-, two-, three- and four-byte scalars all answer their own
+    /// bytes — nothing re-escapes, and the interpolation hole and the
+    /// `show` impl both ride this seat.
+    #[test]
+    fn str_char_renders_the_utf8_encoding() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims: Vec<ClaimTable> = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        for (c, want, bytes) in [
+            ('\0', "\u{0}", 1),
+            ('\\', "\\", 1),
+            ('x', "x", 1),
+            ('é', "é", 2),
+            ('你', "你", 3),
+            ('😀', "😀", 4),
+        ] {
+            let code = i64::from(u32::from(c));
+            let Value::Ref(word) = str_char_fn(&mut heaps, &mut out, &[Value::I64(code)])
+                .expect("the char renders")
+                .word()
+                .expect("a single word")
+            else {
+                panic!("a string ref")
+            };
+            let text = heaps.str_at(word).expect("a live string");
+            assert_eq!(text, want, "U+{code:04X}");
+            assert_eq!(text.len(), bytes, "the UTF-8 byte count for {c:?}");
+        }
+    }
+
     /// `trim` copies the inner byte range into a fresh object: whitespace
     /// on either side alone, all-whitespace, the empty subject, and
     /// multi-byte whitespace around multi-byte text keep the boundaries

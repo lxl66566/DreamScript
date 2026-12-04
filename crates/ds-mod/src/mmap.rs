@@ -14,6 +14,7 @@ use crate::{module::Module, read::ReadError};
 
 /// A module loaded from a read-only memory map, keeping the mapping alive
 /// for as long as the parsed data is used.
+#[derive(Debug)]
 pub struct MappedModule {
     map: Mmap,
     module: Module,

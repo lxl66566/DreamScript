@@ -401,6 +401,12 @@ pub(super) fn str_float_fn(
     }
 }
 
+/// The decimal places an `f64`'s exact value can carry: the smallest
+/// subnormal is `2^-1074`, whose expansion terminates at the 1074th
+/// place, and no double has a wider fraction. The 767-digit window is
+/// the widest exact significand, which a fixed-point width counts past.
+const EXACT_FRACTION_DIGITS: i64 = 1074;
+
 pub(super) fn str_fixed_fn(
     heaps: &mut Heaps,
     _out: &mut OutputSink,
@@ -413,7 +419,7 @@ pub(super) fn str_fixed_fn(
             // cannot distinguish
             // the clamp pins the width non-negative, so the usize cast
             // cannot lose the sign
-            let digits = (*digits).clamp(0, 767);
+            let digits = (*digits).clamp(0, EXACT_FRACTION_DIGITS);
             let digits = usize::try_from(digits).expect("the clamped width fits usize");
             Ok(NativeResult::Word(heaps.new_str(format!("{v:.digits$}"))))
         },

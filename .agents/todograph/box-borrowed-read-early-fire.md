@@ -1,0 +1,31 @@
+---
+id: box-borrowed-read-early-fire
+description: A claimed box's borrowed get() fires the held deinit at the first read while the container survives; the staging spends the claim
+status: open
+priority: 1
+type: task
+tags: [M4, correctness, deinit, box]
+created_at: 2026-12-04T11:24:27.867451064Z
+updated_at: 2026-12-04T11:24:27.867451064Z
+---
+A claimed `box`'s borrowed read fires the held value's deinit at the first read even while the container survives (measured on the lane's base, 2026-12-04).
+
+Repro:
+
+```ds
+struct lone: ~Copyable {
+  id: int
+  deinit { println("gone ${self.id}") }
+}
+
+fn main() -> () {
+  const b = box[lone](lone { id: 7 })
+  println(str(b.get().id))
+  println(str(b.get().id))
+  println("end")
+}
+```
+
+`ds run` prints `7`, `gone 7`, `7`, `end`; expected one fire at `b`'s death, because the design decision (item 156) says the member read moves no count and registers no claim, the container's hook fact owning the value's death. The same early fire rides `b.show()` (derived and hand-written) and a derived `holder { h: box[lone] }` show, so the show face's "renders without firing" sentence is contradicted by `crates/ds-cli/tests/fixtures/box_linear.ds`'s golden, which pins `shown box(owned { n: 6 })` then `owned 6 dies` before `post 6`.
+
+Cause (traced at the lane's base): the staging loop in `crates/ds-lower/src/func/calls/stage.rs` computes `hook_claim` from the receiver's deinit claims and spends it at the overlay word (`staged_claim_spend`) before the `claimed_box` reroute to `box_read` runs, so the borrowed read's argument staging already fired the claim; `box_read` itself is clean (`Heaps::cell_read` moves no count). Next slice: stage the claim-carrying receiver of a `NativeShape::Borrowed` callee (`box_read`, `ref_deref`) as a borrow, never a spend, and re-pin the golden to one fire at the container's last use.

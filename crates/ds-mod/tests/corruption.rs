@@ -90,6 +90,27 @@ fn bad_target_class_rejected() {
     assert_diagnostic(&error, ErrorCode::ModuleBadTargetClass);
 }
 
+/// The target-class byte is refused where it sits: a file ending right after
+/// an unknown class tag answers that tag, not the end of input behind it, and
+/// the earlier byte wins over a corrupt flags byte.
+#[test]
+fn bad_target_class_refused_at_its_own_byte() {
+    let mut prefix = MAGIC.to_vec();
+    prefix.extend([FORMAT_VERSION, 9]);
+    let error = read(&prefix).expect_err("an unknown class tag");
+    assert_eq!(error, ReadError::BadTargetClass { tag: 9 });
+    assert_eq!(error.offset(), Some(5));
+    assert_diagnostic(&error, ErrorCode::ModuleBadTargetClass);
+
+    let mut bytes = module_bytes(false);
+    bytes[5] = 9;
+    bytes[6] |= 0x80;
+    assert_eq!(
+        read(&bytes).expect_err("class before flags"),
+        ReadError::BadTargetClass { tag: 9 }
+    );
+}
+
 #[test]
 fn unknown_flag_bits_rejected() {
     let mut bytes = module_bytes(true);
@@ -698,11 +719,12 @@ fn a_span_row_past_the_function_table_refuses_at_its_row() {
     assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
 }
 
-/// The payload range of one section: the fixture's directory starts after
-/// the fixed prefix (32 header bytes, the 2-byte name `m`, the dependency
-/// count, the 16-byte source hash, and the row count), and every fixture
-/// value below 128 encodes as one uleb byte, so each row is three bytes.
-fn section_range(bytes: &[u8], kind: SectionKind) -> (usize, usize) {
+/// One section's directory row position and payload range: the fixture's
+/// directory starts after the fixed prefix (32 header bytes, the 2-byte name
+/// `m`, the dependency count, the 16-byte source hash, and the row count),
+/// and every fixture value below 128 encodes as one uleb byte, so each row is
+/// three bytes.
+fn section_row(bytes: &[u8], kind: SectionKind) -> (usize, usize, usize) {
     for position in 0..6 {
         let at = FIRST_KIND_BYTE + position * 3;
         let (tag, offset, len) = (bytes[at], bytes[at + 1], bytes[at + 2]);
@@ -711,10 +733,16 @@ fn section_range(bytes: &[u8], kind: SectionKind) -> (usize, usize) {
             "the fixture's directory values are single-byte ulebs"
         );
         if tag == kind.tag() {
-            return (usize::from(offset), usize::from(len));
+            return (at, usize::from(offset), usize::from(len));
         }
     }
     panic!("the fixture carries no {kind} row");
+}
+
+/// The payload range of one section.
+fn section_range(bytes: &[u8], kind: SectionKind) -> (usize, usize) {
+    let (_, offset, len) = section_row(bytes, kind);
+    (offset, len)
 }
 
 /// One function fixture the payload byte patches start from: the
@@ -982,5 +1010,53 @@ fn unknown_bound_return_rejected() {
             if reason.contains("unknown bound return marshaling word")),
         "{error:?}"
     );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// The minimal ULEB128 encoding of `value`.
+fn uleb(value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = value;
+    while rest >= 0x80 {
+        out.push(u8::try_from(rest & 0x7f).expect("low seven bits") | 0x80);
+        rest >>= 7;
+    }
+    out.push(u8::try_from(rest).expect("high bits"));
+    out
+}
+
+/// Replaces the fixture's templates payload, keeping the writer's framing:
+/// every fixture offset and length stays below 128, so the replaced row is
+/// still three bytes wide and the payloads behind it keep their offsets.
+fn with_templates_payload(bytes: &[u8], payload: &[u8]) -> Vec<u8> {
+    let (row, offset, len) = section_row(bytes, SectionKind::Templates);
+    let mut out = bytes[..offset].to_vec();
+    out.extend_from_slice(payload);
+    out.extend_from_slice(&bytes[offset + len..]);
+    out[row + 2] = u8::try_from(payload.len()).expect("the payload fits a one-byte uleb");
+    out
+}
+
+/// A declared count the payload cannot hold refuses at the count: a
+/// reservation sized off the declared number would end the process instead of
+/// answering a diagnostic, so the name set is sized off the bytes left.
+#[test]
+fn fabricated_template_count_refuses_at_the_count() {
+    let module = Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_template(
+        "sift",
+        "m.ds",
+        vec![1],
+        vec![2],
+    );
+    let bytes = write(&module);
+    let (offset, _) = section_range(&bytes, SectionKind::Templates);
+    let mut payload = vec![bytes[offset]];
+    payload.extend(uleb(u64::MAX));
+    let bytes = with_templates_payload(&bytes, &payload);
+
+    let error = read(&bytes).expect_err("a fabricated template count");
+    assert_eq!(error, ReadError::UnexpectedEof {
+        at: offset + payload.len()
+    });
     assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
 }

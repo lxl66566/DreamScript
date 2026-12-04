@@ -27,7 +27,8 @@ impl TargetClass {
         }
     }
 
-    /// Parses a wire tag; `None` for unknown tags.
+    /// Parses a wire tag; `None` for unknown tags. The `triple` tag answers an
+    /// empty triple, whose text the header reader fills from the stream.
     #[must_use]
     pub const fn from_tag(tag: u8) -> Option<Self> {
         match tag {

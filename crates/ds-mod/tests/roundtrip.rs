@@ -321,6 +321,19 @@ fn mmap_loader_round_trips_from_disk() {
     assert_eq!(mapped.bytes(), &write(&sample_module())[..]);
 }
 
+/// The reader binds no alignment: every field is assembled from byte arrays,
+/// so the same artifact parses from any byte offset of a containing buffer.
+#[test]
+fn the_reader_binds_no_alignment() {
+    let bytes = write(&sample_module());
+    let mut buffer = vec![0u8; bytes.len() + 8];
+    for shift in 0..8 {
+        buffer[shift..shift + bytes.len()].copy_from_slice(&bytes);
+        let slice = &buffer[shift..shift + bytes.len()];
+        assert_eq!(write(&read(slice).expect("shifted artifact parses")), bytes);
+    }
+}
+
 // The mutual `even`/`odd` of the tail-call example, a local
 // copy of ds-abi's locked fixture encodings (its test module is not
 // public). Slots: r0 = n, r1 = compare bool, r2 = constant scratch, r3 =
