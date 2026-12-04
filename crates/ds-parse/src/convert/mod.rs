@@ -1753,7 +1753,8 @@ fn split_float_suffix(text: &str) -> (&str, &str) {
 
 enum Cooked {
     Char(char),
-    Invalid(u32),
+    /// A `\u{..}` escape whose hex names no Unicode scalar value.
+    Invalid,
     Empty,
 }
 
@@ -1776,7 +1777,7 @@ fn cook_escape(s: &str) -> Cooked {
     if let Some(rest) = s.strip_prefix("\\u{").and_then(|r| r.strip_suffix('}')) {
         return match u32::from_str_radix(rest, 16).ok().and_then(char::from_u32) {
             Some(c) => Cooked::Char(c),
-            None => Cooked::Invalid(3),
+            None => Cooked::Invalid,
         };
     }
     if s.chars().count() == 1 {
@@ -1796,7 +1797,7 @@ enum CookedByte {
     /// A `\u{..}` escape naming a code point past 255.
     PastRange(u32),
     /// A `\u{..}` escape whose hex does not name a Unicode scalar value.
-    Invalid(u32),
+    Invalid,
     Empty,
 }
 
@@ -1825,7 +1826,7 @@ fn cook_byte(s: &str) -> CookedByte {
             Ok(value) => CookedByte::PastRange(value),
             // the grammar bounds the hex at six digits, so this arm is
             // totality alone
-            Err(_) => CookedByte::Invalid(3),
+            Err(_) => CookedByte::Invalid,
         };
     }
     if s.chars().count() == 1 {

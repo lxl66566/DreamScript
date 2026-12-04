@@ -84,10 +84,11 @@ struct Queue {
     standing: usize,
 }
 
-/// Whether one io attempt answers the bounded retry: the OS timeout's expiry and a
-/// would-block are the same word on the socket faces.
-fn would_block(err: &io::Error) -> bool {
-    matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+/// Whether one io attempt answers the bounded retry: the OS timeout's expiry, a
+/// would-block, and a host signal that moved nothing (the socket faces' own
+/// retry sides).
+fn retries(err: &io::Error) -> bool {
+    err.kind() == ErrorKind::TimedOut || net::attempt_side(err).stands()
 }
 
 /// The twin's deadline failure, the normalized timeout every bounded twin answers.
@@ -241,7 +242,7 @@ pub(crate) fn recv_twin(mut stream: TcpStream, max: usize, timeout: Duration) ->
                 buf.truncate(n);
                 return Completion::Recv(Ok(buf));
             },
-            Err(err) if would_block(&err) => {
+            Err(err) if retries(&err) => {
                 if Instant::now() >= deadline {
                     return Completion::Recv(Err(bounded(timeout)));
                 }
@@ -264,7 +265,7 @@ pub(crate) fn send_twin(mut stream: TcpStream, data: Vec<u8>, timeout: Duration)
     while written < data.len() {
         match stream.write(&data[written..]) {
             Ok(n) => written += n,
-            Err(err) if would_block(&err) => {
+            Err(err) if retries(&err) => {
                 if Instant::now() >= deadline {
                     return Completion::Send(Err(bounded(timeout)));
                 }
@@ -300,7 +301,7 @@ pub(crate) fn accept_twin(
                 let _ = stream.set_nonblocking(false);
                 return Completion::Accept(Ok(stream));
             },
-            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+            Err(err) if retries(&err) => {
                 if Instant::now() >= deadline {
                     return Completion::Accept(Err(bounded(timeout)));
                 }

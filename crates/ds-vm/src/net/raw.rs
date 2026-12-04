@@ -110,45 +110,95 @@ pub(super) mod raw_sock {
         Ok(owned)
     }
 
+    /// What one failed `connect` call's errno says about the attempt: `Connected`
+    /// when the socket stands connected (`EISCONN`), `Pending` while the attempt
+    /// is still in flight (`EINPROGRESS`/`EALREADY`), or the attempt's own
+    /// failure for every other errno.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ConnectState {
+        /// The socket stands connected: the call found the attempt landed.
+        Connected,
+        /// The attempt is still in flight.
+        Pending,
+        /// The attempt's own failure.
+        Failed,
+    }
+
+    /// The state one failed `connect` call's errno names. A host signal that cut
+    /// the syscall (`EINTR`) stays on the pending side beside
+    /// `EINPROGRESS`/`EALREADY`: the call moved nothing and the attempt runs on,
+    /// so refusal would abandon a connection the kernel still completes.
+    #[must_use]
+    pub fn connect_state(err: &io::Error) -> ConnectState {
+        if err.kind() == io::ErrorKind::Interrupted {
+            return ConnectState::Pending;
+        }
+        match err.raw_os_error() {
+            Some(EISCONN) => ConnectState::Connected,
+            Some(EINPROGRESS | EALREADY) => ConnectState::Pending,
+            _ => ConnectState::Failed,
+        }
+    }
+
+    /// One connect call, the test lever in front: an armed synthesized interrupt
+    /// answers in place of the syscall.
+    fn connect_call(fd: &OwnedFd, sockaddr: &SockAddr, len: u32) -> io::Result<c_int> {
+        crate::net::os_call(|| {
+            // SAFETY: the plain connect call over the stack address; the union
+            // was just written with the family the address names
+            Ok(unsafe { sys_connect(fd.as_raw_fd(), sockaddr, len) })
+        })
+    }
+
+    /// One failed connect call's attempt answer: `Ok(true)` stands in progress
+    /// (the wake probes its completion), `Ok(false)` the socket stands
+    /// connected, `Err` the attempt's immediate refusal. The socket's ownership
+    /// stays with the caller on every arm, so a pending attempt keeps its fd.
+    fn connect_failed(err: io::Error) -> io::Result<bool> {
+        match connect_state(&err) {
+            ConnectState::Connected => Ok(false),
+            ConnectState::Pending => Ok(true),
+            ConnectState::Failed => Err(err),
+        }
+    }
+
     /// Starts one non-blocking connect: `Ok(true)` the attempt stands
     /// in progress (the wake probes its completion), `Ok(false)` it
     /// connected at once, `Err` the immediate refusal.
     pub fn start_connect(fd: &OwnedFd, addr: &SocketAddr) -> io::Result<bool> {
         let (sockaddr, len) = fill(addr);
-        // SAFETY: the plain connect call over the stack address; the
-        // union was just written with the family the address names
-        let rc = unsafe { sys_connect(fd.as_raw_fd(), &raw const sockaddr, len) };
+        let rc = match connect_call(fd, &sockaddr, len) {
+            Ok(rc) => rc,
+            // the test lever's synthesized host signal, classified like the
+            // syscall's own errno
+            Err(err) => return connect_failed(err),
+        };
         if rc == 0 {
             return Ok(false);
         }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() == Some(EINPROGRESS) {
-            return Ok(true);
-        }
-        Err(err)
+        connect_failed(io::Error::last_os_error())
     }
 
     /// The pending connect's completion probe: a second connect reads
-    /// the attempt's own state — 0 or EISCONN connected, EALREADY
-    /// still pending, any other errno the failure the attempt met.
+    /// the attempt's own state — 0 or EISCONN connected, EALREADY still pending,
+    /// EINTR still pending (a signal is no completion), any other errno the
+    /// failure the attempt met.
     /// The textbook probe is getsockopt(SO_ERROR), but a host mediating
     /// socket calls through a security broker can leave the errno
     /// queue polluted (EPERM reported on a connected socket), and the
     /// second connect asks the socket's own state, not the queue.
     pub fn connect_done(fd: &OwnedFd, addr: &SocketAddr) -> io::Result<bool> {
         let (sockaddr, len) = fill(addr);
-        // SAFETY: the plain connect call over the stack address; the
-        // union was just written with the family the address names
-        let rc = unsafe { sys_connect(fd.as_raw_fd(), &raw const sockaddr, len) };
+        let rc = match connect_call(fd, &sockaddr, len) {
+            Ok(rc) => rc,
+            // the test lever's synthesized host signal, classified like the
+            // syscall's own errno
+            Err(err) => return connect_failed(err),
+        };
         if rc == 0 {
             return Ok(false);
         }
-        let err = io::Error::last_os_error();
-        match err.raw_os_error() {
-            Some(EISCONN) => Ok(false),
-            Some(EALREADY) => Ok(true),
-            _ => Err(err),
-        }
+        connect_failed(io::Error::last_os_error())
     }
 }
 

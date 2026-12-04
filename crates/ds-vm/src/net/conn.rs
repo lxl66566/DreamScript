@@ -220,12 +220,14 @@ impl Connections {
             return NetAttempt::Done(Err(unknown(conn)));
         };
         let mut buf = vec![0; max];
-        match stream.read(&mut buf) {
+        match os_call(|| stream.read(&mut buf)) {
             Ok(n) => {
                 buf.truncate(n);
                 NetAttempt::Done(Ok(buf))
             },
-            Err(err) if err.kind() == ErrorKind::WouldBlock => NetAttempt::Park,
+            // a would-block is the readiness the wait re-arms on, and a host
+            // signal moved nothing: neither is the attempt's answer
+            Err(err) if attempt_side(&err).stands() => NetAttempt::Park,
             Err(err) => NetAttempt::Done(Err(normalize(err, timeout))),
         }
     }
@@ -248,12 +250,12 @@ impl Connections {
         };
         let mut sent = 0;
         while sent < data.len() {
-            match stream.write(&data[sent..]) {
+            match os_call(|| stream.write(&data[sent..])) {
                 Ok(0) => {
                     return NetAttempt::Done(Err(io::Error::other("the socket accepted no bytes")))
                 },
                 Ok(n) => sent += n,
-                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(err) if attempt_side(&err).stands() => break,
                 Err(err) => return NetAttempt::Done(Err(normalize(err, timeout))),
             }
         }
@@ -1023,7 +1025,9 @@ impl Connections {
     /// Reads at most `max` bytes on handle `conn`'s socket: one read, so
     /// an empty answer means an orderly close. A session-backed row
     /// (the tls tier's accepted connection) routes through the rustls
-    /// session instead — the plaintext the session decodes.
+    /// session instead — the plaintext the session decodes. A host signal
+    /// cut the read before it took anything, so the read retries (a
+    /// would-block stays the socket timeout's own expiry).
     pub(crate) fn recv(&mut self, conn: i64, max: usize) -> io::Result<Vec<u8>> {
         if let Some(at) = self.tls_row(conn) {
             return self.recv_tls(conn, at, max);
@@ -1031,12 +1035,15 @@ impl Connections {
         let timeout = self.timeout;
         let stream = self.stream(conn)?;
         let mut buf = vec![0; max];
-        match stream.read(&mut buf) {
-            Ok(n) => {
-                buf.truncate(n);
-                Ok(buf)
-            },
-            Err(err) => Err(normalize(err, timeout)),
+        loop {
+            match os_call(|| stream.read(&mut buf)) {
+                Ok(n) => {
+                    buf.truncate(n);
+                    return Ok(buf);
+                },
+                Err(err) if attempt_side(&err) == AttemptSide::Interrupted => {},
+                Err(err) => return Err(normalize(err, timeout)),
+            }
         }
     }
 

@@ -32,16 +32,15 @@ impl Ctx {
     }
 
     pub(super) fn char_lit(&mut self, p: Pair<'_, Rule>) -> Literal {
-        let span = self.span(&p);
-        let raw = inner(&p)
-            .next()
-            .map(|c| c.as_str().to_owned())
-            .unwrap_or_default();
-        match cook_escape(&raw) {
+        let Some(child) = inner(&p).next() else {
+            return Literal::Char('\0');
+        };
+        let span = self.span(&child);
+        match cook_escape(child.as_str()) {
             Cooked::Char(ch) => Literal::Char(ch),
-            Cooked::Invalid(off) => {
+            Cooked::Invalid => {
                 self.err(
-                    Span::new(self.file, span.start + off, span.start + off + 1),
+                    span,
                     ErrorCode::InvalidLiteral,
                     "escape is not a valid Unicode scalar value",
                 );
@@ -52,12 +51,11 @@ impl Ctx {
     }
 
     pub(super) fn byte_lit(&mut self, p: Pair<'_, Rule>) -> Literal {
-        let span = self.span(&p);
-        let raw = inner(&p)
-            .next()
-            .map(|c| c.as_str().to_owned())
-            .unwrap_or_default();
-        match cook_byte(&raw) {
+        let Some(child) = inner(&p).next() else {
+            return Literal::Byte(0);
+        };
+        let span = self.span(&child);
+        match cook_byte(child.as_str()) {
             CookedByte::Byte(b) => Literal::Byte(b),
             CookedByte::NotAscii(ch) => {
                 self.err(
@@ -79,9 +77,9 @@ impl Ctx {
                 );
                 Literal::Byte(0)
             },
-            CookedByte::Invalid(off) => {
+            CookedByte::Invalid => {
                 self.err(
-                    Span::new(self.file, span.start + off, span.start + off + 1),
+                    span,
                     ErrorCode::InvalidLiteral,
                     "escape is not a valid Unicode scalar value",
                 );
@@ -110,10 +108,9 @@ impl Ctx {
                     }
                     match cook_escape(c.as_str()) {
                         Cooked::Char(ch) => text.push(ch),
-                        Cooked::Invalid(off) => {
-                            let s = self.span(&c);
+                        Cooked::Invalid => {
                             self.err(
-                                Span::new(self.file, s.start + off, s.start + off + 1),
+                                self.span(&c),
                                 ErrorCode::InvalidEscape,
                                 "escape is not a valid Unicode scalar value",
                             );

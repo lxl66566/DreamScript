@@ -537,6 +537,94 @@ fn dangling_word_operators_name_themselves() {
 }
 
 #[test]
+fn dangling_arrows_name_themselves() {
+    // `=>` and `->` reach through `sp`, so a failure on the next line is
+    // the arrow's own missing body or type, never the token it ran into.
+    for (src, want, line, col) in [
+        (
+            "fn f(x: int) -> int {\n  match x {\n    1 =>\n  }\n}\n",
+            "`=>` expects its body",
+            3,
+            7,
+        ),
+        (
+            "fn f(x: int) -> int {\n  match x {\n    1 if c =>\n  }\n}\n",
+            "`=>` expects its body",
+            3,
+            12,
+        ),
+        (
+            "fn f() {\n  g(x =>\n  )\n}\n",
+            "`=>` expects its body",
+            2,
+            7,
+        ),
+        (
+            "impl int {\n  fn f(self) -> \n}\n",
+            "`->` expects its type",
+            2,
+            14,
+        ),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.labels.len(), 1, "source: {src}");
+        assert_eq!(d.code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert_eq!(
+            files.location(d.labels[0].span.file, d.labels[0].span.start),
+            Location { line, col },
+            "source: {src}"
+        );
+        assert!(d.message.contains(want), "source: {src}: {}", d.message);
+    }
+}
+
+#[test]
+fn an_end_of_input_tail_names_itself() {
+    // The input ending right after a tail is the same refusal as the line
+    // ending there: the caret lands on the token that owes its half.
+    for (src, want, token) in [
+        ("const a = 1 +", "`+` expects its right operand", "+"),
+        ("const a =", "`=` expects its right operand", "="),
+        ("const a = true &&", "`&&` expects its right operand", "&&"),
+        ("const f = x =>", "`=>` expects its body", "=>"),
+        ("fn f() -> ", "`->` expects its type", "->"),
+        ("const a = for", "`for` expects its loop pattern", "for"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        let span = d.labels[0].span;
+        assert_eq!(d.code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            token,
+            "source: {src}"
+        );
+        assert!(d.message.contains(want), "source: {src}: {}", d.message);
+        assert!(d.message.contains("before the input ends"), "{src}");
+    }
+}
+
+/// A field the dot selected is never a tail, even when it spells a control
+/// keyword: `x.in` completes a statement, so the next line's failure is its
+/// own.
+#[test]
+fn a_field_named_like_a_tail_stays_generic() {
+    for src in [
+        "fn f() -> int {\n  x.in\n  @\n}\n",
+        "fn f() -> int {\n  x.else\n  @\n}\n",
+    ] {
+        let (code, starts, _) = err(src);
+        assert_eq!(code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert_eq!(starts[0], Location { line: 3, col: 3 }, "source: {src}");
+    }
+}
+
+#[test]
 fn trailing_operator_continuation_still_parses() {
     // The continuation spelling the dangling-operator diagnostic notes is
     // legal: an operator may end its line, its operand opening the next.
@@ -1856,6 +1944,67 @@ fn invalid_interpolation_start() {
 fn invalid_escape_reported() {
     let (code, ..) = err("const s = \"a\\q\"\n");
     assert_eq!(code, ErrorCode::InvalidEscape);
+}
+
+/// An escape naming no Unicode scalar value points at the escape itself: the
+/// hex digits inside it are not a separate offense, so the refusal spans
+/// `\u{..}` whole in a string, a char literal, and a byte literal alike.
+#[test]
+fn an_invalid_scalar_escape_spans_the_escape() {
+    for (src, escape) in [
+        ("const s = \"\\u{d800}\"\n", "\\u{d800}"),
+        ("const s = \"\\u{110000}\"\n", "\\u{110000}"),
+        ("const c = '\\u{d800}'\n", "\\u{d800}"),
+        ("const c = '\\u{110000}'\n", "\\u{110000}"),
+        ("const b = b'\\u{d800}'\n", "\\u{d800}"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let span = diags[0].labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            escape,
+            "source: {src}"
+        );
+    }
+}
+
+/// A literal that runs into a line break stopped at the line, not at the
+/// input's end: the primary label says which and the note names the rule,
+/// while the EOF shape keeps its own label.
+#[test]
+fn a_line_break_ends_the_unterminated_literal() {
+    for (src, kind) in [
+        ("const s = \"abc\nconst t = 1\n", "string"),
+        ("const c = 'a\nconst t = 1\n", "character"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::UnterminatedString, "source: {src}");
+        assert_eq!(d.labels[0].label, "line ended here", "source: {src}");
+        // The caret sits on the line break itself, zero width.
+        let span = d.labels[0].span;
+        assert_eq!(
+            usize::try_from(span.start),
+            Ok(src.find('\n').expect("a line break"))
+        );
+        assert_eq!(span.end, span.start);
+        assert!(
+            d.notes
+                .iter()
+                .any(|note| note.contains(&format!("ordinary {kind} literal closes on the line"))),
+            "source: {src}: {:?}",
+            d.notes
+        );
+    }
+    let mut files = Files::new();
+    let src = "const s = \"abc";
+    let f = files.add_source("t.ds", src);
+    let diags = parse(&files, f).expect_err("should fail");
+    assert_eq!(diags[0].labels[0].label, "input ended here");
 }
 
 #[test]

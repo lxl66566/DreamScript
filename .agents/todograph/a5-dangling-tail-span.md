@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [audit, parse, diagnostics, span]
 created_at: 2026-12-02T22:37:30.109290554Z
-updated_at: 2026-12-03T04:14:48Z
+updated_at: 2026-12-04T08:41:36.864270731Z
 ---
 ## Current state (tip e08fe19b)
 
@@ -30,3 +30,13 @@ Detect a control keyword (`while`/`for`/`if`) or same-line binary operator immed
 ## Landed (commit 3c4dabc5)
 
 Fix site: crates/ds-parse/src/lib.rs `dangling_tail` (lib.rs:257), called first in `pest_error`'s ParsingError branch (lib.rs:359). A control keyword (while/for/if/match/in/is) or binary operator ending its line, with only whitespace to the failure, re-mints DS1001 on the tail's own bytes with what the line never supplied; `-`/`-%`/`!` word the message as "its operand". `=>`/`->` never match, comment-internal candidates and candidates with a token between them and the failure stay generic. Pins: parse_suite dangling_control_keyword_names_itself, dangling_binary_operator_names_itself, dangling_word_operators_name_themselves, trailing_operator_continuation_still_parses, dangling_tail_inside_a_line_comment_stays_generic, dangling_tail_with_a_token_between_stays_generic. Landed inside the shared guard-tail commit (the parse_suite/lib.rs hunks interleave and the vocabulary fixture `const a = 1 + =` reseat at parse_suite.rs:1204 rides the same behavior change). ds-parse suite 284 green at the lane tip.
+
+## Landed extension (lane/parseaudit2)
+
+The two remaining families are closed and the class now covers both ends:
+
+- The arrows: a line-final `=>` (match arm or lambda) or `->` (fn, fn type, lambda return) with only whitespace to the failure names itself — "`=>` expects its body after the line break", "`->` expects its type after the line break" — with the per-arrow continuation note. `sp` is why the tail is the arrow: the body or type may open the next line, so a failure there is the arrow's missing half.
+- The input's own end: `const a = 1 +`, `const a =`, `const a = true &&`, `const f = x =>`, `fn f() -> ` and `const a = for` name the tail with "before the input ends" and the label "`X` ends the input" instead of a zero-width end-of-input span. A trailing newline no longer decides which code the shape reports: the line-break and end-of-input branches share the tail table, and the `Continuation` enum makes a new tail class arm both.
+- The field guard: `x.in` / `x.else` after a dot are field reads, never tails (`fn f() -> int {\n  x.in\n  @\n}` stays generic at the `@`).
+
+Pins: parse_suite `dangling_arrows_name_themselves`, `an_end_of_input_tail_names_itself`, `a_field_named_like_a_tail_stays_generic`; the six existing trailing pins still hold and the conformance corpus stays clean.

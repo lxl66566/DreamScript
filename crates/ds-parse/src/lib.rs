@@ -245,16 +245,35 @@ fn let_binding_before(src: &str, pos: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// Where a dangling tail's continuation went missing: the line broke after
+/// it, or the input ended there.
+#[derive(Clone, Copy)]
+enum Continuation {
+    LineBreak,
+    InputEnd,
+}
+
+impl Continuation {
+    /// The tail half's promised place, phrased for a message.
+    fn phrase(self) -> &'static str {
+        match self {
+            Continuation::LineBreak => "after the line break",
+            Continuation::InputEnd => "before the input ends",
+        }
+    }
+}
+
 /// The dangling line-end token one failure position sits past: the control
-/// keyword or operator that ends the last line before `pos`, when only
-/// whitespace separates the two. A control head cannot wrap to the next
+/// keyword, operator, or arrow that ends the last line before `pos`, when
+/// only whitespace separates the two. A control head cannot wrap to the next
 /// line, and an operator's operand continuing over the break must start it,
 /// so a failure at the next line's first token is the dangling tail's own
 /// refusal: the diagnostic names the tail's bytes and what was still
-/// expected, instead of the next line's token and a generic list. A
-/// candidate inside a line comment is not a tail, nor is one with any
-/// other token between it and the failure; `=>` and `->` match no
-/// spelling below, so arrows and return annotations stay generic.
+/// expected, instead of the next line's token and a generic list. The same
+/// holds for the input ending right after the tail, which owes its half just
+/// as plainly. A candidate inside a line comment is not a tail, nor is one
+/// with any other token between it and the failure, nor a field name the dot
+/// selected.
 fn dangling_tail(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
     let bytes = src.as_bytes();
     let mut end = pos.min(src.len());
@@ -263,7 +282,12 @@ fn dangling_tail(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
         crossed_line |= bytes[end - 1] == b'\n';
         end -= 1;
     }
-    if !crossed_line || end == 0 {
+    let continuation = match (crossed_line, pos >= src.len()) {
+        (true, _) => Continuation::LineBreak,
+        (false, true) => Continuation::InputEnd,
+        (false, false) => return None,
+    };
+    if end == 0 {
         return None;
     }
     let ident_ish = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -291,38 +315,71 @@ fn dangling_tail(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
         while start > 0 && ident_ish(bytes[start - 1]) {
             start -= 1;
         }
-        message = match &src[start..end] {
-            "while" => "`while` expects its condition on the same line",
-            "for" => "`for` expects its loop pattern on the same line",
-            "if" => "`if` expects its condition on the same line",
-            "match" => "`match` expects its scrutinee on the same line",
-            "in" => "`in` expects its right operand after the line break",
-            "is" => "`is` expects the tested type after the line break",
-            _ => return None,
+        // `x.in` selects a field: the dot means the word is never a tail.
+        if start > 0 && bytes[start - 1] == b'.' {
+            return None;
         }
-        .to_owned();
+        let word = &src[start..end];
+        let owed = match word {
+            "while" | "if" => "its condition",
+            "for" => "its loop pattern",
+            "match" => "its scrutinee",
+            "in" => "its right operand",
+            "is" => "the tested type",
+            _ => return None,
+        };
+        // The control heads take their half on the same line, the word
+        // operators theirs past the break; at the input's own end both
+        // promises are cut short instead.
+        let place = match (continuation, matches!(word, "in" | "is")) {
+            (Continuation::LineBreak, false) => "on the same line",
+            (Continuation::LineBreak, true) => "after the line break",
+            (Continuation::InputEnd, _) => "before the input ends",
+        };
+        message = format!("`{word}` expects {owed} {place}");
     } else {
         while start > 0 && op_byte(bytes[start - 1]) {
             start -= 1;
         }
         let op = &src[start..end];
-        message = match op {
+        let phrase = continuation.phrase();
+        let (spelled, continues) = match op {
             // Operators whose left side is already written: the right one
             // must follow, over the break if the line ended.
             "+" | "+%" | "*" | "*%" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "<<"
             | ">>" | "&&" | "||" | "&" | "|" | "^" | ".." | "..=" | "=" | "+=" | "-=" | "*="
-            | "/=" | "%=" | "<<=" | ">>=" => {
-                format!("`{op}` expects its right operand after the line break")
-            },
+            | "/=" | "%=" | "<<=" | ">>=" => (
+                format!("`{op}` expects its right operand {phrase}"),
+                "a trailing operator continues onto the next line, which must open with its \
+                 operand",
+            ),
             // Minus and `!` are both the unary prefix and (for `-` and
             // `-%`) the wrapping binary forms, so the operand, not the
             // right operand, is what the break interrupted.
-            "-" | "-%" | "!" => format!("`{op}` expects its operand after the line break"),
+            "-" | "-%" | "!" => (
+                format!("`{op}` expects its operand {phrase}"),
+                "a trailing operator continues onto the next line, which must open with its \
+                 operand",
+            ),
+            // `=>` reaches a lambda or match-arm body and `->` a return
+            // type, both through `sp`: the body or type may open the next
+            // line, so a failure there is the arrow's own missing half.
+            "=>" => (
+                format!("`=>` expects its body {phrase}"),
+                "a trailing `=>` continues onto the next line, which must open with its body",
+            ),
+            "->" => (
+                format!("`->` expects its type {phrase}"),
+                "a trailing `->` continues onto the next line, which must open with its type",
+            ),
             _ => return None,
         };
-        note = Some(
-            "a trailing operator continues onto the next line, which must open with its operand",
-        );
+        message = spelled;
+        // The next line's spelling is what an end-of-input tail never sees.
+        note = match continuation {
+            Continuation::LineBreak => Some(continues),
+            Continuation::InputEnd => None,
+        };
     }
     // The candidate must be real code: a `//` earlier in its line puts it
     // inside a line comment, which no failure past the line belongs to.
@@ -331,9 +388,13 @@ fn dangling_tail(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
         return None;
     }
     let token = &src[start..end];
+    let ends = match continuation {
+        Continuation::LineBreak => "ends the line",
+        Continuation::InputEnd => "ends the input",
+    };
     let mut diagnostic = Diagnostic::error(ErrorCode::UnexpectedToken, message).with_primary(
         Span::from_offsets(file, start, end),
-        format!("`{token}` ends the line"),
+        format!("`{token}` {ends}"),
     );
     if let Some(note) = note {
         diagnostic = diagnostic.with_note(note);

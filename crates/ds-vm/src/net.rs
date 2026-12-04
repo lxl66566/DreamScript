@@ -176,6 +176,73 @@ pub(crate) enum NetAttempt<T> {
     Park,
 }
 
+/// What one OS call's failure says about its attempt: the call carried nothing
+/// yet (`WouldBlock`), a host signal cut the syscall before it moved anything
+/// (`Interrupted`), or the attempt's own failure. Neither of the first two is
+/// the call's answer: a non-blocking attempt stands across a signal exactly as
+/// it stands across a would-block, and a blocking call retries it (std's
+/// `write_all`/`read_exact` retry the same errno).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttemptSide {
+    /// The call carried nothing yet: the wait re-arms on its
+    /// level-triggered readiness, while a blocking socket's would-block is
+    /// its configured timeout expiring.
+    WouldBlock,
+    /// A host signal cut the syscall with no bytes moved and no socket state
+    /// changed.
+    Interrupted,
+    /// The attempt's own failure.
+    Failed,
+}
+
+impl AttemptSide {
+    /// Whether a parked wait stands on this side (its readiness reports
+    /// again, and a signal moved nothing).
+    #[must_use]
+    pub(crate) fn stands(self) -> bool {
+        matches!(self, Self::WouldBlock | Self::Interrupted)
+    }
+}
+
+/// The side of one OS call's failure.
+#[must_use]
+pub(crate) fn attempt_side(err: &io::Error) -> AttemptSide {
+    match err.kind() {
+        ErrorKind::WouldBlock => AttemptSide::WouldBlock,
+        ErrorKind::Interrupted => AttemptSide::Interrupted,
+        _ => AttemptSide::Failed,
+    }
+}
+
+// The test lever for a host signal: no portable call delivers one at a chosen
+// point in a syscall, so a test arms a count and each OS call the natives make
+// answers the synthesized `Interrupted` in place of its syscall.
+#[cfg(test)]
+thread_local! {
+    /// The interrupts still armed on this thread.
+    static ARMED_INTERRUPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Arms `count` synthesized interrupts on this thread (see [`os_call`]).
+#[cfg(test)]
+pub(crate) fn inject_interrupts(count: usize) {
+    ARMED_INTERRUPTS.with(|armed| armed.set(count));
+}
+
+/// One OS call, the test lever in front: an armed synthesized interrupt answers
+/// in place of the syscall.
+pub(crate) fn os_call<T>(call: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(test)]
+    {
+        let armed = ARMED_INTERRUPTS.with(std::cell::Cell::get);
+        if armed > 0 {
+            ARMED_INTERRUPTS.with(|left| left.set(armed - 1));
+            return Err(io::Error::from(ErrorKind::Interrupted));
+        }
+    }
+    call()
+}
+
 /// One started connect's outcome: the attempt that ran to an immediate
 /// completion (loopback often connects at once), or the row that stands
 /// in progress — the park's registration key.
@@ -371,9 +438,11 @@ impl Listeners {
             return NetAttempt::Done(Err(unknown_listener(lid)));
         };
         let _ = listener.set_nonblocking(true);
-        match listener.accept() {
+        match os_call(|| listener.accept()) {
             Ok((stream, _)) => NetAttempt::Done(Ok(stream)),
-            Err(err) if err.kind() == ErrorKind::WouldBlock => NetAttempt::Park,
+            // a would-block is the readiness the wait re-arms on, and a host
+            // signal moved nothing: neither is the attempt's answer
+            Err(err) if attempt_side(&err).stands() => NetAttempt::Park,
             Err(err) => NetAttempt::Done(Err(normalize(err, timeout))),
         }
     }
@@ -382,7 +451,8 @@ impl Listeners {
     /// the non-blocking socket polls to the configured deadline — the same bound every blocking net
     /// wait keeps, polled rather than waited because that is the only portable shape. The host's
     /// stop flag answers between rounds: a stopped drive answers the `Interrupted` marker the
-    /// accept rows map to the shutdown trap, never a net failure span.
+    /// accept rows map to the shutdown trap, never a net failure span. A signal cutting the accept
+    /// polls again like the would-block it is not: the attempt took nothing.
     pub(crate) fn accept(&mut self, lid: i64) -> io::Result<TcpStream> {
         let timeout = self.timeout;
         let stopped = self.stop.clone();
@@ -393,7 +463,7 @@ impl Listeners {
             if stopped.load(Ordering::Relaxed) {
                 return Err(io::Error::new(ErrorKind::Interrupted, "host shutdown"));
             }
-            match listener.accept() {
+            match os_call(|| listener.accept()) {
                 Ok((stream, _)) => {
                     // Windows hands the accepted socket the listener's
                     // non-blocking mode, so the blocking callers receive
@@ -401,7 +471,7 @@ impl Listeners {
                     let _ = stream.set_nonblocking(false);
                     return Ok(stream);
                 },
-                Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                Err(err) if attempt_side(&err).stands() => {
                     if std::time::Instant::now() >= deadline {
                         return Err(io::Error::new(
                             ErrorKind::TimedOut,
@@ -665,7 +735,7 @@ where
     let mut response = Vec::new();
     loop {
         let mut chunk = [0; HTTP_CHUNK];
-        match stream.read(&mut chunk) {
+        match os_call(|| stream.read(&mut chunk)) {
             Ok(0) => break,
             Ok(n) => {
                 response.extend_from_slice(&chunk[..n]);
@@ -673,6 +743,8 @@ where
                     return Err(io::Error::other("response exceeds the 1 MiB cap"));
                 }
             },
+            // a signal took no bytes from the socket: the read retries
+            Err(err) if attempt_side(&err) == AttemptSide::Interrupted => {},
             Err(err) => return Err(normalize(err, timeout)),
         }
     }
@@ -1961,5 +2033,230 @@ mod tests {
             (tag, heaps.str_at(word).expect("the text reads")),
             (PLATFORM_IO_OK, "hello")
         );
+    }
+
+    /// The errno sides: a would-block and a host signal are the attempt
+    /// standing, every other errno the failure it is — and a signal names no
+    /// peer event, so no net class answers it.
+    #[test]
+    fn the_errno_sides_name_the_attempt() {
+        assert_eq!(
+            attempt_side(&io::Error::from(ErrorKind::WouldBlock)),
+            AttemptSide::WouldBlock
+        );
+        assert_eq!(
+            attempt_side(&io::Error::from(ErrorKind::Interrupted)),
+            AttemptSide::Interrupted
+        );
+        assert_eq!(
+            attempt_side(&io::Error::from(ErrorKind::ConnectionReset)),
+            AttemptSide::Failed
+        );
+        assert!(AttemptSide::WouldBlock.stands());
+        assert!(AttemptSide::Interrupted.stands());
+        assert!(!AttemptSide::Failed.stands());
+        assert_eq!(
+            NetClass::of(&io::Error::from(ErrorKind::Interrupted)),
+            NetClass::Other,
+            "a host signal is never rendered as a class"
+        );
+    }
+
+    /// The connect probe's errno sides: the socket's own state names the
+    /// attempt, and a host signal keeps it pending rather than refusing a
+    /// connection the kernel still completes.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_connect_errno_sides_name_the_attempt() {
+        use raw::raw_sock::{ConnectState, EALREADY, EINPROGRESS, EISCONN, connect_state};
+        let side = |errno: i32| connect_state(&io::Error::from_raw_os_error(errno));
+        assert_eq!(side(EISCONN), ConnectState::Connected);
+        assert_eq!(side(EINPROGRESS), ConnectState::Pending);
+        assert_eq!(side(EALREADY), ConnectState::Pending);
+        assert_eq!(
+            connect_state(&io::Error::from(ErrorKind::Interrupted)),
+            ConnectState::Pending,
+            "a signal interrupted the call, not the attempt"
+        );
+        assert_eq!(
+            connect_state(&io::Error::from(ErrorKind::ConnectionRefused)),
+            ConnectState::Failed
+        );
+    }
+
+    /// A host signal is not the accept's answer on either door: the parked twin
+    /// re-arms its wait and the blocking twin polls again, and the connection
+    /// the kernel queued lands on the retry — never a failure span, never a
+    /// lost socket. The lever synthesizes the errno; no signal is delivered.
+    #[test]
+    fn an_interrupted_accept_keeps_the_queued_connection() {
+        let mut listeners = Listeners::default();
+        listeners.enable_parking();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        let lid = listeners.register(listener);
+        let _client = TcpStream::connect(addr).expect("the backlog takes the connect");
+        inject_interrupts(1);
+        match listeners.try_accept(lid) {
+            NetAttempt::Park => {},
+            other @ NetAttempt::Done(_) => {
+                panic!("a signal on the parked accept stands the wait: {other:?}")
+            },
+        }
+        match listeners.try_accept(lid) {
+            NetAttempt::Done(Ok(_accepted)) => {},
+            other @ (NetAttempt::Park | NetAttempt::Done(Err(_))) => {
+                panic!("the queued connection lands on the retry: {other:?}")
+            },
+        }
+        // the blocking twin: the signal cut the accept, the next round takes
+        // the queued connection
+        let mut blocked = Listeners::default();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        let lid = blocked.register(listener);
+        let _client = TcpStream::connect(addr).expect("the backlog takes the connect");
+        inject_interrupts(1);
+        let accepted = blocked
+            .accept(lid)
+            .expect("the retry accepts the queued connection");
+        assert!(accepted.peer_addr().is_ok(), "the accepted socket stands");
+    }
+
+    /// A host signal is not the data attempt's answer either: the parked write
+    /// keeps its whole payload (the signal moved no bytes) and the parked read
+    /// re-arms, while the blocking read retries and takes the bytes the signal
+    /// never consumed.
+    #[test]
+    fn an_interrupted_data_attempt_keeps_the_wait_standing() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        let mut client = TcpStream::connect(addr).expect("the backlog takes the connect");
+        let (server, _) = listener.accept().expect("the peer accepts");
+        let mut conns = Connections::default();
+        conns.enable_parking();
+        let conn = conns.register(server);
+        let mut pending = b"ping".to_vec();
+        inject_interrupts(1);
+        match conns.try_send(conn, &mut pending) {
+            NetAttempt::Park => {},
+            other @ NetAttempt::Done(_) => {
+                panic!("a signal on the parked send stands the wait: {other:?}")
+            },
+        }
+        assert_eq!(pending, b"ping", "the signal sent no bytes");
+        match conns.try_send(conn, &mut pending) {
+            NetAttempt::Done(Ok(())) => {},
+            other @ (NetAttempt::Park | NetAttempt::Done(Err(_))) => {
+                panic!("the retry sends the payload: {other:?}")
+            },
+        }
+        assert!(pending.is_empty(), "the retry drains the payload");
+        let mut got = [0; 4];
+        client
+            .read_exact(&mut got)
+            .expect("the peer reads the one payload");
+        assert_eq!(&got, b"ping");
+        inject_interrupts(1);
+        match conns.try_recv(conn, 16) {
+            NetAttempt::Park => {},
+            other @ NetAttempt::Done(_) => {
+                panic!("a signal on the parked read stands the wait: {other:?}")
+            },
+        }
+        // the blocking twin retries the read and takes the bytes
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        let mut client = TcpStream::connect(addr).expect("the backlog takes the connect");
+        let (server, _) = listener.accept().expect("the peer accepts");
+        let mut blocked = Connections::default();
+        let server = blocked.bounded(server).expect("the configured timeouts");
+        let conn = blocked.register(server);
+        client.write_all(b"pong").expect("the peer writes");
+        inject_interrupts(1);
+        assert_eq!(
+            blocked.recv(conn, 16).expect("the retry reads"),
+            b"pong",
+            "the signal consumed nothing"
+        );
+    }
+
+    /// A signal inside the blocking exchange's read retries the read: the
+    /// response the server sends still parses.
+    #[test]
+    fn an_interrupted_exchange_read_retries() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("the exchange connects");
+            // the request drains first: a close with it unread answers the
+            // peer's read a reset instead of the response
+            let mut request = [0; 18];
+            sock.read_exact(&mut request)
+                .expect("the server reads the request");
+            assert_eq!(&request, b"GET / HTTP/1.0\r\n\r\n");
+            sock.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\nbody")
+                .expect("the server sends its response");
+        });
+        let mut client = TcpStream::connect(addr).expect("loopback connect");
+        inject_interrupts(1);
+        let resp = exchange(&mut client, "GET / HTTP/1.0\r\n\r\n", NET_TIMEOUT)
+            .expect("the retried read takes the response");
+        server.join().expect("the server thread ends");
+        assert_eq!(resp.body, "body");
+    }
+
+    /// The staged connect's row across a signal: the start's refusal would
+    /// abandon the socket it opened, and the probe's would close a connection
+    /// the kernel is still completing — both keep the row and let the next
+    /// probe read it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_connect_row_stands_across_a_signal() {
+        let mut conns = Connections::default();
+        conns.enable_parking();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        inject_interrupts(1);
+        let row = match conns.start_connect(&addr.ip().to_string(), addr.port()) {
+            NetConnectStart::Pending(row) => row,
+            other @ NetConnectStart::Done(_) => {
+                panic!("a signal on the start stands the attempt: {other:?}")
+            },
+        };
+        assert!(
+            conns.raw_connect_handle(row).is_some(),
+            "the attempt's socket stays with the row"
+        );
+        inject_interrupts(1);
+        match conns.connect_wake(row) {
+            ConnectWake::Pending { watch } => {
+                assert_eq!(watch, crate::reactor::Direction::Write);
+            },
+            other @ ConnectWake::Done(_) => {
+                panic!("a signal on the probe keeps the row: {other:?}")
+            },
+        }
+        assert!(
+            conns.raw_connect_handle(row).is_some(),
+            "the probe did not abandon the connecting socket"
+        );
+        // the next probe reads the live attempt (the test's own bounded poll)
+        let mut answered = None;
+        for _ in 0..500 {
+            match conns.connect_wake(row) {
+                ConnectWake::Pending { .. } => std::thread::sleep(Duration::from_millis(1)),
+                wake @ ConnectWake::Done(_) => {
+                    answered = Some(wake);
+                    break;
+                },
+            }
+        }
+        match answered.expect("the loopback connect completes") {
+            ConnectWake::Done(Ok(registered)) => assert_eq!(registered, row),
+            other => panic!("the connect answers its own row: {other:?}"),
+        }
+        conns.close(row);
+        drop(listener);
     }
 }

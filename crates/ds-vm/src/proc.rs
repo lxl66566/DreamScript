@@ -668,9 +668,10 @@ impl Drop for Procs {
 /// rows instead); off-Linux the read is the wait twin's switchable
 /// polling, so a quiet child pins the calling thread for at most
 /// one poll interval and a flipped stop flag cuts the wait with the
-/// `Interrupted` marker the caller maps to the shutdown trap. An
-/// empty answer keeps its meaning on every platform: the pipe's
-/// orderly end.
+/// `Interrupted` marker the caller maps to the shutdown trap. A host
+/// signal is no answer on either shape: it took no bytes, so the read
+/// retries. An empty answer keeps its meaning on every platform: the
+/// pipe's orderly end.
 #[cfg(target_os = "linux")]
 fn pipe_read<R: Read>(
     reader: &mut R,
@@ -678,12 +679,18 @@ fn pipe_read<R: Read>(
     _stopped: &AtomicBool,
 ) -> std::io::Result<Vec<u8>> {
     let mut buf = vec![0; max];
-    match reader.read(&mut buf) {
-        Ok(n) => {
-            buf.truncate(n);
-            Ok(buf)
-        },
-        Err(err) => Err(err),
+    loop {
+        match reader.read(&mut buf) {
+            Ok(n) => {
+                buf.truncate(n);
+                return Ok(buf);
+            },
+            // a host signal cut the read before it took anything: the read
+            // retries, since the shutdown marker is the stop flag's alone
+            Err(err) if crate::net::attempt_side(&err) == crate::net::AttemptSide::Interrupted => {
+            },
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -712,6 +719,9 @@ fn pipe_read<R: Read + std::os::fd::AsRawFd>(
                     return Err(std::io::Error::new(ErrorKind::Interrupted, "host shutdown"));
                 }
                 std::thread::sleep(PROC_WAIT_POLL);
+            },
+            // a host signal cut the read before it took anything: retry
+            Err(err) if crate::net::attempt_side(&err) == crate::net::AttemptSide::Interrupted => {
             },
             Err(err) => return Err(err),
         }
@@ -742,7 +752,15 @@ fn pipe_read<R: Read + std::os::windows::io::AsRawHandle>(
             std::thread::sleep(PROC_WAIT_POLL);
             continue;
         }
-        let n = reader.read(&mut buf)?;
+        let n = match reader.read(&mut buf) {
+            Ok(n) => n,
+            // a host signal cut the read before it took anything: retry the
+            // cycle, the peek answering the same availability
+            Err(err) if crate::net::attempt_side(&err) == crate::net::AttemptSide::Interrupted => {
+                continue;
+            },
+            Err(err) => return Err(err),
+        };
         buf.truncate(n);
         return Ok(buf);
     }
@@ -1133,6 +1151,38 @@ mod tests {
         fiber::{FIBER_ROOT, Fiber},
         object::Objects,
     };
+
+    /// A host signal on the child pipe's read is no answer: the read retries
+    /// and the bytes the child wrote still land (an `io_err` span here would
+    /// read as the child's failure). The fixture synthesizes the errno, so no
+    /// signal reaches the process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_interrupted_pipe_read_retries() {
+        /// One synthesized interrupt, then the payload.
+        struct CutOnce {
+            cut: bool,
+            payload: &'static [u8],
+        }
+        impl Read for CutOnce {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.cut {
+                    self.cut = true;
+                    return Err(std::io::Error::from(ErrorKind::Interrupted));
+                }
+                let n = self.payload.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.payload[..n]);
+                self.payload = &self.payload[n..];
+                Ok(n)
+            }
+        }
+        let mut pipe = CutOnce {
+            cut: false,
+            payload: b"pong",
+        };
+        let read = pipe_read(&mut pipe, 16, &AtomicBool::new(false)).expect("the retry reads");
+        assert_eq!(read, b"pong");
+    }
 
     /// `args()` answers the sink's staged arguments as a list of
     /// strings, empty when the host staged nothing.

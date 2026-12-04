@@ -256,7 +256,7 @@ fn dispatch(
     match frames.top() {
         Some(Frame::Str(open)) => match b[i] {
             b'\n' => {
-                diags.push(unterminated_string(file, open, i as u32, None));
+                diags.push(line_stop(file, Kind::String, open, i));
                 frames.pop();
             },
             b'\r' if at(1) != b'\n' => {
@@ -310,14 +310,7 @@ fn dispatch(
         },
         Some(Frame::Char(open)) => match b[i] {
             b'\n' => {
-                diags.push(
-                    Diagnostic::error(
-                        ErrorCode::UnterminatedString,
-                        "unterminated character literal",
-                    )
-                    .with_primary(Span::new(file, i as u32, i as u32 + 1), "line ended")
-                    .with_secondary(Span::new(file, open, open + 1), "literal starts here"),
-                );
+                diags.push(line_stop(file, Kind::Character, open, i));
                 frames.pop();
             },
             b'\\' => {
@@ -623,16 +616,9 @@ fn report_unclosed(file: FileId, src: &str, stack: &[Frame], diags: &mut Vec<Dia
     {
         match *frame {
             Frame::Str(open) | Frame::Raw(_, open) => {
-                diags.push(unterminated_string(file, open, eof, None));
+                diags.push(input_stop(file, Kind::String, open, eof, None));
             },
-            Frame::Char(open) => diags.push(
-                Diagnostic::error(
-                    ErrorCode::UnterminatedString,
-                    "unterminated character literal",
-                )
-                .with_primary(Span::new(file, eof, eof), "end of input")
-                .with_secondary(Span::new(file, open, open + 1), "literal starts here"),
-            ),
+            Frame::Char(open) => diags.push(input_stop(file, Kind::Character, open, eof, None)),
             Frame::BlockComment => diags.push(
                 Diagnostic::error(ErrorCode::UnexpectedEof, "unterminated block comment")
                     .with_primary(Span::new(file, eof, eof), "end of input"),
@@ -646,7 +632,13 @@ fn report_unclosed(file: FileId, src: &str, stack: &[Frame], diags: &mut Vec<Dia
                         _ => None,
                     })
                     .unwrap_or(hole_open);
-                diags.push(unterminated_string(file, str_open, eof, Some(hole_open)));
+                diags.push(input_stop(
+                    file,
+                    Kind::String,
+                    str_open,
+                    eof,
+                    Some(hole_open),
+                ));
             },
             Frame::Open(..) | Frame::LineComment => {},
         }
@@ -700,10 +692,70 @@ fn closing_of(open: char) -> char {
     }
 }
 
-fn unterminated_string(file: FileId, open: u32, end: u32, hole: Option<u32>) -> Diagnostic {
-    let mut d = Diagnostic::error(ErrorCode::UnterminatedString, "string literal never closed")
-        .with_primary(Span::new(file, end, end), "input ended here")
-        .with_secondary(Span::new(file, open, open + 1), "string starts here");
+/// The literal class an unterminated frame belongs to; the message and the
+/// opener's label spell it.
+#[derive(Clone, Copy)]
+enum Kind {
+    String,
+    Character,
+}
+
+impl Kind {
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::String => "string",
+            Kind::Character => "character",
+        }
+    }
+}
+
+/// Where an unterminated literal's scan stopped. An ordinary string or char
+/// literal closes on its own line, so a `\n` is a refusal the literal
+/// carries, while EOF only needs the opener named.
+#[derive(Clone, Copy)]
+enum Stop {
+    /// The newline byte that ended the literal's line.
+    Line(u32),
+    /// The end of the input.
+    Input(u32),
+}
+
+/// The line break that ended an unterminated literal's line.
+fn line_stop(file: FileId, kind: Kind, open: u32, at: usize) -> Diagnostic {
+    unterminated_literal(file, kind, open, Stop::Line(at as u32), None)
+}
+
+/// The end of the input that ended an unterminated literal's scan.
+fn input_stop(file: FileId, kind: Kind, open: u32, eof: u32, hole: Option<u32>) -> Diagnostic {
+    unterminated_literal(file, kind, open, Stop::Input(eof), hole)
+}
+
+fn unterminated_literal(
+    file: FileId,
+    kind: Kind,
+    open: u32,
+    stop: Stop,
+    hole: Option<u32>,
+) -> Diagnostic {
+    let noun = kind.noun();
+    let (end, where_it_ended) = match stop {
+        Stop::Line(at) => (at, "line ended here"),
+        Stop::Input(at) => (at, "input ended here"),
+    };
+    let mut d = Diagnostic::error(
+        ErrorCode::UnterminatedString,
+        format!("{noun} literal never closed"),
+    )
+    .with_primary(Span::new(file, end, end), where_it_ended)
+    .with_secondary(
+        Span::new(file, open, open + 1),
+        format!("{noun} starts here"),
+    );
+    if matches!(stop, Stop::Line(_)) {
+        d = d.with_note(format!(
+            "an ordinary {noun} literal closes on the line it opens"
+        ));
+    }
     if let Some(hole_open) = hole {
         d = d
             .with_secondary(
