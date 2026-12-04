@@ -173,6 +173,79 @@ fn a_fixture_pins_the_case_doc_slots() {
     );
 }
 
+/// A fixture tag pins the payload field doc slots: the parse layer
+/// attaches no slot under a tag's payload fields, so the dumper recovers
+/// each run from the item's deep trivia by the enum case recovery's own
+/// rule — one member line per documented field, under the field's name —
+/// and a tag with none renders no member lines. The whole dump is pinned
+/// byte-exact: the tags family alone, entries sorted by name, each doc
+/// run above its fence, the folded payload spelling, and a plain `//`
+/// run above a field staying out.
+#[test]
+fn a_fixture_pins_the_tag_payload_doc_slots() {
+    let dir = support::guarded_dir("ds-cli-doc-fixture-");
+    let path = dir.join("tag.ds");
+    fs::write(
+        &path,
+        concat!(
+            "/// The boxed tag.\n",
+            "pub tag boxed {\n",
+            "  // maintainer note\n",
+            "  /// The payload error.\n",
+            "  e: int,\n",
+            "  // a plain run above msg\n",
+            "  msg: string,\n",
+            "}\n",
+            "\n",
+            "pub tag pair {\n",
+            "  /// The left field.\n",
+            "  left: int,\n",
+            "  /// The right field.\n",
+            "  right: string,\n",
+            "}\n",
+            "\n",
+            "pub tag tuple_payload(int, string)\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds_doc(&[&path.to_string_lossy()]);
+    assert_eq!(
+        out,
+        concat!(
+            "## Surface\n",
+            "\n",
+            "### Tags\n",
+            "\n",
+            "#### `boxed`\n",
+            "\n",
+            "The boxed tag.\n",
+            "\n",
+            "```ds\n",
+            "pub tag boxed { e: int, msg: string }\n",
+            "```\n",
+            "\n",
+            "- `e`: The payload error.\n",
+            "\n",
+            "#### `pair`\n",
+            "\n",
+            "```ds\n",
+            "pub tag pair { left: int, right: string }\n",
+            "```\n",
+            "\n",
+            "- `left`: The left field.\n",
+            "\n",
+            "- `right`: The right field.\n",
+            "\n",
+            "#### `tuple_payload`\n",
+            "\n",
+            "```ds\n",
+            "pub tag tuple_payload(int, string)\n",
+            "```\n",
+        ),
+        "the tag payload slots render in field order under the field name"
+    );
+}
+
 /// A fixture file pins the dump's shape: the fixed family order over
 /// source order, entries sorted inside a family, the `///` doc run
 /// attached to the entry, and the private declarations out.

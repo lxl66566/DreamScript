@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      # No toolchain: both guards are stdlib-only Python. The GC's self-test
+      # No toolchain: every guard is stdlib-only Python. The GC's self-test
       # covers a fabricated target tree (selection, apply, links, profiles).
       - run: python3 tools/test_gc_targets.py
       # A code comment states current behavior, so no comment may cite a doc
@@ -62,6 +62,12 @@ jobs:
       # item, and names each code no surface exercises.
       - run: python3 tools/check_error_code_coverage.py --self-test
       - run: python3 tools/check_error_code_coverage.py
+      # The tagged tree is the one tree no leg builds before the tag, so this
+      # gate reads the release path instead: one version across its sources,
+      # the workflow's trigger, scope, packaged binary, feature, packed files,
+      # and target-to-runner pairing, and an order a crates.io publish admits.
+      - run: python3 tools/check_release.py --self-test
+      - run: python3 tools/check_release.py
 
   test:
     strategy:

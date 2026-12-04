@@ -8,8 +8,27 @@ on:
 permissions:
   contents: write
 
+# A re-pushed tag queues behind the run already creating its release instead of
+# cancelling it mid-upload.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # The tag must name the version the tree states before the target matrix (most
+  # of it cross-compiled) runs: a mis-tagged push otherwise ships archives no
+  # version row matches.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/check_release.py --tag "$GITHUB_REF_NAME"
+
   release:
+    needs: verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:

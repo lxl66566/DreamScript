@@ -1,14 +1,14 @@
 //! The `ds doc` subcommand: the deterministic surface dumper. Bare `ds
 //! doc` renders the toolchain's own reference — the language's ambient
 //! core and the `@std` package's own declarations, every `pub` face and
-//! every impl with its `///` doc run rendered, an enum's own cases
-//! included. `ds doc TARGET` renders one .ds file or package root the
-//! same way, and `ds doc --errors` renders the error-code table straight
-//! off the diagnostic registry. The output is sorted, timestamp-free,
-//! and newline-stable, so the checked-in documents
-//! (`docs/en/reference.md`, `docs/en/errors.md`) are the dumper's own
-//! bytes and the drift tests fail when the surface or the registry moves
-//! without regenerating them.
+//! every impl with its `///` doc run rendered, an enum's own cases and
+//! a tag's payload fields included. `ds doc TARGET` renders one .ds file
+//! or package root the same way, and `ds doc --errors` renders the
+//! error-code table straight off the diagnostic registry. The output is
+//! sorted, timestamp-free, and newline-stable, so the checked-in
+//! documents (`docs/en/reference.md`, `docs/en/errors.md`) are the
+//! dumper's own bytes and the drift tests fail when the surface or the
+//! registry moves without regenerating them.
 
 use std::{
     fs,
@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Args;
 use ds_diag::{ErrorClass, ErrorCode, Files};
-use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, Trivia, TriviaKind, Vis};
+use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, Trivia, Vis};
 
 /// The `ds doc` surface: an optional target, an `--errors` switch.
 #[derive(Debug, Args)]
@@ -244,15 +244,16 @@ fn collect_source(out: &mut Vec<Entry>, name: &str, source: &str) -> Result<()> 
     let file = files.add_source(name.to_owned(), source);
     let ast = ds_parse::parse(&files, file)
         .map_err(|diags| crate::package::rendered_refusal(&diags, &files))?;
-    collect(out, source, &ast);
+    collect(out, source, &ds_diag::line_starts_of(source), &ast);
     Ok(())
 }
 
 /// Every pub face (and every impl) of one parse tree, appended in source
 /// order; the caller sorts. Imports and the platform declaration stay
 /// out (module plumbing, not surface), and non-pub declarations stay out
-/// exactly as the `.dsi` tier's gate keeps them.
-fn collect(out: &mut Vec<Entry>, src: &str, ast: &Ast) {
+/// exactly as the `.dsi` tier's gate keeps them. `line_starts` is the
+/// member's own line table, the doc-run recovery's adjacency unit.
+fn collect(out: &mut Vec<Entry>, src: &str, line_starts: &[u32], ast: &Ast) {
     for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
         let doc = doc_lines(src, &item.doc);
         let mut face = String::new();
@@ -272,7 +273,7 @@ fn collect(out: &mut Vec<Entry>, src: &str, ast: &Ast) {
             kind => {
                 ds_fmt::signature::item(&mut face, src, item);
                 let (family, label) = classify(kind);
-                let members = member_docs(src, &item.trailing_trivia, kind);
+                let members = member_docs(src, line_starts, &item.trailing_trivia, kind);
                 out.push(Entry {
                     family,
                     label,
@@ -321,18 +322,24 @@ fn doc_lines(src: &str, doc: &[Trivia]) -> Vec<String> {
 }
 
 /// The member doc slots one gated declaration renders under its face: a
-/// struct's fields, and an enum's cases with the doc a case's payload
-/// fields carry on their own. Each entry is spelled `(label, lines)`;
-/// the label names the member the doc belongs to — the field's name, an
-/// enum's bare case name, or `case.field` for a payload field's own run.
-/// The parse layer gives case names no doc slot (a bare or tuple case's
-/// run stays plain deep trivia, and a struct-payload case's run attaches
-/// to its payload fields), so the enum arm recovers each case's run from
-/// the deep trivia itself and keeps the recovered trivia out of the
-/// field slots: the run above a case renders under the case name alone,
+/// struct's fields, an enum's cases with the doc a case's payload fields
+/// carry on their own, and a tag's struct-payload fields. Each entry is
+/// spelled `(label, lines)`; the label names the member the doc belongs
+/// to — the field's name, an enum's bare case name, or `case.field` for
+/// a payload field's own run. The parse layer gives case names and tag
+/// payload fields no doc slot (their runs stay plain deep trivia, and a
+/// struct-payload case's run attaches to its payload fields), so both
+/// arms recover the run from the item's deep trivia through the parse
+/// layer's own query and keep the recovered trivia out of the field
+/// slots: the run above a case renders under the case name alone,
 /// wherever the payload shape put its parse-layer slot. A plain `//` run
 /// above any member never renders.
-fn member_docs(src: &str, deep: &[Trivia], kind: &ItemKind) -> Vec<(String, Vec<String>)> {
+fn member_docs(
+    src: &str,
+    line_starts: &[u32],
+    deep: &[Trivia],
+    kind: &ItemKind,
+) -> Vec<(String, Vec<String>)> {
     let run = |f: &ds_parse::FieldDecl| -> Option<Vec<String>> {
         let lines: Vec<String> = f
             .doc
@@ -341,6 +348,8 @@ fn member_docs(src: &str, deep: &[Trivia], kind: &ItemKind) -> Vec<(String, Vec<
             .collect();
         (!lines.is_empty()).then_some(lines)
     };
+    let recovered =
+        |start: u32| -> Vec<Trivia> { ds_parse::doc::run_above(src, line_starts, deep, start, 0) };
     match kind {
         ItemKind::Struct(s) => s
             .members
@@ -353,7 +362,7 @@ fn member_docs(src: &str, deep: &[Trivia], kind: &ItemKind) -> Vec<(String, Vec<
         ItemKind::Enum(e) => {
             let mut out = Vec::new();
             for case in &e.cases {
-                let case_doc = case_doc_run(src, deep, case.span.start);
+                let case_doc = recovered(case.span.start);
                 let claimed = |t: &Trivia| case_doc.iter().any(|c| c.span == t.span);
                 let lines: Vec<String> = case_doc
                     .iter()
@@ -378,62 +387,22 @@ fn member_docs(src: &str, deep: &[Trivia], kind: &ItemKind) -> Vec<(String, Vec<
             }
             out
         },
-        // Tags carry struct payloads too, but the parse layer attaches
-        // no doc slot under a tag's payload fields; an impl face renders
-        // member signatures only. Both stay empty here.
+        ItemKind::Tag(t) => match &t.payload {
+            EnumPayload::Struct(fields) => fields
+                .iter()
+                .filter_map(|f| {
+                    let lines: Vec<String> = recovered(f.span.start)
+                        .iter()
+                        .map(|t| ds_parse::doc_body(src, t).to_owned())
+                        .collect();
+                    (!lines.is_empty()).then_some((f.name.name.clone(), lines))
+                })
+                .collect(),
+            EnumPayload::None | EnumPayload::Tuple(_) => Vec::new(),
+        },
+        // An impl face renders member signatures only.
         _ => Vec::new(),
     }
-}
-
-/// The `///` run one enum case recovers from the item's deep trivia: the
-/// contiguous own-line `///` lines ending directly above the case's
-/// first token — the parse layer's own member-doc rule, which gives the
-/// case's run no slot to land in. A struct payload's field slots claim
-/// the same trivia whenever the run sits on the case's line adjacency,
-/// so the caller filters the recovered spans back out of the field
-/// slots; the run renders once, under its case.
-fn case_doc_run(src: &str, deep: &[Trivia], case_start: u32) -> Vec<Trivia> {
-    // The pool holds only the trivia ending before the case; comments
-    // below it own nothing below them.
-    let above = deep.partition_point(|t| t.span.end <= case_start);
-    let mut run = Vec::new();
-    let mut below = line_of(src, case_start);
-    for t in deep[..above].iter().rev() {
-        if !is_doc_line(src, t) || !starts_own_line(src, t) || line_of(src, t.span.end) + 1 != below
-        {
-            break;
-        }
-        run.push(*t);
-        below = line_of(src, t.span.end);
-    }
-    run.reverse();
-    run
-}
-
-/// Whether a trivia is a doc line: `///` followed by the line's end or a
-/// non-slash, the parse layer's spelling, so the recovery claims exactly
-/// the runs the parse layer's slots would.
-fn is_doc_line(src: &str, t: &Trivia) -> bool {
-    t.kind == TriviaKind::Line && {
-        let text = &src[t.span.start as usize..];
-        text.starts_with("///") && !text[3..].starts_with('/')
-    }
-}
-
-/// Whether a trivia is the first non-whitespace text of its source line.
-fn starts_own_line(src: &str, t: &Trivia) -> bool {
-    let line_start = src[..t.span.start as usize]
-        .rfind('\n')
-        .map_or(0, |i| i + 1);
-    src[line_start..t.span.start as usize].trim().is_empty()
-}
-
-/// The 1-based source line an offset sits on: the case recovery counts
-/// line adjacency the way the parse layer's line-start table does.
-fn line_of(src: &str, off: u32) -> u32 {
-    #[allow(clippy::cast_possible_truncation)]
-    let line = src[..off as usize].bytes().filter(|b| *b == b'\n').count() as u32;
-    line + 1
 }
 
 /// One sorted entry list's markdown: a section title, a `###` heading per

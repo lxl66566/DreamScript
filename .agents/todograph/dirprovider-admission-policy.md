@@ -5,9 +5,8 @@ status: open
 priority: 2
 type: decision
 tags: [M7, pkg]
-assignee: lane-dirprovider
 created_at: 2026-12-04T11:19:42.18896293Z
-updated_at: 2026-12-04T11:19:42.18896293Z
+updated_at: 2026-12-04T11:20:13.64876698Z
 ---
 Audit of `crates/ds-pkg/src/dir.rs` at HEAD (lane dirprovider). The root and member refusal classes landed in the same commit: a root that stats as something other than a directory answers `DirError::NotDirectory`, a root the platform will not stat answers `DirError::Read`, a directory without `ds.pkg` answers `DirError::MissingManifest`, and a member outside UTF-8 answers `DirError::MemberText` naming the member (no bundle frames what no compile reads, so a path dep never keys a store row nothing serves). The remaining calls are admission policy the walk does not decide today.
 
