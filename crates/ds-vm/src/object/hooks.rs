@@ -153,3 +153,54 @@ pub(crate) struct ChanFire {
     /// and releases only the filtered held counts.
     pub(crate) collected: bool,
 }
+
+/// A fire's held span loses the words a collector pass frees in the same
+/// breath: their counts die with the set, so the door must release only
+/// what survives.
+pub(crate) fn retain_surviving_held(
+    held: &mut Vec<Value>,
+    collected: Option<&std::collections::HashSet<u32>>,
+) {
+    if let Some(skip) = collected {
+        held.retain(|word| match word {
+            Value::Ref(id) => !skip.contains(&id.id()),
+            _ => true,
+        });
+    }
+}
+
+/// The held span a staged fire owns: the span's `Ref` words, filtered from
+/// a collector pass's garbage members.
+pub(crate) fn held_ref_words(
+    words: &[Value],
+    collected: Option<&std::collections::HashSet<u32>>,
+) -> Vec<Value> {
+    let mut held: Vec<Value> = words
+        .iter()
+        .filter(|word| matches!(word, Value::Ref(_)))
+        .copied()
+        .collect();
+    retain_surviving_held(&mut held, collected);
+    held
+}
+
+/// The cascade's one fire staging: the span's `Ref` words stay live (the
+/// fire owns their edge counts, held back from the plain release), the
+/// dispatch boundary's door fires the hook under a hosted drive and
+/// releases them after it returns. A collector-driven walk marks the fire
+/// so its door skips the stale-span gate (the staged words may name
+/// members the same pass freed; the hook must fire exactly once).
+pub(crate) fn stage_fire(
+    fires: &mut Vec<ChanFire>,
+    hook: ChanHook,
+    words: Vec<Value>,
+    collected: Option<&std::collections::HashSet<u32>>,
+) {
+    let held = held_ref_words(&words, collected);
+    fires.push(ChanFire {
+        hook,
+        words,
+        held,
+        collected: collected.is_some(),
+    });
+}

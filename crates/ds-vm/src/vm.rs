@@ -120,6 +120,7 @@ pub use debug::{
     BacktraceFrame, Breakpoint, BreakpointHit, DebugStop, ErrorTraceFrame, FramePc, ProfileRow,
     SourceLocation,
 };
+use execute::staging::*;
 pub use proto::IoDrive;
 use proto::*;
 pub(crate) use proto::{DriveOutcome, DriveSeam, ExecutorStep, ParkKind};
@@ -1106,22 +1107,6 @@ impl Vm {
         self.refresh_cancel_armed();
     }
 
-    /// Whether the running fiber observes a cancel discipline:
-    /// its own nursery's raised flag at a taken backward branch, or the
-    /// host's shutdown standing — the
-    /// cut is the same sentinel death either way. Only nurseries with
-    /// live children are ever cancelled, so a stale id cannot fire
-    /// here. A timeout racer's own nursery is its race's: the wheel's
-    /// deadline door and the back-edge deadline poll raise the same
-    /// flag, so the racer observes its deadline exactly a user cancel's
-    /// flag. The nursery half is the cached byte
-    /// ([`Vm::refresh_cancel_armed`]); the shutdown half stays a live
-    /// read beside it.
-    #[inline]
-    fn cancel_requested(&self) -> bool {
-        self.shutdown || self.cancel_armed
-    }
-
     /// Re-derives [`Vm::cancel_armed`] from the running fiber's nursery
     /// link. Every writer of `current` (the switch doors, the context
     /// takeovers, the root entries) and every writer of a nursery's cancel
@@ -1132,93 +1117,6 @@ impl Vm {
             .nursery
             .is_some_and(|n| self.nurseries[n.index()].cancelled);
         self.cancel_armed = armed;
-    }
-
-    /// The drive's tier-1 observation of the host's shutdown door, run
-    /// at the dispatch loop's existing quanta cadence (beside the
-    /// deadline poll, at the taken back edge and the CALLT transfer): a
-    /// pure compute loop reaches no parked wait and no blocking twin's
-    /// poll cycle, so this is the one point its drive can see the event
-    /// through. With no door armed it is two tested booleans; with the
-    /// flag door armed it is one relaxed load per quanta; with the
-    /// reactor door armed it is the drain's zero-timeout poll every
-    /// [`DOOR_DRAIN_QUANTA`] quanta — a standing wake answers, nothing
-    /// waits. A raised door flows through [`Vm::shutdown_raised`], so
-    /// the cut is the standing discipline: the same edge's cancel cut
-    /// with the sentinel, the deinit hooks firing, and the host's own
-    /// exit code. Readiness reported under other tokens stays standing —
-    /// level-triggered, the next parked pump's poll re-reports it — so a
-    /// mid-drive drain never consumes a parked fiber's wake.
-    fn observe_shutdown_door(&mut self) {
-        if self.shutdown || !(self.shutdown_interest || self.shutdown_flag.is_some()) {
-            return;
-        }
-        if self
-            .shutdown_flag
-            .as_ref()
-            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-        {
-            self.shutdown_raised();
-            return;
-        }
-        if self.shutdown_interest {
-            self.drain_tick = self.drain_tick.wrapping_sub(1);
-            if self.drain_tick == 0 {
-                self.drain_tick = DOOR_DRAIN_QUANTA;
-                let Some(mut installed) = self.reactor.take() else {
-                    return;
-                };
-                let woken = crate::reactor::poll_shutdown_wake(installed.driver());
-                self.reactor = Some(installed);
-                if woken {
-                    self.shutdown_raised();
-                }
-            }
-        }
-    }
-
-    /// Whether the batch pump raised the running cargo's stop door: one
-    /// None-tested option read at the quanta cadence, zero cost on the
-    /// host VM and the fork-pool drives where no door is armed.
-    #[inline]
-    fn cargo_door_fired(&self) -> bool {
-        self.cargo_door
-            .as_ref()
-            .is_some_and(|(flags, at)| flags.fired(*at))
-    }
-
-    /// The back-edge deadline poll: the running fiber's own race
-    /// compares its deadline against the clock. Past it, the expiry is
-    /// recorded — the wheel's deadline door's own marks — and the
-    /// nursery's cancel flag rises, so the cut at this same edge answers
-    /// the failure span through the racer's ordinary cancel death. No
-    /// scheduler state moves here: a parked owner's delivery stays the
-    /// racer-death resolution's, and the pool slots hold every other
-    /// fiber's true store while this drive runs, so the flag write
-    /// never meets a checked-out context.
-    fn poll_race_deadline(&mut self) {
-        let Some(n) = self.pool[self.current.index()].nursery else {
-            return;
-        };
-        let slot = n.index();
-        let nursery = &self.nurseries[slot];
-        if nursery.state != NurseryState::Open
-            || nursery.cancelled
-            || nursery
-                .race
-                .as_ref()
-                .is_none_or(|race| race.deadline > Instant::now())
-        {
-            return;
-        }
-        let nursery = &mut self.nurseries[slot];
-        nursery.cancelled = true;
-        if let Some(race) = nursery.race.as_mut() {
-            race.expired = true;
-        }
-        // the same back edge bounds this flag and checks it, so the cached
-        // byte must carry the raise before the check runs
-        self.refresh_cancel_armed();
     }
 
     /// Resolves and checks a run/spawn entry: unknown function, arity,
@@ -1341,27 +1239,6 @@ impl Vm {
         std::mem::swap(&mut self.callinfo, &mut fiber.callinfo);
         std::mem::swap(&mut self.objects, &mut fiber.objects);
         self.ctx_live = false;
-    }
-
-    /// Parks the running fiber at `pc` Preempted with the instruction
-    /// itself as the resume point: the ride-end park shared by the two
-    /// worker doors. The host-shadow bounce reaches it when the
-    /// dispatcher meets a host-owned seam on a worker (a channel,
-    /// timer, control, cell, or platform native, a bound callee, or a
-    /// resolution only the host's tables can answer) before any staging
-    /// or commit; the batch pump's raised stop door reaches it at the
-    /// quanta cadence. Either way the cargo comes home and the host
-    /// re-executes the instruction against its own state — the
-    /// breakpoint park's shape, whose resume re-takes the parked pc.
-    fn park_preempted(&mut self, active: &Active, pc: CodePc) -> DriveOutcome {
-        let fiber = &mut self.pool[self.current.index()];
-        fiber.resume = Some(ResumePoint {
-            version: active.version,
-            func: active.func,
-            pc,
-        });
-        fiber.state = FiberState::Preempted;
-        DriveOutcome::Yielded(Value::Tag(PLATFORM_NONE))
     }
 
     /// Parks the running fiber at `resume_pc` (the instruction after the

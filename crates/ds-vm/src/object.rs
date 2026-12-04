@@ -109,17 +109,7 @@ impl Objects {
     /// back from the plain release), the dispatch boundary's drain fires
     /// the hook under a hosted drive and releases them after it returns.
     fn queue_element_fire(&mut self, hook: ChanHook, words: &[Value]) {
-        let held = words
-            .iter()
-            .filter(|word| matches!(word, Value::Ref(_)))
-            .copied()
-            .collect();
-        self.fires.push(ChanFire {
-            hook,
-            words: words.to_vec(),
-            held,
-            collected: false,
-        });
+        stage_fire(&mut self.fires, hook, words.to_vec(), None);
     }
 
     /// The rows an element store must leave behind: an empty row vector

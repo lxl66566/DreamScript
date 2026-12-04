@@ -2,21 +2,6 @@
 
 use super::*;
 
-/// A fire's held span loses the words a collector pass frees in the same
-/// breath: their counts die with the set, so the door must release only
-/// what survives.
-fn retain_surviving_held(
-    held: &mut Vec<Value>,
-    collected: Option<&std::collections::HashSet<u32>>,
-) {
-    if let Some(skip) = collected {
-        held.retain(|word| match word {
-            Value::Ref(id) => !skip.contains(&id.id()),
-            _ => true,
-        });
-    }
-}
-
 /// The `Ref` words a payload owns, read-only — the same words the death
 /// cascade extracts and decs (lists per element, closures per capture,
 /// cells per held word, maps per key and value word, chans per buffered
@@ -470,18 +455,7 @@ impl Objects {
                         for (index, chunk) in elems.chunks(stride).enumerate() {
                             match hooks.get(index).cloned().flatten() {
                                 Some(hook) => {
-                                    let mut held: Vec<Value> = chunk
-                                        .iter()
-                                        .filter(|word| matches!(word, Value::Ref(_)))
-                                        .copied()
-                                        .collect();
-                                    retain_surviving_held(&mut held, collected);
-                                    self.fires.push(ChanFire {
-                                        hook,
-                                        words: chunk.to_vec(),
-                                        held,
-                                        collected: collected.is_some(),
-                                    });
+                                    stage_fire(&mut self.fires, hook, chunk.to_vec(), collected);
                                 },
                                 None => released.extend_from_slice(chunk),
                             }
@@ -501,12 +475,7 @@ impl Objects {
                         std::mem::take(&mut closure.captures)
                     } else {
                         let mut words = std::mem::take(&mut closure.captures);
-                        let mut held: Vec<Value> = words
-                            .iter()
-                            .filter(|word| matches!(word, Value::Ref(_)))
-                            .copied()
-                            .collect();
-                        retain_surviving_held(&mut held, collected);
+                        let mut held = held_ref_words(&words, collected);
                         let last = hooks.len() - 1;
                         for (index, hook) in hooks.into_iter().enumerate() {
                             // every fact reads the same block for its own
@@ -539,19 +508,12 @@ impl Objects {
                     // before.
                     match std::mem::take(&mut data.hook) {
                         Some(hook) => {
-                            let words = std::mem::take(&mut data.words);
-                            let mut held: Vec<Value> = words
-                                .iter()
-                                .filter(|word| matches!(word, Value::Ref(_)))
-                                .copied()
-                                .collect();
-                            retain_surviving_held(&mut held, collected);
-                            self.fires.push(ChanFire {
+                            stage_fire(
+                                &mut self.fires,
                                 hook,
-                                words,
-                                held,
-                                collected: collected.is_some(),
-                            });
+                                std::mem::take(&mut data.words),
+                                collected,
+                            );
                             Vec::new()
                         },
                         None => std::mem::take(&mut data.words),
@@ -570,34 +532,13 @@ impl Objects {
                     for (row, key) in data.keys.drain(..).enumerate() {
                         match key_hooks.get(row).cloned().flatten() {
                             Some(hook) => {
-                                let words = vec![key];
-                                let mut held = words.clone();
-                                retain_surviving_held(&mut held, collected);
-                                self.fires.push(ChanFire {
-                                    hook,
-                                    words,
-                                    held,
-                                    collected: collected.is_some(),
-                                });
+                                stage_fire(&mut self.fires, hook, vec![key], collected);
                             },
                             None => spill.push(key),
                         }
                         let value: Vec<Value> = data.values.drain(..vstride).collect();
                         match hooks.get(row).cloned().flatten() {
-                            Some(hook) => {
-                                let mut held: Vec<Value> = value
-                                    .iter()
-                                    .filter(|word| matches!(word, Value::Ref(_)))
-                                    .copied()
-                                    .collect();
-                                retain_surviving_held(&mut held, collected);
-                                self.fires.push(ChanFire {
-                                    hook,
-                                    words: value,
-                                    held,
-                                    collected: collected.is_some(),
-                                });
-                            },
+                            Some(hook) => stage_fire(&mut self.fires, hook, value, collected),
                             None => spill.extend(value),
                         }
                     }
@@ -620,18 +561,7 @@ impl Objects {
                         for (index, words) in elems.chunks(stride).enumerate() {
                             match hooks.get(index).cloned().flatten() {
                                 Some(hook) => {
-                                    let mut held: Vec<Value> = words
-                                        .iter()
-                                        .filter(|word| matches!(word, Value::Ref(_)))
-                                        .copied()
-                                        .collect();
-                                    retain_surviving_held(&mut held, collected);
-                                    self.fires.push(ChanFire {
-                                        hook,
-                                        words: words.to_vec(),
-                                        held,
-                                        collected: collected.is_some(),
-                                    });
+                                    stage_fire(&mut self.fires, hook, words.to_vec(), collected);
                                 },
                                 None => released.extend_from_slice(words),
                             }
@@ -665,20 +595,7 @@ impl Objects {
                             continue;
                         };
                         match slot.hook.take() {
-                            Some(hook) => {
-                                let mut held: Vec<Value> = words
-                                    .iter()
-                                    .filter(|word| matches!(word, Value::Ref(_)))
-                                    .copied()
-                                    .collect();
-                                retain_surviving_held(&mut held, collected);
-                                self.fires.push(ChanFire {
-                                    hook,
-                                    words,
-                                    held,
-                                    collected: collected.is_some(),
-                                });
-                            },
+                            Some(hook) => stage_fire(&mut self.fires, hook, words, collected),
                             None => spill.extend(words),
                         }
                     }

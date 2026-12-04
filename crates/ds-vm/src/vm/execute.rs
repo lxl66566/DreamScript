@@ -3,6 +3,17 @@
 
 use super::*;
 
+// The dispatch's helper families that are plain items live in the sibling
+// modules: the quanta doors' and park doors' fns, and the call arms'
+// staging validators. The macro prelude below cannot join them: a
+// macro_rules! body binds `self` and the frame locals at its definition
+// scope, so a module-level definition unbinds every one of them, and
+// threading them through as invocation parameters would rewrite the
+// dispatch arms the pin contract freezes.
+mod doors;
+mod parking;
+pub(super) mod staging;
+
 impl Vm {
     /// The dispatcher: decode-on-dispatch (see the module docs), then a
     /// dense `match` over the uop (computed goto is not available on stable
