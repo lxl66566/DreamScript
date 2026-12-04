@@ -18,7 +18,11 @@
 //! A function compiles when its body uses only the forms with stencils:
 //! i64/f64/bool constants and the frame-entry zero, wrapping i64
 //! arithmetic and the bitwise trio, f64 arithmetic, the typed comparisons,
-//! the i64-to-f64 conversion, branches, and the one-word return. Calls,
+//! the i64-to-f64 conversion, branches, the one-word return, and plain
+//! intra-module calls whose callee compiled: a caller reaches the callee's
+//! page through the pasted call stencil, its staged arguments riding the
+//! caller's own scratch array. A call whose callee refused, a module whose
+//! plain calls form a cycle, native and generic callees, callable words,
 //! strings, tags, heap words, placed RC counts, the error mark, and every
 //! trapping arithmetic form refuse: the function stays interpreted, its
 //! entry descriptor never flips, and the refusal is invisible except as
@@ -41,9 +45,19 @@
 //! The compiled leaf answers its caller without growing the interpreter's
 //! value stack: a call into compiled code pushes no frame, so a chain of
 //! them rides the host's native stack and the per-entry stack-limit
-//! compare never fires inside one.
+//! compare never fires inside one. A caller over a compiled callee holds
+//! one call window past its own slots — the answer word, its neighbor
+//! spill, and the callee's scratch region — and the pasted call enters
+//! the callee's page exactly like the seam enters one, then undoes the
+//! entry through the register pair the callee leaves standing. A call
+//! cycle refuses the whole cycle: a compiled cycle would grow the host
+//! stack past the interpreter's stack limit, so it stays interpreted,
+//! where the limit still traps.
 
-use crate::ssa::{Bin, Cvt, Ins, SsaFunction, Term};
+use crate::{
+    lower::LoweredModule,
+    ssa::{Bin, Callee, Cvt, Ins, SsaFunction, Term},
+};
 
 /// The scratch word budget one compiled leaf may demand. The call seam
 /// stages one buffer of this size on its own frame; a function needing
@@ -107,6 +121,9 @@ pub enum Refused {
     AnswerKindConflict,
     /// An instruction form outside the covered subset.
     Instruction,
+    /// A call site names a callee with no compiled entry: the callee
+    /// refused, sits in a call cycle, or no module links the call.
+    Callee,
     /// A frame slot kind outside the covered subset.
     SlotKind,
     /// The function needs more scratch words than the budget.
@@ -164,8 +181,10 @@ pub fn available() -> bool {
 }
 
 /// Compiles one lowered function into an executable body, or names the
-/// refusal. The caller flips the function's entry descriptor from the
-/// answered pointer; a refusal answers no pointer, so the descriptor
+/// refusal. The single-function entry links no calls: every call site
+/// refuses with [`Refused::Callee`], and only `compile_module` reaches a
+/// callee's page. The caller flips the function's entry descriptor from
+/// the answered pointer; a refusal answers no pointer, so the descriptor
 /// stays null and the function stays interpreted.
 ///
 /// # Errors
@@ -175,7 +194,7 @@ pub fn available() -> bool {
 pub fn compile(f: &SsaFunction) -> Result<(CompiledBody, Facts), Refused> {
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     {
-        compile_x64(f)
+        compile_x64(f, &[])
     }
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     {
@@ -184,8 +203,132 @@ pub fn compile(f: &SsaFunction) -> Result<(CompiledBody, Facts), Refused> {
     }
 }
 
+/// Compiles a whole lowered module's functions, one slot per table entry:
+/// the compiled body and facts, or `None` where the function stays
+/// interpreted. A caller over a compiled callee compiles to a page that
+/// reaches the callee's page directly; a function refuses when its own
+/// body refuses, when a call site names a callee that refused, or when
+/// the module's plain calls form a cycle — a compiled cycle would ride
+/// the host stack without the interpreter's stack limit, so the whole
+/// cycle stays interpreted, where the limit still traps.
+///
+/// The order is deterministic: callees compile before their callers and
+/// the traversal walks the function table in order, so the same module
+/// compiles the same set whatever the load order.
+#[must_use]
+pub fn compile_module(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        compile_module_x64(m)
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    {
+        m.functions.iter().map(|_| None).collect()
+    }
+}
+
+/// The link one call site needs from its callee: the page entry and the
+/// scratch window the caller stages for it.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn compile_x64(f: &SsaFunction) -> Result<(CompiledBody, Facts), Refused> {
+#[derive(Clone, Copy)]
+struct Link {
+    code: usize,
+    scratch: usize,
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
+    use stencil::AVAILABLE;
+
+    let n = m.functions.len();
+    let mut out: Vec<Option<(CompiledBody, Facts)>> = m.functions.iter().map(|_| None).collect();
+    if n == 0 || !AVAILABLE {
+        return out;
+    }
+    // the static call edges: only the module's own functions link, so a
+    // native or out-of-range callee is no edge — the writer refuses the
+    // caller when it meets the call
+    let callees: Vec<Vec<u32>> = m
+        .functions
+        .iter()
+        .map(|f| {
+            f.blocks
+                .iter()
+                .flat_map(|b| b.insts.iter())
+                .filter_map(|ins| match ins {
+                    Ins::Call {
+                        callee: Callee::Uop(at),
+                        ..
+                    } => Some(*at),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    // depth-first over the edges: a back edge closes a cycle and every
+    // function on the closed path refuses; the black pop order is the
+    // compile order, a callee before every caller that names it
+    let mut color = vec![0u8; n];
+    let mut path: Vec<usize> = Vec::new();
+    let mut path_at: Vec<usize> = vec![usize::MAX; n];
+    let mut order: Vec<usize> = Vec::new();
+    for root in 0..n {
+        if color[root] != 0 {
+            continue;
+        }
+        color[root] = 1;
+        path_at[root] = path.len();
+        path.push(root);
+        let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
+        while let Some(frame) = stack.last_mut() {
+            let (f, next) = *frame;
+            if next < callees[f].len() {
+                frame.1 += 1;
+                let c = callees[f][next] as usize;
+                if c >= n {
+                    continue;
+                }
+                match color[c] {
+                    // the edge closes a cycle: every gray function from
+                    // the target's path position rides it
+                    1 => {
+                        for &member in &path[path_at[c]..] {
+                            color[member] = 3;
+                        }
+                    },
+                    0 => {
+                        color[c] = 1;
+                        path_at[c] = path.len();
+                        path.push(c);
+                        stack.push((c, 0));
+                    },
+                    _ => {},
+                }
+            } else {
+                stack.pop();
+                path.pop();
+                if color[f] == 1 {
+                    color[f] = 2;
+                    order.push(f);
+                }
+            }
+        }
+    }
+    let mut links: Vec<Option<Link>> = vec![None; n];
+    for f in order {
+        if let Ok((body, facts)) = compile_x64(&m.functions[f], &links) {
+            links[f] = Some(Link {
+                code: body.code_ptr(),
+                scratch: facts.scratch,
+            });
+            out[f] = Some((body, facts));
+        }
+    }
+    out
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn compile_x64(f: &SsaFunction, links: &[Option<Link>]) -> Result<(CompiledBody, Facts), Refused> {
     use ds_abi::SlotType;
     use stencil::AVAILABLE;
 
@@ -215,6 +358,32 @@ fn compile_x64(f: &SsaFunction) -> Result<(CompiledBody, Facts), Refused> {
         return Err(Refused::AnswerShape);
     };
 
+    // the call sites: each demands a compiled callee; the window sizes to
+    // the widest callee and the sites share it, one call completing
+    // before the next
+    let mut region_width = 0;
+    let mut has_calls = false;
+    for block in &f.blocks {
+        for ins in &block.insts {
+            if let Ins::Call { callee, .. } = ins {
+                has_calls = true;
+                match *callee {
+                    Callee::Uop(at) => {
+                        let Some(link) = links.get(at as usize).and_then(|l| l.as_ref()) else {
+                            return Err(Refused::Callee);
+                        };
+                        region_width = region_width.max(link.scratch);
+                    },
+                    // a builtin row stays the interpreter's: it holds no
+                    // page to enter
+                    Callee::Native(_) | Callee::GenericNative(_) => {
+                        return Err(Refused::Instruction);
+                    },
+                }
+            }
+        }
+    }
+
     // the scratch map: block parameters anchor at their slot position,
     // every other vreg takes a fresh word past the body span
     let body_len = f.body_len;
@@ -231,12 +400,28 @@ fn compile_x64(f: &SsaFunction) -> Result<(CompiledBody, Facts), Refused> {
             scratch += 1;
         }
     }
+    // the call window, past every vreg word: the answer word, its
+    // neighbor spill (the paste reaches it through the answer word's
+    // address, so it stands one slot past it), and the callee's region
+    let (answer_at, spill_at, region_at) = if has_calls {
+        let answer_at = scratch;
+        let spill_at = scratch + 1;
+        let region_at = scratch + 2;
+        scratch += 2 + region_width;
+        (answer_at, spill_at, region_at)
+    } else {
+        (0, 0, 0)
+    };
     if scratch > SCRATCH_SLOTS {
         return Err(Refused::ScratchOverflow);
     }
 
     let mut e = Emitter {
         scratch_of: &scratch_of,
+        links,
+        answer: answer_at,
+        spill: spill_at,
+        region: region_at,
         out: Vec::new(),
         values: Vec::new(),
         targets: Vec::new(),
@@ -392,6 +577,14 @@ fn compile_x64(f: &SsaFunction) -> Result<(CompiledBody, Facts), Refused> {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 struct Emitter<'a> {
     scratch_of: &'a [usize],
+    /// The compiled callees, indexed by the module's function table; a
+    /// call site names a callee through this table or refuses.
+    links: &'a [Option<Link>],
+    /// The call window's words, dead without a call site: the answer
+    /// word's slot, its neighbor spill's, and the callee region's base.
+    answer: usize,
+    spill: usize,
+    region: usize,
     out: Vec<u8>,
     /// Value holes: `(byte offset, word)`.
     values: Vec<(usize, u64)>,
@@ -408,16 +601,17 @@ struct Emitter<'a> {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 impl Emitter<'_> {
-    /// The holes of one pasted stencil, slot values in declaration order.
+    /// The holes of one pasted stencil: slot values then immediates, in
+    /// the operand roles' order.
     fn paste_slots(&mut self, id: usize, slots: &[usize]) {
         let start = self.paste_simple(id);
-        self.fill(id, start, slots, None);
+        self.fill(id, start, slots, &[]);
     }
 
     /// The constant stencil: one slot hole plus one immediate hole.
     fn paste_imm(&mut self, id: usize, dst: usize, imm: u64) {
         let start = self.paste_simple(id);
-        self.fill(id, start, &[dst], Some(imm));
+        self.fill(id, start, &[dst], &[imm]);
     }
 
     fn paste_simple(&mut self, id: usize) -> usize {
@@ -427,11 +621,12 @@ impl Emitter<'_> {
         start
     }
 
-    /// Fills one stencil's holes: slot values in declaration order, the
-    /// trailing immediate hole when one exists.
-    fn fill(&mut self, id: usize, start: usize, slots: &[usize], imm: Option<u64>) {
+    /// Fills one stencil's holes: slot values and immediates in the
+    /// operand roles' order, matching the emitted table's hole sort.
+    fn fill(&mut self, id: usize, start: usize, slots: &[usize], imms: &[u64]) {
         let st = &stencil::TABLE[id];
         let mut next_slot = 0;
+        let mut next_imm = 0;
         for hole in st.holes {
             match hole.kind {
                 HoleKind::Slot { scaled } => {
@@ -440,10 +635,9 @@ impl Emitter<'_> {
                     self.values.push((start + hole.at as usize, value));
                 },
                 HoleKind::Imm => {
-                    self.values.push((
-                        start + hole.at as usize,
-                        imm.expect("the hole is an immediate"),
-                    ));
+                    let value = imms[next_imm];
+                    next_imm += 1;
+                    self.values.push((start + hole.at as usize, value));
                 },
                 HoleKind::Tgt | HoleKind::Alt => {
                     unreachable!("a value stencil holds no jump hole")
@@ -490,12 +684,45 @@ impl Emitter<'_> {
                 },
                 Cvt::F2I => return Err(Refused::Instruction),
             },
-            Ins::LoadStr { .. }
+            Ins::Call {
+                dst,
+                callee: Callee::Uop(at),
+                ref args,
+            } => {
+                let Some(&link) = self.links.get(at as usize).and_then(|l| l.as_ref()) else {
+                    return Err(Refused::Callee);
+                };
+                // stage: each argument lands in the callee's parameter
+                // slot, the region's first words
+                for (index, &arg) in args.iter().enumerate() {
+                    let src = self.scratch_of[arg.0 as usize];
+                    self.paste_slots(MOVE, &[self.region + index, src]);
+                }
+                // the pasted call: the callee's entry pointer is the
+                // immediate, and the restores ride the answer word's
+                // address the callee leaves standing, so DSTOFF and BASE
+                // carry raw byte offsets around that word
+                let dst = self.scratch_of[dst.0 as usize];
+                let dst = i64::try_from(dst).expect("a slot index fits i64");
+                let answer = i64::try_from(self.answer).expect("a slot index fits i64");
+                let start = self.paste_simple(CALL);
+                let dst_off = (dst - answer) * 8;
+                let base = -answer * 8;
+                self.fill(CALL, start, &[self.spill, self.region, self.answer], &[
+                    link.code as u64,
+                    dst_off.cast_unsigned(),
+                    base.cast_unsigned(),
+                ]);
+            },
+            Ins::Call {
+                callee: Callee::Native(_) | Callee::GenericNative(_),
+                ..
+            }
+            | Ins::LoadStr { .. }
             | Ins::LoadFunc { .. }
             | Ins::TagTest { .. }
             | Ins::TagTestNot { .. }
             | Ins::TagNew { .. }
-            | Ins::Call { .. }
             | Ins::CallSpan { .. }
             | Ins::CallGeneric { .. }
             | Ins::Rc(_)

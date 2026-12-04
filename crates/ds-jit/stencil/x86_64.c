@@ -19,6 +19,11 @@
 // - a stencil ends either in `ret` (the paste cuts it) or in an indirect
 //   jump whose target is a hole.
 //
+// The call stencil is the one exception and pays for the exception with
+// its own contract lines at its definition: it holds the only `call`, may
+// move the host stack pointer in balanced pairs around it, and writes
+// both persistent registers back.
+//
 // Both persistent registers are caller-clobbered ones, so the pasted entry
 // is free to destroy them and the host frame keeps no assumption about them.
 
@@ -205,4 +210,34 @@ void s_jmpif(void) {
 // is the paste's exit.
 void s_ret_one(void) {
     *ans = slots[M(ret_one, LHS)];
+}
+
+// The page-to-page plain call. The arguments are staged into the callee's
+// parameter slots beforehand (plain word copies over the caller's own
+// array), so this stencil only enters the callee and undoes the entry.
+//
+// Contract lines the call stencil adds to the shared set:
+// - the callee is a compiled page entered exactly like the interpreter's
+//   seam enters one, so its own entry pair stands until it returns: r10 the
+//   answer word's address, r11 the callee's own scratch base;
+// - the spill word carries the caller's `ans` and sits one slot past the
+//   answer word, so the restores reach it through the callee-left r10
+//   alone — a hole-immediate on the caller's base would fold with the
+//   region offset under the compiler's constant algebra and patch wrong;
+// - the patch writes DSTOFF and BASE as raw byte offsets around the
+//   answer word's address, not slot indices;
+// - the host stack pointer may move in balanced pairs around the call: the
+//   paste stays stack-neutral and the callee-saved registers stay the
+//   host's.
+void s_call(void) {
+    uint64_t *region = &slots[M(call, REGION)];
+    uint64_t *answer = &slots[M(call, ANSWER)];
+    void *target = (void *)M(call, ENTRY);
+    slots[M(call, SPILL)] = (uint64_t)ans;
+    ((void (*)(uint64_t *, uint64_t *))target)(region, answer);
+    uint64_t word = *ans;
+    uint64_t *at = ans;
+    ans = (uint64_t *)ans[1];
+    *(uint64_t *)((char *)at + M(call, DSTOFF)) = word;
+    slots = (uint64_t *)((char *)at + M(call, BASE));
 }

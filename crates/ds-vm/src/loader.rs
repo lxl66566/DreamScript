@@ -432,22 +432,20 @@ pub fn build(
     // pool, and dispatch stay untouched either way; a refused module
     // stores no lowering, and nothing else about the install changes
     let lowering = if tier2 { ds_jit::lower::lower(&module).ok() } else { None };
-    // the word-1 writer, behind the same switch: one compile per covered
-    // function over the lowering the load just built. A refusal answers
-    // no body, so the function's descriptor never flips and it stays
-    // interpreted; the switch-off path compiles nothing
+    // the word-1 writer, behind the same switch: the module compiles as
+    // a whole over the lowering the load just built, callees before
+    // callers. A refusal answers no body, so the function's descriptor
+    // never flips and it stays interpreted; the switch-off path compiles
+    // nothing
     let word1 = lowering
         .as_ref()
         .map(|lowered| {
-            lowered
-                .functions
-                .iter()
+            ds_jit::word1::compile_module(lowered)
+                .into_iter()
                 .enumerate()
-                .filter_map(|(index, ssa)| {
+                .filter_map(|(index, compiled)| {
                     let index = u32::try_from(index).expect("function table fits u32");
-                    ds_jit::word1::compile(ssa)
-                        .ok()
-                        .map(|(body, facts)| (index, body, facts))
+                    compiled.map(|(body, facts)| (index, body, facts))
                 })
                 .collect()
         })

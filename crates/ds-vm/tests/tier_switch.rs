@@ -145,8 +145,9 @@ fn the_switch_stays_off_by_default() {
 }
 
 /// Switch on, covered body: the lowering rides the installed version in
-/// table order, every descriptor stays interpreted (the word-1 flip has
-/// no writer yet), and tier-1 answers are unchanged.
+/// table order, and the mutual tail-call chain stays interpreted — a
+/// call cycle is the one covered body shape the writer compiles none
+/// of — so tier-1 answers are unchanged.
 #[test]
 fn the_switch_builds_the_ssa_for_a_covered_body() {
     let mut vm = Vm::new(ModuleRegistry::new());
@@ -297,10 +298,11 @@ fn covered_pair() -> Module {
     .with_function(entry)
 }
 
-/// The word-1 flip: behind the switch the covered leaf's descriptor
-/// flips at install, one way, while the calling entry stays interpreted;
-/// the drive resolves the entry's call through the compiled word 1 and
-/// answers exactly the tier-1 answer.
+/// The word-1 flip: behind the switch both descriptors of the covered
+/// pair flip at install — the leaf, and the plain caller over it (its one
+/// call names the covered leaf, so its page reaches the leaf's page
+/// through the pasted call) — one way each, and the drive answers exactly
+/// the tier-1 answer.
 #[test]
 fn the_word1_flip_lands_once_and_answers_tier1() {
     let mut on = Vm::new(ModuleRegistry::new());
@@ -331,12 +333,28 @@ fn the_word1_flip_lands_once_and_answers_tier1() {
         assert_eq!(leaf.entry.tier(), Tier::Interpreted, "no stencils, no flip");
     }
     let entry = &version.functions()[1];
-    assert_eq!(
-        entry.entry.tier(),
-        Tier::Interpreted,
-        "a calling body keeps word 0: calls stay the interpreter's"
-    );
-    assert!(version.word1(1).is_none(), "no row without a flip");
+    if ds_jit::word1::available() {
+        assert_eq!(
+            entry.entry.tier(),
+            Tier::Compiled,
+            "a calling body over a covered callee flips too"
+        );
+        let facts = version
+            .word1(1)
+            .expect("the caller's facts row rode the flip");
+        assert_eq!(facts.answer, I64);
+        // the caller's window holds its own words plus the callee's
+        // scratch, both inside the seam's one buffer
+        assert!(facts.scratch > 5, "the window carries the callee region");
+        assert!(facts.scratch <= ds_jit::word1::SCRATCH_SLOTS);
+    } else {
+        assert_eq!(
+            entry.entry.tier(),
+            Tier::Interpreted,
+            "no stencils, no flip"
+        );
+        assert!(version.word1(1).is_none(), "no row without a flip");
+    }
     // ((3*5 + 100) ^ 5) - (-7) = 125; the taken arm's +1 and the join's
     // -1 cancel, so ((-2*9 + 100) ^ 9) answers 91
     assert_eq!(
@@ -370,8 +388,10 @@ fn the_switch_off_install_never_flips() {
     );
 }
 
-/// A body the lowering accepts but the writer refuses (a tail-calling
-/// chain) stores the lowering, compiles nothing, and flips nothing.
+/// A body the lowering accepts but the writer refuses — a mutual
+/// tail-call chain, a call cycle the writer compiles none of, so no
+/// chain rides the host stack past the interpreter's limit — stores
+/// the lowering, compiles nothing, and flips nothing.
 #[test]
 fn a_writer_refusal_stores_nothing_and_answers_tier1() {
     let mut on = Vm::new(ModuleRegistry::new());
@@ -386,7 +406,7 @@ fn a_writer_refusal_stores_nothing_and_answers_tier1() {
         assert_eq!(
             f.entry.tier(),
             Tier::Interpreted,
-            "a call is outside the writer"
+            "a call cycle stays the interpreter's"
         );
         let idx = u32::try_from(f.entry.tier1_prologue()).expect("index");
         assert!(version.word1(idx).is_none(), "no row without a flip");

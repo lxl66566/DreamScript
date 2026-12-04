@@ -43,6 +43,12 @@ fn op_code(role: &str) -> u64 {
         "TGT" => 4,
         "ALT" => 5,
         "IMM" => 6,
+        "SPILL" => 7,
+        "REGION" => 8,
+        "ANSWER" => 9,
+        "ENTRY" => 10,
+        "DSTOFF" => 11,
+        "BASE" => 12,
         other => panic!("unknown stencil operand role {other}"),
     }
 }
@@ -224,6 +230,11 @@ const STENCILS: &[StencilSpec] = &[
         end: End::KeepRet,
         ops: &["LHS"],
     },
+    StencilSpec {
+        name: "call",
+        end: End::CutRet,
+        ops: &["SPILL", "REGION", "ANSWER", "ENTRY", "DSTOFF", "BASE"],
+    },
 ];
 
 fn main() {
@@ -368,7 +379,10 @@ fn write_ids_header(path: &Path) -> Result<(), String> {
         "#pragma once\n#define MAGIC(id, op) (0x6a00000000000000ULL | ((unsigned long long)(id) \
          << 48) | ((unsigned long long)(op) << 40) | 0x51ULL)\n",
     );
-    for op in ["DST", "LHS", "RHS", "COND", "TGT", "ALT", "IMM"] {
+    for op in [
+        "DST", "LHS", "RHS", "COND", "TGT", "ALT", "IMM", "SPILL", "REGION", "ANSWER", "ENTRY",
+        "DSTOFF", "BASE",
+    ] {
         let _ = writeln!(text, "#define OP_{op} {}", op_code(op));
     }
     text.push_str("#define M(name, op) MAGIC(S_##name##_ID, OP_##op)\n");
@@ -443,6 +457,13 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
     let mut pos = 0usize;
     let mut indirect = 0usize;
     let mut conditional = 0usize;
+    let is_call = spec.name == "call";
+    // the call stencil's own stack discipline: one call, and every stack
+    // pointer move or callee-saved save it makes stays balanced inside the
+    // stencil so the paste stays stack-neutral
+    let mut calls = 0usize;
+    let mut stack_delta: i64 = 0;
+    let mut saved = 0usize;
     while decoder.can_decode() {
         let ins = decoder.decode();
         let offset = pos;
@@ -456,6 +477,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             return Err(format!("{}: a stencil touches the stack", spec.name));
         }
         if spec.name != "entry"
+            && !is_call
             && ins.op0_kind() == OpKind::Register
             && matches!(ins.op0_register(), Register::R10 | Register::R11)
             && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test)
@@ -466,6 +488,33 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             ));
         }
         match ins.mnemonic() {
+            Mnemonic::Push if is_call => saved += 1,
+            Mnemonic::Pop if is_call => {
+                if saved == 0 {
+                    return Err(format!(
+                        "{}: a stencil pops a register it did not save",
+                        spec.name
+                    ));
+                }
+                saved -= 1;
+            },
+            Mnemonic::Call if is_call => calls += 1,
+            Mnemonic::Sub
+                if is_call
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op0_register() == Register::RSP
+                    && ins.op1_kind() == OpKind::Immediate8to64 =>
+            {
+                stack_delta -= ins.immediate8to64();
+            },
+            Mnemonic::Add
+                if is_call
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op0_register() == Register::RSP
+                    && ins.op1_kind() == OpKind::Immediate8to64 =>
+            {
+                stack_delta += ins.immediate8to64();
+            },
             Mnemonic::Push
             | Mnemonic::Pop
             | Mnemonic::Call
@@ -502,8 +551,10 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                         at: offset + len - 8,
                         role,
                         kind: match spec.ops[role] {
-                            "DST" | "LHS" | "RHS" | "COND" => HoleKind::Slot { scaled },
-                            "IMM" => HoleKind::Imm,
+                            "DST" | "LHS" | "RHS" | "COND" | "SPILL" | "REGION" | "ANSWER" => {
+                                HoleKind::Slot { scaled }
+                            },
+                            "IMM" | "ENTRY" | "DSTOFF" | "BASE" => HoleKind::Imm,
                             "TGT" => HoleKind::Tgt,
                             "ALT" => HoleKind::Alt,
                             other => panic!("unknown operand role {other}"),
@@ -514,6 +565,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
         }
         match ins.flow_control() {
             FlowControl::Next => {},
+            FlowControl::IndirectCall if is_call => {},
             FlowControl::ConditionalBranch => {
                 let target = ins.near_branch_target();
                 if target >= bytes.len() as u64 {
@@ -530,7 +582,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                     return Err(format!("{}: a stencil returns before its end", spec.name));
                 }
             },
-            _ => return Err("an unexpected control flow kind in a stencil".into()),
+            _ => return Err(format!("{}: an unexpected control flow kind", spec.name)),
         }
         last = Some(ins);
     }
@@ -582,6 +634,14 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
     if conditional != want_conditional {
         return Err(format!(
             "{}: only the conditional stencil holds an internal branch",
+            spec.name
+        ));
+    }
+    // the call stencil's balance: one call, a stack-neutral pair of
+    // pointer moves, and every callee-saved save undone inside the bytes
+    if calls != usize::from(is_call) || stack_delta != 0 || saved != 0 {
+        return Err(format!(
+            "{}: the call stencil leaves the host stack unbalanced",
             spec.name
         ));
     }

@@ -1900,7 +1900,8 @@ fn record_module(module: &str, defs: &[FnFix]) -> Module {
 /// answers: the switch-off drive interprets everything, the switch-on
 /// drive flips every covered callee's descriptor and enters the compiled
 /// page from the interpreted call sites. `covered` names the functions
-/// the writer must compile; the rest (the caller bodies) stay
+/// the writer must compile — a covered caller over covered callees
+/// reaches their pages through its own pasted calls; the rest stay
 /// interpreted, their calls the seam's callers. A target without
 /// stencils keeps every descriptor interpreted and answers the same.
 fn assert_tier_pair(
@@ -2097,13 +2098,15 @@ fn tier_pair_wrap_leaf_answers_identically() {
     let defs = vec![wrap_leaf(), entry];
     // a=3, b=5: (15+100)^5 = 118, and 118 < 100 is false, so r = 118+7 = 125
     // a=-2, b=9: (-18+100)^9 = 91, and 91 < 100 is true, so r = 91+1 = 92
+    // the entry flips too: its one call names the covered leaf, so the
+    // drive answers through the page's own pasted call
     assert_tier_pair(
         MODULE,
         &defs,
         "entry",
         &[Value::I64(3), Value::I64(5)],
         Some(&[NWord::I(125)]),
-        &["leaf"],
+        &["leaf", "entry"],
     );
     assert_tier_pair(
         MODULE,
@@ -2111,13 +2114,15 @@ fn tier_pair_wrap_leaf_answers_identically() {
         "entry",
         &[Value::I64(-2), Value::I64(9)],
         Some(&[NWord::I(91)]),
-        &["leaf"],
+        &["leaf", "entry"],
     );
 }
 
 /// A tail call pair: the interpreted entry CALLTs the covered leaf, the
 /// compiled page answers the frame's own value, and the drive's outcome
-/// mirrors RET's.
+/// mirrors RET's. The entry's own body is the same covered call shape
+/// (the tail call lowers to the plain call), so it flips alongside the
+/// leaf and the tail transfer enters its page.
 #[test]
 fn tier_pair_tail_call_answers_identically() {
     let entry = fix(
@@ -2150,7 +2155,7 @@ fn tier_pair_tail_call_answers_identically() {
         "entry",
         &[Value::I64(3), Value::I64(5)],
         Some(&[NWord::I(125)]),
-        &["leaf"],
+        &["leaf", "entry"],
     );
 }
 
@@ -2270,7 +2275,7 @@ fn tier_pair_loop_leaf_answers_identically() {
             "entry",
             &[Value::I64(n)],
             Some(&[NWord::I(n * (n + 1) / 2)]),
-            &["leaf"],
+            &["leaf", "entry"],
         );
     }
 }
@@ -2377,6 +2382,164 @@ fn tier_pair_float_leaf_answers_identically() {
         "entry",
         &[Value::F64(3.5), Value::F64(1.25)],
         Some(&[NWord::F(f64::NAN.to_bits())]),
-        &["leaf"],
+        &["leaf", "entry"],
+    );
+}
+
+/// A page-to-page chain pair: the uncovered root CALLs the covered
+/// middle, whose own pasted call reaches the covered leaf — the chain
+/// rides the host's native stack through two compiled pages before the
+/// answer comes back to the interpreted frame.
+#[test]
+fn tier_pair_call_chain_answers_identically() {
+    // the middle: computes over its arguments, calls the leaf on a
+    // derived pair, and adds the leaf's answer back
+    let mid = fix(
+        "mid",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: t
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Int(2), Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            kimm(2, 0),                    // 1: t = 2
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 2,
+            }, // 2: t = x + t
+            mov(3, 2),                     // 3: stage t
+            mov(4, 1),                     // 4: stage y
+            Uop::Call {
+                callee: ConstIdx(1),
+                nargs: 2,
+            }, // 5: leaf(t, y)
+            Uop::WrapAddI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 0,
+            }, // 6: the answer + x
+            ret(3),                        // 7
+        ],
+    );
+    // the root: a trapping add keeps its descriptor interpreted, so the
+    // drive enters the middle's page from the interpreter's own call site
+    let root = fix(
+        "root",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("mid")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: the trapping form the writer refuses
+            mov(3, 0),                     // 2: stage x (the sum is dead)
+            mov(4, 1),                     // 3: stage y
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 4
+            mov(2, 3),                     // 5
+            ret(2),                        // 6
+        ],
+    );
+    let defs = vec![wrap_leaf(), mid, root];
+    // mid(3,5): t = 3+2 = 5; leaf(5,5) = (25+100)^5 = 120, 120 >= 100, so
+    // 120+7 = 127; 127 + 3 = 130
+    // mid(-2,9): t = 0; leaf(0,9) = 100^9 = 109, 109 >= 100, so 109+7 =
+    // 116; 116 - 2 = 114
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "root",
+        &[Value::I64(3), Value::I64(5)],
+        Some(&[NWord::I(130)]),
+        &["leaf", "mid"],
+    );
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "root",
+        &[Value::I64(-2), Value::I64(9)],
+        Some(&[NWord::I(114)]),
+        &["leaf", "mid"],
+    );
+}
+
+/// A refusal-propagation pair: the leaf's trapping add refuses it, so the
+/// plain caller over it refuses too and nothing flips, while both tier
+/// states answer the same drive.
+#[test]
+fn tier_pair_refused_callee_refuses_its_caller() {
+    let trapping = fix(
+        "trapping",
+        &[
+            SlotType::I64, // 0: a
+            SlotType::I64, // 1: b
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            Uop::AddI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 1: trapping add refuses the writer
+            ret(2),                        // 2
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("trapping")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1
+            mov(4, 1),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3
+            mov(2, 3),                     // 4
+            ret(2),                        // 5
+        ],
+    );
+    let defs = vec![trapping, entry];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(3), Value::I64(5)],
+        Some(&[NWord::I(8)]),
+        &[],
     );
 }
