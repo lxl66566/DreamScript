@@ -1106,10 +1106,14 @@ where
     // copies' facts landing in the instance tables. The worklist takes
     // the nested sites each walk re-records (a generic callee entered
     // through the walked body), so instances compose.
-    let mut instance_records =
-        FxHashMap::<(InstanceBody, Rc<Vec<Ty>>, Vec<u32>, Span), CopyRecords>::default();
-    let mut instance_loops: FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop> =
-        FxHashMap::default();
+    let mut instance_tables = InstanceTables {
+        comptime_loops,
+        sites: comptime_sites,
+        instance_records: FxHashMap::default(),
+        instance_loops: FxHashMap::default(),
+        nested_loops,
+        self_fns,
+    };
     let instance_diags = expand_comptime_instances(
         files,
         &trees[..],
@@ -1117,19 +1121,14 @@ where
         resolutions,
         &mut decls,
         &def_types,
-        &mut comptime_loops,
-        &mut comptime_sites,
-        &mut instance_records,
-        &mut instance_loops,
-        &mut nested_loops,
-        &mut self_fns,
+        &mut instance_tables,
     );
     diags.extend(instance_diags);
     Ok((decls, Checked {
         diags,
         def_types,
         binders,
-        self_fns,
+        self_fns: instance_tables.self_fns,
         expr_types,
         generic_calls,
         trait_calls,
@@ -1142,16 +1141,32 @@ where
         directed_tags,
         handler_handled,
         comptime_records,
-        comptime_loops,
-        comptime_instance_records: instance_records,
-        comptime_instance_loops: instance_loops,
-        comptime_nested_loops: nested_loops,
+        comptime_loops: instance_tables.comptime_loops,
+        comptime_instance_records: instance_tables.instance_records,
+        comptime_instance_loops: instance_tables.instance_loops,
+        comptime_nested_loops: instance_tables.nested_loops,
         method_selections,
         member_call_params,
         member_call_clauses,
         call_params,
         place_stores,
     }))
+}
+
+/// The comptime instance tables the per-instance expansion fills: the
+/// loops and call sites the walks recorded and the expansion re-records
+/// under, and the instance outputs the lowering reads back. The analysis
+/// assembles the bundle from its walks, hands the expansion one
+/// `&mut`, and lifts the real tables into [`Checked`] after; the site
+/// table itself dies with the analysis, its worklist serving the
+/// expansion alone.
+struct InstanceTables {
+    comptime_loops: FxHashMap<Span, ComptimeLoop>,
+    sites: FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
+    instance_records: ComptimeInstanceRecords,
+    instance_loops: FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop>,
+    nested_loops: FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
+    self_fns: FxHashSet<Span>,
 }
 
 /// The instance expansions one free generic body plans. The cap mirrors
@@ -1407,14 +1422,10 @@ fn expand_comptime_instances(
     resolutions: &[Resolutions],
     decls: &mut Decls,
     def_types: &FxHashMap<DefId, Ty>,
-    comptime_loops: &mut FxHashMap<Span, ComptimeLoop>,
-    sites: &mut FxHashMap<Span, (InstanceBody, Vec<Ty>)>,
-    instance_records: &mut ComptimeInstanceRecords,
-    instance_loops: &mut FxHashMap<(InstanceBody, Rc<Vec<Ty>>, Span), ComptimeLoop>,
-    nested_loops: &mut FxHashMap<(Option<InstanceScope>, Vec<u32>, Span), ComptimeLoop>,
-    self_fns: &mut FxHashSet<Span>,
+    tables: &mut InstanceTables,
 ) -> Vec<Diagnostic> {
-    let per_instance: Vec<Span> = comptime_loops
+    let per_instance: Vec<Span> = tables
+        .comptime_loops
         .iter()
         .filter(|(_, info)| info.per_instance.is_some())
         .map(|(&span, _)| span)
@@ -1427,10 +1438,10 @@ fn expand_comptime_instances(
     // diagnostics stay deterministic run to run.
     let mut seen: HashSet<(InstanceBody, Vec<Ty>)> = HashSet::new();
     let mut queue: Vec<(InstanceBody, Rc<Vec<Ty>>)> = Vec::new();
-    let mut seeded: Vec<Span> = sites.keys().copied().collect();
+    let mut seeded: Vec<Span> = tables.sites.keys().copied().collect();
     seeded.sort_by_key(|span| (span.file.as_u32(), span.start));
     for span in seeded {
-        let (body, args) = &sites[&span];
+        let (body, args) = &tables.sites[&span];
         if seen.insert((body.clone(), args.clone()))
             && args
                 .iter()
@@ -1448,7 +1459,7 @@ fn expand_comptime_instances(
     // site span sits in its enclosing walked body) picks the set, so a
     // chain of generic wrappers composes while a recursion the loop never
     // reaches plans no walk.
-    let transit = transit_walk_bodies(trees, &positions, package, sites, &per_instance);
+    let transit = transit_walk_bodies(trees, &positions, package, &tables.sites, &per_instance);
     let mut diags: Vec<Diagnostic> = Vec::new();
     let mut seen_diags: HashSet<(ErrorCode, Option<Span>)> = HashSet::new();
     let mut walked = 0usize;
@@ -1540,7 +1551,8 @@ fn expand_comptime_instances(
         // (callee, args) pair owes its own expansion — a span-keyed
         // snapshot would never re-queue the second shape's callee, the
         // instance tables then missing the rows its lowering reads.
-        let sites_before: HashSet<(Span, InstanceBody, Vec<Ty>)> = sites
+        let sites_before: HashSet<(Span, InstanceBody, Vec<Ty>)> = tables
+            .sites
             .iter()
             .map(|(&span, (body, args))| (span, body.clone(), args.clone()))
             .collect();
@@ -1555,7 +1567,7 @@ fn expand_comptime_instances(
             decls,
             def_types: &mut scratch_def_types,
             binders: &mut scratch_binders,
-            self_fns,
+            self_fns: &mut tables.self_fns,
             expr_types: &mut scratch_expr_types,
             generic_calls: &mut scratch_generic_calls,
             trait_calls: &mut scratch_trait_calls,
@@ -1568,11 +1580,11 @@ fn expand_comptime_instances(
             handler_handled: &mut scratch_handler,
             hole_show_dispatches: &mut scratch_hole_show,
             comptime_records: &mut scratch_comptime_records,
-            comptime_loops,
-            comptime_instance_records: instance_records,
-            comptime_instance_loops: instance_loops,
-            comptime_nested_loops: nested_loops,
-            comptime_sites: sites,
+            comptime_loops: &mut tables.comptime_loops,
+            comptime_instance_records: &mut tables.instance_records,
+            comptime_instance_loops: &mut tables.instance_loops,
+            comptime_nested_loops: &mut tables.nested_loops,
+            comptime_sites: &mut tables.sites,
             member_lambdas: FxHashMap::default(),
             method_selections: &mut scratch_method_selections,
             member_call_params: &mut scratch_member_params,
@@ -1615,7 +1627,8 @@ fn expand_comptime_instances(
         let mut walk_diags = std::mem::take(&mut bodies.diags);
         // The nested sites the walk re- solved (a span whose solved
         // arguments changed counts), in walk order.
-        let mut fresh: Vec<Span> = sites
+        let mut fresh: Vec<Span> = tables
+            .sites
             .iter()
             .filter(|&(span, (body, args))| {
                 !sites_before.contains(&(*span, body.clone(), args.clone()))
@@ -1624,7 +1637,7 @@ fn expand_comptime_instances(
             .collect();
         fresh.sort_by_key(|span| (span.file.as_u32(), span.start));
         for span in fresh {
-            let (callee, callee_args) = &sites[&span];
+            let (callee, callee_args) = &tables.sites[&span];
             if seen.insert((callee.clone(), callee_args.clone()))
                 && callee_args
                     .iter()
