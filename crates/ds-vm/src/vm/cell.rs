@@ -82,21 +82,45 @@ impl Vm {
                     .map(|index| control_word(&self.stack, fp, caller, index))
                     .collect::<Result<Vec<_>, Trap>>()?;
                 let hook = take_hook_stamp(&mut words, version, module)?;
+                let refused = hook.clone();
                 // the shared cell's store writes in place at every alias
                 // count — the flavor, never the count, decides — and
                 // answers the receiver's own word
-                if self.heaps().cell_shared(target)? {
+                let shared = match self.heaps().cell_shared(target) {
+                    Ok(shared) => shared,
+                    Err(trap) => {
+                        self.queue_refused_fire(refused.as_ref(), &words);
+                        return Err(trap);
+                    },
+                };
+                if shared {
                     if hook.is_some() {
+                        self.queue_refused_fire(refused.as_ref(), &words);
                         return Err(Trap::UnknownObject { obj: target.id() });
                     }
-                    let answer = self.heaps().cell_shared_set(target, &words)?;
+                    let answer = match self.heaps().cell_shared_set(target, &words) {
+                        Ok(answer) => answer,
+                        Err(trap) => {
+                            self.queue_refused_fire(refused.as_ref(), &words);
+                            return Err(trap);
+                        },
+                    };
                     return Ok(NativeResult::Word(answer));
                 }
                 // the copy-before-write door answers a unique-count
                 // receiver's own word and refuses a claimed held value's
                 // shared-count copy before anything moves
-                let (target, answer) = self.heaps().cell_mutation_word(target)?;
-                self.heaps().cell_set(target, &words, hook)?;
+                let (target, answer) = match self.heaps().cell_mutation_word(target) {
+                    Ok(pair) => pair,
+                    Err(trap) => {
+                        self.queue_refused_fire(refused.as_ref(), &words);
+                        return Err(trap);
+                    },
+                };
+                if let Err(trap) = self.heaps().cell_set(target, &words, hook) {
+                    self.queue_refused_fire(refused.as_ref(), &words);
+                    return Err(trap);
+                }
                 Ok(NativeResult::Word(answer))
             },
         }

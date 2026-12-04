@@ -476,7 +476,7 @@ impl Bodies<'_> {
             if self.decls.universe.is_empty(hole_val.ty) || hole_val.poisoned {
                 continue;
             }
-            match self.hole_show_dispatch(hole_span, hole_val.ty, string_ty) {
+            match self.hole_show_dispatch(hole_span, hole_val.ty, string_ty, "interpolation hole") {
                 HoleShow::Dispatched | HoleShow::Reported => continue,
                 HoleShow::Refused => {},
             }
@@ -506,21 +506,29 @@ impl Bodies<'_> {
         }
     }
 
-    /// One hole's `show` proof: the candidate selection a written
+    /// One implicit `show` dispatch (an interpolation hole's or an
+    /// explicit `str` conversion's): the candidate selection a written
     /// `.show()` runs — trait owners through the solved-instance
     /// environment (a union receiver through its covering sibling group),
     /// inherent owners by coverage, an in-scope assumption through the
     /// frame's runtime-evidence form — with the survivor's dispatch
-    /// recorded at the hole's own span, exactly where a written call's
+    /// recorded at the site's own span, exactly where a written call's
     /// span records it, so the lowering stages the ordinary member call.
     /// The survivor's registered signature must be the family's shape:
-    /// the receiver alone, `string` back. Every dispatched hole records
+    /// the receiver alone, `string` back. Every dispatched site records
     /// its member in `hole_show_dispatches` (the affine and effects
     /// passes' seam); a solved instance or an inherent owner records
     /// beside it as a written call does, while the assumption form
     /// records alone — its dispatch resolves at runtime through the
-    /// evidence slot the entering site stages.
-    pub(super) fn hole_show_dispatch(&mut self, span: Span, ty: Ty, string_ty: Ty) -> HoleShow {
+    /// evidence slot the entering site stages. `what` names the site in
+    /// the ambiguity diagnostic.
+    pub(super) fn hole_show_dispatch(
+        &mut self,
+        span: Span,
+        ty: Ty,
+        string_ty: Ty,
+        what: &str,
+    ) -> HoleShow {
         let mut survivors: Vec<MethodId> = Vec::new();
         let mut runtime: Vec<MethodId> = Vec::new();
         let mut ambiguous = None;
@@ -564,7 +572,7 @@ impl Bodies<'_> {
             }
         }
         if let Some((_def, trait_id, candidates, _sig)) = ambiguous {
-            // The hole stages no arguments, so the argument-directed
+            // The site stages no arguments, so the argument-directed
             // refinement binds nothing and the ambiguity stands.
             self.instance_ambiguity(trait_id, ty, &candidates, span);
             return HoleShow::Reported;
@@ -572,10 +580,10 @@ impl Bodies<'_> {
         match (survivors.as_slice(), runtime.as_slice()) {
             ([only], []) => {
                 self.record_solved_dispatch(*only, ty, None, span);
-                // The hole is a member dispatch site like a written
+                // The site is a member dispatch like a written
                 // `.show()`: it seeds the entered body's per-instance
-                // expansion over the hole's receiver shape, or a generic
-                // `show` body entered only through `${x}` skips it.
+                // expansion over the receiver shape, or a generic `show`
+                // body entered only through `${x}` or `str(x)` skips it.
                 if let Some(sig) = self.member_sig(*only) {
                     self.seed_member_instance(*only, ty, span, &sig, None);
                 }
@@ -601,8 +609,8 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::AmbiguousCall,
                     format!(
-                        "the interpolation hole's `show` is ambiguous between {} owners; write \
-                         the dispatch inside the hole and qualify it",
+                        "the {what}'s `show` is ambiguous between {} owners; write the dispatch \
+                         explicitly and qualify it",
                         survivors.len() + runtime.len()
                     ),
                     span,

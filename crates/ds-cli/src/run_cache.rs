@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ds_mod::{FORMAT_VERSION, Hash128, LoadError, MappedModule, Module, cache_path, read_mmap};
+use ds_mod::{FORMAT_VERSION, Hash128, LoadError, Module, cache_path, read, read_mmap};
 
 /// The segment below `$DS_CACHE/ir` holding script artifacts. The source
 /// pipeline emits portable bytecode-class modules, so the segment names
@@ -30,20 +30,40 @@ use ds_mod::{FORMAT_VERSION, Hash128, LoadError, MappedModule, Module, cache_pat
 /// triple segment without disturbing this one.
 const TARGET_SEGMENT: &str = "bytecode";
 
-/// Maps one cache artifact read-only, the `read_mmap` contract's only
-/// caller-side guarantee held here once: an artifact lands by
-/// temp-plus-rename under its content-addressed name and nothing rewrites
-/// it after, so the mapping stays valid for the parse and the module's
-/// serve.
-fn read_artifact(path: &Path) -> Result<MappedModule, LoadError> {
-    // SAFETY: the artifact is content-addressed and written by
-    // temp-plus-rename; no writer truncates or rewrites it in place.
-    unsafe { read_mmap(path) }
-}
-
 /// Set to any non-empty value for one lookup-decision line per run on
 /// stderr: `hit`, `miss`, `bypassed`, or `off`.
 const DEBUG_ENV: &str = "DS_RUN_CACHE_DEBUG";
+
+/// The loader the cold-start A/B selects: `read` loads an artifact through
+/// `fs::read` and the borrowing reader instead of mapping it; unset, or any
+/// other value, keeps the mmap path every run takes.
+const LOAD_PATH_ENV: &str = "DS_LOAD_PATH";
+
+/// Loads one cache artifact. The mmap path holds the `read_mmap` contract's
+/// only caller-side guarantee here: an artifact lands by temp-plus-rename
+/// under its content-addressed name and nothing rewrites it after, so the
+/// mapping stays valid for the parse. `DS_LOAD_PATH=read` takes the same
+/// bytes through `fs::read` and `read` for the cold-start loader A/B, and a
+/// debug run prints the load stage's wall time on stderr so the bench can
+/// split it from the install.
+fn read_artifact(path: &Path) -> Result<Module, LoadError> {
+    let started = std::time::Instant::now();
+    let module = if std::env::var_os(LOAD_PATH_ENV).is_some_and(|value| value == "read") {
+        read(&std::fs::read(path)?)?
+    } else {
+        // SAFETY: the artifact is content-addressed and written by
+        // temp-plus-rename; no writer truncates or rewrites it in place.
+        unsafe { read_mmap(path)? }.into_module()
+    };
+    if std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty()) {
+        eprintln!(
+            "ds artifact load: {} ns {}",
+            started.elapsed().as_nanos(),
+            path.display()
+        );
+    }
+    Ok(module)
+}
 
 /// The fold's domain tag, bumped when the folded component set changes:
 /// old artifacts must never answer a new fold. Bumped to v3 when the
@@ -317,10 +337,9 @@ impl RunCache {
     /// inputs determine them both).
     fn lookup_at(&self, root: &Path, name: &str, identity: Hash128) -> Option<(Module, Vec<u8>)> {
         let artifact = cache_path(root, TARGET_SEGMENT, self.key(name, identity));
-        let Ok(mapped) = read_artifact(&artifact) else {
+        let Ok(module) = read_artifact(&artifact) else {
             return self.miss(Family::Run, &artifact);
         };
-        let module = mapped.module();
         if module.source_hash() != identity || module.name() != name {
             return self.miss(Family::Run, &artifact);
         }
@@ -328,7 +347,7 @@ impl RunCache {
             return self.miss(Family::Run, &artifact);
         };
         self.report(Family::Run, "hit", &artifact);
-        Some((mapped.into_module(), verdicts))
+        Some((module, verdicts))
     }
 
     /// Writes one successfully compiled module under its key, its verdict
@@ -366,15 +385,14 @@ impl RunCache {
             return None;
         }
         let artifact = cache_path(root, TARGET_SEGMENT, self.dep_key(name, linked));
-        let Ok(mapped) = read_artifact(&artifact) else {
+        let Ok(module) = read_artifact(&artifact) else {
             return self.miss(Family::Dep, &artifact);
         };
-        let module = mapped.module();
         if module.name() != name || module.source_hash() != linked {
             return self.miss(Family::Dep, &artifact);
         }
         self.report(Family::Dep, "hit", &artifact);
-        Some(mapped.into_module())
+        Some(module)
     }
 
     /// Writes one linked dep member's compiled module under the key
@@ -408,15 +426,14 @@ impl RunCache {
     pub(crate) fn lookup_shared_dep(&self, name: &str, linked: Hash128) -> Option<Module> {
         let root = self.root.as_ref()?;
         let artifact = cache_path(root, TARGET_SEGMENT, self.shared_dep_key(name, linked));
-        let Ok(mapped) = read_artifact(&artifact) else {
+        let Ok(module) = read_artifact(&artifact) else {
             return self.miss(Family::Shared, &artifact);
         };
-        let module = mapped.module();
         if module.name() != name || module.source_hash() != linked {
             return self.miss(Family::Shared, &artifact);
         }
         self.report(Family::Shared, "hit", &artifact);
-        Some(mapped.into_module())
+        Some(module)
     }
 
     /// Writes one linked dep member's compiled module under the key
@@ -752,10 +769,7 @@ fn fold_components(
 /// passes this check the exact bytes the write would produce, so an
 /// existing one is the write and the store skips it.
 fn artifact_validates(path: &Path, name: &str, hash: Hash128) -> bool {
-    read_artifact(path).is_ok_and(|mapped| {
-        let module = mapped.module();
-        module.name() == name && module.source_hash() == hash
-    })
+    read_artifact(path).is_ok_and(|module| module.name() == name && module.source_hash() == hash)
 }
 
 /// The verdict sidecar's path: the artifact's own name with the verdict

@@ -572,3 +572,40 @@ fn main() -> int {
         "copied out of a borrow",
     );
 }
+
+/// The box store's copy-before-write door refuses a shared-count receiver
+/// whose held value carries a claim, so a callee over the caller's own
+/// binding answers `ClaimCopy` — the refused store's staged value fact
+/// fires at that refusal (its claim spent at the staging), the held
+/// value's at the container's own death.
+#[test]
+fn a_claimed_box_refuses_the_copy_before_write() {
+    let (mut vm, got) = run_source(
+        "deinit_box_dup_store",
+        &source(concat!(
+            "fn store(b: box[res]) -> int {\n",
+            "  b.set(res { id: 2 })\n",
+            "  0\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  var b = box[res](res { id: 1 })\n",
+            "  const a = store(b)\n",
+            "  const c = store(b)\n",
+            "  println(\"stored ${a} ${c}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+    );
+    let Err(trap) = got else {
+        panic!("the claimed box's copy-before-write refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    vm.release_interrupted(ds_vm::FIBER_ROOT);
+    assert_eq!(
+        String::from_utf8_lossy(vm.captured_output()),
+        "res 2 gone\nres 1 gone\n",
+        "the refused value's fact fires at the refusal, the held value's at the container's death"
+    );
+}

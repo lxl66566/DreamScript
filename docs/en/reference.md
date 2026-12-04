@@ -27,6 +27,8 @@ duplicate; `#[derive(clone)]` synthesizes the impl.
 pub trait clone { fn clone(self) -> Self }
 ```
 
+- `clone`: The value's shallow duplicate.
+
 #### `decodes`
 
 The value-tier decode face: `self` the target seed — a value of
@@ -38,6 +40,8 @@ answering `parse_err`.
 pub trait decodes[d] { fn decode(self, doc: d) -> Self | parse_err }
 ```
 
+- `decode`: Decodes the document against the target seed, answering the decoded value or `parse_err` over a wrong shape.
+
 #### `encodes`
 
 The value-tier encode face: `self` the value, `doc` the seed
@@ -47,6 +51,8 @@ the answer the constructed document.
 ```ds
 pub trait encodes[d] { fn encode(self, doc: d) -> d }
 ```
+
+- `encode`: Encodes the value into the seed document, answering the constructed one.
 
 #### `hash`
 
@@ -58,6 +64,8 @@ synthesizes the impl.
 pub trait hash { fn hash(self) -> int }
 ```
 
+- `hash`: The value's content hash.
+
 #### `ord`
 
 The ordering face: one member answering the lexicographic
@@ -67,6 +75,8 @@ comparison; `#[derive(ord)]` synthesizes the impl.
 pub trait ord { fn compare(self, other: Self) -> int }
 ```
 
+- `compare`: Orders two values: negative, zero, or positive.
+
 #### `show`
 
 The text face: one member answering the value's rendered text;
@@ -75,6 +85,8 @@ The text face: one member answering the value's rendered text;
 ```ds
 pub trait show { fn show(self) -> string }
 ```
+
+- `show`: The value's rendered text.
 
 ### Structs
 
@@ -1101,9 +1113,11 @@ pub extern fn sleep(nanos: int) -> ()
 
 #### `str`
 
-The rendered text of a printable primitive — `string`, `char`,
-`int`, `byte`, `float`, `bool`; any other operand refuses at the
-lowering.
+The rendered text of an operand — a printable primitive (`string`,
+`char`, `int`, `byte`, `float`, `bool`) converts directly; every other
+operand renders through its solved `show` instance, exactly as an
+interpolation hole does, and an operand with no `show` instance refuses
+at the checker.
 
 ```ds
 pub extern fn str[t](v: t) -> string
@@ -1357,6 +1371,36 @@ impl float {
 }
 ```
 
+- `sqrt`: The square root; a negative operand answers NaN.
+
+- `sin`: The sine of a float (radians).
+
+- `cos`: The cosine of a float (radians).
+
+- `tan`: The tangent of a float (radians).
+
+- `atan2`: The arctangent of (self, x), quadrant-aware.
+
+- `floor`: The greatest whole float at or below the value.
+
+- `ceil`: The least whole float at or above the value.
+
+- `round`: The nearest whole float, halves to even.
+
+- `trunc`: The value with its fraction dropped, toward zero.
+
+- `ln`: The natural logarithm.
+
+- `exp`: e raised to the value.
+
+- `pow`: The base raised to the exponent.
+
+- `abs`: The absolute value.
+
+- `str_fixed`: The fixed-point spelling: exactly the digit count of fraction digits, half-to-even at the cut.
+
+- `to_int`: The int the value truncates toward zero, none for NaN and for magnitudes at or past the int's edge.
+
 The float type's `default` member: positive zero.
 
 ```ds
@@ -1368,6 +1412,10 @@ The float pair: the partial order, a NaN first operand poisoning the answer.
 ```ds
 impl float { fn max(self, other: float) -> float, fn min(self, other: float) -> float }
 ```
+
+- `max`: The larger operand; a NaN first operand answers NaN, a NaN second loses.
+
+- `min`: The smaller operand; a NaN first operand answers NaN, a NaN second loses.
 
 Hashes the word as one or zero.
 
@@ -1418,6 +1466,10 @@ like the arithmetic family's overflow.
 impl int { fn abs(self) -> int, fn to_float(self) -> float }
 ```
 
+- `abs`: The absolute value.
+
+- `to_float`: The value as a float; the conversion's own rounding carries magnitudes past 2^53.
+
 The int type's `default` member: zero.
 
 ```ds
@@ -1431,11 +1483,17 @@ negatives, the whole int range total (no magnitude overflow).
 impl int { fn hex(self) -> string }
 ```
 
+- `hex`: The lowercase hex digits of the word; a negative value keeps its sign, the whole int range total.
+
 The int pair: the total order.
 
 ```ds
 impl int { fn max(self, other: int) -> int, fn min(self, other: int) -> int }
 ```
+
+- `max`: The larger operand.
+
+- `min`: The smaller operand.
 
 The int list's own total.
 
@@ -1443,11 +1501,15 @@ The int list's own total.
 impl list[int] { fn sum(self) -> int }
 ```
 
+- `sum`: The elements' total, folding from zero.
+
 The string list's separator spelling.
 
 ```ds
 impl list[string] { fn join(self, sep: char | string) -> string }
 ```
+
+- `join`: The list's texts rendered around the separator; the empty list answers the empty string.
 
 Orders bool with false first.
 
@@ -1553,6 +1615,28 @@ impl string {
 }
 ```
 
+- `trim`: The text without its surrounding whitespace.
+
+- `parse_int`: The int the text spells, or parse_err.
+
+- `parse_float`: The float the text spells, or parse_err.
+
+- `split`: The slices around every occurrence of the separator's text; an empty separator slices per char.
+
+- `substring`: The chars between the two positions, none outside `0 <= start <= end` and the string's char count.
+
+- `to_upper`: The text uppercased.
+
+- `to_lower`: The text lowercased.
+
+- `char_at`: The char at the position, none outside the string.
+
+- `contains`: Whether the needle occurs; the empty needle always.
+
+- `index_of`: The first occurrence's char index, none on a miss.
+
+- `replace`: The text with every non-overlapping occurrence swapped for `with`.
+
 The concatenation member over the seam the `+` spelling lowers
 through.
 
@@ -1578,11 +1662,17 @@ The string face's alignment members.
 impl string { fn pad_left(self, width: int, pad: char) -> string, fn pad_right(self, width: int, pad: char) -> string }
 ```
 
+- `pad_left`: The text padded on the left to the width with the pad char; a longer text answers itself.
+
+- `pad_right`: The text padded on the right to the width with the pad char; a longer text answers itself.
+
 The string's view constructor.
 
 ```ds
 impl string { fn view(self, start: int, end: int) -> string_view | none }
 ```
+
+- `view`: The validated view over the range, none outside the base's char count.
 
 The view's own member tier.
 
@@ -1596,11 +1686,23 @@ impl string_view {
 }
 ```
 
+- `len`: The view's char count.
+
+- `char_at`: The char at the view-relative index, none outside the view.
+
+- `slice`: The inner view over a view-relative range, none outside this view's bounds.
+
+- `eq`: Whether the view's text equals the string's, without allocation.
+
+- `text`: The view's text, materialized — the face's one allocating read.
+
 The u32 type's static tier.
 
 ```ds
 impl u32 { fn of(n: int) -> u32 }
 ```
+
+- `of`: The in-range word for the int, trapping out of range.
 
 The map's member tier.
 
@@ -1617,11 +1719,29 @@ impl[k, v] map[k, v] {
 }
 ```
 
+- `keys`: The keys in entry order.
+
+- `get`: The value behind a key, none over a missing one.
+
+- `set`: Sets one key's row, answering the receiver.
+
+- `remove`: Removes one key's row — a missing key a no-op — answering the receiver.
+
+- `contains`: Whether the key holds a row.
+
+- `entries`: The rows as (key, value) tuples, in entry order.
+
+- `count`: The rows the predicate accepts, counted without building any intermediate list.
+
+- `len`: The row count.
+
 The nested-list splice.
 
 ```ds
 impl[r] list[list[r]] { fn flatten(self) -> list[r] }
 ```
+
+- `flatten`: The inner lists' elements in order.
 
 The ord-routed sort: the element type's ord instance supplies
 the comparator.
@@ -1629,6 +1749,8 @@ the comparator.
 ```ds
 impl[t: ord] list[t] { fn sort(self) -> list[t] }
 ```
+
+- `sort`: The stable sort under the element type's ord instance, answering the sorted list.
 
 Renders `box(<held>)` over the held type's show instance.
 
@@ -1648,6 +1770,16 @@ impl[t] arena[t] {
 }
 ```
 
+- `insert`: Stores one element, answering its packed handle.
+
+- `remove`: Tombstones the handle's slot, releasing the element.
+
+- `at`: The element behind a live handle; a stale handle traps.
+
+- `ref`: The checked reference to the element behind a live handle, minted through the same check `at` runs and copying nothing.
+
+- `len`: The element count.
+
 The owning container's member tier.
 
 ```ds
@@ -1658,11 +1790,21 @@ impl[t] box[t] {
 }
 ```
 
+- `get`: The held value, copied out (the container keeps its own).
+
+- `set`: Replaces the held value, answering the receiver.
+
+- `unbox`: The held value moved out whole-span: the container frees when this was its one share (the receiver's own last use), a holder that survives reading a copy instead — value semantics.
+
 The shared cell's member tier.
 
 ```ds
 impl[t] cell[t] { fn get(self) -> t, fn set(self, move x: t) -> cell[t] }
 ```
+
+- `get`: The held value, copied out (a borrowed read, no claim).
+
+- `set`: Replaces the held value in place, answering the receiver.
 
 The channel's member tier.
 
@@ -1675,6 +1817,14 @@ impl[t] chan[t] {
 }
 ```
 
+- `send`: Deposits one element, parking the sender on a full buffer; answers unit. The payload is the consuming hand-off: the send spends the element's death (a deinit-carrying payload's hook fact rides the minted stamp into the channel, whose doors fire it at whichever wait-ending edge loses the element).
+
+- `recv`: Takes the head element, parking the receiver on empty.
+
+- `send_deadline`: Sends under a deadline: the deposited unit, or timed_out at the cut (the losing payload's death rides the same consuming hand-off).
+
+- `recv_deadline`: Receives under a deadline: the head element, or timed_out at the cut.
+
 The thunk-list race tier: the first arrival, the arrival-order
 collection, and the bounded race.
 
@@ -1685,6 +1835,12 @@ impl[t] list[fn() -> t] {
   fn select(self, nanos: int) -> t | race_err
 }
 ```
+
+- `firstof`: Races the thunks in spawned children, answering the first arrival.
+
+- `interleave`: The raced thunks' answers, in arrival order.
+
+- `select`: The race under one deadline: the first arrival, or `race_err` when no candidate answer lands in time. The losers are cut at their parks with their kept deinits firing; an empty candidate set parks the answers channel into the honest deadlock.
 
 The list's member tier.
 
@@ -1717,11 +1873,61 @@ impl[t] list[t] {
 }
 ```
 
+- `get`: The element at the index, none out of range.
+
+- `contains`: Whether an equal element occurs.
+
+- `set`: Replaces the element at the index, answering the receiver.
+
+- `push`: Appends one element, answering the receiver.
+
+- `insert`: Inserts the element before the index — `i == len` appends — answering the receiver; traps out of range.
+
+- `remove`: Removes the element at the index, answering the receiver; traps out of range.
+
+- `clear`: Removes every element, answering the receiver.
+
+- `concat`: The concatenation with the other list.
+
+- `len`: The element count.
+
+- `first`: The first element, the optional over an empty list.
+
+- `map`: The transform's answers, one per element.
+
+- `filter`: The elements the predicate accepts, in order.
+
+- `partition`: The accepted and rejected elements as a tuple of two lists.
+
+- `count`: The elements the predicate accepts, counted without building the filtered list.
+
+- `reduce`: Folds the elements into one over the initial value.
+
+- `cons`: The list with the element prepended.
+
+- `tail`: The list past its first element.
+
+- `collect`: The list's own copy, the identity family's pass-through.
+
+- `sort_by`: The stable sort under the explicit comparator, answering the sorted list.
+
+- `take`: The first n elements, clamped at the list's bounds.
+
+- `drop`: The elements past the first n, clamped at the list's bounds.
+
+- `enumerate`: The (index, element) pairs.
+
+- `fold`: Folds the elements into one over the initial value through the step callable.
+
+- `zip`: The positional pairs of the two lists, up to the shorter one's length. The walk indexes the paired list at the running position (the none arm is the shorter side's end, settling by break), so the whole pairing is one linear scan instead of a per-element diagonal walk.
+
 The checked reference's member tier.
 
 ```ds
 impl[t] ref[t] { fn deref(self) -> t }
 ```
+
+- `deref`: The element the reference names, read under the O(1) check: a removed slot or a reused arena object id traps deterministically instead of naming a reused element. The answer borrows its words — no count moves — so its reach is the enclosing statement, ending at the first `mut` window over the arena.
 
 ## @std
 
@@ -1748,6 +1954,28 @@ pub trait decoder {
 }
 ```
 
+- `dec_object`: Reads the document as an object, or parse_err.
+
+- `dec_array`: Reads the document as an array, or parse_err.
+
+- `dec_member`: Reads the member behind the key, none over a missing one.
+
+- `dec_string`: Reads the document as a string, or parse_err.
+
+- `dec_int`: Reads the document as an int, or parse_err.
+
+- `dec_float`: Reads the document as a float, or parse_err.
+
+- `dec_bool`: Reads the document as a bool, or parse_err.
+
+- `dec_byte`: Reads the document as a byte, or parse_err.
+
+- `dec_u32`: Reads the document as a u32, or parse_err.
+
+- `dec_char`: Reads the document as a char, or parse_err.
+
+- `dec_bytes`: Reads the document as bytes, or parse_err.
+
 #### `encoder`
 
 The encode half of a serialization driver: one construction
@@ -1768,6 +1996,26 @@ pub trait encoder {
   fn enc_object(self, fields: map[string, Self]) -> Self
 }
 ```
+
+- `enc_bool`: Encodes one bool into the document.
+
+- `enc_int`: Encodes one int into the document.
+
+- `enc_float`: Encodes one float into the document.
+
+- `enc_string`: Encodes one string into the document.
+
+- `enc_byte`: Encodes one byte into the document.
+
+- `enc_u32`: Encodes one u32 into the document.
+
+- `enc_char`: Encodes one char into the document.
+
+- `enc_bytes`: Encodes one bytes value into the document.
+
+- `enc_array`: Encodes the array of values into the document.
+
+- `enc_object`: Encodes the object of members into the document.
 
 ### Structs
 
@@ -2058,6 +2306,8 @@ The box type's own static tier.
 impl box_err { fn of(e: any_err, msg: string) -> box_err }
 ```
 
+- `of`: Boxes the error with the boundary's message: `box_err.of(e, msg)`.
+
 The json driver's decode half over this file's typed readers.
 
 ```ds
@@ -2075,6 +2325,28 @@ impl decoder for json {
   fn dec_bytes(self) -> bytes | parse_err
 }
 ```
+
+- `dec_object`: Reads the value as an object, or parse_err.
+
+- `dec_array`: Reads the value as an array, or parse_err.
+
+- `dec_member`: Reads the member behind the key, none over a missing one.
+
+- `dec_string`: Reads the value as a string, or parse_err.
+
+- `dec_int`: Reads the value as an int, or parse_err.
+
+- `dec_float`: Reads the value as a float, or parse_err.
+
+- `dec_bool`: Reads the value as a bool, or parse_err.
+
+- `dec_byte`: Reads the value as a byte, or parse_err.
+
+- `dec_u32`: Reads the value as a u32, or parse_err.
+
+- `dec_char`: Reads the value as a char, or parse_err.
+
+- `dec_bytes`: Reads the value as bytes, or parse_err.
 
 ```ds
 impl decodes[json] for bool { fn decode(self, doc: json) -> bool | parse_err }
@@ -2137,6 +2409,26 @@ impl encoder for json {
 }
 ```
 
+- `enc_bool`: Encodes one bool into the document.
+
+- `enc_int`: Encodes one int into the document.
+
+- `enc_float`: Encodes one float into the document.
+
+- `enc_string`: Encodes one string into the document.
+
+- `enc_byte`: Encodes one byte into the document.
+
+- `enc_u32`: Encodes one u32 into the document.
+
+- `enc_char`: Encodes one char into the document.
+
+- `enc_bytes`: Encodes one bytes value into the document.
+
+- `enc_array`: Encodes the array of values into the document.
+
+- `enc_object`: Encodes the object of members into the document.
+
 ```ds
 impl encodes[json] for bool { fn encode(self, doc: json) -> json }
 ```
@@ -2186,3 +2478,5 @@ The json driver's seed: the empty document.
 ```ds
 impl json { fn default() -> json }
 ```
+
+- `default`: The empty document: json_null.

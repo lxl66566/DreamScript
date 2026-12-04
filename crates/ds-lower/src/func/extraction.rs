@@ -12,7 +12,8 @@ use super::*;
 pub(super) enum AmbientExtern {
     /// The ambient `str[t]` conversion extern: one generic over the
     /// converted value, one parameter. The lowering routes the call by
-    /// the operand's checked type, mirroring the interpolation hole.
+    /// the operand's checked type and the checker's solved `show` record,
+    /// exactly like the interpolation hole.
     Str,
     /// The ambient `cancel` extern: the generic one-parameter
     /// declaration the checker rows with the `cancel` effect — the
@@ -1009,14 +1010,14 @@ impl FnLower<'_, '_, '_> {
         self.place_of_ty(base, ty)
     }
 
-    /// The ambient `str[t]` conversion as an explicit call: the
-    /// operand's checked type routes the same conversion the
-    /// interpolation holes use — printable primitives pass their Ref
-    /// word through or convert through the str natives, anything else
-    /// reports the hole's honest boundary. The one-body CALLG dispatch
-    /// waits on the VM-side generic str body, so the call site routes
-    /// by its solved type instead. `None` when `def` is not the
-    /// conversion extern.
+    /// The ambient `str[t]` conversion as an explicit call: the operand's
+    /// checked type routes the same conversion the interpolation holes use
+    /// — a solved `show` dispatch at the call's own span stages the member
+    /// call, a printable primitive passes its Ref word through or converts
+    /// through the str natives, and anything else reports the hole's honest
+    /// boundary. The one-body CALLG dispatch waits on the VM-side generic
+    /// str body, so the call site routes by its solved type instead.
+    /// `None` when `def` is not the conversion extern.
     pub(super) fn ambient_str_place(
         &mut self,
         def: DefId,
@@ -1029,8 +1030,12 @@ impl FnLower<'_, '_, '_> {
         let [arg] = args else {
             return Err(mismatch("a str call's argument"));
         };
-        let val = self.value(arg)?;
-        let word = self.hole_word(span, &val)?;
+        let word = if self.hole_show_dispatch(span) {
+            self.show_dispatch_word(span, (*arg).clone())?
+        } else {
+            let val = self.value(arg)?;
+            self.hole_word(span, &val)?
+        };
         Ok(Some(Place {
             base: word,
             shape: PlaceShape::Word(SlotType::Ref),

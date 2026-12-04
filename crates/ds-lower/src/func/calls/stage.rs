@@ -429,7 +429,7 @@ impl FnLower<'_, '_, '_> {
             if let Some(kind) = self.extraction_def(def) {
                 return self.extraction_value(kind, &arg_exprs, ty, callee_span);
             }
-            if let Some(place) = self.ambient_str_place(def, &arg_exprs, callee_span)? {
+            if let Some(place) = self.ambient_str_place(def, &arg_exprs, call_span)? {
                 return Ok(place);
             }
             if self.ambient_extern(def, AmbientExtern::Cancel) {

@@ -5156,10 +5156,12 @@ fn a_claim_free_linear_element_reads_with_the_container_staying_usable() {
 /// whose binding survives the call stages the callee a shared count, and
 /// the shared receiver cannot duplicate the rows' facts (one value's
 /// death firing twice), so the mutation answers `ClaimCopy` at the fresh
-/// copy's own door.
+/// copy's own door — the refused call's staged value fact fires at that
+/// refusal (its claim spent at the staging), the surviving row's at the
+/// map's own death.
 #[test]
 fn a_claimed_map_refuses_the_copy_before_write() {
-    let (vm, got) = run_source(
+    let (mut vm, got) = run_source(
         "deinit_map_dup_write",
         &map_source(concat!(
             "fn write(m: map[string, res]) -> int {\n",
@@ -5182,7 +5184,12 @@ fn a_claimed_map_refuses_the_copy_before_write() {
     let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
         panic!("the refusal names the copy rule: {trap:?}")
     };
-    let _ = vm;
+    vm.release_interrupted(ds_vm::FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"dying 2\ndying 1\n",
+        "the refused value's fact fires at the refusal, the stored row's at the map's death"
+    );
 }
 
 /// A removal fires a both-sides row's key and value hooks once each and
@@ -5207,5 +5214,76 @@ fn a_map_remove_fires_a_both_sides_row_once() {
         )),
         Value::I64(0),
         b"dying 1\ndying 2\nremoved\ndying 3\ndying 4\nend 1\n",
+    );
+}
+
+/// A store the collection door refuses (an index no element holds) still
+/// fires the staged element's fact: the claim spends at the staging, so no
+/// frame drop site owns the hook and the refusal's teardown fires it once,
+/// ahead of the container's own elements.
+#[test]
+fn a_refused_list_store_fires_its_staged_fact() {
+    for (name, call) in [
+        ("set", "  xs.list_set(5, res { id: 2 })\n"),
+        ("insert", "  xs.list_insert(5, res { id: 2 })\n"),
+    ] {
+        let (mut vm, got) = run_source(
+            &format!("deinit_list_{name}_refused"),
+            &list_source(&format!(
+                "fn main() -> int {{\n  var xs = list[res]()\n  xs.list_push(res {{ id: 1 \
+                 }})\n{call}  0\n}}\n"
+            )),
+        );
+        let Err(trap) = got else {
+            panic!("{name}: the out-of-range store traps")
+        };
+        assert!(
+            matches!(trap, ds_vm::Trap::ListIndex { .. }),
+            "{name}: the refusal names the index: {trap:?}"
+        );
+        vm.release_interrupted(ds_vm::FIBER_ROOT);
+        assert_eq!(
+            vm.captured_output(),
+            b"dying 2\ndying 1\n",
+            "{name}: the refused element's fact fires at the refusal, the pushed element's at the \
+             list's death"
+        );
+    }
+}
+
+/// The list door's copy-before-write refusal stages a callee the caller's
+/// shared count, so a claimed list answers `ClaimCopy` — the refused call's
+/// staged element fact fires at that refusal (its claim spent at the
+/// staging), the pushed element's at the list's own death.
+#[test]
+fn a_claimed_list_refuses_the_copy_before_write() {
+    let (mut vm, got) = run_source(
+        "deinit_list_dup_write",
+        &list_source(concat!(
+            "fn push(xs: list[res]) -> int {\n",
+            "  xs.list_push(res { id: 2 })\n",
+            "  0\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  var xs = list[res]()\n",
+            "  xs.list_push(res { id: 1 })\n",
+            "  const a = push(xs)\n",
+            "  const b = push(xs)\n",
+            "  println(\"pushed ${a} ${b}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+    );
+    let Err(trap) = got else {
+        panic!("the claimed list's copy-before-write refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    vm.release_interrupted(ds_vm::FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"dying 2\ndying 1\n",
+        "the refused element's fact fires at the refusal, the pushed element's at the list's death"
     );
 }

@@ -10,4 +10,5 @@ mod member;
 mod method;
 mod refusal;
 mod route;
+mod str_call;
 mod type_keyed;

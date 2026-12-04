@@ -246,6 +246,73 @@ fn a_fixture_pins_the_tag_payload_doc_slots() {
     );
 }
 
+/// A fixture pins the trait and impl member doc slots: a trait member's
+/// run renders under the member in the trait's dump, an impl member's
+/// own run renders under the member in the impl's dump, and a member
+/// carrying no run of its own renders nothing — an impl never re-serves
+/// the trait's text. The whole dump is pinned byte-exact.
+#[test]
+fn a_fixture_pins_the_trait_and_impl_member_doc_slots() {
+    let dir = support::guarded_dir("ds-cli-doc-fixture-");
+    let path = dir.join("members.ds");
+    fs::write(
+        &path,
+        concat!(
+            "pub trait driver {\n",
+            "  /// Encodes one bool.\n",
+            "  fn enc_bool(self, value: bool) -> Self\n",
+            "  /// Encodes one int\n",
+            "  /// across two lines.\n",
+            "  fn enc_int(self, value: int) -> Self\n",
+            "  fn enc_none(self) -> Self\n",
+            "}\n",
+            "\n",
+            "/// The int driver.\n",
+            "impl driver for int {\n",
+            "  fn enc_bool(self, value: bool) -> Self\n",
+            "  /// Encodes one int here.\n",
+            "  fn enc_int(self, value: int) -> Self\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds_doc(&[&path.to_string_lossy()]);
+    assert_eq!(
+        out,
+        concat!(
+            "## Surface\n",
+            "\n",
+            "### Traits\n",
+            "\n",
+            "#### `driver`\n",
+            "\n",
+            "```ds\n",
+            "pub trait driver {\n",
+            "  fn enc_bool(self, value: bool) -> Self\n",
+            "  fn enc_int(self, value: int) -> Self\n",
+            "  fn enc_none(self) -> Self\n",
+            "}\n",
+            "```\n",
+            "\n",
+            "- `enc_bool`: Encodes one bool.\n",
+            "\n",
+            "- `enc_int`: Encodes one int across two lines.\n",
+            "\n",
+            "### Impls\n",
+            "\n",
+            "The int driver.\n",
+            "\n",
+            "```ds\n",
+            "impl driver for int { fn enc_bool(self, value: bool) -> Self, fn enc_int(self, \
+             value: int) -> Self }\n",
+            "```\n",
+            "\n",
+            "- `enc_int`: Encodes one int here.\n",
+        ),
+        "the trait and impl member runs render under their own members"
+    );
+}
+
 /// A fixture file pins the dump's shape: the fixed family order over
 /// source order, entries sorted inside a family, the `///` doc run
 /// attached to the entry, and the private declarations out.

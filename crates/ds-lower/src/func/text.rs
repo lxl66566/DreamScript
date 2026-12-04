@@ -100,7 +100,8 @@ impl FnLower<'_, '_, '_> {
     /// `str(e)` of one hole: the operand's checked type routes the
     /// conversion. Anything the checker did not prove printable lands as
     /// a lowering error (a `show`-carrying operand never reaches here —
-    /// the checker's hole record routed it through the dispatch above).
+    /// the checker's dispatch record routes both the interpolation hole and
+    /// the explicit call through the member-call staging).
     pub(super) fn hole_word(&mut self, span: Span, val: &TypedPlace) -> Result<u8, LowerError> {
         let members = self.members(val.ty);
         let [atom] = members else {

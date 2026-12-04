@@ -62,11 +62,26 @@ impl Vm {
             .collect::<Result<Vec<_>, Trap>>()?;
         let key_hook = take_key_stamp(&mut words, version, module)?;
         let hook = take_hook_stamp(&mut words, version, module)?;
-        let (target, answer) = self.heaps().map_mutation_word(receiver)?;
+        let refused_key = key_hook.clone();
+        let refused = hook.clone();
+        let (target, answer) = match self.heaps().map_mutation_word(receiver) {
+            Ok(pair) => pair,
+            Err(trap) => {
+                self.queue_refused_fire(refused_key.as_ref(), &[key]);
+                self.queue_refused_fire(refused.as_ref(), &words);
+                return Err(trap);
+            },
+        };
         match map {
             MapNative::Set => {
-                self.heaps()
-                    .set_map_hooked(target, key, &words, key_hook, hook)?;
+                if let Err(trap) = self
+                    .heaps()
+                    .set_map_hooked(target, key, &words, key_hook, hook)
+                {
+                    self.queue_refused_fire(refused_key.as_ref(), &[key]);
+                    self.queue_refused_fire(refused.as_ref(), &words);
+                    return Err(trap);
+                }
             },
         }
         Ok(NativeResult::Word(answer))

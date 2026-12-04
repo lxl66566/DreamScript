@@ -51,6 +51,15 @@ impl Bodies<'_> {
         let assumption_mark = self.stage_clause_evidence(&sig.generics, &var_atoms);
         let slots = &slots[skip..];
         let params = &sig.params[skip..];
+        // An explicit `str(v)` shares the interpolation hole's dispatch:
+        // the proof below reads the first staged slot once pass one typed
+        // it and records the operand's solved `show` at the call's span,
+        // where the lowering stages the same member call.
+        let str_site = match site {
+            ClauseSite::Free { def, .. } => self.str_conversion(def, &sig),
+            ClauseSite::Member => false,
+        };
+        let mut str_operand: Option<Val> = None;
         // Pass one: non-lambda arguments bind variables structurally, then
         // check against the solved parameter type: a constructor mismatch
         // binds nothing silently otherwise.
@@ -72,6 +81,9 @@ impl Bodies<'_> {
                 .solve_with(param_ty, &subst, &sig.generics)
                 .filter(|ty| !self.has_free_vars(*ty));
             let arg_val = self.expr(arg, pre_expected);
+            if str_site && str_operand.is_none() {
+                str_operand = Some(arg_val);
+            }
             if let ClauseSite::Free { name, .. } = site {
                 self.refuse_nursery_failure_payload(name, arg_val, arg.span());
             }
@@ -79,6 +91,9 @@ impl Bodies<'_> {
             if let Some(expected) = self.solve_with(param_ty, &subst, &sig.generics) {
                 self.expect_param_contains(arg_val, param_ty, expected, arg.span());
             }
+        }
+        if str_site && let Some(val) = str_operand {
+            self.str_show_proof(val, span);
         }
         // Pass two: lambda arguments check against the fn-typed parameter,
         // and their result type binds the parameter's return variables. A

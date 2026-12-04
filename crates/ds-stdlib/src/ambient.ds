@@ -1562,9 +1562,11 @@ pub extern fn min[t: ord] (a: t, b: t) -> t
 extern fn list_sort[t: ord] (xs: list[t]) -> list[t]
 // The explicit-comparator sort's native seam, `sort_by`'s own.
 extern fn list_sort_by[t] (xs: list[t], cmp: fn(t, t) -> int) -> list[t]
-/// The rendered text of a printable primitive — `string`, `char`,
-/// `int`, `byte`, `float`, `bool`; any other operand refuses at the
-/// lowering.
+/// The rendered text of an operand — a printable primitive (`string`,
+/// `char`, `int`, `byte`, `float`, `bool`) converts directly; every other
+/// operand renders through its solved `show` instance, exactly as an
+/// interpolation hole does, and an operand with no `show` instance refuses
+/// at the checker.
 pub extern fn str[t] (v: t) -> string
 /// The IEEE total order over two floats: negative, zero, or
 /// positive.

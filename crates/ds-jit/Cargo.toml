@@ -13,9 +13,6 @@ categories.workspace   = true
 [dependencies]
 ds-abi = { path = "../ds-abi" }
 ds-mod = { workspace = true }
-# the writer's executable page; the build script's gate decides the target
-# that compiles the page, so the dependency carries no target predicate
-libc = "0.2"
 
 [dev-dependencies]
 ds-vm = { path = "../ds-vm" }
@@ -24,6 +21,12 @@ ds-vm = { path = "../ds-vm" }
 cc       = "1"
 iced-x86 = "1"
 object   = "0.39"
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies]
+# Cargo cannot read the build script's gate, so the page's syscalls keep
+# Cargo's own target predicate; an arch added to the gate alone fails to
+# compile here, which is what holds the two spellings together
+libc = "0.2"
 
 [lints]
 workspace = true

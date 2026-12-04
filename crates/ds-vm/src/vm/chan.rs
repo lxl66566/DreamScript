@@ -482,9 +482,20 @@ impl Vm {
     /// they staged: a parked sender's loss door and the deadline send's
     /// at-once refusal, neither of which the channel ever takes the
     /// span over for.
-    fn queue_span_fire(&mut self, hook: ChanHook, payload: Vec<Value>) {
+    pub(super) fn queue_span_fire(&mut self, hook: ChanHook, payload: Vec<Value>) {
         self.chan_fires
             .push(ChanFire::count_free(hook, payload, false));
+    }
+
+    /// Queues a minted fact whose hooked store refused the staged span: the
+    /// staging spent the claim, so the frame's own drop site fires nothing
+    /// and the refusal's teardown owns the fire. The staged words stay the
+    /// caller frame's own, so the fire holds no count (the drain releases
+    /// them).
+    pub(super) fn queue_refused_fire(&mut self, hook: Option<&ChanHook>, words: &[Value]) {
+        if let Some(hook) = hook {
+            self.queue_span_fire(hook.clone(), words.to_vec());
+        }
     }
 
     /// The cut door's sweep: every entry the dying fiber parked on some

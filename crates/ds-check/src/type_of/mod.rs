@@ -154,10 +154,11 @@ enum DirectedAnswer<T> {
     Member(T),
 }
 
-/// The outcome of one interpolation hole's `show` proof: dispatched
-/// (the solved instance records at the hole's own span), refused (no
-/// candidate serves, the diagnostic answers), or reported (an
-/// ambiguity or bound seam already answered in its own words).
+/// The outcome of one implicit `show` dispatch (an interpolation hole or
+/// an explicit `str` conversion): dispatched (the solved instance records
+/// at the site's own span), refused (no candidate serves, the diagnostic
+/// answers), or reported (an ambiguity or bound seam already answered in
+/// its own words).
 enum HoleShow {
     Dispatched,
     Refused,

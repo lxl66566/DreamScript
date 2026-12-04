@@ -55,10 +55,14 @@ impl Vm {
             .map(|index| control_word(&self.stack, fp, caller, index))
             .collect::<Result<Vec<_>, Trap>>()?;
         let hook = take_hook_stamp(&mut words, version, module)?;
+        let refused = hook.clone();
         match arena {
-            ArenaNative::Insert => {
-                let handle = self.heaps().arena_insert_hooked(receiver, &words, hook)?;
-                Ok(NativeResult::Word(Value::I64(handle)))
+            ArenaNative::Insert => match self.heaps().arena_insert_hooked(receiver, &words, hook) {
+                Ok(handle) => Ok(NativeResult::Word(Value::I64(handle))),
+                Err(trap) => {
+                    self.queue_refused_fire(refused.as_ref(), &words);
+                    Err(trap)
+                },
             },
         }
     }

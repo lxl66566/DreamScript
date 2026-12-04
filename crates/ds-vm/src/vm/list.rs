@@ -64,18 +64,37 @@ impl Vm {
         if list != ListNative::Push {
             let index = control_i64(&self.stack, fp, caller, 1)?;
             let hook = take_hook_stamp(&mut words, version, module)?;
-            let (target, answer) = self.heaps().list_mutation_word(receiver)?;
-            match list {
-                ListNative::Set => self.heaps().set_list_hooked(target, index, &words, hook)?,
-                _ => self
-                    .heaps()
-                    .insert_list_hooked(target, index, &words, hook)?,
+            let refused = hook.clone();
+            let (target, answer) = match self.heaps().list_mutation_word(receiver) {
+                Ok(pair) => pair,
+                Err(trap) => {
+                    self.queue_refused_fire(refused.as_ref(), &words);
+                    return Err(trap);
+                },
+            };
+            let stored = match list {
+                ListNative::Set => self.heaps().set_list_hooked(target, index, &words, hook),
+                _ => self.heaps().insert_list_hooked(target, index, &words, hook),
+            };
+            if let Err(trap) = stored {
+                self.queue_refused_fire(refused.as_ref(), &words);
+                return Err(trap);
             }
             return Ok(NativeResult::Word(answer));
         }
         let hook = take_hook_stamp(&mut words, version, module)?;
-        let (target, answer) = self.heaps().list_mutation_word(receiver)?;
-        self.heaps().push_list_hooked(target, &words, hook)?;
+        let refused = hook.clone();
+        let (target, answer) = match self.heaps().list_mutation_word(receiver) {
+            Ok(pair) => pair,
+            Err(trap) => {
+                self.queue_refused_fire(refused.as_ref(), &words);
+                return Err(trap);
+            },
+        };
+        if let Err(trap) = self.heaps().push_list_hooked(target, &words, hook) {
+            self.queue_refused_fire(refused.as_ref(), &words);
+            return Err(trap);
+        }
         Ok(NativeResult::Word(answer))
     }
 }

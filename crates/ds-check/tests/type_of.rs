@@ -1187,6 +1187,31 @@ fn interpolation_accepts_show_carrying_operands() {
 }
 
 #[test]
+fn explicit_str_shares_the_holes_show_dispatch() {
+    // A show-carrying operand dispatches at the call's own span, exactly
+    // like the interpolation hole.
+    clean(concat!(
+        "trait show {\n",
+        "  fn show(self) -> string\n",
+        "}\n",
+        "impl show for config {\n",
+        "  fn show(self) -> string { \"${self.port}\" }\n",
+        "}\n",
+        "fn f(c: config) -> string { str(c) }\n",
+    ));
+    // A list and a tuple carry no show instance: the explicit call refuses
+    // naming the operand's type, never the lowering's internal boundary.
+    assert_eq!(check("fn f(xs: list[int]) -> string { str(xs) }\n"), [
+        "DS2001 `str` operand has type `list[int]`; the printable primitives (bool, byte, char, \
+         float, int, string) convert directly, every other type carries `show`"
+    ]);
+    assert_eq!(check("fn f(t: (int, int)) -> string { str(t) }\n"), [
+        "DS2001 `str` operand has type `(int, int)`; the printable primitives (bool, byte, char, \
+         float, int, string) convert directly, every other type carries `show`"
+    ]);
+}
+
+#[test]
 fn bare_ident_hole_resolves_and_reports() {
     clean("fn f(x: int) -> string { \"v=$x\" }\n");
     assert_eq!(check("const s = \"v=$missing\"\n"), [

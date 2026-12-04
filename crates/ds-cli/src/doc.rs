@@ -1,14 +1,14 @@
 //! The `ds doc` subcommand: the deterministic surface dumper. Bare `ds
 //! doc` renders the toolchain's own reference — the language's ambient
 //! core and the `@std` package's own declarations, every `pub` face and
-//! every impl with its `///` doc run rendered, an enum's own cases and
-//! a tag's payload fields included. `ds doc TARGET` renders one .ds file
-//! or package root the same way, and `ds doc --errors` renders the
-//! error-code table straight off the diagnostic registry. The output is
-//! sorted, timestamp-free, and newline-stable, so the checked-in
-//! documents (`docs/en/reference.md`, `docs/en/errors.md`) are the
-//! dumper's own bytes and the drift tests fail when the surface or the
-//! registry moves without regenerating them.
+//! every impl with its `///` doc run rendered, an enum's own cases, a
+//! tag's payload fields, and a trait's or an impl's member runs
+//! included. `ds doc TARGET` renders one .ds file or package root the
+//! same way, and `ds doc --errors` renders the error-code table straight
+//! off the diagnostic registry. The output is sorted, timestamp-free, and
+//! newline-stable, so the checked-in documents (`docs/en/reference.md`,
+//! `docs/en/errors.md`) are the dumper's own bytes and the drift tests
+//! fail when the surface or the registry moves without regenerating them.
 
 use std::{
     fs,
@@ -18,7 +18,7 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Args;
 use ds_diag::{ErrorClass, ErrorCode, Files};
-use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, Trivia, Vis};
+use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, TraitMember, Trivia, Vis};
 
 /// The `ds doc` surface: an optional target, an `--errors` switch.
 #[derive(Debug, Args)]
@@ -100,7 +100,7 @@ enum Family {
     Function,
     /// Plain top-level bindings (a const's initializer renders verbatim).
     Value,
-    /// Impl faces: inherent and trait impls, member signatures only.
+    /// Impl faces: inherent and trait impls with their own member runs.
     Impl,
 }
 
@@ -260,12 +260,13 @@ fn collect(out: &mut Vec<Entry>, src: &str, line_starts: &[u32], ast: &Ast) {
         match &item.kind {
             ItemKind::Impl(decl) => {
                 ds_fmt::signature::impl_face(&mut face, src, decl);
+                let members = member_docs(src, line_starts, &item.trailing_trivia, &item.kind);
                 out.push(Entry {
                     family: Family::Impl,
                     label: None,
                     doc,
                     face,
-                    members: Vec::new(),
+                    members,
                 });
             },
             ItemKind::Import(_) | ItemKind::Platform(_) => {},
@@ -321,32 +322,40 @@ fn doc_lines(src: &str, doc: &[Trivia]) -> Vec<String> {
         .collect()
 }
 
-/// The member doc slots one gated declaration renders under its face: a
+/// The member doc slots one declaration renders under its face: a
 /// struct's fields, an enum's cases with the doc a case's payload fields
-/// carry on their own, and a tag's struct-payload fields. Each entry is
-/// spelled `(label, lines)`; the label names the member the doc belongs
-/// to — the field's name, an enum's bare case name, or `case.field` for
-/// a payload field's own run. The parse layer gives case names and tag
-/// payload fields no doc slot (their runs stay plain deep trivia, and a
-/// struct-payload case's run attaches to its payload fields), so both
-/// arms recover the run from the item's deep trivia through the parse
-/// layer's own query and keep the recovered trivia out of the field
-/// slots: the run above a case renders under the case name alone,
-/// wherever the payload shape put its parse-layer slot. A plain `//` run
-/// above any member never renders.
+/// carry on their own, a tag's struct-payload fields, and a trait's or an
+/// impl's `fn` members. Each entry is spelled `(label, lines)`; the label
+/// names the member the doc belongs to — the field's or fn's name, an
+/// enum's bare case name, or `case.field` for a payload field's own run.
+/// The parse layer gives case names and tag payload fields no doc slot
+/// (their runs stay plain deep trivia, and a struct-payload case's run
+/// attaches to its payload fields), so both arms recover the run from the
+/// item's deep trivia through the parse layer's own query and keep the
+/// recovered trivia out of the field slots: the run above a case renders
+/// under the case name alone, wherever the payload shape put its
+/// parse-layer slot. A trait member's slot holds the trait's own run; an
+/// impl member's holds the impl's own, so a member the impl leaves
+/// undocumented never re-serves the trait's text. A plain `//` run above
+/// any member never renders.
 fn member_docs(
     src: &str,
     line_starts: &[u32],
     deep: &[Trivia],
     kind: &ItemKind,
 ) -> Vec<(String, Vec<String>)> {
-    let run = |f: &ds_parse::FieldDecl| -> Option<Vec<String>> {
-        let lines: Vec<String> = f
-            .doc
-            .iter()
+    let body = |doc: &[Trivia]| -> Vec<String> {
+        doc.iter()
             .map(|t| ds_parse::doc_body(src, t).to_owned())
-            .collect();
+            .collect()
+    };
+    let run = |f: &ds_parse::FieldDecl| -> Option<Vec<String>> {
+        let lines = body(&f.doc);
         (!lines.is_empty()).then_some(lines)
+    };
+    let fn_run = |f: &ds_parse::FnDecl| -> Option<(String, Vec<String>)> {
+        let lines = body(&f.doc);
+        (!lines.is_empty()).then_some((f.name.name.clone(), lines))
     };
     let recovered =
         |start: u32| -> Vec<Trivia> { ds_parse::doc::run_above(src, line_starts, deep, start, 0) };
@@ -400,7 +409,18 @@ fn member_docs(
                 .collect(),
             EnumPayload::None | EnumPayload::Tuple(_) => Vec::new(),
         },
-        // An impl face renders member signatures only.
+        // A trait member's slot holds the trait's own run, an impl
+        // member's the impl's own: the trait's text never re-serves below
+        // an impl member that carries no run.
+        ItemKind::Trait(t) => t
+            .members
+            .iter()
+            .filter_map(|member| match member {
+                TraitMember::Fn(f) => fn_run(f),
+                TraitMember::AssocType { .. } => None,
+            })
+            .collect(),
+        ItemKind::Impl(i) => i.fns.iter().filter_map(fn_run).collect(),
         _ => Vec::new(),
     }
 }
