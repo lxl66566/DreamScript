@@ -21,10 +21,13 @@ use ds_vm::{
     abi::{ConstIdx, FrameLayout, SlotType::I64, uop::Uop},
 };
 
-/// Builds a manifest from parts, mirroring the resolution fixtures.
+/// Builds a manifest from parts, mirroring the resolution fixtures: the
+/// rows come out in canonical (name) order whatever order they arrive in.
 fn manifest_of(name: &str, version: &str, deps: &[(&str, &str, Hash128)]) -> Manifest {
+    let mut rows = deps.to_vec();
+    rows.sort_by_key(|(dep, ..)| *dep);
     let mut deps_line = String::new();
-    for (dep, ver, hash) in deps {
+    for (dep, ver, hash) in rows {
         // one write per dep line: String formatting never fails
         let _ = writeln!(
             deps_line,
@@ -390,7 +393,7 @@ fn the_remote_taxonomy_and_content_pass_through_the_seam() {
     .expect_err("the remote's unoffered version refuses");
     assert_eq!(
         error.to_string(),
-        "`app` demands `lib` at 2.0.0, above every offered version (3.0.0)"
+        "`app` demands `lib` at 2.0.0, which the provider does not offer (highest offered: 3.0.0)"
     );
     let ghost = manifest_of("app", "1.0.0", &[("ghost", "1.0.0", Hash128::new([2; 16]))]);
     let error = resolve(&ghost, Path::new("."), |name, demand| match demand {

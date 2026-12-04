@@ -67,9 +67,8 @@ impl GitRegistry {
     }
 
     /// One native-artifact demand: the snapshot clone serves the local
-    /// index's artifact fetch unchanged, its verified bytes installing
-    /// into the content-addressed store exactly like a local-index
-    /// fetch.
+    /// index's artifact fetch unchanged, its verified bytes feeding the
+    /// caller's install exactly like a local-index fetch.
     #[must_use]
     pub fn fetch_artifact(&self, hash: Hash128) -> ArtifactFetch {
         let snapshot = match self.ensure_snapshot() {

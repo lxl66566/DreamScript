@@ -26,10 +26,13 @@ fn registry_only(
 }
 
 /// Builds a manifest from parts; the canonical text round-trips through
-/// [`Manifest::parse`] in the assertions that need spans.
+/// [`Manifest::parse`] in the assertions that need spans, and the rows come
+/// out in canonical (name) order whatever order they arrive in.
 fn manifest_of(name: &str, version: &str, deps: &[(&str, &str, Hash128)]) -> Manifest {
+    let mut rows = deps.to_vec();
+    rows.sort_by_key(|(dep, ..)| *dep);
     let mut deps_line = String::new();
-    for (dep, ver, hash) in deps {
+    for (dep, ver, hash) in rows {
         // one write per dep line: String formatting never fails
         let _ = writeln!(
             deps_line,

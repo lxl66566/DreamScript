@@ -3,9 +3,9 @@
 //! are a pure function of the model — deps and artifacts sorted by name,
 //! three-component versions, LF line ends, exactly one trailing newline —
 //! and every non-canonical spelling (unknown key or section, duplicate
-//! key, reordered inline fields, uppercase hex, zero-prefixed components)
-//! is drift the parser reports as a DS4014 diagnostic instead of silently
-//! accepting.
+//! key, reordered inline fields, rows out of name order, uppercase hex,
+//! zero-prefixed components) is drift the parser reports as a DS4014
+//! diagnostic instead of silently accepting.
 
 use std::{collections::BTreeMap, fmt::Write};
 
@@ -414,6 +414,9 @@ struct State {
     /// The current targets section's last triple: the next row must sort
     /// after it.
     last_target: Option<String>,
+    /// The current section's last inline row key (a `[deps]` pin or an
+    /// `[artifacts]` flat row): the next row must sort after it.
+    last_row: Option<String>,
     /// Every drift found so far.
     diagnostics: Vec<Diagnostic>,
 }
@@ -458,6 +461,7 @@ impl State {
             artifact_tables: BTreeMap::new(),
             last_artifact_block: None,
             last_target: None,
+            last_row: None,
             diagnostics: Vec::new(),
         }
     }
@@ -725,6 +729,7 @@ impl Parse {
         }
         // a fresh header closes the previous section's row ordering
         state.last_target = None;
+        state.last_row = None;
         match (name.as_str(), sub, leaf) {
             ("deps", None, None) => {
                 if state.section == Section::Deps {
@@ -972,7 +977,7 @@ impl Parse {
     }
 
     /// `dep = { ver = "...", hash = "blake3:..." }`, fields in canonical
-    /// order only.
+    /// order only, rows ascending by name.
     fn dep_entry(&mut self, key: &str, key_span: (usize, usize)) {
         let state = &mut self.state;
         if !valid_name(key) {
@@ -983,6 +988,16 @@ impl Parse {
                     "`{key}` is not a package name (lowercase `/`-separated segments, optional \
                      leading `@`)"
                 ),
+            );
+            return;
+        }
+        if let Some(last) = &state.last_row
+            && key < last.as_str()
+        {
+            state.drift(
+                key_span.0,
+                key_span.1,
+                format!("the dep rows sort by name (`{key}` after `{last}`)"),
             );
             return;
         }
@@ -1049,6 +1064,7 @@ impl Parse {
         {
             state.drift(key_span.0, key_span.1, format!("duplicate dep `{key}`"));
         }
+        state.last_row = Some(key.to_owned());
     }
 
     /// `path = "<relative directory>"` inside a `[deps.<name>]`
@@ -1102,7 +1118,8 @@ impl Parse {
 
     /// `name = { ver = "...", target = "...", hash = "blake3:..." }`,
     /// fields in canonical order only: one prebuilt library per target
-    /// triple, pinned by the content hash of its bytes.
+    /// triple, pinned by the content hash of its bytes, rows ascending by
+    /// name.
     fn artifact_entry(&mut self, key: &str, key_span: (usize, usize)) {
         let state = &mut self.state;
         if !valid_name(key) {
@@ -1113,6 +1130,16 @@ impl Parse {
                     "`{key}` is not an artifact name (lowercase `/`-separated segments, optional \
                      leading `@`)"
                 ),
+            );
+            return;
+        }
+        if let Some(last) = &state.last_row
+            && key < last.as_str()
+        {
+            state.drift(
+                key_span.0,
+                key_span.1,
+                format!("the artifact rows sort by name (`{key}` after `{last}`)"),
             );
             return;
         }
@@ -1211,6 +1238,7 @@ impl Parse {
                 format!("duplicate artifact `{key}`"),
             );
         }
+        state.last_row = Some(key.to_owned());
     }
 
     /// `ver = "<version>"` inside an `[artifacts.<name>]` block: the only
@@ -1814,6 +1842,61 @@ mod tests {
     }
 
     #[test]
+    fn inline_rows_keep_canonical_order() {
+        // the serializer emits both zones' rows ascending by name, so a
+        // descending row is drift the parser reports instead of taking
+        // bytes no serialization of the model reproduces
+        let hash = "blake3:00000000000000000000000000000000";
+        let cases: &[(&str, &str)] = &[
+            (
+                concat!(
+                    "name = \"app\"\nversion = \"1.0.0\"\n\n[deps]\n",
+                    "zz = { ver = \"1.0.0\", hash = \"HASH\" }\n",
+                    "aa = { ver = \"1.0.0\", hash = \"HASH\" }\n",
+                ),
+                "the dep rows sort by name (`aa` after `zz`)",
+            ),
+            (
+                concat!(
+                    "name = \"app\"\nversion = \"1.0.0\"\n\n[artifacts]\n",
+                    "zlib = { ver = \"1.0.0\", target = \"a-b\", hash = \"HASH\" }\n",
+                    "mymath = { ver = \"1.0.0\", target = \"a-b\", hash = \"HASH\" }\n",
+                ),
+                "the artifact rows sort by name (`mymath` after `zlib`)",
+            ),
+        ];
+        for &(text, expected) in cases {
+            let text = text.replace("HASH", hash);
+            let Err(diags) = parse(&text) else {
+                panic!("{text:?} must refuse")
+            };
+            assert!(
+                diags.iter().any(|diag| diag.message == expected),
+                "{text:?}: expected {expected:?}, got {:?}",
+                diags_for(&diags)
+            );
+        }
+        // the duplicate row reports its own class: the strict order check
+        // leaves equal keys to the tables' duplicate detection
+        let text = concat!(
+            "name = \"app\"\nversion = \"1.0.0\"\n\n[deps]\n",
+            "aa = { ver = \"1.0.0\", hash = \"HASH\" }\n",
+            "aa = { ver = \"1.0.0\", hash = \"HASH\" }\n",
+        )
+        .replace("HASH", hash);
+        let Err(diags) = parse(&text) else {
+            panic!("the duplicate dep row refuses")
+        };
+        assert!(
+            diags
+                .iter()
+                .any(|diag| diag.message == "duplicate dep `aa`"),
+            "{:?}",
+            diags_for(&diags)
+        );
+    }
+
+    #[test]
     fn multi_target_tables_round_trip_in_canonical_order() {
         // the flat rows first, the per-name blocks after, names ascending;
         // the triples ascending inside a targets section
@@ -2044,13 +2127,14 @@ mod tests {
 
     #[test]
     fn reference_manifest_shape_is_valid() {
+        // the canonical order ascends the dep rows by name
         let text = concat!(
             "name = \"pipeline\"\n",
             "version = \"0.4.0\"\n",
             "\n",
             "[deps]\n",
-            "std = { ver = \"1.2\", hash = \"blake3:9f2c0000000000000000000000000000\" }\n",
             "csv = { ver = \"0.7\", hash = \"blake3:1a880000000000000000000000000000\" }\n",
+            "std = { ver = \"1.2\", hash = \"blake3:9f2c0000000000000000000000000000\" }\n",
         );
         let manifest = parse(text).expect("the corpus reference parses");
         assert_eq!(manifest.name, "pipeline");

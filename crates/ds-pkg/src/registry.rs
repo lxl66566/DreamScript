@@ -193,11 +193,6 @@ impl Registry {
     /// bundle identity; the storage serves the bytes; the bytes must
     /// recompute to the row's identity — a mismatch refusing hard with
     /// both hashes named — and the verified bytes must decode as the
-    /// bundle they claim.
-    /// One fetch-hook demand. The row names the demanded version's
-    /// bundle identity; the storage serves the bytes; the bytes must
-    /// recompute to the row's identity — a mismatch refusing hard with
-    /// both hashes named — and the verified bytes must decode as the
     /// bundle they claim. A name outside the package name grammar
     /// refuses hard before the row file is ever read.
     #[must_use]

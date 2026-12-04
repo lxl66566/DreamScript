@@ -135,8 +135,9 @@ pub enum ResolveError {
         /// The manifest whose dep entry demanded it.
         dependent: String,
     },
-    /// The name is known but the demanded version exceeds every offered
-    /// one: the declared minimum is unsatisfiable.
+    /// The name is known but the demanded version is unoffered: nothing
+    /// answers the declared minimum. The demanded version may sit above
+    /// the highest offering or in a gap below it.
     UnsatisfiableBound {
         /// The demanded name.
         name: String,
@@ -271,16 +272,26 @@ impl core::fmt::Display for ResolveError {
                 demanded,
                 best,
                 dependent,
-            } => {
-                let best = match best {
-                    Some(best) => best.to_string(),
-                    None => "none offered".to_owned(),
-                };
-                write!(
+            } => match best {
+                // the demanded version sits below the highest offering, so an
+                // "above every offered version" claim would contradict the
+                // version it names
+                Some(best) if demanded < best => write!(
                     f,
-                    "`{dependent}` demands `{name}` at {demanded}, above every offered version \
-                     ({best})"
-                )
+                    "`{dependent}` demands `{name}` at {demanded}, which the provider does not \
+                     offer (highest offered: {best})"
+                ),
+                best => {
+                    let best = match best {
+                        Some(best) => best.to_string(),
+                        None => "none offered".to_owned(),
+                    };
+                    write!(
+                        f,
+                        "`{dependent}` demands `{name}` at {demanded}, above every offered \
+                         version ({best})"
+                    )
+                },
             },
             Self::HashMismatch {
                 name,

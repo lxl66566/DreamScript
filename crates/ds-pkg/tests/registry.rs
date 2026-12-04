@@ -18,10 +18,13 @@ use ds_pkg::{
     Store, StoreProvider, Version, resolve,
 };
 
-/// Builds a manifest from parts, mirroring the resolution fixtures.
+/// Builds a manifest from parts, mirroring the resolution fixtures: the
+/// rows come out in canonical (name) order whatever order they arrive in.
 fn manifest_of(name: &str, version: &str, deps: &[(&str, &str, Hash128)]) -> Manifest {
+    let mut rows = deps.to_vec();
+    rows.sort_by_key(|(dep, ..)| *dep);
     let mut deps_line = String::new();
-    for (dep, ver, hash) in deps {
+    for (dep, ver, hash) in rows {
         // one write per dep line: String formatting never fails
         let _ = writeln!(
             deps_line,
@@ -232,6 +235,25 @@ fn the_index_taxonomy_answers_when_the_store_cannot() {
             .expect_err("the unoffered version refuses")
             .to_string(),
         "`app` demands `lib` at 2.0.0, above every offered version (1.0.0)"
+    );
+}
+
+#[test]
+fn a_demand_in_an_offering_gap_names_the_highest_rather_than_an_ordering() {
+    // an index that skipped 2.0.0: the demanded version sits below the
+    // highest offering, so the refusal must not claim it is above one
+    let fixture = fixture();
+    index_row(&fixture.index, &fixture.lib);
+    let three = package_of(
+        &manifest_of("lib", "3.0.0", &[]),
+        b"fn inc(x: int) { x + 37 }",
+    );
+    index_row(&fixture.index, &three);
+    let gap = manifest_of("app", "1.0.0", &[("lib", "2.0.0", Hash128::ZERO)]);
+    let (outcome, _) = resolve_over(&gap, &fixture.store, &fixture.index);
+    assert_eq!(
+        outcome.expect_err("the gap version refuses").to_string(),
+        "`app` demands `lib` at 2.0.0, which the provider does not offer (highest offered: 3.0.0)"
     );
 }
 
