@@ -924,17 +924,21 @@ impl InstanceEnv {
         self.by_trait = by_trait;
     }
 
-    /// Lookup: every instance of `trait_id` whose head contains the queried
-    /// type ([`Universe::contains`], exact containment). Lookup-only: an
-    /// instance's own conditions never filter it here, and there is no
-    /// selection policy — with coherent heads the answer is unique for
-    /// every non-empty query.
+    /// Lookup: every stored, unshadowed instance of `trait_id` whose head
+    /// contains the queried type ([`Universe::contains`], exact
+    /// containment). Lookup-only: an instance's own conditions never filter
+    /// it here, and there is no selection policy — with coherent heads the
+    /// answer is unique for every non-empty query.
     #[must_use]
     pub fn resolve(&self, universe: &Universe, trait_id: TraitId, queried: Ty) -> Vec<InstanceId> {
         self.instances
             .iter()
             .enumerate()
-            .filter(|(_, inst)| inst.trait_id == trait_id && universe.contains(inst.head, queried))
+            .filter(|(i, inst)| {
+                !self.shadowed.contains(&narrow(*i))
+                    && inst.trait_id == trait_id
+                    && universe.contains(inst.head, queried)
+            })
             .map(|(i, _)| InstanceId::from_raw(narrow(i)))
             .collect()
     }

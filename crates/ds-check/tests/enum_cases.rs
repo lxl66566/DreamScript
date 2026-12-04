@@ -223,6 +223,26 @@ fn generic_enums_mint_their_cases_per_application() {
     );
 }
 
+/// A generic call's later argument reads the expectation its earlier
+/// arguments already solved, so a case construction nested there knows
+/// its application: the member clause solves like the free clause, and
+/// a member spelling refuses exactly where the free spelling does not.
+#[test]
+fn a_nested_construction_reads_the_members_solved_clause() {
+    clean(concat!(
+        "tag int\n",
+        "enum maybe[t] { some(t), nothing }\n",
+        "fn fill[i] (seed: i, x: maybe[i]) -> maybe[i] { x }\n",
+        "struct carrier {\n",
+        "}\n",
+        "impl carrier {\n",
+        "  fn wrap[i] (self, seed: i, x: maybe[i]) -> maybe[i] { x }\n",
+        "}\n",
+        "fn free () -> maybe[int] { fill(1, some(2)) }\n",
+        "fn member (c: carrier) -> maybe[int] { c.wrap(1, some(2)) }\n",
+    ));
+}
+
 /// A generic enum's unit cases test over the applied head: a unit word
 /// carries no substitution, so its atom is a member of every
 /// application (the set algebra keeps applications opaque, the

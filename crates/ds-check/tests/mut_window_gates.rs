@@ -26,6 +26,10 @@ const AMBIENT: &str = concat!(
     "pub struct cell[t]\n",
     "pub struct W { a: arena[int] }\n",
     "pub struct S { c: cell[int] }\n",
+    "pub struct keeper { }\n",
+    "impl keeper {\n",
+    "  fn fill (self, a: mut arena[int]) -> int\n",
+    "}\n",
     "pub extern fn touch (mut a: arena[int]) -> int\n",
     "pub extern fn bump (mut n: int) -> int\n",
     "pub extern fn first (xs: list[int]) -> int\n",
@@ -85,6 +89,37 @@ fn a_const_roots_chain_refuses_ds3006_per_spelling() {
     assert_eq!(
         check("fn main() -> int {\n  const w = W { a: arena[int]() }\n  w.a.insert(1)\n  0\n}\n"),
         [REJECTED],
+    );
+}
+
+#[test]
+fn a_members_mut_argument_gates_like_a_free_calls() {
+    const REJECTED: &str = "DS3006 `a` is a `const` binding; a `mut` window needs a `var` receiver";
+    // a member's non-receiver `mut` parameter windows the caller's
+    // storage exactly like a free fn's, so the argument tail gates the
+    // same root
+    assert_eq!(
+        check(concat!(
+            "fn main() -> int {\n",
+            "  const k = keeper { }\n",
+            "  const a = arena[int]()\n",
+            "  k.fill(a)\n",
+            "  0\n",
+            "}\n",
+        )),
+        [REJECTED],
+    );
+    // the mutable argument keeps the window
+    assert_eq!(
+        check(concat!(
+            "fn main() -> int {\n",
+            "  const k = keeper { }\n",
+            "  var a = arena[int]()\n",
+            "  k.fill(a)\n",
+            "  0\n",
+            "}\n",
+        )),
+        Vec::<String>::new(),
     );
 }
 

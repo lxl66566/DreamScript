@@ -803,6 +803,40 @@ fn probes_write_no_atoms_into_the_universe() {
     );
 }
 
+/// The link layering drops a losing row from every resolution scan: the
+/// row stays stored (its id stable for the declaration tables) but no
+/// lookup answers it, so an overlapped receiver is never reported as
+/// ambiguous and a completion never offers the loser's members. The
+/// environment's own merge is the shape a link install produces (two
+/// packages' rows over one head).
+#[test]
+fn a_shadowed_row_leaves_every_resolution_scan() {
+    let mut f = fixture();
+    let int_ty = f.ty(f.int);
+    let winner = f.declare(f.show, TypeExpr::atom(f.int)).unwrap()[0];
+    let mut other = InstanceEnv::new();
+    other
+        .declare(
+            &mut f.universe,
+            &InstanceDecl::new(f.show, TypeExpr::atom(f.int)),
+        )
+        .unwrap();
+    f.env.merge(other);
+    let merged = ds_check::InstanceId::from_raw(1);
+    // Both rows serve `int` until the layering elects one.
+    assert_eq!(f.env.resolve(&f.universe, f.show, int_ty), vec![
+        winner, merged
+    ]);
+    f.env.shadow(merged);
+    assert_eq!(f.env.of_trait(f.show), &[winner]);
+    assert_eq!(f.env.resolve(&f.universe, f.show, int_ty), vec![winner]);
+    assert_eq!(
+        f.env.resolve_unique(&f.universe, f.show, int_ty).unwrap(),
+        Some(winner),
+        "a shadowed loser is no second server"
+    );
+}
+
 #[test]
 fn resolve_is_exact_containment_and_lookup_only() {
     let mut f = fixture();

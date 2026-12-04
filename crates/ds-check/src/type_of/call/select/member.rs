@@ -170,7 +170,10 @@ impl Bodies<'_> {
         // member checks its exclusivity exactly like a free call's fed
         // `mut` argument: a dot-call on a `const` binding of a
         // copyable type rejects identically to the free-function
-        // spelling. The static tier passes no receiver, so it skips.
+        // spelling. The static tier passes no receiver, so it skips. A
+        // non-receiver `mut` parameter windows the caller's storage the
+        // same way a free fn's does, so each argument walk gates that
+        // tail after staging its slots.
         if skip == 1
             && let Some(recv) = recv_expr
         {
@@ -190,6 +193,7 @@ impl Bodies<'_> {
             && let Some((def, Some(trait_id))) = owner_trait
         {
             if let Some(slots) = self.arg_slots(None, skip, args, trailing, &sig.params, span) {
+                self.check_mut_window_args(&slots[skip..], &sig.params[skip..]);
                 let checked =
                     self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
                 let solved_then: Vec<bool> =
@@ -269,6 +273,7 @@ impl Bodies<'_> {
                 }
             }
         } else if let Some(slots) = self.arg_slots(None, skip, args, trailing, &sig.params, span) {
+            self.check_mut_window_args(&slots[skip..], &sig.params[skip..]);
             self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
         }
         let ret = sig
@@ -368,6 +373,9 @@ impl Bodies<'_> {
         let mut subst: FxHashMap<String, Ty> = FxHashMap::default();
         let assumption_mark = self.stage_clause_evidence(&sig.generics, &var_atoms);
         let slots = self.arg_slots(None, skip, args, trailing, &sig.params, span);
+        if let Some(slots) = &slots {
+            self.check_mut_window_args(&slots[skip..], &sig.params[skip..]);
+        }
         // Pass one: non-lambda arguments bind variables structurally,
         // then check against the solved parameter type.
         if let Some(slots) = &slots {
@@ -380,7 +388,14 @@ impl Bodies<'_> {
                 {
                     continue;
                 }
-                let arg_val = self.expr(arg, None);
+                // The expectations the earlier arguments already solved,
+                // exactly the free call's: a generic enum's case
+                // construction inside the argument reads its application
+                // from them while a partly solved position stays silent.
+                let pre_expected = self
+                    .solve_with(param_ty, &subst, &sig.generics)
+                    .filter(|ty| !self.has_free_vars(*ty));
+                let arg_val = self.expr(arg, pre_expected);
                 self.match_param(param_ty, arg_val.ty, &sig.generics, &mut subst);
                 if let Some(expected) = self.solve_with(param_ty, &subst, &sig.generics) {
                     self.expect_param_contains(arg_val, param_ty, expected, arg.span());
