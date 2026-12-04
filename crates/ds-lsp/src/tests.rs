@@ -93,7 +93,16 @@ fn lib_surface() -> std::sync::Arc<LinkedSurface> {
 }
 
 fn linking_session() -> Session {
-    Session::with_linked(std::sync::Arc::new(|doc: &Path, link: &str| {
-        (link == "@lib" && doc.file_name().is_some_and(|name| name == "main.ds")).then(lib_surface)
-    }))
+    Session::with_linked_and_names(
+        std::sync::Arc::new(|doc: &Path, link: &str| {
+            (link == "@lib" && doc.file_name().is_some_and(|name| name == "main.ds"))
+                .then(lib_surface)
+        }),
+        std::sync::Arc::new(|doc: &Path| {
+            (doc.file_name().is_some_and(|name| name == "main.ds"))
+                .then(|| "@lib".to_owned())
+                .into_iter()
+                .collect()
+        }),
+    )
 }

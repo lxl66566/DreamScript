@@ -1315,6 +1315,181 @@ fn a_const_binding_of_a_bound_extern_answers_through_the_stub() {
     );
 }
 
+/// A consuming handle parameter crosses the callable-value seam: the
+/// extern read as a value in the call's own frame mints the stub, whose
+/// declared `move` spends the passing binding's staged claim at the
+/// staging — the C side's close is the only one, the binding's death
+/// stays silent.
+#[test]
+fn a_consuming_handle_parameter_crosses_as_a_callable_value() {
+    let source = concat!(
+        "struct fixture_handle: ~Copyable {\n",
+        "  key: int\n",
+        "  deinit { ds_close_handle(self.key) }\n",
+        "}\n",
+        "\n",
+        "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
+        "extern \"math\" fn ds_consume_handle (move h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_close_handle (key: int)\n",
+        "extern \"math\" fn ds_closed () -> int\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "  const h = ds_open_handle()\n",
+        "  const g = ds_consume_handle\n",
+        "  (g(h), ds_closed())\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("handle-move-value", true, HANDLE_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the consuming callable-value run answers (stderr: {err})"
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "1",
+        "the stub hands the key over and answers it (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "1",
+        "the C side's close is the only one (stdout: {out})"
+    );
+}
+
+/// A borrowed handle parameter crosses the callable-value seam: the
+/// stub's declared borrow keeps the passing binding's claim anchored,
+/// so two reads over the one value close it exactly once at the
+/// binding's own death.
+#[test]
+fn a_borrowed_handle_parameter_crosses_as_a_callable_value() {
+    let source = concat!(
+        "struct fixture_handle: ~Copyable {\n",
+        "  key: int\n",
+        "  deinit { ds_close_handle(self.key) }\n",
+        "}\n",
+        "\n",
+        "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
+        "extern \"math\" fn ds_use_handle (h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_close_handle (key: int)\n",
+        "extern \"math\" fn ds_closed () -> int\n",
+        "\n",
+        "fn borrow_once () -> int {\n",
+        "  const h = ds_open_handle()\n",
+        "  const g = ds_use_handle\n",
+        "  g(h) + g(h)\n",
+        "}\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "  (borrow_once(), ds_closed())\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("handle-borrow-value", true, HANDLE_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the borrowed callable-value run answers (stderr: {err})"
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "20",
+        "both reads answer the borrowed key (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "1",
+        "the binding's death closed the handle exactly once (stdout: {out})"
+    );
+}
+
+/// A string parameter's extern answers as a callable value: the stub
+/// stages the call-scoped (pointer, length) pair from the shared
+/// record and the marshal tally reads the bytes — two reads over the
+/// two words, both verdicts the C side's own sums.
+#[test]
+fn a_string_parameter_extern_answers_as_a_callable_value() {
+    let source = concat!(
+        "extern \"math\" fn ds_tally (s: string) -> int\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "  const g = ds_tally\n",
+        "  (g(\"abc\"), g(\"def\"))\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("string-value", true, MARSHAL_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the string callable-value run answers (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "294",
+        "the stub's pair staging reads the marshaled bytes (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "303",
+        "the second read stages the pair the same way (stdout: {out})"
+    );
+}
+
+/// A claim-carrying argument behind a fn-typed parameter stays refused:
+/// the parameter's fn type erases the mode, so the affine pass borrows
+/// the argument and no staging fact can promise the callee's
+/// disposition (the named twin refuses at the checker's own escape
+/// gate). The callable-value stub serves the value word's own frame,
+/// where the extern's declared modes are readable.
+#[test]
+fn an_erased_fn_parameter_keeps_the_claim_carrying_refusal() {
+    let source = concat!(
+        "struct fixture_handle: ~Copyable {\n",
+        "  key: int\n",
+        "  deinit { ds_close_handle(self.key) }\n",
+        "}\n",
+        "\n",
+        "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
+        "extern \"math\" fn ds_consume_handle (move h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_close_handle (key: int)\n",
+        "extern \"math\" fn ds_closed () -> int\n",
+        "\n",
+        "fn apply (f: fn (fixture_handle) -> int, h: fixture_handle) -> int { f(h) }\n",
+        "\n",
+        "fn main () -> int {\n",
+        "  const h = ds_open_handle()\n",
+        "  apply(ds_consume_handle, h)\n",
+        "}\n",
+    );
+    let work = temp_dir("handle-erased");
+    let dylib = build_fixture_source(&work, HANDLE_FIXTURE_SOURCE);
+    let identity = ds_pkg::artifact_content_hash(&dylib);
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    fs::write(root.join("ds.pkg"), root_manifest(identity)).expect("the manifest writes");
+    fs::write(root.join("app.ds"), source).expect("the source writes");
+    let cache = test_cache();
+    Store::open(&cache)
+        .install_artifact(identity, &dylib)
+        .expect("the fixture library installs into the store");
+    let (_, _, err) = ds(&cache, &["save", root.to_str().expect("the path is UTF-8")]);
+    assert!(
+        err.contains("the callable's fn type erases the parameter mode"),
+        "the erased fn parameter keeps the erasure refusal (stderr: {err})"
+    );
+}
+
 /// Runs the binary with the run-cache debug observable on, answering
 /// the exit code: a written main's int verdict is the code its answer
 /// names, so the repin pass pins both the taken path and the verdict.

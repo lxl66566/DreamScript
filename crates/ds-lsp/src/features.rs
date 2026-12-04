@@ -902,6 +902,46 @@ impl Session {
                 completion::member_dot(source, offset),
             )
         };
+        // An import row answers the row's own vocabulary: the link-name
+        // stem, the path's pending segment, the selection list's served
+        // exports — the file's value and type scope names no row slot
+        // admits.
+        if let Some(slot) = {
+            let source = self.db.files().source(file);
+            completion::import_row(source, offset)
+        } {
+            let items = match slot {
+                completion::RowSlot::Stem => {
+                    let mut items = vec![lsp::CompletionItem {
+                        label: "@std".to_owned(),
+                        kind: Some(lsp::CompletionItemKind::MODULE),
+                        ..lsp::CompletionItem::default()
+                    }];
+                    if let Some(doc) = self.path(file) {
+                        items.extend((self.link_names)(doc).into_iter().map(|name| {
+                            lsp::CompletionItem {
+                                label: name,
+                                kind: Some(lsp::CompletionItemKind::MODULE),
+                                ..lsp::CompletionItem::default()
+                            }
+                        }));
+                    }
+                    items
+                },
+                completion::RowSlot::Module { link } if link == "@std" => ds_stdlib::STD_MODULES
+                    .iter()
+                    .map(|module| lsp::CompletionItem {
+                        label: module.name.to_owned(),
+                        kind: Some(lsp::CompletionItemKind::MODULE),
+                        ..lsp::CompletionItem::default()
+                    })
+                    .collect(),
+                // Another path serves no member table the session reads.
+                completion::RowSlot::Module { .. } => Vec::new(),
+                completion::RowSlot::Select { link } => self.selection_items(file, &link)?,
+            };
+            return Ok(completion::rank(items, &prefix));
+        }
         // A member position with a checked receiver answers the members
         // alone; one with no checked receiver falls through to the scope
         // answer below (never a guess at members).
@@ -996,6 +1036,53 @@ impl Session {
             }
         }
         Ok(completion::rank(items, &prefix))
+    }
+
+    /// The selection list's candidates: a served surface's export names
+    /// with their `.dsi` typing, the reserved stem's exported ambient
+    /// members (the merged reading validates an `@std` selection against
+    /// the merged namespace), and nothing where no surface serves the
+    /// link.
+    fn selection_items(
+        &mut self,
+        file: FileId,
+        link: &str,
+    ) -> Result<Vec<lsp::CompletionItem>, QueryError> {
+        if link == "@std" {
+            let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+            return Ok(resolved
+                .package
+                .defs()
+                .filter(|def| def.span.file == self.ambient && def.vis.exported())
+                .map(|def| lsp::CompletionItem {
+                    label: def.name.clone(),
+                    kind: Some(convert::completion_kind(def.kind.into())),
+                    ..lsp::CompletionItem::default()
+                })
+                .collect());
+        }
+        let Some(surface) = self.path(file).and_then(|doc| (self.linked)(doc, link)) else {
+            return Ok(Vec::new());
+        };
+        // A served surface answers each exported name with its `.dsi`
+        // signature line — the declaring fact the hover tier renders,
+        // here the candidate's typing. The map's iteration order is not
+        // an answer's, so the labels sort.
+        let mut items: Vec<lsp::CompletionItem> = surface
+            .signatures
+            .iter()
+            .map(|(name, line)| lsp::CompletionItem {
+                label: name.clone(),
+                kind: surface
+                    .declarations
+                    .get(name)
+                    .map(|decl| convert::linked_kind(decl.kind)),
+                detail: Some(line.clone()),
+                ..lsp::CompletionItem::default()
+            })
+            .collect();
+        items.sort_unstable_by(|a, b| a.label.cmp(&b.label));
+        Ok(items)
     }
 
     /// The resolved target at the position together with the name

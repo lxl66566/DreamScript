@@ -826,6 +826,185 @@ pub(crate) fn snippets(source: &str, at: u32, prefix: &str) -> Vec<lsp::Completi
         .collect()
 }
 
+/// One import-row slot a completed-token boundary sits in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RowSlot {
+    /// The link-name stem (`import ` or `import @`, the stem pending):
+    /// the graph's package names beside the reserved `@std`.
+    Stem,
+    /// The path's segment a `/` (h-ws closed) leaves pending: the
+    /// reserved stem's module table, no other path's.
+    Module {
+        /// The path's stem spelling, the sigil included (`@std`).
+        link: String,
+    },
+    /// The selection list behind `(`: the spelled path's served exports.
+    Select {
+        /// The row's link name — an at-sigil path's stem with the sigil,
+        /// a bare path joined whole — empty when no path precedes the
+        /// paren.
+        link: String,
+    },
+}
+
+/// The import-row slot one offset's line spells behind the cursor: the
+/// line must lead with the row head (`pub import` included) and the bytes
+/// up to the boundary the typed prefix starts at must fit the row's own
+/// shape, and one probe parse must admit an identifier at the slot with
+/// the document beyond it still parsing — the grammar decides the slot
+/// the way it decides the skeleton sites, so a line inside a comment or
+/// the wrong slot's shape answers nothing. `None` keeps the ordinary
+/// scope answer. The shape scan reads one line's bytes alone, so a
+/// selection list opening on a later line stays unrecognized.
+pub(crate) fn import_row(source: &str, at: u32) -> Option<RowSlot> {
+    let start = ident_start(source, at);
+    let line_start = source
+        .get(..start as usize)
+        .and_then(|head| head.rfind('\n').map(|nl| nl + 1))
+        .unwrap_or(0);
+    let slot = row_slot(source, u32::try_from(line_start).ok()?, start)?;
+    // The byte behind the boundary tells a written `@` from a bare stem
+    // (the shape scan consumed it either way): the probe spells the
+    // sigil only where the row has none yet.
+    let at_sign = start > 0 && source.as_bytes()[start as usize - 1] == b'@';
+    let probe = match slot {
+        // A paren no path precedes admits no name: the answer is empty,
+        // and no probe closes the row for the grammar (a path is
+        // required before any select), so the shape alone decides it.
+        RowSlot::Select { ref link } if link.is_empty() => return Some(slot),
+        RowSlot::Stem if at_sign => "zz",
+        RowSlot::Stem => "@zz",
+        RowSlot::Module { .. } => "zz",
+        RowSlot::Select { .. } => "zz as yy)",
+    };
+    parses_with(source, start, at, probe).then_some(slot)
+}
+
+/// The slot the row's consumed bytes spell at the boundary, before any
+/// probe: the shape scan over one line's bytes. Every identifier run the
+/// scan reads stops at the boundary — the typed prefix's own letters
+/// begin there and stay out — so a run cut by the boundary names a slot
+/// where an identifier is due.
+fn row_slot(source: &str, from: u32, to: u32) -> Option<RowSlot> {
+    let bytes = source.as_bytes();
+    let end = (to as usize).min(bytes.len());
+    let mut i = (from as usize).min(end);
+    let is_ws = |byte: u8| byte == b' ' || byte == b'\t' || byte == b'\r';
+    let is_cont = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let skip_ws = |i: &mut usize| {
+        while *i < end && is_ws(bytes[*i]) {
+            *i += 1;
+        }
+    };
+    let spell = |i: usize, word: &str| {
+        let word = word.as_bytes();
+        i + word.len() <= end
+            && &bytes[i..i + word.len()] == word
+            && (i + word.len() == end || !is_cont(bytes[i + word.len()]))
+    };
+    let ident_run = |i: &mut usize| -> Option<String> {
+        let run = *i;
+        while *i < end && is_cont(bytes[*i]) {
+            *i += 1;
+        }
+        (*i != run).then(|| source[run..*i].to_owned())
+    };
+    skip_ws(&mut i);
+    if spell(i, "pub") {
+        i += 3;
+        skip_ws(&mut i);
+    }
+    if !spell(i, "import") {
+        return None;
+    }
+    i += "import".len();
+    skip_ws(&mut i);
+    let mut at_sign = false;
+    if i < end && bytes[i] == b'@' {
+        at_sign = true;
+        i += 1;
+        skip_ws(&mut i);
+    }
+    // The path: segments separated by `/`, h-ws around either.
+    let mut segments: Vec<String> = Vec::new();
+    let mut slash_pending = false;
+    loop {
+        let Some(segment) = ident_run(&mut i) else {
+            if i >= end {
+                break; // the boundary met a slot where a segment is due
+            }
+            if bytes[i] == b'(' {
+                break; // the selection list opens with no path spelled
+            }
+            return None; // a byte no path admits
+        };
+        segments.push(segment);
+        slash_pending = false; // the segment closed the pending slash
+        let mut probe = i;
+        skip_ws(&mut probe);
+        if probe < end && bytes[probe] == b'/' {
+            i = probe + 1;
+            skip_ws(&mut i);
+            slash_pending = true;
+        } else {
+            i = probe;
+            break; // the path completed
+        }
+    }
+    let link = |segments: &[String]| {
+        if at_sign {
+            format!("@{}", segments.first().cloned().unwrap_or_default())
+        } else {
+            segments.join("/")
+        }
+    };
+    if slash_pending {
+        return Some(RowSlot::Module {
+            link: link(&segments),
+        });
+    }
+    if i >= end {
+        // A bare or sigil-only row head: the stem is the pending slot.
+        // A completed path leaves the paren, alias, and condition
+        // spellings — no name slot.
+        return (segments.is_empty()).then_some(RowSlot::Stem);
+    }
+    if bytes[i] != b'(' {
+        return None;
+    }
+    // The selection list: items separated by commas, each an identifier
+    // or `ident as ident`.
+    i += 1;
+    loop {
+        skip_ws(&mut i);
+        if i >= end {
+            return Some(RowSlot::Select {
+                link: link(&segments),
+            });
+        }
+        ident_run(&mut i)?;
+        skip_ws(&mut i);
+        if spell(i, "as") {
+            i += "as".len();
+            skip_ws(&mut i);
+            // The alias's own spelling is no served vocabulary: neither
+            // its pending slot nor a broken byte behind it answers one.
+            ident_run(&mut i)?;
+            skip_ws(&mut i);
+        }
+        if i >= end {
+            return Some(RowSlot::Select {
+                link: link(&segments),
+            });
+        }
+        if bytes[i] != b',' {
+            // The list closed: the cursor sits past the row.
+            return None;
+        }
+        i += 1;
+    }
+}
+
 /// The rank of one label against the typed prefix: an exact prefix
 /// first, a word-boundary match next, a plain substring after, and the
 /// rest last. Case-sensitive — identifiers are.
@@ -995,6 +1174,165 @@ mod tests {
             site_of("st\nst\n", "st"),
             None,
             "a document broken beyond the prefix answers no site"
+        );
+    }
+
+    /// The row-shape scan reads one line's bytes: the stem, segment, and
+    /// selection slots over their spellings, with every non-slot — the
+    /// positions past a completed path, the selection alias's own name,
+    /// a comment's line, an ordinary expression line — answering none
+    /// before any probe runs.
+    #[test]
+    fn row_slots_scan_the_line_bytes() {
+        let slot_of = |source: &str, at: u32| {
+            let start = ident_start(source, at);
+            let line_start = source
+                .get(..start as usize)
+                .and_then(|head| head.rfind('\n').map(|nl| nl + 1))
+                .unwrap_or(0);
+            row_slot(
+                source,
+                u32::try_from(line_start).expect("an offset fits"),
+                start,
+            )
+        };
+        let at_end = |source: &str| u32::try_from(source.len()).expect("an offset fits");
+        assert_eq!(slot_of("import ", at_end("import ")), Some(RowSlot::Stem));
+        assert_eq!(slot_of("import @", at_end("import @")), Some(RowSlot::Stem));
+        assert_eq!(
+            slot_of("import @li", at_end("import @li")),
+            Some(RowSlot::Stem)
+        );
+        assert_eq!(
+            slot_of("import zz", at_end("import zz")),
+            Some(RowSlot::Stem)
+        );
+        assert_eq!(
+            slot_of("pub import @", at_end("pub import @")),
+            Some(RowSlot::Stem),
+            "a `pub import` row is the same shape"
+        );
+        assert_eq!(
+            slot_of("import @std/j", at_end("import @std/j")),
+            Some(RowSlot::Module {
+                link: "@std".to_owned()
+            })
+        );
+        assert_eq!(
+            slot_of("import @std / j", at_end("import @std / j")),
+            Some(RowSlot::Module {
+                link: "@std".to_owned()
+            }),
+            "h-ws around the path's slash keeps the segment slot"
+        );
+        assert_eq!(
+            slot_of("import std/j", at_end("import std/j")),
+            Some(RowSlot::Module {
+                link: "std".to_owned()
+            }),
+            "a bare path's stem is its own spelling, no sigil"
+        );
+        assert_eq!(
+            slot_of("import acme/pipe (", at_end("import acme/pipe (")),
+            Some(RowSlot::Select {
+                link: "acme/pipe".to_owned()
+            }),
+            "a completed segment closes the pending slash: the list opens"
+        );
+        assert_eq!(
+            slot_of("import @lib (", at_end("import @lib (")),
+            Some(RowSlot::Select {
+                link: "@lib".to_owned()
+            })
+        );
+        assert_eq!(
+            slot_of("import @lib (pi", at_end("import @lib (pi")),
+            Some(RowSlot::Select {
+                link: "@lib".to_owned()
+            })
+        );
+        assert_eq!(
+            slot_of("import @lib (one, tw", at_end("import @lib (one, tw")),
+            Some(RowSlot::Select {
+                link: "@lib".to_owned()
+            })
+        );
+        assert_eq!(
+            slot_of("import (", at_end("import (")),
+            Some(RowSlot::Select {
+                link: String::new()
+            }),
+            "a paren no path precedes is the empty link's slot"
+        );
+        assert_eq!(slot_of("import @std ", at_end("import @std ")), None);
+        assert_eq!(
+            slot_of("import @std as s", at_end("import @std as s")),
+            None,
+            "the module alias's spelling is no name slot"
+        );
+        assert_eq!(
+            slot_of(
+                "import @std if os == \"w\"",
+                at_end("import @std if os == \"w\"")
+            ),
+            None,
+            "the condition's expression is no name slot"
+        );
+        assert_eq!(
+            slot_of("import @std (x as y", at_end("import @std (x as y")),
+            None,
+            "the selection alias's own name is no served vocabulary"
+        );
+        assert_eq!(slot_of("import @std (x)", at_end("import @std (x)")), None);
+        assert_eq!(
+            slot_of("// import @lib (p", at_end("// import @lib (p")),
+            None,
+            "a comment's line spells no row"
+        );
+        assert_eq!(slot_of("const one = 1", at_end("const one = 1")), None);
+        assert_eq!(
+            slot_of("import @std (x, y)", at_end("import @std (x, y)")),
+            None,
+            "the row closed: the cursor sits past it"
+        );
+    }
+
+    /// The probe parses confirm the slots the shape scan finds: a slot
+    /// whose prefix replaced by its probe leaves the document broken
+    /// beyond answers nothing, the document-broken boundary.
+    #[test]
+    fn probes_confirm_the_row_slots() {
+        let slot_of = |source: &str, at: u32| import_row(source, at);
+        assert_eq!(
+            slot_of("import @li\n\nfn main() -> int {\n  1\n}\n", 10),
+            Some(RowSlot::Stem)
+        );
+        assert_eq!(
+            slot_of("import @std/j\n\nfn main() -> int {\n  1\n}\n", 13),
+            Some(RowSlot::Module {
+                link: "@std".to_owned()
+            })
+        );
+        assert_eq!(
+            slot_of("import @lib (pi\n\nfn main() -> int {\n  1\n}\n", 15),
+            Some(RowSlot::Select {
+                link: "@lib".to_owned()
+            })
+        );
+        // A document broken beyond the prefix answers no slot: the probe
+        // refuses where the row's own bytes fit.
+        assert_eq!(
+            slot_of("import @li\n\nfn broken( -> }\n", 10),
+            None,
+            "a document the probe cannot close answers no slot"
+        );
+        // A paren no path precedes admits no name: the shape alone
+        // decides it, no probe closing the row for the grammar.
+        assert_eq!(
+            slot_of("import (\n\nfn main() -> int {\n  1\n}\n", 8),
+            Some(RowSlot::Select {
+                link: String::new()
+            })
         );
     }
 

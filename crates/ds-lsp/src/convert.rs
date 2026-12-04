@@ -9,6 +9,8 @@ use ds_diag::{Diagnostic, FileId, Files, LabelStyle, Severity, Span};
 use ds_parse::{Ast, Expr, Ident, Item, ItemKind, Pattern};
 use tower_lsp::lsp_types as lsp;
 
+use crate::LinkedKind;
+
 /// The position encoding the handshake negotiated: the column unit
 /// every client position speaks. The house spans are byte offsets, so
 /// UTF-8 is the native pick when the client offers it; UTF-16 is the
@@ -83,6 +85,15 @@ pub(crate) fn completion_kind(kind: ScopeKind) -> lsp::CompletionItemKind {
         ScopeKind::Enum | ScopeKind::Tag => lsp::CompletionItemKind::ENUM,
         ScopeKind::Case => lsp::CompletionItemKind::ENUM_MEMBER,
         ScopeKind::Trait => lsp::CompletionItemKind::INTERFACE,
+    }
+}
+
+/// The LSP completion-item kind of one served export tier.
+pub(crate) fn linked_kind(kind: LinkedKind) -> lsp::CompletionItemKind {
+    match kind {
+        LinkedKind::Fn | LinkedKind::Extern => lsp::CompletionItemKind::FUNCTION,
+        LinkedKind::Binding => lsp::CompletionItemKind::CONSTANT,
+        LinkedKind::Type => lsp::CompletionItemKind::STRUCT,
     }
 }
 

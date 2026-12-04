@@ -202,6 +202,9 @@ impl FnLower<'_, '_, '_> {
         // Ref-claiming bodies), and the kind-checked inc/dec pair makes
         // the runtime fact safe to stage blind
         let mut counted: Vec<bool> = Vec::new();
+        // per staged word, whether its written argument feeds a consuming
+        // parameter: the claim's spend rides the staging
+        let mut consuming_words: Vec<bool> = Vec::new();
         // staged indices whose Ref word lands in a callable-defaulted `Fn`
         // parameter: the callee reads the word and never owns its count
         let mut defaulted: Vec<usize> = Vec::new();
@@ -214,6 +217,13 @@ impl FnLower<'_, '_, '_> {
         let mut consts: Vec<(usize, ScalarConst)> = Vec::new();
         for (index, &arg) in arg_exprs.iter().enumerate() {
             let param_ty = params.get(index).copied();
+            // the callee's mode at this position, when readable: a bound
+            // stub's extern declaration or a lambda's own parameters name
+            // it at compile time, a fn-typed parameter's word erases it
+            let consumes = matches!(
+                param_modes.as_ref().and_then(|modes| modes.get(index)),
+                Some(ds_parse::ParamMode::Consume(_))
+            );
             // A literal scalar argument stages its constant directly on
             // its overlay word. A tail transfer defers the staging past
             // the exit claims, so it keeps the evaluated temp.
@@ -221,6 +231,7 @@ impl FnLower<'_, '_, '_> {
                 let at = staged.len();
                 staged.push(slot);
                 counted.push(false);
+                consuming_words.push(consumes);
                 consts.push((at, constant));
                 continue;
             }
@@ -241,16 +252,26 @@ impl FnLower<'_, '_, '_> {
             };
             let arg_val = self.value(arg)?;
             let direct = offered && self.scalar_dst.take().is_none();
-            if !self.deinit_claims(arg_val.ty, arg.span())?.is_empty() {
-                // a consuming parameter behind a callable word has no
-                // claim contract: the affine pass borrows the argument
-                // at an indirect call (the fn type erases the mode), so
-                // the callee's own claim would double this frame's —
-                // and an untraceable word cannot promise borrow mode
-                // either. Per-span claims own the seam; named callees
-                // carry the mode.
+            if consumes {
+                // the spend rides the staging below: the callee's frame
+                // owns the value's death from the hand-off on. The fn
+                // type erases the mode from the affine pass — it forces
+                // no move and keeps a later use legal — so the spend is
+                // honest for a binding whose last use this call is; the
+                // checker-level closure of the leftover edge is the fn
+                // type's own arc, not a staging fact this walk mints
+            } else if !self.deinit_claims(arg_val.ty, arg.span())?.is_empty() {
+                // a borrowing parameter keeps this frame's claim (its hook
+                // pins to the death sites), so a deinit-carrying argument
+                // is honest only when the mode is readable — a fn type
+                // erases it, and an untraceable word cannot promise borrow
+                // mode either
                 match param_modes.as_ref().and_then(|modes| modes.get(index)) {
-                    Some(ds_parse::ParamMode::Borrow | ds_parse::ParamMode::Mut(_)) => {},
+                    Some(ds_parse::ParamMode::Borrow | ds_parse::ParamMode::Mut(_)) => {
+                        if tail {
+                            deinit_arg = true;
+                        }
+                    },
                     _ => {
                         return Err(LowerError::unsupported(
                             arg.span(),
@@ -259,9 +280,6 @@ impl FnLower<'_, '_, '_> {
                              contract cannot be established; pass the value to a named function",
                         ));
                     },
-                }
-                if tail {
-                    deinit_arg = true;
                 }
             }
             // a closure argument lands only in a callable-defaulted `Fn`
@@ -318,6 +336,7 @@ impl FnLower<'_, '_, '_> {
                 };
                 staged.push(slot);
                 counted.push(false);
+                consuming_words.push(consumes);
             } else {
                 for addr in self
                     .word_addrs(&arg_val.place, arg_val.ty)
@@ -327,6 +346,7 @@ impl FnLower<'_, '_, '_> {
                     moves.push((staged.len(), addr.slot));
                     staged.push(addr.slot_ty);
                     counted.push(addr.slot_ty == SlotType::Ref || var_word);
+                    consuming_words.push(consumes);
                 }
             }
         }
@@ -381,6 +401,12 @@ impl FnLower<'_, '_, '_> {
                 } else {
                     self.rc.staged_local(&mut self.code, slot);
                 }
+            } else if consuming_words[index] && self.rc.claim_base_of(slot).is_some() {
+                // a consuming scalar claim anchor (no Ref count of its
+                // own): the hook rides the staging to the callee's frame,
+                // or this frame's scope end would fire it beside the
+                // callee's own spend
+                self.rc.staged_move(&mut self.code, slot);
             }
         }
         let mut result_words = self.shapes.words(ret)?;

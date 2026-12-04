@@ -2038,7 +2038,11 @@ impl FnLower<'_, '_, '_> {
             {
                 moves.push((staged.len(), addr.slot));
                 staged.push(addr.slot_ty);
-                counted.push(matches!(addr.slot_ty, SlotType::Ref | SlotType::Raw));
+                // only a Ref word carries a count to the hand-off: a Raw
+                // scalar (the opaque handle's key word) has none, and
+                // counting it would eat the consuming claim anchor's
+                // spend below behind a no-op window read
+                counted.push(addr.slot_ty == SlotType::Ref);
                 consuming_word.push(consuming);
             }
         }

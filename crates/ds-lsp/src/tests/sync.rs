@@ -394,5 +394,6 @@ fn world_import_session() -> Session {
     Session::with_providers(Providers {
         surfaces: no_surface(),
         imports,
+        link_names: no_link_names(),
     })
 }

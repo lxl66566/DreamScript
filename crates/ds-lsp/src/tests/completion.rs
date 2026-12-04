@@ -576,3 +576,164 @@ fn completion_beside_a_manifest_keeps_the_package_names() {
         Some(tower_lsp::lsp_types::CompletionItemKind::CONSTANT)
     );
 }
+
+/// An import row answers the row's own vocabulary: the link-name stem
+/// offers the graph's package names beside the reserved `@std`, never
+/// the file's value or type scope.
+#[test]
+fn the_import_row_stem_answers_the_graphs_packages() {
+    let mut session = linking_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @\n\nfn main() -> int {\n  pick(3)\n}\n",
+    );
+    let items = session.completion(file, 0, 8).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert!(
+        labels.contains(&"@std"),
+        "the reserved stem is always a candidate: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"@lib"),
+        "the graph's package names answer: {labels:?}"
+    );
+    assert!(
+        labels.iter().all(|label| label.starts_with('@')),
+        "no scope name leaks into the stem's answer: {labels:?}"
+    );
+    for item in &items {
+        assert_eq!(
+            item.kind,
+            Some(tower_lsp::lsp_types::CompletionItemKind::MODULE),
+            "a link name is a module candidate: {item:?}"
+        );
+    }
+}
+
+/// The stem ranks its candidates by the typed prefix, and the sigil the
+/// row already spells stays out of the match (the prefix scan stops at
+/// the sigil).
+#[test]
+fn the_stem_ranks_by_the_typed_prefix() {
+    let mut session = linking_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @l\n\nfn main() -> int {\n  pick(3)\n}\n",
+    );
+    let items = session.completion(file, 0, 9).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert_eq!(labels.first(), Some(&"@lib"), "{labels:?}");
+    assert!(
+        labels.contains(&"@std"),
+        "the reserved stem stays behind the prefix match: {labels:?}"
+    );
+}
+
+/// A selection list answers the served dep's export names with their
+/// `.dsi` typing — the same cached facts the hover tier renders — and
+/// never the file's scope.
+#[test]
+fn the_selection_list_answers_the_served_exports() {
+    let mut session = linking_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @lib (p\n\nfn main() -> int {\n  pick(3)\n}\n",
+    );
+    let items = session.completion(file, 0, 14).expect("the pass runs");
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].label, "pick");
+    assert_eq!(
+        items[0].detail.as_deref(),
+        Some("pub fn pick(n: int) -> int"),
+        "the served declaring fact rides as the candidate's typing: {items:?}"
+    );
+}
+
+/// The reserved stem's selection answers the merged ambient's exported
+/// members — the namespace an `@std` selection validates against — with
+/// no local or own-package name among them.
+#[test]
+fn the_reserved_stems_selection_answers_the_ambient_exports() {
+    let mut session = linking_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @std (par\n\nfn main() -> int {\n  const party = 1\n  party\n}\n",
+    );
+    let items = session.completion(file, 0, 16).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert!(
+        labels.contains(&"parse_json"),
+        "the ambient's exported members answer: {labels:?}"
+    );
+    assert!(
+        !labels.contains(&"party") && !labels.contains(&"main"),
+        "no local or own-package name leaks into the row's answer: {labels:?}"
+    );
+}
+
+/// The reserved stem's module segment answers the module table.
+#[test]
+fn the_module_segment_answers_the_module_table() {
+    let mut session = linking_session();
+    let file = open(&mut session, "main.ds", "import @std/j\n");
+    let items = session.completion(file, 0, 13).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    // The prefix match ranks the segment first; the table's rest rides
+    // behind it, the rank keeping every candidate.
+    assert_eq!(labels.first(), Some(&"json"), "{labels:?}");
+    for module in ["io", "codec", "datetime", "error"] {
+        assert!(labels.contains(&module), "`{module}` answers: {labels:?}");
+    }
+    assert_eq!(
+        items[0].kind,
+        Some(tower_lsp::lsp_types::CompletionItemKind::MODULE)
+    );
+}
+
+/// A selection list of a link no surface serves answers nothing: the
+/// session renders no package it cannot read, and a paren no path
+/// precedes admits no name at all.
+#[test]
+fn an_unserved_link_or_pathless_paren_answers_nothing() {
+    let mut session = linking_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import acme/pipe (\n\nfn main() -> int {\n  1\n}\n",
+    );
+    let items = session.completion(file, 0, 18).expect("the pass runs");
+    assert!(items.is_empty(), "{items:?}");
+    let file = open(
+        &mut session,
+        "other.ds",
+        "import (\n\nfn main() -> int {\n  1\n}\n",
+    );
+    let items = session.completion(file, 0, 8).expect("the pass runs");
+    assert!(items.is_empty(), "{items:?}");
+}
+
+/// A row's bytes behind a comment answer the ordinary scope: the line
+/// spells no row head, so the tier never fires on a comment.
+#[test]
+fn a_comment_line_keeps_the_scope_answer() {
+    let mut session = linking_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        "// import @lib (p\n\nfn main() -> int {\n  pick(3)\n}\n",
+    );
+    let items = session.completion(file, 0, 17).expect("the pass runs");
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert!(
+        labels.contains(&"println"),
+        "the scope answer stands: {labels:?}"
+    );
+    assert!(
+        !labels.contains(&"pick"),
+        "the served export never leaks into a comment's answer: {labels:?}"
+    );
+}

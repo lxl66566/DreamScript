@@ -330,7 +330,8 @@ impl FnLower<'_, '_, '_> {
     }
 
     /// The declared parameter modes of one planned function (a declared
-    /// body's or a lambda's own parameters, a def's recorded signature):
+    /// body's or a lambda's own parameters, a def's recorded signature, a
+    /// bound stub's extern declaration):
     /// a consuming (`move`) parameter's staging forwards its argument's
     /// count and any deinit claim — the checker's forced move makes
     /// the death test true at exactly that use. `None` when the body's
@@ -346,6 +347,14 @@ impl FnLower<'_, '_, '_> {
         if let Some(def) = planned.def {
             let sig = self.analyzed.decls.fns.get(&def)?;
             return Some(sig.params.iter().map(|param| param.mode).collect());
+        }
+        if let Some(stub) = &planned.bound_stub {
+            // a bound stub's skeleton lambda names no parameters: the
+            // stubbed extern's declared signature owns the modes, the
+            // callee exactly known at compile time
+            if let Some(sig) = self.analyzed.decls.fns.get(&stub.def) {
+                return Some(sig.params.iter().map(|param| param.mode).collect());
+            }
         }
         if let Expr::Lambda { params, .. } = &*planned.lambda {
             return Some(params.iter().map(|param| param.mode).collect());

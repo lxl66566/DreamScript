@@ -16,7 +16,7 @@ use ds_query::{
 use rustc_hash::FxHashMap;
 use tower_lsp::lsp_types as lsp;
 
-use crate::{ImportProvider, Providers, SurfaceProvider, convert};
+use crate::{ImportProvider, LinkNamesProvider, Providers, SurfaceProvider, convert};
 
 /// The linked package a session's answers read: the derive-expanded trees
 /// with the import surfaces' link pass run over them, so a name one of the
@@ -105,6 +105,9 @@ pub(super) struct Session {
     /// The embedder's linked-member tier: the import surfaces the link
     /// pass binds a document's selections through.
     pub(super) imports: ImportProvider,
+    /// The embedder's link-name tier: the package names the document's
+    /// graph resolves, the import row's stem candidates.
+    pub(super) link_names: LinkNamesProvider,
     /// The linked package and the revision it was built at: the session's
     /// trees and surfaces are its inputs, so a real input change rebuilds
     /// it and a request alone never does.
@@ -152,6 +155,16 @@ impl Session {
         Self::with_ambient(Providers::none(), ds_stdlib::AMBIENT_CORE_SOURCE)
     }
 
+    /// [`Session::with_linked`] beside a link-name tier: the completion
+    /// tier's stem arm reads the names.
+    #[cfg(test)]
+    pub(super) fn with_linked_and_names(linked: SurfaceProvider, names: LinkNamesProvider) -> Self {
+        Self::with_ambient(
+            Providers::over_surfaces_and_names(linked, names),
+            ds_stdlib::AMBIENT_SOURCE,
+        )
+    }
+
     /// [`Session::with_providers`] over a chosen ambient registration: the
     /// merged composition the production registration serves (the run
     /// path's implicit-resolution shape — every migrated name resolves
@@ -171,6 +184,7 @@ impl Session {
             token_walks: 0,
             linked: providers.surfaces,
             imports: providers.imports,
+            link_names: providers.link_names,
             linking_key: None,
             encoding: convert::Encoding::default(),
         }

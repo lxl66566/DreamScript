@@ -43,6 +43,12 @@
 //! local scopes innermost-first), the members of a dot receiver with a
 //! checked type (fields, cases, inherent and trait members, UFCS
 //! candidates), the type variables in scope inside a type position, the
+//! import-row slots an `import` line spells (the link-name stem offering
+//! the graph's package names beside the reserved `@std`, the reserved
+//! stem's module segment offering the module table, and a selection list
+//! offering the linked package's export names with their `.dsi` typing —
+//! each slot decided by the row's own bytes confirmed by probe parses,
+//! so no row slot ever answers the file's value or type scope), the
 //! fixed declaration and expression skeletons behind a typed keyword
 //! prefix (the site — item level, an impl or trait member list, a body —
 //! decided by probe parses of the source with the prefix replaced, so
@@ -88,14 +94,14 @@
 //!   stays honest until the loading round.
 //! * Semantic tokens serve full documents only (no delta, no range); a document whose parse failed
 //!   answers an empty stream. Punctuation is never emitted, and keywords and operators answer only
-//!   where the tree or a verified source gap spells them — a gap a comment occupies answers
-//!   nothing. A name the resolution side table records nothing for stays a plain identifier (an
-//!   unresolved name, a bare field access, `none`, import spellings, attribute contents), and a
-//!   bare field access is exactly that: member tokens answer dot-call positions alone. Char and
-//!   byte literals fold into the string class; the only modifiers are `declaration` and the
-//!   `readonly` of package-level const bindings (a local const/var distinction would need new
-//!   tables on the use side); the walk reads the raw parse tree, so derive-synthesized trees (whose
-//!   spans lie inside the attributed declaration) never emit.
+//!   where the tree or a verified gap spells them — a gap a comment occupies answers nothing. A
+//!   name the resolution side table records nothing for stays a plain identifier (an unresolved
+//!   name, a bare field access, `none`, import spellings, attribute contents), and a bare field
+//!   access is exactly that: member tokens answer dot-call positions alone. Char and byte literals
+//!   fold into the string class; the only modifiers are `declaration` and the `readonly` of
+//!   package-level const bindings (a local const/var distinction would need new tables on the use
+//!   side); the walk reads the raw parse tree, so derive-synthesized trees (whose spans lie inside
+//!   the attributed declaration) never emit.
 //! * Completion answers members after a dot only when the checker's expression-type table answers
 //!   the receiver (the tightest expression ending at the dot): a trailing dot on a document the
 //!   parse refuses, a poisoned receiver, or a type narrowed to empty falls back to the ordinary
@@ -117,7 +123,13 @@
 //!   run path's implicit-resolution shape), so the migrated faces are visible anyway and their edit
 //!   is the forward-compatible spelling, while the data-shaped members join the answer as their own
 //!   items the way a core-shaped registration (a declaring graph's) serves them — the session runs
-//!   no link pass, so a data-shaped member's row keeps its validation in the graph's compile.
+//!   no link pass, so a data-shaped member's row keeps its validation in the graph's compile. The
+//!   import-row tier reads one line's bytes (the row head `import` leading the cursor's line), so a
+//!   row whose selection list opens on a later line keeps the ordinary scope answer; a selection
+//!   list offers only what a served surface carries (the reserved `@std` stem falls back to the
+//!   merged ambient's exported members, an unserved package's list answers empty), and row slots
+//!   the vocabulary table does not name — the alias and condition positions, a `(` with no path
+//!   before it — keep the ordinary scope answer.
 //! * Rename is a plain identifier substitution over the target's declaration and the uses the
 //!   resolution table recorded — no formatting, and no comment or string awareness (comments and
 //!   strings sit outside every recorded span by construction). A derive's synthesized occurrences
@@ -263,6 +275,13 @@ pub struct LinkedSurface {
 pub type SurfaceProvider =
     std::sync::Arc<dyn Fn(&Path, &str) -> Option<std::sync::Arc<LinkedSurface>> + Send + Sync>;
 
+/// The embedder's link-name provider: one document's path to the package
+/// names its graph resolves — the manifest's `[deps]` the row stem
+/// offers beside the reserved `@std`. Empty when nothing resolves (no
+/// manifest beside the document, an unresolvable graph). The call must
+/// not re-enter the session.
+pub type LinkNamesProvider = std::sync::Arc<dyn Fn(&Path) -> Vec<String> + Send + Sync>;
+
 /// The embedder's linked-member provider: one document's path, the trees
 /// of the unit the session holds (its own text state, unsaved edits
 /// included), and the registry seam the surfaces' spans rebase into;
@@ -296,15 +315,23 @@ fn no_imports() -> ImportProvider {
     )
 }
 
+/// The provider that serves nothing: the bare server's link-name tier.
+fn no_link_names() -> LinkNamesProvider {
+    std::sync::Arc::new(|_doc: &Path| Vec::new())
+}
+
 /// The embedder tiers one session serves from: the `.dsi` surfaces the
-/// hover's linked tier answers, and the member surfaces the session's
-/// link pass binds the import selections through.
+/// hover's linked tier answers, the link names the import row's stem
+/// offers, and the member surfaces the session's link pass binds the
+/// import selections through.
 #[derive(Clone)]
 pub struct Providers {
     /// The `.dsi` surface tier.
     pub surfaces: SurfaceProvider,
     /// The linked-member tier.
     pub imports: ImportProvider,
+    /// The link-name tier.
+    pub link_names: LinkNamesProvider,
 }
 
 impl Providers {
@@ -314,6 +341,7 @@ impl Providers {
         Self {
             surfaces: no_surface(),
             imports: no_imports(),
+            link_names: no_link_names(),
         }
     }
 
@@ -324,6 +352,21 @@ impl Providers {
         Self {
             surfaces,
             imports: no_imports(),
+            link_names: no_link_names(),
+        }
+    }
+
+    /// The `.dsi` tier beside a link-name tier, the import surfaces
+    /// staying declarative: the tests' linked-session shape, where the
+    /// completion tier's stem arm reads the names and its selection arm
+    /// reads the served facts.
+    #[cfg(test)]
+    #[must_use]
+    pub fn over_surfaces_and_names(surfaces: SurfaceProvider, names: LinkNamesProvider) -> Self {
+        Self {
+            surfaces,
+            imports: no_imports(),
+            link_names: names,
         }
     }
 }

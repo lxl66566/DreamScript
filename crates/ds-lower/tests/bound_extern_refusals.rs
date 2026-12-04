@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use ds_abi::BoundRet;
+use ds_abi::{BoundRet, ConstIdx, Inst, Uop};
 use ds_check::{Analyzed, ImportGraph};
 use ds_diag::{Files, human};
 use ds_lower::{LowerError, lower};
@@ -872,4 +872,141 @@ fn a_bound_extern_as_a_callable_value_lands_as_the_shared_one_call_stub() {
         })
         .count();
     assert_eq!(words, 2, "both value stages name the shared stub");
+}
+
+/// The handle family's exported symbols, enumeration order.
+const HANDLE_SYMBOLS: &[&str] = &[
+    "ds_open_handle",
+    "ds_use_handle",
+    "ds_consume_handle",
+    "ds_close_handle",
+    "ds_closed",
+];
+
+/// The claim fixture's head: the opaque handle and the extern family
+/// the claim pins read through.
+const CLAIM_HEAD: &str = concat!(
+    "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n",
+    "trait Copyable { }\n\n",
+    "struct fixture_handle: ~Copyable {\n",
+    "  key: int\n",
+    "  deinit { ds_close_handle(self.key) }\n",
+    "}\n",
+    "\n",
+    "extern \"math\" fn ds_open_handle () -> fixture_handle\n",
+    "extern \"math\" fn ds_use_handle (h: fixture_handle) -> int\n",
+    "extern \"math\" fn ds_consume_handle (move h: fixture_handle) -> int\n",
+    "extern \"math\" fn ds_close_handle (key: int)\n",
+    "extern \"math\" fn ds_closed () -> int\n",
+    "\n",
+);
+
+/// A claim-carrying parameter crosses the callable-value seam: the
+/// bound stub reads its extern's declared modes (the skeleton lambda
+/// names none), so a `move` handle's spend rides the staging into the
+/// stub frame and a borrowed handle keeps the passing binding's claim —
+/// both lower where the erased fn type once refused them.
+#[test]
+fn a_claim_carrying_parameter_crosses_the_callable_value_stub() {
+    let consuming = format!(
+        "{CLAIM_HEAD}fn main () -> int {{\n  const h = ds_open_handle()\n  const g = \
+         ds_consume_handle\n  g(h)\n}}\n"
+    );
+    let borrowed = format!(
+        "{CLAIM_HEAD}fn main () -> int {{\n  const h = ds_open_handle()\n  const g = \
+         ds_use_handle\n  g(h)\n}}\n"
+    );
+    for (source, extern_name, mode) in [
+        (&consuming, "ds_consume_handle", "move"),
+        (&borrowed, "ds_use_handle", "borrow"),
+    ] {
+        let lowered = lower_probe(source, &[("math", HANDLE_SYMBOLS)]).unwrap_or_else(|error| {
+            panic!("the {mode} parameter lowers through the stub: {error}")
+        });
+        let stub = format!("{extern_name}$stub");
+        assert!(
+            lowered
+                .module()
+                .functions()
+                .iter()
+                .any(|function| function.name() == stub),
+            "the value use mints the extern's stub"
+        );
+    }
+}
+
+/// A claim-carrying argument behind a fn-typed parameter stays refused:
+/// the parameter's fn type erases the mode, so the affine pass borrows
+/// the argument and no staging fact can promise the callee's
+/// disposition. The stub serves the value word's own frame, where the
+/// extern's declared modes are readable.
+#[test]
+fn an_erased_fn_parameter_keeps_the_claim_refusal() {
+    let source = format!(
+        "{CLAIM_HEAD}fn apply (f: fn (fixture_handle) -> int, h: fixture_handle) -> int {{ f(h) \
+         }}\n\nfn main () -> int {{\n  const h = ds_open_handle()\n  apply(ds_consume_handle, \
+         h)\n}}\n"
+    );
+    let error = lower_probe(&source, &[("math", HANDLE_SYMBOLS)])
+        .map(|_| panic!("the erased fn parameter refuses"))
+        .unwrap_err();
+    let LowerError::Unsupported { what, reason, .. } = &error else {
+        panic!("the refusal rides the callable-value gate: {error}");
+    };
+    assert_eq!(*what, "a deinit-carrying argument at a callable value");
+    assert!(
+        reason.contains("the callable's fn type erases the parameter mode"),
+        "the refusal names the erasure (got: {reason})"
+    );
+}
+
+/// The real lowered stub's body for the scalar pair: the entry word's
+/// five frame slots, the two parameter Movs, the one bound CALL over
+/// pool constant zero, the copy-out Mov, and the Ret — the shape the
+/// pooled-contract fixtures hand-assemble, pinned here against the
+/// lowerer's own output.
+#[test]
+fn the_stub_body_is_the_param_movs_one_bound_call_and_the_copy_out() {
+    let source = concat!(
+        "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
+        "extern \"math\" fn ds_add (left: int, right: int) -> int\n",
+        "\n",
+        "fn apply (f: fn (int, int) -> int, a: int, b: int) -> int { f(a, b) }\n",
+        "\n",
+        "fn main () -> int {\n",
+        "  const g = ds_add\n",
+        "  g(20, 22)\n",
+        "}\n",
+    );
+    let lowered = lower_probe(source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    let stub = lowered
+        .module()
+        .functions()
+        .iter()
+        .find(|function| function.name() == "ds_add$stub")
+        .expect("the value use mints the stub");
+    let insts: Vec<Inst> = stub
+        .code()
+        .iter()
+        .enumerate()
+        .map(|(pc, word)| {
+            Inst::decode(u32::try_from(pc).expect("pc fits u32"), *word)
+                .expect("ds-mod validated every word")
+        })
+        .collect();
+    assert_eq!(
+        insts,
+        vec![
+            Inst::Uop(Uop::Funcf { frame_slots: 5 }),
+            Inst::Uop(Uop::Mov { dst: 3, src: 0 }),
+            Inst::Uop(Uop::Mov { dst: 4, src: 1 }),
+            Inst::Uop(Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }),
+            Inst::Uop(Uop::Mov { dst: 2, src: 3 }),
+            Inst::Uop(Uop::Ret { src: 2 }),
+        ],
+        "the stub's whole body is the staged params, the one bound CALL, the copy-out",
+    );
 }

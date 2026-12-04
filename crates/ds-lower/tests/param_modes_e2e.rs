@@ -345,18 +345,41 @@ fn a_comptime_parameter_refuses() {
     );
 }
 
-/// A deinit-carrying argument behind a callable word refuses: the fn
-/// type erases the parameter mode, so the callee's own claim would
-/// double this frame's (the affine pass borrows indirect-call
-/// arguments).
+/// A consuming callable value spends the staged claim at the call: the
+/// callee's own parameter modes are readable (a lambda's own
+/// parameters, a bound stub's extern declaration), so the hand-off
+/// fires the hook exactly once at the callee's scope end and this
+/// frame's death stays silent.
+#[test]
+fn a_move_callable_value_spends_the_claim_at_the_call() {
+    let source = source(concat!(
+        "fn main() -> int {\n",
+        "  const f = (move r: res) -> int { r.id }\n",
+        "  const a = res { id: 3 }\n",
+        "  f(a)\n",
+        "}\n",
+    ));
+    acceptance(
+        "move_callable",
+        &source,
+        Value::I64(3),
+        "dying 3\n".as_bytes(),
+    );
+}
+
+/// A deinit-carrying argument behind a fn-typed parameter's word
+/// refuses: the word names no entry this frame constructed, so the fn
+/// type erases the parameter mode and the affine pass's borrow cannot
+/// promise the callee's disposition.
 #[test]
 fn a_deinit_argument_at_a_callable_value_refuses() {
     refused(
         &source(concat!(
+            "fn apply(f: fn (res) -> int, r: res) -> int { f(r) }\n",
+            "\n",
             "fn main() -> int {\n",
-            "  const f = (move r: res) -> int { r.id }\n",
             "  const a = res { id: 3 }\n",
-            "  f(a)\n",
+            "  apply((move r: res) -> int { r.id }, a)\n",
             "}\n",
         )),
         "the callable's fn type erases the parameter mode",

@@ -34,12 +34,14 @@ pub fn lsp(_args: &LspArgs) -> Result<ExitCode> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+    let (surfaces, link_names) = linked_providers();
     runtime.block_on(ds_lsp::serve_with(
         tokio::io::stdin(),
         tokio::io::stdout(),
         ds_lsp::Providers {
-            surfaces: linked_surface_provider(),
+            surfaces,
             imports: linked_member_provider(),
+            link_names,
         },
     ))?;
     Ok(ExitCode::SUCCESS)
@@ -105,26 +107,29 @@ fn linked_member_provider() -> ds_lsp::ImportProvider {
 /// timestamped expiry: it carries no constant and no clock branch, and
 /// a graph that refuses resolution re-probes exactly what each
 /// `ds run` invocation pays.
-fn linked_surface_provider() -> ds_lsp::SurfaceProvider {
-    provider_over(
+fn linked_providers() -> (ds_lsp::SurfaceProvider, ds_lsp::LinkNamesProvider) {
+    providers_over(
         |doc| crate::package::resolve_identities(doc).ok().flatten(),
         crate::package::resolution_fingerprint,
     )
 }
 
-/// The provider over caller-named resolve and fingerprint seams: each
-/// document's graph keys come from `resolve` (the production seam the
-/// package light entry answers) and the consumed inputs' content
+/// The provider pair over caller-named resolve and fingerprint seams:
+/// each document's graph keys come from `resolve` (the production seam
+/// the package light entry answers) and the consumed inputs' content
 /// fingerprint from `fingerprint` (the production seam the manifest
 /// and path dep fold answers), so the memo policy — the fingerprint
 /// compared once per hover ahead of every map read, resolution and
 /// decode outside the lock, positives re-resolving exactly when the
 /// inputs changed, negatives re-probed — is testable without a store
-/// or a manifest.
-fn provider_over(
+/// or a manifest. Both tiers read one memo: the `.dsi` surfaces serve
+/// the resolved deps' cached artifacts, the link names answer the same
+/// resolution's dep names (the import row's stem candidates), so a
+/// repin moves both with one re-resolve.
+fn providers_over(
     resolve: impl Fn(&Path) -> Option<crate::package::GraphKeys> + Send + Sync + 'static,
     fingerprint: impl Fn(&Path) -> Option<Hash128> + Send + Sync + 'static,
-) -> ds_lsp::SurfaceProvider {
+) -> (ds_lsp::SurfaceProvider, ds_lsp::LinkNamesProvider) {
     #[derive(Default)]
     struct Memo {
         /// Each package root's consumed-input fingerprint over its
@@ -137,52 +142,97 @@ fn provider_over(
         /// drops the root's entries with them.
         surfaces: HashMap<(PathBuf, String), Arc<ds_lsp::LinkedSurface>>,
     }
-    let memo = Mutex::new(Memo::default());
-    Arc::new(move |doc: &Path, link: &str| {
-        let root = doc.parent()?.to_path_buf();
-        let key = (root.clone(), link.to_owned());
-        // the cheap compare first: the consumed inputs' fingerprint,
-        // one read the memo hit pays instead of a resolution, so a
-        // memoized surface never survives a changed input set
-        let print = fingerprint(doc);
+
+    // The keys one demand's root lands: the cheap fingerprint compare
+    // ahead of every map read, resolution outside the lock (a racing
+    // second resolution only lands the same keys, the double-check
+    // keeping one incumbent), positives re-resolving exactly when the
+    // inputs changed, a miss recording nothing so the next demand
+    // re-probes — the one walk both tiers read.
+    fn keys_for<F>(
+        memo: &Mutex<Memo>,
+        doc: &Path,
+        root: &Path,
+        print: Option<Hash128>,
+        resolve: &F,
+    ) -> Option<crate::package::GraphKeys>
+    where
+        F: Fn(&Path) -> Option<crate::package::GraphKeys>,
+    {
         let hit = {
             let memo = memo.lock().ok()?;
-            match memo.roots.get(&root) {
+            match memo.roots.get(root) {
                 Some((memoed, keys)) if *memoed == print => Some(keys.clone()),
                 _ => None,
             }
         };
-        let keys = if let Some(keys) = hit {
-            keys
-        } else {
-            // resolution runs outside the maps' lock; a racing
-            // second resolution only lands the same keys, the
-            // double-check keeping one incumbent
-            let Some(resolved) = resolve(doc) else {
-                let mut memo = memo.lock().ok()?;
-                memo.roots.remove(&root);
-                memo.surfaces.retain(|(held, _), _| held != &root);
-                return None;
-            };
-            let mut memo = memo.lock().ok()?;
-            let changed = memo
-                .roots
-                .get(&root)
-                .is_none_or(|(_, keys)| *keys != resolved);
-            memo.roots.insert(root.clone(), (print, resolved.clone()));
-            if changed {
-                memo.surfaces.retain(|(held, _), _| held != &root);
-            }
-            resolved
-        };
-        if let Some(surface) = memo.lock().ok()?.surfaces.get(&key) {
-            return Some(Arc::clone(surface));
+        if let Some(keys) = hit {
+            return Some(keys);
         }
-        let surface = Arc::new(dep_surface(&keys, &key.1)?);
+        let Some(resolved) = resolve(doc) else {
+            let mut memo = memo.lock().ok()?;
+            memo.roots.remove(root);
+            memo.surfaces.retain(|(held, _), _| held != root);
+            return None;
+        };
         let mut memo = memo.lock().ok()?;
-        memo.surfaces.entry(key).or_insert(Arc::clone(&surface));
-        Some(surface)
-    })
+        let changed = memo
+            .roots
+            .get(root)
+            .is_none_or(|(_, keys)| *keys != resolved);
+        memo.roots
+            .insert(root.to_path_buf(), (print, resolved.clone()));
+        if changed {
+            memo.surfaces.retain(|(held, _), _| held != root);
+        }
+        Some(resolved)
+    }
+    // Both tiers share the seams behind Arcs: one closure each reads
+    // them, and neither seam is Clone.
+    let resolve = Arc::new(resolve);
+    let fingerprint = Arc::new(fingerprint);
+    let memo = Arc::new(Mutex::new(Memo::default()));
+
+    let surface: ds_lsp::SurfaceProvider = {
+        let (memo, resolve, fingerprint) = (
+            Arc::clone(&memo),
+            Arc::clone(&resolve),
+            Arc::clone(&fingerprint),
+        );
+        Arc::new(move |doc: &Path, link: &str| {
+            let root = doc.parent()?.to_path_buf();
+            let print = (*fingerprint)(doc);
+            let keys = keys_for(&memo, doc, &root, print, &*resolve)?;
+            let key = (root, link.to_owned());
+            if let Some(surface) = memo.lock().ok()?.surfaces.get(&key) {
+                return Some(Arc::clone(surface));
+            }
+            let surface = Arc::new(dep_surface(&keys, &key.1)?);
+            let mut memo = memo.lock().ok()?;
+            memo.surfaces.entry(key).or_insert(Arc::clone(&surface));
+            Some(surface)
+        })
+    };
+    let names: ds_lsp::LinkNamesProvider = {
+        let (memo, resolve, fingerprint) = (
+            Arc::clone(&memo),
+            Arc::clone(&resolve),
+            Arc::clone(&fingerprint),
+        );
+        Arc::new(move |doc: &Path| {
+            // The names tier answers empty where the surface tier's
+            // `?` refuses: no root, no resolution, no names.
+            let Some(root) = doc.parent().map(Path::to_path_buf) else {
+                return Vec::new();
+            };
+            let print = (*fingerprint)(doc);
+            let Some(keys) = keys_for(&memo, doc, &root, print, &*resolve) else {
+                return Vec::new();
+            };
+            keys.identities.keys().cloned().collect()
+        })
+    };
+    (surface, names)
 }
 
 /// One linked name's served surface from its cached `.dsi`: the dep fold
@@ -349,7 +399,7 @@ mod tests {
 
     use ds_mod::Hash128;
 
-    use super::provider_over;
+    use super::providers_over;
     use crate::package::GraphKeys;
 
     fn empty_keys() -> GraphKeys {
@@ -395,7 +445,7 @@ mod tests {
     fn negative_roots_reprobe_until_the_manifest_answers() {
         let probes = Arc::new(AtomicUsize::new(0));
         let answered = Arc::new(Mutex::new(false));
-        let provider = provider_over(
+        let (provider, _names) = providers_over(
             {
                 let probes = Arc::clone(&probes);
                 let answered = Arc::clone(&answered);
@@ -452,7 +502,7 @@ mod tests {
         // the manifest's generation: 0 the original pin, 1 the repin
         let generation = Arc::new(AtomicUsize::new(0));
         let probes = Arc::new(AtomicUsize::new(0));
-        let provider = provider_over(
+        let (provider, _names) = providers_over(
             {
                 let generation = Arc::clone(&generation);
                 let probes = Arc::clone(&probes);
@@ -512,7 +562,7 @@ mod tests {
     #[test]
     fn resolution_runs_outside_the_maps_lock() {
         let nested: Arc<OnceLock<ds_lsp::SurfaceProvider>> = Arc::new(OnceLock::new());
-        let provider = provider_over(
+        let (provider, _names) = providers_over(
             {
                 let nested = Arc::clone(&nested);
                 move |doc: &Path| {
@@ -528,5 +578,43 @@ mod tests {
         );
         assert!(nested.set(provider.clone()).is_ok(), "set once");
         assert!(provider(Path::new("outer/main.ds"), "@lib").is_none());
+    }
+
+    /// The link-name tier reads the one memoized resolution the
+    /// surfaces read: the resolved graph's identities in name order,
+    /// with nothing where the resolution refuses, and the memo hit
+    /// re-resolving nothing while the fingerprint holds.
+    #[test]
+    fn link_names_read_the_memoized_resolution() {
+        let probes = Arc::new(AtomicUsize::new(0));
+        let resolved = Arc::new(Mutex::new(false));
+        let (surface, names) = providers_over(
+            {
+                let probes = Arc::clone(&probes);
+                let resolved = Arc::clone(&resolved);
+                move |doc: &Path| {
+                    assert!(doc.ends_with("main.ds"), "the seam sees the document");
+                    probes.fetch_add(1, Ordering::SeqCst);
+                    resolved
+                        .lock()
+                        .expect("uncontended")
+                        .then(|| keys_of(Hash128::compute(b"lib-v1")))
+                }
+            },
+            |_| Some(Hash128::compute(b"manifest")),
+        );
+        let doc = Path::new("worktree/main.ds");
+        assert!(names(doc).is_empty(), "nothing resolves, no names");
+        // the negative re-probes: a miss records nothing, so the
+        // surface tier's demand re-resolves too
+        assert!(surface(doc, "@lib").is_none());
+        *resolved.lock().expect("uncontended") = true;
+        assert_eq!(names(doc), ["@lib"]);
+        assert_eq!(names(doc), ["@lib"]);
+        assert_eq!(
+            probes.load(Ordering::SeqCst),
+            3,
+            "the memo hit re-resolves nothing"
+        );
     }
 }
