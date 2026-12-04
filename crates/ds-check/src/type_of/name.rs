@@ -215,7 +215,7 @@ impl Bodies<'_> {
                 }
             },
             many => {
-                let mut diag = Diagnostic::error(
+                let diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
                         "a bare `{label}` matches several members of `{}`; qualify which \
@@ -224,15 +224,7 @@ impl Bodies<'_> {
                     ),
                 )
                 .with_primary(span, "ambiguous member");
-                for atom in many {
-                    if let Some(decl) = self.decls.defs_of_atoms.get(atom) {
-                        diag = diag.with_secondary(
-                            self.package.def(*decl).span,
-                            "one declaration of the label",
-                        );
-                    }
-                }
-                self.diags.push(diag);
+                self.finish_ambiguous_label(diag, many);
                 Some(DirectedLabel::Refused)
             },
         }
@@ -361,7 +353,7 @@ impl Bodies<'_> {
                 }
             },
             many => {
-                let mut diag = Diagnostic::error(
+                let diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
                         "the qualified `{}::{}` matches several members of `{}`; name a head that \
@@ -372,15 +364,7 @@ impl Bodies<'_> {
                     ),
                 )
                 .with_primary(tail.span, "ambiguous member");
-                for atom in many {
-                    if let Some(decl) = self.decls.defs_of_atoms.get(atom) {
-                        diag = diag.with_secondary(
-                            self.package.def(*decl).span,
-                            "one declaration of the label",
-                        );
-                    }
-                }
-                self.diags.push(diag);
+                self.finish_ambiguous_label(diag, many);
                 Val {
                     ty: self.empty(),
                     diverges: false,

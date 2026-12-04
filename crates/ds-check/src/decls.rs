@@ -593,12 +593,14 @@ pub struct ServedDecls {
 pub fn build<T>(
     package: &Package,
     asts: &[T],
-    resolutions: &[Resolutions],
+    // The resolver's tables ride the signature beside the package they
+    // name; the declaration pass reads none of them.
+    _resolutions: &[Resolutions],
 ) -> (Decls, Vec<Diagnostic>)
 where
     T: std::borrow::Borrow<Ast>,
 {
-    build_over(package, asts, resolutions, None).expect("a fresh build carries no serve to drift")
+    build_over(package, asts, None).expect("a fresh build carries no serve to drift")
 }
 
 /// One linked impl row's trait def over this compile's tables: the
@@ -883,13 +885,11 @@ fn declare_linked_impl(
 pub fn build_over<T>(
     package: &Package,
     asts: &[T],
-    resolutions: &[Resolutions],
     served: Option<ServedDecls>,
 ) -> Result<(Decls, Vec<Diagnostic>), ServedDrift>
 where
     T: std::borrow::Borrow<Ast>,
 {
-    let _ = resolutions;
     let trees: Vec<&Ast> = asts.iter().map(std::borrow::Borrow::borrow).collect();
     let served_files = served.as_ref().map_or(0, |s| s.files);
     assert!(

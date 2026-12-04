@@ -65,19 +65,14 @@ fn trees(files: &mut Files, origin: &str) -> (ds_diag::FileId, Arc<Ast>, Arc<Ast
 /// The fresh pass over the member pair: its diagnostics and its seal
 /// table are the answer the served pass must reproduce.
 fn fresh(origin: &Arc<Ast>, consumer: &Arc<Ast>) -> (ds_check::Decls, Vec<ds_diag::Diagnostic>) {
-    let (package, resolutions, resolve_diags) =
+    let (package, _resolutions, resolve_diags) =
         resolve_package(&[origin.as_ref(), consumer.as_ref()]);
     assert!(
         resolve_diags.is_empty(),
         "the pair resolves clean: {resolve_diags:?}"
     );
-    decls::build_over(
-        &package,
-        &[origin.as_ref(), consumer.as_ref()],
-        &resolutions,
-        None,
-    )
-    .expect("a fresh build carries no serve to drift")
+    decls::build_over(&package, &[origin.as_ref(), consumer.as_ref()], None)
+        .expect("a fresh build carries no serve to drift")
 }
 
 /// The serving pipeline: the artifact extracted from the origin's own
@@ -132,10 +127,7 @@ fn served(
     let artifact: PrefixDsi = extract(&decls, &analyzed, &effects, &method_rows);
     let prefix = serve_prefix(&artifact, &[origin_id]).expect("the artifact serves");
     let ds_dsi::ServedPrefix {
-        mut package,
-        resolutions,
-        decls,
-        ..
+        mut package, decls, ..
     } = prefix;
     // The analyze entries' composition: the fresh trees join the served
     // namespace, and their resolution tables answer the joined package.
@@ -144,19 +136,13 @@ fn served(
         add_diags.is_empty(),
         "the consumer joins clean: {add_diags:?}"
     );
-    let (consumer_uses, resolve_diags) = package.resolve(consumer.as_ref());
+    let (_, resolve_diags) = package.resolve(consumer.as_ref());
     assert!(
         resolve_diags.is_empty(),
         "the consumer resolves clean: {resolve_diags:?}"
     );
-    let origin_uses = resolutions.into_iter().next().expect("one");
-    decls::build_over(
-        &package,
-        &[origin.as_ref(), consumer.as_ref()],
-        &[origin_uses, consumer_uses],
-        Some(decls),
-    )
-    .expect("the served rows resolve over the same walk")
+    decls::build_over(&package, &[origin.as_ref(), consumer.as_ref()], Some(decls))
+        .expect("the served rows resolve over the same walk")
 }
 
 /// The seal table of one declaration pass, keyed by def index.

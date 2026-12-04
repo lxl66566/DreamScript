@@ -3,7 +3,120 @@
 
 use super::super::*;
 
+/// One case slot's payload type: the minted case's written type solves
+/// at its first matched argument, the generic application's per-case
+/// slots arrive already solved with the application.
+enum SlotTy<'a> {
+    Declared(&'a Type),
+    Solved(Ty),
+}
+
 impl Bodies<'_> {
+    /// The one argument-slot matcher behind both construction shapes:
+    /// named arguments fill named-payload fields, positional arguments
+    /// fill the slots in written order. Refusals report per argument in
+    /// walk order (no such field, extra argument, duplicate write,
+    /// unsolvable slot type), every argument body still checks, and the
+    /// unwritten slots report missing at the call span unless a no-field
+    /// argument broke the shape.
+    fn match_args_to_slots(
+        &mut self,
+        case_name: &str,
+        slots: &[(Option<String>, SlotTy<'_>)],
+        args: &[ds_parse::CallArg],
+        span: Span,
+    ) {
+        let mut written = vec![false; slots.len()];
+        let mut broken = false;
+        let mut positional = 0usize;
+        for arg in args {
+            let slot = if let Some(arg_name) = &arg.name {
+                let index = slots
+                    .iter()
+                    .position(|(field, _)| field.as_deref() == Some(arg_name.name.as_str()));
+                let Some(index) = index else {
+                    self.error(
+                        ErrorCode::TypeMismatch,
+                        format!("enum case `{case_name}` has no field `{}`", arg_name.name),
+                        arg_name.span,
+                        "no such field",
+                    );
+                    self.expr(&arg.value, None);
+                    broken = true;
+                    continue;
+                };
+                index
+            } else {
+                let index = positional;
+                positional += 1;
+                if slots.get(index).is_none() {
+                    self.error(
+                        ErrorCode::ArityMismatch,
+                        format!("enum case `{case_name}` takes {} argument(s)", slots.len()),
+                        arg.span,
+                        "extra argument",
+                    );
+                    self.expr(&arg.value, None);
+                    continue;
+                }
+                index
+            };
+            if written[slot] {
+                self.error(
+                    ErrorCode::DuplicateDefinition,
+                    format!(
+                        "field `{}` of `{case_name}` is written twice",
+                        slots[slot].0.clone().unwrap_or_default()
+                    ),
+                    arg.span,
+                    "duplicate field",
+                );
+            }
+            written[slot] = true;
+            let field_ty = match slots[slot].1 {
+                SlotTy::Declared(written_ty) => {
+                    let Some(field_ty) = self.solve_here(written_ty) else {
+                        if !self.take_solve_reported() {
+                            self.error(
+                                ErrorCode::TypeMismatch,
+                                format!("a field of `{case_name}` does not solve"),
+                                arg.span,
+                                "unsolvable field type",
+                            );
+                        }
+                        self.expr(&arg.value, None);
+                        continue;
+                    };
+                    field_ty
+                },
+                SlotTy::Solved(ty) => ty,
+            };
+            let val = self.expr(&arg.value, Some(field_ty));
+            self.expect_contains(val, field_ty, arg.value.span(), "case field value");
+        }
+        if !broken {
+            for (index, &is_written) in written.iter().enumerate() {
+                if is_written {
+                    continue;
+                }
+                match &slots[index].0 {
+                    Some(field) => self.error(
+                        ErrorCode::TypeMismatch,
+                        format!("enum case `{case_name}` misses field `{field}`"),
+                        span,
+                        "missing field",
+                    ),
+                    None => self.error(
+                        ErrorCode::ArityMismatch,
+                        format!("enum case `{case_name}` takes {} argument(s)", slots.len()),
+                        span,
+                        "missing argument",
+                    ),
+                }
+            }
+        }
+    }
+
     /// Constructs one minted enum case by call form: positional
     /// arguments fill tuple-payload slots and named arguments fill
     /// named-payload fields; the result is the case's own atom set.
@@ -51,13 +164,13 @@ impl Bodies<'_> {
             };
         }
         let case_name = self.package.def(def).name.clone();
-        let slots: Vec<(Option<String>, Span, Type)> = match &payload {
+        let slots: Vec<(Option<String>, SlotTy<'_>)> = match &payload {
             EnumPayload::Tuple(types) => {
-                types.iter().map(|t| (None, name.span, t.clone())).collect()
+                types.iter().map(|t| (None, SlotTy::Declared(t))).collect()
             },
             EnumPayload::Struct(fields) => fields
                 .iter()
-                .map(|f| (Some(f.name.name.clone()), f.name.span, f.ty.clone()))
+                .map(|f| (Some(f.name.name.clone()), SlotTy::Declared(&f.ty)))
                 .collect(),
             // A bare case constructs by name like a unit tag; the call
             // site routes here only after the payload check, so this is
@@ -76,89 +189,7 @@ impl Bodies<'_> {
                 };
             },
         };
-        let mut written = vec![false; slots.len()];
-        let mut broken = false;
-        let mut positional = 0usize;
-        for arg in args {
-            let slot = if let Some(arg_name) = &arg.name {
-                let index = slots
-                    .iter()
-                    .position(|(field, ..)| field.as_deref().is_some_and(|f| f == arg_name.name));
-                let Some(index) = index else {
-                    self.error(
-                        ErrorCode::TypeMismatch,
-                        format!("enum case `{case_name}` has no field `{}`", arg_name.name),
-                        arg_name.span,
-                        "no such field",
-                    );
-                    self.expr(&arg.value, None);
-                    broken = true;
-                    continue;
-                };
-                index
-            } else {
-                let index = positional;
-                positional += 1;
-                let Some(_slot) = slots.get(index) else {
-                    self.error(
-                        ErrorCode::ArityMismatch,
-                        format!("enum case `{case_name}` takes {} argument(s)", slots.len()),
-                        arg.span,
-                        "extra argument",
-                    );
-                    self.expr(&arg.value, None);
-                    continue;
-                };
-                index
-            };
-            if written[slot] {
-                self.error(
-                    ErrorCode::DuplicateDefinition,
-                    format!(
-                        "field `{}` of `{case_name}` is written twice",
-                        slots[slot].0.clone().unwrap_or_default()
-                    ),
-                    arg.span,
-                    "duplicate field",
-                );
-            }
-            written[slot] = true;
-            let Some(field_ty) = self.solve_here(&slots[slot].2) else {
-                if !self.take_solve_reported() {
-                    self.error(
-                        ErrorCode::TypeMismatch,
-                        format!("a field of `{case_name}` does not solve"),
-                        arg.span,
-                        "unsolvable field type",
-                    );
-                }
-                self.expr(&arg.value, None);
-                continue;
-            };
-            let val = self.expr(&arg.value, Some(field_ty));
-            self.expect_contains(val, field_ty, arg.value.span(), "case field value");
-        }
-        if !broken {
-            for (index, &is_written) in written.iter().enumerate() {
-                if is_written {
-                    continue;
-                }
-                match &slots[index].0 {
-                    Some(field) => self.error(
-                        ErrorCode::TypeMismatch,
-                        format!("enum case `{case_name}` misses field `{field}`"),
-                        span,
-                        "missing field",
-                    ),
-                    None => self.error(
-                        ErrorCode::ArityMismatch,
-                        format!("enum case `{case_name}` takes {} argument(s)", slots.len()),
-                        span,
-                        "missing argument",
-                    ),
-                }
-            }
-        }
+        self.match_args_to_slots(&case_name, &slots, args, span);
         // A minted case constructs into its own atom. `none` is the
         // predeclared unit atom, so a payloaded case named `none`
         // claims no atom of its own and the construction refuses at this
@@ -350,81 +381,11 @@ impl Bodies<'_> {
                 poisoned: false,
             };
         };
-        let slots: Vec<(Option<String>, Ty)> = slots
+        let slots: Vec<(Option<String>, SlotTy<'_>)> = slots
             .iter()
-            .map(|slot| (slot.name.clone(), slot.ty))
+            .map(|slot| (slot.name.clone(), SlotTy::Solved(slot.ty)))
             .collect();
-        let mut written = vec![false; slots.len()];
-        let mut broken = false;
-        let mut positional = 0usize;
-        for arg in args {
-            let slot = if let Some(arg_name) = &arg.name {
-                let index = slots
-                    .iter()
-                    .position(|(field, _)| field.as_deref() == Some(arg_name.name.as_str()));
-                let Some(index) = index else {
-                    self.error(
-                        ErrorCode::TypeMismatch,
-                        format!("enum case `{case_name}` has no field `{}`", arg_name.name),
-                        arg_name.span,
-                        "no such field",
-                    );
-                    self.expr(&arg.value, None);
-                    broken = true;
-                    continue;
-                };
-                index
-            } else {
-                let index = positional;
-                positional += 1;
-                if slots.get(index).is_none() {
-                    self.error(
-                        ErrorCode::ArityMismatch,
-                        format!("enum case `{case_name}` takes {} argument(s)", slots.len()),
-                        arg.span,
-                        "extra argument",
-                    );
-                    self.expr(&arg.value, None);
-                    continue;
-                }
-                index
-            };
-            if written[slot] {
-                self.error(
-                    ErrorCode::DuplicateDefinition,
-                    format!(
-                        "field `{}` of `{case_name}` is written twice",
-                        slots[slot].0.clone().unwrap_or_default()
-                    ),
-                    arg.span,
-                    "duplicate field",
-                );
-            }
-            written[slot] = true;
-            let val = self.expr(&arg.value, Some(slots[slot].1));
-            self.expect_contains(val, slots[slot].1, arg.value.span(), "case field value");
-        }
-        if !broken {
-            for (index, &is_written) in written.iter().enumerate() {
-                if is_written {
-                    continue;
-                }
-                match &slots[index].0 {
-                    Some(field) => self.error(
-                        ErrorCode::TypeMismatch,
-                        format!("enum case `{case_name}` misses field `{field}`"),
-                        span,
-                        "missing field",
-                    ),
-                    None => self.error(
-                        ErrorCode::ArityMismatch,
-                        format!("enum case `{case_name}` takes {} argument(s)", slots.len()),
-                        span,
-                        "missing argument",
-                    ),
-                }
-            }
-        }
+        self.match_args_to_slots(&case_name, &slots, args, span);
         Val {
             ty: self
                 .decls

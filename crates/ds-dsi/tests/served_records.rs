@@ -129,13 +129,8 @@ fn served(source: &str) -> ds_check::Decls {
     );
     let artifact = extract(&decls, &analyzed, &effects, &method_rows);
     let prefix = serve_prefix(&artifact, &[id]).expect("the artifact serves");
-    let ds_dsi::ServedPrefix {
-        package,
-        resolutions,
-        decls,
-        ..
-    } = prefix;
-    let (built, diags) = decls::build_over(&package, &[tree.as_ref()], &resolutions, Some(decls))
+    let ds_dsi::ServedPrefix { package, decls, .. } = prefix;
+    let (built, diags) = decls::build_over(&package, &[tree.as_ref()], Some(decls))
         .expect("the served rows resolve over the same walk");
     assert!(diags.is_empty(), "the served pass declares clean");
     let _ = ds_check::Ty::index;

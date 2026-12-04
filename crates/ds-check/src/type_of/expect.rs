@@ -25,6 +25,19 @@ impl Bodies<'_> {
             .push(Diagnostic::error(code, message).with_primary(span, label));
     }
 
+    /// The ambiguous-label refusal's shared tail: the caller builds the
+    /// diagnostic (code, message, primary on the use), the helper
+    /// appends one secondary per candidate declaration and reports it.
+    pub(super) fn finish_ambiguous_label(&mut self, mut diag: Diagnostic, atoms: &[TypeId]) {
+        for atom in atoms {
+            if let Some(decl) = self.decls.defs_of_atoms.get(atom) {
+                diag = diag
+                    .with_secondary(self.package.def(*decl).span, "one declaration of the label");
+            }
+        }
+        self.diags.push(diag);
+    }
+
     pub(super) fn expect_contains(
         &mut self,
         val: Val,

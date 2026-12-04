@@ -1390,7 +1390,7 @@ impl Bodies<'_> {
                 .map_or(DirectedAnswer::Undirected, DirectedAnswer::Member),
             [] => DirectedAnswer::Undirected,
             many => {
-                let mut diag = Diagnostic::error(
+                let diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
                         "the tested label `{}` matches several members of `{}`; qualify which \
@@ -1400,15 +1400,7 @@ impl Bodies<'_> {
                     ),
                 )
                 .with_primary(only.span, "ambiguous member");
-                for atom in many {
-                    if let Some(decl) = self.decls.defs_of_atoms.get(atom) {
-                        diag = diag.with_secondary(
-                            self.package.def(*decl).span,
-                            "one declaration of the label",
-                        );
-                    }
-                }
-                self.diags.push(diag);
+                self.finish_ambiguous_label(diag, many);
                 self.solve_reported = true;
                 DirectedAnswer::Refused
             },
@@ -1448,7 +1440,7 @@ impl Bodies<'_> {
             [one] => self.decls.universe.atom_ty(*one).ok(),
             [] => None,
             many => {
-                let mut diag = Diagnostic::error(
+                let diag = Diagnostic::error(
                     ErrorCode::AmbiguousTagMember,
                     format!(
                         "the tested label `{}` matches several members of `{}`; qualify which \
@@ -1458,15 +1450,7 @@ impl Bodies<'_> {
                     ),
                 )
                 .with_primary(only.span, "ambiguous member");
-                for atom in many {
-                    if let Some(decl) = self.decls.defs_of_atoms.get(atom) {
-                        diag = diag.with_secondary(
-                            self.package.def(*decl).span,
-                            "one declaration of the label",
-                        );
-                    }
-                }
-                self.diags.push(diag);
+                self.finish_ambiguous_label(diag, many);
                 self.solve_reported = true;
                 None
             },

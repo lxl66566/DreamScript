@@ -883,8 +883,7 @@ where
     T: std::borrow::Borrow<Ast>,
 {
     let trees: Vec<&Ast> = asts.iter().map(std::borrow::Borrow::borrow).collect();
-    let (mut decls, mut diags) =
-        decls::build_over(package, &trees, resolutions, served).map_err(|_| ())?;
+    let (mut decls, mut diags) = decls::build_over(package, &trees, served).map_err(|_| ())?;
     let res_by_file = FilePositions::new(&trees);
     let mut def_types = FxHashMap::default();
     let mut binders = FxHashMap::default();

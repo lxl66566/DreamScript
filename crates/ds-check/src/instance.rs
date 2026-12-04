@@ -454,12 +454,6 @@ impl InstanceEnv {
         self.shadowed.insert(id.index());
     }
 
-    /// Whether a row is currently shadowed.
-    #[must_use]
-    pub fn is_shadowed(&self, id: InstanceId) -> bool {
-        self.shadowed.contains(&id.index())
-    }
-
     /// The stored, unshadowed instances of `trait_id` whose heads
     /// intersect `head` over the same applied face: the rows a link
     /// merge resolves its shadowing against. The probe is the
