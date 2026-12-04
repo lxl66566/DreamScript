@@ -25,7 +25,7 @@ leftovers() {
 }
 
 cleanup() {
-    rm -f "$tmp/ds" "$tmp/ds-bad" "$tmp/ds-old" "$tmp/ds-park" "$tmp/park.pid" "$tmp/out.txt"
+    rm -f "$tmp/ds" "$tmp/ds-bad" "$tmp/ds-stale" "$tmp/ds-other" "$tmp/ds-park" "$tmp/park.pid" "$tmp/out.txt"
     rm -rf "$tmp/tmpdir"
     rmdir "$tmp" 2>/dev/null
 }
@@ -52,19 +52,41 @@ expects() {
     fi
 }
 
-# The unremarkable stand-in: answers the fib golden, so `run.sh check` reads
-# it green.
-printf '#!/bin/sh\nfor arg in "$@"; do case $arg in */fib.ds) printf "result: 5702887\\n"; exit 0 ;; esac; done\nexit 0\n' >"$tmp/ds"
+# One stand-in binary: `--version` prints the baked identity as
+# `build=<digest>`, `build-id <root>` the identity it claims the tree folds now,
+# and the run behavior is fib (the golden), dead (every run exits nonzero) or
+# parked (the tail appended below). A self-test cannot fold the real tree, so
+# each stand-in fabricates both digests; only their agreement is under test.
+standin() {
+    out=$1
+    baked=$2
+    fresh=$3
+    run=$4
+    {
+        printf '#!/bin/sh\n'
+        printf 'for arg in "$@"; do\n'
+        printf '    case $arg in\n'
+        printf '    --version) printf "ds 0.0.0 build=%s\\n" "%s"; exit 0 ;;\n' "$baked" "$baked"
+        printf '    build-id) printf "%%s\\n" "%s"; exit 0 ;;\n' "$fresh"
+        [ "$run" = fib ] && printf '    */fib.ds) printf "result: 5702887\\n"; exit 0 ;;\n'
+        printf '    esac\ndone\n'
+    } >"$out"
+    [ "$run" = dead ] && printf 'exit 4\n' >>"$out"
+}
+# The unremarkable stand-in: carries this tree's identity from both probes.
+standin "$tmp/ds" this-tree this-tree fib
 # The dead side: every run exits nonzero, so no sample exists.
-printf '#!/bin/sh\nexit 4\n' >"$tmp/ds-bad"
+standin "$tmp/ds-bad" dead-tree dead-tree dead
+# The stale side: carries an identity the tree no longer folds, so a bench that
+# refuses it is exercising the identity comparison, not a file time.
+standin "$tmp/ds-stale" old-tree this-tree fib
+# A second build: a real A/B pair carries two identities.
+standin "$tmp/ds-other" other-tree other-tree fib
 # The parked side: reports its own pid, then ignores TERM the way a parked
 # interpreter does, so only a KILL tears it down.
-printf '#!/bin/sh\necho $$ >"%s"\ntrap "" TERM INT\nsleep 30\n' "$tmp/park.pid" >"$tmp/ds-park"
-cp "$tmp/ds" "$tmp/ds-old"
-# Fixed to a date no checkout can carry, so the harnesses read it as a build
-# from before this tree's sources.
-touch -t 200001010000 "$tmp/ds-old"
-chmod +x "$tmp/ds" "$tmp/ds-bad" "$tmp/ds-old" "$tmp/ds-park"
+standin "$tmp/ds-park" park-tree park-tree parked
+printf 'echo $$ >"%s"\ntrap "" TERM INT\nsleep 30\n' "$tmp/park.pid" >>"$tmp/ds-park"
+chmod +x "$tmp/ds" "$tmp/ds-bad" "$tmp/ds-stale" "$tmp/ds-other" "$tmp/ds-park"
 
 # ---- syntax ------------------------------------------------------------------
 
@@ -110,18 +132,19 @@ else
     fail "run.sh bench --json lost the commit: $(cat "$tmp/out.txt")"
 fi
 
-# The ds binary is the subject, so a build that predates the tree's sources is
-# refused before any timing: its rows would attribute another commit's code to
-# this one. `check` reads correctness instead and stays green over it.
-DS_BIN="$tmp/ds-old" watchdog sh "$here/run.sh" check fib >/dev/null 2>&1
-expects "run.sh check is indifferent to a build's age" 0 $?
+# The ds binary is the subject, so a build whose baked identity is not the one
+# the tree folds now is refused before any timing: its rows would attribute
+# other code to this commit. `check` reads correctness instead and stays green
+# over it.
+DS_BIN="$tmp/ds-stale" watchdog sh "$here/run.sh" check fib >/dev/null 2>&1
+expects "run.sh check is indifferent to a stale build" 0 $?
 
-DS_BIN="$tmp/ds-old" watchdog sh "$here/run.sh" bench fib >"$tmp/out.txt" 2>&1
-expects "run.sh bench refuses a stale binary" 1 $?
-if grep -q 'predates' "$tmp/out.txt"; then
-    echo "ok   run.sh bench names the source the binary predates"
+DS_BIN="$tmp/ds-stale" watchdog sh "$here/run.sh" bench fib >"$tmp/out.txt" 2>&1
+expects "run.sh bench refuses a stale build" 1 $?
+if grep -q 'folds to' "$tmp/out.txt"; then
+    echo "ok   run.sh bench names the identity the tree folds"
 else
-    fail "run.sh bench lost the staleness report: $(cat "$tmp/out.txt")"
+    fail "run.sh bench lost the identity report: $(cat "$tmp/out.txt")"
 fi
 
 # A failed cell is no timing: the row names it and the status carries it, so
@@ -137,12 +160,13 @@ fi
 # ---- startup.sh arguments and exit codes -------------------------------------
 
 # Same subject rule as run.sh: the medians belong to this tree's build alone.
-DS_BIN="$tmp/ds-old" watchdog sh "$here/startup.sh" bench -n 1 floor >/dev/null 2>&1
-expects "startup.sh refuses a stale binary" 1 $?
+DS_BIN="$tmp/ds-stale" watchdog sh "$here/startup.sh" bench -n 1 floor >/dev/null 2>&1
+expects "startup.sh refuses a stale build" 1 $?
 
 # The meta line is written before the first stage runs, so a run that dies on
-# a wrong stage answer still names the build that answered.
-DS_BIN="$tmp/ds" watchdog sh "$here/startup.sh" bench --json -n 1 floor >"$tmp/out.txt" 2>&1
+# a wrong stage answer still names the build that answered. The stand-in's
+# version line satisfies the floor, and its fib golden is no stage witness.
+DS_BIN="$tmp/ds" watchdog sh "$here/startup.sh" bench --json -n 1 trivial >"$tmp/out.txt" 2>&1
 expects "startup.sh fails on a wrong stage answer under --json" 1 $?
 if grep -q '"git":' "$tmp/out.txt"; then
     echo "ok   startup.sh bench --json records the tree's commit"
@@ -156,8 +180,9 @@ expects "startup.sh refuses a zero run count" 2 $?
 DS_BIN="$tmp/ds" watchdog sh "$here/startup.sh" bench -n abc >/dev/null 2>&1
 expects "startup.sh refuses a non-numeric run count" 2 $?
 
-# The stand-in answers the fib golden, not the floor stage's version line.
-DS_BIN="$tmp/ds" watchdog sh "$here/startup.sh" bench -n 1 floor >/dev/null 2>&1
+# The stand-in answers the fib golden, which is no stage's fixture; its
+# version line satisfies the floor.
+DS_BIN="$tmp/ds" watchdog sh "$here/startup.sh" bench -n 1 trivial >/dev/null 2>&1
 expects "startup.sh fails on a wrong stage answer" 1 $?
 
 # ---- ab.sh arguments and exit codes ------------------------------------------
@@ -165,19 +190,29 @@ expects "startup.sh fails on a wrong stage answer" 1 $?
 watchdog sh "$here/ab.sh" "$tmp/ds" /nonexistent/ds 1 fib >/dev/null 2>&1
 expects "ab.sh refuses a missing binary" 2 $?
 
-watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds" 1 fibb >/dev/null 2>&1
+watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds-other" 1 fibb >/dev/null 2>&1
 expects "ab.sh refuses an unmatched kernel name" 2 $?
 
-watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds" abc fib >/dev/null 2>&1
+watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds-other" abc fib >/dev/null 2>&1
 expects "ab.sh refuses a non-numeric round count" 2 $?
 
-watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds" 0 fib >/dev/null 2>&1
+watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds-other" 0 fib >/dev/null 2>&1
 expects "ab.sh refuses a zero round count" 2 $?
+
+# A pair naming one build twice measures nothing, and a copied binary carries
+# the same identity as its source, so the identity is the pair's only tell.
+watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds" 1 fib >"$tmp/out.txt" 2>&1
+expects "ab.sh refuses a pair carrying one identity" 2 $?
+if grep -q 'times one build twice' "$tmp/out.txt"; then
+    echo "ok   ab.sh names the pair that measures one build"
+else
+    fail "ab.sh lost the one-identity refusal: $(cat "$tmp/out.txt")"
+fi
 
 watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds-bad" 2 fib >/dev/null 2>&1
 expects "ab.sh fails a dead side" 1 $?
 
-watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds" 2 fib >"$tmp/out.txt" 2>&1
+watchdog sh "$here/ab.sh" "$tmp/ds" "$tmp/ds-other" 2 fib >"$tmp/out.txt" 2>&1
 expects "ab.sh passes a live pair" 0 $?
 if grep -q '^fib ' "$tmp/out.txt"; then
     echo "ok   ab.sh prints the kernel row"
@@ -185,15 +220,15 @@ else
     fail "ab.sh printed no kernel row: $(cat "$tmp/out.txt")"
 fi
 
-# A/B sides come from two builds by design, so an older side is reported and
-# never refused: the delta must say which build it measured, and a side from
-# outside the tree cannot be attributed at all.
-watchdog sh "$here/ab.sh" "$tmp/ds-old" "$tmp/ds" 1 fib >"$tmp/out.txt" 2>&1
-expects "ab.sh passes a pair with an older side" 0 $?
-if grep -q 'predates:' "$tmp/out.txt" && grep -q 'foreign' "$tmp/out.txt"; then
-    echo "ok   ab.sh records each side's provenance"
+# A/B sides come from two builds by design, so their identities are recorded
+# and never compared against this tree's fold: the header says which build each
+# side measured.
+watchdog sh "$here/ab.sh" "$tmp/ds-stale" "$tmp/ds" 1 fib >"$tmp/out.txt" 2>&1
+expects "ab.sh passes a pair of two builds" 0 $?
+if grep -q 'build=old-tree' "$tmp/out.txt" && grep -q 'foreign' "$tmp/out.txt"; then
+    echo "ok   ab.sh records each side's identity"
 else
-    fail "ab.sh lost a side's provenance: $(cat "$tmp/out.txt")"
+    fail "ab.sh lost a side's identity: $(cat "$tmp/out.txt")"
 fi
 
 # ---- interrupt cleanup -------------------------------------------------------

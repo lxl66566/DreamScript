@@ -8,8 +8,9 @@
 #                              flock with the machine otherwise idle (see
 #                              README.md).
 #   run.sh bench --json [...]  one JSON object per row instead of the table,
-#                              meta line first (date plus the interpreter
-#                              versions), so a saved file is self-describing.
+#                              meta line first (date, the tree's commit, the ds
+#                              build digest, plus the interpreter versions), so a
+#                              saved file is self-describing.
 # The ds interpreter is the release CLI: build it first with
 #   cargo build -p ds-cli --release
 # and point DS_BIN at the binary when it is not at <repo>/target/release/ds.
@@ -364,22 +365,34 @@ fi
 # object per row with a meta line first, so a saved file carries its own
 # environment (date, the tree's commit, and the interpreter versions in play).
 
-# The commit the ds binary claims to measure. `ds --version` answers the crate
-# version alone, and the target dir is shared across worktrees, so a
-# `target/release/ds` left over from an older build times code this tree does
-# not carry and reads as a phantom delta against every committed table. The
-# binary must therefore postdate the newest source it is measured for: the
-# identity the dsmod header folds covers the pipeline's crate trees and the
-# lock, and a bench also moves with ds-vm, so the probe walks every crate's
-# src beside the manifests. `check` reads correctness, never timing, so it
+# The subject's identity. `ds --version` prints the build digest the dsmod
+# header and the script-cache key fold as `build=<digest>`, and the hidden
+# `ds build-id <root>` re-folds that same digest over the tree's current bytes.
+# A `target/release/ds` left over from an older build, lifted from another
+# worktree, or restored from a build cache times code this tree does not carry
+# and reads as a phantom delta against every committed table, so the two must
+# agree before a row is timed. The digest folds the bytecode crates beside the
+# lock and the run path, so a rebuild that only moves ds-vm stays
+# indistinguishable here. `check` reads correctness, never timing, so it
 # neither records nor refuses.
 repo=$(CDPATH= cd -- "$here/.." && pwd)
 ds_commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) || ds_commit=unknown
-newer_source=$(find "$repo/crates" "$repo/Cargo.lock" \
-    \( -path '*/src/*' -o -name Cargo.toml -o -name Cargo.lock \) \
-    -newer "$ds_bin" -print 2>/dev/null | head -n 1)
-if [ -n "$newer_source" ]; then
-    echo "run.sh: $ds_bin predates $newer_source, so it is not $ds_commit's build; rebuild it (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
+# The digests the two probes answer; `build=` is the one spelling every
+# harness reads.
+ds_baked() {
+    TIMEOUT "$1" --version 2>/dev/null | sed -n 's/.* build=\([^ ]*\)$/\1/p'
+}
+ds_fresh() {
+    TIMEOUT "$1" build-id "$2" 2>/dev/null
+}
+ds_build=$(ds_baked "$ds_bin")
+if [ -z "$ds_build" ]; then
+    echo "run.sh: $ds_bin reports no build identity (a packaged build); rebuild it from this tree (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
+    exit 1
+fi
+fresh_build=$(ds_fresh "$ds_bin" "$repo")
+if [ "$ds_build" != "$fresh_build" ]; then
+    echo "run.sh: $ds_bin carries build $ds_build, but $repo folds to ${fresh_build:-nothing}; it is not $ds_commit's build, rebuild it (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
     exit 1
 fi
 
@@ -400,9 +413,9 @@ if [ "$json" = 1 ]; then
     [ -n "$lua_bin" ] && lua_ver=$($lua_bin -v 2>&1 | head -n 1)
     c_meta="absent"
     [ -n "$c_bin" ] && c_meta="$($c_bin --version 2>&1 | head -n 1) flags:$c_flags (nursery adds -pthread)"
-    printf '{"meta":{"date":"%s","git":"%s","ds":"%s","ds_path":"%s","python":"%s","lua":"%s","node":"%s","c":"%s"}}\n' \
+    printf '{"meta":{"date":"%s","git":"%s","ds":"%s","ds_build":"%s","ds_path":"%s","python":"%s","lua":"%s","node":"%s","c":"%s"}}\n' \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ds_commit" "$($ds_bin --version 2>&1)" \
-        "$ds_bin" \
+        "$ds_build" "$ds_bin" \
         "$([ -n "$python_bin" ] && $python_bin --version 2>&1)" \
         "$lua_ver" \
         "$([ -n "$node_bin" ] && $node_bin --version 2>&1)" \

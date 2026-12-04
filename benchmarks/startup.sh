@@ -157,20 +157,32 @@ done
 # One untimed warmup per stage (fs/av caches), then N timed runs, each
 # verified against the golden before its timing is kept.
 
-# The commit the ds binary claims to measure. `ds --version` answers the crate
-# version alone, and the target dir is shared across worktrees, so a
-# `target/release/ds` left over from an older build times code this tree does
-# not carry and reads as a phantom delta. The binary must therefore postdate
-# the newest source it is measured for: the probe walks every crate's src
-# beside the manifests, since a startup stage moves with crates the dsmod
-# identity does not fold (ds-vm among them).
+# The subject's identity. `ds --version` prints the build digest the dsmod
+# header and the script-cache key fold as `build=<digest>`, and the hidden
+# `ds build-id <root>` re-folds that same digest over the tree's current bytes.
+# A `target/release/ds` left over from an older build, lifted from another
+# worktree, or restored from a build cache answers medians for code this tree
+# does not carry, so the two must agree before a stage is timed. The digest
+# folds the bytecode crates beside the lock and the run path, so a rebuild that
+# only moves ds-vm stays indistinguishable here.
 repo=$(CDPATH= cd -- "$here/.." && pwd)
 ds_commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) || ds_commit=unknown
-newer_source=$(find "$repo/crates" "$repo/Cargo.lock" \
-    \( -path '*/src/*' -o -name Cargo.toml -o -name Cargo.lock \) \
-    -newer "$ds_bin" -print 2>/dev/null | head -n 1)
-if [ -n "$newer_source" ]; then
-    echo "startup.sh: $ds_bin predates $newer_source, so it is not $ds_commit's build; rebuild it (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
+# The digests the two probes answer; `build=` is the one spelling every
+# harness reads.
+ds_baked() {
+    TIMEOUT "$1" --version 2>/dev/null | sed -n 's/.* build=\([^ ]*\)$/\1/p'
+}
+ds_fresh() {
+    TIMEOUT "$1" build-id "$2" 2>/dev/null
+}
+ds_build=$(ds_baked "$ds_bin")
+if [ -z "$ds_build" ]; then
+    echo "startup.sh: $ds_bin reports no build identity (a packaged build); rebuild it from this tree (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
+    exit 1
+fi
+fresh_build=$(ds_fresh "$ds_bin" "$repo")
+if [ "$ds_build" != "$fresh_build" ]; then
+    echo "startup.sh: $ds_bin carries build $ds_build, but $repo folds to ${fresh_build:-nothing}; it is not $ds_commit's build, rebuild it (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
     exit 1
 fi
 
@@ -301,9 +313,9 @@ else
     # the meta line a saved row stream needs: the median rows repeat the
     # binary's identity once per stage otherwise, and the date alone does
     # not say which build answered
-    printf '{"meta":{"date":"%s","git":"%s","ds":"%s","ds_path":"%s","runs":%s}}\n' \
+    printf '{"meta":{"date":"%s","git":"%s","ds":"%s","ds_build":"%s","ds_path":"%s","runs":%s}}\n' \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ds_commit" "$(TIMEOUT "$ds_bin" --version 2>&1)" \
-        "$ds_bin" "$runs"
+        "$ds_build" "$ds_bin" "$runs"
 fi
 
 for metric in $metrics; do

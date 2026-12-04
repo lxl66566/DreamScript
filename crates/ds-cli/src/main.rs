@@ -43,12 +43,13 @@ mod source;
 mod std_dsmod;
 mod test;
 mod verdict;
+mod version;
 mod watch;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "ds",
-    version,
+    version = version::VERSION_LINE,
     about = "DreamScript command-line interface",
     allow_negative_numbers = true
 )]
@@ -91,6 +92,9 @@ enum Command {
     Repl(repl::ReplArgs),
     /// Serve the language-server protocol on stdin/stdout
     Lsp(lsp::LspArgs),
+    /// Print the build identity a fresh fold of a working tree answers
+    #[command(hide = true)]
+    BuildId(version::BuildIdArgs),
 }
 
 impl Command {
@@ -145,6 +149,7 @@ fn main() -> ExitCode {
             Command::Dev(args) => dev::dev(&args),
             Command::Repl(args) => repl::repl(&args),
             Command::Lsp(args) => lsp::lsp(&args),
+            Command::BuildId(args) => Ok(version::build_id(&args)),
         })
         .expect("the CLI body thread spawns");
     let result = body.join().unwrap_or_else(|_| {

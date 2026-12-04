@@ -3,11 +3,11 @@
 #   ab.sh <binA> <binB> [rounds] [kernel...]
 # Runs one kernel at a time, alternating A,B,A,B... for `rounds` per side
 # (default 10), then prints one row per kernel: both medians in
-# milliseconds and the signed delta. The header names each side's path,
-# version, and whether it sits outside this tree or predates the sources it
-# is measured against. A run that exits nonzero is no
-# timing: it stays out of its side's median, its count prints on stderr,
-# and the invocation exits nonzero. A binary that is not executable, a
+# milliseconds and the signed delta. The header names each side's path and
+# the build identity it reports, and a pair whose two sides carry one identity
+# refuses before any round runs, since it times a single build twice. A run
+# that exits nonzero is no timing: it stays out of its side's median, its count
+# prints on stderr, and the invocation exits nonzero. A binary that is not executable, a
 # round count that is not a positive integer, and a kernel name nothing
 # matches refuse before any round runs. One invocation
 # is one sample pair set; run under an exclusive flock with the machine idle
@@ -182,33 +182,36 @@ median_of() {
     sort -n | awk '{a[NR] = $1} END {if (NR) printf "%d", (NR % 2) ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'
 }
 
-# The commit this tree is at, and one side's build provenance: whether the path
-# sits outside this tree, and the newest source it predates. A/B sides come
-# from two builds by design, so a side that predates the sources is reported,
-# never refused — but a side that is not the build this tree made measures
-# other code, and the delta must say so before it is read. The probe reads the
-# filesystem alone: a version line would park the interrupt trap behind a hung
-# interpreter, and both paths already print on the header line.
+# One side's build identity: the digest `ds --version` spells as
+# `build=<digest>`, the field every harness reads, plus whether the path sits
+# outside this tree. A/B sides come from two builds by design, so neither is
+# compared against this tree's fold; a pair whose two sides carry one identity
+# is refused instead, since it times a single build twice. The probe rides the
+# timeout guard, like every interpreter invocation here.
 repo=$(CDPATH= cd -- "$here/.." && pwd)
 ab_commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) || ab_commit=unknown
-provenance() {
-    pbin=$1
-    notes=""
-    case $pbin in
+side_build() {
+    TIMEOUT "$1" --version 2>/dev/null | sed -n 's/.* build=\([^ ]*\)$/\1/p'
+}
+a_build=$(side_build "$binA")
+b_build=$(side_build "$binB")
+if [ -n "$a_build" ] && [ "$a_build" = "$b_build" ]; then
+    echo "ab.sh: binA and binB both carry build $a_build, so this pair times one build twice; point the sides at two builds" >&2
+    exit 2
+fi
+side_line() {
+    note=""
+    case $1 in
     "$repo"/*) ;;
-    *) notes="$notes foreign" ;;
+    *) note=" foreign" ;;
     esac
-    newer=$(find "$repo/crates" "$repo/Cargo.lock" \
-        \( -path '*/src/*' -o -name Cargo.toml -o -name Cargo.lock \) \
-        -newer "$pbin" -print 2>/dev/null | head -n 1)
-    [ -n "$newer" ] && notes="$notes predates:$newer"
-    printf '%s' "${notes# }"
+    printf '%s build=%s%s' "$1" "${2:-absent}" "$note"
 }
 
 failed_kernels=0
 printf '# ab: A=%s B=%s rounds=%s git=%s\n' "$binA" "$binB" "$rounds" "$ab_commit"
-printf '# ab: A: %s\n' "$(provenance "$binA")"
-printf '# ab: B: %s\n' "$(provenance "$binB")"
+printf '# ab: A: %s\n' "$(side_line "$binA" "$a_build")"
+printf '# ab: B: %s\n' "$(side_line "$binB" "$b_build")"
 printf '%-12s %10s %10s %8s\n' KERNEL A_MS B_MS DELTA
 for name in $kernels; do
     file="$kdir/$name.ds"
