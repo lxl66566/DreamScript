@@ -6,7 +6,7 @@ priority: 3
 type: task
 tags: [audit, diagnostics, render]
 created_at: 2026-12-02T22:37:33.349393037Z
-updated_at: 2026-12-03T04:14:48Z
+updated_at: 2026-12-04T08:48:58.8844723Z
 ---
 ## Current state (tip e08fe19b)
 
@@ -31,3 +31,7 @@ Either take the small unicode-width dependency and pad/size carets by display wi
 ## Landed (commit 488f189e)
 
 Fix site: crates/ds-diag/src/render.rs pad/carets now call `display_width` (render.rs:129-130, fn at render.rs:199) — wide scalars count 2 cells, combining marks 0 — with unicode-width 0.2 registered in the workspace and ds-diag manifests (already present in Cargo.lock through the rustyline dependency graph, no new external). The card's repro now aligns the caret at display column 27. JSON line/col stay scalar-count, unchanged. Pins: render.rs caret_padding_counts_display_width_not_scalars, combining_marks_occupy_no_caret_cells. ds-diag suite 25 green at the lane tip.
+
+## Tab and control-scalar cells (diagaudit2)
+
+The tab half of the same class landed: `render::display_text` expands a tab to the next `TAB_CELLS` (4) stop, draws a control scalar (a lone CR, a NUL) as one blank cell, and the caret line measures the drawn cells from the line start (`display_width`), so a tab-indented excerpt's caret sits under its byte. Pins: `tab_indentation_draws_and_measures_to_the_tab_stop`, `caret_length_spans_the_tab_stop` in `render.rs`, `control_scalars_draw_one_blank_cell` in `tests/cr_excerpt.rs`. The stop width is a rendering policy, filed as `diag-tab-stop-cells`.

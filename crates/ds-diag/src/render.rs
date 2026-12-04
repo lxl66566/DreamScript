@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 
 #[cfg(feature = "json")]
 pub use json::{JsonDiagnostic, JsonLoc, JsonSpan, JsonSuggestion, to_json};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     diagnostic::{Diagnostic, LabelStyle, Suggestion},
@@ -61,6 +61,11 @@ const MAX_EXCERPT_LINES_PER_LABEL: u32 = 6;
 /// (starting with the header's) is introduced by its own `-->` location
 /// line, so cross-file diagnostics stay readable. Notes and suggestion
 /// helps follow under `= note:` / `= help:`.
+///
+/// Excerpt lines and their caret lines both render through the display
+/// cell rule ([`display_text`]), so a caret sits under the byte it names
+/// whatever the source's script or indentation; line and column numbers
+/// stay scalar counts.
 #[must_use]
 pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
     let mut out = String::new();
@@ -119,7 +124,7 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
             let text = line_text(files, span.file, line);
             emit!(out, "{line:>width$} |");
             if !text.is_empty() {
-                emit!(out, " {text}");
+                emit!(out, " {}", display_text(text));
             }
             out.push('\n');
             let range = files.line_span(span.file, line);
@@ -127,7 +132,11 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
             let clip_end = span.end.min(range.end).max(clip_start);
             let source = files.source(span.file);
             let pad = display_width(source, range.start, clip_start);
-            let carets = display_width(source, clip_start, clip_end).max(1);
+            // The caret count measures from the line start too: a tab or a
+            // wide scalar before the span shifts the span's own extent.
+            let carets = display_width(source, range.start, clip_end)
+                .saturating_sub(pad)
+                .max(1);
             emit!(
                 out,
                 "{:>width$} | {}{}",
@@ -188,17 +197,40 @@ fn gutter_width(diagnostic: &Diagnostic, files: &Files) -> usize {
     max_line.to_string().len().max(1)
 }
 
-/// Terminal display width of `source[from..to]`: East Asian Wide and
-/// Fullwidth characters occupy 2 cells, combining marks and other
-/// zero-width characters 0, everything else 1 — the cells a wide-aware
-/// terminal draws, so a caret line lines up with its source line under
-/// text of any script. Line and column numbers stay scalar counts (the
-/// locations and the JSON renderer's contract); only the human caret
-/// converts. Offsets that do not land on char boundaries fall back to the
-/// byte distance, mirroring `char_distance`.
+/// Cells one tab advances to: the excerpt's tab stop.
+const TAB_CELLS: usize = 4;
+
+/// The excerpt's display form of one source line: a tab expands to the next
+/// [`TAB_CELLS`] stop, a control scalar stays out of the terminal as one
+/// blank cell (no terminal draws it where its cell sits, and drawing it raw
+/// moves the cursor), every other scalar draws itself. The one rule the
+/// excerpt line and its caret line share, so a caret cannot drift.
+fn display_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut col = 0;
+    for c in text.chars() {
+        if c == '\t' {
+            let cells = TAB_CELLS - col % TAB_CELLS;
+            out.extend(std::iter::repeat_n(' ', cells));
+            col += cells;
+        } else if c.is_control() {
+            out.push(' ');
+            col += 1;
+        } else {
+            out.push(c);
+            col += c.width().unwrap_or(0);
+        }
+    }
+    out
+}
+
+/// Display cells `source[from..to]` occupies; callers pass the start of the
+/// line as `from`, so a tab expands against the stop the drawn line expands
+/// against. Offsets that do not land on char boundaries fall back to the byte
+/// distance, mirroring `char_distance`.
 fn display_width(source: &str, from: u32, to: u32) -> usize {
     match source.get(from as usize..to as usize) {
-        Some(slice) => slice.width(),
+        Some(slice) => display_text(slice).width(),
         None => (to.saturating_sub(from)) as usize,
     }
 }
@@ -461,6 +493,47 @@ error[DS3001]: value `h` is no longer usable
         let out = human(&diag, &files);
         let caret_line = out.lines().nth(4).expect("caret line");
         assert_eq!(caret_line, "  |   ^ here");
+    }
+
+    /// A tab draws to the next stop and the caret measures the same cells:
+    /// the excerpt's drawn line and its caret line read one cell rule, or a
+    /// tab-indented source renders every caret left of its byte.
+    #[test]
+    fn tab_indentation_draws_and_measures_to_the_tab_stop() {
+        let mut files = Files::new();
+        let src = "\tfoo(x)\n";
+        let file = files.add_source("tab.ds", src);
+        let at = u32::try_from(src.find('x').unwrap()).unwrap();
+        let diag = Diagnostic::error(ErrorCode::UnexpectedToken, "tabbed")
+            .with_primary(Span::new(file, at, at + 1), "here");
+        let expected = "\
+error[DS1001]: tabbed
+ --> tab.ds:1:6
+  |
+1 |     foo(x)
+  |         ^ here
+";
+        assert_eq!(human(&diag, &files), expected);
+    }
+
+    /// A span crossing a tab counts the tab's whole cell run in its caret
+    /// length, not the one cell a scalar count gives it.
+    #[test]
+    fn caret_length_spans_the_tab_stop() {
+        let mut files = Files::new();
+        let src = "\tfoo\n";
+        let file = files.add_source("span.ds", src);
+        let end = u32::try_from(src.len() - 1).unwrap();
+        let diag = Diagnostic::error(ErrorCode::UnexpectedToken, "spanning")
+            .with_primary(Span::new(file, 0, end), "whole line");
+        let expected = "\
+error[DS1001]: spanning
+ --> span.ds:1:1
+  |
+1 |     foo
+  | ^^^^^^^ whole line
+";
+        assert_eq!(human(&diag, &files), expected);
     }
 
     /// No labels: no arrow, no excerpt; minimum-1 gutter for notes.

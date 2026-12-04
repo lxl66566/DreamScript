@@ -43,3 +43,24 @@ fn crlf_terminators_are_stripped_from_every_excerpt_line() {
     );
     assert!(rendered.contains("2 | b\n"), "{rendered:?}");
 }
+
+/// A control scalar no terminator owns — a carriage return mid-line, the NUL
+/// of a binary-ish file — draws one blank cell: drawing it raw moves the
+/// terminal's cursor (a CR returns it to the column start), and the blank
+/// keeps the cells the caret line counts.
+#[test]
+fn control_scalars_draw_one_blank_cell() {
+    for raw in ['\r', '\u{0}', '\u{7}'] {
+        let mut files = Files::new();
+        let file = files.add_source("t.ds", &format!("a{raw}b\n"));
+        let diag = Diagnostic::error(ErrorCode::InvalidChar, "invalid character")
+            .with_primary(Span::new(file, 2, 3), "not source");
+        let rendered = human(&diag, &files);
+        assert!(
+            rendered.chars().all(|c| c == '\n' || !c.is_control()),
+            "a raw control scalar survives into the excerpt: {rendered:?}"
+        );
+        assert!(rendered.contains("\n1 | a b\n"), "{rendered:?}");
+        assert!(rendered.contains("\n  |   ^ not source\n"), "{rendered:?}");
+    }
+}
