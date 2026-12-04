@@ -22,17 +22,19 @@
 //! edges (add/sub/mul overflow, divide and remainder over zero and
 //! `MIN / -1`, the shifts past the bit width) and the f64-to-i64
 //! conversion's range trap, branches, the one-word return, the tag
-//! discriminant word's construction and its two tests, and plain
-//! intra-module calls whose callee compiled: a caller reaches the callee's
-//! page through the pasted call stencil, its staged arguments riding the
-//! caller's own scratch array. A call whose callee refused, a module whose
-//! plain calls form a cycle, native and generic callees, callable words,
-//! strings, heap words, placed RC counts, and the error mark refuse:
-//! the function stays interpreted, its entry descriptor never flips, and
-//! the refusal is invisible except as speed. Frame slots hold i64, f64,
-//! bool, or tag words only — any other slot kind refuses the whole
-//! function, since the scratch words would carry values a leaf with such
-//! slots could observe.
+//! discriminant word's construction and its two tests, and intra-module
+//! calls whose callee compiled: a plain call reaches the callee's page
+//! through the pasted call stencil, its staged arguments riding the
+//! caller's own scratch array, and a tail call transfers into the callee's
+//! body with the caller's array, keeping this page's frame (see the tail
+//! transfer below). A call whose callee refused, a plain call cycle, a tail
+//! cycle of distinct functions, native and generic callees, callable words,
+//! strings, heap words, placed RC counts, and the error mark refuse: the
+//! function stays interpreted, its entry descriptor never flips, and the
+//! refusal is invisible except as speed. Frame slots hold i64, f64, bool,
+//! or tag words only — any other slot kind refuses the whole function,
+//! since the scratch words would carry values a leaf with such slots could
+//! observe.
 //!
 //! # The trap report path
 //!
@@ -54,13 +56,17 @@
 //!
 //! The compiled code is a leaf entered by the interpreter's call seam
 //! under the SysV argument registers: `rdi` the scratch word array,
-//! `rsi` the answer word's address. The array's first words hold the trap
-//! record; the function's parameters occupy the scratch words past it (every
-//! block's parameters are slot-anchored), so the seam stages the arguments
-//! there before the call and reads the answer word back after it. A caller
-//! page stages its own function index and call-site stream pc into the
-//! callee region's record, and the take records the callee base's offset,
-//! so a trap under a chain of pages keeps every page's row.
+//! `rsi` the answer word's address, and `r8` the frame's elision counter
+//! (the fifth argument; the registers between stay the pasted code's own
+//! scratch, since the transfers need them). The array's first words hold
+//! the trap record; the function's parameters occupy the scratch words past
+//! it (every block's parameters are slot-anchored), so the seam stages the
+//! arguments there before the call and reads the answer word back after it.
+//! A caller page stages its own function index and call-site stream pc into
+//! the callee region's record, the pc word's high half carrying the
+//! caller's elision count, and the take records the callee base's offset,
+//! so a trap under a chain of pages keeps every page's row and the tail
+//! hops the frame it reused.
 //!
 //! Non-parameter vregs take fresh scratch words past the frame's body
 //! span, and an edge's move sequence transfers the predecessor's exit
@@ -75,9 +81,29 @@
 //! spill, and the callee's scratch region — and the pasted call enters
 //! the callee's page exactly like the seam enters one, then undoes the
 //! entry through the register pair the callee leaves standing. A call
-//! cycle refuses the whole cycle: a compiled cycle would grow the host
-//! stack past the interpreter's stack limit, so it stays interpreted,
-//! where the limit still traps.
+//! cycle of plain calls refuses the whole cycle: a compiled cycle would
+//! grow the host stack past the interpreter's stack limit, so it stays
+//! interpreted, where the limit still traps.
+//!
+//! # The tail transfer
+//!
+//! A `CALLT` in a compiled body keeps tier 1's contract: the callee takes
+//! this frame's place. The page stages the arguments into its own
+//! parameter slots (for a callee of another function that is the same
+//! array position: every page addresses its slots as the array base plus
+//! the slot index, and the trap record sits at that base), counts the hop
+//! into the frame's elision counter, and jumps into the callee's body past
+//! its entry stencil, leaving the entry pair standing: `r11` the shared
+//! scratch base, `r10` this page's own answer address, and the counter
+//! untouched. The callee's returns write that answer address and return to
+//! this page's caller, so a tail chain keeps one native frame whatever its
+//! hop count. The trap record words stay at the one shared base: a hop
+//! moves no array, so the report's rows are one per plain hop — the frame
+//! each one ended, its call site, and the tail hops the frame reused.
+//!
+//! Only the self transfer compiles a cycle: a hop between two pages would
+//! need the other's page before either exists. A tail chain of distinct
+//! functions still answers interpreted, where tier 1's reuse bounds it.
 
 use crate::{
     lower::LoweredModule,
@@ -222,11 +248,13 @@ pub fn available() -> bool {
 
 /// Compiles one lowered function into an executable body, or names the
 /// refusal. `func` is the function's table index, the identity a trap
-/// report names. The single-function entry links no calls: every call
-/// site refuses with [`Refused::Callee`], and only `compile_module` reaches
-/// a callee's page. The caller flips the function's entry descriptor from
-/// the answered pointer; a refusal answers no pointer, so the descriptor
-/// stays null and the function stays interpreted.
+/// report names. The single-function entry links no callees: every call
+/// site naming another function refuses with [`Refused::Callee`], and only
+/// `compile_module` reaches a callee's page; a self tail call needs
+/// nothing but the page being laid out. The caller flips the function's
+/// entry descriptor from the answered pointer; a refusal answers no
+/// pointer, so the descriptor stays null and the function stays
+/// interpreted.
 ///
 /// # Errors
 ///
@@ -249,9 +277,12 @@ pub fn compile(f: &SsaFunction, func: u32) -> Result<(CompiledBody, Facts), Refu
 /// interpreted. A caller over a compiled callee compiles to a page that
 /// reaches the callee's page directly; a function refuses when its own
 /// body refuses, when a call site names a callee that refused, or when
-/// the module's plain calls form a cycle — a compiled cycle would ride
-/// the host stack without the interpreter's stack limit, so the whole
-/// cycle stays interpreted, where the limit still traps.
+/// its calls close a cycle — a cycle of plain calls would ride the host
+/// stack without the interpreter's stack limit, and a tail cycle of
+/// distinct functions would need each other's page before either exists,
+/// so a cycle stays interpreted, where the limit still traps. The one
+/// cycle that compiles is a self tail call: its hop shares the one frame
+/// and names no other page.
 ///
 /// The order is deterministic: callees compile before their callers and
 /// the traversal walks the function table in order, so the same module
@@ -288,8 +319,10 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
     }
     // the static call edges: only the module's own functions link, so a
     // native or out-of-range callee is no edge — the writer refuses the
-    // caller when it meets the call
-    let callees: Vec<Vec<u32>> = m
+    // caller when it meets the call. The tail flag rides the edge: the
+    // order needs it for the transfer's target address, the cycle rule
+    // for whether one frame carries the whole loop.
+    let callees: Vec<Vec<(u32, bool)>> = m
         .functions
         .iter()
         .map(|f| {
@@ -299,19 +332,24 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
                 .filter_map(|ins| match ins {
                     Ins::Call {
                         callee: Callee::Uop(at),
+                        tail,
                         ..
-                    } => Some(*at),
+                    } => Some((*at, *tail)),
                     _ => None,
                 })
                 .collect()
         })
         .collect();
     // depth-first over the edges: a back edge closes a cycle and every
-    // function on the closed path refuses; the black pop order is the
-    // compile order, a callee before every caller that names it
+    // function on the closed path refuses, unless the whole cycle is one
+    // self transfer — its hop shares the one frame and names no other
+    // page. The black pop order is the compile order, a callee before
+    // every caller that names it.
     let mut color = vec![0u8; n];
     let mut path: Vec<usize> = Vec::new();
     let mut path_at: Vec<usize> = vec![usize::MAX; n];
+    // whether the edge that entered each path entry was a tail call
+    let mut path_tail: Vec<bool> = Vec::new();
     let mut order: Vec<usize> = Vec::new();
     for root in 0..n {
         if color[root] != 0 {
@@ -320,12 +358,14 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
         color[root] = 1;
         path_at[root] = path.len();
         path.push(root);
+        path_tail.push(false);
         let mut stack: Vec<(usize, usize)> = vec![(root, 0)];
         while let Some(frame) = stack.last_mut() {
             let (f, next) = *frame;
             if next < callees[f].len() {
                 frame.1 += 1;
-                let c = callees[f][next] as usize;
+                let (c, tail) = callees[f][next];
+                let c = c as usize;
                 if c >= n {
                     continue;
                 }
@@ -333,14 +373,24 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
                     // the edge closes a cycle: every gray function from
                     // the target's path position rides it
                     1 => {
-                        for &member in &path[path_at[c]..] {
-                            color[member] = 3;
+                        let at = path_at[c];
+                        let members = &path[at..];
+                        // the edge into the cycle's first member comes
+                        // from outside it
+                        let one_frame = tail
+                            && path_tail[at + 1..].iter().all(|edge| *edge)
+                            && members.len() == 1;
+                        if !one_frame {
+                            for &member in members {
+                                color[member] = 3;
+                            }
                         }
                     },
                     0 => {
                         color[c] = 1;
                         path_at[c] = path.len();
                         path.push(c);
+                        path_tail.push(tail);
                         stack.push((c, 0));
                     },
                     _ => {},
@@ -348,6 +398,7 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
             } else {
                 stack.pop();
                 path.pop();
+                path_tail.pop();
                 if color[f] == 1 {
                     color[f] = 2;
                     order.push(f);
@@ -404,28 +455,37 @@ fn compile_x64(
         return Err(Refused::AnswerShape);
     };
 
-    // the call sites: each demands a compiled callee; the window sizes to
-    // the widest callee and the sites share it, one call completing
-    // before the next
+    // the call sites: a plain call demands a compiled callee and its
+    // scratch region, the window sizing to the widest one the sites
+    // share, one call completing before the next; a tail call stages into
+    // this page's own array, so it demands only an entry to jump into,
+    // and the self transfer already stands in this page
     let mut region_width = 0;
     let mut has_calls = false;
     for block in &f.blocks {
         for ins in &block.insts {
-            if let Ins::Call { callee, .. } = ins {
-                has_calls = true;
-                match *callee {
-                    Callee::Uop(at) => {
-                        let Some(link) = links.get(at as usize).and_then(|l| l.as_ref()) else {
-                            return Err(Refused::Callee);
-                        };
+            let Ins::Call { callee, tail, .. } = ins else {
+                continue;
+            };
+            match *callee {
+                Callee::Uop(at) => {
+                    // the self transfer already stands in this page
+                    if *tail && at == func {
+                        continue;
+                    }
+                    let Some(link) = links.get(at as usize).and_then(|l| l.as_ref()) else {
+                        return Err(Refused::Callee);
+                    };
+                    if !*tail {
+                        has_calls = true;
                         region_width = region_width.max(link.scratch);
-                    },
-                    // a builtin row stays the interpreter's: it holds no
-                    // page to enter
-                    Callee::Native(_) | Callee::GenericNative(_) => {
-                        return Err(Refused::Instruction);
-                    },
-                }
+                    }
+                },
+                // a builtin row stays the interpreter's: it holds no
+                // page to enter
+                Callee::Native(_) | Callee::GenericNative(_) => {
+                    return Err(Refused::Instruction);
+                },
             }
         }
     }
@@ -476,6 +536,7 @@ fn compile_x64(
         targets: Vec::new(),
         landings: Vec::new(),
         stub_jumps: Vec::new(),
+        tail_jumps: Vec::new(),
         exits: Vec::new(),
         nexts: Vec::new(),
         trap_exit_at: 0,
@@ -623,6 +684,24 @@ fn compile_x64(
         let value = base + e.body_at[*block as usize] as u64;
         out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
     }
+    // the tail transfers: the body past the callee's entry stencil, whose
+    // contract is that the entry is the page's first pasted bytes. A self
+    // transfer names this page, the only callee whose page is still being
+    // laid out.
+    let entry_len = stencil::TABLE[stencil::ENTRY].len as u64;
+    for (at, callee) in &e.tail_jumps {
+        let page = if *callee == func {
+            base
+        } else {
+            u64::try_from(
+                e.links[*callee as usize]
+                    .expect("the resolution checked every tail callee")
+                    .code,
+            )
+            .expect("a page address fits u64")
+        };
+        out[*at..*at + 8].copy_from_slice(&(page + entry_len).to_le_bytes());
+    }
     for at in &e.exits {
         let value = base + e.trap_exit_at as u64;
         out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
@@ -663,6 +742,9 @@ struct Emitter<'a> {
     /// Each stub's closing jump: `(imm offset, target block)`, resolved
     /// against the block bodies' offsets after the layout.
     stub_jumps: Vec<(usize, u32)>,
+    /// Each tail transfer's jump: `(imm offset, callee function)`,
+    /// resolved to the callee's body entry after the layout.
+    tail_jumps: Vec<(usize, u32)>,
     /// Each gate and take's exit hole: `(imm offset)`, resolved to the
     /// page's own trap exit.
     exits: Vec<usize>,
@@ -819,10 +901,44 @@ impl Emitter<'_> {
                 }
             },
             Ins::Call {
+                callee: Callee::Uop(at),
+                ref args,
+                tail: true,
+                ..
+            } => {
+                // the hop counts into the frame it reuses
+                self.paste_simple(TAIL_COUNT);
+                // stage the arguments into the callee's parameter slots,
+                // which are this page's own slot indices (both pages
+                // address the array base plus the index). They lie past
+                // every argument source, so the ascending copies never
+                // clobber one.
+                for (index, &arg) in args.iter().enumerate() {
+                    let src = self.scratch_of[arg.0 as usize];
+                    self.paste_slots(MOVE, &[index, src]);
+                }
+                // the transfer jumps into the callee's body past its
+                // entry stencil: the entry pair is this page's own (the
+                // shared scratch base and this page's answer address), so
+                // the callee's returns answer this page's caller, and the
+                // words the skipped entry clears cannot be stale at a live
+                // transfer — the only writers exit the page
+                let start = self.paste_simple(JMP);
+                for hole in TABLE[JMP].holes {
+                    match hole.kind {
+                        HoleKind::Tgt => {
+                            self.tail_jumps.push((start + hole.at as usize, at));
+                        },
+                        _ => unreachable!("the transfer stencil holds one target hole"),
+                    }
+                }
+            },
+            Ins::Call {
                 dst,
                 callee: Callee::Uop(at),
                 ref args,
                 pc,
+                tail: false,
             } => {
                 let Some(&link) = self.links.get(at as usize).and_then(|l| l.as_ref()) else {
                     return Err(Refused::Callee);
@@ -1001,6 +1117,7 @@ mod pins {
         let mut reached = vec![false; stencil::TABLE.len()];
         for id in [
             stencil::ENTRY,
+            stencil::TAIL_COUNT,
             stencil::MOVE,
             stencil::LOAD_I64,
             stencil::LOAD_F64,

@@ -13,6 +13,13 @@
 // - every operand lives in the scratch word array reached through the
 //   persistent base register `slots` (r11);
 // - the answer pointer rides the persistent register `ans` (r10);
+// - the current frame's elision count rides the persistent register
+//   `elisions` (r8), the entry's fifth SysV argument: the entry clears it,
+//   a tail transfer counts one hop into the frame it reuses, and a plain
+//   call's boundary stamps it into the callee region's row (the frame's
+//   own count) before the callee's entry clears it for the new frame. The
+//   registers between hold no elision argument: they stay the pasted
+//   code's own scratch (rdx divides, rcx shifts);
 // - each operand is a magic constant the extraction records as a hole; the
 //   patch writes the scratch slot index (the addressing carries the 8-byte
 //   scale), an immediate, or an absolute paste address;
@@ -31,7 +38,7 @@
 // pasted byte — the same compiled shape the conditional transfer
 // verified.
 //
-// Both persistent registers are caller-clobbered ones, so the pasted entry
+// The persistent registers are caller-clobbered ones, so the pasted entry
 // is free to destroy them and the host frame keeps no assumption about them.
 
 #include <stdint.h>
@@ -40,17 +47,28 @@
 
 register uint64_t *slots asm("r11");
 register uint64_t *ans asm("r10");
+register uint64_t *elisions asm("r8");
 
-// The two-argument entry: sets the persistent registers from the call
-// registers and clears the stale trap words a previous page's use of the same
-// scratch array could leave: the trap kind, and the chain link a trapped
-// callee would have written. The caller has already recorded its own call
-// site in the base words, so the entry leaves those standing.
+// The entry: sets the persistent base and answer registers from its two
+// call registers, clears the current frame's elision count (the fifth
+// argument, read through the register variable rather than declared), and
+// clears the stale trap words a previous page's use of the same scratch
+// array could leave: the trap kind, and the chain link a trapped callee
+// would have written. The caller has already recorded its own call site in
+// the base words, so the entry leaves those standing.
 void s_entry(uint64_t *s, uint64_t *a) {
     slots = s;
     ans = a;
+    *elisions = 0;
     slots[TRAP_KIND_SLOT] = 0;
     slots[TRAP_LINK_SLOT] = 0;
+}
+
+// One tail transfer's elision: the callee takes this frame's place, so the
+// frame's count grows by the hop. The transfer itself is the pasted jump
+// that follows, so this stencil is the whole tail site's only bookkeeping.
+void s_tail_count(void) {
+    *elisions += 1;
 }
 
 // A word copy between scratch slots (block-parameter moves).
@@ -257,8 +275,9 @@ void s_ret_one(void) {
 //   answer word's address, not slot indices;
 // - the caller's own function index and this call site's stream pc land in
 //   the callee base's record words before the call, so a trap report reads
-//   this page's row off the callee's base without a separate buffer. Those
-//   stores take their own scaled holes: a constant index on a
+//   this page's row off the callee's base without a separate buffer. The pc
+//   word's high half carries this frame's elision count. Those stores take
+//   their own scaled holes: a constant index on a
 //   `&slots[M(...)]` pointer local folds with the magic into one immediate
 //   no role names, which the extraction refuses and the whole stencil table
 //   then degrades;
@@ -270,7 +289,9 @@ void s_call(void) {
     uint64_t *answer = &slots[M(call, ANSWER)];
     void *target = (void *)M(call, ENTRY);
     slots[M(call, CALLER_FN)] = M(call, FN);
-    slots[M(call, CALLER_PC)] = M(call, PC);
+    // the row carries this frame's elision count beside its call site: the
+    // callee's entry clears the count for the frame it pushes
+    slots[M(call, CALLER_PC)] = M(call, PC) | (*elisions << 32);
     slots[M(call, SPILL)] = (uint64_t)ans;
     ((void (*)(uint64_t *, uint64_t *))target)(region, answer);
     uint64_t word = *ans;

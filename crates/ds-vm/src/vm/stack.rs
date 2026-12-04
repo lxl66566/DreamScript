@@ -302,25 +302,25 @@ impl StackState<'_> {
         })
     }
 
-    /// Pushes one report frame per compiled hop, innermost last:
-    /// `frames` names each hop's function index and the return pc its frame
-    /// renders. A compiled chain answers no per-call frame, so a page trap's
-    /// report renders the rows tier 1's pushes would have produced. Every
-    /// frame lands at its own caller's frame, so each hop's frame size and
-    /// body length come from its own layout. All-or-nothing: a push the
-    /// limit refuses drops the frames pushed so far, and the caller reports
-    /// its own position.
+    /// Pushes one report frame per plain hop, outermost first: `frames`
+    /// names each hop's function index, the return pc its frame renders, and
+    /// the tail transfers the frame reused. A compiled chain answers no
+    /// per-call frame, so a page trap's report renders the rows tier 1's
+    /// pushes would have produced. Every frame lands at its own caller's
+    /// frame, so each hop's frame size and body length come from its own
+    /// layout. All-or-nothing: a push the limit refuses drops the frames
+    /// pushed so far, and the caller reports its own position.
     pub(super) fn push_report_chain(
         &mut self,
         version: VersionIdx,
-        frames: &[(u32, u32)],
+        frames: &[(u32, u32, u32)],
         fp: usize,
         body_len: usize,
     ) -> Result<(), Trap> {
         let floor = (self.stack.len(), self.callinfo.len());
         let mut at = fp;
         let mut len = body_len;
-        for &(func, return_pc) in frames {
+        for &(func, return_pc, elided) in frames {
             let layout = &self.versions.pinned(version).functions()[func as usize].layout;
             let next = at + 1 + len;
             if let Err(trap) =
@@ -330,24 +330,37 @@ impl StackState<'_> {
                 self.callinfo.truncate(floor.1);
                 return Err(trap);
             }
+            // the pushed frame sits past the caller's span, not at its fp
+            self.set_elided(next, elided);
             at = next;
             len = layout.body_len();
         }
         Ok(())
     }
 
+    /// Records a frame's reused tail transfers, the count its report row
+    /// answers: the frame was just pushed by [`Self::push_frame`].
+    fn set_elided(&mut self, fp: usize, elided: u32) {
+        match &mut self.stack[fp] {
+            Word::Meta(meta) => meta.tail.elided = elided,
+            Word::Slot(_) => unreachable!("a pushed frame carries its metadata word"),
+        }
+    }
+
     /// Re-enters the tail contract's reused frame for a page trap and pushes
     /// the hop frames above it: the frame keeps the row the interpreted tail
-    /// call would render (the tail callee's identity, one more elided frame),
-    /// and the pushed hops stand between it and the trapping page. The pushes
-    /// bind first, so a refused one leaves the frame's metadata untouched.
+    /// call would render (the tail callee's identity, its path's elision
+    /// count plus this seam's own hop), and the pushed hops stand between it
+    /// and the trapping page. The pushes bind first, so a refused one leaves
+    /// the frame's metadata untouched.
     pub(super) fn enter_report_tail(
         &mut self,
         version: VersionIdx,
-        func: u32,
-        frames: &[(u32, u32)],
+        frame: (u32, u32, u32),
+        frames: &[(u32, u32, u32)],
         fp: usize,
     ) -> Result<(), Trap> {
+        let (func, _, elided) = frame;
         let layout = &self.versions.pinned(version).functions()[func as usize].layout;
         let (body_len, frame_size) = (layout.body_len(), layout.frame_size());
         if !matches!(self.stack[fp], Word::Meta(_)) {
@@ -361,6 +374,7 @@ impl StackState<'_> {
             return Err(Trap::MetaWordCorrupt { fp });
         };
         meta.enter_tail_call(frame_size);
+        meta.tail.elided = meta.tail.elided.saturating_add(elided);
         let frame = &mut self.callinfo[at];
         frame.module = version;
         frame.func = func;

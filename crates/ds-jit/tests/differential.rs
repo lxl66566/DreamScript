@@ -2258,6 +2258,125 @@ fn tier_pair_tail_call_answers_identically() {
     );
 }
 
+/// The self tail transfer's fixture: `sum(n, acc)` answers `acc` when `n`
+/// is zero and otherwise tail-calls itself with `(n-1, acc+1)`. The
+/// covered page stages the pair into its own parameter slots and jumps
+/// back into its own body, so the loop keeps one native frame whatever
+/// its hop count.
+fn self_tail_loop() -> Vec<FnFix> {
+    let sum = fix(
+        "sum",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: acc
+            SlotType::I64,  // 2: one
+            SlotType::I64,  // 3: zero
+            SlotType::Bool, // 4: t
+            SlotType::I64,  // 5: o0
+            SlotType::I64,  // 6: o1
+        ],
+        2,
+        2,
+        vec![Pool::Int(1), Pool::Int(0), Pool::Callee("sum")],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            kimm(2, 0),                    // 1: one = 1
+            kimm(3, 1),                    // 2: zero = 0
+            Uop::EqI64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 3,
+            }, // 3: t = n == 0
+            Uop::Jmpif {
+                cond: 4,
+                target: 11,
+            }, // 4: the answer arm
+            mov(5, 0),                     // 5: stage n
+            Uop::SubI64 {
+                dst: 5,
+                lhs: 0,
+                rhs: 2,
+            }, // 6: n - 1
+            mov(6, 1),                     // 7: stage acc
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 1,
+                rhs: 2,
+            }, // 8: acc + 1
+            Uop::Callt {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 9: sum(n-1, acc+1)
+            ret(1),                        // 10 (dead: the tail transfer ends the frame)
+            ret(1),                        // 11: the answer
+        ],
+    );
+    // the interpreted tail entry: main stages (n, 0) and CALLTs the loop
+    let main = fix(
+        "main",
+        &[SlotType::I64, SlotType::I64, SlotType::I64],
+        1,
+        2,
+        vec![Pool::Callee("sum"), Pool::Int(0)],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(1, 0),                     // 1: stage n
+            kimm(2, 1),                    // 2: stage the zero accumulator
+            Uop::Callt {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3
+            ret(0),                        // 4 (dead)
+        ],
+    );
+    vec![sum, main]
+}
+
+/// The self tail transfer: the compiled loop answers the interpreted
+/// loop's count, and the tail entry's drive reuses its own frame for the
+/// whole chain.
+#[test]
+fn tier_pair_self_tail_recursion_answers_identically() {
+    let defs = self_tail_loop();
+    for n in [0i64, 1, 5, 100] {
+        assert_tier_pair(
+            MODULE,
+            &defs,
+            "main",
+            &[Value::I64(n)],
+            Some(&[NWord::I(n)]),
+            &["sum", "main"],
+        );
+    }
+    // the SSA leg reads the same flag and answers the same: the tail fact
+    // is a codegen concern, never an answer's
+    assert_same(
+        MODULE,
+        &defs,
+        "main",
+        &[Value::I64(3)],
+        Some(&[NWord::I(3)]),
+        false,
+    );
+}
+
+/// The frame bound: the same loop over a hundred thousand hops answers
+/// the same count on both tier states, and the compiled page runs the
+/// whole chain inside the one seam frame (the small-stack pin in the
+/// writer's own suite holds the structural half).
+#[test]
+fn tier_pair_self_tail_loop_runs_a_hundred_thousand_hops() {
+    let defs = self_tail_loop();
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "main",
+        &[Value::I64(100_000)],
+        Some(&[NWord::I(100_000)]),
+        &["sum", "main"],
+    );
+}
+
 /// A callable-word pair: the entry mints the leaf's scalar fn word and
 /// CALLS through it, the word-1 seam resolving the compiled entry from
 /// the word's target.
@@ -2950,11 +3069,13 @@ fn tier_pair_f2i_traps_identically() {
 }
 
 /// A three-page trap chain: the interpreter's frame calls a compiled page,
-/// whose pasted call reaches a compiled middle page, whose own pasted call
-/// reaches the trapping leaf. The record propagates verbatim, and the chain
-/// the call boundaries record answers a frame per hop, so both tiers render
-/// the innermost trap word followed by every caller's call site.
-fn trap_chain(tail: bool) -> Vec<FnFix> {
+/// whose pasted call reaches a compiled middle page, whose own call
+/// reaches the trapping leaf. `tail_entry` makes the root's site a tail
+/// transfer, `tail_hop` the middle's. The record propagates verbatim, and
+/// the chain the call boundaries record answers a frame per hop, so both
+/// tiers render the innermost trap word followed by every caller's call
+/// site.
+fn trap_chain(tail_entry: bool, tail_hop: bool) -> Vec<FnFix> {
     let leaf = fix(
         "leaf",
         &[
@@ -2992,11 +3113,18 @@ fn trap_chain(tail: bool) -> Vec<FnFix> {
             Uop::Funcf { frame_slots: 4 }, // 0
             mov(2, 0),                     // 1: stage x
             mov(3, 1),                     // 2: stage y
-            Uop::Call {
-                callee: ConstIdx(0),
-                nargs: 2,
-            }, // 3: the leaf's page
-            ret(2),                        // 4
+            if tail_hop {
+                Uop::Callt {
+                    callee: ConstIdx(0),
+                    nargs: 2,
+                } // 3: the leaf's page, reusing this frame
+            } else {
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 2,
+                } // 3: the leaf's page
+            },
+            ret(2), // 4
         ],
     );
     let top = fix(
@@ -3039,7 +3167,7 @@ fn trap_chain(tail: bool) -> Vec<FnFix> {
             Uop::Funcf { frame_slots: 4 }, // 0
             kimm(2, 0),                    // 1: o0 = MAX
             kimm(3, 1),                    // 2: o1 = 1
-            if tail {
+            if tail_entry {
                 Uop::Callt {
                     callee: ConstIdx(2),
                     nargs: 2,
@@ -3060,7 +3188,7 @@ fn trap_chain(tail: bool) -> Vec<FnFix> {
 /// at the position tier 1's push would have rendered.
 #[test]
 fn tier_pair_chain_trap_keeps_every_position() {
-    let defs = trap_chain(false);
+    let defs = trap_chain(false, false);
     assert_tier_trap_pair(MODULE, &defs, "root", &[], &["leaf", "mid", "top", "root"]);
 }
 
@@ -3070,8 +3198,111 @@ fn tier_pair_chain_trap_keeps_every_position() {
 /// reused frame and the trapping page.
 #[test]
 fn tier_pair_tail_chain_trap_keeps_the_middle_rows() {
-    let defs = trap_chain(true);
+    let defs = trap_chain(true, false);
     assert_tier_trap_pair(MODULE, &defs, "root", &[], &["leaf", "mid", "top", "root"]);
+}
+
+/// The same chain with the middle's hop a tail transfer: the leaf takes
+/// the middle's frame, so the report renders the leaf's row where the
+/// middle's stood — the trap record never moves (the transfer stages in the
+/// middle's own array), and the rows above it are the plain hops'.
+#[test]
+fn tier_pair_interior_tail_hop_traps_identically() {
+    let defs = trap_chain(false, true);
+    assert_tier_trap_pair(MODULE, &defs, "root", &[], &["leaf", "mid", "top", "root"]);
+}
+
+/// Both sites tail-transferring: the drive's own frame carries the whole
+/// chain, and the reported frames are the leaf's plus the entry the root
+/// rendered.
+#[test]
+fn tier_pair_tail_entry_and_hop_trap_identically() {
+    let defs = trap_chain(true, true);
+    assert_tier_trap_pair(MODULE, &defs, "root", &[], &["leaf", "mid", "top", "root"]);
+}
+
+/// A self tail loop that traps at its base case: `f(n)` tail-calls itself
+/// with `n-1` until zero, where the checked add overflows. The frame the
+/// loop reuses carries every hop, so the report's elision count is the
+/// hop count itself.
+fn self_tail_trap() -> Vec<FnFix> {
+    let f = fix(
+        "f",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: one
+            SlotType::I64,  // 2: zero
+            SlotType::Bool, // 3: t
+            SlotType::I64,  // 4: max
+            SlotType::I64,  // 5: r
+            SlotType::I64,  // 6: o0
+        ],
+        1,
+        1,
+        vec![
+            Pool::Int(1),
+            Pool::Int(0),
+            Pool::Int(i64::MAX),
+            Pool::Callee("f"),
+        ],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            kimm(1, 0),                    // 1: one = 1
+            kimm(2, 1),                    // 2: zero = 0
+            Uop::EqI64 {
+                dst: 3,
+                lhs: 0,
+                rhs: 2,
+            }, // 3: t = n == 0
+            Uop::Jmpif { cond: 3, target: 9 }, // 4: the base case
+            mov(6, 0),                     // 5: stage n
+            Uop::SubI64 {
+                dst: 6,
+                lhs: 0,
+                rhs: 1,
+            }, // 6: n - 1
+            Uop::Callt {
+                callee: ConstIdx(3),
+                nargs: 1,
+            }, // 7: f(n-1)
+            ret(0),                        // 8 (dead: the tail transfer ends the frame)
+            kimm(4, 2),                    // 9: max
+            kimm(5, 0),                    // 10: one
+            Uop::AddI64 {
+                dst: 5,
+                lhs: 4,
+                rhs: 5,
+            }, // 11: the trapping word
+            ret(5),                        // 12
+        ],
+    );
+    let main = fix(
+        "main",
+        &[SlotType::I64, SlotType::I64],
+        1,
+        1,
+        vec![Pool::Callee("f")],
+        vec![
+            Uop::Funcf { frame_slots: 2 }, // 0
+            mov(1, 0),                     // 1: stage n
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            ret(1),                        // 3
+        ],
+    );
+    vec![f, main]
+}
+
+/// A self tail loop's trap: the reused frame answers the hops it ran, so
+/// the report's elision count is tier 1's own.
+#[test]
+fn tier_pair_self_tail_trap_counts_the_hops() {
+    let defs = self_tail_trap();
+    for n in [0i64, 5, 100] {
+        assert_tier_trap_pair(MODULE, &defs, "main", &[Value::I64(n)], &["f", "main"]);
+    }
 }
 
 /// The near-limit degradation: the value stack cannot take the report
@@ -3082,7 +3313,7 @@ fn tier_pair_tail_chain_trap_keeps_the_middle_rows() {
 /// callee's push outright.
 #[test]
 fn the_report_degrades_to_the_caller_when_the_limit_refuses_it() {
-    let defs = trap_chain(false);
+    let defs = trap_chain(false, false);
     // the entry frame alone fills the whole limit, so the first report
     // frame can never be pushed
     let mut probe = Vm::new(ModuleRegistry::new());

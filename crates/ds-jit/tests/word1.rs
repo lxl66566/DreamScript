@@ -79,16 +79,19 @@ fn leaf_record() -> Module {
 }
 
 /// The entry contract: stage the argument word, call the code pointer,
-/// read the answer word back.
+/// read the answer word back. The frame's elision counter rides the fifth
+/// SysV argument register, so the two words between stay zero.
 ///
 /// # Safety
 ///
-/// The caller owns the `scratch` and `answer` pointers and passes a code
-/// pointer the compiled page produced.
+/// The caller owns the `scratch`, `answer`, and counter words and passes a
+/// code pointer the compiled page produced.
 unsafe extern "C" fn enter(code: usize, scratch: *mut u64, len: usize, answer: *mut u64) {
-    let code: unsafe extern "C" fn(*mut u64, *mut u64) = unsafe { std::mem::transmute(code) };
+    let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
+        unsafe { std::mem::transmute(code) };
     let _ = unsafe { std::slice::from_raw_parts_mut(scratch, len) };
-    unsafe { code(scratch, answer) };
+    let mut elided: u64 = 0;
+    unsafe { code(scratch, answer, 0, 0, std::ptr::from_mut(&mut elided)) };
 }
 
 /// A covered leaf answers every argument the tier-1 contract would: the
@@ -480,6 +483,211 @@ fn a_refused_callee_refuses_its_caller() {
     assert!(
         compiled.iter().all(Option::is_none),
         "the refusal propagates"
+    );
+}
+
+/// The self tail transfer's fixture: `sum(n, acc) = acc` at zero, else
+/// `sum(n-1, acc+1)` in tail position.
+fn self_tail_record() -> Module {
+    let sum = Function::new(
+        "sum",
+        FrameLayout::new(
+            vec![
+                SlotType::I64,  // 0: n
+                SlotType::I64,  // 1: acc
+                SlotType::I64,  // 2: one
+                SlotType::I64,  // 3: zero
+                SlotType::Bool, // 4: t
+                SlotType::I64,  // 5: o0
+                SlotType::I64,  // 6: o1
+            ],
+            2,
+            2,
+        )
+        .expect("fixture layout"),
+        vec![Constant::I64(1), Constant::I64(0), Constant::FuncRef {
+            key: FuncRefKey::Dep(0), // enclosing module: sum, table index 0
+            func: 0,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            Uop::Kimm {
+                dst: 2,
+                kidx: ConstIdx(0),
+            }, // 1: one
+            Uop::Kimm {
+                dst: 3,
+                kidx: ConstIdx(1),
+            }, // 2: zero
+            Uop::EqI64 {
+                dst: 4,
+                lhs: 0,
+                rhs: 3,
+            }, // 3: t = n == 0
+            Uop::Jmpif {
+                cond: 4,
+                target: 11,
+            }, // 4
+            Uop::Mov { dst: 5, src: 0 },   // 5: o0 = n
+            Uop::SubI64 {
+                dst: 5,
+                lhs: 0,
+                rhs: 2,
+            }, // 6: o0 = n - 1
+            Uop::Mov { dst: 6, src: 1 },   // 7: o1 = acc
+            Uop::AddI64 {
+                dst: 6,
+                lhs: 1,
+                rhs: 2,
+            }, // 8: o1 = acc + 1
+            Uop::Callt {
+                callee: ConstIdx(2),
+                nargs: 2,
+            }, // 9
+            Uop::Ret { src: 1 },           // 10 (dead: the tail transfer ends the frame)
+            Uop::Ret { src: 1 },           // 11
+        ],
+    )
+    .expect("fixture function");
+    Module::new("w1tail", TargetClass::Bytecode, Hash128::ZERO).with_function(sum)
+}
+
+/// The tail transfer answers through the entry contract, and the chain
+/// runs without the host stack: every hop jumps into the page's own body
+/// instead of nesting a frame, so a hundred thousand hops complete on a
+/// stack no per-hop frame could fit in.
+#[test]
+fn a_self_tail_loop_answers_and_does_not_grow_the_host_stack() {
+    if !stencils() {
+        return;
+    }
+    let lowered = lower(&self_tail_record()).expect("the fixture lowers");
+    let record = &lowered.functions[0];
+    let (body, facts) = word1::compile(record, 0).expect("the self tail loop compiles");
+    assert_eq!(facts.answer, SlotType::I64);
+    let hops = 100_000u64;
+    let code = body.code_ptr();
+    let answer = std::thread::Builder::new()
+        // room for the test's own frame and the page's fixed one, not for
+        // a frame per hop (a nested call's return address alone outgrows it)
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut scratch = vec![0u64; facts.scratch];
+            scratch[TRAP_WORDS] = hops;
+            scratch[TRAP_WORDS + 1] = 0;
+            let mut answer = 0u64;
+            unsafe {
+                enter(
+                    code,
+                    scratch.as_mut_ptr(),
+                    scratch.len(),
+                    std::ptr::from_mut(&mut answer),
+                );
+            }
+            answer
+        })
+        .expect("the probe thread spawns")
+        .join()
+        .expect("the probe thread finishes");
+    assert_eq!(answer, hops, "the loop answers one count per hop");
+}
+
+/// A tail transfer naming a page the writer never compiles refuses the
+/// function: a refused callee, and a builtin row (no page to enter).
+#[test]
+fn a_refused_tail_shape_refuses_the_function() {
+    if !stencils() {
+        return;
+    }
+    let caller = |module: &str, callee: ConstIdx| {
+        let leaf = Function::new(
+            "uncovered",
+            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+            vec![],
+            vec![Uop::Funcf { frame_slots: 2 }, Uop::ErrMark, Uop::Ret {
+                src: 0,
+            }],
+        )
+        .expect("fixture function");
+        let caller = Function::new(
+            "caller",
+            FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+            vec![
+                Constant::FuncRef {
+                    key: FuncRefKey::Dep(0),
+                    func: 0,
+                },
+                Constant::FuncRef {
+                    key: FuncRefKey::Native("builtin".to_owned()),
+                    func: ds_abi::native::BUILTIN_INT_OF_U32,
+                },
+            ],
+            vec![
+                Uop::Funcf { frame_slots: 2 },
+                Uop::Mov { dst: 1, src: 0 },
+                Uop::Callt { callee, nargs: 1 },
+                Uop::Ret { src: 1 },
+            ],
+        )
+        .expect("fixture function");
+        Module::new(module, TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(leaf)
+            .with_function(caller)
+    };
+    for (module, callee, want) in [
+        ("w1tailcallee", ConstIdx(0), word1::Refused::Callee),
+        ("w1tailnative", ConstIdx(1), word1::Refused::Instruction),
+    ] {
+        let lowered = lower(&caller(module, callee)).expect("the fixture lowers");
+        assert!(
+            word1::compile_module(&lowered).iter().all(Option::is_none),
+            "{module}: the refused tail shape flips nothing"
+        );
+        assert_eq!(
+            word1::compile(&lowered.functions[1], 1).err(),
+            Some(want),
+            "{module}: the tail site names the refusal"
+        );
+    }
+}
+
+/// A tail cycle of distinct functions compiles neither: a hop between two
+/// pages would need the other's page before either exists. The mutual
+/// chain stays interpreted, where tier 1's frame reuse bounds it.
+#[test]
+fn a_mutual_tail_cycle_compiles_nothing() {
+    if !stencils() {
+        return;
+    }
+    let record = || {
+        let step = |name: &str, other: u32| {
+            Function::new(
+                name,
+                FrameLayout::new(vec![SlotType::I64, SlotType::I64], 1, 1).expect("fixture layout"),
+                vec![Constant::FuncRef {
+                    key: FuncRefKey::Dep(0),
+                    func: other,
+                }],
+                vec![
+                    Uop::Funcf { frame_slots: 2 },
+                    Uop::Mov { dst: 1, src: 0 },
+                    Uop::Callt {
+                        callee: ConstIdx(0),
+                        nargs: 1,
+                    },
+                    Uop::Ret { src: 1 },
+                ],
+            )
+            .expect("fixture function")
+        };
+        Module::new("w1tailcycle", TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(step("even", 1))
+            .with_function(step("odd", 0))
+    };
+    let lowered = lower(&record()).expect("the cycle lowers");
+    assert!(
+        word1::compile_module(&lowered).iter().all(Option::is_none),
+        "the mutual tail cycle refuses every direction"
     );
 }
 

@@ -213,6 +213,14 @@ const STENCILS: &[StencilSpec] = &[
         ops: &[],
         checked: false,
     },
+    // One tail transfer's elision: the frame's own count grows by the hop.
+    // The transfer is the pasted jump that follows its site.
+    StencilSpec {
+        name: "tail_count",
+        end: End::CutRet,
+        ops: &[],
+        checked: false,
+    },
     StencilSpec {
         name: "move",
         end: End::CutRet,
@@ -818,7 +826,8 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
         starts.push(offset);
         // the persistent registers and the stack are the paste's state: no
         // stencil may clobber either side (the entry is the one setter of
-        // the persistent pair, the answer return its one reader)
+        // the base and answer pair, the answer return its one reader, and
+        // the elision counter has its own guard below)
         if ins.memory_base() == Register::RSP || ins.memory_base() == Register::RBP {
             return Err(format!("{}: a stencil touches the stack", spec.name));
         }
@@ -830,6 +839,19 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
         {
             return Err(format!(
                 "{}: a stencil clobbers a persistent register",
+                spec.name
+            ));
+        }
+        // the elision count is the third persistent register: only the
+        // entry (clearing it), the tail site (counting one hop), and the
+        // call boundary (stamping the frame's count into the row) may
+        // address it
+        if !matches!(spec.name, "entry" | "tail_count" | "call")
+            && (ins.memory_base() == Register::R8
+                || (ins.op0_kind() == OpKind::Register && ins.op0_register() == Register::R8))
+        {
+            return Err(format!(
+                "{}: a stencil touches the elision counter",
                 spec.name
             ));
         }

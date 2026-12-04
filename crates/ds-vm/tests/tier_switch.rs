@@ -146,8 +146,8 @@ fn the_switch_stays_off_by_default() {
 
 /// Switch on, covered body: the lowering rides the installed version in
 /// table order, and the mutual tail-call chain stays interpreted — a
-/// call cycle is the one covered body shape the writer compiles none
-/// of — so tier-1 answers are unchanged.
+/// cycle of distinct functions is the one covered body shape the writer
+/// compiles none of — so tier-1 answers are unchanged.
 #[test]
 fn the_switch_builds_the_ssa_for_a_covered_body() {
     let mut vm = Vm::new(ModuleRegistry::new());
@@ -389,9 +389,9 @@ fn the_switch_off_install_never_flips() {
 }
 
 /// A body the lowering accepts but the writer refuses — a mutual
-/// tail-call chain, a call cycle the writer compiles none of, so no
-/// chain rides the host stack past the interpreter's limit — stores
-/// the lowering, compiles nothing, and flips nothing.
+/// tail-call chain, a cycle of distinct functions the writer compiles
+/// none of, so no chain rides the host stack past the interpreter's
+/// limit — stores the lowering, compiles nothing, and flips nothing.
 #[test]
 fn a_writer_refusal_stores_nothing_and_answers_tier1() {
     let mut on = Vm::new(ModuleRegistry::new());

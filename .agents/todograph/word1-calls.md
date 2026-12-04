@@ -5,7 +5,7 @@ status: open
 priority: 1
 type: task
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-04T08:49:42.863926798Z
+updated_at: 2026-12-04T10:13:59.520813685Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -40,13 +40,21 @@ The H1.5 landing order's third step (the first x86-64 word-1 writer, 996d3dfa) r
 - Pins: `tag_construction_and_tests_agree` (tier 1 against the SSA reader, both arms), `tier_pair_tag_construction_and_tests_answer_identically` (the switch-off drive and the flipped pages agree, the flip list pinned), and `a_tag_body_compiles_and_answers` (the writer's assembled tag body through the entry contract). The existing tier-pair degradation legs keep asserting the interpreted answer when a target ships no stencils.
 - The remainder's heap half is not a stencil gap: see the chained remainders below.
 
+## Landed 2026-12-04 (the page-level tail transfer)
+
+- `CALLT` keeps its own fact through the lowering: `Ins::Call` carries a tail flag, and the writer's tail site is the page-level jump the card named. The page stages the arguments into its own parameter slots — for a callee of another function that is the same array position, since every page addresses `base + slot` and the trap record sits at that base — counts the hop into the frame's elision counter, and jumps into the callee's body past its entry stencil, leaving the entry pair standing (`r11` the shared scratch base, `r10` this page's own answer address). The callee's returns answer this page's caller, so a tail chain keeps one native frame whatever its hop count.
+- The record never moved: a tail hop crosses no array base, so the trap record stays at the one shared base and the report's rows are one per plain hop. Each row's call-site word carries the frame's elision count in its high half, stamped by the call boundary before the callee's entry clears it; the count itself rides the entry's fifth SysV argument register (`r8`, since `rdx` divides and `rcx` shifts inside the pasted code), which the entry clears and a tail site increments. The seam unpacks the count per row and answers the trapping frame's own, so `report_frames`, `push_report_chain`, and `enter_report_tail` render tier 1's elision counts as well as its positions and frame identities.
+- Cycle rule: a cycle of plain calls still refuses (a compiled cycle would ride the host stack), a cycle of distinct functions refuses even when every edge is a tail transfer (each hop would need the other page before either exists), and a self tail loop compiles — its hop shares the one frame and names no other page.
+- Pins: `tier_pair_self_tail_recursion_answers_identically` (values over four counts, plus the SSA reader's answer for the same body), `tier_pair_self_tail_loop_runs_a_hundred_thousand_hops` (1e5 hops, both tier states), `a_self_tail_loop_answers_and_does_not_grow_the_host_stack` (the writer seam over 1e5 hops on a 128 KiB probe stack: a frame per hop could not fit), `tier_pair_self_tail_trap_counts_the_hops` (a loop that traps at its base case, elision count included), `tier_pair_interior_tail_hop_traps_identically` and `tier_pair_tail_entry_and_hop_trap_identically` (whole-backtrace equality through a reused frame), `a_refused_tail_shape_refuses_the_function` (a refused callee and a builtin row), and `a_mutual_tail_cycle_compiles_nothing`.
+- The entry contract grew the counter argument (five SysV words, two of them unused): the page's entry clears it, so every entry site (the seam and the writer's own suite's probe) passes one. The stencil build rejects an elision-counter access outside the entry, the tail site, and the call boundary.
+- Card word1-scratch-budget is untouched by this shape: the counter rides the entry ABI, not a record word, so `TRAP_WORDS` stays six and no page's scratch budget shrank.
+
 ## Chained remainders, in headroom order
 
 - String and heap words: the KSTR hole patches to the owning fiber's `intern_borrow` call (the H1.5 invariant), so LoadStr needs a fiber-reachable patch source the page does not hold. This is a refs design, not a stencil: `LoadStr`'s dst is a Ref slot, which the writer's slot-kind gate refuses before the instruction, and `Ins::LoadStr` also drops the KSTR vs KSTR_BORROW claim fact the SSA reader never needed. Decision cards word1-fiber-route (the route and its contract) and word1-kstr-claim (the dropped claim fact) hold the options and the evidence; the writer keeps refusing until one is ruled.
 - The RC words share that barrier: their src is a counted slot, and over a slot kind the current gate admits tier 1's `read_ref` traps `SlotTypeMismatch`, which the six-word trap record's four kind codes cannot carry, while over a Ref/Raw slot the slot-kind gate refuses first. Covering them needs the same refs design, not a new stencil.
 - Native and generic callees from inside a page: a re-entry stub that constructs a tier-1 frame and bounces into the interpreter; also span-answer callees (CallSpan) and CALLS over a word no mint names.
 - Callable-word bodies: the mint (LoadFunc) refuses, so a CALLS body refuses before its call shape matters.
-- Tail-call frame reuse inside pages: CALLT lowers to the plain call, so a tail chain costs one native frame per hop; the page-level jump-with-restaged-args shape is a later optimization.
 - The record's six words cost every compiled page three scratch slots it did not spend before (`TRAP_WORDS` grew 3 to 6 against the fixed `SCRATCH_SLOTS` budget): a page that compiled before can now refuse with `Refused::ScratchOverflow`. No fixture moved, but the budget is the coverage boundary worth watching when the scratch map grows again.
 
 ## Seams the ruling should address

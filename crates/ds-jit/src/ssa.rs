@@ -267,11 +267,14 @@ pub enum Ins {
     TagNew { dst: Vreg, tag: u8 },
     /// A one-word answer call. `pc` is the word index of the call in the
     /// tier-1 stream, the call site a trap report names for this frame.
+    /// `tail` marks the CALLT form: the callee takes this frame's place,
+    /// so a compiled transfer reuses the caller's own scratch array.
     Call {
         dst: Vreg,
         callee: Callee,
         args: Vec<Vreg>,
         pc: u32,
+        tail: bool,
     },
     /// A multi-word answer call: the words overlay `dsts` in order in the
     /// tier-1 spelling (a native span channel's discriminant plus payload,

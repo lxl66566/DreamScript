@@ -1,15 +1,16 @@
 //! The word-1 call seam: the interpreter's entry into a compiled function.
 //!
 //! A flipped descriptor's word 1 names a compiled leaf entered with the
-//! SysV argument registers — the scratch word array and the answer word's
-//! address — and the call site's job is threefold: stage the arguments
-//! into the scratch words the leaf expects (its parameters sit past the
-//! trap record at the array's base), invoke the page, and answer the
-//! leaf's word for the caller to place where a pushed frame's return
-//! would have gone. The staging mirrors the tier-1 push exactly: `Raw`-
-//! staged words carry no static kind, so the per-call check runs here
-//! just as `StackState::call` runs it before a frame push, and every trap
-//! the push would raise at a bad staged word rises here instead.
+//! SysV argument registers — the scratch word array, the answer word's
+//! address, and (in the fifth register) the frame's elision counter — and
+//! the call site's job is threefold: stage the arguments into the scratch
+//! words the leaf expects (its parameters sit past the trap record at the
+//! array's base), invoke the page, and answer the leaf's word for the
+//! caller to place where a pushed frame's return would have gone. The
+//! staging mirrors the tier-1 push exactly: `Raw`-staged words carry no
+//! static kind, so the per-call check runs here just as `StackState::call`
+//! runs it before a frame push, and every trap the push would raise at a
+//! bad staged word rises here instead.
 //!
 //! A covered body can trap where tier 1 traps it, so the page answers a
 //! second door: the trap record at the scratch array's base. A page that
@@ -19,7 +20,9 @@
 //! pushes would have put them. The chain rides the trap words themselves:
 //! each page records its function index and call-site word in the callee
 //! base, and a trapped take records the callee base's offset, so the seam
-//! walks the links between the entered page and the trapping one.
+//! walks the links between the entered page and the trapping one. A row's
+//! call-site word also carries the tail hops its frame reused, and the
+//! entry counter answers the trapping frame's own.
 //!
 //! The compiled leaf answers without growing the value stack: a chain of
 //! compiled calls rides the host's native stack, so the per-entry
@@ -35,14 +38,17 @@ use ds_jit::word1::{
 
 use super::*;
 
-/// One page's row in a trap report: the page's function index and the word
-/// of its call site in its own caller.
+/// One page's row in a trap report: the page's function index, the word of
+/// its call site in its own caller, and the tail hops that ended in it.
 #[derive(Clone, Copy)]
 pub(super) struct CallRow {
     /// The calling page's function-table index.
     pub func: u32,
     /// The call instruction's stream pc in the calling page.
     pub pc: u32,
+    /// The tail transfers the page's frame reused: the frame's elision
+    /// count, which the call boundary stamped beside the call site.
+    pub elided: u32,
 }
 
 /// A page's trap report: the trapping position plus the chain of compiled
@@ -52,9 +58,11 @@ pub(super) struct PageTrap {
     pub func: u32,
     /// The trapping word's stream pc.
     pub at: u32,
+    /// The tail transfers the trapping page's frame reused.
+    pub elided: u32,
     /// The compiled hops between the entered page and the trapping one,
-    /// outermost first: one row per page, its own function index and call
-    /// site.
+    /// outermost first: one row per page, its own function index, call
+    /// site, and reused tail hops.
     pub rows: Vec<CallRow>,
 }
 
@@ -70,19 +78,19 @@ pub(super) struct SeamRefusal {
     pub page: Option<PageTrap>,
 }
 
-/// The report frames a page trap renders, innermost last: one frame per
-/// compiled hop, each carrying the page's function index and the return pc
+/// The report frames a page trap renders, outermost first: one frame per
+/// plain hop, each carrying the function the frame ended as, the return pc
 /// its row shows — the call site's word in its own caller, `entry` for the
-/// seam's entered page. Tier 1 pushes exactly these frames for the same
-/// chain, so the report's rows agree.
-pub(super) fn report_frames(page: &PageTrap, entry: u32) -> Vec<(u32, u32)> {
+/// seam's entered page — and the tail hops it reused. Tier 1 pushes
+/// exactly these frames for the same chain, so the report's frames agree.
+pub(super) fn report_frames(page: &PageTrap, entry: u32) -> Vec<(u32, u32, u32)> {
     let mut frames = Vec::with_capacity(page.rows.len() + 1);
     for (index, row) in page.rows.iter().enumerate() {
         let return_pc = if index == 0 { entry } else { page.rows[index - 1].pc + 1 };
-        frames.push((row.func, return_pc));
+        frames.push((row.func, return_pc, row.elided));
     }
     let return_pc = page.rows.last().map_or(entry, |row| row.pc + 1);
-    frames.push((page.func, return_pc));
+    frames.push((page.func, return_pc, page.elided));
     frames
 }
 
@@ -125,9 +133,22 @@ pub(super) fn call(
             raw_of(index, word, kinds[index]).map_err(|trap| seam(trap, None))?;
     }
     let mut answer: u64 = 0;
-    let code: unsafe extern "C" fn(*mut u64, *mut u64) =
+    // the entered frame's elision count: the page clears it at its entry, a
+    // tail transfer counts into it, and a plain call's boundary stamps the
+    // frame's count into the callee region's row before the callee's entry
+    // clears it for the frame that call pushes
+    let mut elided: u64 = 0;
+    let code: unsafe extern "C" fn(*mut u64, *mut u64, u64, u64, *mut u64) =
         unsafe { std::mem::transmute(target.entry.tier2_code()) };
-    unsafe { code(scratch.as_mut_ptr(), std::ptr::from_mut(&mut answer)) };
+    unsafe {
+        code(
+            scratch.as_mut_ptr(),
+            std::ptr::from_mut(&mut answer),
+            0,
+            0,
+            std::ptr::from_mut(&mut elided),
+        );
+    }
     if scratch[TRAP_KIND_SLOT] != 0 {
         // the page trapped: the trap record names the kind, the trapping
         // word's pc, and the trapping function, all same-build facts the
@@ -146,7 +167,18 @@ pub(super) fn call(
         let at =
             u32::try_from(scratch[TRAP_PC_SLOT]).expect("the writer's own word index fits u32");
         let rows = chain_rows(registry, version, &scratch);
-        return Err(seam(trap, Some(PageTrap { func, at, rows })));
+        // tier 1's counter saturates, so an outgrown count answers the same
+        // honest lower bound
+        let elided = u32::try_from(elided).unwrap_or(u32::MAX);
+        return Err(seam(
+            trap,
+            Some(PageTrap {
+                func,
+                at,
+                elided,
+                rows,
+            }),
+        ));
     }
     Ok(Some(value_of(answer, facts.answer)))
 }
@@ -172,13 +204,16 @@ fn chain_rows(registry: &ModuleRegistry, version: VersionIdx, scratch: &[u64]) -
         if child + TRAP_WORDS > scratch.len() {
             break;
         }
-        let (Ok(func), Ok(pc)) = (
+        // the call-site word's high half is the frame's elision count
+        let site = scratch[child + TRAP_CALLER_PC_SLOT];
+        let (Ok(func), Ok(pc), Ok(elided)) = (
             u32::try_from(scratch[child + TRAP_CALLER_FN_SLOT]),
-            u32::try_from(scratch[child + TRAP_CALLER_PC_SLOT]),
+            u32::try_from(site & 0xffff_ffff),
+            u32::try_from(site >> 32),
         ) else {
             break;
         };
-        rows.push(CallRow { func, pc });
+        rows.push(CallRow { func, pc, elided });
         at = child;
     }
     rows

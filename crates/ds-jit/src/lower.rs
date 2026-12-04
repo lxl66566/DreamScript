@@ -20,12 +20,14 @@
 //! row's width is a call-site fact the table only floors (`TaglessTotal`,
 //! `Borrowed`), the lowering refuses rather than guessing.
 //!
-//! `CALLT`/`CALLTG` lower onto the same call instructions as their
-//! non-tail twins: the tail contract is a stack discipline, invisible in
-//! answers, and its label-loop spelling is a codegen-slice concern.
-//! `CALLS` joins them when the callable word names its mint: the word's
-//! defining load is the target resolution, the answer kinds read off the
-//! resolved function's plan, and a word no mint names refuses.
+//! `CALLT` lowers onto the same call instruction as `CALL`, carrying the
+//! tail flag: the tail contract is a stack discipline, invisible in
+//! answers, and a compiled transfer reuses the caller's own scratch array
+//! instead of nesting a page. `CALLTG` lowers onto the generic call
+//! instruction, which no compiled page covers. `CALLS` joins them when
+//! the callable word names its mint: the word's defining load is the
+//! target resolution, the answer kinds read off the resolved function's
+//! plan, and a word no mint names refuses.
 
 use ds_abi::{
     ConstIdx, FrameLayout, SlotType,
@@ -364,6 +366,35 @@ fn answer_shape(name: &str, record: &Function) -> Result<AnswerShape, LowerError
     })
 }
 
+/// A call site's staged shape: the argument words, the evidence words past
+/// them, and whether it is CALLT's tail transfer.
+#[derive(Clone, Copy)]
+struct SiteShape {
+    nargs: u8,
+    evidence: usize,
+    tail: bool,
+}
+
+impl SiteShape {
+    /// A plain or tail call over `nargs` arguments.
+    const fn plain(nargs: u8, tail: bool) -> Self {
+        Self {
+            nargs,
+            evidence: 0,
+            tail,
+        }
+    }
+
+    /// A CALLG/CALLTG site: the real arguments plus the staged evidence.
+    const fn generic(nargs: u8, evidence: usize) -> Self {
+        Self {
+            nargs,
+            evidence,
+            tail: false,
+        }
+    }
+}
+
 /// The frame's static facts the lowering reads per instruction.
 struct FuncFacts {
     slots: usize,
@@ -655,12 +686,16 @@ impl Lowerer<'_> {
         &mut self,
         pc: u32,
         callee: Callee,
-        nargs: u8,
-        ev_count: usize,
+        shape: SiteShape,
         kinds: &[SlotType],
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
     ) -> Result<(), LowerError> {
+        let SiteShape {
+            nargs,
+            evidence: ev_count,
+            tail,
+        } = shape;
         let base = self.facts.body_len;
         let staged = usize::from(nargs) + ev_count;
         if staged > self.facts.arg_area_len {
@@ -690,6 +725,7 @@ impl Lowerer<'_> {
                     callee,
                     args,
                     pc,
+                    tail,
                 }
             },
             (_, true) => Ins::CallSpan {
@@ -1003,8 +1039,11 @@ impl Lowerer<'_> {
                 let word = self.read(env, pc, slot, None)?;
                 Ok(Some(Term::Halt { word }))
             },
-            Uop::Call { callee, nargs } | Uop::Callt { callee, nargs } => {
-                self.lower_plain_call(pc, callee, nargs, env, insts)
+            Uop::Call { callee, nargs } => {
+                self.lower_plain_call(pc, callee, nargs, false, env, insts)
+            },
+            Uop::Callt { callee, nargs } => {
+                self.lower_plain_call(pc, callee, nargs, true, env, insts)
             },
             Uop::Callg { callee, nargs } | Uop::Calltg { callee, nargs } => {
                 self.lower_generic_call(pc, callee, nargs, env, insts)
@@ -1030,17 +1069,26 @@ impl Lowerer<'_> {
         }
     }
 
-    /// A plain CALL/CALLT: resolve the callee, emit the call.
+    /// A plain CALL/CALLT: resolve the callee, emit the call carrying the
+    /// tail fact.
     fn lower_plain_call(
         &mut self,
         pc: u32,
         callee: ConstIdx,
         nargs: u8,
+        tail: bool,
         env: &mut [Option<Vreg>],
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
         let (callee, kinds) = self.resolve_plain(pc, callee)?;
-        self.emit_call(pc, callee, nargs, 0, &kinds, env, insts)?;
+        self.emit_call(
+            pc,
+            callee,
+            SiteShape::plain(nargs, tail),
+            &kinds,
+            env,
+            insts,
+        )?;
         Ok(None)
     }
 
@@ -1055,7 +1103,14 @@ impl Lowerer<'_> {
         insts: &mut Vec<Ins>,
     ) -> Result<Option<Term>, LowerError> {
         let (callee, ev_count, kinds) = self.resolve_generic(pc, callee, nargs)?;
-        self.emit_call(pc, callee, nargs, ev_count, &kinds, env, insts)?;
+        self.emit_call(
+            pc,
+            callee,
+            SiteShape::generic(nargs, ev_count),
+            &kinds,
+            env,
+            insts,
+        )?;
         Ok(None)
     }
 
@@ -1131,7 +1186,14 @@ impl Lowerer<'_> {
             });
         }
         let kinds = self.answer_kinds(at, self.shapes[at]);
-        self.emit_call(pc, Callee::Uop(func), nargs, 0, &kinds, env, insts)?;
+        self.emit_call(
+            pc,
+            Callee::Uop(func),
+            SiteShape::plain(nargs, false),
+            &kinds,
+            env,
+            insts,
+        )?;
         Ok(None)
     }
 
