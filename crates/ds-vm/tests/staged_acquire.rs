@@ -133,6 +133,51 @@ fn main_def() -> FunctionDef {
     )
 }
 
+/// The build over a scalar `Fn` capture and a freed `Ref` capture: the
+/// scalar's wrapper closure is allocated after the acquire walk, so the
+/// trap leaves no wrapper behind. Two words free in order, the second on
+/// the allocator's head, so the capture word naming the first stays dead
+/// across the whole build.
+fn wrap_def() -> FunctionDef {
+    def(
+        "wrap",
+        &[
+            SlotType::I64, // the answer, never written
+            SlotType::Raw, // the first freed word's source
+            SlotType::Raw, // the second freed word's source
+            SlotType::Raw, // the closure body
+            SlotType::Raw, // the staged scalar capture
+            SlotType::Raw, // the staged freed capture
+        ],
+        0,
+        2,
+        vec![
+            Const::Str("a".into()), // k0
+            Const::Str("b".into()), // k1
+            local(1),               // k2: the scalar fn capture
+            Const::I64(0),          // k3: the answer, never written
+        ],
+        &[
+            Uop::Funcf { frame_slots: 6 }.into(),
+            Uop::Kstr { dst: 1, kidx: k(0) }.into(),
+            Uop::Kstr { dst: 2, kidx: k(1) }.into(),
+            Inst::Rc(RcOp::Dec { src: 1 }),
+            Inst::Rc(RcOp::Dec { src: 2 }),
+            Uop::Kconst { dst: 3, kidx: k(2) }.into(),
+            Uop::Kconst { dst: 4, kidx: k(2) }.into(),
+            Uop::Mov { dst: 5, src: 1 }.into(),
+            Uop::ClosureNew {
+                dst: 0,
+                func: 3,
+                n: 2,
+            }
+            .into(),
+            Uop::Kimm { dst: 0, kidx: k(3) }.into(),
+            Uop::Ret { src: 0 }.into(),
+        ],
+    )
+}
+
 #[test]
 fn a_refused_closure_build_releases_the_captures_it_adopted() {
     let mut registry = ModuleRegistry::new();
@@ -160,6 +205,38 @@ fn a_refused_closure_build_releases_the_captures_it_adopted() {
         vm.captured_output(),
         b"",
         "the gated fire drops a span naming a freed capture"
+    );
+    assert!(
+        vm.objects_at(FIBER_ROOT).is_empty(),
+        "the refused build strands no count"
+    );
+}
+
+/// The scalar capture's wrapper closure is the outer object's edge by its
+/// birth count alone, so an acquire walk's refusal must find no wrapper:
+/// the pin reads the store empty right after the trap, before the kept
+/// frames release.
+#[test]
+fn a_refused_closure_build_wraps_no_fn_capture() {
+    let mut registry = ModuleRegistry::new();
+    registry.install(
+        ModuleVersion::new("acq", vec![main_def(), body(), observer(), wrap_def()])
+            .expect("valid fixture module"),
+    );
+    let mut vm = Vm::new(registry);
+    assert_eq!(
+        vm.run("acq", "wrap", &[]),
+        Err(Trap::UnknownObject { obj: 0 }),
+        "the build traps on the freed capture"
+    );
+    assert_eq!(
+        vm.objects_at(FIBER_ROOT).len(),
+        0,
+        "the refused build allocates no wrapper"
+    );
+    assert!(
+        vm.release_interrupted(FIBER_ROOT),
+        "the trapped root leaves"
     );
     assert!(
         vm.objects_at(FIBER_ROOT).is_empty(),

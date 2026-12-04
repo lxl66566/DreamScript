@@ -4,8 +4,9 @@
 //! every impl with its `///` doc run rendered, an enum's own cases, a
 //! tag's payload fields, and a trait's or an impl's member runs
 //! included. `ds doc TARGET` renders one .ds file or package root the
-//! same way, and `ds doc --errors` renders the error-code table straight
-//! off the diagnostic registry. The output is sorted, timestamp-free, and
+//! same way, a package root naming each entry's member file;
+//! `ds doc --errors` renders the error-code table straight off the
+//! diagnostic registry. The output is sorted, timestamp-free, and
 //! newline-stable, so the checked-in documents (`docs/en/reference.md`,
 //! `docs/en/errors.md`) are the dumper's own bytes and the drift tests
 //! fail when the surface or the registry moves without regenerating them.
@@ -73,13 +74,15 @@ pub fn doc(args: &DocArgs) -> Result<()> {
     Ok(())
 }
 
-/// One rendered declaration: its family, its heading label, the `///`
-/// doc run attached to it, its signature face, and the member doc runs
-/// rendered below it (a struct's fields, an enum's cases and the doc
-/// a case's payload fields carry on their own).
+/// One rendered declaration: its family, its heading label, the member
+/// file a package-root dump took it from, the `///` doc run attached to
+/// it, its signature face, and the member doc runs rendered below it (a
+/// struct's fields, an enum's cases and the doc a case's payload fields
+/// carry on their own).
 struct Entry {
     family: Family,
     label: Option<String>,
+    file: Option<String>,
     doc: Vec<String>,
     face: String,
     members: Vec<(String, Vec<String>)>,
@@ -145,6 +148,7 @@ fn toolchain_reference(format: crate::report::ErrorFormat) -> Result<String> {
     let mut std = Vec::new();
     collect_source(
         &mut language,
+        None,
         ds_stdlib::AMBIENT_FILE,
         ds_stdlib::AMBIENT_CORE_SOURCE,
         format,
@@ -157,7 +161,7 @@ fn toolchain_reference(format: crate::report::ErrorFormat) -> Result<String> {
         (ds_stdlib::ERROR_FILE, ds_stdlib::ERROR_SOURCE),
         (ds_stdlib::STD_MEMBERS_FILE, ds_stdlib::STD_MEMBERS_SOURCE),
     ] {
-        collect_source(&mut std, file, source, format)?;
+        collect_source(&mut std, None, file, source, format)?;
     }
     sort_entries(&mut language);
     sort_entries(&mut std);
@@ -171,12 +175,23 @@ fn toolchain_reference(format: crate::report::ErrorFormat) -> Result<String> {
 
 /// One target's reference: the file itself, or every .ds member below a
 /// root in the walk `ds save` collects, merged into one sorted surface.
+/// A package root names each entry's member file by its bundle-relative
+/// spelling (the walk's own member identity); a file target is one member
+/// already, so it carries no label.
 fn target_reference(target: &Path, format: crate::report::ErrorFormat) -> Result<String> {
+    let root = (!target.is_file()).then_some(target);
     let mut entries = Vec::new();
     for path in crate::package::member_files(target)? {
         let source =
             fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        collect_source(&mut entries, &path.display().to_string(), &source, format)?;
+        let file = root.map(|root| crate::package::relative_path(root, &path));
+        collect_source(
+            &mut entries,
+            file.as_deref(),
+            &path.display().to_string(),
+            &source,
+            format,
+        )?;
     }
     sort_entries(&mut entries);
     let mut out = String::new();
@@ -242,19 +257,21 @@ const fn class_heading(class: ErrorClass) -> &'static str {
     }
 }
 
-/// Parses one member and appends its entries. A parse failure bails with
-/// the diagnostics rendered as the run path renders them.
+/// Parses one member and appends its entries, each tagged with the
+/// member's bundle-relative file when the caller has one. A parse failure
+/// bails with the diagnostics rendered as the run path renders them.
 fn collect_source(
     out: &mut Vec<Entry>,
+    file: Option<&str>,
     name: &str,
     source: &str,
     format: crate::report::ErrorFormat,
 ) -> Result<()> {
     let mut files = Files::new();
-    let file = files.add_source(name.to_owned(), source);
-    let ast = ds_parse::parse(&files, file)
+    let id = files.add_source(name.to_owned(), source);
+    let ast = ds_parse::parse(&files, id)
         .map_err(|diags| crate::package::rendered_refusal(&diags, &files, format))?;
-    collect(out, source, &ds_diag::line_starts_of(source), &ast);
+    collect(out, file, source, &ds_diag::line_starts_of(source), &ast);
     Ok(())
 }
 
@@ -263,7 +280,7 @@ fn collect_source(
 /// out (module plumbing, not surface), and non-pub declarations stay out
 /// exactly as the `.dsi` tier's gate keeps them. `line_starts` is the
 /// member's own line table, the doc-run recovery's adjacency unit.
-fn collect(out: &mut Vec<Entry>, src: &str, line_starts: &[u32], ast: &Ast) {
+fn collect(out: &mut Vec<Entry>, file: Option<&str>, src: &str, line_starts: &[u32], ast: &Ast) {
     for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
         let doc = doc_lines(src, &item.doc);
         let mut face = String::new();
@@ -274,6 +291,7 @@ fn collect(out: &mut Vec<Entry>, src: &str, line_starts: &[u32], ast: &Ast) {
                 out.push(Entry {
                     family: Family::Impl,
                     label: None,
+                    file: file.map(str::to_owned),
                     doc,
                     face,
                     members,
@@ -288,6 +306,7 @@ fn collect(out: &mut Vec<Entry>, src: &str, line_starts: &[u32], ast: &Ast) {
                 out.push(Entry {
                     family,
                     label,
+                    file: file.map(str::to_owned),
                     doc,
                     face,
                     members,
@@ -436,9 +455,10 @@ fn member_docs(
 }
 
 /// One sorted entry list's markdown: a section title, a `###` heading per
-/// non-empty family, a `####` heading per labeled entry, the `///` doc
-/// run as plain lines, and the face in a `ds` fence. Deterministic by
-/// construction: sorted input, fixed family order, no clock.
+/// non-empty family, a `####` heading per labeled entry, the entry's
+/// member file when its dump carries one, the `///` doc run as plain
+/// lines, and the face in a `ds` fence. Deterministic by construction:
+/// sorted input, fixed family order, no clock.
 fn render_section(out: &mut String, title: &str, entries: &[Entry]) {
     out.push_str("## ");
     out.push_str(title);
@@ -461,6 +481,11 @@ fn render_section(out: &mut String, title: &str, entries: &[Entry]) {
                 out.push_str(label);
                 out.push_str("`\n\n");
             }
+            if let Some(file) = &entry.file {
+                out.push_str("Member file: `");
+                out.push_str(file);
+                out.push_str("`.\n\n");
+            }
             for line in &entry.doc {
                 out.push_str(line);
                 out.push('\n');
@@ -476,20 +501,52 @@ fn render_section(out: &mut String, title: &str, entries: &[Entry]) {
                 out.push_str("- `");
                 out.push_str(label);
                 out.push_str("`: ");
-                out.push_str(&lines.join(" "));
+                let paragraphs = run_paragraphs(lines);
+                out.push_str(paragraphs.first().map_or("", String::as_str));
                 out.push('\n');
+                for paragraph in &paragraphs[1..] {
+                    out.push_str("\n  ");
+                    out.push_str(paragraph);
+                    out.push('\n');
+                }
             }
         }
     }
 }
 
 /// Sorts into the rendered order: family sections first, then label
-/// order inside a family (an unlabeled entry sorts by its face).
+/// order inside a family, then the member file and the face (an
+/// unlabeled entry sorts by its face alone).
 fn sort_entries(entries: &mut [Entry]) {
     entries.sort_by(|a, b| {
         a.family
             .cmp(&b.family)
             .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.file.cmp(&b.file))
             .then_with(|| a.face.cmp(&b.face))
     });
+}
+
+/// A member's doc run as its paragraphs: consecutive non-empty lines
+/// joined with single spaces, an empty `///` line ending the paragraph.
+/// A bullet renders the first paragraph on its line and every later
+/// paragraph as an indented block, so a paragraph break in the run stays
+/// a blank line instead of folding into a double space.
+fn run_paragraphs(lines: &[String]) -> Vec<String> {
+    let mut paragraphs = Vec::new();
+    let mut paragraph: Vec<&str> = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            if !paragraph.is_empty() {
+                paragraphs.push(paragraph.join(" "));
+                paragraph.clear();
+            }
+        } else {
+            paragraph.push(line);
+        }
+    }
+    if !paragraph.is_empty() {
+        paragraphs.push(paragraph.join(" "));
+    }
+    paragraphs
 }

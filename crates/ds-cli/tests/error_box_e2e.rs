@@ -1,11 +1,12 @@
 //! The @std open error box end to end through the `ds` binary: the
 //! explicit conversion entering from a concrete taxonomy member (the
 //! path face's `io_err`, the json face's `parse_err`, the decode
-//! bridge's `utf8_err`), `?`'s containment routing the box member out
-//! to the boundary fn's return union, and the payload and message
-//! extracting over the narrowed box. The containment check itself
-//! stays unchanged: a `?` whose error side the return union does not
-//! carry refuses — the no-implicit-widening rule.
+//! bridge's `utf8_err`, the bounded race's `race_err`), `?`'s
+//! containment routing the box member out to the boundary fn's return
+//! union, and the payload and message extracting over the narrowed box.
+//! The containment check itself stays unchanged: a `?` whose error side
+//! the return union does not carry refuses — the no-implicit-widening
+//! rule.
 
 use std::{
     env, fs,
@@ -44,6 +45,39 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// The bounded race's failure enters the box: a past deadline answers
+/// `race_err` at once, the conversion boxes it inside a `map_err`
+/// handler, `?` routes the box out to the boundary's return union, and
+/// the payload extracts through the field read and the member arms. The
+/// alias's own membership admits the race's failure beside the classed
+/// members.
+const RACE_BOX_APP: &str = concat!(
+    "fn bounded(deadline: int) -> string | box_err {\n",
+    "  const thunks: list[fn() -> string] = [() => \"late\"]\n",
+    "  thunks.select(deadline).map_err((e: race_err) => box_err.of(e, \"race expired\"))?\n",
+    "}\n",
+    "\n",
+    "fn main() -> () {\n",
+    "  const boxed = bounded(0)\n",
+    "  if boxed is box_err {\n",
+    "    println(\"boxed ${boxed.msg}\")\n",
+    "    if boxed.payload is race_err {\n",
+    "      println(\"field race_err\")\n",
+    "    }\n",
+    "    match boxed.payload {\n",
+    "      race_err => println(\"arm race_err\"),\n",
+    "      _ => println(\"arm other\"),\n",
+    "    }\n",
+    "  } else {\n",
+    "    println(\"raced ${boxed}\")\n",
+    "  }\n",
+    "  const aliased: any_err = race_err\n",
+    "  if aliased is race_err {\n",
+    "    println(\"union member\")\n",
+    "  }\n",
+    "}\n",
+);
+
 /// The acceptance run: the conversion entering from the three concrete
 /// members through `map_err` handlers, `?` routing the box member into
 /// each boundary fn's own return union, the success side passing
@@ -70,6 +104,29 @@ fn the_error_box_face_runs_through_the_ambient() {
             "",
         ),
         "the box face's golden stdout drifted"
+    );
+}
+
+/// The bounded race's failure is boxable: `box_err.of` takes `race_err`,
+/// and the boxed payload extracts through the field read and the member
+/// arms while the alias's own membership admits it.
+#[test]
+fn the_box_takes_the_bounded_races_failure() {
+    let dir = workdir("race");
+    let source = dir.join("race_box.ds");
+    fs::write(&source, RACE_BOX_APP).expect("the race box script writes");
+    let out = run(ds_in(&dir).arg("run").arg(&source));
+    let _ = fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "the run failed: {out:?}");
+    assert_eq!(
+        text(&out.stdout),
+        concat!(
+            "boxed race expired\n",
+            "field race_err\n",
+            "arm race_err\n",
+            "union member\n",
+        ),
+        "the race box's golden stdout drifted"
     );
 }
 

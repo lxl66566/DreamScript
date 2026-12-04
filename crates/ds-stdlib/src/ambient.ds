@@ -1684,7 +1684,9 @@ pub extern fn sleep (nanos: int) -> ()
 // answers the failure member at once and the racer never runs; the
 // answer spans one word beside the member (a scalar, a reference, a
 // one-field record, or a tag-only union); a racer that never parks
-// spins past its deadline until the shutdown guard owns it.
+// spins past its deadline until the shutdown guard owns it. The park is
+// the `time` capability's own op row, so a platform providing no clock
+// refuses the spelling.
 /// Races the callable against the deadline: its answer, or
 /// timed_out when the deadline cuts first.
 pub extern fn timeout[t] (nanos: int, thunk: fn() -> t) -> t | io_err::timed_out

@@ -23,29 +23,37 @@
 //!   `chan_new` refuses a bound below one.
 //! - cancellation: a channel-parked child under a sibling's first failure is cut at the
 //!   resume-shaped point, the boundary reporting it `Cancelled`.
+//! - the refusal doors: a deposit or park the seam refuses (a disagreeing element stride, a word
+//!   that names no channel), the drain's refill onto a disagreeing stride, and the rendezvous
+//!   deposit all answer their trap after the staging minted the payload's hook fact — the fact
+//!   fires at the trap's teardown, exactly once.
 //! - the eager start: a spawned-but-unentered nursery child runs while its joiner parks on the
 //!   empty channel's recv (the in-language nursery block's own child the only sender), and a first
 //!   child's trap stays contained to the boundary while the later sibling's send still lands.
 
 use ds_vm::{
-    ChildOutcome, Const, ConstFuncRef, FrameAnswer, FunctionDef, JoinOutcome, ModuleRegistry,
-    ModuleVersion, Trap, Value, Vm,
+    ChildOutcome, Const, ConstFuncRef, FIBER_ROOT, FrameAnswer, FunctionDef, JoinOutcome,
+    ModuleRegistry, ModuleVersion, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
-        SlotType::{I64, Raw, Ref},
-        native::HOOK_STAMP_GUARDED,
+        SlotType::{Bool, I64, Raw, Ref},
+        native::{HOOK_STAMP, HOOK_STAMP_GUARDED},
         uop::Uop,
     },
     assemble,
     native::{
-        BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND, BUILTIN_NURSERY_JOIN,
-        BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN,
+        BUILTIN_CHAN_NEW, BUILTIN_CHAN_RECV, BUILTIN_CHAN_SEND, BUILTIN_CHAN_SEND_DEADLINE,
+        BUILTIN_NURSERY_JOIN, BUILTIN_NURSERY_OPEN, BUILTIN_NURSERY_SPAWN,
     },
+    platform::{Capability, Platform, STD_NAME},
 };
 
 fn k(idx: u16) -> ConstIdx {
     ConstIdx(idx)
 }
+
+/// A deadline far past every refusal fixture's completion.
+const SPARE: i64 = 5_000_000_000;
 
 fn builtin(index: u32) -> Const {
     Const::FuncRef(ConstFuncRef::Named {
@@ -1426,4 +1434,475 @@ fn a_parked_multi_word_send_refills_from_the_receivers_drain() {
         },
         other @ JoinOutcome::Failed(_) => panic!("a clean join: {other:?}"),
     }
+}
+
+/// The refusal fixtures' pool: the channel seams beside the console, the
+/// hook's line and scalar answer, the payload words, the hook's table index,
+/// the generous deadline, and a string word that names no channel.
+fn refuse_pool() -> Vec<Const> {
+    vec![
+        Const::FuncRef(ConstFuncRef::Named {
+            module: STD_NAME.into(),
+            func: 0,
+        }), // k0: println
+        Const::Str("fired".into()),          // k1
+        Const::Bool(false),                  // k2: the hook's scalar answer
+        builtin(BUILTIN_CHAN_NEW),           // k3
+        builtin(BUILTIN_CHAN_SEND),          // k4
+        builtin(BUILTIN_CHAN_RECV),          // k5
+        builtin(BUILTIN_CHAN_SEND_DEADLINE), // k6
+        Const::I64(41),                      // k7: the first payload word
+        Const::I64(9),                       // k8: the second payload word
+        Const::I64(0),                       // k9: the hook's table index
+        Const::I64(SPARE),                   // k10: the generous deadline
+        Const::Str("not a channel".into()),  // k11
+        builtin(BUILTIN_NURSERY_OPEN),       // k12
+        builtin(BUILTIN_NURSERY_SPAWN),      // k13
+    ]
+}
+
+/// The refusal pool's nursery seam indices.
+const NURSERY_OPEN: u16 = 12;
+const NURSERY_SPAWN: u16 = 13;
+
+fn refuse_def(
+    name: &str,
+    slots: &[SlotType],
+    params: usize,
+    args: usize,
+    body: &[Uop],
+) -> FunctionDef {
+    FunctionDef {
+        name: name.into(),
+        layout: FrameLayout::new(slots.to_vec(), params, args).expect("valid fixture layout"),
+        pool: refuse_pool(),
+        code: assemble(body).expect("fixture body encodes"),
+    }
+}
+
+/// The fixture's `$deinit`: its staged span arrives as two `I64` parameters it
+/// never reads, its console line is the fire the test reads, and its answer is
+/// the scalar the fire door hands back.
+fn refuse_hook_def() -> FunctionDef {
+    refuse_def("refuse$deinit", &[I64, I64, Bool, Raw], 2, 1, &[
+        Uop::Funcf { frame_slots: 4 },
+        Uop::KstrBorrow { dst: 3, kidx: k(1) },
+        Uop::Call {
+            callee: k(0),
+            nargs: 1,
+        },
+        Uop::Kconst { dst: 2, kidx: k(2) },
+        Uop::Ret { src: 2 },
+    ])
+}
+
+/// `send_plain(ch: Ref, x: int) -> int`: one plain send of `x`, the unit
+/// answered — the fill and the waker.
+fn refuse_send_plain_def() -> FunctionDef {
+    refuse_def("send_plain", &[Ref, I64, Raw, Raw], 2, 2, &[
+        Uop::Funcf { frame_slots: 4 },
+        Uop::Mov { dst: 2, src: 0 },
+        Uop::Mov { dst: 3, src: 1 },
+        Uop::Call {
+            callee: k(4),
+            nargs: 2,
+        },
+        Uop::Ret { src: 2 },
+    ])
+}
+
+/// `send_pair(ch: Ref) -> int`: one send of the deinit-carrying two-word
+/// payload (41, 9), the flat stamp trailing the span in the lowering's order —
+/// the payload words, the hook's function index, the tag. Parks on a full
+/// channel with its whole staged span.
+fn refuse_send_pair_def() -> FunctionDef {
+    refuse_def("send_pair", &[Ref, Raw, Raw, Raw, Raw, Raw], 1, 5, &[
+        Uop::Funcf { frame_slots: 6 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::Kimm { dst: 2, kidx: k(7) },
+        Uop::Kimm { dst: 3, kidx: k(8) },
+        Uop::Kimm { dst: 4, kidx: k(9) },
+        Uop::TagNew {
+            dst: 5,
+            tag: HOOK_STAMP,
+        },
+        Uop::Call {
+            callee: k(4),
+            nargs: 5,
+        },
+        Uop::Ret { src: 1 },
+    ])
+}
+
+/// `recv_one(ch: Ref) -> int`: one plain recv — the receiver a rendezvous
+/// probe pairs the first staged sender with.
+fn refuse_recv_one_def() -> FunctionDef {
+    refuse_def("recv_one", &[Ref, Raw, Raw], 1, 2, &[
+        Uop::Funcf { frame_slots: 3 },
+        Uop::Mov { dst: 1, src: 0 },
+        Uop::Call {
+            callee: k(5),
+            nargs: 1,
+        },
+        Uop::Ret { src: 1 },
+    ])
+}
+
+/// One capture word of a spawned child's closure: a source slot of the
+/// spawning frame or a pool constant.
+enum Capture {
+    Slot(u8),
+    Const(u16),
+}
+
+/// Stages `captures` at the closure's overlay positions and spawns the child
+/// over them: the FuncRef word at the frame's `Fn` slot, the closure at its
+/// `Ref` slot, the spawn arguments at the overlay's two slots.
+fn refuse_spawn_ops(func: ConstIdx, captures: &[Capture]) -> Vec<Uop> {
+    let mut ops = vec![Uop::Kconst { dst: 2, kidx: func }];
+    for (index, capture) in captures.iter().enumerate() {
+        let dst = u8::try_from(5 + index).expect("overlay slot fits u8");
+        ops.push(match *capture {
+            Capture::Slot(src) => Uop::Mov { dst, src },
+            Capture::Const(kidx) => Uop::Kimm {
+                dst,
+                kidx: ConstIdx(kidx),
+            },
+        });
+    }
+    ops.push(Uop::ClosureNew {
+        dst: 3,
+        func: 2,
+        n: u8::try_from(captures.len()).expect("capture count fits u8"),
+    });
+    ops.push(Uop::Mov { dst: 5, src: 4 });
+    ops.push(Uop::Mov { dst: 6, src: 3 });
+    ops.push(Uop::Call {
+        callee: k(NURSERY_SPAWN),
+        nargs: 2,
+    });
+    ops
+}
+
+/// `refuse_nursery_main(wake: Ref, ch: Ref) -> int`: the in-language nursery
+/// block — spawn each child over its captured channel, park on the wake
+/// channel, then recv `ch` as the refusal probe. The children are this
+/// fiber's own, so the eager start runs them once it parks, in spawn order.
+fn refuse_nursery_main_def(children: &[(u32, &[Capture])]) -> FunctionDef {
+    let mut pool = refuse_pool();
+    let mut body = vec![
+        Uop::Funcf { frame_slots: 7 },
+        Uop::Call {
+            callee: k(NURSERY_OPEN),
+            nargs: 0,
+        },
+        Uop::Mov { dst: 4, src: 5 },
+    ];
+    for (func, captures) in children {
+        let kidx = u16::try_from(pool.len()).expect("pool index fits u16");
+        pool.push(Const::FuncRef(ConstFuncRef::Named {
+            module: "ch".into(),
+            func: *func,
+        }));
+        body.extend(refuse_spawn_ops(ConstIdx(kidx), captures));
+    }
+    body.extend([
+        Uop::Mov { dst: 5, src: 0 },
+        Uop::Call {
+            callee: k(5),
+            nargs: 1,
+        },
+        Uop::Mov { dst: 5, src: 1 },
+        Uop::Call {
+            callee: k(5),
+            nargs: 1,
+        },
+        Uop::Ret { src: 5 },
+    ]);
+    FunctionDef {
+        name: "refuse_nursery_main".into(),
+        layout: FrameLayout::new(vec![Ref, Ref, SlotType::Fn, Ref, I64, Raw, Raw], 2, 2)
+            .expect("valid fixture layout"),
+        pool,
+        code: assemble(&body).expect("fixture body encodes"),
+    }
+}
+
+/// `refuse_send_stride(cap: int) -> int`: a one-word fill fixes the channel's
+/// element stride, then a two-word deinit-carrying send disagrees with it.
+fn refuse_send_stride_def() -> FunctionDef {
+    refuse_def(
+        "refuse_send_stride",
+        &[I64, Ref, Raw, Raw, Raw, Raw, Raw],
+        1,
+        5,
+        &[
+            Uop::Funcf { frame_slots: 7 },
+            Uop::Mov { dst: 2, src: 0 },
+            Uop::Call {
+                callee: k(3),
+                nargs: 1,
+            },
+            Uop::Mov { dst: 1, src: 2 },
+            Uop::Mov { dst: 2, src: 1 },
+            Uop::Kimm { dst: 3, kidx: k(7) },
+            Uop::Call {
+                callee: k(4),
+                nargs: 2,
+            },
+            Uop::Mov { dst: 2, src: 1 },
+            Uop::Kimm { dst: 3, kidx: k(7) },
+            Uop::Kimm { dst: 4, kidx: k(8) },
+            Uop::Kimm { dst: 5, kidx: k(9) },
+            Uop::TagNew {
+                dst: 6,
+                tag: HOOK_STAMP,
+            },
+            Uop::Call {
+                callee: k(4),
+                nargs: 5,
+            },
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// `refuse_send_deadline_stride(cap: int) -> int`: the deadline twin's path —
+/// a word span the buffer's stride disagrees with under a generous deadline
+/// the servable channel never reads.
+fn refuse_send_deadline_stride_def() -> FunctionDef {
+    refuse_def(
+        "refuse_send_deadline_stride",
+        &[I64, Ref, Raw, Raw, Raw, Raw, Raw, Raw],
+        1,
+        6,
+        &[
+            Uop::Funcf { frame_slots: 8 },
+            Uop::Mov { dst: 2, src: 0 },
+            Uop::Call {
+                callee: k(3),
+                nargs: 1,
+            },
+            Uop::Mov { dst: 1, src: 2 },
+            Uop::Mov { dst: 2, src: 1 },
+            Uop::Kimm { dst: 3, kidx: k(7) },
+            Uop::Call {
+                callee: k(4),
+                nargs: 2,
+            },
+            Uop::Mov { dst: 2, src: 1 },
+            Uop::Kimm {
+                dst: 3,
+                kidx: k(10),
+            },
+            Uop::Kimm { dst: 4, kidx: k(7) },
+            Uop::Kimm { dst: 5, kidx: k(8) },
+            Uop::Kimm { dst: 6, kidx: k(9) },
+            Uop::TagNew {
+                dst: 7,
+                tag: HOOK_STAMP,
+            },
+            Uop::Call {
+                callee: k(6),
+                nargs: 6,
+            },
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// `refuse_off_channel_send() -> int`: a deinit-carrying two-word send whose
+/// receiver word names a string — the channel lookup refuses before any
+/// deposit or park.
+fn refuse_off_channel_send_def() -> FunctionDef {
+    refuse_def(
+        "refuse_off_channel_send",
+        &[I64, Ref, Raw, Raw, Raw, Raw, Raw],
+        1,
+        5,
+        &[
+            Uop::Funcf { frame_slots: 7 },
+            Uop::Kstr {
+                dst: 2,
+                kidx: k(11),
+            },
+            Uop::Kimm { dst: 3, kidx: k(7) },
+            Uop::Kimm { dst: 4, kidx: k(8) },
+            Uop::Kimm { dst: 5, kidx: k(9) },
+            Uop::TagNew {
+                dst: 6,
+                tag: HOOK_STAMP,
+            },
+            Uop::Call {
+                callee: k(4),
+                nargs: 5,
+            },
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// A VM over the refusal fixtures: the hook body at the module's first table
+/// index (the staged fact names it there), the console serving the hook's
+/// line, and the output captured.
+fn refuse_vm(defs: Vec<FunctionDef>) -> Vm {
+    let mut reg = ModuleRegistry::new();
+    reg.install_platform(Platform::new(STD_NAME, &[
+        Capability::Console,
+        Capability::Time,
+    ]));
+    let mut all = vec![refuse_hook_def()];
+    all.extend(defs);
+    reg.install(ModuleVersion::new("ch", all).expect("valid fixture module"));
+    let mut vm = Vm::new(reg);
+    vm.capture_output();
+    vm
+}
+
+/// The staged fact a refused channel seam minted fires at the trap's teardown:
+/// the claim spent at the staging, so a refusal that answers the trap without
+/// queueing the fact loses the payload's deinit outright. The hook's console
+/// line makes a lost fire the empty capture and a double fire the repeated
+/// line.
+#[test]
+fn a_refused_send_deposit_fires_its_staged_fact() {
+    let mut vm = refuse_vm(vec![refuse_send_stride_def()]);
+    let got = vm.run("ch", "refuse_send_stride", &[Value::I64(4)]);
+    let Err(trap) = got else {
+        panic!("the disagreed stride refuses the deposit: {got:?}")
+    };
+    assert!(
+        matches!(trap, Trap::ElementStride {
+            stride: 1,
+            given: 2,
+            ..
+        }),
+        "the refusal names the buffer's stride and the staged span: {trap:?}"
+    );
+    vm.release_interrupted(FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"fired\n",
+        "the refused payload's hook fired exactly once"
+    );
+}
+
+#[test]
+fn a_refused_send_deadline_deposit_fires_its_staged_fact() {
+    let mut vm = refuse_vm(vec![refuse_send_deadline_stride_def()]);
+    let got = vm.run("ch", "refuse_send_deadline_stride", &[Value::I64(4)]);
+    let Err(trap) = got else {
+        panic!("the disagreed stride refuses the deadline deposit: {got:?}")
+    };
+    assert!(
+        matches!(trap, Trap::ElementStride {
+            stride: 1,
+            given: 2,
+            ..
+        }),
+        "the refusal names the buffer's stride and the staged span: {trap:?}"
+    );
+    vm.release_interrupted(FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"fired\n",
+        "the refused payload's hook fired exactly once"
+    );
+}
+
+#[test]
+fn a_refused_off_channel_send_fires_its_staged_fact() {
+    let mut vm = refuse_vm(vec![refuse_off_channel_send_def()]);
+    let got = vm.run("ch", "refuse_off_channel_send", &[Value::I64(0)]);
+    let Err(trap) = got else {
+        panic!("a string names no channel: {got:?}")
+    };
+    assert!(
+        matches!(trap, Trap::UnknownObject { .. }),
+        "the refusal names the non-channel object: {trap:?}"
+    );
+    vm.release_interrupted(FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"fired\n",
+        "the refused payload's hook fired exactly once"
+    );
+}
+
+/// The refill's refusal: the drain frees a slot of the one-word stride the
+/// fill fixed and the refill moves the parked two-word sender in — the
+/// disagreeing span answers the trap, its fact firing at the teardown.
+#[test]
+fn a_refused_refill_fires_its_staged_fact() {
+    let mut vm = refuse_vm(vec![
+        make_def(),
+        refuse_send_plain_def(),
+        refuse_send_pair_def(),
+        refuse_nursery_main_def(&[
+            (3, &[Capture::Slot(1)]),
+            (2, &[Capture::Slot(0), Capture::Const(7)]),
+        ]),
+    ]);
+    let ch = channel_of(&mut vm, 1);
+    vm.run("ch", "send_plain", &[ch, Value::I64(41)])
+        .expect("the fill deposits");
+    let wake = channel_of(&mut vm, 1);
+    let got = vm.run("ch", "refuse_nursery_main", &[wake, ch]);
+    let Err(trap) = got else {
+        panic!("the refill refuses the parked span: {got:?}")
+    };
+    assert!(
+        matches!(trap, Trap::ElementStride {
+            stride: 1,
+            given: 2,
+            ..
+        }),
+        "the refusal names the buffer's stride and the parked span: {trap:?}"
+    );
+    vm.release_interrupted(FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"fired\n",
+        "the refused parked payload's hook fired exactly once"
+    );
+}
+
+/// The rendezvous deposit's refusal: a first staged sender fixes the
+/// zero-bound channel's stride through its direct hand-off, the next parked
+/// two-word sender disagrees with it, and the pairing receive answers the
+/// trap instead of widening the channel.
+#[test]
+fn a_refused_rendezvous_deposit_fires_its_staged_fact() {
+    let mut vm = refuse_vm(vec![
+        make_def(),
+        refuse_recv_one_def(),
+        refuse_send_plain_def(),
+        refuse_send_pair_def(),
+        refuse_nursery_main_def(&[
+            (2, &[Capture::Slot(1)]),
+            (3, &[Capture::Slot(1), Capture::Const(7)]),
+            (4, &[Capture::Slot(1)]),
+            (3, &[Capture::Slot(0), Capture::Const(7)]),
+        ]),
+    ]);
+    let ch = channel_of(&mut vm, 0);
+    let wake = channel_of(&mut vm, 1);
+    let got = vm.run("ch", "refuse_nursery_main", &[wake, ch]);
+    let Err(trap) = got else {
+        panic!("the rendezvous deposit refuses the parked span: {got:?}")
+    };
+    assert!(
+        matches!(trap, Trap::ElementStride {
+            stride: 1,
+            given: 2,
+            ..
+        }),
+        "the refusal names the buffer's stride and the parked span: {trap:?}"
+    );
+    vm.release_interrupted(FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"fired\n",
+        "the refused parked payload's hook fired exactly once"
+    );
 }

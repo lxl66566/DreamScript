@@ -918,7 +918,7 @@ pub(crate) fn test_members(root: &Path, test: &Path) -> Result<Vec<Member>> {
 
 /// The `/`-separated path below the root, the bundle-relative spelling
 /// the identity fold and the dep-side renderings record.
-fn relative_path(root: &Path, path: &Path) -> String {
+pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .components()

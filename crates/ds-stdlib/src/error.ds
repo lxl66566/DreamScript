@@ -6,12 +6,13 @@
 // readings (a tail append) and rides as the bundle's own member, the
 // codec and datetime faces' shape.
 
-// The box's payload set: the whole failure taxonomy's union. The set
-// grows as the taxonomy grows and every box site follows — the open
-// half of the box — and a handler or binding can annotate at it where
-// the whole set is wanted.
+// The box's payload set: the whole failure taxonomy's union — the
+// classed `io_err`/`net_err`/`parse_err`/`utf8_err` families beside
+// the bounded race's own `race_err`. The set grows as the taxonomy
+// grows and every box site follows — the open half of the box — and a
+// handler or binding can annotate at it where the whole set is wanted.
 /// The box's payload set: the whole failure taxonomy's union.
-pub type any_err = io_err | net_err | parse_err | utf8_err
+pub type any_err = io_err | net_err | parse_err | utf8_err | race_err
 
 // The open error box: one tag carrying the original error as the
 // boxed payload and the boundary's message beside it. The payload
@@ -25,9 +26,9 @@ pub tag box_err { payload: any_err, msg: string }
 // The explicit conversion, riding the box type's own static tier (the
 // `u32.of` spelling): `box_err.of(e, msg)` boxes the error with the
 // boundary's message. The error side arrives contained in the
-// payload set — an `io_err` member, a `parse_err`, a whole alias —
-// and the answer propagates through `?` against a return union
-// naming `box_err` like any member.
+// payload set — an `io_err` member, a `parse_err`, the bounded race's
+// `race_err`, a whole alias — and the answer propagates through `?`
+// against a return union naming `box_err` like any member.
 /// The box type's own static tier.
 impl box_err {
   /// Boxes the error with the boundary's message: `box_err.of(e, msg)`.

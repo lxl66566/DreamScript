@@ -67,15 +67,25 @@ impl Vm {
                 // buffer never retaining it; with no receiver the
                 // sender parks, its staged span the rendezvous's other
                 // door
-                if !self.heaps().chan_room(chan)? && !self.chan_live_receiver(chan)? {
-                    self.heaps()
-                        .chan_park_sender(chan, here, payload, hook.clone())?;
+                let room = match self.heaps().chan_room(chan) {
+                    Ok(room) => room,
+                    Err(trap) => return Err(self.refuse_chan_seam(trap, hook.as_ref(), &payload)),
+                };
+                if !room && !self.chan_live_receiver(chan)? {
+                    if let Err(trap) =
+                        self.heaps()
+                            .chan_park_sender(chan, here, &payload, hook.as_ref())
+                    {
+                        return Err(self.refuse_chan_seam(trap, hook.as_ref(), &payload));
+                    }
                     if hook.is_some() {
                         self.chan_leases.push((chan, here));
                     }
                     return Ok(ChanStep::Park(None));
                 }
-                self.heaps().chan_deposit(chan, &payload, hook)?;
+                if let Err(trap) = self.heaps().chan_deposit(chan, &payload, hook.as_ref()) {
+                    return Err(self.refuse_chan_seam(trap, hook.as_ref(), &payload));
+                }
                 self.chan_release(chan)?;
                 Ok(ChanStep::Answer(NativeResult::Word(Value::I64(0))))
             },
@@ -98,8 +108,16 @@ impl Vm {
                         return Ok(ChanStep::Park(None));
                     };
                     self.drop_chan_lease(chan, sender.fiber);
-                    self.heaps()
-                        .chan_deposit(chan, &sender.payload, sender.hook)?;
+                    if let Err(trap) =
+                        self.heaps()
+                            .chan_deposit(chan, &sender.payload, sender.hook.as_ref())
+                    {
+                        return Err(self.refuse_chan_seam(
+                            trap,
+                            sender.hook.as_ref(),
+                            &sender.payload,
+                        ));
+                    }
                     let elem = self
                         .heaps()
                         .chan_pop(chan)?
@@ -130,13 +148,15 @@ impl Vm {
                     // spent there) fires here, the loss the wheel's own
                     // door fires
                     if nanos <= 0 {
-                        if let Some(hook) = hook {
-                            self.queue_span_fire(hook, payload);
-                        }
+                        self.queue_refused_fire(hook.as_ref(), &payload);
                         return Ok(ChanStep::Answer(timeout_failure_span()));
                     }
-                    self.heaps()
-                        .chan_park_sender(chan, here, payload, hook.clone())?;
+                    if let Err(trap) =
+                        self.heaps()
+                            .chan_park_sender(chan, here, &payload, hook.as_ref())
+                    {
+                        return Err(self.refuse_chan_seam(trap, hook.as_ref(), &payload));
+                    }
                     if hook.is_some() {
                         self.chan_leases.push((chan, here));
                     }
@@ -146,7 +166,9 @@ impl Vm {
                         Instant::now() + Duration::from_nanos(nanos.cast_unsigned()),
                     ))));
                 }
-                self.heaps().chan_deposit(chan, &payload, hook)?;
+                if let Err(trap) = self.heaps().chan_deposit(chan, &payload, hook.as_ref()) {
+                    return Err(self.refuse_chan_seam(trap, hook.as_ref(), &payload));
+                }
                 self.chan_release(chan)?;
                 Ok(ChanStep::Answer(ok_tagged(Value::I64(0))))
             },
@@ -169,8 +191,16 @@ impl Vm {
                         ))));
                     };
                     self.drop_chan_lease(chan, sender.fiber);
-                    self.heaps()
-                        .chan_deposit(chan, &sender.payload, sender.hook)?;
+                    if let Err(trap) =
+                        self.heaps()
+                            .chan_deposit(chan, &sender.payload, sender.hook.as_ref())
+                    {
+                        return Err(self.refuse_chan_seam(
+                            trap,
+                            sender.hook.as_ref(),
+                            &sender.payload,
+                        ));
+                    }
                     let elem = self
                         .heaps()
                         .chan_pop(chan)?
@@ -365,8 +395,12 @@ impl Vm {
                 continue;
             }
             self.drop_chan_lease(chan, sender.fiber);
-            self.heaps()
-                .chan_deposit(chan, &sender.payload, sender.hook)?;
+            if let Err(trap) =
+                self.heaps()
+                    .chan_deposit(chan, &sender.payload, sender.hook.as_ref())
+            {
+                return Err(self.refuse_chan_seam(trap, sender.hook.as_ref(), &sender.payload));
+            }
             self.wake_chan_waiter(sender.fiber, NativeResult::Word(Value::I64(0)));
             return Ok(());
         }
@@ -479,9 +513,8 @@ impl Vm {
     }
 
     /// Queues one staged span's fact as a fire whose counts stay where
-    /// they staged: a parked sender's loss door and the deadline send's
-    /// at-once refusal, neither of which the channel ever takes the
-    /// span over for.
+    /// they staged: the stale-entry skip's loss shape and the refusal
+    /// door's, neither of which the channel ever takes the span over for.
     pub(super) fn queue_span_fire(&mut self, hook: ChanHook, payload: Vec<Value>) {
         self.chan_fires
             .push(ChanFire::count_free(hook, payload, false));
@@ -496,6 +529,15 @@ impl Vm {
         if let Some(hook) = hook {
             self.queue_span_fire(hook.clone(), words.to_vec());
         }
+    }
+
+    /// Answers one channel seam's refusal after the staging minted its fact:
+    /// a deposit, park or lookup refusal drops the staged span before the
+    /// channel takes it over, so the fact queues count-free here and the
+    /// trap's teardown fires it. `trap` is the seam's own refusal.
+    fn refuse_chan_seam(&mut self, trap: Trap, hook: Option<&ChanHook>, payload: &[Value]) -> Trap {
+        self.queue_refused_fire(hook, payload);
+        trap
     }
 
     /// The cut door's sweep: every entry the dying fiber parked on some

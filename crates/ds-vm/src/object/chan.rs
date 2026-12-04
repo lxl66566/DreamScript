@@ -37,12 +37,13 @@ impl Objects {
     /// `hook` — the element's deinit hook fact when its payload carries
     /// one: the fact row rides the FIFO beside the element's words (the
     /// row deque pads to the element count at the first fact deposit, so
-    /// the rows stay in lockstep with the buffer's elements).
+    /// the rows stay in lockstep with the buffer's elements). The row
+    /// holds a copy, so a refusal leaves the fact with the caller.
     pub(crate) fn chan_deposit(
         &mut self,
         obj: u32,
         words: &[Value],
-        hook: Option<ChanHook>,
+        hook: Option<&ChanHook>,
     ) -> Result<(), Trap> {
         let header = self.header_of(obj)?;
         if !matches!(self.heap.payload::<Object>(header), Object::Chan(_)) {
@@ -77,7 +78,7 @@ impl Objects {
                     for _ in rows..elements {
                         data.hooks.push_front(None);
                     }
-                    data.hooks.push_back(hook);
+                    data.hooks.push_back(hook.cloned());
                 }
                 data.elems.extend(words);
                 Ok(())

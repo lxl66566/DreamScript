@@ -135,6 +135,7 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
         .with("time", "time")
         .with("mono", "time")
         .with("sleep", "time")
+        .with("timeout", "time")
         .with("utc_offset", "time")
         .with("eprintln", "console")
         .with("eprint", "console")
@@ -161,7 +162,8 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
 ///   answering the `net_listener` handle with the ds-source `accept`/`close_listener` handlers over
 ///   it), and `http_get`.
 /// * `time`: the clock pair (`time` the wall clock, `mono` the monotonic read), the parking
-///   `sleep`, and the datetime face's local offset read (`utc_offset`).
+///   `sleep`, the timer race (`timeout`, its racer parked on the deadline wheel), and the datetime
+///   face's local offset read (`utc_offset`).
 /// * `proc`: the CLI process surface — string argv, the environment read, process spawn (the piped
 ///   capture half answering the linear `proc_handle` over the idempotent `proc_close` seam), and
 ///   the deliberate-status `exit(code)` row.
@@ -576,6 +578,7 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
         .with("time", world)
         .with("mono", world)
         .with("sleep", world)
+        .with("timeout", world)
         .with("utc_offset", world)
         .with("parse_json", error)
         .with("println", world)
@@ -605,8 +608,9 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
 /// * `world`: the world-touching capability surface — IO, the file and net handle faces (the reads
 ///   and connects fallible, the idempotent close seams total — `close_raw`, `net_close`,
 ///   `net_listener_close`, `proc_close`, and `proc_close_in`), the clock (the pair, the parking
-///   sleep, and the datetime face's local offset read), printing (stdout, stderr, stdin), and the
-///   process face (argv, the environment read, process spawn, the piped capture rows).
+///   sleep, the timer race, and the datetime face's local offset read), printing (stdout, stderr,
+///   stdin), and the process face (argv, the environment read, process spawn, the piped capture
+///   rows).
 /// * `cancel`: the nursery's internal effect — `cancel`.
 /// * `trap`: the trap primitive's private spelling — the seam the `u32` explicit-call conversion
 ///   routes its out-of-range failure through, the same row the CLI host's `die` provision declares
@@ -777,7 +781,7 @@ mod tests {
             assert_eq!(rows.row(name).render(), "error | world");
         }
         assert_eq!(rows.row("close_raw").render(), "world");
-        for name in ["time", "mono", "sleep", "utc_offset"] {
+        for name in ["time", "mono", "sleep", "timeout", "utc_offset"] {
             assert_eq!(
                 rows.row(name).render(),
                 "world",
@@ -850,6 +854,7 @@ mod tests {
             concat!(
                 "fn clock () -> int { utc_offset(time()) }\n",
                 "fn tick () { sleep(mono()) }\n",
+                "fn race () -> int | io_err::timed_out { timeout(1000, () => 1) }\n",
             ),
         );
         let asts = [
@@ -857,7 +862,7 @@ mod tests {
             ds_parse::parse(&files, probe).expect("the probe parses"),
         ];
         let effects = ds_check::effects_of(&asts, declared_rows(), world_caps());
-        for name in ["clock", "tick"] {
+        for name in ["clock", "tick", "race"] {
             let def = effects
                 .defs()
                 .iter()
@@ -870,6 +875,51 @@ mod tests {
                 "`{name}` names the time capability, not an unattributed world touch"
             );
         }
+    }
+
+    /// The platform subset check's own legs: the timer race is a `time`-capability op, so a caller
+    /// under a platform providing no clock refuses and one providing it licenses. The fixture
+    /// spells the ambient's signature and reads the ambient's own tables — a missing row licenses
+    /// on the console platform, a missing attribution on both.
+    #[test]
+    fn the_timer_race_needs_the_time_capability() {
+        let refused = platform_diags("console");
+        assert_eq!(
+            refused.len(),
+            2,
+            "the call and its declaring row: {refused:?}"
+        );
+        for diag in &refused {
+            assert_eq!(diag.code, ds_diag::ErrorCode::PlatformNotProvided);
+            assert!(
+                diag.message.contains("needs the time"),
+                "the refusal names the timer race's capability: {}",
+                diag.message
+            );
+        }
+        assert_eq!(platform_diags("time"), Vec::new());
+    }
+
+    /// The platform subset check over a narrowed platform and one `timeout` call, read against
+    /// the ambient's tables. The fixture declares the signature by hand: a platform declaration
+    /// beside the ambient's own is the duplicate refusal.
+    fn platform_diags(provides: &str) -> Vec<ds_diag::Diagnostic> {
+        let source = format!(
+            concat!(
+                "pub tag int\n",
+                "pub enum io_err {{ timed_out }}\n",
+                "pub extern fn timeout[t] (nanos: int, thunk: fn() -> t) -> t | \
+                 io_err::timed_out\n",
+                "platform \"host\" provides <{}>\n",
+                "fn race () -> int | io_err::timed_out {{ timeout(10, () => 1) }}\n",
+            ),
+            provides
+        );
+        let mut files = ds_diag::Files::new();
+        let file = files.add_source("race.ds", &source);
+        let ast = ds_parse::parse(&files, file).expect("the fixture parses");
+        let effects = ds_check::effects_of(&[&ast], declared_rows(), world_caps());
+        ds_check::check_platform(&[&ast], &effects)
     }
 
     /// The removed dead declarations stay removed at the honest boundary:

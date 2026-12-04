@@ -159,7 +159,7 @@ fn a_stale_sender_entries_fact_fires_once_at_the_refills_skip() {
     let payload = RefId::new(FIBER_ROOT, vm.objects.alloc_str("payload".to_owned()));
     let hook = fact(&vm, row, OBSERVER, 1);
     vm.heaps()
-        .chan_park_sender(chan, FIBER_ROOT, vec![Value::Ref(payload)], Some(hook))
+        .chan_park_sender(chan, FIBER_ROOT, &[Value::Ref(payload)], Some(&hook))
         .expect("the sender entry stages");
     vm.chan_refill(chan).expect("the stale skip runs");
     vm.drain_chan_fires().expect("the queued fact fires");
@@ -204,8 +204,8 @@ fn a_fact_free_channels_death_fires_its_parked_senders_fact() {
             .chan_park_sender(
                 RefId::new(FIBER_ROOT, chan),
                 FIBER_ROOT,
-                vec![Value::Ref(payload)],
-                Some(hook),
+                &[Value::Ref(payload)],
+                Some(&hook),
             )
             .expect("the sender entry stages");
         // the buffer holds no fact row, so the death takes the empty-hooks arm
@@ -243,17 +243,9 @@ fn garbage_pair(vm: &mut Vm, row: VersionIdx, mixed: bool) -> RefId {
         words.push(Value::Ref(RefId::new(FIBER_ROOT, list)));
     }
     let width = u8::try_from(words.len()).expect("the fixture span fits u8");
+    let hook = fact(vm, row, if mixed { WIDE_OBSERVER } else { OBSERVER }, width);
     vm.objects
-        .chan_deposit(
-            chan,
-            &words,
-            Some(fact(
-                vm,
-                row,
-                if mixed { WIDE_OBSERVER } else { OBSERVER },
-                width,
-            )),
-        )
+        .chan_deposit(chan, &words, Some(&hook))
         .expect("the fact-carrying element deposits");
     vm.objects
         .push_list(list, &[
@@ -404,8 +396,8 @@ fn a_collected_channels_death_fires_its_parked_senders_fact() {
         .chan_park_sender(
             RefId::new(FIBER_ROOT, chan),
             FIBER_ROOT,
-            vec![Value::Ref(payload)],
-            Some(hook),
+            &[Value::Ref(payload)],
+            Some(&hook),
         )
         .expect("the sender entry stages");
     vm.objects

@@ -726,20 +726,16 @@ impl<'a> Heaps<'a> {
     /// one count per `Ref` word acquires here (a foreign word's inc
     /// posting through the pending funnel), the staged words' own
     /// counts dying at the call's window flush, so the fresh object's
-    /// edges are its own.
+    /// edges are its own. A word naming no live object refuses the
+    /// whole span: the counts it already took release and no container
+    /// is born.
     pub(crate) fn alloc_cell(
         &mut self,
         words: &[Value],
         hook: Option<ChanHook>,
     ) -> Result<Value, Trap> {
-        let mut held = Vec::with_capacity(words.len());
-        for value in words {
-            if let Value::Ref(word) = value {
-                self.inc_edge(*word)?;
-            }
-            held.push(*value);
-        }
-        let id = self.current.alloc_cell(held, hook);
+        self.acquire_construction_span(words)?;
+        let id = self.current.alloc_cell(words.to_vec(), hook);
         Ok(self.claimed_alloc(id))
     }
 
@@ -748,15 +744,20 @@ impl<'a> Heaps<'a> {
     /// frame — [`Heaps::alloc_cell`]'s edge discipline over the shared
     /// flavor, whose store writes in place at every alias count.
     pub(crate) fn alloc_shared_cell(&mut self, words: &[Value]) -> Result<Value, Trap> {
-        let mut held = Vec::with_capacity(words.len());
-        for value in words {
-            if let Value::Ref(word) = value {
-                self.inc_edge(*word)?;
-            }
-            held.push(*value);
-        }
-        let id = self.current.alloc_shared_cell(held);
+        self.acquire_construction_span(words)?;
+        let id = self.current.alloc_shared_cell(words.to_vec());
         Ok(self.claimed_alloc(id))
+    }
+
+    /// One edge count per `Ref` word of a span a fresh container adopts:
+    /// the running store's own span door takes them, a refused span's
+    /// earlier counts release, and the routed posts drain before the
+    /// answer.
+    fn acquire_construction_span(&mut self, words: &[Value]) -> Result<(), Trap> {
+        let refused = self.current.acquire_span(words);
+        let drained = self.settle(self.owner);
+        refused?;
+        drained
     }
 
     /// The held word span of owning container `cell`, borrowed: no count
@@ -942,12 +943,14 @@ impl<'a> Heaps<'a> {
     /// Deposits one payload element's whole word span onto channel
     /// `chan`'s buffer tail, routed: the mutation lands on the
     /// channel's store and each `Ref` payload word's edge count on the
-    /// word's own heap (the pending funnel draining here).
+    /// word's own heap (the pending funnel draining here). The fact
+    /// rides the buffer's row copied, so a refusal leaves it with the
+    /// caller.
     pub(crate) fn chan_deposit(
         &mut self,
         chan: RefId,
         words: &[Value],
-        hook: Option<ChanHook>,
+        hook: Option<&ChanHook>,
     ) -> Result<(), Trap> {
         self.store(chan)?.chan_deposit(chan.id(), words, hook)?;
         self.settle(chan.fiber())
@@ -964,21 +967,22 @@ impl<'a> Heaps<'a> {
     /// Stages one parked sender onto channel `chan`, routed: the fiber
     /// and its payload's whole word span enter the channel's sender
     /// queue with no count traffic (the parked frame keeps its own
-    /// counts).
+    /// counts). The entry copies the span and the fact, so a refusal
+    /// leaves both with the caller.
     pub(crate) fn chan_park_sender(
         &mut self,
         chan: RefId,
         fiber: FiberId,
-        payload: Vec<Value>,
-        hook: Option<ChanHook>,
+        payload: &[Value],
+        hook: Option<&ChanHook>,
     ) -> Result<(), Trap> {
         let store = self.store(chan)?;
         match store.payload_chan_mut(chan.id())? {
             Some(data) => {
                 data.senders.push_back(ChanSender {
                     fiber,
-                    payload,
-                    hook,
+                    payload: payload.to_vec(),
+                    hook: hook.cloned(),
                 });
                 Ok(())
             },

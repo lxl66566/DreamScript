@@ -1348,29 +1348,11 @@ impl Vm {
                         // the capture block comes from the store's span
                         // pool, cleared: the object's death returns it
                         let mut captures = self.objects.span_buffer(usize::from(n));
-                        // the wrapped fn captures: their wrapper's birth
-                        // count IS the outer object's edge, so the general
-                        // per-Ref acquire below skips them
-                        let mut wrapped: Vec<RefId> = Vec::new();
                         for index in 0..usize::from(n) {
                             let slot = u8::try_from(overlay_base + index)
                                 .expect("overlay words fit u8; frames cap at 256 slots");
                             let word = read_value(&self.stack, fp, slot, slots, body_len)
                                 .map_err(|e| (e, pc))?;
-                            // a fn-typed capture's block word is the
-                            // closure Ref: a scalar FuncRef capture wraps
-                            // into its function's static closure object
-                            // here, so the copy-in and the reading frame's
-                            // own release balance one count per Ref capture
-                            let word = match word {
-                                Value::Fn(fref) => {
-                                    let wrapper = self.objects.alloc_closure(fref, Vec::new());
-                                    let word = RefId::new(self.current, wrapper);
-                                    wrapped.push(word);
-                                    Value::Ref(word)
-                                },
-                                word => word,
-                            };
                             captures.push(word);
                         }
                         let module = self
@@ -1381,9 +1363,6 @@ impl Vm {
                             .map_err(|e| (e, pc))?;
                         for (at, word) in captures.iter().enumerate() {
                             let Value::Ref(obj) = *word else { continue };
-                            if wrapped.contains(&obj) {
-                                continue;
-                            }
                             // the object adopts the block: one edge count
                             // per Ref capture, no frame claim
                             if let Err(trap) = self.inc_edge(obj) {
@@ -1396,12 +1375,19 @@ impl Vm {
                                 }
                                 for earlier in captures[..at].iter().rev() {
                                     let Value::Ref(obj) = *earlier else { continue };
-                                    if wrapped.contains(&obj) {
-                                        continue;
-                                    }
                                     self.dec_edge(obj).map_err(|e| (e, pc))?;
                                 }
                                 return Err((trap, pc));
+                            }
+                        }
+                        // a scalar FuncRef capture wraps into its static
+                        // closure object only after the acquire walk: a
+                        // refused build allocates no wrapper, and a
+                        // wrapper's birth count is the outer object's edge
+                        for word in &mut captures {
+                            if let Value::Fn(fref) = *word {
+                                let wrapper = self.objects.alloc_closure(fref, Vec::new());
+                                *word = Value::Ref(RefId::new(self.current, wrapper));
                             }
                         }
                         let obj = self.objects.alloc_closure_hooked(funcref, captures, hooks);

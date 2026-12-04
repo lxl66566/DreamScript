@@ -313,6 +313,98 @@ fn a_fixture_pins_the_trait_and_impl_member_doc_slots() {
     );
 }
 
+/// A package root pins each entry's member file: the bundle-relative
+/// `/`-separated spelling the walk records, so two files declaring the
+/// same face render two distinguishable headings, and entries sharing a
+/// label and a face sort by file. A file target stays unlabelled (one
+/// member, no ambiguity) as the byte-exact fixture pins above.
+#[test]
+fn a_package_root_pins_each_entries_member_file() {
+    let root = support::guarded_dir("ds-cli-doc-member-file-");
+    let nested = root.join("nested");
+    fs::create_dir_all(&nested).expect("the nested member dir creates");
+    fs::write(root.join("b.ds"), "pub fn same() -> int\n").expect("the fixture writes");
+    fs::write(root.join("a.ds"), "pub fn same() -> int\n").expect("the fixture writes");
+    fs::write(nested.join("extra.ds"), "pub fn same() -> int\n").expect("the fixture writes");
+    let out = ds_doc(&[&root.to_string_lossy()]);
+    assert_eq!(
+        out,
+        concat!(
+            "## Surface\n",
+            "\n",
+            "### Functions\n",
+            "\n",
+            "#### `same`\n",
+            "\n",
+            "Member file: `a.ds`.\n",
+            "\n",
+            "```ds\n",
+            "pub fn same() -> int\n",
+            "```\n",
+            "\n",
+            "#### `same`\n",
+            "\n",
+            "Member file: `b.ds`.\n",
+            "\n",
+            "```ds\n",
+            "pub fn same() -> int\n",
+            "```\n",
+            "\n",
+            "#### `same`\n",
+            "\n",
+            "Member file: `nested/extra.ds`.\n",
+            "\n",
+            "```ds\n",
+            "pub fn same() -> int\n",
+            "```\n",
+        ),
+        "each entry names its member file in walk order"
+    );
+}
+
+/// A member run's paragraph break pins separately from the fold: an empty
+/// `///` line splits the run into paragraphs, the first rendered on the
+/// bullet line and later ones as an indented block, so the break stays a
+/// blank line and never folds into a double space.
+#[test]
+fn a_fixture_preserves_a_member_runs_paragraph_break() {
+    let dir = support::guarded_dir("ds-cli-doc-paragraph-");
+    let path = dir.join("member.ds");
+    fs::write(
+        &path,
+        concat!(
+            "pub trait driver {\n",
+            "  /// The first paragraph\n",
+            "  /// over two lines.\n",
+            "  ///\n",
+            "  /// The second paragraph.\n",
+            "  fn go(self) -> Self\n",
+            "}\n",
+        ),
+    )
+    .expect("the fixture writes");
+    let out = ds_doc(&[&path.to_string_lossy()]);
+    assert_eq!(
+        out,
+        concat!(
+            "## Surface\n",
+            "\n",
+            "### Traits\n",
+            "\n",
+            "#### `driver`\n",
+            "\n",
+            "```ds\n",
+            "pub trait driver { fn go(self) -> Self }\n",
+            "```\n",
+            "\n",
+            "- `go`: The first paragraph over two lines.\n",
+            "\n",
+            "  The second paragraph.\n",
+        ),
+        "a member run's paragraph break renders as a blank line"
+    );
+}
+
 /// A fixture file pins the dump's shape: the fixed family order over
 /// source order, entries sorted inside a family, the `///` doc run
 /// attached to the entry, and the private declarations out.

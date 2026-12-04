@@ -110,7 +110,7 @@ fn a_chan_payload_cycle_stages_its_fact_fire_once() {
         .chan_deposit(
             chan,
             &[Value::Ref(RefId::new(FIBER_ROOT, list))],
-            Some(hook),
+            Some(&hook),
         )
         .expect("the payload deposits");
     assert_eq!(current.rc_at(chan), Ok(2), "birth plus the list's edge");

@@ -2054,7 +2054,7 @@ pub tag box_err { payload: any_err, msg: string }
 The box's payload set: the whole failure taxonomy's union.
 
 ```ds
-pub type any_err = io_err | net_err | parse_err | utf8_err
+pub type any_err = io_err | net_err | parse_err | utf8_err | race_err
 ```
 
 ### Functions
