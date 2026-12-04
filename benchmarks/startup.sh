@@ -99,7 +99,7 @@ esac
 
 ds_bin=""
 if [ -n "${DS_BIN:-}" ]; then
-    [ -x "$DS_BIN" ] && ds_bin=$DS_BIN
+    [ -f "$DS_BIN" ] && [ -x "$DS_BIN" ] && ds_bin=$DS_BIN
 else
     for candidate in "$here/../target/release/ds.exe" "$here/../target/release/ds"; do
         if [ -x "$candidate" ]; then
@@ -109,7 +109,11 @@ else
     done
 fi
 if [ -z "$ds_bin" ]; then
-    echo "startup.sh: no ds binary (set DS_BIN or build: cargo build -p ds-cli --release)" >&2
+    if [ -n "${DS_BIN:-}" ]; then
+        echo "startup.sh: DS_BIN is not an executable file: $DS_BIN" >&2
+    else
+        echo "startup.sh: no ds binary (set DS_BIN or build: cargo build -p ds-cli --release)" >&2
+    fi
     exit 1
 fi
 
@@ -155,26 +159,92 @@ done
 
 outtmp=$(mktemp 2>/dev/null) || outtmp="/tmp/ds-startup-out.$$"
 valstmp=$(mktemp 2>/dev/null) || valstmp="/tmp/ds-startup-vals.$$"
+nstmp=$(mktemp 2>/dev/null) || nstmp="/tmp/ds-startup-ns.$$"
 warm_cache=$(mktemp -d 2>/dev/null) || warm_cache="/tmp/ds-startup-warm.$$"
 mkdir -p "$warm_cache"
-trap 'rm -f "$outtmp" "$valstmp"; rm -rf "$warm_cache"' EXIT
-trap 'exit 1' INT TERM
+
+# The timed run's child process; the signal traps end it by pid.
+child=""
+
+# Every pid below this shell, one per line. A killed wrapper does not take
+# its child with it: `timeout` forwards the signal and exits, so a parked
+# interpreter reparents out of reach of a kill aimed at the wrapper alone.
+descendants() {
+    ps -eo pid=,ppid= 2>/dev/null | awk -v root="$$" '
+        { parent[$1] = $2 }
+        END {
+            frontier[++open] = root
+            while (open > 0) {
+                pid = frontier[open--]
+                for (candidate in parent)
+                    if (parent[candidate] == pid) {
+                        print candidate
+                        frontier[++open] = candidate
+                    }
+            }
+        }'
+}
+
+# TERM, then KILL after a grace: an interpreter parked in a wait outlives
+# TERM, and the wrapper's own KILL grace applies to its timeout only.
+kill_tree() {
+    pids="$(descendants) $child"
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null
+    sleep 1
+    pids="$pids $(descendants)"
+    # shellcheck disable=SC2086
+    kill -KILL $pids 2>/dev/null
+    return 0
+}
+
+cleanup() {
+    rm -f "$outtmp" "$valstmp" "$nstmp"
+    rm -rf "$warm_cache"
+}
+
+# A trap cannot fire while the shell waits on a foreground command, so every
+# stage run rides `wait`; the trap ends the subtree and exits.
+interrupted() {
+    kill_tree
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
 
 die() {
     echo "FAIL: $*" >&2
     exit 1
 }
 
-# Runs the stage once, stdout into $outtmp; caller checks status.
+# Runs the stage once, stdout into $outtmp and stderr discarded, with the
+# elapsed nanoseconds in `elapsed_ns`. Both clocks read inside the child, so
+# the fork that makes the run killable by pid stays out of the measured
+# window.
+elapsed_ns=""
 run_stage() {
     stage=$1
-    case $stage in
-    floor) TIMEOUT "$ds_bin" --version ;;
-    # the answer switch: the fixture prints its own `result:` line and
-    # the entry's answer echoes only when it is non-unit
-    warm) DS_CACHE=$warm_cache TIMEOUT "$ds_bin" run --print-result "$sdir/trivial.ds" ;;
-    *) TIMEOUT "$ds_bin" run --no-cache --print-result "$sdir/$stage.ds" ;;
-    esac >"$outtmp" 2>/dev/null
+    (
+        t0=$(date +%s%N)
+        case $stage in
+        floor) TIMEOUT "$ds_bin" --version ;;
+        # the answer switch: the fixture prints its own `result:` line and
+        # the entry's answer echoes only when it is non-unit
+        warm) DS_CACHE=$warm_cache TIMEOUT "$ds_bin" run --print-result "$sdir/trivial.ds" ;;
+        *) TIMEOUT "$ds_bin" run --no-cache --print-result "$sdir/$stage.ds" ;;
+        esac >"$outtmp" 2>/dev/null
+        status=$?
+        t1=$(date +%s%N)
+        printf '%s\n' $((t1 - t0)) >"$nstmp"
+        exit "$status"
+    ) &
+    child=$!
+    wait "$child"
+    status=$?
+    child=""
+    elapsed_ns=$(cat "$nstmp" 2>/dev/null)
+    return "$status"
 }
 
 # Verifies the just-run stage's output line against its expectation.
@@ -220,13 +290,11 @@ for metric in $metrics; do
     : >"$valstmp"
     i=0
     while [ "$i" -lt "$runs" ]; do
-        t0=$(date +%s%N)
         run_stage "$metric"
         status=$?
-        t1=$(date +%s%N)
         [ "$status" -eq 0 ] || die "$metric: run $((i + 1)) exited $status"
         check_stage "$metric"
-        printf '%s\n' $((t1 - t0)) >>"$valstmp"
+        printf '%s\n' "$elapsed_ns" >>"$valstmp"
         i=$((i + 1))
     done
     sort -n "$valstmp" | awk -v metric="$metric" -v runs="$runs" -v json="$json" '

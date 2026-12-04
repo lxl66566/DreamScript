@@ -2,9 +2,12 @@
 # Interleaved A/B wall-clock timing for two ds binaries over the kernels.
 #   ab.sh <binA> <binB> [rounds] [kernel...]
 # Runs one kernel at a time, alternating A,B,A,B... for `rounds` per side
-# (default 10), then prints per-kernel medians and the delta. A run that
-# exits nonzero is no timing: it stays out of its side's median, its count
-# prints on stderr, and the invocation exits nonzero. One invocation
+# (default 10), then prints one row per kernel: both medians in
+# milliseconds and the signed delta. A run that exits nonzero is no
+# timing: it stays out of its side's median, its count prints on stderr,
+# and the invocation exits nonzero. A binary that is not executable, a
+# round count that is not a positive integer, and a kernel name nothing
+# matches refuse before any round runs. One invocation
 # is one sample pair set; run under an exclusive flock with the machine idle
 # (same discipline as run.sh bench). Numbers are never committed. Both
 # binaries run the cold path (`--no-cache`): neither side inherits or
@@ -48,6 +51,26 @@ binB=${2:?usage: ab.sh <binA> <binB> [rounds] [kernel...]}
 rounds=${3:-10}
 shift 3 2>/dev/null || shift $#
 
+# A binary that is not there reads as a dead side, not as a typo in the
+# invocation: name it before any round runs.
+for side in A B; do
+    eval "bin=\$bin${side}"
+    if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+        echo "ab.sh: bin$side is not an executable file: $bin" >&2
+        exit 2
+    fi
+done
+case $rounds in
+'' | *[!0-9]*)
+    echo "ab.sh: rounds must be a positive integer, got [$rounds]" >&2
+    exit 2
+    ;;
+esac
+[ "$rounds" -gt 0 ] || {
+    echo "ab.sh: rounds must be a positive integer, got [$rounds]" >&2
+    exit 2
+}
+
 selected=${*:-}
 all_kernels=$(ls "$kdir"/*.ds 2>/dev/null | sed 's|.*/||; s|\.ds$||' | sort)
 kernels=""
@@ -64,56 +87,117 @@ for name in $all_kernels; do
 done
 kernels=${kernels# }
 
+# A kernel name nothing matches is a typo, not an empty round: the header
+# alone would read as a clean A/B over zero kernels.
+if [ -z "$kernels" ]; then
+    echo "ab.sh: no kernel matches:$selected" >&2
+    echo "  kernels:$all_kernels" | tr '\n' ' ' >&2
+    echo >&2
+    exit 2
+fi
+
 # The per-side sample files live for the whole kernel loop; an
 # interrupt must not leave the `ab_A.$$`/`ab_B.$$` corpses behind.
-tmpA=""
-tmpB=""
+tmpA=$(mktemp 2>/dev/null) || tmpA="${TMPDIR:-/tmp}/ab_A.$$"
+tmpB=$(mktemp 2>/dev/null) || tmpB="${TMPDIR:-/tmp}/ab_B.$$"
+nstmp=$(mktemp 2>/dev/null) || nstmp="${TMPDIR:-/tmp}/ab_ns.$$"
+
+# The timed run's child process; the signal traps end it by pid.
+child=""
+
+# Every pid below this shell, one per line. A killed wrapper does not take
+# its child with it: `timeout` forwards the signal and exits, so a parked
+# interpreter reparents out of reach of a kill aimed at the wrapper alone.
+descendants() {
+    ps -eo pid=,ppid= 2>/dev/null | awk -v root="$$" '
+        { parent[$1] = $2 }
+        END {
+            frontier[++open] = root
+            while (open > 0) {
+                pid = frontier[open--]
+                for (candidate in parent)
+                    if (parent[candidate] == pid) {
+                        print candidate
+                        frontier[++open] = candidate
+                    }
+            }
+        }'
+}
+
+# TERM, then KILL after a grace: an interpreter parked in a wait outlives
+# TERM, and the wrapper's own KILL grace applies to its timeout only.
+kill_tree() {
+    pids="$(descendants) $child"
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null
+    sleep 1
+    pids="$pids $(descendants)"
+    # shellcheck disable=SC2086
+    kill -KILL $pids 2>/dev/null
+    return 0
+}
+
 ab_cleanup() {
-    [ -n "$tmpA" ] && rm -f "$tmpA"
-    [ -n "$tmpB" ] && rm -f "$tmpB"
+    rm -f "$tmpA" "$tmpB" "$nstmp"
+}
+
+# A trap cannot fire while the shell waits on a foreground command, so every
+# run rides `wait`; the trap ends the subtree and exits.
+interrupted() {
+    kill_tree
+    exit "$1"
 }
 trap ab_cleanup EXIT
-trap 'ab_cleanup; exit 1' INT TERM
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
 
-# Times one run into `elapsed_ms` and answers its exit status: a failed
+# Times one run into `elapsed_ns` and answers its exit status: a failed
 # run is not a sample, so the caller keeps it out of the median and counts
 # it instead. A sample file holding `FAIL` would sort as 0 and read as a
-# genuine (fast) timing.
+# genuine (fast) timing. Both clocks read inside the child, so the fork
+# that makes the run killable by pid stays out of the measured window.
+elapsed_ns=""
 times_bin() {
-    bin=$1
-    file=$2
-    t0=$(date +%s%N)
-    TIMEOUT "$bin" run --no-cache "$file" >/dev/null 2>&1
+    (
+        t0=$(date +%s%N)
+        TIMEOUT "$1" run --no-cache "$2" >/dev/null 2>&1
+        status=$?
+        t1=$(date +%s%N)
+        printf '%s\n' $((t1 - t0)) >"$nstmp"
+        exit "$status"
+    ) &
+    child=$!
+    wait "$child"
     status=$?
-    t1=$(date +%s%N)
-    elapsed_ms=$(((t1 - t0) / 1000000))
+    child=""
+    elapsed_ns=$(cat "$nstmp" 2>/dev/null)
     return "$status"
 }
 
+# The median of one integer per line on stdin, in whole nanoseconds. An
+# even count averages the middle pair, the rule startup.sh's medians use.
 median_of() {
-    # one integer per line on stdin, prints the median
-    sort -n | awk '{a[NR]=$1} END {if (NR) printf "%s", a[int((NR + 1) / 2)]}'
+    sort -n | awk '{a[NR] = $1} END {if (NR) printf "%d", (NR % 2) ? a[(NR + 1) / 2] : (a[NR / 2] + a[NR / 2 + 1]) / 2}'
 }
 
 failed_kernels=0
+printf '# ab: A=%s B=%s rounds=%s\n' "$binA" "$binB" "$rounds"
 printf '%-12s %10s %10s %8s\n' KERNEL A_MS B_MS DELTA
 for name in $kernels; do
     file="$kdir/$name.ds"
-    : >"${TMPDIR:-/tmp}/ab_A.$$" 2>/dev/null || : >/tmp/ab_A.$$
-    tmpA=$(ls "${TMPDIR:-/tmp}/ab_A.$$" 2>/dev/null || printf '/tmp/ab_A.%s' "$$")
-    : >"${TMPDIR:-/tmp}/ab_B.$$" 2>/dev/null || : >/tmp/ab_B.$$
-    tmpB=$(ls "${TMPDIR:-/tmp}/ab_B.$$" 2>/dev/null || printf '/tmp/ab_B.%s' "$$")
+    : >"$tmpA"
+    : >"$tmpB"
     failA=0
     failB=0
     r=0
     while [ "$r" -lt "$rounds" ]; do
         if times_bin "$binA" "$file"; then
-            printf '%s\n' "$elapsed_ms" >>"$tmpA"
+            printf '%s\n' "$elapsed_ns" >>"$tmpA"
         else
             failA=$((failA + 1))
         fi
         if times_bin "$binB" "$file"; then
-            printf '%s\n' "$elapsed_ms" >>"$tmpB"
+            printf '%s\n' "$elapsed_ns" >>"$tmpB"
         else
             failB=$((failB + 1))
         fi
@@ -126,13 +210,21 @@ for name in $kernels; do
     fi
     ma=$(median_of <"$tmpA")
     mb=$(median_of <"$tmpB")
+    a_ms=-
+    b_ms=-
+    [ -n "$ma" ] && a_ms=$(awk -v ns="$ma" 'BEGIN {printf "%.3f", ns / 1e6}')
+    [ -n "$mb" ] && b_ms=$(awk -v ns="$mb" 'BEGIN {printf "%.3f", ns / 1e6}')
     if [ -z "$ma" ] || [ -z "$mb" ]; then
-        printf '%-12s %10s %10s %8s\n' "$name" "${ma:--}" "${mb:--}" RUNFAIL
+        printf '%-12s %10s %10s %8s\n' "$name" "$a_ms" "$b_ms" RUNFAIL
     else
-        delta=$((100 * (mb - ma) / ma))
-        printf '%-12s %10s %10s %7s%%\n' "$name" "$ma" "$mb" "$delta"
+        # whole-millisecond samples truncate a 4.4-vs-3.6 pair into a
+        # 0% delta, and a zero baseline would divide it away
+        delta=$(awk -v a="$ma" -v b="$mb" 'BEGIN {
+            if (a > 0) printf "%+.1f%%", 100 * (b - a) / a
+            else printf "-"
+        }')
+        printf '%-12s %10s %10s %8s\n' "$name" "$a_ms" "$b_ms" "$delta"
     fi
-    rm -f "$tmpA" "$tmpB"
 done
 
 # A silently green run over a side that never answered would read as a

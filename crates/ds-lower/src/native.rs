@@ -320,6 +320,20 @@ mod tests {
         }
     }
 
+    /// The family's own name, and the enumeration's totality pin: a `FailureClasses` variant
+    /// added without naming it here fails to compile, so the distinctness test below cannot keep
+    /// skipping a family the way its hand list skipped the string recv's net+utf8 set.
+    fn family_name(family: FailureClasses) -> &'static str {
+        match family {
+            FailureClasses::Io => "io",
+            FailureClasses::Net => "net",
+            FailureClasses::Parse => "parse",
+            FailureClasses::Utf8 => "utf8",
+            FailureClasses::TimedOut => "timed out",
+            FailureClasses::NetUtf8 => "net utf8",
+        }
+    }
+
     /// Every failure family spells its classes once: the tags are the abi's discriminants, the
     /// names the ambient members, and no tag repeats within a family.
     #[test]
@@ -330,16 +344,18 @@ mod tests {
             FailureClasses::Parse,
             FailureClasses::Utf8,
             FailureClasses::TimedOut,
+            FailureClasses::NetUtf8,
         ] {
+            let named = family_name(family);
             let spelling = failure_spelling(family);
-            assert!(!spelling.classes.is_empty(), "{family:?} names its classes");
+            assert!(!spelling.classes.is_empty(), "{named} names its classes");
             for (at, (tag, name)) in spelling.classes.iter().enumerate() {
-                assert!(!name.is_empty(), "a class carries its member name");
+                assert!(!name.is_empty(), "a {named} class carries its member name");
                 assert!(
                     spelling.classes[at + 1..]
                         .iter()
                         .all(|(other, _)| other != tag),
-                    "{name} names its tag once"
+                    "{name} names its {named} tag once"
                 );
             }
         }

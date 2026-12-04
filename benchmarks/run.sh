@@ -47,7 +47,7 @@ fi
 # (release/ds.exe on Windows, release/ds elsewhere).
 ds_bin=""
 if [ -n "${DS_BIN:-}" ]; then
-    [ -x "$DS_BIN" ] && ds_bin=$DS_BIN
+    [ -f "$DS_BIN" ] && [ -x "$DS_BIN" ] && ds_bin=$DS_BIN
 else
     for candidate in "$here/../target/release/ds.exe" "$here/../target/release/ds"; do
         if [ -x "$candidate" ]; then
@@ -127,7 +127,63 @@ c_cleanup() {
     [ -n "$cdir" ] && rmdir "$cdir" 2>/dev/null
     return 0
 }
-trap c_cleanup EXIT
+
+# ---- cleanup -----------------------------------------------------------------
+
+# The check log and the elapsed-time stamp the timed child writes; one pair
+# per invocation, truncated per run.
+log=$(mktemp 2>/dev/null) || log="${TMPDIR:-/tmp}/ds-run-log.$$"
+nstmp=$(mktemp 2>/dev/null) || nstmp="${TMPDIR:-/tmp}/ds-run-ns.$$"
+
+# The timed run's child process; the signal traps end it by pid.
+child=""
+
+# Every pid below this shell, one per line. A killed wrapper does not take
+# its child with it: `timeout` forwards the signal and exits, so a parked
+# interpreter reparents out of reach of a kill aimed at the wrapper alone.
+descendants() {
+    ps -eo pid=,ppid= 2>/dev/null | awk -v root="$$" '
+        { parent[$1] = $2 }
+        END {
+            frontier[++open] = root
+            while (open > 0) {
+                pid = frontier[open--]
+                for (candidate in parent)
+                    if (parent[candidate] == pid) {
+                        print candidate
+                        frontier[++open] = candidate
+                    }
+            }
+        }'
+}
+
+# TERM, then KILL after a grace: an interpreter parked in a wait outlives
+# TERM, and the wrapper's own KILL grace applies to its timeout only.
+kill_tree() {
+    pids="$(descendants) $child"
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null
+    sleep 1
+    pids="$pids $(descendants)"
+    # shellcheck disable=SC2086
+    kill -KILL $pids 2>/dev/null
+    return 0
+}
+
+cleanup() {
+    c_cleanup
+    rm -f "$log" "$nstmp"
+}
+
+# A trap cannot fire while the shell waits on a foreground command, so every
+# interpreter run rides `wait`; the trap ends the subtree and exits.
+interrupted() {
+    kill_tree
+    exit "$1"
+}
+trap cleanup EXIT
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
 
 # Runs one interpreter on one kernel file; kernel stdout flows through.
 run_kernel() {
@@ -154,6 +210,28 @@ kernel_file() {
     node) printf '%s/%s.mjs' "$kdir" "$1" ;;
     c) printf '%s/%s%s' "$cdir" "$1" "$cexe" ;;
     esac
+}
+
+# Runs one interpreter on one kernel file with stdout and stderr into $3 and
+# the elapsed nanoseconds into `elapsed_ns`. Both clocks read inside the
+# child, so the fork that makes the run killable by pid stays out of the
+# measured window.
+elapsed_ns=""
+run_timed() {
+    (
+        t0=$(date +%s%N)
+        run_kernel "$1" "$2" >"$3" 2>&1
+        status=$?
+        t1=$(date +%s%N)
+        printf '%s\n' $((t1 - t0)) >"$nstmp"
+        exit "$status"
+    ) &
+    child=$!
+    wait "$child"
+    status=$?
+    child=""
+    elapsed_ns=$(cat "$nstmp" 2>/dev/null)
+    return "$status"
 }
 
 # ---- arguments ---------------------------------------------------------------
@@ -215,7 +293,11 @@ fi
 # silent SKIP here would leave every ds kernel unmeasured with the run
 # still green.
 if [ -z "$ds_bin" ]; then
-    echo "run.sh: no ds binary (set DS_BIN or build: cargo build -p ds-cli --release)" >&2
+    if [ -n "${DS_BIN:-}" ]; then
+        echo "run.sh: DS_BIN is not an executable file: $DS_BIN" >&2
+    else
+        echo "run.sh: no ds binary (set DS_BIN or build: cargo build -p ds-cli --release)" >&2
+    fi
     exit 1
 fi
 
@@ -247,14 +329,13 @@ if [ "$mode" = check ]; then
                 continue
             fi
             # The kernel's own exit status survives the filter pipeline
-            # only through a temp file: `$?` after a pipe is the last
-            # stage's, so a crashing interpreter with a `result:` line on
-            # stdout would read green through sed | grep | tail.
-            log=$(mktemp)
-            run_kernel "$interp" "$file" >"$log" 2>&1
+            # only through a file: `$?` after a pipe is the last stage's,
+            # so a crashing interpreter with a `result:` line on stdout
+            # would read green through sed | grep | tail.
+            : >"$log"
+            run_timed "$interp" "$file" "$log"
             status=$?
             out=$(sed 's/\r$//' "$log" | grep '^result:' | tail -n 1)
-            rm -f "$log"
             if [ "$status" -ne 0 ]; then
                 echo "FAIL $name $interp: interpreter exited $status"
                 failures=$((failures + 1))
@@ -309,6 +390,7 @@ if [ "$json" = 1 ]; then
 else
     printf '%-12s %-8s %10s\n' KERNEL INTERP MS
 fi
+failures=0
 for name in $kernels; do
     for interp in ds c python lua node; do
         eval "bin=\$${interp}_bin"
@@ -322,6 +404,7 @@ for name in $kernels; do
         fi
         file=$(kernel_file "$name" "$interp")
         if [ "$interp" = c ] && ! compile_c "$name"; then
+            failures=$((failures + 1))
             if [ "$json" = 1 ]; then
                 printf '{"kernel":"%s","interp":"c","compile_failed":true}\n' "$name"
             else
@@ -329,20 +412,26 @@ for name in $kernels; do
             fi
             continue
         fi
-        t0=$(date +%s%N)
-        run_kernel "$interp" "$file" >/dev/null 2>&1
+        run_timed "$interp" "$file" /dev/null
         status=$?
-        t1=$(date +%s%N)
         if [ "$status" -ne 0 ]; then
+            failures=$((failures + 1))
             if [ "$json" = 1 ]; then
                 printf '{"kernel":"%s","interp":"%s","exit":%d}\n' "$name" "$interp" "$status"
             else
                 printf '%-12s %-8s %10s\n' "$name" "$interp" "FAIL($status)"
             fi
         elif [ "$json" = 1 ]; then
-            printf '{"kernel":"%s","interp":"%s","ms":%d}\n' "$name" "$interp" $(((t1 - t0) / 1000000))
+            printf '{"kernel":"%s","interp":"%s","ms":%d}\n' "$name" "$interp" $((elapsed_ns / 1000000))
         else
-            printf '%-12s %-8s %10d\n' "$name" "$interp" $(((t1 - t0) / 1000000))
+            printf '%-12s %-8s %10d\n' "$name" "$interp" $((elapsed_ns / 1000000))
         fi
     done
 done
+# A failed cell is no timing: the row names it, and the invocation carries
+# the failure like `check` does, so a saved campaign cannot read green off a
+# run that died.
+if [ "$failures" -gt 0 ]; then
+    echo "bench: $failures failed cell(s)" >&2
+    exit 1
+fi

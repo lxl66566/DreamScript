@@ -13,18 +13,17 @@ impl FnLower<'_, '_, '_> {
                 // a comptime parameter binds only inside the evaluator's
                 // slice: the fenced run stages one reflection-index Tag
                 // word per parameter and the body reads it like any
-                // borrowed word. The runtime module never plans a comptime
-                // function (its calls embed their answers), so this arm
-                // refusing at the runtime seam means a comptime parameter
-                // reached a surface the round does not lower — an impl or
-                // trait member, the checker's refusal class.
+                // borrowed word. The plan split keeps every comptime
+                // function out of the runtime module (the checker admits
+                // the mode on a free-fn declaration alone and the runtime
+                // planning skips those bodies, their call sites embedding
+                // the evaluator's answers), so a comptime parameter here
+                // is that split's own breach, never a source construct.
                 ParamMode::Comptime(_) if matches!(self.comptime, ComptimeRun::Slice) => {},
                 ParamMode::Comptime(_) => {
-                    return Err(LowerError::unsupported(
-                        param.span,
-                        "a comptime parameter",
-                        "a comptime parameter is a free-fn surface; the evaluator compiles the \
-                         free fn's body, so spell the member without one",
+                    return Err(LowerError::internal(
+                        "a comptime parameter reached the runtime module's binder; the plan split \
+                         keeps comptime functions out of it",
                     ));
                 },
                 _ => {},

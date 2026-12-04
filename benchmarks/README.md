@@ -32,7 +32,11 @@ benchmarks/run.sh check                  # all kernels, all available interprete
 benchmarks/run.sh bench                  # wall-clock table, one run per kernel per interpreter
 benchmarks/run.sh bench --json           # one JSON object per row, meta line first
 benchmarks/startup.sh bench              # cold-start medians; --json and -n runs likewise
+benchmarks/ab.sh <binA> <binB> [rounds]  # interleaved wall-clock A/B of two ds binaries
+benchmarks/selftest.sh                   # the harnesses' own arguments, failure, and interrupt cases
 ```
+
+A run that exits nonzero is no timing: `bench` prints its row as `FAIL(<exit>)` and the invocation exits nonzero, as `check` does; `ab.sh` keeps a failed run out of its side's median, names the count per side on stderr, and fails the same way. `ab.sh` prints one row per kernel with both medians in milliseconds and the signed delta, and refuses a round count or a kernel name no kernel matches instead of printing an empty table.
 
 Arguments after the mode filter kernels (`run.sh bench fib strings`). The ds binary is found at `../target/release/ds` or through `DS_BIN`; a missing ds fails the run, missing peers print `SKIP`. Every interpreter invocation runs under a 600 s timeout, and the bench needs GNU `date` (`%s%N` nanoseconds). Bench numbers are meaningful only under the repo's exclusive `flock` with the machine otherwise idle; one invocation is one sample, repeat for stability. The JSON meta line carries the interpreter versions, so a saved file needs no side notes.
 
