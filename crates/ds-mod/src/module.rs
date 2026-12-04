@@ -403,8 +403,8 @@ pub(crate) const fn slot_tag(slot: SlotType) -> u8 {
 /// the tag no [`SlotType`] spells (`slot_tag`'s I32 byte, a kind the
 /// bound return never legally held), the scalar words their own
 /// [`slot_tag`] bytes — so an artifact the scalar round wrote decodes
-/// unchanged over the richer vocabulary — and the pair answers the two
-/// bytes past every slot tag.
+/// unchanged over the richer vocabulary — and the pair and wide
+/// envelopes answer the bytes past every slot tag.
 pub(crate) const fn bound_ret_tag(ret: BoundRet) -> u8 {
     match ret {
         BoundRet::Unit => 0,
@@ -413,6 +413,7 @@ pub(crate) const fn bound_ret_tag(ret: BoundRet) -> u8 {
         BoundRet::Float => slot_tag(SlotType::F64),
         BoundRet::Str => PAIR_STR_TAG,
         BoundRet::Bytes => PAIR_BYTES_TAG,
+        BoundRet::Wide => WIDE_TAG,
     }
 }
 
@@ -423,6 +424,12 @@ const PAIR_STR_TAG: u8 = 8;
 /// The `bytes` return's compact byte, beside the string one.
 const PAIR_BYTES_TAG: u8 = 9;
 
+/// The two-GP-word envelope's compact byte, beside the pair ones.
+/// Additive inside the payload version, the constants-pool precedent: a
+/// reader that predates it rejects the unknown byte as malformed, never
+/// misreads it, so no format bump rides.
+const WIDE_TAG: u8 = 10;
+
 /// Parses a bound return's compact byte; `None` for unknown tags.
 pub(crate) const fn bound_ret_from_tag(tag: u8) -> Option<BoundRet> {
     match tag {
@@ -432,6 +439,7 @@ pub(crate) const fn bound_ret_from_tag(tag: u8) -> Option<BoundRet> {
         3 => Some(BoundRet::Bool),
         PAIR_STR_TAG => Some(BoundRet::Str),
         PAIR_BYTES_TAG => Some(BoundRet::Bytes),
+        WIDE_TAG => Some(BoundRet::Wide),
         _ => None,
     }
 }

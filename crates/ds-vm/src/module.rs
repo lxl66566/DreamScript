@@ -194,6 +194,7 @@ fn content_hash(layout: &ds_abi::FrameLayout, code: &[u32], pool: &[Const]) -> u
                     BoundRet::Bool => 3,
                     BoundRet::Str => 4,
                     BoundRet::Bytes => 5,
+                    BoundRet::Wide => 6,
                 });
             },
         }

@@ -3,13 +3,14 @@
 //! symbol tables the lowering validates against — with every out-of-slice
 //! shape refusing at the seam and naming it: a missing artifact entry,
 //! a symbol the library does not export, and every signature outside the
-//! marshaling slice (wider aggregate parameters, a wider aggregate
-//! return, generics, an inferred parameter). The clean shapes — the
-//! scalar words, a string or bytes parameter's pair, a string or bytes
-//! return's answered pair, a unit return's absent word, an opaque handle
-//! and the nominal struct wrapping one — lower to the pool constant the
-//! VM's bound tier dispatches, the C-word arity riding past the fast-path
-//! envelope through libffi's CIF path.
+//! marshaling slice (an aggregate past the two-eightbyte envelope, a
+//! wider aggregate return, generics, an inferred parameter). The clean
+//! shapes — the scalar words, a string or bytes parameter's pair, a
+//! string or bytes return's answered pair, a unit return's absent word,
+//! an opaque handle and the nominal structs whose fields are all GP
+//! words within the envelope — lower to the pool constant the VM's bound
+//! tier dispatches, the C-word arity riding past the fast-path envelope
+//! through libffi's CIF path.
 
 use std::sync::Arc;
 
@@ -323,7 +324,7 @@ fn an_aggregate_return_refuses() {
     refusal(
         source,
         &[("math", MATH_SYMBOLS)],
-        "a wider aggregate return is the ownership round's own",
+        "hidden-return-pointer tier's own",
     );
 }
 
@@ -498,35 +499,228 @@ fn a_moved_handle_wrapping_aggregate_parameter_lowers() {
     );
 }
 
-/// A wider aggregate stays outside the slice: the one-word envelope is
-/// what the handle encoding serves, so a second field refuses at the
-/// same seam.
+/// A wider aggregate whose fields are all GP words crosses positionally:
+/// the handle field's key word and the scalar field's word stage as two
+/// GP entries, the field's own claim riding its staged position — the
+/// handle at the span base spends at its own word, and the scalar
+/// carries nothing.
 #[test]
-fn a_wider_aggregate_parameter_refuses() {
+fn a_wider_gp_aggregate_parameter_lowers() {
     let source = format!(
         "{HANDLE_PRELUDE}struct wide {{ h: handle, extra: int }}\nextern \"math\" fn ds_clamp () \
-         -> handle\nextern \"math\" fn ds_add (w: wide) -> int\n\nfn main () -> int {{\nconst h = \
-         ds_clamp()\nconst w = wide {{ h: h, extra: 1 }}\nds_add(w)\n}}\n"
+         -> handle\nextern \"math\" fn ds_add (w: wide, right: int) -> int\n\nfn main () -> int \
+         {{\nconst h = ds_clamp()\nconst w = wide {{ h: h, extra: 1 }}\nconst v = ds_add(w, \
+         1)\nv\n}}\n"
     );
-    refusal(
-        &source,
-        &[("math", MATH_SYMBOLS)],
-        "wider aggregate marshaling is the ownership round's own",
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the wide aggregate's two GP field words stage positionally into the call"
     );
 }
 
-/// A wider aggregate return refuses at the same seam: a second word has
-/// no return encoding the marshaling slice spells.
+/// The wider aggregate's consuming parameter lowers at the same seam:
+/// the staged claim spends at the handle field's own word offset, the
+/// foreign side owning the close.
 #[test]
-fn a_wider_aggregate_return_refuses() {
+fn a_moved_wider_gp_aggregate_parameter_lowers() {
+    let source = format!(
+        "{HANDLE_PRELUDE}struct wide {{ h: handle, extra: int }}\nextern \"math\" fn ds_clamp () \
+         -> handle\nextern \"math\" fn ds_add (move w: wide) -> int\n\nfn main () -> int \
+         {{\nconst h = ds_clamp()\nconst w = wide {{ h: h, extra: 1 }}\nconst v = \
+         ds_add(w)\nv\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the consumed wide aggregate stages its field words, the claim at its own anchor"
+    );
+}
+
+/// The all-scalar case crosses at the same seam: a nominal struct whose
+/// fields are plain `int` words stages them positionally with no claim
+/// story at all.
+#[test]
+fn an_all_scalar_aggregate_parameter_lowers() {
+    let source = concat!(
+        "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
+        "struct pt { x: int, y: int }\n",
+        "extern \"math\" fn ds_add (p: pt, right: int) -> int\n",
+        "\n",
+        "fn main() -> int {\n",
+        "const p = pt { x: 1, y: 2 }\n",
+        "ds_add(p, 3)\n",
+        "}\n",
+    );
+    let lowered = lower_probe(source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Int,
+                }),
+        "the all-scalar aggregate's two words stage positionally into the call"
+    );
+}
+
+/// An aggregate past the two-eightbyte envelope stays outside the slice:
+/// a third GP word rides the C memory-class tier, refused this round at
+/// the same seam.
+#[test]
+fn an_aggregate_past_the_envelope_parameter_refuses() {
+    let source = concat!(
+        "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
+        "struct triple { a: int, b: int, c: int }\n",
+        "extern \"math\" fn ds_add (t: triple) -> int\n",
+        "\n",
+        "fn main() -> int {\n",
+        "const t = triple { a: 1, b: 2, c: 3 }\n",
+        "ds_add(t)\n",
+        "}\n",
+    );
+    refusal(
+        source,
+        &[("math", MATH_SYMBOLS)],
+        "past the two-eightbyte envelope",
+    );
+}
+
+/// A wider aggregate's return rides the wide encoding: the two GP field
+/// words answer in the envelope's register pair, the pool constant
+/// spelling the return `Wide` and the field claims landing on the
+/// receiving span (the handle field's claim its own word's).
+#[test]
+fn a_wider_gp_aggregate_return_lowers_to_the_wide_word() {
     let source = format!(
         "{HANDLE_PRELUDE}struct wide {{ h: handle, extra: int }}\nextern \"math\" fn ds_add () -> \
-         wide\n\nfn main () -> wide {{\nds_add()\n}}\n"
+         wide\n\nfn main () {{\nconst w = ds_add()\n}}\n"
+    );
+    let lowered = lower_probe(&source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Wide,
+                }),
+        "the wide aggregate's two field words ride the pool constant's wide spelling"
+    );
+}
+
+/// The all-scalar case answers at the same seam: a nominal struct of two
+/// plain `int` fields returns over the wide encoding with no claim story
+/// at all.
+#[test]
+fn an_all_scalar_aggregate_return_lowers_to_the_wide_word() {
+    let source = concat!(
+        "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
+        "struct pt { x: int, y: int }\n",
+        "extern \"math\" fn ds_add () -> pt\n",
+        "\n",
+        "fn main () {\n",
+        "const p = ds_add()\n",
+        "}\n",
+    );
+    let lowered = lower_probe(source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    assert!(
+        lowered
+            .module()
+            .functions()
+            .iter()
+            .flat_map(|function| function.constants().iter())
+            .any(|constant| *constant
+                == Constant::Bound {
+                    module: "math".to_owned(),
+                    index: 0,
+                    ret: BoundRet::Wide,
+                }),
+        "the all-scalar aggregate's return rides the wide spelling"
+    );
+}
+
+/// A return past the two-eightbyte envelope refuses: a third GP word
+/// rides the C hidden-return-pointer tier, refused this round at the
+/// same seam.
+#[test]
+fn an_aggregate_past_the_envelope_return_refuses() {
+    let source = concat!(
+        "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
+        "struct triple { a: int, b: int, c: int }\n",
+        "extern \"math\" fn ds_add () -> triple\n",
+        "\n",
+        "fn main () -> triple {\n",
+        "ds_add()\n",
+        "}\n",
+    );
+    refusal(
+        source,
+        &[("math", MATH_SYMBOLS)],
+        "hidden-return-pointer tier's own",
+    );
+}
+
+/// A union parameter refuses permanently: the C ABI spells no
+/// cross-language tag convention, so the bodied-wrapper idiom (a bodied
+/// fn wrapping the plain extern, owning the tag and the guarded claim)
+/// is the supported composition — the refusal names the ruling, never a
+/// round that might land it.
+#[test]
+fn a_union_parameter_refuses_permanently() {
+    let source = format!(
+        "{HANDLE_PRELUDE}tag io_err\nextern \"math\" fn ds_clamp () -> handle\nextern \"math\" fn \
+         ds_add (h: handle | io_err, right: int) -> int\n\nfn main () -> int {{\nconst h = \
+         ds_clamp()\nds_add(h, 1)\n}}\n"
     );
     refusal(
         &source,
         &[("math", MATH_SYMBOLS)],
-        "a wider aggregate return is the ownership round's own",
+        "a union parameter refuses permanently",
+    );
+}
+
+/// A union return (the `?` containment included) refuses permanently at
+/// the same seam, naming the ruling and the demand-gated reopen path.
+#[test]
+fn a_union_return_refuses_permanently() {
+    let source = format!(
+        "{HANDLE_PRELUDE}extern \"math\" fn ds_add (left: int) -> handle?\n\nfn main () {{\nconst \
+         u = ds_add(1)\n}}\n"
+    );
+    refusal(
+        &source,
+        &[("math", MATH_SYMBOLS)],
+        "a union return refuses permanently",
     );
 }
 
@@ -544,7 +738,7 @@ fn a_generic_signature_refuses() {
     refusal(
         source,
         &[("math", MATH_SYMBOLS)],
-        "no generic body; the signature must be monomorphic",
+        "a C symbol has no generic body, permanently",
     );
 }
 

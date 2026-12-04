@@ -26,8 +26,11 @@
 //! one `int` key and the wire shape carries no handle-ness. A nominal
 //! struct whose only field is such a handle spans that same key word, so
 //! it crosses under the identical encoding and the field's claim is the
-//! value's. The owning side is the declaration's contract — the
-//! interpreter binding that returns or borrows the value closes the
+//! value's; a struct whose fields are all GP words within the
+//! two-eightbyte envelope stages them positionally under the same
+//! per-word encodings, its wide return reading the envelope's register
+//! pair ([`Ret::Wide`]). The owning side is the declaration's contract —
+//! the interpreter binding that returns or borrows the value closes the
 //! resource through the value's `deinit`, once.
 //!
 //! The language-side consumption runs over this face: the lowering
@@ -99,6 +102,10 @@ pub enum Ret {
     Str,
     /// The callee's (pointer, length) GP pair over a byte buffer.
     Bytes,
+    /// The two GP words a C struct of two INTEGER eightbytes answers in,
+    /// the envelope's register pair: a nominal aggregate's field words,
+    /// in declaration order.
+    Wide,
 }
 
 /// One marshaled extern signature: the parameter encodings in call
@@ -144,6 +151,8 @@ pub enum Answer {
     Str(String),
     /// The callee's byte answer, copied out of its buffer.
     Bytes(Vec<u8>),
+    /// The callee's two GP field words, in register order.
+    Wide([i64; 2]),
 }
 
 /// Why a marshaled call refused: the libffi interface refused to
@@ -231,6 +240,16 @@ impl Pair {
         let bytes = self.copy_out()?;
         let text = String::from_utf8(bytes).map_err(|_| MarshalError::Text)?;
         Ok(Answer::Str(text))
+    }
+
+    /// The pair as the wide return's two raw GP words, in register
+    /// order: the same struct return the pair encodings read, its fields
+    /// bit-cast back to the signed words the aggregate's fields stage
+    /// as. No pointer or length contract applies — the words are the
+    /// answer's own field values.
+    #[allow(clippy::cast_possible_wrap)]
+    fn words(self) -> Answer {
+        Answer::Wide([self.ptr as i64, self.len as i64])
     }
 }
 
@@ -335,6 +354,7 @@ impl Symbol {
             Ret::Bytes => Ok(Answer::Bytes(
                 dispatch!(self, &words, mask, Pair).copy_out()?,
             )),
+            Ret::Wide => Ok(dispatch!(self, &words, mask, Pair).words()),
         }
     }
 
@@ -399,8 +419,9 @@ impl Symbol {
             Ret::Bool => Type::u8(),
             Ret::Float => Type::f64(),
             // the pair's struct lays its fields out first: libffi's CIF
-            // prep reads the size and alignment `struct_offsets` computes
-            Ret::Str | Ret::Bytes => {
+            // prep reads the size and alignment `struct_offsets` computes;
+            // the wide return reads the same two-GP-word struct
+            Ret::Str | Ret::Bytes | Ret::Wide => {
                 let mut pair = Type::structure([Type::i64(), Type::i64()]);
                 pair.struct_offsets(ffi_abi_FFI_DEFAULT_ABI)
                     .map_err(|_| MarshalError::Prep)?;
@@ -431,6 +452,7 @@ impl Symbol {
             Ret::Bytes => Ok(Answer::Bytes(
                 unsafe { cif.call::<Pair>(code, &cif_args) }.copy_out()?,
             )),
+            Ret::Wide => Ok(unsafe { cif.call::<Pair>(code, &cif_args) }.words()),
         }
     }
 }

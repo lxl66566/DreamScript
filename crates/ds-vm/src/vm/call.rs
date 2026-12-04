@@ -436,31 +436,46 @@ pub(super) fn check_native_call_site(
     check_native_overlay(area, nf)
 }
 
-/// The pre-invocation width check for a bound extern's CALL: the
-/// staged words and the one overlay word every answer takes (a scalar
-/// word, or the reference word a `string`/`bytes` answer boxes into) must
-/// fit the caller's staging area — the same discipline
-/// [`check_native_call_site`] applies, checked before the foreign call
-/// runs so a world-effect side effect never happens only for the trap.
-pub(super) fn check_bound_call_site(caller: &FrameLayout, staged: usize) -> Result<(), Trap> {
+/// The overlay words a bound extern's return takes: one (a scalar word,
+/// the reference word a `string`/`bytes` answer boxes into, the absent
+/// word a unit return rides), or the wide envelope's two field words.
+fn bound_answer_words(ret: BoundRet) -> usize {
+    match ret {
+        BoundRet::Wide => 2,
+        _ => 1,
+    }
+}
+
+/// The pre-invocation width check for a bound extern's CALL: the staged
+/// words and the answer's overlay words must fit the caller's staging
+/// area — the same discipline [`check_native_call_site`] applies,
+/// checked before the foreign call runs so a world-effect side effect
+/// never happens only for the trap.
+pub(super) fn check_bound_call_site(
+    caller: &FrameLayout,
+    staged: usize,
+    answer: usize,
+) -> Result<(), Trap> {
     let area = caller.arg_area_len();
-    if staged.max(1) > area {
+    let needed = staged.max(answer).max(1);
+    if needed > area {
         return Err(Trap::CallLayout(SlideError::StagingTooSmall {
             available: area,
-            needed: staged.max(1),
+            needed,
         }));
     }
     Ok(())
 }
 
-/// The pre-invocation width check for a bound extern's CALLT: the one
-/// answer word lands on the ORIGINAL caller's area (the tail frame's
+/// The pre-invocation width check for a bound extern's CALLT: the
+/// answer's words land on the ORIGINAL caller's area (the tail frame's
 /// slot 0 aliases it), so the frame below supplies the area — the same
 /// rule [`check_native_overlay`] applies to a native's `result_words`.
-pub(super) fn check_bound_overlay(area: usize) -> Result<(), Trap> {
-    if area < 1 {
+pub(super) fn check_bound_overlay(area: usize, ret: BoundRet) -> Result<(), Trap> {
+    let span = bound_answer_words(ret);
+    if area < span {
         return Err(Trap::RetSpanTooWide {
-            span: 1,
+            span: u16::try_from(span).expect("answer widths fit u16"),
             caller_area: u16::try_from(area).expect("argument areas fit u16"),
         });
     }
@@ -481,7 +496,8 @@ pub(super) fn check_bound_overlay(area: usize) -> Result<(), Trap> {
 /// frame's claim (the pair's bytes were copied out of the callee's buffer
 /// at the copy-out, which runs after the foreign frame returned, so the
 /// callee's allocation never crosses into the heap and the answer is
-/// nobody else's). A blocking
+/// nobody else's), and the wide envelope's two field words riding the
+/// call's whole result span. A blocking
 /// call pins the calling fiber for its whole duration — no preemption
 /// point exists inside the C call — and a foreign abort kills the process
 /// (panic=abort, the VM never unwinding through a foreign frame).
@@ -495,9 +511,9 @@ pub(super) fn invoke_bound(
     stack: &mut Segment,
     caller: &FrameLayout,
     fp: usize,
-) -> Result<Value, Trap> {
+) -> Result<NativeResult, Trap> {
     let body_len = caller.body_len();
-    check_bound_call_site(caller, staged)?;
+    check_bound_call_site(caller, staged, bound_answer_words(ret))?;
     let start = caller.arg_area().start;
     let mut inline = [Value::I64(0); INLINE_WORDS];
     let mut heap = Vec::new();
@@ -607,6 +623,14 @@ pub(super) fn invoke_bound(
             },
         })?;
     // the marshaled borrows end with the call: the pair answer's fresh
-    // object is the only thing left to allocate
-    Ok(crate::bound::answer_value(heaps, answer, ret))
+    // object is the only thing left to allocate; the wide envelope's
+    // field words land on the call's whole result span instead
+    match (answer, ret) {
+        (ds_ffi::Answer::Wide(words), BoundRet::Wide) => Ok(NativeResult::Total {
+            words: words.map(Value::I64).into(),
+        }),
+        (answer, ret) => Ok(NativeResult::Word(crate::bound::answer_value(
+            heaps, answer, ret,
+        ))),
+    }
 }

@@ -147,6 +147,10 @@ pub enum BoundRet {
     /// into the interpreter's heap at the copy-out, after the foreign
     /// frame returned.
     Bytes,
+    /// The two GP words a nominal aggregate's crossing answers in — a C
+    /// struct of two INTEGER eightbytes riding the envelope's register
+    /// pair, the field words in declaration order.
+    Wide,
 }
 
 /// How a generic dispatch's staged real words map onto the table entry's

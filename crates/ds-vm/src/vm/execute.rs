@@ -1766,7 +1766,7 @@ impl Vm {
                                     &mut self.claims,
                                     self.ctx_live,
                                 );
-                                let value = invoke_bound(
+                                let result = invoke_bound(
                                     &mut heaps,
                                     &module,
                                     index,
@@ -1777,13 +1777,8 @@ impl Vm {
                                     fp,
                                 )
                                 .map_err(|e| (e, pc))?;
-                                overlay_native(
-                                    NativeResult::Word(value),
-                                    &mut self.stack,
-                                    &f.layout,
-                                    fp,
-                                )
-                                .map_err(|e| (e, pc))?;
+                                overlay_native(result, &mut self.stack, &f.layout, fp)
+                                    .map_err(|e| (e, pc))?;
                                 pc.0 += 1;
                             },
                         }
@@ -1997,12 +1992,13 @@ impl Vm {
                             },
                             // A bound artifact's C symbol tail-calls in
                             // place: the blocking call pins the fiber
-                            // for its whole duration, and the one scalar
-                            // word answers exactly a native word result's
-                            // tail ride
+                            // for its whole duration, and the answer's
+                            // word span (a scalar word, or the wide
+                            // envelope's field pair) rides exactly a
+                            // native result's tail ride
                             Resolved::Bound { module, index, ret } => {
                                 if let Some(caller_area) = self.caller_arg_area() {
-                                    check_bound_overlay(caller_area).map_err(|e| (e, pc))?;
+                                    check_bound_overlay(caller_area, ret).map_err(|e| (e, pc))?;
                                 }
                                 let mut heaps = Heaps::new(
                                     self.current,
@@ -2011,19 +2007,17 @@ impl Vm {
                                     &mut self.claims,
                                     self.ctx_live,
                                 );
-                                NativeResult::Word(
-                                    invoke_bound(
-                                        &mut heaps,
-                                        &module,
-                                        index,
-                                        ret,
-                                        usize::from(nargs),
-                                        &mut self.stack,
-                                        &f.layout,
-                                        fp,
-                                    )
-                                    .map_err(|e| (e, pc))?,
+                                invoke_bound(
+                                    &mut heaps,
+                                    &module,
+                                    index,
+                                    ret,
+                                    usize::from(nargs),
+                                    &mut self.stack,
+                                    &f.layout,
+                                    fp,
                                 )
+                                .map_err(|e| (e, pc))?
                             },
                         };
                         // a world op's would-block parks the calling

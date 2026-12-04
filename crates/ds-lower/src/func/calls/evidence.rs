@@ -1218,12 +1218,16 @@ impl FnLower<'_, '_, '_> {
     /// artifact's native module at the symbol's enumeration index. The
     /// signature must be the marshaling slice's own shape (the scalar
     /// words, a `string`/`bytes` parameter's call-scoped pair, an opaque
-    /// handle's one key word, the same pair a `string`/`bytes` return
-    /// answers, the one word an opaque handle return answers, and the
-    /// absent word a unit return rides, any C-word arity — within the
-    /// fast-path envelope the enumerated transmute serves the call, past
-    /// it libffi's CIF path does, a pair counting two words); anything
-    /// richer refuses here naming the seam, before any run starts.
+    /// handle's one key word, a nominal struct whose fields are all GP
+    /// words within the two-eightbyte envelope (its one-word shape the
+    /// scalar encoding, its two-word shape the wide return byte), the
+    /// same pair a `string`/`bytes` return answers, the one word an
+    /// opaque handle return answers, and the absent word a unit return
+    /// rides, any
+    /// C-word arity — within the fast-path envelope the enumerated
+    /// transmute serves the call, past it libffi's CIF path does, a pair
+    /// counting two words); anything richer refuses here naming the seam,
+    /// before any run starts.
     pub(in crate::func) fn bound_callee(
         &self,
         def: DefId,
@@ -1255,8 +1259,13 @@ impl FnLower<'_, '_, '_> {
             )));
         };
         if !sig.generics.is_empty() {
+            // permanent: per-shape C symbols would need a mangling
+            // convention — the entanglement the charter rejects — so the
+            // honest spelling is one monomorphic extern per shape
             return Err(refuse(
-                "a C symbol has no generic body; the signature must be monomorphic".to_owned(),
+                "a C symbol has no generic body, permanently: per-shape symbols would need a \
+                 mangling convention, and none exists to spell; declare one extern per shape"
+                    .to_owned(),
             ));
         }
         for param in &sig.params {
@@ -1276,8 +1285,11 @@ impl FnLower<'_, '_, '_> {
                 return Err(refuse(
                     "the C-ABI marshaling slice rules int, bool, float, string, and bytes \
                      parameters beside an opaque handle (a ~Copyable struct with one int field \
-                     and its deinit) or a nominal struct whose only field is such a handle; wider \
-                     aggregate marshaling is the ownership round's own"
+                     and its deinit) and beside a nominal struct whose fields are all GP words \
+                     within the two-eightbyte envelope; a union parameter refuses permanently — \
+                     the C ABI spells no cross-language tag convention, so a bodied fn wrapping \
+                     the plain extern owns the tag — and an aggregate past the two-eightbyte \
+                     envelope is the memory-class tier's own"
                         .to_owned(),
                 ));
             }
@@ -1285,19 +1297,23 @@ impl FnLower<'_, '_, '_> {
         // a unit return rides the absent word, a scalar return its own
         // word, a `string`/`bytes` return the pair the callee answers
         // (the interpreter copies it into its own heap, the callee keeping
-        // its buffer), and an opaque handle its one key word (the callee
+        // its buffer), an opaque handle its one key word (the callee
         // hands the resource over, so the receiving binding's deinit owns
-        // it); every other return names the seam
+        // it), and a GP aggregate its field words within the envelope;
+        // every other return names the seam
         if let Some(ret) = &sig.ret
             && self.bound_ret_word(ret).is_none()
         {
             return Err(refuse(
                 "the C-ABI marshaling slice answers one scalar word, a string or bytes (pointer, \
                  length) pair, an opaque handle (a ~Copyable struct with one int field and its \
-                 deinit) or a nominal struct whose only field is such a handle, or none (a unit \
-                 return rides the absent word); a wider aggregate return is the ownership round's \
-                 own"
-                .to_owned(),
+                 deinit), a nominal struct whose fields are all GP words within the two-eightbyte \
+                 envelope, or none (a unit return rides the absent word); a union return refuses \
+                 permanently — the C ABI spells no cross-language tag convention, so a bodied fn \
+                 wrapping the plain extern owns the tag (the reserved-sentinel t? return is the \
+                 only reopen path, demand-gated) — and an aggregate past the two-eightbyte \
+                 envelope is the hidden-return-pointer tier's own"
+                    .to_owned(),
             ));
         }
         Ok(Callee::Bound {

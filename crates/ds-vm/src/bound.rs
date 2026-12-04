@@ -135,6 +135,7 @@ pub fn marshal_ret(ret: BoundRet) -> Ret {
         BoundRet::Float => Ret::Float,
         BoundRet::Str => Ret::Str,
         BoundRet::Bytes => Ret::Bytes,
+        BoundRet::Wide => Ret::Wide,
     }
 }
 
@@ -144,7 +145,10 @@ pub fn marshal_ret(ret: BoundRet) -> Ret {
 /// the foreign frame returned, so the interpreter heap object is the
 /// answer's only owner), and the unit answer the canonical unit word (one
 /// I64 word, the `()` value's own spelling — the call site's unit-typed
-/// answer span reads exactly it).
+/// answer span reads exactly it). The wide envelope's two-word answer
+/// does not box here: the instruction writes the field words onto the
+/// call's whole result span (`NativeResult::Total`), the aggregate's
+/// shape the receiving span's own.
 #[must_use]
 pub fn answer_value(heaps: &mut Heaps<'_>, answer: Answer, ret: BoundRet) -> Value {
     match (answer, ret) {

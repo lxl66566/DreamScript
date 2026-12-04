@@ -786,7 +786,11 @@ fn the_marshaled_pair_answers_copy_into_the_interpreter_heap() {
 /// hand-off's counter reads the foreign side's close alone. The wrapped
 /// exports take and answer a one-field struct by value: a C struct of one
 /// eightbyte crosses in the same GP register as the bare key, so the
-/// aggregate's one word is the handle's.
+/// aggregate's one word is the handle's. The wide exports cross a C
+/// struct of two INTEGER eightbytes — handle field first, and the
+/// shifted twin with the handle second so a claim spent at the span base
+/// instead of the field's own word would double-close — and the scalar
+/// twin carries no handle at all.
 const HANDLE_FIXTURE_SOURCE: &str = r#"
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -838,6 +842,66 @@ pub extern "C" fn ds_use_wrapped(wrapped: Wrapped) -> i64 {
 pub extern "C" fn ds_consume_wrapped(wrapped: Wrapped) -> i64 {
     CLOSED.fetch_add(1, Ordering::SeqCst);
     wrapped.key
+}
+
+#[repr(C)]
+pub struct Wide {
+    key: i64,
+    extra: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_open_wide() -> Wide {
+    Wide { key: 2, extra: 40 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_use_wide(wide: Wide) -> i64 {
+    wide.key + wide.extra
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_consume_wide(wide: Wide) -> i64 {
+    CLOSED.fetch_add(1, Ordering::SeqCst);
+    wide.key
+}
+
+#[repr(C)]
+pub struct Pt {
+    x: i64,
+    y: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_make_pt() -> Pt {
+    Pt { x: 3, y: 4 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_use_pt(pt: Pt) -> i64 {
+    pt.x * pt.y
+}
+
+#[repr(C)]
+pub struct Shifted {
+    extra: i64,
+    key: i64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_open_shifted() -> Shifted {
+    Shifted { extra: 7, key: 3 }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_use_shifted(shifted: Shifted) -> i64 {
+    shifted.extra * 10 + shifted.key
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_consume_shifted(shifted: Shifted) -> i64 {
+    CLOSED.fetch_add(1, Ordering::SeqCst);
+    shifted.key
 }
 "#;
 
@@ -1016,6 +1080,166 @@ fn a_handle_wrapping_aggregate_crosses_the_key_word() {
         lines[2], "2",
         "the returned aggregate closed exactly once, the consumed one through the C side alone \
          (stdout: {out})"
+    );
+}
+
+/// The wider GP aggregate crosses both words, both directions: the
+/// returned aggregate's handle field claim anchors at its own word (the
+/// foreign side reads both field words, one close at the binding's
+/// death), and the consumed aggregate answers its key over the C side's
+/// one close.
+#[test]
+fn a_wider_gp_aggregate_crosses_the_two_words() {
+    let source = concat!(
+        "struct fixture_handle: ~Copyable {\n",
+        "  key: int\n",
+        "  deinit { ds_close_handle(self.key) }\n",
+        "}\n",
+        "\n",
+        "struct wide { h: fixture_handle, extra: int }\n",
+        "\n",
+        "extern \"math\" fn ds_open_wide () -> wide\n",
+        "extern \"math\" fn ds_use_wide (w: wide) -> int\n",
+        "extern \"math\" fn ds_use_handle (h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_consume_wide (move w: wide) -> int\n",
+        "extern \"math\" fn ds_close_handle (key: int)\n",
+        "extern \"math\" fn ds_closed () -> int\n",
+        "\n",
+        "fn borrowed () -> int {\n",
+        "  const w = ds_open_wide()\n",
+        "  ds_use_wide(w) + ds_use_handle(w.h)\n",
+        "}\n",
+        "\n",
+        "fn consumed () -> int {\n",
+        "  const w = ds_open_wide()\n",
+        "  ds_consume_wide(w)\n",
+        "}\n",
+        "\n",
+        "fn main () -> (int, int, int) {\n",
+        "  (borrowed(), consumed(), ds_closed())\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("handle-wide", true, HANDLE_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the wide aggregate run answers (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "three answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "62",
+        "both field words cross positionally (42 key+extra, 20 the handle's key) (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "2",
+        "the consumed aggregate answers the handed key (stdout: {out})"
+    );
+    assert_eq!(
+        lines[2], "2",
+        "the returned aggregate's field claim closes exactly once, the consumed one through the C \
+         side alone (stdout: {out})"
+    );
+}
+
+/// The all-scalar aggregate crosses the envelope with no claim story at
+/// all: both `int` field words stage and answer positionally.
+#[test]
+fn an_all_scalar_aggregate_crosses_the_two_words() {
+    let source = concat!(
+        "struct pt { x: int, y: int }\n",
+        "\n",
+        "extern \"math\" fn ds_make_pt () -> pt\n",
+        "extern \"math\" fn ds_use_pt (p: pt) -> int\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "  const p = ds_make_pt()\n",
+        "  (ds_use_pt(p), p.x)\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("handle-scalar-pair", true, HANDLE_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(
+        ok,
+        "the scalar pair run answers (stderr: {err}, stdout: {out})"
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "12",
+        "the returned pair's words answer positionally (3*4) (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "3",
+        "the borrowed pair's field reads back through the span (stdout: {out})"
+    );
+}
+
+/// The handle past the span base pins the field-anchored claim spend:
+/// `shifted`'s deinit-carrying field is word 1, so a claim spent at the
+/// value's base would fire on the scalar word and leak the close — the
+/// counter reads exactly one close per aggregate, the borrowed one
+/// through its own deinit and the consumed one through the C side.
+#[test]
+fn a_handle_past_the_base_word_spends_its_field_claim() {
+    let source = concat!(
+        "struct fixture_handle: ~Copyable {\n",
+        "  key: int\n",
+        "  deinit { ds_close_handle(self.key) }\n",
+        "}\n",
+        "\n",
+        "struct shifted { extra: int, h: fixture_handle }\n",
+        "\n",
+        "extern \"math\" fn ds_open_shifted () -> shifted\n",
+        "extern \"math\" fn ds_use_shifted (s: shifted) -> int\n",
+        "extern \"math\" fn ds_use_handle (h: fixture_handle) -> int\n",
+        "extern \"math\" fn ds_consume_shifted (move s: shifted) -> int\n",
+        "extern \"math\" fn ds_close_handle (key: int)\n",
+        "extern \"math\" fn ds_closed () -> int\n",
+        "\n",
+        "fn borrowed () -> int {\n",
+        "  const s = ds_open_shifted()\n",
+        "  ds_use_shifted(s) + ds_use_handle(s.h)\n",
+        "}\n",
+        "\n",
+        "fn consumed () -> int {\n",
+        "  const s = ds_open_shifted()\n",
+        "  ds_consume_shifted(s)\n",
+        "}\n",
+        "\n",
+        "fn main () -> (int, int, int) {\n",
+        "  (borrowed(), consumed(), ds_closed())\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("handle-shifted", true, HANDLE_FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the shifted aggregate run answers (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "three answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "103",
+        "both field words cross positionally (73 the scalar pair, 30 the handle's key) (stdout: \
+         {out})"
+    );
+    assert_eq!(
+        lines[1], "3",
+        "the consumed aggregate answers the handed key past the base word (stdout: {out})"
+    );
+    assert_eq!(
+        lines[2], "2",
+        "the field's own claim closes exactly once per aggregate (stdout: {out})"
     );
 }
 
