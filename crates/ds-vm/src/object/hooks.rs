@@ -147,10 +147,11 @@ pub(crate) struct ChanFire {
     /// staging (the whole set dies in the same pass), so a held word
     /// always names a survivor.
     pub(crate) held: Vec<Value>,
-    /// Whether the fire was staged by a cycle-collector cascade: the
-    /// staged words may name members the same pass freed, so the fire
-    /// door skips the stale-span gate (the hook must fire exactly once)
-    /// and releases only the filtered held counts.
+    /// Whether the fire was staged by a cycle-collector cascade: the staged
+    /// words may name members the same pass freed, so the fire's held span is
+    /// filtered to the survivors at staging and a fact whose span still names
+    /// a freed member drops at the gate (its payload is gone; the gate releases
+    /// the filtered held counts).
     pub(crate) collected: bool,
 }
 
@@ -169,17 +170,24 @@ impl ChanFire {
     }
 
     /// Whether a fire door drops this fact without firing it: a corrupted
-    /// width, or a stale queue entry — a span whose owner's drain already
-    /// freed its words while the fire holds no count to release. A
-    /// collector-staged fire never gates on liveness: the pass that staged
-    /// it freed the members its span names (its held span was filtered to
-    /// the survivors at staging), so its hook must still fire exactly once.
-    /// Both fire doors read this one gate, so neither can drift.
+    /// width, a stale queue entry — a span whose owner's drain already freed
+    /// its words while the fire holds no count to release — or a
+    /// collector-staged span still naming a member the same pass freed. The
+    /// hook's drive acquires one count per `Ref` argument, and a freed member
+    /// has none to give (`UnknownObject`), so a fact whose payload the pass
+    /// freed fires nothing: the collector already released what the hook would
+    /// have freed, and the fire's held span — filtered to the survivors at
+    /// staging — releases at the gate instead. Both fire doors read this one
+    /// gate, so neither can drift.
     pub(crate) fn gated_out(&self, span_live: impl FnOnce(&[Value]) -> bool) -> bool {
         if self.words.len() != usize::from(self.hook.width) {
             return true;
         }
-        !self.collected && self.held.is_empty() && !span_live(&self.words)
+        if self.collected {
+            !span_live(&self.words)
+        } else {
+            self.held.is_empty() && !span_live(&self.words)
+        }
     }
 }
 
@@ -217,8 +225,8 @@ pub(crate) fn held_ref_words(
 /// fire owns their edge counts, held back from the plain release), the
 /// dispatch boundary's door fires the hook under a hosted drive and
 /// releases them after it returns. A collector-driven walk marks the fire
-/// so its door skips the stale-span gate (the staged words may name
-/// members the same pass freed; the hook must fire exactly once).
+/// so its door tests the staged span against the pass's frees (see
+/// [`ChanFire::gated_out`]).
 pub(crate) fn stage_fire(
     fires: &mut Vec<ChanFire>,
     hook: ChanHook,
@@ -250,17 +258,22 @@ mod tests {
     }
 
     /// The one fire gate both doors read: a stale queue entry (dead span
-    /// words, no held count) fires nothing, a corrupted width fires
-    /// nothing, and a collector-staged fact fires whatever its span reads
-    /// — the pass that staged it freed those words itself.
+    /// words, no held count) fires nothing, a corrupted width fires nothing,
+    /// and a collector-staged fact fires exactly when its span still names
+    /// live words — the pass that staged it freed the rest, and the hook's
+    /// drive would inc a freed id.
     #[test]
-    fn a_collector_staged_fact_never_gates_on_liveness() {
+    fn a_collector_staged_fact_fires_only_over_a_live_span() {
         let words = vec![Value::I64(1)];
         let dead = |_: &[Value]| false;
         let live = |_: &[Value]| true;
         assert!(
-            !ChanFire::count_free(hook(1), words.clone(), true).gated_out(dead),
-            "a collector-staged fact still fires"
+            ChanFire::count_free(hook(1), words.clone(), true).gated_out(dead),
+            "a collector-staged span naming a freed member fires nothing"
+        );
+        assert!(
+            !ChanFire::count_free(hook(1), words.clone(), true).gated_out(live),
+            "a collector-staged span of live words still fires"
         );
         assert!(
             ChanFire::count_free(hook(1), words.clone(), false).gated_out(dead),

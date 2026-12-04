@@ -342,7 +342,9 @@ impl Vm {
     /// receive freed: the deposit takes the buffer's edge count per
     /// `Ref` word on the payload's own heap (the count funnel), the sender
     /// woken with the unit word. Stale senders drop — the payload's
-    /// counts were the parked frame's own, released by whoever cut it.
+    /// counts were the parked frame's own, released by whoever cut it —
+    /// and the entry's fact queues here: a hand-assembled tangle can leave
+    /// one queued, and the pairing door's skip answers the same way.
     pub(super) fn chan_refill(&mut self, chan: RefId) -> Result<(), Trap> {
         loop {
             let Some(sender) = self.heaps().chan_take_sender(chan)? else {
@@ -353,6 +355,7 @@ impl Vm {
                 .get(sender.fiber.index())
                 .is_none_or(|f| f.state != FiberState::WorldParked)
             {
+                self.queue_sender_fire(sender);
                 continue;
             }
             self.drop_chan_lease(chan, sender.fiber);
@@ -517,43 +520,47 @@ impl Vm {
     /// `Trap::ReentrancyRefused`, its effects standing, the fire
     /// consumed) — then releases the fire's held edge counts through the
     /// funnels, the fire-before-release door order. A guarded fact whose
-    /// payload carries another arm (the error member) fires nothing and
-    /// its held counts release alone. A stale queue fire (dead span
-    /// words, no held counts) skips silently.
+    /// payload carries another arm (the error member), a stale queue fire,
+    /// a corrupted fact, and a collector-staged span naming a freed member
+    /// each fire nothing, their held counts releasing alone. The refusal
+    /// ends the pass but strands no count: every fire the door took
+    /// releases what it held.
     pub(crate) fn drain_chan_fires(&mut self) -> Result<(), Trap> {
         let mut fires = std::mem::take(&mut self.chan_fires);
         fires.extend(self.objects.take_fires());
+        let mut refusal = None;
         for fire in fires {
-            if self.fire_gated_out(&fire) {
-                // a stale queue fire (dead span words) or a corrupted
-                // fact: fires nothing
-                continue;
-            }
-            let Some(args) = fire.hook.member_args(&fire.words) else {
-                // a guarded fact whose payload carries another arm: no
-                // hook, the held edge counts releasing alone
-                for word in &fire.held {
-                    if let Value::Ref(id) = word {
-                        self.heaps().dec_edge(*id)?;
-                    }
-                }
-                continue;
+            // a gated fact (a stale queue entry, a corrupted width, a
+            // collector-staged span naming a freed member) and a guarded fact
+            // whose payload carries another arm drive no hook; either way the
+            // held edge counts the fact kept alive release below
+            let args = if refusal.is_none() && !self.fire_gated_out(&fire) {
+                fire.hook.member_args(&fire.words)
+            } else {
+                None
             };
-            self.teardown_drive = true;
-            let hook_result = self.call_hook_hosted(
-                fire.hook.version,
-                FuncRef::new(fire.hook.module, fire.hook.func),
-                args,
-            );
-            self.teardown_drive = false;
-            hook_result?;
+            if let Some(args) = args {
+                self.teardown_drive = true;
+                let driven = self.call_hook_hosted(
+                    fire.hook.version,
+                    FuncRef::new(fire.hook.module, fire.hook.func),
+                    args,
+                );
+                self.teardown_drive = false;
+                // a refusing hook ends the pass (its effects stand), and every
+                // fire it ends still releases its held edge counts rather than
+                // stranding them
+                if let Err(trap) = driven {
+                    refusal = Some(trap);
+                }
+            }
             for word in &fire.held {
                 if let Value::Ref(id) = word {
                     self.heaps().dec_edge(*id)?;
                 }
             }
         }
-        Ok(())
+        refusal.map_or(Ok(()), Err)
     }
 
     pub(super) fn wake_chan_waiter(&mut self, fiber: FiberId, result: NativeResult) {
@@ -580,3 +587,6 @@ impl Vm {
         }
     }
 }
+
+#[cfg(test)]
+mod fire_tests;

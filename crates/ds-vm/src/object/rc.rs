@@ -554,6 +554,21 @@ impl Objects {
                     let stride = data.stride.max(1);
                     let hooks = std::mem::take(&mut data.hooks);
                     let elems: Vec<Value> = std::mem::take(&mut data.elems).into();
+                    // the queue entries' facts die with the channel:
+                    // their words ride no count (the parked frames kept
+                    // their own), so only the fact queues. The drain is
+                    // the queue's, not the buffer's: a channel whose
+                    // buffer carries no fact still owes its parked
+                    // senders'.
+                    for sender in data.senders.drain(..) {
+                        if let Some(hook) = sender.hook {
+                            self.fires.push(ChanFire::count_free(
+                                hook,
+                                sender.payload,
+                                collected.is_some(),
+                            ));
+                        }
+                    }
                     if hooks.is_empty() {
                         elems
                     } else {
@@ -564,18 +579,6 @@ impl Objects {
                                     stage_fire(&mut self.fires, hook, words.to_vec(), collected);
                                 },
                                 None => released.extend_from_slice(words),
-                            }
-                        }
-                        // the queue entries' facts die with the channel:
-                        // their words ride no count (the parked frames
-                        // kept their own), so only the fact queues
-                        for sender in data.senders.drain(..) {
-                            if let Some(hook) = sender.hook {
-                                self.fires.push(ChanFire::count_free(
-                                    hook,
-                                    sender.payload,
-                                    collected.is_some(),
-                                ));
                             }
                         }
                         released

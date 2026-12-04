@@ -125,6 +125,16 @@ impl Vm {
         pending.extend(self.take_store_fires(fiber));
         for fire in pending {
             if self.fire_gated_out(&fire) {
+                // a stale queue fire, a corrupted fact, or a collector-staged
+                // span naming a freed member: no hook fires, and the held edge
+                // counts the fact kept alive release here
+                for word in &fire.held {
+                    if let Value::Ref(id) = word
+                        && self.heaps().dec_edge(*id).is_err()
+                    {
+                        break;
+                    }
+                }
                 continue;
             }
             let Some(args) = fire.hook.member_args(&fire.words) else {
@@ -162,10 +172,14 @@ impl Vm {
             self.refresh_cancel_armed();
         }
         self.teardown_drive = true;
+        let mut refused = false;
         for (row, callee, words, release) in drives {
-            if self.call_hook_hosted(row, callee, &words).is_err() {
-                break;
+            if !refused {
+                refused = self.call_hook_hosted(row, callee, &words).is_err();
             }
+            // a refusing hook ends the pass (its effects stand, the hooks
+            // behind it never fire), and every drive still releases the edge
+            // counts its fire held back from the plain dec
             for word in &release {
                 if let Value::Ref(id) = word
                     && self.heaps().dec_edge(*id).is_err()
