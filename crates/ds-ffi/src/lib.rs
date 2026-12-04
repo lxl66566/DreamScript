@@ -19,8 +19,9 @@
 //! Its ABI contract clauses, holding from the first bound library: a bound
 //! extern means panic=abort (a foreign panic cannot unwind through the
 //! interpreter), and a blocking foreign call pins its fiber
-//! (cancellation is observed only at VM re-entry). Deinit-carrying
-//! handles are outside this face.
+//! (cancellation is observed only at VM re-entry). An opaque linear handle
+//! rides one GP key word, the encoding `int` already spells, so this face
+//! carries no handle-ness and the ownership is the declaration's alone.
 //!
 //! A pair answer names a buffer the interpreter reads after the callee has
 //! returned, so the buffer must outlive the call: a callee answering a
@@ -78,8 +79,9 @@ impl Library {
     }
 
     /// One named symbol's address, `None` when the library does not
-    /// export the name. A name with an interior NUL or a non-ASCII byte
-    /// cannot spell a C symbol and names nothing. The address stays valid
+    /// export the name. A name with an interior NUL cannot spell a C
+    /// symbol and names nothing; every other name reaches the loader as
+    /// its own bytes. The address stays valid
     /// only while this library stays loaded — see [`Symbol`]'s contract
     /// before holding one past a drop.
     #[must_use]

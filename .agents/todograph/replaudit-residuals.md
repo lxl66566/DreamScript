@@ -1,3 +1,14 @@
+---
+id: replaudit-residuals
+description: "REPL audit residuals: the :drop neutered binding, the stdout/stderr transcript split, in-memory history, and the depth-only continuation contract"
+status: open
+priority: 2
+type: task
+tags: [audit, repl, cli]
+created_at: 2026-12-04T09:10:00Z
+updated_at: 2026-12-04T09:10:00Z
+---
+
 Lane replaudit, worktree wt/replaudit, branch lane/replaudit. Fresh audit of `ds repl` as a user-facing tool (multi-line state, EOF/Ctrl-C, piped input, history, meta-commands, error rendering and exit codes, parity with `ds run`'s reading and ambient registration).
 
 Landed:

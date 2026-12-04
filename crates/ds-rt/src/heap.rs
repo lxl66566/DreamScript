@@ -319,14 +319,14 @@ impl Heap {
         h.rc == 0
     }
 
-    /// The death work of `rc_dec` for a block whose owner observed the unique
-    /// death ([`Heap::rc_dec_count`] returned `true`): the block's `deinit`
+    /// The death work of `rc_dec` for a block whose death its owner drives
+    /// ([`Heap::rc_dec_count`] answered `true`, or the whole-store drop that
+    /// ends every live block without a count move): the block's `deinit`
     /// hook runs exactly once, then the block threads to the reuse pool
     /// or returns to the system allocator.
     ///
     /// # Misuse contract
-    /// One `rc_dispose` per observed unique death; a second one is a double
-    /// free.
+    /// Exactly one `rc_dispose` per block; a second one is a double free.
     pub fn rc_dispose<T>(&self, header: NonNull<RcHeader>) {
         let offset = payload_offset::<T>();
         // SAFETY: same layout math as the allocation; in-bounds and aligned.

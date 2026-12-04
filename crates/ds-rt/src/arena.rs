@@ -24,8 +24,8 @@ pub const MAX_CHUNK: usize = 1024 * 1024;
 ///
 /// Marks are opaque, cheap to copy, and must be restored in LIFO order (the
 /// discipline the VM's frame stack already has). Restoring the same mark twice
-/// is fine (the second restore is a no-op); restoring a mark older than one
-/// already restored panics.
+/// is fine (the second restore is a no-op); restoring a mark whose position
+/// lies past the current cursor panics.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mark {
     pub(crate) chunk: usize,
@@ -153,8 +153,8 @@ pub struct ArenaStats {
     pub chunks: usize,
     /// Number of chunks sitting in the free list.
     pub pooled_chunks: usize,
-    /// Bytes handed out (sum of bump cursors; the abandoned tail of each full
-    /// chunk counts as used because nothing else can claim it).
+    /// Bytes handed out: the sum of the chunks' bump cursors. The abandoned
+    /// tail of a full chunk is counted by [`ArenaStats::capacity_bytes`] alone.
     pub used_bytes: usize,
     /// Total bytes owned across both lists.
     pub capacity_bytes: usize,
@@ -442,6 +442,15 @@ impl Arena {
     /// grant is live (the caller owns that discipline, as the VM's claim
     /// ledger does for arena words).
     pub fn bytes_at(&self, at: Mark, len: usize) -> Result<*const [u8], ArenaMisuse> {
+        if len == 0 {
+            // An empty range dereferences nothing, so every position holds it:
+            // a zero-sized grant reports the position it was taken at, and an
+            // arena that never grew names no chunk to bound that position in.
+            return Ok(ptr::slice_from_raw_parts(
+                NonNull::<u8>::dangling().as_ptr(),
+                0,
+            ));
+        }
         let end = at.offset.checked_add(len).ok_or(ArenaMisuse::Range)?;
         let chunk = self
             .inner()

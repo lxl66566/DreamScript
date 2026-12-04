@@ -238,6 +238,27 @@ fn over_aligned_request_gets_aligned_dedicated_chunk() {
 }
 
 #[test]
+fn an_empty_grant_reads_on_a_never_grown_arena() {
+    // The empty concatenation is a grant with no bytes. An arena whose first
+    // action is that grant never grows a chunk, so its position names none:
+    // a zero-length range must read as the empty slice rather than be refused
+    // as a cursor class.
+    let arena = Arena::new();
+    let at = arena.alloc_concat(b"", b"");
+    assert_eq!(arena.stats().chunks, 0, "the empty grant grows no chunk");
+    let bytes = arena
+        .bytes_at(at, 0)
+        .expect("an empty range is in bounds at any position");
+    // SAFETY: the range is empty, so no byte of it is dereferenced.
+    assert_eq!(unsafe { &*bytes }, b"");
+    // a grown arena keeps answering the same grant
+    arena.alloc_slice_fill::<u8>(MIN_ALIGN, 0);
+    let live = arena.bytes_at(at, 0).expect("the empty range still reads");
+    // SAFETY: same empty range.
+    assert_eq!(unsafe { &*live }, b"");
+}
+
+#[test]
 fn zero_sized_allocations_are_aligned_dangling_pointers() {
     let arena = Arena::new();
     arena.alloc(());
@@ -452,6 +473,30 @@ fn repeated_deep_recursion_stays_memory_bounded() {
     assert!(
         after1.capacity_bytes < 8 * 1024 * 1024,
         "peak footprint stays near the live set"
+    );
+}
+
+#[test]
+fn a_recycled_arena_regrows_like_a_fresh_one() {
+    // The death door rewinds to the base position, so the chunk ladder, the
+    // pooled chunks and the next-growth hint a recycled slot carries are the
+    // fresh arena's: the same allocation sequence costs the same footprint
+    // whatever the dead fiber left mid-flight.
+    fn grow(arena: &Arena) {
+        arena.alloc_slice_fill::<u8>(FIRST_CHUNK, 0); // fills chunk 0 exactly
+        arena.alloc_slice_fill::<u8>(2 * FIRST_CHUNK, 0);
+        arena.alloc_slice_fill::<u8>(4 * FIRST_CHUNK, 0);
+    }
+    let fresh = Arena::new();
+    grow(&fresh);
+    let recycled = Arena::new();
+    grow(&recycled);
+    recycled.release_all();
+    grow(&recycled);
+    assert_eq!(
+        recycled.stats(),
+        fresh.stats(),
+        "a recycled arena grows into the fresh arena's chunks"
     );
 }
 

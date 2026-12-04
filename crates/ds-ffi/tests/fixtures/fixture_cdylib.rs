@@ -29,6 +29,12 @@ pub extern "C" fn ds_answer() -> i64 {
 /// write it, the word-returning calls read it back.
 static RECORDED: AtomicUsize = AtomicUsize::new(0);
 
+/// A data export beside the callables: the export table carries no
+/// callable/object kind, so the enumeration and the loader report this
+/// global exactly like a function.
+#[unsafe(no_mangle)]
+pub static DS_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 /// Sums one borrowed buffer's bytes — the marshaling pair's pointer is
 /// dereferenced, so a mis-staged word answers garbage, never a pass.
 #[unsafe(no_mangle)]
@@ -162,6 +168,74 @@ pub extern "C" fn ds_answer_long() -> DsPair {
 #[unsafe(no_mangle)]
 pub extern "C" fn ds_answer_invalid() -> DsPair {
     fill(&[0xFF, 0xFE])
+}
+
+/// One answered two-integer aggregate as the C ABI spells it: the wide
+/// envelope's field pair, declaration order.
+#[repr(C)]
+pub struct DsFields {
+    left: i64,
+    right: i64,
+}
+
+/// Answers a two-int aggregate off one staged word: the wide return over
+/// the enumerated transmute.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_fields(seed: i64) -> DsFields {
+    DsFields {
+        left: seed.wrapping_mul(3),
+        right: seed.wrapping_sub(7),
+    }
+}
+
+/// Answers a two-int aggregate off five staged words: the wide return
+/// past the fast-path envelope, through the libffi CIF path.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_fields_wide(a: i64, b: i64, c: i64, d: i64, e: i64) -> DsFields {
+    DsFields {
+        left: a.wrapping_add(b).wrapping_sub(c),
+        right: d.wrapping_mul(e),
+    }
+}
+
+/// Answers the low byte's truth as the bool word: a `u8` parameter and
+/// answer, the one-byte class both dispatch tiers stage.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_flag(flag: u8) -> u8 {
+    u8::from(flag != 0)
+}
+
+/// Six bool parameters: the CIF path's byte storage for the bool word.
+#[unsafe(no_mangle)]
+pub extern "C" fn ds_flags(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) -> u8 {
+    u8::from(a + b + c + d + e + f != 0)
+}
+
+/// Eight staged words with two pairs and the mixed placement around
+/// them: the CIF path's register placement over both files.
+#[unsafe(no_mangle)]
+#[allow(clippy::cast_precision_loss)]
+pub extern "C" fn ds_mixed_eight(
+    head: i64,
+    data: *const u8,
+    len: usize,
+    scale: f64,
+    tail: i64,
+    more: *const u8,
+    more_len: usize,
+    factor: f64,
+) -> f64 {
+    // SAFETY: the marshaling caller stages the borrow for the call's duration.
+    let tally: f64 = unsafe { read_buffer(data, len) }
+        .iter()
+        .map(|&byte| f64::from(byte))
+        .sum();
+    // SAFETY: see above
+    let rest = unsafe { read_buffer(more, more_len) }
+        .first()
+        .copied()
+        .map_or(0, i64::from);
+    (head as f64 + tally) * scale * factor + (tail + rest) as f64
 }
 
 /// The borrowed bytes as a slice, an empty one for a null pointer (the

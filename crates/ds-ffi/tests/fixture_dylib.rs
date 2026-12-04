@@ -77,27 +77,50 @@ fn a_compiled_cdylib_binds_and_enumerates() {
         "a name the fixture does not export answers None"
     );
     let bytes = std::fs::read(&dylib).expect("the fixture reads back");
-    let symbols = ds_ffi::enumerate(&bytes).expect("the fixture's export table reads");
-    for name in ["ds_add", "ds_answer", "ds_scale"] {
+    if cfg!(target_os = "macos") {
+        // the reader carries the PE and ELF legs alone, so the darwin
+        // dylib is exactly the format it refuses: the enumeration face —
+        // and with it every bound extern — is unavailable on that
+        // platform, and the refusal is what this arm pins
         assert!(
-            symbols.iter().any(|symbol| symbol == name),
-            "the enumeration reports `{name}` (found: {symbols:?})"
+            matches!(ds_ffi::enumerate(&bytes), Err(ds_ffi::ExportError::MachO)),
+            "the export reader refuses the darwin image by its own round"
+        );
+    } else {
+        let symbols = ds_ffi::enumerate(&bytes).expect("the fixture's export table reads");
+        for name in ["ds_add", "ds_answer", "ds_scale"] {
+            assert!(
+                symbols.iter().any(|symbol| symbol == name),
+                "the enumeration reports `{name}` (found: {symbols:?})"
+            );
+        }
+        assert!(
+            symbols
+                .iter()
+                .all(|symbol| library.symbol(symbol).is_some()),
+            "every enumerated name resolves through the bound handle ({symbols:?})"
+        );
+        // a data export enumerates beside the callables: the table
+        // carries no kind the reader filters on, and the loader answers
+        // a data address the same way, so nothing at this seam tells a
+        // bindable function from a global object
+        assert!(
+            symbols.iter().any(|symbol| symbol == "DS_COUNTER"),
+            "a data export enumerates like a callable (found: {symbols:?})"
+        );
+        assert!(
+            library.symbol("DS_COUNTER").is_some(),
+            "the loader resolves a data export exactly like a function"
+        );
+        // the enumeration is a stable report: sorted, deduplicated
+        let mut sorted = symbols.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(
+            symbols, sorted,
+            "the enumeration is sorted and deduplicated"
         );
     }
-    assert!(
-        symbols
-            .iter()
-            .all(|symbol| library.symbol(symbol).is_some()),
-        "every enumerated name resolves through the bound handle ({symbols:?})"
-    );
-    // the enumeration is a stable report: sorted, deduplicated
-    let mut sorted = symbols.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(
-        symbols, sorted,
-        "the enumeration is sorted and deduplicated"
-    );
 }
 
 /// The marshaling face answers real calls over its widened encodings:

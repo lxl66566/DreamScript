@@ -64,26 +64,35 @@ impl FromFp for f64 {
 }
 
 impl Cursor<'_> {
-    /// Takes the next word as a general-purpose conversion.
-    pub(crate) fn gp<R: FromGp>(&mut self) -> R {
+    /// Takes the next staged word: the dispatch arm's declared class
+    /// fixed which conversion the caller asked for, so a word of the
+    /// other class means the mask and the words disagreed — answering a
+    /// default there would hand the callee a register its caller never
+    /// staged.
+    fn next(&mut self) -> ArgWord {
         let word = self.words[self.at];
         self.at += 1;
-        R::from_gp(match word {
-            ArgWord::Gp(value) => value,
-            // unreachable against a staged mask the caller checked; the
-            // class pairing is the transmute's own contract
-            ArgWord::Fp(_) => 0,
-        })
+        word
+    }
+
+    /// Takes the next word as a general-purpose conversion.
+    pub(crate) fn gp<R: FromGp>(&mut self) -> R {
+        match self.next() {
+            ArgWord::Gp(value) => R::from_gp(value),
+            ArgWord::Fp(_) => {
+                unreachable!("the dispatch arm's register class matches the staged word's own")
+            },
+        }
     }
 
     /// Takes the next word as a floating conversion.
     pub(crate) fn fp<R: FromFp>(&mut self) -> R {
-        let word = self.words[self.at];
-        self.at += 1;
-        R::from_fp(match word {
-            ArgWord::Fp(value) => value,
-            ArgWord::Gp(_) => 0.0,
-        })
+        match self.next() {
+            ArgWord::Fp(value) => R::from_fp(value),
+            ArgWord::Gp(_) => {
+                unreachable!("the dispatch arm's register class matches the staged word's own")
+            },
+        }
     }
 }
 
@@ -257,3 +266,22 @@ macro_rules! dispatch {
 }
 
 pub(crate) use dispatch;
+
+#[cfg(test)]
+mod tests {
+    use super::{ArgWord, Cursor};
+
+    /// A conversion asked of a word staged in the other register class
+    /// traps instead of answering a default: only the caller's placement
+    /// mask makes the pairing total, and a default would reach the
+    /// callee as a word no argument ever held.
+    #[test]
+    #[should_panic(expected = "the dispatch arm's register class matches the staged word's own")]
+    fn a_class_disagreement_traps_rather_than_answering_a_default() {
+        let mut cursor = Cursor {
+            words: &[ArgWord::Fp(1.0)],
+            at: 0,
+        };
+        let _word: i64 = cursor.gp();
+    }
+}

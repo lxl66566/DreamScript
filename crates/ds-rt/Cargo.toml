@@ -3,7 +3,7 @@ name                   = "ds-rt"
 version.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true
-description            = "DreamScript runtime unsafe core: per-frame bump arenas plus precise non-atomic RC with reuse threading, deinit dispatch, and a diag borrow counter"
+description            = "DreamScript runtime unsafe core: per-frame bump arenas plus precise non-atomic RC with reuse threading, deinit dispatch, and a diag tripwire layer"
 readme.workspace       = true
 repository.workspace   = true
 license.workspace      = true
@@ -11,8 +11,8 @@ keywords.workspace     = true
 categories.workspace   = true
 
 [features]
-# Diagnostic layer for the memory story: rc underflow/overflow tripwires,
-# rc==1 assertions before destructive ops, Inko-style borrow counter.
+# Diagnostic layer for the memory story: the rc underflow and overflow
+# tripwires, the tombstone a dec through a pooled block reads included.
 diag = []
 
 [lints]

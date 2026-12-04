@@ -115,6 +115,52 @@ fn pool_depth_caps_and_lifo_reuse() {
     heap.rc_dispose::<Wide>(next);
 }
 
+/// A payload the class pool cannot serve: past [`ds_rt::MAX_REUSE_CLASS`] once
+/// the block header is counted in.
+static OVERSIZED: [u8; 65_513] = [0; 65_513];
+
+#[derive(Clone, Copy)]
+#[repr(align(32))]
+struct Aligned([u8; 32]);
+
+#[test]
+fn a_dedicated_block_never_pools() {
+    // A layout the class pool cannot serve is allocated and released at its
+    // exact shape. The over-aligned block below is class-sized on purpose, so
+    // only the alignment gate keeps it off the row: a pooled node is handed out
+    // at the class alignment alone.
+    let heap = Heap::new();
+    let aligned = heap.alloc_store(Aligned([7; 32]), None);
+    assert_eq!(heap.payload::<Aligned>(aligned).0, [7; 32]);
+    assert_eq!(
+        aligned.as_ptr().addr() % 32,
+        0,
+        "the payload keeps its alignment"
+    );
+    dec_store::<Aligned>(&heap, aligned);
+    assert_eq!(
+        heap.stats().pooled_blocks,
+        0,
+        "an over-aligned block joins no class row"
+    );
+    // the row the over-aligned block was class-sized for, allocated at the
+    // pool's own alignment: the candidate must not be there
+    let classwide = heap.alloc_store(Wide([1; 4]), None);
+    assert_eq!(heap.payload::<Wide>(classwide).0, [1; 4]);
+    assert_eq!(heap.stats().pooled_blocks, 0, "the class row was empty");
+    dec_store::<Wide>(&heap, classwide);
+    assert_eq!(heap.stats().pooled_blocks, 1, "the class block pools");
+    // a payload past the biggest class is the other dedicated shape
+    let oversized = heap.alloc_store(OVERSIZED, None);
+    assert_eq!(heap.payload::<[u8; 65_513]>(oversized)[65_512], 0);
+    dec_store::<[u8; 65_513]>(&heap, oversized);
+    assert_eq!(
+        heap.stats().pooled_blocks,
+        1,
+        "a block past the biggest class joins no row"
+    );
+}
+
 #[test]
 fn free_and_reuse_order_is_deterministic_across_runs() {
     fn scene() -> Vec<u64> {

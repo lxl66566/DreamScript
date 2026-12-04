@@ -6,7 +6,7 @@ priority: 3
 type: task
 tags: [audit, vm, ffi]
 created_at: 2026-12-04T07:48:01.319623494Z
-updated_at: 2026-12-04T07:48:01.319623494Z
+updated_at: 2026-12-04T09:28:39.833079402Z
 ---
 Read-audit residuals from the native-surface lane (ds-vm/ds-ffi, 2026-12-04). The lane's landed fixes: the net argument guards (a port outside the u16 vocabulary, a non-positive read bound) answered `net_err::refused` and now floor on `net_other`, pinned by `argument_guards_floor_on_net_other`; the builtin gap pin `the_builtin_table_is_row_driven` hand-listed its reserved slots and missed 115/116/124/125 (sort_by, min, list_count, map_count), now covered.
 
@@ -14,3 +14,9 @@ Residuals outside this lane's crates or below its bar:
 1. `crates/ds-lower/src/native.rs`'s `the_failure_classes_are_distinct_per_family` iterates Io/Net/Parse/Utf8/TimedOut and omits `FailureClasses::NetUtf8`, so the string recv's class set (net classes plus `utf8_err`) carries no tag-distinctness pin. ds-lower is a fold crate; the one-line loop addition needs a fold round.
 2. `list_set_fn` and `list_insert_fn` re-check `args.len() < 3` although both rows are variadic with three named params, so the dispatcher's arity gate (`at least` the named count) always refuses first. Dead guards; removing them is safe but touches the bodies' shared trap order.
 3. `crates/ds-ffi/src/exports.rs` drops an exported name whose bytes are not UTF-8 (`if let Ok(text) = std::str::from_utf8(name)`) in both the PE and ELF readers, so a legal non-UTF-8 ELF/PE export enumerates without it and `BoundModule::bind` can never address it. Whether the read should refuse the library or report the lossy name is a ruling: the enumeration is also `ds bind`'s report.
+
+FFI boundary residuals (lane ffiaudit2, 2026-12-04, the fresh contract audit; the landed fixes are the marshaling shapes' pins in `crates/ds-ffi/tests/marshal_shapes.rs`, the class-disagreement trap in `crates/ds-ffi/src/word.rs`, and the darwin refusal pin in `crates/ds-ffi/tests/fixture_dylib.rs`):
+
+4. A global data export is indistinguishable from a callable at every seam: the ELF reader filters on binding and definition alone (an `STT_OBJECT` global passes), the PE export directory carries no kind, and `Library::symbol` resolves a data address the same way — so an `extern fn` declared over a library's global object lowers and binds, and the call transmutes a data address into a function pointer (UB, no diagnostic possible at the call). The seam's blind spot is pinned by `DS_COUNTER` in `crates/ds-ffi/tests/fixture_dylib.rs` (the enumeration and the loader both report it). A ruling is needed before any filter: the ELF side can test `STT_FUNC`/`STT_GNU_IFUNC`, but `STT_NOTYPE` is both a linker alias and a hand-written assembly symbol, so a kind filter can drop a real function, while the PE side has no signal at all.
+5. `MarshalError::Kind` carries two refusals under one variant: a kind disagreement at an index, and a count disagreement whose reported index is the first position past the shorter side, where no argument lives. Splitting the count into its own variant needs an arm in ds-vm's exhaustive match (`invoke_bound`, `crates/ds-vm/src/vm/call.rs`), so the fix belongs to a ds-vm round.
+6. `BoundModule::bind` is all-or-nothing over the enumerated set: one export the loader cannot resolve (`BindError::MissingSymbol` — a PE forwarder to a missing DLL, an ELF name whose only version is non-default) refuses the whole artifact, while the compile-time fold never checks resolvability. A source whose own extern resolves cleanly then reads an artifact-that-does-not-bind refusal at run. Per-name resolution at the install (or a resolvability check in the fold) is the fix; both sites are outside ds-ffi.
