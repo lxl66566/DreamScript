@@ -150,6 +150,24 @@ fn run_source(name: &str, src: &str) -> (Vm, Result<FrameAnswer, ds_vm::Trap>) {
     (vm, result)
 }
 
+/// One check refusal: the affine pass refuses the source outright (the
+/// consumed spelling's own diagnostic), so no lowering exists to probe.
+fn check_refused(src: &str, needle: &str) {
+    let mut files = Files::new();
+    let id = files.add_source("refusal_probe.ds", src);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let (_, lin) = ds_check::linearity::check(&files, &asts);
+    let rendered = lin
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<String>();
+    assert!(
+        rendered.contains(needle),
+        "the probe refuses at the check: {rendered}"
+    );
+}
+
 /// One acceptance: the source runs to the expected unit result, prints
 /// the golden bytes, and drains the heap (the fired hooks' counts
 /// release through the fire doors, the dec-to-alloc pairing balanced).
@@ -274,13 +292,13 @@ fn main() -> int {
     );
 }
 
-/// A spent binding's second send stages no fact: the payload lands in
-/// the buffer as plain words, and the one fact the first send minted
-/// fires once at the channel's death.
+/// A spent binding's second send refuses at the check: the send's own
+/// signature moves the payload, so the walk records the move at the
+/// first send and the second store reads the dead binding (DS3001) —
+/// the no-second-fact staging is unreachable for the send's own door.
 #[test]
-fn a_spent_bindings_second_send_stages_no_fact() {
-    acceptance(
-        "chan_spent_send",
+fn a_spent_bindings_second_send_refuses_at_the_check() {
+    check_refused(
         &source(
             r#"
 fn main() -> int {
@@ -294,7 +312,7 @@ fn main() -> int {
 }
 "#,
         ),
-        "one\ndying 1\ntwo\n",
+        "DS3001",
     );
 }
 

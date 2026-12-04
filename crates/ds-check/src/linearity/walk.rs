@@ -6,9 +6,15 @@
 //! leaves the frame (a return, a `move` argument, a tail answer) is an
 //! escape ([`ErrorCode::BorrowEscapes`]), ownership the window does not
 //! hold transferring out, a double deinit at runtime.
-//! Only `move` parameters consume their argument. Unresolvable callees
-//! (an indirect call through a fn-typed value) default to borrowing; the
-//! runtime `rc==1` uniqueness checks close that gap.
+//! Only `move` parameters consume their argument; a converged member
+//! call walks its arguments per the member's own signature, so the
+//! `move` payload spellings (the channel send, the box store) and the
+//! consuming element doors (the collection store, the map row's key and
+//! value, the arena insert) consume too — an element door when the
+//! argument's own words carry the deinit claim, the staging spending
+//! the claim at exactly that door. Unresolvable callees (an indirect
+//! call through a fn-typed value) default to borrowing; the runtime
+//! `rc==1` uniqueness checks close that gap.
 //!
 //! # Walk order
 //!
@@ -34,8 +40,9 @@
 //!   resolver binds in flow order, so [`ErrorCode::UninitializedUse`] fires only once a surface
 //!   form can defer initialization.
 //! * Candidate method calls (`Res::Dot(DotRes::Methods)`) consume their receiver only when every
-//!   candidate's first parameter is `move`; their non-receiver arguments walk as borrows until
-//!   candidate selection is exposed to this pass.
+//!   candidate's first parameter is `move`. One converged candidate walks its arguments per the
+//!   member's own signature; several candidates keep the borrow walk until candidate selection is
+//!   exposed to this pass.
 //! * A lambda body walks once at its source position, so a call re-executing a body whose capture
 //!   an earlier call already consumed goes unaudited. Closure call cardinality is a later surface
 //!   decision (an Fn-vs-once contract); the runtime rc check owns that seam.
@@ -1472,6 +1479,23 @@ impl<'a> Lin<'a> {
                 false
             },
             Res::Dot(DotRes::Free { func, fed_param }) => {
+                // The stale free reading: the selector serves the member
+                // tier when the free fn's first parameter cannot contain
+                // the receiver, and this pass reads the same decision
+                // without the solver (a disjoint nominal head).
+                let member_sigs: Vec<Arc<FnSig>> =
+                    if fed_param == 0 && !self.free_serves_call(func, recv) {
+                        self.receiver_members(recv, name, &[])
+                            .into_iter()
+                            .filter_map(|id| self.member_sig(id))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                if !member_sigs.is_empty() {
+                    self.member_call(recv, name, &member_sigs, args, trailing);
+                    return false;
+                }
                 if let Some(sig) = self.decls.fns.get(&func).cloned() {
                     let bodied = self.decls.bodied_fns.contains(&func);
                     self.sig_call(
@@ -1488,17 +1512,12 @@ impl<'a> Lin<'a> {
                 }
             },
             Res::Dot(DotRes::Methods { candidates }) => {
+                let candidates = self.receiver_members(recv, name, &candidates);
                 let sigs: Vec<Arc<FnSig>> = candidates
                     .iter()
                     .filter_map(|id| self.member_sig(*id))
                     .collect();
-                let receiver_consumes = sigs.iter().all(|sig| {
-                    sig.params
-                        .first()
-                        .is_some_and(|p| matches!(p.mode, ParamMode::Consume(_)))
-                });
-                self.expr(recv, receiver_consumes);
-                self.borrow_args(args, trailing);
+                self.member_call(recv, name, &sigs, args, trailing);
                 false
             },
             Res::Dot(DotRes::Static { candidates }) => {
@@ -1529,6 +1548,215 @@ impl<'a> Lin<'a> {
         if let Some(tail) = trailing {
             self.expr(tail, false);
         }
+    }
+
+    /// The member tier's candidates over this receiver: the inherent rows
+    /// whose owner head names a head of the receiver's own solved type
+    /// (the same narrowing the selector decides by containment; this pass
+    /// reads the heads without the solver). A receiver the walk cannot
+    /// name — a type variable, an unknown atom — and a narrowed-empty set
+    /// over trait-only candidates keep the whole list, the borrow walk's
+    /// own discipline.
+    fn receiver_members(
+        &self,
+        recv: &Expr,
+        name: &Ident,
+        candidates: &[MethodId],
+    ) -> Vec<MethodId> {
+        let full = || {
+            if candidates.is_empty() {
+                self.package.method_candidates(&name.name).collect()
+            } else {
+                candidates.to_vec()
+            }
+        };
+        let Some(val) = self.expr_types.get(&recv.span()) else {
+            return full();
+        };
+        let mut heads: Vec<&str> = Vec::new();
+        for atom in self.decls.universe.members(val.ty) {
+            let Ok(decl) = self.decls.universe.atom_decl(*atom) else {
+                return full();
+            };
+            let head = match &decl.kind {
+                AtomKind::Apply(ctor, _) => {
+                    let Ok(ctor_decl) = self.decls.universe.atom_decl(*ctor) else {
+                        return full();
+                    };
+                    ctor_decl.name.as_str()
+                },
+                _ => decl.name.as_str(),
+            };
+            if head.starts_with('$') {
+                return full();
+            }
+            if !heads.contains(&head) {
+                heads.push(head);
+            }
+        }
+        let narrowed: Vec<MethodId> = self
+            .package
+            .method_candidates(&name.name)
+            .filter(|id| {
+                matches!(
+                    &self.package.method(*id).owner,
+                    crate::MethodOwner::Inherent(target)
+                        if heads.contains(&target.as_str())
+                )
+            })
+            .collect();
+        if narrowed.is_empty() { full() } else { narrowed }
+    }
+
+    /// One member tier call's walk: the receiver consumes when every
+    /// signature's first parameter does, and one converged signature
+    /// walks the arguments per the member's own modes and doors
+    /// ([`Self::member_args`]); several candidates keep the borrow walk
+    /// (candidate selection is not exposed to this pass).
+    fn member_call(
+        &mut self,
+        recv: &'a Expr,
+        name: &Ident,
+        sigs: &[Arc<FnSig>],
+        args: &'a [CallArg],
+        trailing: Option<&'a Expr>,
+    ) {
+        let receiver_consumes = sigs.iter().all(|sig| {
+            sig.params
+                .first()
+                .is_some_and(|p| matches!(p.mode, ParamMode::Consume(_)))
+        });
+        self.expr(recv, receiver_consumes);
+        match sigs {
+            [sig] => self.member_args(sig, recv, name, args, trailing),
+            _ => self.borrow_args(args, trailing),
+        }
+    }
+
+    /// Whether the free fn keeps its dot-call preference over this
+    /// receiver: a written variable head (the callee's own generic) or a
+    /// nominal head some receiver member names keeps it, and a nominal
+    /// head no receiver member names never contains the receiver — the
+    /// member candidates the selector served the call with take it
+    /// instead. The same coexistence the type walk decides; this pass
+    /// reads it without the solver, keeping the free reading wherever the
+    /// written head is not a bare nominal (the conservative direction).
+    fn free_serves_call(&self, func: DefId, recv: &Expr) -> bool {
+        let Some(sig) = self.decls.fns.get(&func) else {
+            return true;
+        };
+        let Some(param) = sig.params.first() else {
+            return true;
+        };
+        let Some(ds_parse::Type::Path { path, args, .. }) = param.ty.as_ref() else {
+            return true;
+        };
+        if !args.is_empty() {
+            return true;
+        }
+        let [only] = path.segments.as_slice() else {
+            return true;
+        };
+        let head = only.name.as_str();
+        if sig.generics.iter().any(|g| g.name.as_str() == head) {
+            return true;
+        }
+        let Some(val) = self.expr_types.get(&recv.span()) else {
+            return true;
+        };
+        for atom in self.decls.universe.members(val.ty) {
+            let Ok(decl) = self.decls.universe.atom_decl(*atom) else {
+                return true;
+            };
+            let member_head = match &decl.kind {
+                AtomKind::Apply(ctor, _) => {
+                    let Ok(ctor_decl) = self.decls.universe.atom_decl(*ctor) else {
+                        return true;
+                    };
+                    ctor_decl.name.as_str()
+                },
+                _ => decl.name.as_str(),
+            };
+            if member_head == head {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// One converged member's arguments walk per its own signature: a
+    /// `move` payload (the channel send, the box store) consumes at its
+    /// spelling — the staging hand-off the member's own signature names —
+    /// and a consuming element door consumes when the argument's own words
+    /// carry the deinit claim, the staging spending the claim at exactly
+    /// this door (a second store of one binding reads a claim the first
+    /// store already spent).
+    fn member_args(
+        &mut self,
+        sig: &FnSig,
+        recv: &'a Expr,
+        name: &Ident,
+        args: &'a [CallArg],
+        trailing: Option<&'a Expr>,
+    ) {
+        let doors = self.member_doors(recv, name);
+        let slots = Self::slots(None, 1, args, trailing, sig);
+        for (index, (slot, param)) in slots.iter().zip(sig.params.iter()).enumerate() {
+            if let Some(arg) = slot {
+                let consume = matches!(param.mode, ParamMode::Consume(_))
+                    || (doors.contains(&index)
+                        && matches!(param.mode, ParamMode::Borrow)
+                        && self.arg_claims(arg));
+                let outer = self.escaping;
+                if consume {
+                    self.escaping = true;
+                }
+                self.expr(arg, consume);
+                self.escaping = outer;
+            }
+        }
+    }
+
+    /// The consuming door parameters of one member: the receiver head and
+    /// the member name pick the positions whose staging spends the
+    /// payload's deinit claim at the call — the collection store's element
+    /// (push, insert, set), the map row's key and value, the arena's
+    /// insert. Members outside the table own no claim-spending door (a
+    /// probe reads the element and never stores it).
+    fn member_doors(&self, recv: &'a Expr, name: &Ident) -> &'static [usize] {
+        let Some(head) = self.container_head(recv) else {
+            return &[];
+        };
+        match (head, name.name.as_str()) {
+            ("list", "push") | ("arena", "insert") => &[1],
+            ("list", "set" | "insert") => &[2],
+            ("map", "set") => &[1, 2],
+            _ => &[],
+        }
+    }
+
+    /// The receiver head's container name: the solved application's
+    /// constructor atom.
+    fn container_head(&self, recv: &Expr) -> Option<&str> {
+        let val = self.expr_types.get(&recv.span())?;
+        let [only] = self.decls.universe.members(val.ty) else {
+            return None;
+        };
+        let decl = self.decls.universe.atom_decl(*only).ok()?;
+        let AtomKind::Apply(ctor, _) = &decl.kind else {
+            return None;
+        };
+        Some(self.decls.universe.atom_decl(*ctor).ok()?.name.as_str())
+    }
+
+    /// Whether one call argument's own words carry a deinit claim — the
+    /// consuming hand-off's payload. The shared-word containers borrow
+    /// their object, so a `list[res]` element argument stays a borrowing
+    /// share while a bare `res` argument consumes.
+    fn arg_claims(&self, arg: &Expr) -> bool {
+        self.expr_types
+            .get(&arg.span())
+            .is_some_and(|val| ty_claims_deinit(self.decls, val.ty))
     }
 
     fn member_sig(&self, method: MethodId) -> Option<Arc<FnSig>> {

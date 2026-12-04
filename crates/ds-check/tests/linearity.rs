@@ -1782,3 +1782,249 @@ fn a_consuming_generic_identity_transfers_the_claim() {
     assert_eq!(lin.moves.len(), 1, "{:#?}", lin.moves);
     assert_eq!(lin.drops.len(), 1, "{:#?}", lin.drops);
 }
+
+// ---- the consuming doors -------------------------------------------------------
+//
+// The member doors the staging spends the payload's deinit claim at: the
+// collection store's element (push, insert, set), the map row's key and
+// value, the arena's insert, and the `move` payload spellings (the
+// channel send, the box store). The claim spends at exactly one door, so
+// a second store of one binding refuses; the borrowing probes and the
+// container arguments keep the window discipline. The declarations are
+// package-local (this suite composes no ambient), keyed by the same
+// container names the ambient owns.
+
+const DOORS: &str = concat!(
+    "pub tag int\n",
+    "pub tag string\n",
+    "pub tag bool\n",
+    "pub trait Copyable { }\n",
+    "pub struct elem: ~Copyable {\n",
+    "  id: int\n",
+    "  deinit { drop_elem(self.id) }\n",
+    "}\n",
+    "pub extern fn drop_elem (id: int) -> ()\n",
+    "pub struct list[t] {\n",
+    "  head: int\n",
+    "}\n",
+    "impl[t] list[t] {\n",
+    "  fn push (mut self, x: t) -> list[t] { self }\n",
+    "  fn set (mut self, i: int, x: t) -> list[t] { self }\n",
+    "  fn insert (mut self, i: int, x: t) -> list[t] { self }\n",
+    "  fn contains (self, x: t) -> bool { true }\n",
+    "}\n",
+    "pub struct map[k, v] {\n",
+    "  head: int\n",
+    "}\n",
+    "impl[k, v] map[k, v] {\n",
+    "  fn set (mut self, key: k, value: v) -> map[k, v] { self }\n",
+    "}\n",
+    "pub struct arena[t] {\n",
+    "  head: int\n",
+    "}\n",
+    "impl[t] arena[t] {\n",
+    "  fn insert (mut self, x: t) -> int { 0 }\n",
+    "}\n",
+    "pub struct chan[t] {\n",
+    "  cap: int\n",
+    "}\n",
+    "impl[t] chan[t] {\n",
+    "  fn send (self, move x: t) -> int { 0 }\n",
+    "}\n",
+    "pub struct box[t] {\n",
+    "  held: int\n",
+    "}\n",
+    "impl[t] box[t] {\n",
+    "  fn set (mut self, move x: t) -> box[t] { self }\n",
+    "}\n",
+    "pub extern fn share_elem (e: elem) -> int\n",
+);
+
+fn door_case(body: &str) -> (ds_check::Checked, ds_check::Linearity) {
+    check(&format!("{DOORS}fn go() -> int {{\n{body}\n}}\n"))
+}
+
+fn expect_one_door_move(body: &str) {
+    let (_, lin) = door_case(body);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `r` is no longer usable");
+    assert_eq!(diag.notes, ["`r` is `~Copyable` and was consumed"]);
+}
+
+#[test]
+fn a_stored_element_consumes_at_the_push_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  xs.push(r)\n",
+        "  xs.push(r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_stored_element_consumes_at_the_insert_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  xs.insert(0, r)\n",
+        "  xs.insert(0, r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_stored_element_consumes_at_the_set_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  xs.set(0, r)\n",
+        "  xs.set(0, r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_map_value_consumes_at_the_set_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var m: map[int, elem] = map { head: 0 }\n",
+        "  m.set(1, r)\n",
+        "  m.set(1, r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_map_key_consumes_at_the_set_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var m: map[elem, int] = map { head: 0 }\n",
+        "  m.set(r, 1)\n",
+        "  m.set(r, 1)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn an_arena_element_consumes_at_the_insert_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var a: arena[elem] = arena { head: 0 }\n",
+        "  a.insert(r)\n",
+        "  a.insert(r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_chan_payload_consumes_at_the_send_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var ch: chan[elem] = chan { cap: 4 }\n",
+        "  ch.send(r)\n",
+        "  ch.send(r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_box_payload_consumes_at_the_set_door() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var b: box[elem] = box { held: 0 }\n",
+        "  b.set(r)\n",
+        "  b.set(r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_fresh_element_per_door_still_checks_clean() {
+    // The accept leg: every door takes a genuinely fresh value and the
+    // one named element stores once, its claim spent at the door (no
+    // scope drop behind it).
+    let (_, lin) = door_case(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  xs.push(r)\n",
+        "  xs.insert(0, elem { id: 2 })\n",
+        "  xs.set(0, elem { id: 3 })\n",
+        "  var m: map[int, elem] = map { head: 0 }\n",
+        "  m.set(1, elem { id: 4 })\n",
+        "  var a: arena[elem] = arena { head: 0 }\n",
+        "  a.insert(elem { id: 5 })\n",
+        "  var ch: chan[elem] = chan { cap: 4 }\n",
+        "  ch.send(elem { id: 6 })\n",
+        "  var b: box[elem] = box { held: 0 }\n",
+        "  b.set(elem { id: 7 })\n",
+        "  0\n",
+    ));
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert_eq!(lin.moves.len(), 1, "{:#?}", lin.moves);
+    // the four value-container bindings die at the body's scope end (the
+    // chan handle copies whatever the payload claims, so it owes no
+    // drop); the named element's claim spent at the push, so it owes no
+    // drop either
+    assert_eq!(lin.drops.len(), 4, "{:#?}", lin.drops);
+}
+
+#[test]
+fn a_probe_element_keeps_its_borrow() {
+    // A probe reads the element and never stores it, so the element's
+    // claim never spends at the probe and one binding probes twice.
+    let (_, lin) = door_case(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  xs.contains(r)\n",
+        "  xs.contains(r)\n",
+        "  0\n",
+    ));
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
+}
+
+#[test]
+fn a_container_argument_keeps_its_borrow_at_free_calls() {
+    // The shared-word container borrows its object: the payload claims
+    // ride behind the word, the word copies, and a free call over the
+    // container stays a window (the discipline the DS3005 escape pins
+    // hold).
+    let source = format!(
+        "{DOORS}fn share(xs: list[elem]) -> int {{\n    const h = xs.head\n    h\n  }}\nfn go() \
+         -> int {{\n  const xs: list[elem] = list {{ head: 0 }}\n  share(xs)\n  share(xs)\n  \
+         0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
+}
+
+#[test]
+fn a_by_value_resource_argument_keeps_its_window() {
+    // A plain parameter over a `~Copyable` value is a borrowing window
+    // (the DS3005 escape family pins the discipline): one binding passes
+    // twice, and the owner's scope end fires the hook once.
+    let source = format!(
+        "{DOORS}fn take(e: elem) -> int {{ e.id }}\nfn go() -> int {{\n  const r = elem {{ id: 1 \
+         }}\n  take(r)\n  take(r)\n  0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
+    assert_eq!(lin.drops.len(), 1, "{:#?}", lin.drops);
+}
+
+#[test]
+fn a_borrowed_window_element_refuses_at_the_store_door() {
+    // The window's value cannot feed a consuming door: the store spends
+    // the claim the window does not hold, so the escape rejects.
+    let source = format!(
+        "{DOORS}fn go(e: elem) -> int {{\n  var xs: list[elem] = list {{ head: 0 }}\n  \
+         xs.push(e)\n  0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+}

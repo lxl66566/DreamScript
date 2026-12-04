@@ -318,3 +318,84 @@ fn struct_linear(decls: &Decls, def: DefId) -> bool {
     decls.structs.get(&def).is_some_and(|s| s.linear)
         || decls.enums.get(&def).is_some_and(|e| e.linear)
 }
+
+// ---- deinit claims -------------------------------------------------------------
+
+/// Whether one solved type's own words carry a deinit claim — the hook
+/// rides the value's words, so a consuming hand-off door spends the
+/// claim at exactly that use and a second use of one binding refuses.
+/// A nominal `~Copyable` declaration claims; a tuple claims through a
+/// claiming element; a generic application claims through a linear head
+/// or a claiming argument; the shared-word containers (the value
+/// containers, the channel handle, the cell) borrow their heap object
+/// instead — the container's own drop owns the payload claims, so a
+/// `list[res]` argument stays a borrowing share. A type variable's
+/// claims are the call site's own fact (the solved argument decides
+/// there), so the variable itself claims nothing here.
+pub(crate) fn ty_claims_deinit(decls: &Decls, ty: Ty) -> bool {
+    decls
+        .universe
+        .members(ty)
+        .iter()
+        .any(|atom| atom_claims(decls, *atom, &mut Vec::new()))
+}
+
+fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
+    // A cyclic type is illegal in v0; stopping as claim-free on a
+    // revisit keeps the recursion finite without deciding legality here.
+    if seen.contains(&atom) {
+        return false;
+    }
+    seen.push(atom);
+    let Ok(decl) = decls.universe.atom_decl(atom) else {
+        return false;
+    };
+    if decl.name.starts_with('$') {
+        return false;
+    }
+    if decls
+        .defs_of_atoms
+        .get(&atom)
+        .is_some_and(|def| struct_linear(decls, *def))
+    {
+        return true;
+    }
+    match &decl.kind {
+        // A copyable atom never claims; an unmarked declaration's
+        // field-embedded claims keep the borrowing share (the marker is
+        // the base-word claim).
+        AtomKind::Unit
+        | AtomKind::Reserved
+        | AtomKind::FnSig(..)
+        | AtomKind::Struct(_)
+        | AtomKind::Enum(_) => false,
+        AtomKind::Tuple(elements) => elements.iter().any(|e| atom_claims(decls, *e, seen)),
+        AtomKind::Apply(ctor, args) if shared_word_object(decls, *ctor) => false,
+        AtomKind::Apply(ctor, args) => {
+            decls
+                .defs_of_atoms
+                .get(ctor)
+                .is_some_and(|def| struct_linear(decls, *def))
+                || args.iter().any(|a| {
+                    decls
+                        .universe
+                        .members(*a)
+                        .iter()
+                        .any(|atom| atom_claims(decls, *atom, seen))
+                })
+        },
+    }
+}
+
+/// The shared-word heads: one Ref (or scalar) word naming a heap object
+/// every share aliases, so the word copies whatever the payload claims —
+/// the container's own drop owns the payload claims, never the word.
+fn shared_word_object(decls: &Decls, ctor: TypeId) -> bool {
+    let Ok(decl) = decls.universe.atom_decl(ctor) else {
+        return false;
+    };
+    matches!(
+        decl.name.as_str(),
+        "list" | "map" | "box" | "arena" | "chan" | "cell"
+    )
+}

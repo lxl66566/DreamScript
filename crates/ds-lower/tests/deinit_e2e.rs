@@ -5031,3 +5031,105 @@ fn a_claimed_arena_slot_refuses_the_copy_out() {
     };
     let _ = vm;
 }
+
+// ---- the map door residuals ----------------------------------------------------
+//
+// The four shapes the value-row round's review left unpinned: the banded
+// key store's refusal, the claimed value row's read door, the store's
+// copy-before-write door over a claimed map, and a both-sides row
+// removal.
+
+/// The key side's one-word fact refuses a banded claim: a claimed key
+/// widening into a union keys the map through the member band, and no
+/// band fits a one-word span, so the store refuses at lowering.
+#[test]
+fn a_banded_key_refuses_the_map_store() {
+    refused(
+        &format!(
+            "{ATOMS}{RES}type keyed = res | oops\n\n{MAP_PINS}fn main() -> int {{\n  var m = \
+             map[keyed, int]()\n  const k: keyed = res {{ id: 1 }}\n  map_set(m, k, 7)\n  0\n}}\n"
+        ),
+        "a banded deinit-carrying map_set key",
+    );
+}
+
+/// A read over a deinit-carrying value row refuses at lowering: the
+/// checked-read answer re-spans the plain deinit element into the
+/// `v | none` union with no boundary hand-off, so the row's door refuses
+/// before the borrow question ever reaches the belt.
+#[test]
+fn a_map_get_over_a_deinit_value_row_refuses_the_answer() {
+    refused(
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[string, res]()\n",
+            "  map_set(m, \"a\", res { id: 1 })\n",
+            "  const got = map_get(m, \"a\")\n",
+            "  match got {\n",
+            "    none => println(\"missing\")\n",
+            "    v => println(\"value ${v.id}\")\n",
+            "  }\n",
+            "  0\n",
+            "}\n",
+        )),
+        "a deinit-carrying union member",
+    );
+}
+
+/// The store's copy-before-write door refuses a claimed map: a caller
+/// whose binding survives the call stages the callee a shared count, and
+/// the shared receiver cannot duplicate the rows' facts (one value's
+/// death firing twice), so the mutation answers `ClaimCopy` at the fresh
+/// copy's own door.
+#[test]
+fn a_claimed_map_refuses_the_copy_before_write() {
+    let (vm, got) = run_source(
+        "deinit_map_dup_write",
+        &map_source(concat!(
+            "fn write(m: map[string, res]) -> int {\n",
+            "  map_set(m, \"b\", res { id: 2 })\n",
+            "  0\n",
+            "}\n",
+            "fn main() -> int {\n",
+            "  var m = map[string, res]()\n",
+            "  map_set(m, \"a\", res { id: 1 })\n",
+            "  const a = write(m)\n",
+            "  const b = write(m)\n",
+            "  println(\"wrote ${a} ${b}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+    );
+    let Err(trap) = got else {
+        panic!("the claimed map's copy-before-write refuses")
+    };
+    let ds_vm::Trap::ClaimCopy { obj: _ } = trap else {
+        panic!("the refusal names the copy rule: {trap:?}")
+    };
+    let _ = vm;
+}
+
+/// A removal fires a both-sides row's key and value hooks once each and
+/// keeps the survivor's rows: the map's death fires the survivor's two
+/// facts alone.
+#[test]
+fn a_map_remove_fires_a_both_sides_row_once() {
+    acceptance(
+        "deinit_map_both_sides_remove",
+        &map_source(concat!(
+            "fn main() -> int {\n",
+            "  var m = map[res, res]()\n",
+            "  const k = res { id: 1 }\n",
+            "  map_set(m, k, res { id: 2 })\n",
+            "  map_set(m, res { id: 3 }, res { id: 4 })\n",
+            "  map_remove(m, k)\n",
+            "  println(\"removed\")\n",
+            "  const n = map_len(m)\n",
+            "  println(\"end ${n}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"dying 1\ndying 2\nremoved\ndying 3\ndying 4\nend 1\n",
+    );
+}

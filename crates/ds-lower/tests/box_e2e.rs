@@ -100,6 +100,24 @@ fn acceptance(name: &str, src: &str, stdout: &str) {
     );
 }
 
+/// One check refusal: the affine pass refuses the source outright (the
+/// consumed spelling's own diagnostic), so no lowering exists to probe.
+fn check_refused(src: &str, needle: &str) {
+    let mut files = Files::new();
+    let id = files.add_source("refusal_probe.ds", src);
+    let asts = [parse(&files, id).expect("the probe parses")];
+    let (_, lin) = ds_check::linearity::check(&files, &asts);
+    let rendered = lin
+        .diags
+        .iter()
+        .map(|diag| human(diag, &files))
+        .collect::<String>();
+    assert!(
+        rendered.contains(needle),
+        "the probe refuses at the check: {rendered}"
+    );
+}
+
 /// One refusal probe: the source must check clean, and lowering must
 /// report the named seam.
 fn refused(src: &str, needle: &str) {
@@ -195,13 +213,13 @@ fn main() -> int {
     );
 }
 
-/// A construction over a binding a store already spent mints no second
-/// fact: the payload lands as plain words and only the store's row
-/// fires, once, at the container's death.
+/// A binding the store consumed refuses the later construction at the
+/// check: the store's own signature moves the payload, so the second
+/// use reads the dead binding (DS3001) — the no-second-fact staging is
+/// unreachable for the store's door.
 #[test]
-fn a_spent_binding_constructed_into_a_box_stages_no_fact() {
-    acceptance(
-        "box_spent_construction",
+fn a_spent_bindings_second_use_refuses_at_the_check() {
+    check_refused(
         &source(
             r#"
 fn main() -> int {
@@ -215,7 +233,7 @@ fn main() -> int {
 }
 "#,
         ),
-        "res 0 gone\none\ntwo\nres 1 gone\n",
+        "DS3001",
     );
 }
 
