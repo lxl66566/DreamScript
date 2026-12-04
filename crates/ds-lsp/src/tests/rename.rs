@@ -11,13 +11,16 @@ fn definition_answers_the_defining_name() {
     // reverse mapping.
     let path = std::env::temp_dir().join(format!("ds_lsp_definition-{}.ds", std::process::id()));
     let uri = lsp::Url::from_file_path(&path).expect("an absolute path has a URI");
-    let file = session
+    session
         .open(
             &path,
             uri.clone(),
             "fn greet(name: string) -> string { name }\nconst shout = greet(\"hi\")\n",
         )
         .expect("the document opens");
+    let file = session
+        .file(&path)
+        .expect("the open registers the document");
     // Position inside the `greet` use of the second line.
     let locations = session.definition(file, 1, 16).expect("the pass runs");
     assert_eq!(locations.len(), 1, "{locations:?}");
@@ -35,9 +38,12 @@ fn definition_answers_the_defining_name() {
 fn open_uri(session: &mut Session, path: &str, text: &str) -> (FileId, lsp::Url) {
     let full = library_path(path);
     let uri = lsp::Url::from_file_path(&full).expect("the staged path carries a file URI");
-    let file = session
+    session
         .open(&full, uri.clone(), text)
         .expect("the document opens");
+    let file = session
+        .file(&full)
+        .expect("the open registers the document");
     (file, uri)
 }
 

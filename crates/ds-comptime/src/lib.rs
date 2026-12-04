@@ -58,7 +58,7 @@ use ds_parse::{
     StrPart, TraitMember,
 };
 use ds_vm::{
-    ModuleRegistry, Value, Vm,
+    ModuleBuildError, ModuleRegistry, Value, Vm,
     comptime::{COMPTIME_MODULE, ComptimeField, ComptimeType},
     loader::LoadError,
     platform::Platform,
@@ -195,10 +195,11 @@ where
     let install = vm.install_dsmod(slice.into_module());
     if let Err(error) = install {
         drop(guard);
-        return Err(vec![fence_load_refusal(
-            &error,
-            &FenceVoice::Comptime(&fns, &sites),
-        )]);
+        return Err(vec![fence_load_refusal(&error, &FenceVoice::Comptime {
+            module: module_name,
+            fns: &fns,
+            sites: &sites,
+        })]);
     }
     let mut values = ComptimeValues::default();
     for (site, staged) in staged_sites {
@@ -555,12 +556,42 @@ fn named_site<'a>(sites: &'a [ConstSite], func: &str) -> &'a ConstSite {
         .unwrap_or(&sites[0])
 }
 
-/// The comptime function the load error names, by the same rule: its own
-/// span, or the first call site's when the name matches none.
-fn named_fn_span(fns: &[ComptimeFn], sites: &[CallSite], func: &str) -> Span {
-    fns.iter()
-        .find(|f| f.name == func)
-        .map_or(sites[0].span, |f| f.span)
+/// The function a module build check names: the refusal parks its primary
+/// on that body, and the classes refusing the module as a whole answer
+/// none.
+fn build_error_func(build: &ModuleBuildError) -> Option<&str> {
+    match build {
+        ModuleBuildError::DuplicateFunction(name) => Some(name),
+        ModuleBuildError::PoolTooLarge { func, .. }
+        | ModuleBuildError::FrameTooWide { func, .. }
+        | ModuleBuildError::BodyDecode { func, .. }
+        | ModuleBuildError::FuncfMismatch { func, .. }
+        | ModuleBuildError::PoolIndex { func, .. }
+        | ModuleBuildError::PoolKind { func, .. }
+        | ModuleBuildError::RetSpanLayout { func, .. } => Some(func),
+        ModuleBuildError::ChainIndex { .. } => None,
+    }
+}
+
+/// One comptime install refusal in the slice's own spans: the body the load
+/// error reached, primary, and the first call site that evaluates it,
+/// secondary. A load error naming no body the slice carries parks the
+/// primary on that call site alone — the load walks the slice's own bodies,
+/// so such a miss is artifact drift rather than a user's call.
+fn comptime_refusal(
+    code: ErrorCode,
+    message: String,
+    fns: &[ComptimeFn],
+    sites: &[CallSite],
+    func: Option<&str>,
+) -> Diagnostic {
+    let diagnostic = Diagnostic::error(code, message);
+    match func.and_then(|name| fns.iter().find(|f| f.name == name)) {
+        Some(reached) => diagnostic
+            .with_primary(reached.span, "the comptime function")
+            .with_secondary(sites[0].span, "evaluated at this comptime call"),
+        None => diagnostic.with_primary(sites[0].span, "the comptime call"),
+    }
 }
 
 /// One fence owner's voice: the wording and the spans the
@@ -571,10 +602,14 @@ enum FenceVoice<'a> {
     /// The dep-side const: the named site's initializer primary, its
     /// binding secondary.
     Const(&'a [ConstSite]),
-    /// The comptime call: the named function's span primary (the first
-    /// function when the load error names none the slice holds), the
-    /// first site's span secondary.
-    Comptime(&'a [ComptimeFn], &'a [CallSite]),
+    /// The comptime call: the slice's own module name (a reference into
+    /// that table is no uncarried module), the functions its table carries,
+    /// and its call sites.
+    Comptime {
+        module: &'a str,
+        fns: &'a [ComptimeFn],
+        sites: &'a [CallSite],
+    },
 }
 
 impl FenceVoice<'_> {
@@ -589,52 +624,69 @@ impl FenceVoice<'_> {
                      refuses world-touching calls as compile errors"
                 ),
             ),
-            FenceVoice::Comptime(fns, sites) => Diagnostic::error(
+            FenceVoice::Comptime { fns, sites, .. } => comptime_refusal(
                 ErrorCode::ComptimeFenceRefusal,
                 format!(
                     "this comptime function calls the world surface ({surface}); the comptime \
                      fence refuses world-touching calls as compile errors"
                 ),
-            )
-            .with_primary(named_fn_span(fns, sites, func), "the comptime function")
-            .with_secondary(sites[0].span, "evaluated at this comptime call"),
+                fns,
+                sites,
+                Some(func),
+            ),
         }
     }
 
     /// The unresolved callee outside the refused builtin rows: the comptime
     /// voice keeps its own arm; the const voice names the const the load
     /// error reached and reads the callee as the plain load error.
-    fn unresolved_callee(&self, func: &str, module: &str, error: &LoadError) -> Diagnostic {
+    fn unresolved_callee(
+        &self,
+        func: &str,
+        module: &str,
+        index: u32,
+        error: &LoadError,
+    ) -> Diagnostic {
         match self {
             FenceVoice::Const(sites) => site_refusal(
                 named_site(sites, func),
                 &format!("the evaluation slice does not install: {error:?}"),
             ),
-            FenceVoice::Comptime(fns, sites) => {
-                let diagnostic = Diagnostic::error(
-                    ErrorCode::ComptimeFenceRefusal,
+            FenceVoice::Comptime {
+                module: slice,
+                fns,
+                sites,
+            } => {
+                // a same-module reference is no uncarried module: it names
+                // an index the installed table does not hold
+                let message = if module == *slice {
+                    format!(
+                        "the comptime function `{func}` references function index {index}, an \
+                         index the comptime slice's own function table does not hold; the slice \
+                         plans its whole table at the fence, so the miss is artifact drift"
+                    )
+                } else {
                     format!(
                         "the comptime function `{func}` calls `{module}`, which the comptime \
                          slice does not carry; a comptime function may call the pure builtins, \
                          other comptime functions, and the helpers the fence admits this round (a \
                          pure or trap-only row)"
-                    ),
-                );
-                match fns.iter().find(|f| f.name == func) {
-                    Some(named) => diagnostic
-                        .with_primary(named.span, "the comptime function")
-                        .with_secondary(sites[0].span, "evaluated at this comptime call"),
-                    // a same-module index past the slice's own table: the
-                    // error's `func` names the body holding the pool, so a
-                    // miss here is artifact drift
-                    None => diagnostic.with_primary(sites[0].span, "the comptime call"),
-                }
+                    )
+                };
+                comptime_refusal(
+                    ErrorCode::ComptimeFenceRefusal,
+                    message,
+                    fns,
+                    sites,
+                    Some(func),
+                )
             },
         }
     }
 
     /// The load-error fallback: the const voice parks the first site's
-    /// initializer; the comptime voice carries no span.
+    /// initializer; the comptime voice the body a module build check names,
+    /// else the first call site.
     fn install_refusal(&self, error: &LoadError) -> Diagnostic {
         match self {
             FenceVoice::Const(sites) => Diagnostic::error(
@@ -642,9 +694,15 @@ impl FenceVoice<'_> {
                 format!("the evaluation slice does not install: {error:?}"),
             )
             .with_primary(sites[0].span, "the const's initializer"),
-            FenceVoice::Comptime(..) => Diagnostic::error(
+            FenceVoice::Comptime { fns, sites, .. } => comptime_refusal(
                 ErrorCode::ComptimeEvalRefusal,
                 format!("the comptime slice does not install: {error:?}"),
+                fns,
+                sites,
+                match error {
+                    LoadError::Build(build) => build_error_func(build),
+                    _ => None,
+                },
             ),
         }
     }
@@ -671,9 +729,11 @@ fn fence_load_refusal(error: &LoadError, voice: &FenceVoice) -> Diagnostic {
         {
             voice.world_refusal(func, &format!("`{row}`: {reason}"))
         },
-        LoadError::UnresolvedCallee { func, module, .. } => {
-            voice.unresolved_callee(func, module, error)
-        },
+        LoadError::UnresolvedCallee {
+            func,
+            module,
+            index,
+        } => voice.unresolved_callee(func, module, *index, error),
         other => voice.install_refusal(other),
     }
 }
@@ -1749,11 +1809,74 @@ mod tests {
             module: "@std/io".to_owned(),
             index: 0,
         };
-        let diagnostic = fence_load_refusal(&error, &FenceVoice::Comptime(&fns, &sites));
+        let voice = FenceVoice::Comptime {
+            module: "m",
+            fns: &fns,
+            sites: &sites,
+        };
+        let diagnostic = fence_load_refusal(&error, &voice);
         assert_eq!(diagnostic.code.as_str(), "DS2033");
         assert_eq!(
             diagnostic.labels[0].span, fns[1].span,
             "the reached function"
+        );
+        assert_eq!(diagnostic.labels[1].span, call, "its call site");
+        assert!(
+            diagnostic
+                .message
+                .contains("which the comptime slice does not carry"),
+            "a foreign module miss names the uncarried module: {}",
+            diagnostic.message
+        );
+
+        // the slice's own module is no uncarried module: an index past its
+        // own table words the miss as that table's
+        let own = LoadError::UnresolvedCallee {
+            func: "second".to_owned(),
+            module: "m".to_owned(),
+            index: 9,
+        };
+        let diagnostic = fence_load_refusal(&own, &voice);
+        assert_eq!(diagnostic.code.as_str(), "DS2033");
+        assert_eq!(diagnostic.labels[0].span, fns[1].span);
+        assert_eq!(diagnostic.labels[1].span, call);
+        assert!(
+            diagnostic.message.contains("references function index 9")
+                && diagnostic
+                    .message
+                    .contains("own function table does not hold"),
+            "a same-module miss names the index the table lacks: {}",
+            diagnostic.message
+        );
+        assert!(
+            !diagnostic.message.contains("does not carry"),
+            "a same-module miss names no uncarried module: {}",
+            diagnostic.message
+        );
+
+        // a name the slice carries no body for parks the primary on the call
+        // site alone, labelled as the span it is
+        let unnamed = LoadError::UnresolvedCallee {
+            func: "third".to_owned(),
+            module: "@std/io".to_owned(),
+            index: 0,
+        };
+        let diagnostic = fence_load_refusal(&unnamed, &voice);
+        assert_eq!(diagnostic.labels.len(), 1, "one span, one label");
+        assert_eq!(diagnostic.labels[0].span, call);
+        assert_eq!(diagnostic.labels[0].label, "the comptime call");
+
+        // the load-error fallback carries the pair too: a module build check
+        // names the body it refused
+        let build = LoadError::Build(ds_vm::ModuleBuildError::FrameTooWide {
+            func: "second".to_owned(),
+            slots: 300,
+        });
+        let diagnostic = fence_load_refusal(&build, &voice);
+        assert_eq!(diagnostic.code.as_str(), "DS2034");
+        assert_eq!(
+            diagnostic.labels[0].span, fns[1].span,
+            "the refused function"
         );
         assert_eq!(diagnostic.labels[1].span, call, "its call site");
 

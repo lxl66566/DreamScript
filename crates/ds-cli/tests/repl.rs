@@ -18,8 +18,12 @@
 //! orders install: the synthesized lambda's name keys by its mint
 //! ordinal, so a declaration shifting the table cannot rename the
 //! staged word's function) and the banner's effect-row note; the reading
-//! sessions pin the multi-line state (a raw string, a block comment),
-//! the code-free no-op, and end of input inside an open submission.
+//! sessions pin the multi-line state (a raw string, a block comment, a
+//! line an operator leaves open), the code-free no-op, and end of input
+//! inside an open submission; the drop sessions pin the dead text's
+//! re-spelling (a dropped binding stops blocking the constructor it
+//! named, while a function's row still refuses and says why) and each
+//! drop's own deinit.
 
 use std::{env, process::Command};
 
@@ -456,6 +460,120 @@ fn a_referenced_binding_refuses_its_drop_and_the_session_continues() {
     ]);
 }
 
+/// A drop that empties a line frees the declaration that line named: the
+/// dead text is re-spelled to the fresh name the drop leaves behind, so a
+/// constructor's block still serves it while the declared name is gone
+/// (the report answers `declared` for it and the next use is an unknown
+/// name), and the session keeps answering.
+#[test]
+fn a_dropped_binding_stops_blocking_the_declaration_it_named() {
+    let (out, ok) = session(concat!(
+        "struct res {\n  id: int\n}\n",
+        "const r = res { id: 7 }\n",
+        ":drop r\n",
+        ":drop res\n",
+        "res { id: 1 }\n",
+        "1 + 1\n",
+    ));
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &[
+        "res declared",
+        "r: res",
+        "dropped r",
+        "dropped res",
+        "error[DS2004]: unknown struct `res`",
+        "2\n: int",
+    ]);
+    assert!(
+        !out.contains("installing the session module failed"),
+        "the renamed block rides the swap's content identity: {out}"
+    );
+}
+
+/// A function's module row cannot leave while the parked frame holds a
+/// call site keyed to it (the swap would misroute that site), so that
+/// drop refuses up front and names the constraint instead of leaving the
+/// next round to break the session later.
+#[test]
+fn a_dropped_functions_row_keeps_the_session_answerable() {
+    let (out, ok) = session(concat!(
+        "fn twice(x: int) -> int { x * 2 }\n",
+        "const a = twice(21)\n",
+        ":drop a\n",
+        ":drop twice\n",
+        "1 + 1\n",
+    ));
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &[
+        "a: int",
+        "dropped a",
+        "cannot drop twice: `const __repl_dropped_1 = twice(21)` still spells it",
+        ":reset clears the session",
+        "2\n: int",
+    ]);
+    assert!(
+        !out.contains("installing the session module failed"),
+        "the refused drop never poisons the next install: {out}"
+    );
+}
+
+/// Two deinit-carrying bindings dropped in a row fire each hook at its own
+/// drop: the `:drop` placement record keys on the statement position and
+/// the binder's name, since the first drop's rename shifts every later
+/// span and a span-keyed record would lose the second binding's words.
+#[test]
+fn each_dropped_binding_fires_its_own_deinit() {
+    let (out, ok) = session(concat!(
+        "struct res: ~Copyable {\n  id: int\n  deinit { println(\"dying ${self.id}\") }\n}\n",
+        "const a = res { id: 1 }\n",
+        "const b = res { id: 2 }\n",
+        ":drop a\n",
+        ":drop b\n",
+        "2 + 2\n",
+    ));
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &[
+        "a: res",
+        "b: res",
+        "dropped a",
+        "dying 2\ndropped b",
+        "4\n: int",
+    ]);
+    assert_eq!(
+        out.matches("dying 1").count(),
+        1,
+        "the first drop's hook fires once: {out}"
+    );
+    assert_eq!(
+        out.matches("dying 2").count(),
+        1,
+        "the second drop's hook fires once: {out}"
+    );
+    assert!(
+        !out.contains("holds no live words"),
+        "both bindings own frame words: {out}"
+    );
+}
+
+/// A line an operator leaves open keeps reading: its right-hand side is the
+/// next line's, so `const x =` itself never refuses to parse.
+#[test]
+fn an_open_tail_asks_for_the_rest_of_the_line() {
+    let (out, ok) = session("const x =\n6 * 7\nx + 1\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!out.contains("error["), "no diagnostic: {out}");
+    in_order(&out, &["x: int", "43\n: int"]);
+
+    let (out, ok) = session("1 +\n2\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!out.contains("error["), "no diagnostic: {out}");
+    in_order(&out, &["3\n: int"]);
+    // a closed statement ends on its own line
+    let (out, ok) = session("1 + 1\n2\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &["2\n: int", "2\n: int"]);
+}
+
 #[test]
 fn expression_prints_value_type_and_effect_row() {
     // The tail expression's value, its inferred type, and its own effect
@@ -474,9 +592,8 @@ fn errors_reject_the_line_and_the_session_recovers() {
     // ordinary diagnostic pipeline (or the trap reporter), keep the line
     // out of the session, and the next line runs clean. Unknown `:` words
     // and `:drop` misspellings refuse with a usage line.
-    let (out, ok) = session(
-        "const broken = \n1 + 1\nnope + 1\n2 + 2\n1 / 0\n3 + 3\n:wat\n:drop ghost\n:drop\n",
-    );
+    let (out, ok) =
+        session("let broken = 5\n1 + 1\nnope + 1\n2 + 2\n1 / 0\n3 + 3\n:wat\n:drop ghost\n:drop\n");
     assert!(ok, "the session exits cleanly: {out}");
     in_order(&out, &[
         "error[DS1001]",

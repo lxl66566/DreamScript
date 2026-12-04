@@ -55,13 +55,17 @@
 //! through a parked binding survives untouched), then the partial run's
 //! words zero and its acquired counts release against a pre-step ledger
 //! reading. `:drop <name>`
-//! fires one live binding's deinit exactly once and neuters its words
-//! (the binding's line is renamed so later lines cannot resolve it, the
-//! text-level death that keeps every later binding's placement stable;
-//! a name other lines still reference refuses the drop — a referencing
-//! line would poison every later submission's check); the session end
-//! (`:quit`, end of input, `:reset`) is the scope exit: every surviving
-//! deinit fires, then the claims drain.
+//! fires one live binding's deinit exactly once and neuters its words,
+//! and renames the line so later lines cannot resolve the name: slot
+//! words bump-allocate in source order, so a removed line would move
+//! every later binder out from under the parked frame's live words,
+//! where a renamed one keeps its place. A name a live line still
+//! references refuses the drop — a referencing line would poison every
+//! later submission's check — while a name only dead text spells is
+//! re-spelled to the fresh name the drop leaves behind, so a dropped
+//! binding stops blocking the declaration its initializer named. The
+//! session end (`:quit`, end of input, `:reset`) is the scope exit:
+//! every surviving deinit fires, then the claims drain.
 //!
 //! # Reading
 //!
@@ -73,12 +77,13 @@
 //! session's own output alone. Ctrl-C while a submission computes still kills the
 //! process: the VM has no step budget to observe an interrupt at.
 //!
-//! A submission stays open while an expression bracket, a literal, or a
-//! block comment is: the reader keeps asking until the text closes, and
-//! `:`-led lines stay content there. End of input inside an open
-//! submission drops it — an unfinished text is not a program — so a piped
-//! stream ends on its last complete submission. A submission carrying no
-//! code (comments and spacing alone) runs nothing and joins no submission.
+//! A submission stays open while an expression bracket, a literal, a
+//! block comment, or a trailing operator is: the reader keeps asking
+//! until the text closes, and `:`-led lines stay content there. End of
+//! input inside an open submission drops it — an unfinished text is not a
+//! program — so a piped stream ends on its last complete submission. A
+//! submission carrying no code (comments and spacing alone) runs nothing
+//! and joins no submission.
 //!
 //! # The executor seam
 //!
@@ -129,6 +134,13 @@ const SESSION_FILE: &str = "repl.ds";
 /// tail a plain path (never a tail call) and `main`'s return the last
 /// expression's own type.
 const ANS: &str = "__repl_ans";
+
+/// The dead-name stem: the spelling a `:drop` gives the line it neuters
+/// (`__repl_dropped_<n>` for a binding, `__repl_dropped_decl_<n>` for a
+/// declaration block). A committed line whose declared name carries it is
+/// dead text: no later submission resolves it, and a later drop may
+/// re-spell what it names.
+const DROPPED: &str = "__repl_dropped";
 
 /// The `ds repl` surface.
 #[derive(Debug, Args)]
@@ -229,9 +241,10 @@ struct Session {
     /// driverless host's completion-shaped net ops, the executor ask
     /// arms the nursery drives.
     scheduler: SchedulerArgs,
-    /// `main`'s binder spans to body slots, from the last committed
-    /// round's lowering.
-    binders: HashMap<Span, Vec<u8>>,
+    /// `main`'s binder words, from the last committed round's lowering:
+    /// keyed by the statement's position and the binder's name, since a
+    /// `:drop` edits the session text and shifts every later span.
+    binders: HashMap<(usize, String), Vec<u8>>,
     /// The renamed-away drop counter: one fresh unspellable-by-accident
     /// stem per `:drop`.
     drops: usize,
@@ -378,12 +391,12 @@ impl Session {
         };
         match self.vm.repl_continue(Some(Duration::ZERO)) {
             Ok(ReplOutcome::Parked(answer)) => {
-                self.binders = flight.binders;
                 let session = query(self.db.get::<ParseFile>(self.file), "parse")?;
                 // the committed text checked clean: the tree exists
                 let Some(session_ast) = session.ast.as_deref() else {
                     return Err(anyhow!("the session parse lost its tree"));
                 };
+                self.binders = placement(session_ast, &flight.binders);
                 let analyzed =
                     query(self.db.get::<Analyzed>(PackageId::new(0)), "analyzed")?.analyzed;
                 self.report(session_ast, &analyzed, &answer, flight.zone)
@@ -564,13 +577,13 @@ impl Session {
         };
         match driven {
             Ok(ReplOutcome::Parked(answer)) => {
-                self.binders = binders;
                 let session =
                     query(self.db.get::<ParseFile>(self.file), "parse").map_err(Failure::Engine)?;
                 // a clean check implies the tree exists
                 let Some(session_ast) = session.ast.as_deref() else {
                     return Err(Failure::Engine(anyhow!("the session parse lost its tree")));
                 };
+                self.binders = placement(session_ast, &binders);
                 self.report(session_ast, &analyzed, &answer, zone)
                     .map_err(Failure::Engine)?;
                 Ok(SubmitEnd::Landed)
@@ -751,42 +764,27 @@ impl Session {
     /// `:drop <name>`: the binding's death runs now — its deinit fires
     /// exactly once (when its type carries one), its counts release, its
     /// words neuter — and its line is renamed so later submissions cannot
-    /// resolve the name (the text-level death; the renamed binder's slots
-    /// stay reserved, keeping every later binding's placement stable).
-    /// A declaration drop removes the block: no frame words exist for it.
-    /// A name a surviving line references refuses the drop either way.
+    /// resolve the name.
     fn drop_binding(&mut self, name: &str) {
-        let Some(pos) = self.stmts.iter().position(|s| binds_name(s, name)) else {
-            if let Some(at) = self.decls.iter().position(|d| declares_name(d, name)) {
-                let decl = self.decls.remove(at);
-                if let Some(line) = self.referencing_line(name, None) {
-                    self.decls.insert(at, decl);
-                    println!("cannot drop {name}: `{line}` still references it");
-                } else {
-                    let committed = self.committed();
-                    if self.db.set_file_content(self.file, &committed).is_ok() {
-                        println!("dropped {name}");
-                    }
-                }
-            } else {
-                println!("no binding {name} in the session");
-            }
-            return;
-        };
-        // A name other lines still reference cannot die textually: the
-        // referencing line (live or already-dropped) would stop checking,
-        // refusing every later submission. The drop names them and stays.
-        if let Some(line) = self.referencing_line(name, Some(pos)) {
+        if let Some(at) = self.stmts.iter().position(|s| binds_name(s, name)) {
+            self.drop_statement(at, name);
+        } else if let Some(at) = self.decls.iter().position(|d| declares_name(d, name)) {
+            self.drop_declaration(at, name);
+        } else {
+            println!("no binding {name} in the session");
+        }
+    }
+
+    /// The statement half of `:drop`: the frame's own words die at the
+    /// drop, and the line keeps its placement under a fresh spelling.
+    fn drop_statement(&mut self, at: usize, name: &str) {
+        if let Some(line) = self.live_reference(name, Site::Statement(at)) {
             println!("cannot drop {name}: `{line}` still references it");
             return;
         }
-        // the binder's words: the span the last committed round placed it
-        // at, when the registration owns them (an alias's death is its
-        // owner's)
-        let owned = self
-            .binder_span(pos, name)
-            .and_then(|span| self.binders.get(&span).cloned());
-        match owned {
+        // the binder's words, when the registration owns them (an
+        // alias's death is its owner's)
+        match self.binders.get(&(at, name.to_owned())).cloned() {
             // an empty registration is a scalar alias (no words, no
             // counts): the rename is the whole death
             Some(words) if !words.is_empty() => {
@@ -797,50 +795,194 @@ impl Session {
             _ => println!("{name} holds no live words of its own (a constant or an alias)"),
         }
         self.drops += 1;
-        let fresh = format!("__repl_dropped_{}", self.drops);
-        self.stmts[pos] = rename_binding(&self.stmts[pos], &fresh);
+        let fresh = dropped_binding(self.drops);
+        self.stmts[at] = rename_name(&self.stmts[at], &fresh);
+        // the dead lines still spelling the name follow the rename; this
+        // line's own initializer names another entity of that name, if it
+        // names one at all
+        self.respell_dead(name, &fresh, Some(at));
+        self.commit_drop(name);
+    }
+
+    /// The declaration half of `:drop`: a block nothing spells leaves the
+    /// session at once, since no frame words exist for it. A block dead
+    /// text still spells keeps its place under a fresh name and the dead
+    /// spellings follow it — renaming a line moves no slot, where
+    /// removing it would shift every later binder past the parked
+    /// frame's words.
+    fn drop_declaration(&mut self, at: usize, name: &str) {
+        if let Some(line) = self.live_reference(name, Site::Declaration(at)) {
+            println!("cannot drop {name}: `{line}` still references it");
+            return;
+        }
+        if let Some(line) = self.dead_reference(name) {
+            if !renamable(&self.decls[at]) {
+                println!(
+                    "cannot drop {name}: `{line}` still spells it, and a function whose call site \
+                     the parked frame holds cannot leave the module (the swap would misroute it); \
+                     :reset clears the session"
+                );
+                return;
+            }
+            self.drops += 1;
+            let fresh = dropped_declaration(self.drops);
+            self.decls[at] = rename_name(&self.decls[at], &fresh);
+            // the block's own body follows its rename (a recursive
+            // declaration names itself)
+            self.respell_dead(name, &fresh, None);
+        } else {
+            self.decls.remove(at);
+        }
+        self.commit_drop(name);
+    }
+
+    /// Publishes the text a drop edited and reports it.
+    fn commit_drop(&mut self, name: &str) {
         let committed = self.committed();
         if self.db.set_file_content(self.file, &committed).is_ok() {
             println!("dropped {name}");
         }
     }
 
-    /// The first committed line referencing `name`, as its first line — the
-    /// blocker a `:drop` names. `skip` exempts the statement being dropped
-    /// (its own line names the binding it disposes of).
-    fn referencing_line(&self, name: &str, skip: Option<usize>) -> Option<String> {
+    /// The first committed line that spells `name` and still resolves it,
+    /// as its first line — the blocker a `:drop` names. The site being
+    /// dropped is exempt (its own text declares the name), as is dead
+    /// text: a drop re-spells that in place.
+    fn live_reference(&self, name: &str, site: Site) -> Option<String> {
         self.stmts
             .iter()
             .enumerate()
-            .filter(|(at, line)| Some(*at) != skip && references_name(line, name))
+            .filter(|(at, line)| {
+                !site.holds(Some(*at), None) && !is_dead(line) && references_name(line, name)
+            })
             .map(|(_, line)| first_line(line))
             .chain(
                 self.decls
                     .iter()
-                    .filter(|decl| references_name(decl, name))
-                    .map(|decl| first_line(decl)),
+                    .enumerate()
+                    .filter(|(at, decl)| {
+                        !site.holds(None, Some(*at))
+                            && !is_dead(decl)
+                            && references_name(decl, name)
+                    })
+                    .map(|(_, decl)| first_line(decl)),
             )
             .next()
             .map(str::to_owned)
     }
 
-    /// The span of the `pos`-th statement's binder named `name`, from the
-    /// committed round's own tree.
-    fn binder_span(&mut self, pos: usize, name: &str) -> Option<Span> {
-        let parse = self.db.get::<ParseFile>(self.file).ok()?;
-        let ast = parse.ast.as_deref()?;
-        let block = main_block(ast)?;
-        let stmt = block.stmts.get(pos)?;
+    /// The first dead line still spelling `name`, as its first line: the
+    /// drop then keeps the line that declares it and re-spells that line
+    /// instead, and the refusal that cannot names this line.
+    fn dead_reference(&self, name: &str) -> Option<String> {
+        self.stmts
+            .iter()
+            .chain(self.decls.iter())
+            .find(|line| is_dead(line) && references_name(line, name))
+            .map(|line| first_line(line).to_owned())
+    }
+
+    /// Re-spells `name` as `fresh` in every dead line that still names
+    /// it, so the edited text keeps checking without resolving the
+    /// dropped name. `skip` exempts one statement: the dropped binding's
+    /// own initializer names another entity of that name, if it names one
+    /// at all.
+    fn respell_dead(&mut self, name: &str, fresh: &str, skip: Option<usize>) {
+        for (at, line) in self.stmts.iter_mut().enumerate() {
+            if Some(at) != skip && is_dead(line) && references_name(line, name) {
+                *line = rewrite_name(line, name, fresh);
+            }
+        }
+        for line in &mut self.decls {
+            if is_dead(line) && references_name(line, name) {
+                *line = rewrite_name(line, name, fresh);
+            }
+        }
+    }
+}
+
+/// The committed line a `:drop` disposes of: the reference scan exempts
+/// it, since its own text declares the name being dropped.
+#[derive(Clone, Copy)]
+enum Site {
+    /// The `at`-th statement of the REPL-owned `main`.
+    Statement(usize),
+    /// The `at`-th declaration block.
+    Declaration(usize),
+}
+
+impl Site {
+    /// Whether this site is one of the two positions a line scan reports.
+    fn holds(self, statement: Option<usize>, declaration: Option<usize>) -> bool {
+        match self {
+            Self::Statement(at) => statement == Some(at),
+            Self::Declaration(at) => declaration == Some(at),
+        }
+    }
+}
+
+/// `main`'s binder words keyed by the statement's position and the
+/// binder's name: a `:drop` edits the session text, which shifts every
+/// later span, so the placement record cannot key on spans.
+fn placement(ast: &Ast, registered: &HashMap<Span, Vec<u8>>) -> HashMap<(usize, String), Vec<u8>> {
+    let Some(block) = main_block(ast) else {
+        return HashMap::new();
+    };
+    let mut placed = HashMap::new();
+    for (at, stmt) in block.stmts.iter().enumerate() {
         let StmtKind::Local(local) = &stmt.kind else {
-            return None;
+            continue;
         };
         let mut names = Vec::new();
         pattern_names(&local.pat, &mut names);
-        names
-            .into_iter()
-            .find(|ident| ident.name == name)
-            .map(|i| i.span)
+        for ident in names {
+            if let Some(words) = registered.get(&ident.span) {
+                placed.insert((at, ident.name.clone()), words.clone());
+            }
+        }
     }
+    placed
+}
+
+/// The fresh dead spelling of the `n`-th drop's binding.
+fn dropped_binding(n: usize) -> String {
+    format!("{DROPPED}_{n}")
+}
+
+/// The fresh dead spelling of the `n`-th drop's declaration block: the
+/// two families share the counter, so the spellings never collide.
+fn dropped_declaration(n: usize) -> String {
+    format!("{DROPPED}_decl_{n}")
+}
+
+/// Whether a committed line is dead text: a `:drop` renamed its binder
+/// or its declared name.
+fn is_dead(line: &str) -> bool {
+    name_at(line).is_some_and(|(name, _)| name.starts_with(DROPPED))
+}
+
+/// The head keyword a line opens with (past any attribute tokens and a
+/// `pub`/`extern` prefix): the word its declared name follows.
+fn declared_kind(line: &str) -> Option<&str> {
+    let (_, at) = name_at(line)?;
+    let head = line[..at].trim_end();
+    let start = head
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |at| at + 1);
+    Some(&head[start..])
+}
+
+/// Whether the module swap can re-key a renamed declaration of this kind:
+/// the `struct`, `enum`, and `tag` constructors mint a synthesized name
+/// (`{owner}$<ordinal>`) whose re-key translates the parked call sites by
+/// content identity, and a `type` alias owns no row at all. A `fn`'s name
+/// is the user's own, so a dropped row its call site keys refuses the
+/// swap outright.
+fn renamable(decl: &str) -> bool {
+    matches!(
+        declared_kind(decl),
+        Some("struct" | "enum" | "tag" | "type")
+    )
 }
 
 /// Which zone a submission goes to: a declaration block (its declared
@@ -1081,7 +1223,7 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
             // text still stands inside a literal or a block comment,
             // where the line is content
             let pending = scan_submission(text.trim_end_matches(['\r', '\n']));
-            if !pending.inside_literal && !pending.inside_comment {
+            if pending.region == Region::Code {
                 text.clear();
             }
         }
@@ -1089,7 +1231,7 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
         text.push('\n');
         let trimmed = text.trim_end_matches(['\r', '\n']);
         let scan = scan_submission(trimmed);
-        if scan.depth <= 0 && !scan.inside_literal && !scan.inside_comment {
+        if scan.depth <= 0 && !scan.dangling && scan.region == Region::Code {
             let submission = trimmed.to_owned();
             if !submission.trim().is_empty() {
                 reader.record(&submission);
@@ -1099,46 +1241,63 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
     }
 }
 
-/// One submission scan's continuation facts: the open-bracket depth, whether
-/// the text ends inside a string, char, or raw literal or inside a block
-/// comment (`:`-led lines there are content, never commands), and whether
-/// the text holds any content outside comments and spacing.
+/// Where one submission scan stands: in code, or inside a string, char, or
+/// raw literal, or inside a block comment. A `:`-led line inside either of
+/// the last two is content, never a command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    /// Outside every comment and literal.
+    Code,
+    /// Inside a string, char, or raw literal.
+    Literal,
+    /// Inside a block comment (`/* ... */`).
+    Comment,
+}
+
+/// One submission scan's continuation facts: the open-bracket depth, the
+/// region the text ends in, whether the text holds any content outside
+/// comments and spacing, and whether its last code token still owes a
+/// right-hand side (a trailing operator).
 struct SubmissionScan {
     depth: i32,
-    inside_literal: bool,
-    inside_comment: bool,
+    region: Region,
     has_code: bool,
+    dangling: bool,
 }
 
 /// Scans one submission's text: `(`/`[`/`{` open, the matching closers
 /// close (a paren-depth scan is the slice's continuation contract), and
 /// strings, chars, and both comment forms contribute no bracket and no
 /// code — a `//` comment never crosses a newline, a `/* */` comment and a
-/// raw string do.
+/// raw string do. The last code token's end decides the trailing-operator
+/// continuation.
 fn scan_submission(text: &str) -> SubmissionScan {
     let mut scan = SubmissionScan {
         depth: 0,
-        inside_literal: false,
-        inside_comment: false,
+        region: Region::Code,
         has_code: false,
+        dangling: false,
     };
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+    // the end of the last code character consumed (a comment contributes
+    // none), the offset the tail rule reads its token from
+    let mut last = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
         match c {
-            '/' if chars.peek() == Some(&'/') => {
-                for c in chars.by_ref() {
+            '/' if chars.peek().map(|&(_, c)| c) == Some('/') => {
+                for (_, c) in chars.by_ref() {
                     if c == '\n' {
                         break;
                     }
                 }
             },
-            '/' if chars.peek() == Some(&'*') => {
+            '/' if chars.peek().map(|&(_, c)| c) == Some('*') => {
                 chars.next();
-                scan.inside_comment = true;
-                while let Some(c) = chars.next() {
-                    if c == '*' && chars.peek() == Some(&'/') {
+                scan.region = Region::Comment;
+                while let Some((_, c)) = chars.next() {
+                    if c == '*' && chars.peek().map(|&(_, c)| c) == Some('/') {
                         chars.next();
-                        scan.inside_comment = false;
+                        scan.region = Region::Code;
                         break;
                     }
                 }
@@ -1146,16 +1305,17 @@ fn scan_submission(text: &str) -> SubmissionScan {
             '"' | '\'' => {
                 scan.has_code = true;
                 let quote = c;
-                scan.inside_literal = true;
-                while let Some(c) = chars.next() {
+                scan.region = Region::Literal;
+                while let Some((inner, c)) = chars.next() {
                     if c == '\\' {
                         chars.next();
                     } else if c == quote {
-                        scan.inside_literal = false;
+                        scan.region = Region::Code;
+                        last = Some(inner + 1);
                         break;
                     }
                 }
-                if scan.inside_literal {
+                if scan.region == Region::Literal {
                     // The quote never closed: the rest is literal content.
                     return scan;
                 }
@@ -1163,16 +1323,54 @@ fn scan_submission(text: &str) -> SubmissionScan {
             '(' | '[' | '{' => {
                 scan.depth += 1;
                 scan.has_code = true;
+                last = Some(at + 1);
             },
             ')' | ']' | '}' => {
                 scan.depth -= 1;
                 scan.has_code = true;
+                last = Some(at + 1);
             },
-            c if !c.is_whitespace() => scan.has_code = true,
+            c if !c.is_whitespace() => {
+                scan.has_code = true;
+                last = Some(at + 1);
+            },
             _ => {},
         }
     }
+    scan.dangling = last.is_some_and(|end| tail_dangles(&text[..end]));
     scan
+}
+
+/// Whether the text's last token owes its right-hand side: a trailing
+/// operator, assignment, range, or arrow cannot end a statement, and the
+/// word operators (`in`, `is`) owe an operand past the break as well (the
+/// parser reads every one of these as a dangling tail, so the reader keeps
+/// asking instead of submitting a line that cannot parse). A closed
+/// bracket, a literal, a control head (`if`, `while`, `for`, `match`, which
+/// takes its half on the same line), or a plain word ends its statement.
+fn tail_dangles(text: &str) -> bool {
+    const OWES: [&str; 34] = [
+        "+", "+%", "-", "-%", "*", "*%", "/", "%", "!", "&", "|", "^", "&&", "||", "=", "+=", "-=",
+        "*=", "/=", "%=", "==", "!=", "<", ">", "<=", ">=", "<<", ">>", "<<=", ">>=", "..", "..=",
+        "=>", "->",
+    ];
+    let text = text.trim_end();
+    let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    if text.as_bytes().last().copied().is_some_and(is_ident) {
+        let start = text
+            .as_bytes()
+            .iter()
+            .rposition(|&c| !is_ident(c))
+            .map_or(0, |at| at + 1);
+        return matches!(&text[start..], "in" | "is");
+    }
+    let op_byte = |c: u8| b"+-*/%=<>&|^.!".contains(&c);
+    let start = text
+        .as_bytes()
+        .iter()
+        .rposition(|&c| !op_byte(c))
+        .map_or(0, |at| at + 1);
+    OWES.contains(&&text[start..])
 }
 
 /// Which zone a submission belongs to: the first word decides (a
@@ -1305,45 +1503,109 @@ fn answer_name(decls: &[String], stmts: &[String]) -> String {
     stem
 }
 
-/// Rewrites one binding line's bound name to `fresh` (the `:drop`
-/// neutering): only the identifier after the `const`/`var` head changes,
-/// so the line's shape, placement, and every later line's offsets stay.
-fn rename_binding(line: &str, fresh: &str) -> String {
-    let Some((old, at)) = binding_name_at(line) else {
+/// Rewrites one committed line's declared name to `fresh` (the `:drop`
+/// neutering, and the dead spelling a later drop follows): only the name
+/// token changes, so the line's placement and every other line's offsets
+/// stay.
+fn rename_name(line: &str, fresh: &str) -> String {
+    let Some((old, at)) = name_at(line) else {
         return line.to_owned();
     };
     format!("{}{}{}", &line[..at], fresh, &line[at + old.len()..])
 }
 
-/// The bound identifier of a `const`/`var` binding submission and its
-/// byte offset in the whole text: the first content line's head token
-/// names the kind, the next identifier token after it is the bound name.
-/// The offset is the token's own position — never a substring hit inside
-/// the head keyword (an `n` bound is not the `n` of `const`) or an
-/// earlier occurrence of the name on the line.
-fn binding_name_at(line: &str) -> Option<(String, usize)> {
+/// Re-spells every whole word `name` in `line` as `fresh`: the rewrite a
+/// dead line's reference gets, read by the same word rule
+/// [`references_name`] counts.
+fn rewrite_name(line: &str, name: &str, fresh: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut word = String::new();
+    for c in line.chars().chain([' ']) {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        out.push_str(if word == name { fresh } else { &word });
+        word.clear();
+        out.push(c);
+    }
+    // the sentinel's separator belongs to no line
+    out.pop();
+    out
+}
+
+/// A committed line's declared name and its byte offset in the whole
+/// text: a binding's bound name or a declaration block's name. The
+/// offset is the token's own position — never a substring hit inside the
+/// head keyword (an `n` bound is not the `n` of `const`) or an earlier
+/// occurrence of the name on the line.
+fn name_at(text: &str) -> Option<(String, usize)> {
     let mut line_at = 0;
-    for raw in line.split('\n') {
+    for raw in text.split('\n') {
         let trimmed = raw.trim_start();
         let lead = raw.len() - trimmed.len();
-        if !trimmed.is_empty() && !trimmed.starts_with("//") {
-            let head = trimmed.split_whitespace().next()?;
-            let after_head = line_at + lead + head.len();
-            let rest = &line[after_head..];
-            let mut chars = rest.char_indices().skip_while(|(_, c)| c.is_whitespace());
-            let (start, _) = chars.next()?;
-            let mut end = rest.len();
-            for (index, c) in rest[start..].char_indices() {
-                if !(c.is_alphanumeric() || c == '_') {
-                    end = start + index;
-                    break;
-                }
-            }
-            let ident = &rest[start..end];
-            return (!ident.is_empty() && ident.chars().next().is_some_and(char::is_alphabetic))
-                .then(|| (ident.to_owned(), after_head + start));
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            line_at += raw.len() + 1;
+            continue;
         }
-        line_at += raw.len() + 1;
+        // an attribute line holds no head keyword; the block's head is
+        // the next content line
+        if trimmed.starts_with('#') && head_name(trimmed).is_none() {
+            line_at += raw.len() + 1;
+            continue;
+        }
+        return head_name(trimmed).map(|(name, at)| (name, line_at + lead + at));
+    }
+    None
+}
+
+/// The name one head line declares, and its offset inside the line: the
+/// identifier following the head keyword, which follows any `#[...]`
+/// attribute tokens and a `pub`/`extern` prefix.
+fn head_name(line: &str) -> Option<(String, usize)> {
+    let mut at = 0;
+    loop {
+        let rest = line[at..].trim_start();
+        at += line[at..].len() - rest.len();
+        if let Some(attribute) = attribute_end(rest) {
+            at += attribute;
+            continue;
+        }
+        let word = rest.find(|c: char| !(c.is_alphanumeric() || c == '_'));
+        if !matches!(word.map_or(rest, |end| &rest[..end]), "pub" | "extern") {
+            break;
+        }
+        at += word.expect("the prefix word ends the line");
+    }
+    // the head keyword, then the identifier that follows it
+    let head_end = line[at..].find(char::is_whitespace)?;
+    let name = line[at + head_end..].trim_start();
+    let start = line.len() - name.len();
+    let end = name
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(name.len());
+    let ident = &name[..end];
+    // a name may open with an underscore (the dead spellings do)
+    (!ident.is_empty() && ident.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+        .then(|| (ident.to_owned(), start))
+}
+
+/// The byte length of the `#[...]` attribute token `text` opens with,
+/// when it opens with one.
+fn attribute_end(text: &str) -> Option<usize> {
+    let rest = text.strip_prefix("#[")?;
+    let mut depth = 1usize;
+    for (at, c) in rest.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(2 + at + 1);
+                }
+            },
+            _ => {},
+        }
     }
     None
 }
@@ -1742,6 +2004,60 @@ mod read_tests {
         );
     }
 
+    /// A line ending on an operator or `=` keeps asking: its right-hand
+    /// side is the next line's, so the submission completes instead of the
+    /// first line refusing to parse. A closed statement, a literal, and a
+    /// control head (which takes its half on the same line) all end their
+    /// submission, and a `:` command still wins over the open tail.
+    #[test]
+    fn a_dangling_tail_asks_for_the_rest_of_the_line() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("const x =".into()),
+            LineEvent::Line("6 * 7".into()),
+        ]);
+        assert!(
+            matches!(read_submission(&mut reader), ReadOutcome::Text(text) if text == "const x =\n6 * 7")
+        );
+        assert_eq!(reader.recorded, ["const x =\n6 * 7"]);
+
+        for (open, rest) in [
+            ("1 +", "2"),
+            ("fn f() ->", "int { 5 }"),
+            ("const g = (a: int) =>", "a"),
+            ("var h =", "5"),
+        ] {
+            let mut reader = scripted(vec![
+                LineEvent::Line(open.into()),
+                LineEvent::Line(rest.into()),
+            ]);
+            let expected = format!("{open}\n{rest}");
+            assert!(
+                matches!(read_submission(&mut reader), ReadOutcome::Text(text) if text == expected),
+                "`{open}` owes its right-hand side"
+            );
+        }
+
+        // a closed statement ends at its own line
+        let mut reader = scripted(vec![
+            LineEvent::Line("1 + 1".into()),
+            LineEvent::Line("2".into()),
+        ]);
+        assert!(matches!(read_submission(&mut reader), ReadOutcome::Text(text) if text == "1 + 1"));
+
+        // the command wins over the open tail, exactly as it wins over an
+        // open bracket
+        let mut reader = scripted(vec![
+            LineEvent::Line("1 +".into()),
+            LineEvent::Line(":quit".into()),
+        ]);
+        assert!(matches!(read_submission(&mut reader), ReadOutcome::Text(text) if text == ":quit"));
+
+        // end of input drops the open tail with its own note
+        let mut reader = scripted(vec![LineEvent::Line("1 +".into()), LineEvent::Eof]);
+        assert!(matches!(read_submission(&mut reader), ReadOutcome::Eof));
+        assert!(reader.recorded.is_empty(), "the dropped tail never recalls");
+    }
+
     /// End of input inside an open submission drops the unfinished text: it
     /// is not a program, and running it would report the wrapper's own
     /// braces instead of the reader's gap.
@@ -1785,24 +2101,54 @@ mod read_tests {
 
 #[cfg(test)]
 mod rename_tests {
-    use super::{binding_name_at, rename_binding};
+    use super::{name_at, rename_name, rewrite_name};
 
-    /// The rename lands on the binding-name token's own position: a name
-    /// that is a substring of the `const`/`var` head, of a leading
+    /// The rename lands on the declared name token's own position: a name
+    /// that is a substring of the `const`/`var`/`fn` head, of a leading
     /// comment, or of the initializer never captures the rewrite, and a
-    /// multi-line binding renames at its first content line.
+    /// multi-line line renames at its first content line.
     #[test]
-    fn the_rename_lands_on_the_bound_name_token() {
-        assert_eq!(binding_name_at("const n = 5"), Some(("n".to_owned(), 6)));
-        assert_eq!(rename_binding("const n = 5", "__x"), "const __x = 5");
-        assert_eq!(rename_binding("var a = a + 1", "__x"), "var __x = a + 1");
+    fn the_rename_lands_on_the_declared_name_token() {
+        assert_eq!(name_at("const n = 5"), Some(("n".to_owned(), 6)));
+        assert_eq!(rename_name("const n = 5", "__x"), "const __x = 5");
+        assert_eq!(rename_name("var a = a + 1", "__x"), "var __x = a + 1");
         assert_eq!(
-            rename_binding("// n note\nconst n = 5", "__x"),
+            rename_name("// n note\nconst n = 5", "__x"),
             "// n note\nconst __x = 5"
         );
         assert_eq!(
-            rename_binding("const m = (\n1,\n2)", "__x"),
+            rename_name("const m = (\n1,\n2)", "__x"),
             "const __x = (\n1,\n2)"
+        );
+        // a declaration block declares through the same token shape, past
+        // an attribute and a `pub` prefix
+        assert_eq!(
+            rename_name("fn twice(x: int) -> int { x * 2 }", "__x"),
+            "fn __x(x: int) -> int { x * 2 }"
+        );
+        assert_eq!(
+            rename_name("#[derive(show)]\nstruct point {\n  x: int\n}", "__x"),
+            "#[derive(show)]\nstruct __x {\n  x: int\n}"
+        );
+        assert_eq!(name_at("pub extern fn f()"), Some(("f".to_owned(), 14)));
+    }
+
+    /// The dead-reference rewrite lands on whole words only: the same rule
+    /// `references_name` counts, so a spelling a drop refuses on is a
+    /// spelling it rewrites.
+    #[test]
+    fn the_rewrite_lands_on_whole_words() {
+        assert_eq!(
+            rewrite_name("const a = twice(21)", "twice", "__d"),
+            "const a = __d(21)"
+        );
+        assert_eq!(
+            rewrite_name("const b = twice + twice()", "twice", "__d"),
+            "const b = __d + __d()"
+        );
+        assert_eq!(
+            rewrite_name("const c = twicefold(twice_)", "twice", "__d"),
+            "const c = twicefold(twice_)"
         );
     }
 }
@@ -1813,22 +2159,11 @@ mod query_riding_tests {
     use ds_diag::FileId;
     use ds_lower::{LowerMode, lower_in_mode};
     use ds_mod::Hash128;
-    use ds_query::{Analyzed, Db, PackageId, PackageLinearity, QueryKey};
+    use ds_query::{Analyzed, PackageId, PackageLinearity, QueryKey};
 
-    use super::{LineEvent, MODULE, ReadsLines, SESSION_FILE, SchedulerArgs, Session, drive};
-
-    /// The session-shaped database over the ambient, the host provision,
-    /// and one session file: the exact registration [`Session::new`]
-    /// performs, so the differential below lowers the same package the
-    /// live REPL lowers.
-    fn session_db(text: &str) -> (Db, FileId) {
-        let mut db = Db::with_declared_rows(crate::source::session_rows().clone())
-            .with_world_caps(ds_stdlib::world_caps().clone());
-        let _ambient = db.add_file(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
-        let _host = db.add_file(crate::source::HOST_FILE, crate::source::HOST_SOURCE);
-        let file = db.add_file(SESSION_FILE, text);
-        (db, file)
-    }
+    use super::{
+        LineEvent, MODULE, ReadsLines, SchedulerArgs, Session, drive, test_support::session_db,
+    };
 
     /// The query-ridden lowering answers the backstop's bytes exactly:
     /// for every round of a growing session the module lowered over the
@@ -2003,5 +2338,109 @@ mod query_riding_tests {
             1,
             "the host provision parses once for the whole session"
         );
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use ds_lower::{LowerMode, lower_in_mode};
+    use ds_mod::Hash128;
+    use ds_query::{Analyzed, PackageId};
+
+    use super::{MODULE, Session, placement, test_support::session_db};
+
+    /// Lowers one session text and answers every `main` binder's placed
+    /// words by statement position: the placement the parked frame's live
+    /// words are read by (the binder's own name is what a `:drop` edits,
+    /// so it stays out of the comparison).
+    fn placed(text: &str) -> Vec<(usize, Vec<u8>)> {
+        let (mut db, file) = session_db(text);
+        db.set_file_content(file, text)
+            .expect("the session text sets");
+        let analyzed = db
+            .get::<Analyzed>(PackageId::new(0))
+            .expect("the session analyzes")
+            .analyzed;
+        assert!(
+            analyzed.checked.diags.is_empty(),
+            "the session text must check: {:?}",
+            analyzed.checked.diags
+        );
+        let lowered = lower_in_mode(
+            MODULE,
+            Hash128::compute(text.as_bytes()),
+            &analyzed.asts,
+            &analyzed,
+            None,
+            LowerMode::ResumedFrame,
+        )
+        .expect("the session text lowers");
+        let registered = lowered.registered("main").cloned().unwrap_or_default();
+        let parse = db
+            .get::<ds_query::ParseFile>(file)
+            .expect("the session parses");
+        let ast = parse.ast.as_deref().expect("the session tree");
+        let mut rows: Vec<(usize, Vec<u8>)> = placement(ast, &registered)
+            .into_iter()
+            .map(|((at, _), words)| (at, words))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// The dead line's rename keeps every later binder where the parked
+    /// frame holds it, where removing the line moves them: slot words are
+    /// bump-allocated in source order and never reclaimed, so a `:drop`
+    /// may re-spell a line but never shorten the body ahead of a live
+    /// binder (the string binder below keeps its counted word, the
+    /// placement a scalar cannot show).
+    #[test]
+    fn the_rename_of_a_dead_line_moves_no_later_binder() {
+        let decls = ["fn twice(x: int) -> int { x * 2 }".to_owned()];
+        let kept = [
+            "const a = twice(21)".to_owned(),
+            "const s = string.default()".to_owned(),
+            "1 + 1".to_owned(),
+        ];
+        let renamed = [
+            "const __repl_dropped_1 = twice(21)".to_owned(),
+            "const s = string.default()".to_owned(),
+            "1 + 1".to_owned(),
+        ];
+        let removed = ["const s = string.default()".to_owned(), "1 + 1".to_owned()];
+        let committed = placed(&Session::text(&decls, &kept));
+        let spelled = placed(&Session::text(&decls, &renamed));
+        let dropped = placed(&Session::text(&decls, &removed));
+        assert_eq!(
+            spelled, committed,
+            "the rename must leave every binder's placement alone"
+        );
+        assert_ne!(
+            dropped, committed,
+            "removing the line moves the later binder out from under the parked frame's words"
+        );
+        assert!(
+            committed.iter().any(|(_, words)| !words.is_empty()),
+            "the later binder carries a counted word: {committed:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod test_support {
+    use ds_query::Db;
+
+    use super::{FileId, SESSION_FILE};
+
+    /// The session-shaped database over the ambient, the host provision,
+    /// and one session file: the exact registration [`Session::new`]
+    /// performs, so a test lowers the same package the live REPL lowers.
+    pub(super) fn session_db(text: &str) -> (Db, FileId) {
+        let mut db = Db::with_declared_rows(crate::source::session_rows().clone())
+            .with_world_caps(ds_stdlib::world_caps().clone());
+        let _ambient = db.add_file(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
+        let _host = db.add_file(crate::source::HOST_FILE, crate::source::HOST_SOURCE);
+        let file = db.add_file(SESSION_FILE, text);
+        (db, file)
     }
 }

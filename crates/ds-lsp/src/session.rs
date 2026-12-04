@@ -79,6 +79,12 @@ pub(super) struct Doc {
     uri: lsp::Url,
 }
 
+/// The answer one registration rides: the URI spelling of the document
+/// the session's cap evicted to seat it, when the cap met. The protocol
+/// layer drops its own entry for that URI, so a document the session
+/// dropped never stays open on the client's face.
+pub(super) type Opened = Option<lsp::Url>;
+
 /// The worker-thread state: the query database, the open-document
 /// table, and the per-file semantic-token cache. Everything runs on the
 /// worker thread; values never leave it except through the `Send` reply
@@ -252,13 +258,15 @@ impl Session {
     /// (it only renders inside diagnostics); the exact path and the
     /// client's URI live in the document table. The registration states
     /// the reading the document's own run takes, so the queries answer
-    /// the run's question about the same bytes.
+    /// the run's question about the same bytes; the answer names the
+    /// document the cap evicted to seat this one, when the table already
+    /// held [`DOCS_CAP`] documents.
     pub(super) fn open(
         &mut self,
         path: &Path,
         uri: lsp::Url,
         text: &str,
-    ) -> Result<FileId, QueryError> {
+    ) -> Result<Opened, QueryError> {
         if let Some(doc) = self.docs.get_mut(path) {
             let file = doc.file;
             // A reopen may ship a different URI spelling; answers echo
@@ -268,19 +276,23 @@ impl Session {
             self.open_order.retain(|held| held != path);
             self.open_order.push_back(path.to_owned());
             self.db.set_file_content(file, text)?;
-            return Ok(file);
+            return Ok(None);
         }
+        let mut evicted = None;
         if self.docs.len() >= DOCS_CAP
-            && let Some(evicted) = self.open_order.pop_front()
-            && let Some(doc) = self.docs.remove(&evicted)
+            && let Some(oldest) = self.open_order.pop_front()
+            && let Some(doc) = self.docs.remove(&oldest)
         {
             // The oldest registration retires like a close does: the
             // table's rows leave, and the content empties in place so
             // the file stops contributing declarations as a package
             // member (the file id stays registered for a later reopen).
+            // The answer names the URI, since the protocol layer holds
+            // the document open until it drops its own entry.
             self.by_file.remove(&doc.file);
             self.token_cache.remove(&doc.file);
             self.db.set_file_content(doc.file, "")?;
+            evicted = Some(doc.uri);
         }
         let name = path.to_string_lossy();
         let file = if reads_as_script(path) {
@@ -291,7 +303,7 @@ impl Session {
         self.docs.insert(path.to_owned(), Doc { file, uri });
         self.by_file.insert(file, path.to_owned());
         self.open_order.push_back(path.to_owned());
-        Ok(file)
+        Ok(evicted)
     }
 
     /// Replaces a document's content; a change for a document never

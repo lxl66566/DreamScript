@@ -357,9 +357,11 @@ mod tests {
     /// the package grammar its scenarios assume.
     fn open(session: &mut Session, path: &str, text: &str) -> FileId {
         let uri = lsp::Url::parse("file:///tmp/ds_lsp_signature.ds").expect("the test URI parses");
+        let full = crate::tests::library_path(path);
+        session.open(&full, uri, text).expect("the document opens");
         session
-            .open(&crate::tests::library_path(path), uri, text)
-            .expect("the document opens")
+            .file(&full)
+            .expect("the open registers the document")
     }
 
     fn help(source: &str, line: u32, character: u32) -> Option<lsp::SignatureHelp> {

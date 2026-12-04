@@ -11,11 +11,14 @@ use std::{
 };
 
 use ds_check::{Analyzed, DefId as PackageDef, MethodId};
-use ds_diag::{FileId, Span};
+use ds_diag::Span;
 use tokio::sync::oneshot;
 use tower_lsp::lsp_types as lsp;
 
-use crate::{Providers, convert, session::Session};
+use crate::{
+    Providers, convert,
+    session::{Opened, Session},
+};
 
 /// The hover answer the worker ships back: the rendered type (with the
 /// enclosing definition's effect row) and the covered source range.
@@ -33,12 +36,14 @@ type Reply<T> = oneshot::Sender<Result<T, String>>;
 /// answer goes back through.
 pub(crate) enum Request {
     /// A document opened: register it (or re-register a reopened id)
-    /// under the client's own URI spelling.
+    /// under the client's own URI spelling. The answer names the
+    /// document the session's cap evicted to seat it, so the protocol
+    /// layer can drop the entry it still holds for that URI.
     Open {
         path: PathBuf,
         uri: lsp::Url,
         text: String,
-        reply: Reply<FileId>,
+        reply: Reply<Opened>,
     },
     /// A document's whole content replaced (did_close ships the empty
     /// close text).

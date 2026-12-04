@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tower_lsp::{
     Client, LanguageServer, jsonrpc,
@@ -84,6 +84,11 @@ pub(crate) struct Backend {
     /// client racing its own close grows nothing). The open/close
     /// republish walks this table.
     docs: Mutex<FxHashMap<lsp::Url, Arc<DocState>>>,
+    /// The documents the session's document cap dropped while the client
+    /// still holds them open: the next change for one is refused by name
+    /// instead of folding into silence, and the entry leaves with that
+    /// refusal, with the document's close, or with its reopen.
+    retired: Mutex<FxHashSet<lsp::Url>>,
     /// Orders the open and close transitions: each notification stamps
     /// itself before its worker command goes out (the worker's FIFO
     /// applies them in the same order), so the table lets the later
@@ -99,6 +104,7 @@ impl Backend {
             client,
             tx: spawn_worker(providers),
             docs: Mutex::new(FxHashMap::default()),
+            retired: Mutex::new(FxHashSet::default()),
             next_stamp: AtomicU64::new(0),
         }
     }
@@ -122,11 +128,48 @@ impl Backend {
     /// the stamp keeps a close stamped ahead of this open from evicting
     /// it. A held entry keeps its gate (a duplicate open reuses it).
     fn register(&self, uri: &lsp::Url, stamp: u64) {
+        self.retired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(uri);
         let mut docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
         docs.entry(uri.clone())
             .or_default()
             .opened
             .store(stamp, Ordering::Relaxed);
+    }
+
+    /// Runs the close path for the document the session's document cap
+    /// evicted to seat a registration: its entry publishes the empty set
+    /// (clearing the client's markers and ending the document's scheduled
+    /// timers) and then leaves the table, while the caller's republish
+    /// fanout covers the documents still open. The eviction stays
+    /// recorded, so the next change shipped for the URI is refused by
+    /// name.
+    async fn retire(&self, uri: &lsp::Url, stamp: u64) {
+        self.publish_now(uri, None).await;
+        self.evict(uri, stamp);
+        self.retired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(uri.clone());
+    }
+
+    /// Refuses a change the client shipped for a document the session's
+    /// cap evicted: one warning naming the document, then the URI is
+    /// forgotten, so a client that keeps typing against the dropped copy
+    /// is told once instead of every keystroke.
+    async fn refuse_retired(&self, uri: &lsp::Url) {
+        let retired = self
+            .retired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(uri);
+        if retired {
+            self.client
+                .show_message(lsp::MessageType::WARNING, retired_refusal(uri))
+                .await;
+        }
     }
 
     /// Sends one command to the worker and awaits its reply. The worker
@@ -305,6 +348,16 @@ async fn ship(
     }
 }
 
+/// The refusal one change for a document the session's document cap
+/// evicted carries: it names the document, so the user knows which copy
+/// the server dropped and how to seat it again.
+fn retired_refusal(uri: &lsp::Url) -> String {
+    format!(
+        "the change was refused: {uri} was retired when the session met its document cap; reopen \
+         the file to keep editing"
+    )
+}
+
 /// Whether one publish may go out given the document's last published
 /// version: a version-tagged publish at or after the last shipped one
 /// goes out while an older tag is dropped, and an untagged publish (the
@@ -445,9 +498,15 @@ impl LanguageServer for Backend {
             text: doc.text,
             reply,
         });
-        if opened.await.is_err() {
+        let Ok(opened) = opened.await else {
             self.evict(&doc.uri, stamp);
             return;
+        };
+        // The session seats this registration by evicting its oldest
+        // document: that document's entry leaves the client's face too,
+        // before the republish below covers what stays open.
+        if let Some(evicted) = opened {
+            self.retire(&evicted, stamp).await;
         }
         // The document is open from here on: its entry is what a change
         // or save finds, and what the next open or close republishes.
@@ -470,8 +529,11 @@ impl LanguageServer for Backend {
         // in order. A document with no entry is not open, and the check
         // runs again behind the lock: a close holds the lock across its
         // eviction, so an edit queued behind one lands no content in the
-        // closed file.
+        // closed file. The session's document cap evicts a document the
+        // same way, and an edit for one of those is refused by name: it
+        // would splice against a text the worker does not hold.
         let Some(state) = self.state(&uri) else {
+            self.refuse_retired(&uri).await;
             return;
         };
         let changes = state.changes.lock().await;
@@ -518,6 +580,12 @@ impl LanguageServer for Backend {
             return;
         };
         let stamp = self.stamp();
+        // A close states the client is done with the document, so a
+        // retirement it never heard of stays unspoken.
+        self.retired
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&uri);
         // The change lock orders the close against an in-flight edit: the
         // edit applies before the content empties, and an edit queued
         // behind the close re-checks the table and finds the entry gone.
@@ -780,14 +848,14 @@ mod tests {
     use tower_lsp::{
         LanguageServer, LspService,
         lsp_types::{
-            DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-            DidSaveTextDocumentParams, TextDocumentContentChangeEvent, TextDocumentIdentifier,
-            TextDocumentItem, VersionedTextDocumentIdentifier,
+            self as lsp, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+            DidOpenTextDocumentParams, DidSaveTextDocumentParams, TextDocumentContentChangeEvent,
+            TextDocumentIdentifier, TextDocumentItem, VersionedTextDocumentIdentifier,
         },
     };
 
-    use super::{Backend, DEBOUNCE, publishable};
-    use crate::Providers;
+    use super::{Backend, DEBOUNCE, publishable, retired_refusal};
+    use crate::{Providers, session::DOCS_CAP};
 
     /// The version gate drops only older-tagged publishes; a close's
     /// untagged publish always clears.
@@ -814,6 +882,25 @@ mod tests {
     fn drain(socket: tower_lsp::ClientSocket) {
         let (mut publishes, _answers) = socket.split();
         tokio::spawn(async move { while publishes.next().await.is_some() {} });
+    }
+
+    /// Seats one registration on the client face and in the worker's
+    /// session directly: a fill that shipped the cap's worth of
+    /// notifications would pay a full publish fanout over the growing
+    /// document set per seat.
+    async fn seat(backend: &Backend, uri: lsp::Url, text: String) {
+        let path = Backend::path_of(&uri).expect("the staged path decodes");
+        let registered = uri.clone();
+        backend
+            .call(move |reply| crate::worker::Request::Open {
+                path,
+                uri,
+                text,
+                reply,
+            })
+            .await
+            .expect("the session seats the registration");
+        backend.register(&registered, backend.stamp());
     }
 
     fn did_open(uri: tower_lsp::lsp_types::Url, text: &str) -> DidOpenTextDocumentParams {
@@ -1073,6 +1160,111 @@ mod tests {
                 })
                 .await;
             assert_eq!(held(backend), 0, "a save registers no document");
+        }
+    }
+
+    /// The open past the session's document cap evicts the oldest
+    /// document on the client's face too: its markers clear, its state
+    /// entry leaves the table, and the next change the client ships for
+    /// it is refused by name instead of splicing against a text the
+    /// worker does not hold.
+    #[tokio::test]
+    async fn an_open_past_the_cap_retires_the_oldest_document_on_the_client_face() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let evicted = document_uri("ds_lsp_cap_oldest");
+            // The oldest registration is the one the cap evicts.
+            let mut uris = vec![evicted.clone()];
+            for i in 1..DOCS_CAP {
+                uris.push(document_uri(&format!("ds_lsp_cap_{i}")));
+            }
+            for (index, uri) in uris.iter().enumerate() {
+                seat(backend, uri.clone(), format!("const held{index} = 1\n")).await;
+            }
+            assert_eq!(held(backend), DOCS_CAP, "the table fills to the cap");
+            let state = backend
+                .state(&evicted)
+                .expect("the evicted document holds an entry");
+            // The registration shipped through the client meets the cap:
+            // the reply names the oldest document, its entry's own gate
+            // carries the clear, and the entry leaves the open set.
+            backend
+                .did_open(did_open(
+                    document_uri("ds_lsp_cap_fresh"),
+                    "const fresh = 1\n",
+                ))
+                .await;
+            assert_eq!(
+                held(backend),
+                DOCS_CAP,
+                "the cap seats the new registration and retires the oldest"
+            );
+            assert!(
+                backend.state(&evicted).is_none(),
+                "the retired document leaves the open set"
+            );
+            assert_eq!(
+                state.publish.lock().await.generation,
+                1,
+                "the clear shipped through the retired entry's own gate"
+            );
+            // The retirement stays recorded, so the next change the
+            // client ships for the document is refused by name instead of
+            // splicing against a text the worker dropped.
+            assert!(
+                backend
+                    .retired
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(&evicted),
+                "the retirement is recorded for the next change"
+            );
+            backend
+                .did_change(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: evicted.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: Some(lsp::Range::new(
+                            lsp::Position::new(0, 6),
+                            lsp::Position::new(0, 12),
+                        )),
+                        range_length: None,
+                        text: "newest".to_owned(),
+                    }],
+                })
+                .await;
+            assert_eq!(held(backend), DOCS_CAP, "the refusal seats no document");
+            let refusal = retired_refusal(&evicted);
+            assert!(
+                refusal.contains(evicted.as_str()) && refusal.contains("retired"),
+                "the refusal names the retired document: {refusal}"
+            );
+            assert!(
+                !backend
+                    .retired
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains(&evicted),
+                "the refusal is delivered once and the retirement forgotten"
+            );
+            // A reopen seats the document again: the cap evicts the
+            // next oldest document to make room.
+            backend
+                .did_open(did_open(evicted.clone(), "const again = 1\n"))
+                .await;
+            assert_eq!(
+                held(backend),
+                DOCS_CAP,
+                "the reopen retires the next oldest and seats the evicted document"
+            );
+            assert!(
+                backend.state(&evicted).is_some(),
+                "the reopen seats the document again"
+            );
         }
     }
 }

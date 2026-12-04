@@ -10,7 +10,7 @@ use std::{
     env, fs,
     io::{Read, Write},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     thread,
 };
@@ -617,6 +617,40 @@ fn every_example_has_a_gate() {
         gated += 1;
     }
     assert!(gated > 0, "the examples dir holds at least one example");
+}
+
+/// `examples/README.md` lists every example beside its surface, and the
+/// list is one set with the files: a new example without a bullet fails
+/// here instead of leaving the reader-facing list stale, and a removed
+/// example leaves no orphaned bullet.
+#[test]
+fn the_readme_lists_every_example_file() {
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let readme =
+        fs::read_to_string(examples.join("README.md")).expect("examples/README.md is checked in");
+    let listed: Vec<String> = readme
+        .lines()
+        .filter_map(|line| line.strip_prefix("- `"))
+        .filter_map(|line| line.split('`').next())
+        .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "ds"))
+        .map(str::to_owned)
+        .collect();
+    let mut files: Vec<String> = fs::read_dir(&examples)
+        .expect("the examples dir reads")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter_map(|path| {
+            (path.extension().is_some_and(|ext| ext == "ds"))
+                .then(|| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    files.sort();
+    let unlisted: Vec<&String> = files.iter().filter(|file| !listed.contains(file)).collect();
+    let orphaned: Vec<&String> = listed.iter().filter(|row| !files.contains(row)).collect();
+    assert!(
+        unlisted.is_empty() && orphaned.is_empty(),
+        "the README bullet list and examples/*.ds disagree: an example without a bullet \
+         {unlisted:?}, a bullet without an example file {orphaned:?}"
+    );
 }
 
 #[test]

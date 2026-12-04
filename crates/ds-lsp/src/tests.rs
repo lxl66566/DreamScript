@@ -63,9 +63,11 @@ pub(crate) fn doc_path(path: &str) -> PathBuf {
 
 fn open(session: &mut Session, path: &str, text: &str) -> FileId {
     let uri = lsp::Url::parse("file:///tmp/ds_lsp_session.ds").expect("the test URI parses");
+    let full = library_path(path);
+    session.open(&full, uri, text).expect("the document opens");
     session
-        .open(&library_path(path), uri, text)
-        .expect("the document opens")
+        .file(&full)
+        .expect("the open registers the document")
 }
 
 /// The absolute path of one bare harness document: flat under the
@@ -78,9 +80,11 @@ pub(crate) fn bare_path(name: &str) -> PathBuf {
 /// Opens one bare (entry-reading) harness document.
 pub(crate) fn open_bare(session: &mut Session, name: &str, text: &str) -> FileId {
     let uri = lsp::Url::parse("file:///tmp/ds_lsp_session.ds").expect("the test URI parses");
+    let full = bare_path(name);
+    session.open(&full, uri, text).expect("the document opens");
     session
-        .open(&bare_path(name), uri, text)
-        .expect("the document opens")
+        .file(&full)
+        .expect("the open registers the document")
 }
 
 /// One linked surface the provider tier serves: the `@lib` fixture's

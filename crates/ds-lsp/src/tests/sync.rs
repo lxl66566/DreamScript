@@ -96,13 +96,36 @@ fn close_and_reopen_keeps_the_file_id() {
 /// Eviction retires a document like a close does: the table's rows
 /// leave and the content empties with them, so an evicted file stops
 /// contributing declarations and a later document may reuse its names.
+/// The registration that met the cap answers the evicted document's
+/// URI, which is what the protocol layer drops its own entry with.
 #[test]
 fn an_evicted_document_retires_its_declarations() {
     let mut session = Session::new();
-    open(&mut session, "d0000.ds", "const zero = 0\n");
-    for i in 1..=DOCS_CAP {
+    let evicted_uri =
+        lsp::Url::parse("file:///tmp/ds_lsp_evicted.ds").expect("the test URI parses");
+    session
+        .open(
+            &doc_path("d0000.ds"),
+            evicted_uri.clone(),
+            "const zero = 0\n",
+        )
+        .expect("the document opens");
+    for i in 1..DOCS_CAP {
         open(&mut session, &format!("d{i:04}.ds"), "const one = 1\n");
     }
+    let uri = lsp::Url::parse("file:///tmp/ds_lsp_session.ds").expect("the test URI parses");
+    let opened = session
+        .open(
+            &doc_path(&format!("d{DOCS_CAP:04}.ds")),
+            uri,
+            "const one = 1\n",
+        )
+        .expect("the document opens");
+    assert_eq!(
+        opened,
+        Some(evicted_uri),
+        "the open that met the cap names the retired document"
+    );
     assert!(
         session.file(&doc_path("d0000.ds")).is_none(),
         "the oldest registration left the table"
@@ -274,13 +297,17 @@ fn answers_echo_the_client_uri_verbatim() {
         uri.as_str(),
         "the test needs a spelling the path round-trip cannot reproduce"
     );
-    let file = session
+    let decoded = spelled.to_file_path().expect("the spelling decodes");
+    session
         .open(
-            &spelled.to_file_path().expect("the spelling decodes"),
+            &decoded,
             spelled.clone(),
             "const one = 1\nconst two = one\n",
         )
         .expect("the document opens");
+    let file = session
+        .file(&decoded)
+        .expect("the open registers the document");
     let locations = session.definition(file, 1, 13).expect("the pass runs");
     assert_eq!(locations.len(), 1, "{locations:?}");
     assert_eq!(locations[0].uri, spelled);
@@ -330,9 +357,13 @@ fn world_import_session() -> Session {
 /// root, the multi-root pins' other folder.
 fn open_in_root(session: &mut Session, root: &Path, name: &str) -> FileId {
     let uri = lsp::Url::parse("file:///tmp/ds_lsp_session.ds").expect("the test URI parses");
+    let full = root.join(name);
     session
-        .open(&root.join(name), uri, "import @lib (take)\n")
-        .expect("the other root's document opens")
+        .open(&full, uri, "import @lib (take)\n")
+        .expect("the other root's document opens");
+    session
+        .file(&full)
+        .expect("the other root's open registers the document")
 }
 
 /// The linking cache holds the live roots, not one slot: a session
