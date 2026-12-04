@@ -295,10 +295,12 @@ impl Uop {
                 },
                 _ => Err(DecodeError::UnknownOpcode { major, minor }),
             },
-            Halt => {
-                cx(minor == 0)?;
-                cx(d == 0)?;
-                Ok(UHalt { slot: a })
+            Halt => match minor {
+                0 => {
+                    cx(d == 0)?;
+                    Ok(UHalt { slot: a })
+                },
+                _ => Err(DecodeError::UnknownOpcode { major, minor }),
             },
         }
     }

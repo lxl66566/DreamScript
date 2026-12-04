@@ -812,6 +812,38 @@ fn major_from_byte_covers_assigned_and_rejects_reserved() {
     }
 }
 
+/// Every major.minor pair no variant owns answers [`DecodeError::UnknownOpcode`],
+/// never a field-canonicality refusal: the opcode byte is unknown whatever the
+/// rest of the word holds.
+#[test]
+fn unassigned_opcode_pairs_answer_an_unknown_opcode() {
+    let assigned: Vec<u8> = documented_opcodes()
+        .into_iter()
+        .chain(documented_call_opcodes())
+        .map(|(_, byte)| byte)
+        .collect();
+    for major in 0u8..0x10 {
+        if Major::from_byte(major).is_none() {
+            continue;
+        }
+        for minor in 0u8..0x10 {
+            let byte = major << 4 | minor;
+            if assigned.contains(&byte) {
+                continue;
+            }
+            // all-zero operands: a pair whose only refusal was a field check
+            // would answer `ReservedField` here, and a wrong class hides the
+            // unknown opcode behind a canonicity story
+            let word = u32::from(byte) << 24;
+            assert_eq!(
+                Uop::decode(0, word),
+                Err(DecodeError::UnknownOpcode { major, minor }),
+                "{word:08X}"
+            );
+        }
+    }
+}
+
 #[test]
 fn xor_negation_adjacency_holds_for_every_comparison() {
     // 16 comparison constructors x 3 instances, plus one instance of each

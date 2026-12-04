@@ -175,10 +175,17 @@ mod tests {
         );
     }
 
+    /// The read set is the source slot, whatever the variant: a swapped
+    /// mapping would hand the count to the wrong word.
     #[test]
     fn effects_read_one_slot() {
-        for op in samples() {
-            assert_eq!(op.src(), op.src(), "the source is addressable");
+        for (op, src) in [
+            (RcOp::Inc { src: 0 }, 0u8),
+            (RcOp::Inc { src: 255 }, 255),
+            (RcOp::Dec { src: 0 }, 0),
+            (RcOp::Dec { src: 7 }, 7),
+        ] {
+            assert_eq!(op.src(), src, "{op:?}");
         }
     }
 

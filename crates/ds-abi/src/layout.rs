@@ -213,8 +213,10 @@ impl FrameLayout {
     ///
     /// # Panics
     ///
-    /// Panics if the frame's word span does not fit in a `u32`, which the
-    /// uop format's 256-slot cap rules out for any constructed layout.
+    /// Panics if the frame's word span does not fit in a `u32`. No encodable
+    /// frame comes near it ([`crate::uop::MAX_FRAME_SLOTS`] bounds the codec,
+    /// not this constructor: a wider layout builds here and is refused by the
+    /// encoder and the load path).
     pub fn new(
         slots: Vec<SlotType>,
         params_len: usize,

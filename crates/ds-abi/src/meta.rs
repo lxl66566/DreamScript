@@ -163,6 +163,37 @@ mod tests {
         assert!(!m.arena_active());
     }
 
+    /// The arena flag rides the frame-size word's top bit, so the widest
+    /// encodable frame is what keeps the word count and the flag in one word.
+    #[test]
+    fn the_widest_encodable_frame_keeps_clear_of_the_arena_flag() {
+        use crate::layout::{FrameLayout, SlotType};
+        let cap = usize::from(crate::uop::MAX_FRAME_SLOTS);
+        let widest = FrameLayout::new(vec![SlotType::I64; cap], 0, 0).expect("the cap's width");
+        assert!(
+            widest.frame_size() < ARENA_FLAG,
+            "the word count leaves the flag's bit alone"
+        );
+        let mut m = FrameMetadata {
+            return_pc: CodePc(0),
+            frame_size: widest.frame_size(),
+            tail: TailChain::default(),
+        };
+        m.mark_arena_active();
+        assert!(m.arena_active());
+        m.clear_arena_active();
+        assert_eq!(
+            m.frame_size,
+            widest.frame_size(),
+            "the word count survives the flag"
+        );
+        // a tail transfer's frame-size write clears the flag for the reused frame
+        m.mark_arena_active();
+        m.enter_tail_call(widest.frame_size());
+        assert!(!m.arena_active());
+        assert_eq!(m.frame_size, widest.frame_size());
+    }
+
     #[test]
     fn materialize_replays_recorded_frames_oldest_first() {
         let (f0, f1, f2) = (FuncId(0), FuncId(1), FuncId(2));

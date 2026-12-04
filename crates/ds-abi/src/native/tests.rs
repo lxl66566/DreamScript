@@ -48,6 +48,18 @@ fn the_rows_are_dense_and_unique() {
     }
 }
 
+/// The builtin table's length is one entry past its highest row: the VM
+/// installs each row into that fixed array by index, so a row landing on the
+/// length would index off the table at install time.
+#[test]
+fn the_builtin_table_len_covers_every_row() {
+    let highest = rows(NativeModule::Builtin)
+        .map(|row| row.index)
+        .max()
+        .expect("the builtin core carries rows");
+    assert_eq!(BUILTIN_TABLE_LEN, highest + 1, "the reserved run's end");
+}
+
 /// The generic rows address the builtin core alone, and no generic row shares its slot with a
 /// lowered row: the slot a CALLG site addresses must stay a trap.
 #[test]
