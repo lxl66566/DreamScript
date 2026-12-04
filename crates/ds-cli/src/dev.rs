@@ -23,8 +23,11 @@
 //! park; a never-looping entry observes it only at completion, where
 //! the next changed round restarts it. A refused round (diagnostics,
 //! a lowering, staging, or install refusal) keeps the installed
-//! version: the entry re-enters and the old code keeps running, while
-//! the gate reconciles over bytes that moved while it compiled.
+//! version: the entry re-enters and the old code keeps running. Every
+//! changed watch, installed or refused, reconciles the gate at its end:
+//! the read raced the writer, and a save through a handle its writer
+//! keeps open signals no close, so no later window is owed the bytes
+//! written after the read.
 //!
 //! A `ds.pkg` beside the target turns the loop over a package root: the
 //! watched bytes compose every member below the root (the entry among
@@ -150,6 +153,10 @@ struct DevSession {
     /// until the first load — an empty source is a load too, not
     /// "never loaded".
     loaded: Option<String>,
+    /// The manifest beside the target when the loop watches a package
+    /// root, `None` for a bare script: the tree plus this manifest
+    /// compose the watched bytes.
+    manifest: Option<PathBuf>,
     /// A change the reconcile read found that no round has loaded yet
     /// (an edit landing inside the signal-creation gap, its inotify
     /// event spent before any watch existed): the next loop window
@@ -157,6 +164,11 @@ struct DevSession {
     /// out-of-cadence drive, which would advance a parked frame a tick
     /// the merge window owes the edit.
     pending: Option<String>,
+    /// The read refusal last reported (the watched path beside its
+    /// reason): a watched path that stays unreadable reads every window,
+    /// and one note per window would bury the session's own output. `None`
+    /// while the reads succeed.
+    miss: Option<String>,
     name: String,
     entry: String,
     no_ambient: bool,
@@ -169,7 +181,7 @@ struct DevSession {
     /// does. Empty until the first package round resolves.
     path_dirs: Vec<PathBuf>,
     /// Bumped whenever a round moved the path dep directory set: the
-    /// loop's cue to rebuild the signal and re-baseline the watch gate.
+    /// loop's cue to rebuild the signal over the new roots.
     dir_epoch: u64,
     /// Whether the last reload installed a version.
     clean: bool,
@@ -184,8 +196,8 @@ impl DevSession {
     /// first), a package root keeps no database — its rounds re-resolve
     /// the manifest beside the target — and both drive on a fresh VM
     /// with the default platform.
-    fn new(args: &DevArgs, name: &str, package_root: bool, initial: &str) -> Self {
-        let watch = if package_root {
+    fn new(args: &DevArgs, manifest: Option<PathBuf>, name: &str, initial: &str) -> Self {
+        let watch = if manifest.is_some() {
             Watch::Package
         } else {
             let mut db = if args.no_ambient {
@@ -223,7 +235,9 @@ impl DevSession {
             watch,
             path: args.file.clone(),
             loaded: None,
+            manifest,
             pending: None,
+            miss: None,
             name: name.to_owned(),
             entry: args.entry.clone(),
             no_ambient: args.no_ambient,
@@ -251,12 +265,11 @@ impl DevSession {
     /// `budget` bounds a world-parked drive's reactor wait (the hot
     /// loop's windows own the cadence; the single-shot round keeps the
     /// blocking wait a plain run's drive holds): a park hands the
-    /// window back, and the next round pumps the wait. Answers whether
-    /// the changed reload refused — the cue to reconcile the gate over
-    /// bytes that moved while it compiled.
-    fn round(&mut self, watched: Option<&str>, budget: Option<Duration>) -> Result<bool> {
+    /// window back, and the next window pumps the wait. A changed
+    /// watch ends by reconciling the gate over bytes that moved while
+    /// it compiled, installed or refused alike.
+    fn round(&mut self, watched: Option<&str>, budget: Option<Duration>) -> Result<()> {
         let mut installed = false;
-        let mut refused = false;
         if let Some(watched) = watched.filter(|watched| self.loaded.as_deref() != Some(watched)) {
             // a refusal keeps the bytes it read as the gate: a genuinely
             // broken file reports once per distinct content
@@ -266,8 +279,10 @@ impl DevSession {
                 installed = true;
             } else {
                 self.clean = false;
-                refused = true;
             }
+            // the read raced the writer: bytes written after it through
+            // a handle its writer keeps open signal nothing
+            self.reconcile();
         }
         match self.fiber {
             Some(fiber) => match self.vm.fiber_state(fiber) {
@@ -295,7 +310,7 @@ impl DevSession {
             },
             _ => {},
         }
-        Ok(refused)
+        Ok(())
     }
 
     /// One changed round's recompile over whichever target the loop
@@ -678,6 +693,64 @@ impl DevSession {
             },
         }
     }
+
+    /// The signal over the session's whole watch set: the script file's
+    /// parent directory (the file's name the filter) for a script
+    /// target, the package tree plus every resolved path dep directory
+    /// for a package root — one watch set, the tree growth discipline
+    /// inside each root.
+    fn signal(&self) -> FsWatch {
+        let Some(manifest) = &self.manifest else {
+            return FsWatch::script(&self.path);
+        };
+        let mut roots = vec![watch_root(manifest)];
+        roots.extend(self.path_dirs.iter().cloned());
+        FsWatch::trees(&roots)
+    }
+
+    /// One poll's read of the watched set: the same composed read the
+    /// first read takes, the resolved path dep directories included. An
+    /// editor's atomic replace can leave a transient miss, so a read
+    /// failure reports and answers `None` — the previous version keeps
+    /// running and the next poll retries. The note prints once per
+    /// distinct miss: a watched directory that leaves the filesystem
+    /// reads every window, and a note per window would bury the
+    /// session's own output at the poll rate.
+    fn poll_watched(&mut self) -> Option<String> {
+        match collect_watched(&self.path, self.manifest.as_deref(), &self.path_dirs) {
+            Ok(parts) => {
+                self.miss = None;
+                Some(parts)
+            },
+            Err(miss) => {
+                let note = format!("{} ({})", miss.path().display(), miss.reason());
+                if self.miss.as_deref() != Some(&note) {
+                    eprintln!("dev: reading {note}; still watching");
+                    self.miss = Some(note);
+                }
+                None
+            },
+        }
+    }
+
+    /// Reconciles the watch gate over the current watched set: one fresh
+    /// read whose difference from the loaded bytes rides the pending slot
+    /// into the next window's ordinary reload. Two call sites: a changed
+    /// watch (its read raced the writer) and the watch's creation (an
+    /// edit landing inside the signal-creation gap spends its event before
+    /// any watch exists). A blindly re-set baseline could swallow an edit
+    /// that arrived after the gate's last load, and a reload run directly
+    /// here would drive a parked frame a tick the merge window owes the
+    /// edit — the pending slot spends neither, while a genuinely broken
+    /// file reconciles equal and reports once. A failed read keeps the
+    /// old gate: the next window retries.
+    fn reconcile(&mut self) {
+        if let Some(fresh) = self.poll_watched()
+            && self.loaded.as_deref() != Some(&fresh)
+        {
+            self.pending = Some(fresh);
+        }
+    }
 }
 
 /// One watched read's refusal: the watched path it happened at (a
@@ -780,25 +853,6 @@ fn read_watched(path: &Path, manifest: Option<&Path>) -> Result<String> {
     })
 }
 
-/// One poll's read of the watched bytes: the same composed set the
-/// first read takes, the resolved path dep directories included. An
-/// editor's atomic replace can leave a transient miss, so a read
-/// failure reports and answers `None` — the previous version keeps
-/// running and the next poll retries.
-fn poll_watched(path: &Path, manifest: Option<&Path>, dirs: &[PathBuf]) -> Option<String> {
-    match collect_watched(path, manifest, dirs) {
-        Ok(parts) => Some(parts),
-        Err(miss) => {
-            eprintln!(
-                "dev: reading {} failed ({}); still watching",
-                miss.path().display(),
-                miss.reason()
-            );
-            None
-        },
-    }
-}
-
 /// The package root a manifest sits in: the manifest's own directory
 /// (`.` when it sits in the working directory), the tree the member
 /// watch walks.
@@ -833,7 +887,7 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
     // op, the next window pumping the wait. The single-shot round keeps
     // the blocking wait a plain run's drive holds.
     let budget = args.hot.then_some(poll);
-    let mut session = DevSession::new(args, &name, manifest.is_some(), &initial);
+    let mut session = DevSession::new(args, manifest, &name, &initial);
     session.round(Some(&initial), budget)?;
     if !args.hot {
         let code =
@@ -841,79 +895,33 @@ pub fn dev(args: &DevArgs) -> Result<ExitCode> {
         return Ok(code);
     }
     // the signal over the whole watch set — the package tree plus every
-    // resolved path dep directory (the first resolution grew the
-    // set), or the script file alone — then one reconcile read: the read
-    // lands after the watch exists, and a difference from the loaded
-    // bytes rides the pending slot into the next window's ordinary round
-    // (an edit landing inside the gap would else hide inside a blindly
+    // resolved path dep directory (the first resolution grew the set), or
+    // the script file alone — then one reconcile read: the read lands
+    // after the watch exists, and a difference from the loaded bytes
+    // rides the pending slot into the next window's ordinary round (an
+    // edit landing inside the gap would else hide inside a blindly
     // re-baselined gate, its event already spent and its bytes never
-    // compiled), an agreement costing nothing
-    let mut signal = make_signal(&session, manifest.as_deref(), path);
-    reconcile(&mut session, manifest.as_deref(), path);
+    // compiled), an agreement costing nothing beside the reload's own
+    let mut signal = session.signal();
+    session.reconcile();
     loop {
         // the signal gates only the read: the tick keeps driving the
         // parked entry whether or not anything changed, and a pending
         // reconcile change loads through the same round cadence
-        let watched = session.pending.take().or_else(|| {
-            if signal.wait(poll) {
-                poll_watched(path, manifest.as_deref(), &session.path_dirs)
-            } else {
-                None
-            }
-        });
+        let watched = if let Some(pending) = session.pending.take() {
+            Some(pending)
+        } else if signal.wait(poll) {
+            session.poll_watched()
+        } else {
+            None
+        };
         let epoch = session.dir_epoch;
-        let refused = session.round(watched.as_deref(), budget)?;
+        session.round(watched.as_deref(), budget)?;
         // a round that moved the path dep set (a manifest edit declaring
         // or undeclaring a path dep) rebuilds the signal over the new
-        // roots and re-baselines the gate, the same ordering the startup
-        // read keeps
+        // roots; the reload reconciled the gate over them already
         if session.dir_epoch != epoch {
-            signal = make_signal(&session, manifest.as_deref(), path);
-            reconcile(&mut session, manifest.as_deref(), path);
-        } else if refused {
-            // a refused reload re-baselined `loaded` to bytes it never
-            // compiled, so a save completing while it compiled (or one
-            // whose bytes moved without an event) would never load: the
-            // reconcile read hands the difference to the next window,
-            // while a genuinely broken file reconciles equal and reports
-            // once
-            reconcile(&mut session, manifest.as_deref(), path);
+            signal = session.signal();
         }
-    }
-}
-
-/// The signal over the session's whole watch set: the script file's
-/// parent directory (the file's name the filter) for a script target,
-/// the package tree plus every resolved path dep directory for a
-/// package root — one watch set, the tree growth discipline inside
-/// each root.
-fn make_signal(session: &DevSession, manifest: Option<&Path>, path: &Path) -> FsWatch {
-    match manifest {
-        Some(manifest) => {
-            let mut roots = vec![watch_root(manifest)];
-            roots.extend(session.path_dirs.iter().cloned());
-            FsWatch::trees(&roots)
-        },
-        None => FsWatch::script(path),
-    }
-}
-
-/// Reconciles the watch gate over the current watch set: one fresh read
-/// whose difference from the loaded bytes rides the pending slot into
-/// the next window's ordinary round. Two call sites: the watch's
-/// creation (an edit landing inside the signal-creation gap spends its
-/// inotify event before any watch exists) and a refused reload (the gate
-/// re-baselined to bytes that never compiled, so a save completing
-/// while it ran would else never load). A blindly re-set
-/// baseline could swallow an edit that landed after the round the gate
-/// last served, and a round run directly here would drive a parked
-/// frame a tick the merge window owes the edit — the pending slot
-/// spends neither. A failed read keeps the old gate — the next window
-/// retries.
-fn reconcile(session: &mut DevSession, manifest: Option<&Path>, path: &Path) {
-    if let Some(fresh) = poll_watched(path, manifest, &session.path_dirs)
-        && session.loaded.as_deref() != Some(&fresh)
-    {
-        session.pending = Some(fresh);
     }
 }

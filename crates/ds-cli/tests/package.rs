@@ -76,8 +76,8 @@ fn root_manifest(lib: Hash128, ghost: bool) -> String {
         String::new()
     };
     format!(
-        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"1.2.0\", hash = \
-         \"blake3:{lib}\" }}{ghost}"
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n{ghost}@lib = {{ ver = \"1.2.0\", hash = \
+         \"blake3:{lib}\" }}"
     )
 }
 

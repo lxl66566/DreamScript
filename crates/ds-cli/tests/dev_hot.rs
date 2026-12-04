@@ -367,6 +367,97 @@ fn a_torn_saves_completed_edit_loads_after_a_refused_round() {
     dev.kill();
 }
 
+/// The refused watch's own case inside a *successful* one: the reload
+/// read the watched bytes while the writer still held the file, so the
+/// completed save carries no close event, and the gate keeps the bytes
+/// that reload compiled — no later window is owed the completed ones.
+/// The widened source holds the compile open across the write, so only
+/// the reconcile read the reload ends on can load it. The settled tick
+/// line before the swap bounds the reload's start (one poll later), so
+/// the write arrives inside the compile rather than in a race with the
+/// read, and the loop's own lines prove the contested source installed
+/// before the completed one arrives.
+#[test]
+fn an_event_less_save_inside_a_clean_round_loads_too() {
+    const POLL: u64 = 100;
+    // the reload's own compile holds the window the completed write needs
+    const DECLS: usize = 6000;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let prog = dir.path().join("prog.ds");
+    let first = wide_source(DECLS, &program("return n + 1000", 100_000));
+    let contested = wide_source(DECLS, &program("return n + 2000", 100_000));
+    let completed = wide_source(DECLS, &program("return n + 3000", 100_000));
+    swap_source(&prog, &first).expect("the source writes");
+    let mut dev = Dev::spawn(&prog, POLL);
+    assert_eq!(
+        dev.line(),
+        "1000",
+        "the first round runs the installed work"
+    );
+    assert_eq!(
+        dev.line(),
+        "1001",
+        "the next tick settles the window boundary"
+    );
+    // the swap wakes the next window, whose read takes the contested
+    // source and whose reload compiles it
+    swap_source(&prog, &contested).expect("the contested source writes");
+    thread::sleep(Duration::from_millis(POLL + 400));
+    // the completed text through the open handle, event-less
+    let mut save = TornSave::truncate(&prog);
+    save.complete(&completed);
+    // the contested source installs; the completed one loads after it,
+    // so both families print in that order
+    let mut contested_ran = false;
+    let mut loaded = false;
+    for _ in 0..80 {
+        let answer = dev.line().parse::<i64>().unwrap_or_default();
+        if answer >= 3000 {
+            loaded = true;
+            break;
+        }
+        contested_ran |= answer >= 2000;
+    }
+    assert!(
+        contested_ran,
+        "the contested source installed: the completed write arrived inside its compile"
+    );
+    assert!(
+        loaded,
+        "the event-less completed save loads through the round's reconcile read"
+    );
+    dev.kill();
+}
+
+/// A watched directory that leaves the filesystem keeps the session alive
+/// and reports its refusal once: the kernel drops the watch with the
+/// directory (the gone latch), so every window reads and every window
+/// misses until the path returns — a note per window would bury the
+/// program's own output at the poll rate. The count is window-bounded
+/// rather than a race: 20 consumed tick lines are 20 windows, and the
+/// fixed count is the one note the first unreadable window printed.
+#[test]
+fn a_deleted_directory_reports_its_miss_once() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let prog = dir.path().join("prog.ds");
+    swap_source(&prog, program("return n", 100_000)).expect("the source writes");
+    let mut dev = Dev::spawn(&prog, 50);
+    assert_eq!(dev.line(), "0", "the first round runs the installed work");
+    assert_eq!(dev.line(), "1", "the next tick settles the window boundary");
+    // the watched directory leaves: the signal drops the watch and every
+    // window reads the missing set while the installed version drives
+    std::fs::remove_dir_all(dir.path()).expect("the watched tree deletes");
+    for _ in 0..20 {
+        dev.line();
+    }
+    let notes = std::iter::from_fn(|| dev.stderr.try_recv().ok()).count();
+    assert!(
+        notes == 1,
+        "the unreadable watched tree reports once, not per window: {notes} notes"
+    );
+    dev.kill();
+}
+
 #[test]
 fn a_completed_entry_restarts_on_the_next_change() {
     let dir = tempfile::tempdir().expect("a temp dir");

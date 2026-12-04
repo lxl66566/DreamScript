@@ -1498,8 +1498,7 @@ fn tag_resolution_items_check_with_the_directed_refusals() {
         let diag = rejects
             .iter()
             .find(|(rid, ..)| *rid == id)
-            .map(|(_, _, d)| d)
-            .unwrap_or_else(|| panic!("missing reject item {id}"));
+            .map_or_else(|| panic!("missing reject item {id}"), |(_, _, d)| d);
         assert_eq!(diag.code.as_str(), "DS2005", "{id}: the redeclaration");
         assert_eq!(
             diag.labels.len(),
