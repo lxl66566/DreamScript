@@ -60,6 +60,32 @@ fn two_runs_answer_identical_bytes() {
     );
 }
 
+/// A target beside `--errors` is a usage mistake, never a silent drop:
+/// the table renders only when no surface was asked for beside it.
+#[test]
+fn errors_beside_a_target_refuses_at_the_usage_gate() {
+    let dir = support::guarded_dir("ds-cli-doc-conflict-");
+    let path = dir.join("fixture.ds");
+    fs::write(&path, "pub fn one() -> int\n").expect("the fixture writes");
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("doc")
+        .arg("--errors")
+        .arg(&path)
+        .output()
+        .expect("the ds binary builds with the test");
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "a usage refusal, never a dump"
+    );
+    assert_eq!(output.stdout, [] as [u8; 0], "stdout stays empty");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot be used with") && stderr.contains("--errors"),
+        "the refusal names both arguments: {stderr}"
+    );
+}
+
 /// A fixture enum pins the case doc slots: a bare and a tuple case's
 /// `///` run renders under the case name alone (the parse layer gives
 /// case names no slot, so the dumper recovers the run itself), a

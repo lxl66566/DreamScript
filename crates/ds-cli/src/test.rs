@@ -7,7 +7,9 @@
 //! budget fails it with its output shown under a fence — the trailing
 //! summary line closes the run, and the exit is 0 when all passed and 1
 //! otherwise. A root without `tests/` answers a bare `no tests`, exit
-//! 0. The root argument is required — a verb that names no target has
+//! 0; a `tests` path of any other shape (a file, a link resolving
+//! nowhere) refuses instead, since the same clean line would hide the
+//! tree mistake. The root argument is required — a verb that names no target has
 //! nothing to test, and it refuses with the usage diagnostic rather
 //! than answering over an implicit cwd (the convention every
 //! target-taking subcommand serves; `ds check`'s files and `ds info`'s
@@ -24,7 +26,7 @@
 
 use std::{
     fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     process::{Command, ExitCode, Output, Stdio},
     thread,
@@ -310,11 +312,21 @@ fn run_one(
 
 /// The root's `tests/*.ds` entries, ascending path order — the run's
 /// deterministic order. The flat directory is the convention; deeper
-/// nesting stays future surface.
+/// nesting stays future surface. A root with no `tests` entry answers
+/// the empty selection (`no tests`); a `tests` path of any other shape
+/// refuses, since the bare clean line would hide the tree mistake.
 fn discover(root: &Path) -> Result<Vec<PathBuf>> {
     let dir = root.join("tests");
+    match fs::symlink_metadata(&dir) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+        Ok(_) => {},
+    }
     if !dir.is_dir() {
-        return Ok(Vec::new());
+        bail!(
+            "`{}` is not a directory; ds test runs the flat `tests/*.ds` entries",
+            dir.display()
+        );
     }
     let mut tests = Vec::new();
     for entry in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {

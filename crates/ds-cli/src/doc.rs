@@ -24,7 +24,7 @@ use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, Trivia, 
 #[derive(Debug, Args)]
 pub struct DocArgs {
     /// Render the error-code table instead of a surface
-    #[arg(long)]
+    #[arg(long, conflicts_with = "target")]
     errors: bool,
     /// A .ds file or a package root; without it the toolchain's own
     /// language and @std surface renders

@@ -172,6 +172,33 @@ fn a_root_without_tests_answers_bare_no_tests_clean() {
     );
 }
 
+/// A `tests` path of another shape is a tree mistake, never the clean
+/// `no tests` answer: the selection would silently stand empty on it.
+#[test]
+fn a_tests_path_of_another_shape_refuses() {
+    let root = support::guarded_dir("ds-cli-test-cmd-shape-");
+    fs::write(root.join("tests"), "not a directory\n").expect("the wrong-shaped entry writes");
+    for flag in [None, Some("--list")] {
+        let mut command = ds();
+        command.arg("test").arg(&root);
+        if let Some(flag) = flag {
+            command.arg(flag);
+        }
+        let produced = command.output().expect("the binary runs");
+        assert_eq!(
+            produced.status.code(),
+            Some(1),
+            "{flag:?}: a shape mistake refuses"
+        );
+        assert_eq!(produced.stdout, [] as [u8; 0], "{flag:?}: no clean line");
+        let stderr = String::from_utf8_lossy(&produced.stderr);
+        assert!(
+            stderr.contains("is not a directory") && stderr.contains("tests"),
+            "{flag:?}: the refusal names the path: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn a_rootless_invocation_refuses_at_the_usage_gate() {
     let mut command = ds();
