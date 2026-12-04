@@ -382,45 +382,26 @@ impl<'a> Admission<'a> {
                     ),
                 ));
             }
-            if let Some(&site) = decls.inherent_impls.get(&method) {
-                if self
+            // an own-package inherent row with a spelled body admits; the
+            // row's body miss (a builtin face's bodiless member) falls
+            // through to the native-seam door below, the same door as no
+            // row at all
+            if let Some(&site) = decls.inherent_impls.get(&method)
+                && self
                     .impl_bodies
                     .get(&site)
                     .is_some_and(|m| m.contains_key(&member))
-                {
-                    return self.admit_member_body(owner, site, &member, call_span, via);
-                }
-                // the body miss: a builtin face's bodiless member routes
-                // to its native seam (the fenced VM's pure core serves
-                // it, a world seam refusing at the fenced builtin row)
-                if self.native_seam_serves(method) {
-                    return None;
-                }
-                return Some(member_refusal(
-                    owner,
-                    call_span,
-                    format!(
-                        "the {} `{}` reaches the member call `{name}`, whose body no walked tree \
-                         spells and no native seam serves; the call refuses here",
-                        owner.kind, owner.name
-                    ),
-                ));
+            {
+                return self.admit_member_body(owner, site, &member, call_span, via);
             }
-            // no own-package impl item and no linked row: a bodiless
-            // builtin member serves through its native seam the same way
-            // as the body miss above; everything else refuses
-            if self.native_seam_serves(method) {
-                return None;
+            // no own-package impl body and no linked row: a bodiless
+            // builtin member routes to its native seam (the fenced VM's
+            // pure core serves it, a world seam refusing at the fenced
+            // builtin row); everything else refuses here
+            if !self.native_seam_serves(method) {
+                return Some(unserved_member_refusal(owner, call_span, name));
             }
-            return Some(member_refusal(
-                owner,
-                call_span,
-                format!(
-                    "the {} `{}` reaches the member call `{name}`, whose body no walked tree \
-                     spells and no native seam serves; the call refuses here",
-                    owner.kind, owner.name
-                ),
-            ));
+            return None;
         }
         if let Some(tc) = checked.trait_calls.get(&call_span) {
             let member = self.analyzed.package.method(tc.method).name.clone();
@@ -668,6 +649,20 @@ impl<'a> Admission<'a> {
             }
         }
     }
+}
+
+/// The member door's unserved refusal: no walked tree spells the
+/// member's body and no native seam serves it, so the call refuses.
+fn unserved_member_refusal(owner: &Owner, call_span: Span, name: &str) -> Diagnostic {
+    member_refusal(
+        owner,
+        call_span,
+        format!(
+            "the {} `{}` reaches the member call `{name}`, whose body no walked tree spells and \
+             no native seam serves; the call refuses here",
+            owner.kind, owner.name
+        ),
+    )
 }
 
 /// One refusal over the member door's shared code: the call's span

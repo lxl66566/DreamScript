@@ -1,12 +1,14 @@
 ---
 id: midaudit-comptime-site-silent-skip
 description: evaluate silently skips a comptime call site whose function the collection missed, deferring a mislabeled refusal to the lowering
-status: open
+status: done
 priority: 3
 type: task
 tags: [ds-comptime, error-path]
+assignee: lane-cttail
 created_at: 2026-12-04T04:39:23.760111961Z
-updated_at: 2026-12-04T04:39:23.760111961Z
+updated_at: 2026-12-04T04:59:08.127732683Z
+done_at: 2026-12-04T04:59:08.127732683Z
 ---
 Fresh-eyes audit of the middle layer (lane/midaudit).
 

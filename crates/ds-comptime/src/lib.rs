@@ -195,11 +195,31 @@ where
     let install = vm.install_dsmod(slice.into_module());
     if let Err(error) = install {
         drop(guard);
-        return Err(vec![fence_diagnostic(&error, &fns, &sites)]);
+        return Err(vec![fence_load_refusal(
+            &error,
+            &FenceVoice::Comptime(&fns, &sites),
+        )]);
     }
     let mut values = ComptimeValues::default();
     for (site, staged) in staged_sites {
         let Some(function) = fns.iter().find(|f| f.def == site.def) else {
+            // a bodiless `fn` signature: the callee rows comptime at the
+            // check, but the collection holds no body for it, so the call
+            // refuses at this door instead of vanishing past the evaluator
+            let callee = analyzed.package.def(site.def);
+            diags.push(
+                Diagnostic::error(
+                    ErrorCode::ComptimeEvalRefusal,
+                    format!(
+                        "the comptime call reaches `{}`, a bodiless `fn` signature; the evaluator \
+                         drives only the bodies of declared comptime functions, so the call \
+                         refuses here",
+                        callee.name
+                    ),
+                )
+                .with_primary(site.span, "the comptime call")
+                .with_secondary(callee.span, "the callee"),
+            );
             continue;
         };
         match vm.run_with_budget(module_name, &function.name, &staged, COMPTIME_FUEL) {
@@ -315,7 +335,7 @@ where
     let install = vm.install_dsmod(slice.into_module());
     if let Err(error) = install {
         drop(guard);
-        return Err(vec![fence_refusal(&error, &sites)]);
+        return Err(vec![fence_load_refusal(&error, &FenceVoice::Const(&sites))]);
     }
     let mut values = HashMap::default();
     let mut diags = Vec::new();
@@ -509,38 +529,116 @@ fn dropped_clock_row(index: u32) -> Option<&'static str> {
     }
 }
 
-/// The evaluation slice's install refusal: a world call names the
-/// capability, anything else the load error.
-fn fence_refusal(error: &LoadError, sites: &[ConstSite]) -> Diagnostic {
-    match error {
-        LoadError::UnprovidedPlatformOp { capability, .. } => site_refusal(
-            &sites[0],
-            &format!(
-                "the initializer calls the world surface (`{capability}`); the evaluation fence \
-                 refuses world-touching calls as compile errors"
+/// One fence owner's voice: the wording and the spans the
+/// slice-install refusals name — the dep-side const naming the
+/// initializer and its binding, the comptime call naming the comptime
+/// function the load error reached and the first call site.
+enum FenceVoice<'a> {
+    /// The dep-side const: the first site's initializer primary, the
+    /// binding secondary.
+    Const(&'a [ConstSite]),
+    /// The comptime call: the named function's span primary (the first
+    /// function when the load error names none the slice holds), the
+    /// first site's span secondary.
+    Comptime(&'a [ComptimeFn], &'a [CallSite]),
+}
+
+impl FenceVoice<'_> {
+    /// One world-touching install refusal: the world surface's own
+    /// parenthetical in this voice's wording and spans.
+    fn world_refusal(&self, func: &str, surface: &str) -> Diagnostic {
+        match self {
+            FenceVoice::Const(sites) => site_refusal(
+                &sites[0],
+                &format!(
+                    "the initializer calls the world surface ({surface}); the evaluation fence \
+                     refuses world-touching calls as compile errors"
+                ),
             ),
-        ),
+            FenceVoice::Comptime(fns, sites) => Diagnostic::error(
+                ErrorCode::ComptimeFenceRefusal,
+                format!(
+                    "this comptime function calls the world surface ({surface}); the comptime \
+                     fence refuses world-touching calls as compile errors"
+                ),
+            )
+            .with_primary(
+                fns.iter()
+                    .find(|f| f.name == *func)
+                    .map_or(sites[0].span, |f| f.span),
+                "the comptime function",
+            )
+            .with_secondary(sites[0].span, "evaluated at this comptime call"),
+        }
+    }
+
+    /// The unresolved callee outside the dropped clock rows: the comptime
+    /// voice keeps its own arm; the const voice reads the callee as the
+    /// plain load error.
+    fn unresolved_callee(&self, func: &str, module: &str, error: &LoadError) -> Diagnostic {
+        match self {
+            FenceVoice::Const(_) => self.install_refusal(error),
+            FenceVoice::Comptime(fns, sites) => Diagnostic::error(
+                ErrorCode::ComptimeFenceRefusal,
+                format!(
+                    "the comptime function `{func}` calls `{module}`, which the comptime slice \
+                     does not carry; a comptime function may call the pure builtins, other \
+                     comptime functions, and the helpers the fence admits this round (a pure or \
+                     trap-only row)"
+                ),
+            )
+            .with_primary(
+                fns.first().map_or(sites[0].span, |f| f.span),
+                "the comptime function",
+            ),
+        }
+    }
+
+    /// The load-error fallback: the const voice parks the first site's
+    /// initializer; the comptime voice carries no span.
+    fn install_refusal(&self, error: &LoadError) -> Diagnostic {
+        match self {
+            FenceVoice::Const(sites) => Diagnostic::error(
+                ErrorCode::LinkedConstEvalRefusal,
+                format!("the evaluation slice does not install: {error:?}"),
+            )
+            .with_primary(sites[0].span, "the const's initializer"),
+            FenceVoice::Comptime(..) => Diagnostic::error(
+                ErrorCode::ComptimeEvalRefusal,
+                format!("the comptime slice does not install: {error:?}"),
+            ),
+        }
+    }
+}
+
+/// The fence and slice-install refusals in one shape: a world call names
+/// the capability (or the dropped clock-parking builtin row); anything
+/// else the load error — each arm in the voice of the fence that
+/// installed the slice.
+fn fence_load_refusal(error: &LoadError, voice: &FenceVoice) -> Diagnostic {
+    match error {
+        LoadError::UnprovidedPlatformOp {
+            func, capability, ..
+        } => voice.world_refusal(func, &format!("`{capability}`")),
         // the world-touching builtin rows the fenced table drops: the
         // call parks the calling fiber against the clock, the same
         // world refusal the unserved platform ops take
-        LoadError::UnresolvedCallee { module, index, .. }
-            if *module == ds_vm::native::BUILTIN_MODULE
-                && let Some(row) = dropped_clock_row(*index) =>
+        LoadError::UnresolvedCallee {
+            func,
+            module,
+            index,
+        } if *module == ds_vm::native::BUILTIN_MODULE
+            && let Some(row) = dropped_clock_row(*index) =>
         {
-            site_refusal(
-                &sites[0],
-                &format!(
-                    "the initializer calls the world surface (`{row}`: the call parks the calling \
-                     fiber against the clock); the evaluation fence refuses world-touching calls \
-                     as compile errors"
-                ),
+            voice.world_refusal(
+                func,
+                &format!("`{row}`: the call parks the calling fiber against the clock"),
             )
         },
-        other => Diagnostic::error(
-            ErrorCode::LinkedConstEvalRefusal,
-            format!("the evaluation slice does not install: {other:?}"),
-        )
-        .with_primary(sites[0].span, "the const's initializer"),
+        LoadError::UnresolvedCallee { func, module, .. } => {
+            voice.unresolved_callee(func, module, error)
+        },
+        other => voice.install_refusal(other),
     }
 }
 
@@ -565,7 +663,11 @@ struct ComptimeFn {
 /// receiver stages as the first argument). A comptime function's own
 /// body is the evaluator's, not a lowered position — its nested comptime
 /// calls are ordinary intra-module calls inside the fenced run, so the
-/// walk skips those trees.
+/// walk skips those trees. The callee predicate here — a `decls.fns`
+/// row with a comptime parameter — must stay in agreement with
+/// [`comptime_functions`]: the fn it rows comptime is a bodied top-level
+/// `fn` that collection reaches, a disagreement (a bodiless `fn`
+/// signature) refusing at the drive loop.
 fn collect_sites<T>(asts: &[T], analyzed: &Analyzed) -> Vec<CallSite>
 where
     T: std::borrow::Borrow<Ast>,
@@ -629,7 +731,11 @@ fn is_comptime_declaration(item: &Item) -> bool {
         .any(|p| matches!(p.mode, ParamMode::Comptime(_)))
 }
 
-/// The package's declared comptime functions, in declaration order.
+/// The package's declared comptime functions, in declaration order. The
+/// collection must stay in agreement with [`collect_sites`]'s callee
+/// predicate: one bodied top-level `fn` per signature that rows a
+/// comptime parameter, a bodiless `fn` signature refusing at the drive
+/// loop.
 fn comptime_functions<T>(asts: &[T], analyzed: &Analyzed) -> Vec<ComptimeFn>
 where
     T: std::borrow::Borrow<Ast>,
@@ -1258,73 +1364,6 @@ fn embed_list(
         });
     }
     Ok(ComptimeConst::List(items))
-}
-
-/// The fence and slice-install refusals as diagnostics: a world call
-/// names the capability and the function whose pool held it; anything
-/// else names the call the slice could not resolve.
-fn fence_diagnostic(error: &LoadError, fns: &[ComptimeFn], sites: &[CallSite]) -> Diagnostic {
-    match error {
-        LoadError::UnprovidedPlatformOp {
-            func, capability, ..
-        } => {
-            let primary = fns
-                .iter()
-                .find(|f| f.name == *func)
-                .map_or(sites[0].span, |f| f.span);
-            Diagnostic::error(
-                ErrorCode::ComptimeFenceRefusal,
-                format!(
-                    "this comptime function calls the world surface (`{capability}`); the \
-                     comptime fence refuses world-touching calls as compile errors"
-                ),
-            )
-            .with_primary(primary, "the comptime function")
-            .with_secondary(sites[0].span, "evaluated at this comptime call")
-        },
-        // the world-touching builtin rows the fenced table drops: the
-        // call parks the calling fiber against the clock, the same
-        // world refusal the unserved platform ops take
-        LoadError::UnresolvedCallee {
-            func,
-            module,
-            index,
-        } if *module == ds_vm::native::BUILTIN_MODULE
-            && let Some(row) = dropped_clock_row(*index) =>
-        {
-            Diagnostic::error(
-                ErrorCode::ComptimeFenceRefusal,
-                format!(
-                    "this comptime function calls the world surface (`{row}`: the call parks the \
-                     calling fiber against the clock); the comptime fence refuses world-touching \
-                     calls as compile errors"
-                ),
-            )
-            .with_primary(
-                fns.iter()
-                    .find(|f| f.name == *func)
-                    .map_or(sites[0].span, |f| f.span),
-                "the comptime function",
-            )
-            .with_secondary(sites[0].span, "evaluated at this comptime call")
-        },
-        LoadError::UnresolvedCallee { func, module, .. } => Diagnostic::error(
-            ErrorCode::ComptimeFenceRefusal,
-            format!(
-                "the comptime function `{func}` calls `{module}`, which the comptime slice does \
-                 not carry; a comptime function may call the pure builtins, other comptime \
-                 functions, and the helpers the fence admits this round (a pure or trap-only row)"
-            ),
-        )
-        .with_primary(
-            fns.first().map_or(sites[0].span, |f| f.span),
-            "the comptime function",
-        ),
-        other => Diagnostic::error(
-            ErrorCode::ComptimeEvalRefusal,
-            format!("the comptime slice does not install: {other:?}"),
-        ),
-    }
 }
 
 /// A checker type expression rendered to its source-shaped spelling (the

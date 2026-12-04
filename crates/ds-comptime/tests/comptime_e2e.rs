@@ -577,6 +577,26 @@ fn an_omitted_comptime_parameter_refuses_at_the_staging() {
     );
 }
 
+/// A bodiless `fn` signature rows a comptime parameter at the check, so
+/// the site collection stages its calls while the fn collection holds no
+/// body for it: the call refuses at the evaluator's own door, naming the
+/// callee — a bodiless signature never silently skips past the evaluator
+/// onto the runtime lowering's refusal.
+#[test]
+fn a_bodiless_comptime_signature_refuses_at_the_evaluator() {
+    let rendered = evaluate_refused(
+        "bodiless",
+        &source(concat!(
+            "fn c(comptime t: type) -> int\n",
+            "fn main() -> int { c(int) }\n",
+        )),
+    );
+    assert!(
+        rendered.contains("DS2034") && rendered.contains("bodiless `fn` signature"),
+        "the evaluator names the bodiless callee: {rendered}"
+    );
+}
+
 #[test]
 fn the_fence_refuses_a_console_call() {
     let rendered = evaluate_refused(

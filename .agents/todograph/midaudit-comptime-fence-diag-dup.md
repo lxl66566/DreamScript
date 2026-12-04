@@ -1,12 +1,14 @@
 ---
 id: midaudit-comptime-fence-diag-dup
 description: "The fence's refusal builders duplicate their shape verbatim: member_door repeats two identical message blocks and fence_refusal/fence_diagnostic are near-twins"
-status: open
+status: done
 priority: 3
 type: task
 tags: [ds-comptime, duplication]
+assignee: lane-cttail
 created_at: 2026-12-04T04:39:21.292980372Z
-updated_at: 2026-12-04T04:39:21.292980372Z
+updated_at: 2026-12-04T04:57:48.728974916Z
+done_at: 2026-12-04T04:57:48.728974916Z
 ---
 Fresh-eyes audit of the middle layer (lane/midaudit).
 
