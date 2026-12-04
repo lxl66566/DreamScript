@@ -355,6 +355,10 @@ where
 /// malformed frame — a non-JSON body, invalid UTF-8, a broken header
 /// block — answers the JSON-RPC `-32700` parse error and the session
 /// lives, where the pinned transport alone would answer once and fold.
+/// The guard also folds the session at the `exit` notification — it
+/// drops the server's read end behind the forwarded frame, because the
+/// pinned transport's read loop would otherwise park until the client
+/// EOFs its stdin.
 ///
 /// # Errors
 ///

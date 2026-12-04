@@ -37,6 +37,16 @@ pub(super) struct Linking {
     /// The import surfaces the link pass bound, empty on a graphless
     /// session.
     pub(super) imports: ds_check::ImportGraph,
+    /// The affine, platform, and pooled classes over the same trees and
+    /// resolution the resolve and check classes answer: one resolution
+    /// per publish. The graphless session fills them from the query
+    /// values (its one resolution); the linked session computes them
+    /// over the linked bundle, never the query values' second one.
+    pub(super) linear: Arc<[ds_diag::Diagnostic]>,
+    /// The platform class over the session's resolution.
+    pub(super) platform: Arc<[ds_diag::Diagnostic]>,
+    /// The pooled class over the session's resolution.
+    pub(super) pooled: Arc<[ds_diag::Diagnostic]>,
 }
 
 /// The documents the session holds at most, sized here alone: the
@@ -281,16 +291,14 @@ impl Session {
     }
 
     /// The document's diagnostics: the parse, resolve-and-link, check,
-    /// linearity, platform, and pooled classes out of the linked package
-    /// the session answers over, each class's set filtered to this file's
-    /// labels (a linked member's own labels answer no document and drop
-    /// out), sorted by range.
+    /// affine, platform, and pooled classes out of the one linked
+    /// package the session answers over (the query values' own package
+    /// on a graphless session, the same resolution), each class's set
+    /// filtered to this file's labels (a linked member's own labels
+    /// answer no document and drop out), sorted by range.
     pub(super) fn diagnostics(&mut self, file: FileId) -> Result<Vec<lsp::Diagnostic>, QueryError> {
         let parse = self.db.get::<ParseFile>(file)?;
         let linking = self.linking(file)?;
-        let linear = self.db.get::<PackageLinearity>(PackageId::new(0))?;
-        let platform = self.db.get::<PlatformCheck>(PackageId::new(0))?;
-        let pooled = self.db.get::<PooledCheck>(PackageId::new(0))?;
         let Self {
             db,
             docs,
@@ -321,9 +329,9 @@ impl Session {
             .iter()
             .chain(linking.resolved.diags.iter())
             .chain(linking.check_diags.iter())
-            .chain(linear.diags.iter())
-            .chain(platform.diags.iter())
-            .chain(pooled.diags.iter())
+            .chain(linking.linear.iter())
+            .chain(linking.platform.iter())
+            .chain(linking.pooled.iter())
             .chain(module_refusals.iter())
         {
             if let Some(mapped) = convert::diagnostic(db.files(), *encoding, &uri_of, diag, file) {
@@ -368,6 +376,17 @@ impl Session {
                     .get::<CheckedPackage>(PackageId::new(0))?
                     .diags
                     .to_vec(),
+                linear: self
+                    .db
+                    .get::<PackageLinearity>(PackageId::new(0))?
+                    .diags
+                    .clone(),
+                platform: self
+                    .db
+                    .get::<PlatformCheck>(PackageId::new(0))?
+                    .diags
+                    .clone(),
+                pooled: self.db.get::<PooledCheck>(PackageId::new(0))?.diags.clone(),
                 imports,
             }
         } else {
@@ -404,7 +423,27 @@ impl Session {
             resolved.diags.to_vec(),
             Arc::new(imports.artifacts().clone()),
         );
+        // The classes outside the resolve-and-check family answer the
+        // linked resolution too: the effects pass reads the surfaces'
+        // carried rows (an import-bound member's world row colors its
+        // callers), so the platform and pooled classes see what a run
+        // of the graph sees, and the affine pass walks the linked
+        // bundle's own tables. The query values' own answers would be a
+        // second resolution inside one publish.
+        let effects = ds_check::effects::effects_of_resolved(
+            &expanded.asts[..],
+            &resolved.package,
+            &resolved.resolutions,
+            &analyzed.checked.hole_show_dispatches,
+            self.db.declared_rows(),
+            // the same ambient table the database was built from (the
+            // query context's own read of it)
+            ds_stdlib::world_caps(),
+        );
         Ok(Linking {
+            linear: linked_linearity(&analyzed, self.db.files()).diags.into(),
+            platform: ds_check::check_platform(&expanded.asts[..], &effects).into(),
+            pooled: ds_check::check_pooled_bodies(&analyzed, self.db.declared_rows()).into(),
             check_diags: analyzed.check_diags().to_vec(),
             resolved,
             analyzed,
@@ -459,6 +498,38 @@ impl ds_diag::LinkFiles for DisplaySink<'_> {
 
     fn link_name(&self, file: FileId) -> &str {
         self.db.files().name(file)
+    }
+}
+
+/// The affine pass over a linked bundle: the same walk the query value
+/// runs, the bundle's own tables under it. The merged ambient's prefix
+/// parks the way the query value parks it — the first tree being the
+/// merged ambient — so the walk never repeats the ambient's own rows
+/// over the served park.
+fn linked_linearity(analyzed: &ds_check::Analyzed, files: &ds_diag::Files) -> ds_check::Linearity {
+    let ambient_files = usize::from(analyzed.asts.first().is_some_and(|ast| {
+        ast.file == FileId::new(0)
+            && ds_stdlib::AmbientShape::of(files.source(ast.file))
+                == Some(ds_stdlib::AmbientShape::Merged)
+    }));
+    if ambient_files > 0 {
+        ds_check::linearity_check_served(
+            &analyzed.asts,
+            &analyzed.package,
+            &analyzed.resolutions,
+            &analyzed.decls,
+            &analyzed.checked,
+            ambient_files,
+            ds_stdlib::ambient_linearity(),
+        )
+    } else {
+        ds_check::linearity_check(
+            &analyzed.asts,
+            &analyzed.package,
+            &analyzed.resolutions,
+            &analyzed.decls,
+            &analyzed.checked,
+        )
     }
 }
 

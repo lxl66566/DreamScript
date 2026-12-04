@@ -1,3 +1,7 @@
+use std::path::Path;
+
+use ds_diag::Span;
+
 use super::*;
 
 /// The ambient is the package's first member: stdlib names resolve
@@ -262,4 +266,133 @@ fn answers_echo_the_client_uri_verbatim() {
     let locations = session.definition(file, 1, 13).expect("the pass runs");
     assert_eq!(locations.len(), 1, "{locations:?}");
     assert_eq!(locations[0].uri, spelled);
+}
+
+/// The linked publish answers every class over one resolution: a
+/// linked member's consume-mode parameter moves the caller's binding,
+/// so the affine class refuses the second use — a refusal the
+/// package-free query values cannot see (the name is unknown there),
+/// the seam the publish once split across.
+#[test]
+fn the_linked_publish_answers_the_affine_class_over_one_resolution() {
+    let mut session = world_import_session();
+    let file = open(
+        &mut session,
+        "main.ds",
+        concat!(
+            "import @lib (take)\n",
+            "fn probe() -> int {\n",
+            "  const s = file_handle { fd: 1 }\n",
+            "  const a = take(s)\n",
+            "  const b = take(s)\n",
+            "  a + b\n",
+            "}\n",
+        ),
+    );
+    let diags = session.diagnostics(file).expect("the pass runs");
+    let moved = diags
+        .iter()
+        .find(|diag| diag.message.contains("no longer usable"))
+        .expect("the second use refuses: the linked consume moved the binding");
+    assert!(moved.message.contains("`s`"), "{}", moved.message);
+}
+
+/// A session whose import tier serves one `@lib` member: `take`, a
+/// consume-parameter function the link pass binds through the
+/// document's own import row. The declaring member is not an open
+/// document, so its span is a placeholder the class filters drop.
+fn world_import_session() -> Session {
+    let imports: ImportProvider = std::sync::Arc::new(
+        |doc: &Path,
+         asts: &[std::sync::Arc<ds_parse::Ast>],
+         _files: &mut dyn ds_diag::LinkFiles| {
+            if doc.file_name().is_none_or(|name| name != "main.ds") {
+                return None;
+            }
+            // The written signature types the linked call and carries
+            // the affine layer's pass mode: the consume parameter moves
+            // the caller's binding. The fixture's own spans never render
+            // (the declaring member is not an open document).
+            let mut fixture = ds_diag::Files::new();
+            // `file_handle` is the ambient's own non-copyable struct, so
+            // the consumer's resolution knows the parameter's type and
+            // the affine layer tracks its moves.
+            let fixture_file = fixture.add_source("lib.ds", "fn take(v: file_handle) -> int\n");
+            let fixture_ast = ds_parse::parse(&fixture, fixture_file).expect("the fixture parses");
+            let Some(take) = fixture_ast
+                .blocks
+                .iter()
+                .flat_map(|block| block.items.iter())
+                .find_map(|item| match &item.kind {
+                    ds_parse::ItemKind::Fn(decl) => Some(decl),
+                    _ => None,
+                })
+            else {
+                panic!("the fixture declares a fn");
+            };
+            let params = take
+                .params
+                .iter()
+                .map(|param| ds_check::ParamSig {
+                    name: param.name.name.clone(),
+                    span: param.name.span,
+                    mode: ds_parse::ParamMode::Consume(param.span),
+                    ty: param.ty.clone(),
+                    default: None,
+                })
+                .collect();
+            let generics = take
+                .generics
+                .iter()
+                .map(|param| ds_check::GenericParam {
+                    name: param.name.name.clone(),
+                    span: param.name.span,
+                    bound: param.bound.clone(),
+                })
+                .collect();
+            let sig = std::sync::Arc::new(ds_check::FnSig {
+                generics,
+                params,
+                ret: take.ret.clone(),
+                bind: None,
+            });
+            let entry = ds_check::ForeignEntry {
+                name: "take".to_owned(),
+                vis: ds_check::Vis::Pub,
+                kind: ds_check::ForeignKind::Fn,
+                generic: false,
+                defaulted: false,
+                decl_span: Span::new(FileId::new(u32::MAX), 0, 5),
+                sig: Some(sig),
+                row: ds_check::EffectRow::PURE,
+                caps: 0,
+                value: None,
+                ty: None,
+                link: 0,
+                origin: None,
+                func: None,
+                std: false,
+            };
+            let surface = ds_check::ImportSurface::Linked(ds_check::MemberSurface {
+                templates: Vec::new(),
+                entries: vec![entry],
+                impls: Vec::new(),
+                inherent: Vec::new(),
+                tags: Vec::new(),
+            });
+            let mut imports = ImportGraph::new();
+            for ast in asts {
+                for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+                    if let ds_parse::ItemKind::Import(import) = &item.kind {
+                        imports.add(import.span, surface.clone());
+                    }
+                }
+            }
+            (!imports.is_empty()).then_some(imports)
+        },
+    );
+    Session::with_providers(Providers {
+        surfaces: no_surface(),
+        imports,
+    })
 }

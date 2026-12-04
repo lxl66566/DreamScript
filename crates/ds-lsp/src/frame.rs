@@ -12,6 +12,16 @@
 //! tokio-util that recovered in place, and the current community
 //! releases keep the same shape, so the fix cannot be a version bump.
 //!
+//! The same read loop also parks the session's end: the transport
+//! leaves only when its input EOFs, and its `Exited` state (set by the
+//! `exit` notification) is read only by the `poll_ready` of the *next*
+//! message, which never comes while the client holds the pipe open.
+//! The guard already decodes every body, so it reads the request's
+//! method and `id` off the exit notification and, behind the forwarded
+//! frame, drops the server's read end — the loop sees an EOF right
+//! behind the exit and the session folds, the same shape a client that
+//! closes the child's stdin produces.
+//!
 //! The guard takes the streams before `Server::new` does. Its read
 //! half parses every frame with the same rules the pinned codec
 //! applies — `httparse` headers capped at two, the same
@@ -83,7 +93,9 @@ pub(super) const fn pipe_depth() -> usize {
 /// to the server's read end, and answers each undecodable stretch with
 /// one `-32700` reply before resyncing. Ends when the input EOFs,
 /// which EOFs the server's read end and ends the session the same way
-/// an unguarded one did.
+/// an unguarded one did — and right behind a forwarded exit
+/// notification, whose own drop of the read end folds the session
+/// without one.
 pub(super) async fn reads<I>(
     mut input: I,
     mut to_server: DuplexStream,
@@ -98,9 +110,16 @@ pub(super) async fn reads<I>(
     let mut answered = false;
     loop {
         match step(&buf) {
-            Step::Frame(len) => {
+            Step::Frame { len, exit } => {
                 let frame = buf.split_to(len).freeze();
                 if to_server.write_all(&frame).await.is_err() {
+                    return;
+                }
+                if exit {
+                    // The exit notification is the session's last
+                    // message: the server has read it, the dropped end
+                    // EOFs its loop, and the transport folds instead of
+                    // parking on the client's open pipe.
                     return;
                 }
                 answered = false;
@@ -153,8 +172,15 @@ async fn fill(buf: &mut BytesMut, input: &mut (impl AsyncRead + Unpin)) -> Optio
 /// while the bytes alone cannot name the next frame's start), or a
 /// need for more bytes.
 enum Step {
-    Frame(usize),
-    Bad { resync: usize },
+    /// A decodable frame: its whole length, and whether its body is
+    /// the exit notification that ends the session once forwarded.
+    Frame {
+        len: usize,
+        exit: bool,
+    },
+    Bad {
+        resync: usize,
+    },
     Wait,
 }
 
@@ -197,17 +223,38 @@ fn step(buf: &[u8]) -> Step {
             // A zero-length frame rides through: the pinned codec
             // drops it silently, answering nothing.
             if body.is_empty() {
-                return Step::Frame(total);
+                return Step::Frame {
+                    len: total,
+                    exit: false,
+                };
             }
             match std::str::from_utf8(body)
                 .ok()
                 .and_then(|text| serde_json::from_str::<Body>(text).ok())
             {
-                Some(_) => Step::Frame(total),
+                Some(body) => Step::Frame {
+                    len: total,
+                    exit: is_exit(&body),
+                },
                 None => Step::Bad { resync: total },
             }
         },
     }
+}
+
+/// Whether the decoded body is the `exit` notification: the method
+/// spelled and no id carried, exactly the shape the protocol orders
+/// last. tower-lsp does the exit's own state work off the forwarded
+/// frame; the guard's part is the EOF its read loop needs.
+fn is_exit(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::Request(RequestShape {
+            method: Some(method),
+            id: None,
+            ..
+        }) if method.as_str() == "exit"
+    )
 }
 
 /// The header block's content length, or `None` when the block breaks
@@ -325,8 +372,9 @@ async fn ship(output: &mut (impl AsyncWrite + Unpin), chunk: &[u8]) -> bool {
 /// object second, the same order and field rules its untagged enum
 /// applies.
 ///
-/// Every shape below carries unread fields by design: their serde
-/// rules are the whole point, nothing reads the values.
+/// The fields' serde rules are the whole point; only the exit check
+/// reads values — the request's method and `id` — the rest stay
+/// unread by design.
 #[allow(dead_code)]
 #[derive(Deserialize)]
 #[serde(untagged)]

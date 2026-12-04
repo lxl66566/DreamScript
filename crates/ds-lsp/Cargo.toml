@@ -39,5 +39,10 @@ tokio                = { version = "1", features = ["io-util", "macros", "rt-mul
 # separately, so the protocol version cannot drift from the server crate.
 tower-lsp            = "0.20"
 
+[dev-dependencies]
+# The backend unit tests' client-socket drain; already in the graph
+# through tower-lsp.
+futures = "0.3"
+
 [lints]
 workspace = true

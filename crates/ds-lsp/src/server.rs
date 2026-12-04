@@ -68,8 +68,9 @@ struct Publish {
 pub(crate) struct Backend {
     client: Client,
     tx: mpsc::Sender<Request>,
-    /// The per-document state, one entry per URI the server has ever
-    /// held (a close keeps its entry; a reopen reuses it).
+    /// The per-document state. A close evicts the entry once its own
+    /// publish has answered and retired the document's scheduled
+    /// timers; a reopen re-inserts trivially.
     docs: Mutex<FxHashMap<lsp::Url, Arc<DocState>>>,
 }
 
@@ -157,6 +158,30 @@ impl Backend {
             }
             ship(&client, &tx, &mut gate, &uri, version).await;
         });
+    }
+
+    /// Drops the document's state entry: an open-and-closed URI used to
+    /// hold its `DocState` — both locks — for the session's whole life.
+    /// Both locks free says no in-flight publish or change still reads
+    /// the entry, and the close's own publish has already retired every
+    /// scheduled timer (their captured generations fell behind the
+    /// bump), so the entry serves no later message; a reopen re-inserts
+    /// through `state`.
+    fn evict(&self, uri: &lsp::Url) {
+        let state = {
+            let docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
+            docs.get(uri).cloned()
+        };
+        let Some(state) = state else {
+            return;
+        };
+        if state.changes.try_lock().is_err() || state.publish.try_lock().is_err() {
+            return;
+        }
+        self.docs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(uri);
     }
 }
 
@@ -427,7 +452,11 @@ impl LanguageServer for Backend {
         if closed.await.is_err() {
             return;
         }
+        // The clear publishes through the entry's own gate — retiring
+        // every scheduled timer for the document — and then the entry
+        // leaves the table.
         self.publish_now(&uri, None).await;
+        self.evict(&uri);
     }
 
     async fn goto_definition(
@@ -656,7 +685,20 @@ impl LanguageServer for Backend {
 
 #[cfg(test)]
 mod tests {
-    use super::publishable;
+    use std::{sync::PoisonError, time::Duration};
+
+    use futures::StreamExt;
+    use tower_lsp::{
+        LanguageServer, LspService,
+        lsp_types::{
+            DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+            TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+            VersionedTextDocumentIdentifier,
+        },
+    };
+
+    use super::{Backend, DEBOUNCE, publishable};
+    use crate::Providers;
 
     /// The version gate drops only older-tagged publishes; a close's
     /// untagged publish always clears.
@@ -667,5 +709,113 @@ mod tests {
         assert!(publishable(Some(3), Some(4)), "a newer tag goes out");
         assert!(publishable(Some(3), None), "a close always clears");
         assert!(publishable(None, Some(1)), "a first publish goes out");
+    }
+
+    /// One file:// URI under the system temp dir: the server syncs
+    /// file:// documents only, and `Url::from_file_path`'s spelling is
+    /// the exact key the table holds.
+    fn document_uri(stem: &str) -> tower_lsp::lsp_types::Url {
+        let path = std::env::temp_dir().join(format!("{stem}-{}.ds", std::process::id()));
+        tower_lsp::lsp_types::Url::from_file_path(path).expect("the temp path carries a file URI")
+    }
+
+    /// The client socket drained into a discard task: the socket's
+    /// queue holds one message, so an undrained publish parks the
+    /// next one.
+    fn drain(socket: tower_lsp::ClientSocket) {
+        let (mut publishes, _answers) = socket.split();
+        tokio::spawn(async move { while publishes.next().await.is_some() {} });
+    }
+
+    fn did_open(uri: tower_lsp::lsp_types::Url, text: &str) -> DidOpenTextDocumentParams {
+        DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri,
+                language_id: "dreamscript".to_owned(),
+                version: 1,
+                text: text.to_owned(),
+            },
+        }
+    }
+
+    fn did_close(uri: tower_lsp::lsp_types::Url) -> DidCloseTextDocumentParams {
+        DidCloseTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri },
+        }
+    }
+
+    /// The table's entry count.
+    fn held(backend: &Backend) -> usize {
+        backend
+            .docs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// A close leaves the table: the entry serves no message after its
+    /// own clear published, the reopen re-inserts and publishes through
+    /// a fresh gate, and the retired timer of an earlier change leaves
+    /// the table empty too.
+    #[tokio::test]
+    async fn a_closed_document_leaves_the_state_table() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let uri = document_uri("ds_lsp_evict");
+            backend
+                .did_open(did_open(uri.clone(), "const msg: string = \"hi\"\n"))
+                .await;
+            assert_eq!(held(backend), 1, "the open holds its entry");
+
+            // A change schedules a timer the close must retire.
+            backend
+                .did_change(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: "const msg: string = \"no\"\n".to_owned(),
+                    }],
+                })
+                .await;
+            backend.did_close(did_close(uri.clone())).await;
+            assert_eq!(held(backend), 0, "the close evicts despite the timer");
+
+            // The timer's window passes: nothing resurrects the entry.
+            tokio::time::sleep(DEBOUNCE + Duration::from_millis(100)).await;
+            assert_eq!(held(backend), 0, "the retired timer re-inserts nothing");
+
+            // A reopen re-inserts trivially and publishes again.
+            backend
+                .did_open(did_open(uri, "const msg: string = \"hi\"\n"))
+                .await;
+            assert_eq!(held(backend), 1, "the reopen holds a fresh entry");
+        }
+    }
+
+    /// An entry with a change section in flight keeps its place: the
+    /// eviction refuses to drop a document whose locks are not both
+    /// free.
+    #[tokio::test]
+    async fn eviction_skips_an_in_flight_section() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let uri = document_uri("ds_lsp_evict_busy");
+            backend
+                .did_open(did_open(uri.clone(), "const a = 1\n"))
+                .await;
+            let state = backend.state(&uri);
+            let changes = state.changes.lock().await;
+            backend.did_close(did_close(uri)).await;
+            assert_eq!(held(backend), 1, "the held change lock keeps the entry");
+            drop(changes);
+        }
     }
 }
