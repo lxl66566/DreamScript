@@ -19,7 +19,7 @@ pub(crate) use discover::{Discovery, MintScope, discover_item};
 pub(in crate::func) use discover::{MintCtx, copy_record_at, discover_expr, member_routed};
 pub(crate) use pairs::{DEAD_CHAIN, runtime_pairs};
 pub(in crate::func) use pairs::{carries_a_var, peeled_param};
-pub(crate) use records::{BodyId, DeclFn, Demands, EvidenceEnv, PlannedFn, RuntimePair};
+pub(crate) use records::{BodyId, BoundStub, DeclFn, Demands, EvidenceEnv, PlannedFn, RuntimePair};
 pub(in crate::func) use site::EvidenceSrc;
 pub(crate) use site::{MintSite, Minted, TraitDispatch};
 
@@ -62,6 +62,10 @@ pub(crate) struct Plan {
     /// The function-table index of every planned struct deinit, keyed
     /// by the struct's definition.
     pub(super) deinits: HashMap<DefId, u32>,
+    /// The callable-value stub of every value-used bound extern, keyed
+    /// by the extern's definition: one synthetic entry per extern, the
+    /// shared record every value site's plain function word names.
+    pub(crate) bound_stubs: HashMap<DefId, u32>,
     /// Every struct whose declaration carries a `deinit` member,
     /// planned or not (a generic struct's deinit declares but cannot
     /// plan — monomorphic instantiation is the CALL_GENERIC seam).

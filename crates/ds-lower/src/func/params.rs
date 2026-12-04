@@ -97,6 +97,47 @@ impl FnLower<'_, '_, '_> {
         Ok(())
     }
 
+    /// Binds one callable-value stub's frame: the stubbed extern's
+    /// declared parameters, one place each keyed by the declaration's
+    /// own name span (the frame's only reads are the emitter's
+    /// positional staging; the checker records no binder facts for an
+    /// extern's parameters, so the types come from the checked fn type
+    /// the value site resolved). The extern's own passing mode owns
+    /// each claim — a consuming parameter's spend rides the staging.
+    pub(super) fn bind_stub_params(&mut self, stub: &BoundStub) -> Result<(), LowerError> {
+        use ds_parse::ParamMode;
+        let sig = self
+            .analyzed
+            .decls
+            .fns
+            .get(&stub.def)
+            .expect("the stub names its own extern");
+        for (param, ty) in sig.params.iter().zip(stub.params.iter()) {
+            let words = self
+                .shapes
+                .words(*ty)
+                .map_err(|err| err.respanned(param.span))?;
+            let base = self.alloc(&words)?;
+            let shape = match &*self.shapes.shape(*ty)? {
+                Shape::Word(slot) => PlaceShape::Word(*slot),
+                _ => PlaceShape::Span(*ty),
+            };
+            let place = Place { base, shape };
+            self.binders.insert(param.span, place.clone());
+            for word in self.count_words(base, *ty)? {
+                self.rc.produced(word);
+            }
+            self.param_binds.push((
+                param.span,
+                place,
+                *ty,
+                matches!(param.mode, ParamMode::Consume(_)),
+            ));
+            self.params_len += words.len();
+        }
+        Ok(())
+    }
+
     /// Binds one generic impl member body's runtime-evidence slots: one
     /// I64 parameter word per recorded pair, appended after the declared
     /// parameters. The call site entering this body stages the words —

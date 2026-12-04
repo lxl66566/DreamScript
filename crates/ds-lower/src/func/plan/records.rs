@@ -3,6 +3,27 @@
 
 use super::*;
 
+/// The bound extern one callable-value stub answers: the extern's
+/// definition, the value site that minted the stub (the shared record's
+/// blame span, every later site's refusal riding it), and the solved
+/// signature the site's checked fn type carries — the checker records
+/// no def type for a bodiless extern declaration, so the mint reads the
+/// value use's own type and the record holds it.
+#[derive(Clone)]
+pub(crate) struct BoundStub {
+    /// The bound extern's definition: the bind target and written
+    /// signature the one CALL resolves.
+    pub(crate) def: DefId,
+    /// The value site that minted the stub: the frame's diagnostic
+    /// span, and the site the lowering's bound-call validation blames.
+    pub(crate) site: Span,
+    /// The extern's solved parameter types, in declaration order: the
+    /// frame's parameter words, the staged span the CALL marshals.
+    pub(crate) params: Rc<[Ty]>,
+    /// The extern's solved return: the stub's own return type.
+    pub(crate) ret: Ty,
+}
+
 /// One planned function: its table name plus the lambda that is its
 /// body — a named top-level const's init, or a value-position lambda.
 /// The lambda is an owned clone preserving the node's spans, so the
@@ -94,6 +115,11 @@ pub(crate) struct PlannedFn {
     /// order, so it replays identically on every plan of the same
     /// source and a child's name never moves with the table.
     pub(crate) next_synthetic: u32,
+    /// The bound extern this entry stubs as a callable value: the whole
+    /// body is the one bound CALL the entry's own lowering emits — the
+    /// plan-time mint a value-used bound extern shares, keyed by the
+    /// extern's definition. `None` for every other entry.
+    pub(crate) bound_stub: Option<BoundStub>,
 }
 
 impl PlannedFn {
@@ -121,6 +147,7 @@ impl PlannedFn {
             comptime_stack: Vec::new(),
             replay: None,
             next_synthetic: 0,
+            bound_stub: None,
         }
     }
 

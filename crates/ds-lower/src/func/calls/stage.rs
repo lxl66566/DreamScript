@@ -1988,6 +1988,91 @@ impl FnLower<'_, '_, '_> {
         Ok(place)
     }
 
+    /// The callable-value stub's whole body: the one bound CALL over the
+    /// stubbed extern, the frame's parameters staging verbatim and the
+    /// answer returning. The validation runs the direct call's own seam
+    /// (the callee resolution), so an out-of-slice signature refuses
+    /// naming the minting site before any run starts. A call THROUGH
+    /// the value inside a pooled child judges by this body's CALL —
+    /// the plain fork pool's snapshot strips the bound tier, so it
+    /// refuses like a world op; the multithread executor's host-shadow
+    /// bounce re-enters it host-side, per item.
+    pub(in crate::func) fn emit_bound_stub_body(
+        &mut self,
+        stub: &BoundStub,
+    ) -> Result<(), LowerError> {
+        let sig = self
+            .analyzed
+            .decls
+            .fns
+            .get(&stub.def)
+            .expect("the stub names its own extern");
+        let bind = sig
+            .bind
+            .clone()
+            .expect("the stub mints only over a bound declaration");
+        let Callee::Bound { def, index } = self.bound_callee(stub.def, &bind, stub.site)? else {
+            unreachable!("the bound callee resolution answers bound");
+        };
+        let param_tys: &[Ty] = &stub.params;
+        let ret = stub.ret;
+        // stage: every parameter's own words move into the overlay in
+        // order — the exact span a direct call stages for the same
+        // argument shapes, the extern's declared modes owning the spends
+        let mut staged: Vec<SlotType> = Vec::new();
+        let mut counted: Vec<bool> = Vec::new();
+        let mut consuming_word: Vec<bool> = Vec::new();
+        let mut moves: Vec<(usize, u8)> = Vec::new();
+        self.rc.native_open();
+        for (at, ty) in param_tys.iter().enumerate() {
+            let param = &sig.params[at];
+            let place = self
+                .binders
+                .get(&param.span)
+                .cloned()
+                .expect("the stub bound its parameters");
+            let consuming = matches!(param.mode, ds_parse::ParamMode::Consume(_));
+            for addr in self
+                .word_addrs(&place, *ty)
+                .map_err(|err| err.respanned(stub.site))?
+            {
+                moves.push((staged.len(), addr.slot));
+                staged.push(addr.slot_ty);
+                counted.push(matches!(addr.slot_ty, SlotType::Ref | SlotType::Raw));
+                consuming_word.push(consuming);
+            }
+        }
+        self.guard_staged_count(staged.len())?;
+        let result_words = self
+            .callee_result_words(Callee::Bound { def, index }, None, ret)
+            .map_err(|err| err.respanned(stub.site))?;
+        self.overlay_site(&staged, &result_words);
+        for (at, (index, slot)) in moves.iter().enumerate() {
+            self.emit(Op::Mov {
+                dst: Slot::overlay(u8::try_from(*index).expect("overlay word fits u8")),
+                src: Slot::body(*slot),
+            });
+            if counted[at] {
+                // a staged Ref: the bound call is a transient borrow
+                // window that never dups, the flush decs after the CALL
+                self.rc.staged_native(*slot, false);
+            } else if consuming_word[at] && self.rc.claim_base_of(*slot).is_some() {
+                // a consuming scalar claim anchor (a moved opaque
+                // handle): the spend rides the staging, the foreign
+                // side owning the one close
+                self.rc.staged_move(&mut self.code, *slot);
+            }
+        }
+        let kidx = self.pool(self.funcref_const(Callee::Bound { def, index }));
+        self.emit(Op::Call {
+            callee: kidx,
+            nargs: u8::try_from(staged.len()).expect("argument count fits u8"),
+        });
+        self.rc.native_done(&mut self.code);
+        let place = self.result_place(ret, &result_words, stub.site)?;
+        self.emit_return(&place, ret, stub.site)
+    }
+
     /// Stages one call's argument span: the recorded body words move into
     /// the overlay in argument order.
     pub(super) fn stage_moves(&mut self, moves: &[(usize, u8)]) {

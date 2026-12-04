@@ -24,9 +24,10 @@
 //!   seam: hand-assembled bytecode never passes that check, and a host driving one owns the
 //!   divergence.
 
+use ds_abi::BoundRet;
 use ds_vm::{
-    Const, ConstFuncRef, FiberId, FiberState, FrameAnswer, FunctionDef, ModuleRegistry,
-    ModuleVersion, Trap, Value, Vm,
+    BoundModule, Const, ConstFuncRef, FiberId, FiberState, FrameAnswer, FunctionDef,
+    ModuleRegistry, ModuleVersion, Trap, Value, Vm,
     abi::{
         BuiltinInstance, ConstIdx, FrameLayout, Inst, RcOp, SlotType,
         SlotType::{Bool, I64, Raw, Ref, Tag},
@@ -39,6 +40,8 @@ use ds_vm::{
         BUILTIN_PAR_MAP, BUILTIN_PAR_REDUCE, BUILTIN_STR_INT, PLATFORM_NONE,
     },
 };
+
+mod support;
 
 fn k(idx: u16) -> ConstIdx {
     ConstIdx(idx)
@@ -1504,6 +1507,14 @@ fn deep_level_def(name: &str, callable: Const) -> FunctionDef {
 const DEEP_LEVELS: u32 = 2047;
 
 fn fp_registry() -> ModuleRegistry {
+    let mut reg = ModuleRegistry::new();
+    reg.install(ModuleVersion::new("fp", fp_functions()).expect("valid fixture module"));
+    reg
+}
+
+/// The fixture module's functions, the shared vec the bound-value
+/// extension appends past.
+fn fp_functions() -> Vec<FunctionDef> {
     let mut fns = vec![
         map_main_def("main_map", &[3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8], 9),
         reduce_main_def("main_reduce", &[1, 2, 3, 4, 5, 6], 10),
@@ -1551,9 +1562,7 @@ fn fp_registry() -> ModuleRegistry {
     }
     fns.push(map_main_def("main_deep_fork", &[0, 1], 36 + DEEP_LEVELS));
     fns.push(map_main_def("main_deep_boundary", &[300_000, 100], 21));
-    let mut reg = ModuleRegistry::new();
-    reg.install(ModuleVersion::new("fp", fns).expect("valid fixture module"));
-    reg
+    fns
 }
 
 /// The differential core: the same entry under pool-off and pool-on
@@ -1979,4 +1988,132 @@ fn a_foreign_nursery_join_diverges_worker_side() {
     );
     assert!(pool.pooled_fork_drives() > 0);
     assert_children_dead(&pool, 2);
+}
+
+/// The fixture's bound module over the real cdylib, plus `ds_add`'s
+/// export enumeration index (the table's index space the pool constant
+/// addresses). One build, two loads — the loader's reference counting
+/// keeps both live.
+fn bound_math() -> (BoundModule, BoundModule, u32) {
+    let (bytes, path) = support::bound_cdylib_bytes("ds-fork-bound-");
+    let names = ds_ffi::enumerate(&bytes).expect("the export tables read");
+    let index = names
+        .iter()
+        .position(|name| name == "ds_add")
+        .expect("the fixture exports ds_add");
+    let bind = || {
+        let library = ds_ffi::Library::open(&path).expect("the loader takes the fixture");
+        BoundModule::bind(library, &bytes).expect("the fixture binds")
+    };
+    (
+        bind(),
+        bind(),
+        u32::try_from(index).expect("the export index fits u32"),
+    )
+}
+
+/// The par element wrapper: `(x: int) -> int`, the callable-value word
+/// staged in its own frame calling through it — `CALLS` resolves the
+/// plain function word naming the bound extern's stub, `ds_add(x, 22)`.
+fn bound_wrap_def(stub: u32) -> FunctionDef {
+    def(
+        "bound_wrap",
+        &[I64, SlotType::Fn, I64, I64],
+        1,
+        2,
+        vec![
+            fp_ref(stub),   // k0: the callable value
+            Const::I64(22), // k1: the constant second argument
+        ],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Kconst { dst: 1, kidx: k(0) }, // the value word materializes
+            Uop::Mov { dst: 2, src: 0 },        // stage x
+            Uop::Kimm { dst: 3, kidx: k(1) },   // stage 22
+            Uop::Calls {
+                callee_slot: 1,
+                nargs: 2,
+            }, /* the call through the value; the answer
+                                                 * overlays slot 2 */
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// The bound extern's callable-value stub, hand-assembled: the plain
+/// one-CALL body the plan-time mint spells — the parameters stage into
+/// the argument area, the CALL names the bound constant, the answer
+/// returns.
+fn bound_stub_def(ds_add: u32) -> FunctionDef {
+    def(
+        "ds_add$stub",
+        &[I64, I64, I64, I64],
+        2,
+        2,
+        vec![Const::FuncRef(ConstFuncRef::Bound {
+            module: "math".into(),
+            index: ds_add,
+            ret: BoundRet::Int,
+        })],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Mov { dst: 2, src: 0 }, // the parameters stage
+            Uop::Mov { dst: 3, src: 1 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 2,
+            }, // the one bound CALL: the answer overlays slot 2
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// The bound-value registry: the standard fixture module extended with
+/// the wrapper, the stub, and their par main — the additions sitting
+/// past every fixed index the earlier fixtures pin — and the real
+/// cdylib installed as `math`.
+fn fp_registry_with_bound(bound: BoundModule, ds_add: u32) -> ModuleRegistry {
+    let mut fns = fp_functions();
+    let wrap_index = u32::try_from(fns.len()).expect("the wrap index fits u32");
+    let stub_index = wrap_index + 1;
+    fns.push(bound_wrap_def(stub_index));
+    fns.push(bound_stub_def(ds_add));
+    fns.push(map_main_def("main_bound", &[20, 22], wrap_index));
+    let mut reg = ModuleRegistry::new();
+    reg.install(ModuleVersion::new("fp", fns).expect("valid fixture module"));
+    reg.install_bound("math", bound);
+    reg
+}
+
+/// A call THROUGH the value inside a fork-join pooled child keeps the
+/// ruled bound-call behavior verbatim. The sequential drive answers —
+/// the par element's `CALLS` enters the stub, the stub's one bound CALL
+/// marshals over the installed artifact — while the pooled child's own
+/// snapshot strips the bound tier, so the same CALL refuses like a
+/// world op, the unresolved-callee trap re-raising at the par_map site.
+#[test]
+fn a_bound_call_through_the_value_refuses_in_a_pooled_child() {
+    let (bound, pool_bound, ds_add) = bound_math();
+    let sequential = {
+        let mut vm = Vm::new(fp_registry_with_bound(bound, ds_add));
+        vm.run("fp", "main_bound", &[])
+    }
+    .expect("the sequential drive answers");
+    assert_eq!(
+        sequential,
+        FrameAnswer::one(Value::I64(42 * 1000 + 44 * 10 + 2)),
+        "both elements answer through the stub: ds_add(20, 22) and ds_add(22, 22)"
+    );
+
+    let mut pool = Vm::new(fp_registry_with_bound(pool_bound, ds_add));
+    pool.enable_fork_pool();
+    assert_eq!(
+        pool.run("fp", "main_bound", &[]),
+        Err(Trap::UnknownCallee {
+            module: "math".into(),
+            func: ds_add,
+        }),
+        "the pooled child's bound tier is stripped; the trap names the artifact and the symbol"
+    );
+    assert!(pool.pooled_fork_drives() > 0, "the element drive pooled");
 }

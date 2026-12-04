@@ -808,29 +808,68 @@ fn a_pair_staged_signature_past_the_fast_path_width_lowers() {
     ));
 }
 
-/// A bound extern referenced as a callable value refuses: the fn-value
-/// seam mints no word for a foreign address, so the slice serves calls
-/// alone — the extern's own refusal riding the general function-value
-/// seam.
+/// A bound extern referenced as a callable value lands: the plan-time
+/// stub mint — one synthetic entry per extern whose whole body is the
+/// one bound CALL — answers the value sites with a plain function word,
+/// so the fn-typed parameter accepts the bound extern and a call
+/// through the word runs the bound seam's own gates. Two sites over one
+/// extern share the one record, both words naming it.
 #[test]
-fn a_bound_extern_as_a_callable_value_refuses() {
+fn a_bound_extern_as_a_callable_value_lands_as_the_shared_one_call_stub() {
     let source = concat!(
         "tag int\ntag bool\ntag float\ntag byte\ntag string\ntag bytes\n\n",
         "extern \"math\" fn ds_add (left: int, right: int) -> int\n",
         "\n",
         "fn apply (f: fn (int, int) -> int, a: int, b: int) -> int { f(a, b) }\n",
         "\n",
+        "fn twice () -> int {\n",
+        "  const g = ds_add\n",
+        "  apply(g, 1, 2)\n",
+        "}\n",
+        "\n",
         "fn main() -> int {\n",
-        "apply(ds_add, 20, 22)\n",
+        "apply(ds_add, 20, 22) + twice()\n",
         "}\n",
     );
-    let error = lower_probe(source, &[("math", MATH_SYMBOLS)])
-        .map(|_| panic!("the probe refuses"))
-        .unwrap_err();
+    let lowered = lower_probe(source, &[("math", MATH_SYMBOLS)]).expect("the probe lowers");
+    let module = lowered.module();
+    // the stub: one synthetic entry over the extern, its whole body the
+    // one bound CALL (the pool constant spelling the seam)
+    let stubs: Vec<_> = module
+        .functions()
+        .iter()
+        .filter(|function| function.name() == "ds_add$stub")
+        .collect();
+    assert_eq!(stubs.len(), 1, "two value sites share the one stub record");
+    let stub = stubs[0];
     assert!(
-        error
-            .to_string()
-            .contains("a function value is outside the M3 runtime contract"),
-        "the refusal names the fn-value seam (got: {error})"
+        stub.constants().iter().any(|constant| *constant
+            == Constant::Bound {
+                module: "math".to_owned(),
+                index: 0,
+                ret: BoundRet::Int,
+            }),
+        "the stub's whole body is the one bound CALL"
     );
+    // the value words: plain function words over the enclosing module,
+    // both naming the shared record
+    let (at, _) = module
+        .functions()
+        .iter()
+        .enumerate()
+        .find(|(_, function)| function.name() == "ds_add$stub")
+        .expect("the stub sits in the table");
+    let index = u32::try_from(at).expect("the stub index fits u32");
+    let words = module
+        .functions()
+        .iter()
+        .flat_map(|function| function.constants().iter())
+        .filter(|constant| {
+            matches!(
+                constant,
+                Constant::FuncRef { func, .. } if *func == index
+            )
+        })
+        .count();
+    assert_eq!(words, 2, "both value stages name the shared stub");
 }

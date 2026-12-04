@@ -1243,6 +1243,78 @@ fn a_handle_past_the_base_word_spends_its_field_claim() {
     );
 }
 
+/// The bound extern crosses as a callable value: the fn-typed parameter
+/// accepts it and the call through the value answers through the
+/// plan-time stub — the plain function word naming the one-CALL body
+/// the mint keyed by the extern's identity. Two sites over one extern
+/// share the record, both calls answering the C side.
+#[test]
+fn a_bound_extern_crosses_as_a_callable_value() {
+    let source = concat!(
+        "extern \"math\" fn ds_add (left: int, right: int) -> int\n",
+        "\n",
+        "fn apply (f: fn (int, int) -> int, a: int, b: int) -> int { f(a, b) }\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "  (apply(ds_add, 20, 22), apply(ds_add, 3, 4))\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("bind-value", true, FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the callable-value run answers (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "42",
+        "the bound extern answers through the shared stub (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "7",
+        "the second site's call answers through the same record (stdout: {out})"
+    );
+}
+
+/// A `const` binding carries the bound extern's value across its own
+/// scope: the binding's word names the same shared stub, so a
+/// fn-typed call site away from the initializer answers identically —
+/// two calls through the one binding answering the C side twice.
+#[test]
+fn a_const_binding_of_a_bound_extern_answers_through_the_stub() {
+    let source = concat!(
+        "extern \"math\" fn ds_add (left: int, right: int) -> int\n",
+        "\n",
+        "fn apply (f: fn (int, int) -> int, a: int, b: int) -> int { f(a, b) }\n",
+        "\n",
+        "fn main () -> (int, int) {\n",
+        "  const f = ds_add\n",
+        "  (apply(f, 20, 22), apply(f, 3, 4))\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_both("bind-value-const", true, FIXTURE_SOURCE, source);
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &[
+        "run",
+        "--print-result",
+        entry.to_str().expect("the path is UTF-8"),
+    ]);
+    assert!(ok, "the const binding run answers (stderr: {err})");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "two answers print (stdout: {out})");
+    assert_eq!(
+        lines[0], "42",
+        "the binding's word answers through the stub (stdout: {out})"
+    );
+    assert_eq!(
+        lines[1], "7",
+        "the second call through the binding shares the record (stdout: {out})"
+    );
+}
+
 /// Runs the binary with the run-cache debug observable on, answering
 /// the exit code: a written main's int verdict is the code its answer
 /// names, so the repin pass pins both the taken path and the verdict.

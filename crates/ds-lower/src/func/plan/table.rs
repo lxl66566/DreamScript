@@ -17,6 +17,7 @@ impl Plan {
             deinits: HashMap::new(),
             declared_deinits: HashSet::new(),
             foreign_deinits: HashMap::new(),
+            bound_stubs: HashMap::new(),
             demands: Demands::default(),
             chains: Vec::new(),
             chain_memo: HashMap::new(),
@@ -394,6 +395,55 @@ impl Plan {
     /// whose body has no synthesized function (a generic struct's).
     pub(crate) fn declare_deinit(&mut self, struct_def: DefId) {
         self.declared_deinits.insert(struct_def);
+    }
+
+    /// Mints one bound extern's callable-value stub: a synthetic entry
+    /// named after the extern (`$` sits outside the identifier charset,
+    /// so the name never shadows a user one), whose whole body is the
+    /// one bound CALL the entry's own lowering emits. One stub per
+    /// extern — every value site's plain function word names the same
+    /// record — keyed by the extern's definition, the first minting
+    /// site's span the frame's blame site.
+    pub(crate) fn push_bound_stub(
+        &mut self,
+        def: DefId,
+        name: String,
+        site: Span,
+        params: Rc<[Ty]>,
+        ret: Ty,
+    ) -> u32 {
+        let index = self.push_fn(PlannedFn {
+            bound_stub: Some(BoundStub {
+                def,
+                site,
+                params,
+                ret,
+            }),
+            ret: Some(ret),
+            ..PlannedFn::skeleton(
+                name,
+                Rc::new(Expr::Lambda {
+                    span: site,
+                    generics: Vec::new(),
+                    params: Vec::new(),
+                    ret: None,
+                    arrow: false,
+                    body: Box::new(Expr::Block(BlockExpr {
+                        span: site,
+                        stmts: Vec::new(),
+                        trailing_trivia: Vec::new(),
+                    })),
+                }),
+            )
+        });
+        self.bound_stubs.insert(def, index);
+        index
+    }
+
+    /// The callable-value stub of one bound extern, when a value use
+    /// minted it.
+    pub(crate) fn bound_stub_of(&self, def: DefId) -> Option<u32> {
+        self.bound_stubs.get(&def).copied()
     }
 
     /// The function-table index of a struct's planned deinit.

@@ -559,8 +559,10 @@ pub(in crate::func) fn discover_expr(
             // the lambdas and spawns inside them mint here exactly
             // where the walk lowers them — callee shapes the walk
             // refuses (a computed callee) lower no module, so their
-            // records never reach a table.
-            discover_expr(plan, found, ctx, callee)?;
+            // records never reach a table. A plain path callee holds no
+            // value: a bound extern called directly keeps no callable
+            // word, so the callee position never mints its stub.
+            discover_callee(plan, found, ctx, callee)?;
             let mut effective: Vec<&Expr> = args.iter().map(|arg| &arg.value).collect();
             if let Some(block) = trailing {
                 effective.push(block);
@@ -714,9 +716,19 @@ pub(in crate::func) fn discover_expr(
             discover_block(plan, found, ctx, body)?;
         },
         Expr::Block(block) => discover_block(plan, found, ctx, block)?,
+        Expr::Path { path, .. } => {
+            // A value-used bound extern mints its callable-value stub at
+            // the plan seam: one synthetic one-CALL entry per extern,
+            // every value site's plain function word naming it. The
+            // mint keys by the extern's definition, so a repeated site
+            // shares the record — the same one-truth discipline the
+            // lambda mint keeps.
+            if let Some((def, span)) = bound_value_def(found, ctx, path) {
+                mint_bound_stub(plan, found, ctx, def, span);
+            }
+        },
         Expr::Literal { .. }
         | Expr::RawStr { .. }
-        | Expr::Path { .. }
         | Expr::FnType { .. }
         | Expr::Break(_)
         | Expr::Continue(_)
@@ -724,6 +736,78 @@ pub(in crate::func) fn discover_expr(
         | Expr::Invalid(_) => {},
     }
     Ok(())
+}
+
+/// The descent over one call's callee expression: `discover_expr`
+/// except a plain path never mints a callable-value stub — the callee
+/// position is the direct call's own, no word the runtime half stages.
+pub(in crate::func) fn discover_callee(
+    plan: &mut Plan,
+    found: &mut Discovery<'_, '_>,
+    ctx: &MintCtx,
+    callee: &Expr,
+) -> Result<(), LowerError> {
+    if matches!(callee, Expr::Path { .. }) {
+        return Ok(());
+    }
+    discover_expr(plan, found, ctx, callee)
+}
+
+/// The bound extern one plain path's value use names: the resolved
+/// definition whose signature declares a bind target. `None` for every
+/// other name — and for the path in a callee position, which the call
+/// arm's descent never reaches here.
+fn bound_value_def(found: &Discovery<'_, '_>, ctx: &MintCtx, path: &Path) -> Option<(DefId, Span)> {
+    let last = path.segments.last()?;
+    let Res::Def(def) = ctx.res.get(last.span)? else {
+        return None;
+    };
+    found
+        .analyzed
+        .decls
+        .fns
+        .get(def)
+        .filter(|sig| sig.bind.is_some())
+        .map(|_| (*def, last.span))
+}
+
+/// Mints one bound extern's callable-value stub, the walk's plan-side
+/// answer: the first value site pushes the entry, every later one
+/// shares it. The signature comes from the site's own checked fn type
+/// (the checker records no def type for a bodiless extern); a site
+/// whose type names no function keeps today's refusal at its lowering.
+fn mint_bound_stub(
+    plan: &mut Plan,
+    found: &Discovery<'_, '_>,
+    ctx: &MintCtx,
+    def: DefId,
+    site: Span,
+) {
+    if plan.bound_stub_of(def).is_some() {
+        return;
+    }
+    let site_ty = copy_record_at(
+        &found.analyzed.checked,
+        found.comptime_instance.as_deref(),
+        &found.comptime_path,
+        site,
+    )
+    .and_then(|rec| rec.val)
+    .or_else(|| {
+        ctx.replay
+            .and_then(|replay| replay.records.expr_types.get(&site))
+            .copied()
+    })
+    .or_else(|| found.analyzed.checked.expr_types.get(&site).copied())
+    .map(|val| val.ty);
+    let Some(site_ty) = site_ty else {
+        return;
+    };
+    let Some((params, ret)) = fn_sig_of(&found.analyzed.decls.universe, site_ty) else {
+        return;
+    };
+    let name = format!("{}$stub", found.analyzed.package.def(def).name);
+    plan.push_bound_stub(def, name, site, Rc::from(params), ret);
 }
 
 /// One block's statements, in source order.

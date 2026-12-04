@@ -33,10 +33,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ds_abi::BoundRet;
 use ds_vm::{
-    Capability, ChildOutcome, Const, ConstFuncRef, FiberState, FrameAnswer, FunctionDef,
-    JoinOutcome, ModuleRegistry, ModuleVersion, NurseryState, Platform, ReentrancyDoor, Trap,
-    Value, Vm,
+    BoundModule, Capability, ChildOutcome, Const, ConstFuncRef, FiberState, FrameAnswer,
+    FunctionDef, JoinOutcome, ModuleRegistry, ModuleVersion, NurseryState, Platform,
+    ReentrancyDoor, Trap, Value, Vm,
     abi::{
         BuiltinInstance, ConstIdx, FrameLayout, SlotType,
         SlotType::{Bool, I64, Raw, Ref},
@@ -50,6 +51,8 @@ use ds_vm::{
     },
     platform::OP_UTC_OFFSET,
 };
+
+mod support;
 
 fn k(idx: u16) -> ConstIdx {
     ConstIdx(idx)
@@ -676,32 +679,35 @@ fn mx_registry() -> ModuleRegistry {
     // one time-capability platform installed beside the fixture module:
     // the world table the sender's own name addresses
     reg.install_platform(Platform::new("probe", &[Capability::Time]));
-    reg.install(
-        ModuleVersion::new("mx", vec![
-            spin_down_def(),
-            chan_child_def(),
-            ref_child_def(),
-            trap_child_def(),
-            loop_forever_def(),
-            plain_def(),
-            own_str_maker_def(),
-            own_ref_child_def(),
-            chan_holder_def(),
-            buffered_recv_child_def(),
-            parking_lambda_def(),
-            map_park_child_def(),
-            self_list_maker_def(),
-            closure_holder_def(),
-            map_holder_def(),
-            cell_holder_def(),
-            arena_holder_def(),
-            ref_pair_child_def(),
-            cell_child_def(),
-            platform_child_def(),
-        ])
-        .expect("valid fixture module"),
-    );
+    reg.install(ModuleVersion::new("mx", mx_functions()).expect("valid fixture module"));
     reg
+}
+
+/// The fixture module's functions, the shared vec the bound-value
+/// extension appends past.
+fn mx_functions() -> Vec<FunctionDef> {
+    vec![
+        spin_down_def(),
+        chan_child_def(),
+        ref_child_def(),
+        trap_child_def(),
+        loop_forever_def(),
+        plain_def(),
+        own_str_maker_def(),
+        own_ref_child_def(),
+        chan_holder_def(),
+        buffered_recv_child_def(),
+        parking_lambda_def(),
+        map_park_child_def(),
+        self_list_maker_def(),
+        closure_holder_def(),
+        map_holder_def(),
+        cell_holder_def(),
+        arena_holder_def(),
+        ref_pair_child_def(),
+        cell_child_def(),
+        platform_child_def(),
+    ]
 }
 
 /// Round one of the recycled-slot construction: `func` completes with a
@@ -1461,4 +1467,136 @@ fn a_platform_native_bounces_home_whole() {
         (-14 * 3600..=14 * 3600).contains(&offset),
         "the answer is a UTC offset: {offset}"
     );
+}
+
+/// The fixture's bound module over the real cdylib, plus `ds_add`'s
+/// export enumeration index. One build, two loads — the loader's
+/// reference counting keeps both live.
+fn bound_math() -> (BoundModule, BoundModule, u32) {
+    let (bytes, path) = support::bound_cdylib_bytes("ds-mx-bound-");
+    let names = ds_ffi::enumerate(&bytes).expect("the export tables read");
+    let index = names
+        .iter()
+        .position(|name| name == "ds_add")
+        .expect("the fixture exports ds_add");
+    let bind = || {
+        let library = ds_ffi::Library::open(&path).expect("the loader takes the fixture");
+        BoundModule::bind(library, &bytes).expect("the fixture binds")
+    };
+    (
+        bind(),
+        bind(),
+        u32::try_from(index).expect("the export index fits u32"),
+    )
+}
+
+/// The registry with the bound-value fixtures: the standard module
+/// extended with the callable-value child and the stub it names, and
+/// the real cdylib installed as `math`.
+fn mx_registry_with_bound(bound: BoundModule, ds_add: u32) -> ModuleRegistry {
+    let mut reg = ModuleRegistry::new();
+    reg.install_platform(Platform::new("probe", &[Capability::Time]));
+    let mut fns = mx_functions();
+    let stub_index = u32::try_from(fns.len() + 1).expect("the stub index fits u32");
+    fns.push(bound_value_child_def(stub_index));
+    fns.push(bound_stub_def(ds_add));
+    reg.install(ModuleVersion::new("mx", fns).expect("valid fixture module"));
+    reg.install_bound("math", bound);
+    reg
+}
+
+/// `(x: int) -> int`: the callable-value word staged in the child's own
+/// frame calling through it — `CALLS` resolves the plain function word
+/// naming the bound extern's stub, `ds_add(x, 22)`. The scalar entry
+/// rides the executor's gate like any scalar child.
+fn bound_value_child_def(stub: u32) -> FunctionDef {
+    def(
+        "bound_value_child",
+        &[I64, SlotType::Fn, I64, I64],
+        1,
+        2,
+        vec![
+            Const::FuncRef(ConstFuncRef::Named {
+                module: "mx".into(),
+                func: stub,
+            }), // k0: the callable value
+            Const::I64(22), // k1: the constant second argument
+        ],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Kconst { dst: 1, kidx: k(0) }, // the value word materializes
+            Uop::Mov { dst: 2, src: 0 },        // stage x
+            Uop::Kimm { dst: 3, kidx: k(1) },   // stage 22
+            Uop::Calls {
+                callee_slot: 1,
+                nargs: 2,
+            }, /* the call through the value; the answer
+                                                 * overlays slot 2 */
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// The bound extern's callable-value stub, hand-assembled: the plain
+/// one-CALL body the plan-time mint spells — the parameters stage into
+/// the argument area, the CALL names the bound constant, the answer
+/// returns.
+fn bound_stub_def(ds_add: u32) -> FunctionDef {
+    def(
+        "ds_add$stub",
+        &[I64, I64, I64, I64],
+        2,
+        2,
+        vec![Const::FuncRef(ConstFuncRef::Bound {
+            module: "math".into(),
+            index: ds_add,
+            ret: BoundRet::Int,
+        })],
+        &[
+            Uop::Funcf { frame_slots: 4 },
+            Uop::Mov { dst: 2, src: 0 }, // the parameters stage
+            Uop::Mov { dst: 3, src: 1 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 2,
+            }, // the one bound CALL: the answer overlays slot 2
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
+/// The bound seam's bounce: a worker holds no bound table, so the
+/// stub's CALL resolution parks the instruction and the host re-executes
+/// it — the call through the value answers whole, the sequential run's
+/// own word. The plain-pool twin of this shape (the fork pool's refusal)
+/// is the fork-pool suite's pin.
+#[test]
+fn a_bound_call_through_the_value_bounces_home_whole() {
+    let (bound, pool_bound, ds_add) = bound_math();
+    let drive = |vm: &mut Vm| -> Vec<FrameAnswer> {
+        let nursery = vm.open_root_nursery();
+        vm.spawn_fiber_in(nursery, "mx", "bound_value_child", &[Value::I64(20)])
+            .expect("spawn the bound child");
+        match vm.join_nursery(nursery) {
+            Ok(JoinOutcome::Joined(spans)) => spans,
+            outcome => panic!("the join joins: {outcome:?}"),
+        }
+    };
+
+    let mut off = Vm::new(mx_registry_with_bound(bound, ds_add));
+    let off_answers = drive(&mut off);
+    assert_eq!(off.worker_owned_drives(), 0);
+    assert_eq!(
+        off_answers,
+        vec![FrameAnswer::one(Value::I64(42))],
+        "the sequential drive answers ds_add(20, 22)"
+    );
+
+    let mut on = Vm::new(mx_registry_with_bound(pool_bound, ds_add));
+    on.enable_multithread_executor();
+    let on_answers = drive(&mut on);
+    assert_eq!(on_answers, off_answers, "the bounce re-entry is invisible");
+    assert_eq!(on.worker_owned_drives(), 1, "the child rode once");
+    let worker = on.last_worker_thread().expect("a worker drove");
+    assert_ne!(worker, thread::current().id(), "a worker thread drove");
 }

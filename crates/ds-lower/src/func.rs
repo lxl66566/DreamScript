@@ -934,6 +934,16 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
         };
         if planned.deinit.is_some() {
             this.bind_deinit_param(params)?;
+        } else if planned.bound_stub.is_some() {
+            // the stub's frame binds the extern's declared parameters:
+            // the same words a direct call's arguments stage, the
+            // extern's own passing modes owning the claims
+            this.bind_stub_params(
+                planned
+                    .bound_stub
+                    .as_ref()
+                    .expect("the stub branch matched"),
+            )?;
         } else if planned.spawn_child {
             // a spawned child has no declared parameters: its capture
             // block IS the entry's argument area, laid out from the frame
@@ -973,7 +983,12 @@ impl<'a, 'p, 's> FnLower<'a, 'p, 's> {
         // own, and inside the area it would shift a staged word past
         // the slot the call sites write it in
         this.apply_param_binds()?;
-        this.tail(body)?;
+        if let Some(stub) = planned.bound_stub.as_ref() {
+            // the whole body is the one bound CALL: the answer returns
+            this.emit_bound_stub_body(stub)?;
+        } else {
+            this.tail(body)?;
+        }
         this.finalize()
     }
 

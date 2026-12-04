@@ -162,6 +162,30 @@ impl<'a> FnLower<'a, '_, '_> {
                                  their callee directly",
                             ));
                         }
+                        // A value-used bound extern is the plan-time
+                        // stub's plain function word: the same FuncRef
+                        // const channel a named fn value mints, naming
+                        // the one-CALL body the mint keyed by the
+                        // extern's identity — a call through it runs the
+                        // bound seam's own gates, and the word itself
+                        // stages and passes like any function word.
+                        if let Some(index) = self.plan.bound_stub_of(def) {
+                            let kidx = self.pool(Constant::FuncRef {
+                                key: FuncRefKey::Dep(0), // the enclosing module
+                                func: index,
+                            });
+                            let dst = self.temp_word(SlotType::Fn)?;
+                            self.emit(Op::Kconst {
+                                dst: Slot::body(dst),
+                                kidx,
+                            });
+                            self.scalar_fn_words.insert(dst);
+                            self.fn_words.insert(dst, index);
+                            return Ok(Place {
+                                base: dst,
+                                shape: PlaceShape::Word(SlotType::Fn),
+                            });
+                        }
                         // A named fn used as a value (functions are
                         // values): the same pool FuncRef const channel a
                         // non-capturing lambda mints — one copyable scalar
