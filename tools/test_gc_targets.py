@@ -158,9 +158,51 @@ def test_bad_target(tmp: Path) -> None:
     empty = tmp / "empty"
     empty.mkdir()
     rc, out = run_quiet([str(empty)])
-    assert rc == 0, (rc, out)  # no debug/build: warn, not fail
-    assert "no debug/build" in out, out
+    assert rc == 0, (rc, out)  # no profile build tree: warn, not fail
+    assert "no profile build tree" in out, out
     print("ok: missing target fails, empty target warns")
+
+
+def test_profile_trees(tmp: Path) -> None:
+    """Release and bench profiles age like debug, scratch dirs included."""
+    target = tmp / "lane" / "target"
+    make_unit(target / "debug" / "build", "pkg-a", "0000old", 10.0)
+    make_unit(target / "release" / "build", "pkg-a", "1111old", 10.0)
+    make_unit(target / "release" / "build", "pkg-a", "2222new", 0.0)
+    make_unit(target / "bench" / "build", "pkg-b", "3333old", 10.0)
+    (target / "release" / "tmp").mkdir(parents=True)
+    (target / "release" / "tmp" / "t.bin").write_bytes(b"12")
+    report = gc.collect(target.resolve(), time.time() - 7.0 * DAY, incremental=True)
+    assert report.stale_units == 3, report.stale_units
+    assert report.stale_bytes == 39, report.stale_bytes
+    assert report.incremental_bytes == 2, report.incremental_bytes
+    rc, out = run_quiet(["--apply", "--incremental", str(target)])
+    assert rc == 0, (rc, out)
+    assert "deleted 3 unit dirs (+1 incremental/tmp)" in out, out
+    for stale in (
+        target / "debug" / "build" / "pkg-a" / "0000old",
+        target / "release" / "build" / "pkg-a" / "1111old",
+        target / "bench" / "build" / "pkg-b" / "3333old",
+    ):
+        assert not stale.exists(), stale
+    assert (target / "release" / "build" / "pkg-a" / "2222new").is_dir()
+    assert not (target / "release" / "tmp").exists()
+    print("ok: release and bench profiles sweep alongside debug")
+
+
+def test_linked_profile(tmp: Path) -> None:
+    """A profile whose build tree is a link is never entered."""
+    target = tmp / "lane" / "target"
+    make_unit(target / "debug" / "build", "pkg-a", "0000old", 10.0)
+    (target / "custom").mkdir()
+    try:
+        os.symlink(tmp / "elsewhere", target / "custom" / "build", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        print("note: symlink creation unavailable, skipping the linked profile case")
+        return
+    profiles = [p.name for p in gc._profile_dirs(target.resolve(), gc.TargetReport(target.resolve()))]
+    assert profiles == ["debug"], profiles
+    print("ok: a linked profile's build tree stays unentered")
 
 
 def main() -> None:
@@ -172,6 +214,8 @@ def main() -> None:
         test_days_override,
         test_escape_links,
         test_bad_target,
+        test_profile_trees,
+        test_linked_profile,
     ):
         with tempfile.TemporaryDirectory(prefix="gc_targets_selftest_") as td:
             test(Path(td))

@@ -2,19 +2,21 @@
 """Stale-artifact GC for per-unit cargo target directories.
 
 Nightly cargo's per-unit layout never removes a replaced unit directory, so
-target/debug/build/<pkg>/<hash>/ corpses accumulate forever (a busy lane piles
+<profile>/build/<pkg>/<hash>/ corpses accumulate forever (a busy lane piles
 gigabytes per week). This tool selects unit directories whose fingerprint/
 directory mtime is older than a cutoff (default 7 days) and deletes them. The
 fingerprint lives inside the unit directory, so a deletion can only force a
-rebuild of that unit, never a wrong build.
+rebuild of that unit, never a wrong build. Every profile directory carrying a
+build tree is swept (debug, release, bench, and any other profile), since a
+build script's host units and a release or bench build age the same way.
 
 Usage:
   python tools/gc_targets.py [--days N] [--apply] [--incremental] TARGET [TARGET ...]
 
 Dry-run by default: prints the reclaimable bytes and stale unit-dir count per
 target directory plus a total. --apply performs the deletion. --incremental
-additionally clears each target directory's debug/incremental* (stock cargo's
-incremental plus kache's incremental.kache-auto) and debug/tmp (the round-close
+additionally clears each profile directory's incremental* (stock cargo's
+incremental plus kache's incremental.kache-auto) and tmp (the round-close
 sweep). --self-test runs tools/test_gc_targets.py.
 
 Safety rules: only entries below a resolved target root are ever touched;
@@ -181,18 +183,34 @@ def _within(root: Path, path: Path) -> bool:
         return False
 
 
-def collect(root: Path, cutoff: float, incremental: bool) -> TargetReport:
-    report = TargetReport(root=root)
-    build = root / "debug" / "build"
-    if not build.is_dir():
-        report.warnings.append(f"no debug/build under {root}")
-        return report
+def _profile_dirs(root: Path, report: TargetReport) -> list:
+    """Every profile directory under root that carries a build tree."""
+    profiles = []
+    try:
+        with os.scandir(root) as it:
+            entries = sorted(it, key=lambda e: e.name)
+    except OSError as err:
+        report.warnings.append(f"cannot read {root}: {err}")
+        return profiles
+    for entry in entries:
+        st = _lstat(Path(entry.path))
+        if st is None or not stat_mod.S_ISDIR(st.st_mode) or _stat_is_link(st):
+            continue
+        build_st = _lstat(Path(entry.path) / "build")
+        if build_st is None or not stat_mod.S_ISDIR(build_st.st_mode) or _stat_is_link(build_st):
+            continue
+        profiles.append(Path(entry.path))
+    return profiles
+
+
+def _collect_units(root: Path, build: Path, cutoff: float, report: TargetReport) -> None:
+    """Select stale unit dirs below one profile's build tree."""
     try:
         with os.scandir(build) as it:
             pkg_entries = sorted(it, key=lambda e: e.name)
     except OSError as err:
         report.warnings.append(f"cannot read {build}: {err}")
-        return report
+        return
     for pkg_entry in pkg_entries:
         try:
             pkg_st = pkg_entry.stat(follow_symlinks=False)
@@ -226,25 +244,41 @@ def collect(root: Path, cutoff: float, incremental: bool) -> TargetReport:
                 report.stale_units += 1
                 report.stale_dirs.append(unit)
                 report.stale_bytes += _tree_size(unit, report.warnings)
-    if incremental:
-        # incremental* covers stock cargo's debug/incremental and kache's
-        # renamed debug/incremental.kache-auto; tmp is cargo's scratch dir.
-        candidates = []
-        try:
-            with os.scandir(root / "debug") as it:
-                for entry in it:
-                    if entry.name == "tmp" or entry.name.startswith("incremental"):
-                        candidates.append(Path(entry.path))
-        except OSError as err:
-            report.warnings.append(f"cannot read {root / 'debug'}: {err}")
-        for d in sorted(candidates):
-            st = _lstat(d)
-            if st is None or not stat_mod.S_ISDIR(st.st_mode) or _stat_is_link(st):
-                if st is not None:
-                    report.warnings.append(f"skipping {d}: not a real directory")
-                continue
-            report.incremental_dirs.append(d)
-            report.incremental_bytes += _tree_size(d, report.warnings)
+
+
+def _collect_scratch(profile: Path, report: TargetReport) -> None:
+    """Select a profile directory's incremental* trees and its tmp scratch dir."""
+    # incremental* covers stock cargo's incremental and kache's renamed
+    # incremental.kache-auto; the dev profile carries them, release builds
+    # usually only hold tmp.
+    candidates = []
+    try:
+        with os.scandir(profile) as it:
+            for entry in it:
+                if entry.name == "tmp" or entry.name.startswith("incremental"):
+                    candidates.append(Path(entry.path))
+    except OSError as err:
+        report.warnings.append(f"cannot read {profile}: {err}")
+    for d in sorted(candidates):
+        st = _lstat(d)
+        if st is None or not stat_mod.S_ISDIR(st.st_mode) or _stat_is_link(st):
+            if st is not None:
+                report.warnings.append(f"skipping {d}: not a real directory")
+            continue
+        report.incremental_dirs.append(d)
+        report.incremental_bytes += _tree_size(d, report.warnings)
+
+
+def collect(root: Path, cutoff: float, incremental: bool) -> TargetReport:
+    report = TargetReport(root=root)
+    profiles = _profile_dirs(root, report)
+    if not profiles:
+        report.warnings.append(f"no profile build tree under {root}")
+        return report
+    for profile in profiles:
+        _collect_units(root, profile / "build", cutoff, report)
+        if incremental:
+            _collect_scratch(profile, report)
     return report
 
 
@@ -322,7 +356,7 @@ def run(argv=None) -> int:
         "targets",
         nargs="*",
         type=Path,
-        help="one or more cargo target directories (the dir containing debug/)",
+        help="one or more cargo target directories (the dir holding the profiles)",
     )
     parser.add_argument(
         "--days",
@@ -338,7 +372,7 @@ def run(argv=None) -> int:
     parser.add_argument(
         "--incremental",
         action="store_true",
-        help="also clear each target dir's debug/incremental* and debug/tmp",
+        help="also clear each profile dir's incremental* and tmp",
     )
     parser.add_argument(
         "--self-test",

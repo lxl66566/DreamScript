@@ -13,35 +13,23 @@ env:
   FUZZ_RUNS: "50000"
 
 jobs:
-  ds-mod-reader:
+  # One leg per seeded nextest mirror, so a leg is one matrix entry rather
+  # than a copied job. The workspace test job runs every mirror at its own
+  # default cap; the legs below are the ones cranked to `FUZZ_RUNS`.
+  mirror:
+    name: ${{ matrix.package }} --test ${{ matrix.test }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: kunobi-ninja/kache-action@v1
-      - run: cargo nextest run -p ds-mod --test fuzz_read
-
-  ds-check-pipeline:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: kunobi-ninja/kache-action@v1
-      - run: cargo nextest run -p ds-check --test fuzz_check
-
-  ds-check-generator:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { package: ds-mod, test: fuzz_read }
+          - { package: ds-check, test: fuzz_check }
+          - { package: ds-check, test: fuzz_check_gen }
+          - { package: ds-fmt, test: fuzz_fmt }
+          - { package: ds-pkg, test: fuzz_pkg }
+          - { package: ds-lower, test: fuzz_run_diff }
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -49,46 +37,4 @@ jobs:
         with:
           tool: cargo-nextest
       - uses: kunobi-ninja/kache-action@v1
-      - run: cargo nextest run -p ds-check --test fuzz_check_gen
-
-  ds-fmt-idempotence:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: kunobi-ninja/kache-action@v1
-      - run: cargo nextest run -p ds-fmt --test fuzz_fmt
-
-  ds-pkg-line-files:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: kunobi-ninja/kache-action@v1
-      - run: cargo nextest run -p ds-pkg --test fuzz_pkg
-
-  ds-lower-run-diff:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: kunobi-ninja/kache-action@v1
-      - run: cargo nextest run -p ds-lower --test fuzz_run_diff
+      - run: cargo nextest run -p ${{ matrix.package }} --test ${{ matrix.test }}

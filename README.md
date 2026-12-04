@@ -9,7 +9,7 @@ The core ideas:
 - **Perceus memory, no GC.** Precise reference counting with compile-time dup/drop placement and drop-to-zero reuse, plus guaranteed self- and mutual tail calls.
 - **Fibers, not async.** Stackful fibers run in mandatory nurseries. Any function can block; there is no async/await coloring.
 - **No macros.** Metaprogramming is comptime evaluation of ordinary code, static reflection, and derives.
-- **One lowering, tiered execution.** Source lowers once; tier 1 is the bytecode VM running today, the JIT tiers are designed but not started.
+- **One lowering, tiered execution.** Source lowers once; tier 1 is the bytecode VM running today, and tier 2's typed SSA with a first copy-and-patch code writer sits behind an off-by-default switch.
 
 Errors are ordinary values — union members of return types, narrowed with `is` and match arms, extracted with one handler family (`unwrap_or`, `.ok`, `.err`). No exceptions, no `?.`:
 
@@ -125,7 +125,7 @@ The Visual Studio Code extension lives in [editors/vscode](editors/vscode) (`pnp
 
 ## Repository layout
 
-One Cargo workspace. The pipeline runs ds-parse -> ds-query -> ds-check -> ds-lower -> ds-vm over ds-abi, ds-mod, and ds-diag, with ds-fmt, ds-rt, ds-stdlib, ds-meta, ds-pkg, ds-dsi, ds-lsp, ds-pins, and ds-corpus-path beside them and the `ds` binary in ds-cli. The crate-to-milestone map is in [docs/en/implementation-plan.md](docs/en/implementation-plan.md).
+One Cargo workspace. The pipeline runs ds-parse -> ds-query -> ds-check -> ds-lower -> ds-vm -> ds-jit over ds-abi, ds-mod, and ds-diag, with ds-fmt, ds-rt, ds-stdlib, ds-meta, ds-comptime, ds-ffi, ds-pkg, ds-dsi, ds-lsp, ds-pins, and ds-corpus-path beside them and the `ds` binary in ds-cli. The crate-to-milestone map is in [docs/en/implementation-plan.md](docs/en/implementation-plan.md).
 
 Supporting directories: `conformance/` (the seed corpus, every item with stage expectations and golden outputs; every bug regression lands there), `benchmarks/` (cross-language kernels timed against other interpreters), `editors/vscode/` (the editor extension), `examples/`, `fuzz/`.
 
@@ -145,7 +145,7 @@ The cargo-fuzz targets live in the separate `fuzz/` workspace (e.g. `cargo fuzz 
 
 - [docs/README.md](docs/README.md) — the documentation index: which doc to read for what.
 - [docs/en/tutorial.md](docs/en/tutorial.md) — the entire v1 surface in one short tutorial.
-- [docs/en/design-decisions.md](docs/en/design-decisions.md) — the authoritative record of all 44 language decisions.
+- [docs/en/design-decisions.md](docs/en/design-decisions.md) — the authoritative record of all 45 language decisions.
 - [docs/en/implementation-plan.md](docs/en/implementation-plan.md) — milestones M0-M9 with acceptance criteria, workspace layout, methodology.
 - [docs/en/status.md](docs/en/status.md) — what runs today and the boundary each milestone left.
 - [conformance/README.md](conformance/README.md) — how the conformance corpus is organized.

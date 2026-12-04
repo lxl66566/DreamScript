@@ -2,7 +2,9 @@
 # Interleaved A/B wall-clock timing for two ds binaries over the kernels.
 #   ab.sh <binA> <binB> [rounds] [kernel...]
 # Runs one kernel at a time, alternating A,B,A,B... for `rounds` per side
-# (default 10), then prints per-kernel medians and the delta. One invocation
+# (default 10), then prints per-kernel medians and the delta. A run that
+# exits nonzero is no timing: it stays out of its side's median, its count
+# prints on stderr, and the invocation exits nonzero. One invocation
 # is one sample pair set; run under an exclusive flock with the machine idle
 # (same discipline as run.sh bench). Numbers are never committed. Both
 # binaries run the cold path (`--no-cache`): neither side inherits or
@@ -73,6 +75,10 @@ ab_cleanup() {
 trap ab_cleanup EXIT
 trap 'ab_cleanup; exit 1' INT TERM
 
+# Times one run into `elapsed_ms` and answers its exit status: a failed
+# run is not a sample, so the caller keeps it out of the median and counts
+# it instead. A sample file holding `FAIL` would sort as 0 and read as a
+# genuine (fast) timing.
 times_bin() {
     bin=$1
     file=$2
@@ -80,18 +86,16 @@ times_bin() {
     TIMEOUT "$bin" run --no-cache "$file" >/dev/null 2>&1
     status=$?
     t1=$(date +%s%N)
-    if [ "$status" -ne 0 ]; then
-        printf 'FAIL'
-    else
-        printf '%s' $(((t1 - t0) / 1000000))
-    fi
+    elapsed_ms=$(((t1 - t0) / 1000000))
+    return "$status"
 }
 
 median_of() {
-    # one integer per line on stdin (already FAIL-free), prints the median
-    sort -n | awk '{a[NR]=$1} END {printf "%s", a[int((NR + 1) / 2)]}'
+    # one integer per line on stdin, prints the median
+    sort -n | awk '{a[NR]=$1} END {if (NR) printf "%s", a[int((NR + 1) / 2)]}'
 }
 
+failed_kernels=0
 printf '%-12s %10s %10s %8s\n' KERNEL A_MS B_MS DELTA
 for name in $kernels; do
     file="$kdir/$name.ds"
@@ -99,21 +103,41 @@ for name in $kernels; do
     tmpA=$(ls "${TMPDIR:-/tmp}/ab_A.$$" 2>/dev/null || printf '/tmp/ab_A.%s' "$$")
     : >"${TMPDIR:-/tmp}/ab_B.$$" 2>/dev/null || : >/tmp/ab_B.$$
     tmpB=$(ls "${TMPDIR:-/tmp}/ab_B.$$" 2>/dev/null || printf '/tmp/ab_B.%s' "$$")
+    failA=0
+    failB=0
     r=0
     while [ "$r" -lt "$rounds" ]; do
-        ta=$(times_bin "$binA" "$file")
-        tb=$(times_bin "$binB" "$file")
-        printf '%s\n' "$ta" >>"$tmpA"
-        printf '%s\n' "$tb" >>"$tmpB"
+        if times_bin "$binA" "$file"; then
+            printf '%s\n' "$elapsed_ms" >>"$tmpA"
+        else
+            failA=$((failA + 1))
+        fi
+        if times_bin "$binB" "$file"; then
+            printf '%s\n' "$elapsed_ms" >>"$tmpB"
+        else
+            failB=$((failB + 1))
+        fi
         r=$((r + 1))
     done
+    if [ "$failA" -gt 0 ] || [ "$failB" -gt 0 ]; then
+        failed_kernels=$((failed_kernels + 1))
+        printf 'ab: %s: %s of %s A runs and %s of %s B runs failed\n' \
+            "$name" "$failA" "$rounds" "$failB" "$rounds" >&2
+    fi
     ma=$(median_of <"$tmpA")
     mb=$(median_of <"$tmpB")
-    if [ "$ma" = FAIL ] || [ "$mb" = FAIL ]; then
-        printf '%-12s %10s %10s %8s\n' "$name" "$ma" "$mb" RUNFAIL
+    if [ -z "$ma" ] || [ -z "$mb" ]; then
+        printf '%-12s %10s %10s %8s\n' "$name" "${ma:--}" "${mb:--}" RUNFAIL
     else
         delta=$((100 * (mb - ma) / ma))
         printf '%-12s %10s %10s %7s%%\n' "$name" "$ma" "$mb" "$delta"
     fi
     rm -f "$tmpA" "$tmpB"
 done
+
+# A silently green run over a side that never answered would read as a
+# clean A/B; the exit status carries the failures the medians excluded.
+if [ "$failed_kernels" -gt 0 ]; then
+    echo "ab: $failed_kernels kernel(s) had failed runs" >&2
+    exit 1
+fi
