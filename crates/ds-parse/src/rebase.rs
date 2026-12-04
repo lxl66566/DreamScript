@@ -9,8 +9,8 @@
 use ds_diag::Span;
 
 use crate::ast::{
-    BlockExpr, CallArg, Expr, FnDecl, Ident, LocalDecl, MatchArm, Param, ParamMode, Path, Pattern,
-    Stmt, StmtKind, StrPart, Type, TypeParam,
+    BlockExpr, CallArg, Expr, FnDecl, LocalDecl, MatchArm, Param, ParamMode, Path, Pattern, Stmt,
+    StmtKind, StrPart, Type, TypeParam,
 };
 
 /// Rewrites every span of one body tree through `map`. The map answers
@@ -400,11 +400,4 @@ fn walk_type(ty: &mut Type, map: &impl Fn(Span) -> Span) {
             }
         },
     }
-}
-
-/// Unused today; kept beside the walker so the next node family (an
-/// `Ident` standing alone) starts from the same shape.
-#[allow(dead_code)]
-fn walk_ident(name: &mut Ident, map: &impl Fn(Span) -> Span) {
-    name.span = map(name.span);
 }
