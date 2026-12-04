@@ -26,6 +26,9 @@ pub(crate) use site::{MintSite, Minted, TraitDispatch};
 /// The module plan: lowered functions in function-table order.
 pub(crate) struct Plan {
     pub(super) functions: Vec<PlannedFn>,
+    /// Every pushed entry's table name: the taken set the instance-name
+    /// mint probes for its ordinal, instead of a table scan.
+    pub(super) taken_names: HashSet<String>,
     pub(super) index: HashMap<DefId, u32>,
     /// Impl-member bodies keyed by (impl item span, member name): a
     /// trait-method call site reaches its body through the solved

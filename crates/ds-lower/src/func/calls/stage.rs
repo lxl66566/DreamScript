@@ -627,7 +627,7 @@ impl FnLower<'_, '_, '_> {
         // member or a strict sub-union argument into its whole region
         // here (the widening family)
         let param_types = match target {
-            Callee::Local(index) => self.callee_param_types(index),
+            Callee::Local(index) => self.callee_param_types(index)?,
             Callee::Foreign { def: Some(def), .. } => self
                 .def_type(def)?
                 .and_then(|fn_ty| fn_sig_of(self.universe(), fn_ty))

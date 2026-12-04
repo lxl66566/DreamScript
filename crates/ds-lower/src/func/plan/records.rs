@@ -97,6 +97,33 @@ pub(crate) struct PlannedFn {
 }
 
 impl PlannedFn {
+    /// The entry skeleton over the two facts every entry carries — its
+    /// table name and its body tree — with every optional field at its
+    /// neutral default: a push site's struct update spells only the
+    /// fields it differs on.
+    pub(crate) fn skeleton(name: String, lambda: Rc<Expr>) -> Self {
+        Self {
+            name,
+            lambda,
+            def: None,
+            deinit: None,
+            captures: Rc::new(Vec::new()),
+            decl: None,
+            ret: None,
+            evidence: Rc::new(Vec::new()),
+            bounds: Rc::new(HashMap::new()),
+            spawn_child: false,
+            free_generic: false,
+            instance: None,
+            subst: None,
+            comptime_instance: None,
+            comptime_path: Vec::new(),
+            comptime_stack: Vec::new(),
+            replay: None,
+            next_synthetic: 0,
+        }
+    }
+
     /// Whether call sites entering this body stage its runtime-evidence
     /// demands as trailing words: a free generic fn's body, the ONE form
     /// or an instance alike.

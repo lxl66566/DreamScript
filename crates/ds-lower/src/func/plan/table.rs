@@ -7,6 +7,7 @@ impl Plan {
     pub(crate) fn new() -> Self {
         Self {
             functions: Vec::new(),
+            taken_names: HashSet::new(),
             index: HashMap::new(),
             impl_index: HashMap::new(),
             default_index: HashMap::new(),
@@ -33,6 +34,15 @@ impl Plan {
             body_types: HashMap::new(),
             exercised: HashSet::new(),
         }
+    }
+
+    /// Pushes one planned entry and answers its table index: the
+    /// entry's name joins the taken set the instance-name mint probes.
+    pub(crate) fn push_fn(&mut self, planned: PlannedFn) -> u32 {
+        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
+        self.taken_names.insert(planned.name.clone());
+        self.functions.push(planned);
+        index
     }
 
     /// Records one instance's evidence word as statically baked: the
@@ -70,10 +80,6 @@ impl Plan {
         local: &LocalDecl,
         analyzed: &Analyzed,
     ) {
-        self.index.insert(
-            def,
-            u32::try_from(self.functions.len()).expect("function index fits u32"),
-        );
         self.const_defs.insert(def);
         let ret = analyzed
             .checked
@@ -82,56 +88,24 @@ impl Plan {
             .copied()
             .expect("the planning gate checked a typed value");
         let lambda = Rc::new(local.init.clone());
-        self.functions.push(PlannedFn {
-            name,
-            lambda: Rc::clone(&lambda),
+        let index = self.push_fn(PlannedFn {
             def: Some(def),
-            deinit: None,
-            captures: Rc::new(Vec::new()),
             decl: Some(Rc::new(DeclFn {
                 params: Rc::new(Vec::new()),
                 body: Rc::clone(&lambda),
             })),
             ret: Some(ret),
-            evidence: Rc::new(Vec::new()),
-            bounds: Rc::new(HashMap::new()),
-            spawn_child: false,
-            free_generic: false,
-            instance: None,
-            subst: None,
-            comptime_instance: None,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
-            replay: None,
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(name, lambda)
         });
+        self.index.insert(def, index);
     }
 
     pub(crate) fn push(&mut self, name: String, def: DefId, local: &LocalDecl) {
-        self.index.insert(
-            def,
-            u32::try_from(self.functions.len()).expect("function index fits u32"),
-        );
-        self.functions.push(PlannedFn {
-            name,
-            lambda: Rc::new(local.init.clone()),
+        let index = self.push_fn(PlannedFn {
             def: Some(def),
-            deinit: None,
-            captures: Rc::new(Vec::new()),
-            decl: None,
-            ret: None,
-            evidence: Rc::new(Vec::new()),
-            bounds: Rc::new(HashMap::new()),
-            spawn_child: false,
-            free_generic: false,
-            instance: None,
-            subst: None,
-            comptime_instance: None,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
-            replay: None,
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(name, Rc::new(local.init.clone()))
         });
+        self.index.insert(def, index);
     }
 
     /// One synthesized child's stable name: the enclosing entry's own
@@ -166,30 +140,21 @@ impl Plan {
         evidence: Rc<Vec<RuntimePair>>,
     ) -> u32 {
         let enclosing = scope.enclosing;
-        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
         let name = self.mint_name(enclosing);
         let comptime_instance = self.functions[enclosing as usize].comptime_instance.clone();
-        self.functions.push(PlannedFn {
-            name,
-            lambda: Rc::new(lambda.clone()),
-            def: None,
-            deinit: None,
+        // a lambda value minted inside a replayed body inherits the
+        // body's bundle, its reads routing the same tables
+        let replay = self.functions[enclosing as usize].replay.clone();
+        let index = self.push_fn(PlannedFn {
             captures: captures.clone(),
-            decl: None,
-            ret: None,
             evidence: evidence.clone(),
             bounds: scope.bounds,
-            spawn_child: false,
-            free_generic: false,
-            instance: None,
             subst: scope.subst,
             comptime_instance,
             comptime_path: scope.comptime_path.clone(),
             comptime_stack: scope.comptime_stack,
-            // a lambda value minted inside a replayed body inherits the
-            // body's bundle, its reads routing the same tables
-            replay: self.functions[enclosing as usize].replay.clone(),
-            next_synthetic: 0,
+            replay,
+            ..PlannedFn::skeleton(name, Rc::new(lambda.clone()))
         });
         let Expr::Lambda { span, .. } = lambda else {
             unreachable!("push_lambda receives a lambda");
@@ -225,7 +190,6 @@ impl Plan {
         let Expr::Spawn { span, body, .. } = spawn else {
             unreachable!("push_spawn receives a spawn expression");
         };
-        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
         let lambda = Expr::Lambda {
             span: *span,
             generics: Vec::new(),
@@ -236,25 +200,17 @@ impl Plan {
         };
         let name = self.mint_name(enclosing);
         let comptime_instance = self.functions[enclosing as usize].comptime_instance.clone();
-        self.functions.push(PlannedFn {
-            name,
-            lambda: Rc::new(lambda),
-            def: None,
-            deinit: None,
+        let index = self.push_fn(PlannedFn {
             captures: captures.clone(),
-            decl: None,
             ret: Some(ret),
             evidence: evidence.clone(),
             bounds: scope.bounds,
             spawn_child: true,
-            free_generic: false,
-            instance: None,
             subst: scope.subst,
             comptime_instance,
             comptime_path: scope.comptime_path.clone(),
             comptime_stack: scope.comptime_stack,
-            replay: None,
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(name, Rc::new(lambda))
         });
         self.mints
             .insert((*span, enclosing, scope.comptime_path), Minted {
@@ -298,28 +254,16 @@ impl Plan {
     /// `None` return: the checker's def type carries the fn's signature
     /// over its minted variables.
     pub(crate) fn push_free_generic(&mut self, generic: &GenericFn) -> u32 {
-        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-        self.index.insert(generic.def, index);
-        self.functions.push(PlannedFn {
-            name: generic.name.clone(),
-            lambda: Rc::clone(&generic.lambda),
+        let index = self.push_fn(PlannedFn {
             def: Some(generic.def),
-            deinit: None,
-            captures: Rc::new(Vec::new()),
             decl: Some(Rc::clone(&generic.decl)),
-            ret: None,
             evidence: generic.pairs.clone(),
             bounds: generic.bounds.clone(),
-            spawn_child: false,
             free_generic: true,
-            instance: None,
-            subst: None,
-            comptime_instance: None,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
             replay: generic.replay.clone(),
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(generic.name.clone(), Rc::clone(&generic.lambda))
         });
+        self.index.insert(generic.def, index);
         index
     }
 
@@ -339,28 +283,17 @@ impl Plan {
         ret: Ty,
         evidence: EvidenceEnv,
     ) -> u32 {
-        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-        self.impl_index.insert((impl_site, member), index);
-        self.functions.push(PlannedFn {
-            name,
-            lambda: Rc::clone(&body),
-            def: None,
-            captures: Rc::new(Vec::new()),
-            decl: Some(Rc::new(DeclFn { params, body })),
+        let index = self.push_fn(PlannedFn {
+            decl: Some(Rc::new(DeclFn {
+                params,
+                body: Rc::clone(&body),
+            })),
             ret: Some(ret),
-            deinit: None,
             evidence: evidence.pairs,
             bounds: evidence.bounds,
-            spawn_child: false,
-            free_generic: false,
-            instance: None,
-            subst: None,
-            comptime_instance: None,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
-            replay: None,
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(name, body)
         });
+        self.impl_index.insert((impl_site, member), index);
         index
     }
 
@@ -386,32 +319,23 @@ impl Plan {
         ret: Option<Ty>,
         evidence: EvidenceEnv,
     ) -> u32 {
-        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-        self.default_index.insert((trait_def, member), index);
-        self.default_bodies.insert(index);
-        if evidence.pairs.is_empty() {
-            self.carried_defaults.insert(name.clone(), index);
-        }
-        self.functions.push(PlannedFn {
-            name,
-            lambda: Rc::clone(&body),
-            def: None,
-            deinit: None,
-            captures: Rc::new(Vec::new()),
-            decl: Some(Rc::new(DeclFn { params, body })),
+        let carried = evidence.pairs.is_empty();
+        let index = self.push_fn(PlannedFn {
+            decl: Some(Rc::new(DeclFn {
+                params,
+                body: Rc::clone(&body),
+            })),
             ret,
             evidence: evidence.pairs,
             bounds: evidence.bounds,
-            spawn_child: false,
             free_generic: true,
-            instance: None,
-            subst: None,
-            comptime_instance: None,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
-            replay: None,
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(name.clone(), body)
         });
+        self.default_index.insert((trait_def, member), index);
+        self.default_bodies.insert(index);
+        if carried {
+            self.carried_defaults.insert(name, index);
+        }
         index
     }
 
@@ -456,31 +380,14 @@ impl Plan {
     /// a struct whose deinit carries no plan (a generic struct's) makes
     /// binding its values refuse instead of silently skipping the hook.
     pub(crate) fn push_deinit(&mut self, struct_def: DefId, name: &str, lambda: Expr, body: Span) {
-        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
         self.declared_deinits.insert(struct_def);
-        self.deinits.insert(struct_def, index);
         let name = format!("{name}$deinit");
-        self.carried_defaults.insert(name.clone(), index);
-        self.functions.push(PlannedFn {
-            name,
-            lambda: Rc::new(lambda),
-            def: None,
+        let index = self.push_fn(PlannedFn {
             deinit: Some(body),
-            captures: Rc::new(Vec::new()),
-            decl: None,
-            ret: None,
-            evidence: Rc::new(Vec::new()),
-            bounds: Rc::new(HashMap::new()),
-            spawn_child: false,
-            free_generic: false,
-            instance: None,
-            subst: None,
-            comptime_instance: None,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
-            replay: None,
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(name.clone(), Rc::new(lambda))
         });
+        self.deinits.insert(struct_def, index);
+        self.carried_defaults.insert(name, index);
     }
 
     /// Records a struct whose declaration carries a `deinit` member but

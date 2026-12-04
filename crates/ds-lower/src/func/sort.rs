@@ -203,7 +203,7 @@ impl FnLower<'_, '_, '_> {
         let slot = match self.shapes.builtin_instance(ty) {
             Some(BuiltinInstance::Int) => SlotType::I64,
             Some(BuiltinInstance::Float) => SlotType::F64,
-            _ => unreachable!(),
+            _ => unreachable!("builtin_instance resolves int/float for the ord pick"),
         };
         if left.slot_ty != slot || right.slot_ty != slot {
             return Err(mismatch("the primitive ord pick's operand words"));

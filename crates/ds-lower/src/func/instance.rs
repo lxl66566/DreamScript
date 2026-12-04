@@ -413,9 +413,59 @@ fn push_copy_types(rec: &ds_check::type_of::CopyRecords, out: &mut Vec<Ty>) {
     }
 }
 
+/// The atoms one type mentions, its declarations' nests included: the
+/// one AtomKind recursion the instance planners share, the per-atom
+/// callback deciding what each visit binds.
+pub(super) fn walk_ty<S>(
+    universe: &ds_check::Universe,
+    ty: Ty,
+    state: &mut S,
+    visit: &impl Fn(TypeId, &mut S),
+) {
+    for &atom in universe.members(ty) {
+        walk_atom(universe, atom, state, visit);
+    }
+}
+
+/// One atom and the nested atoms its declaration carries.
+pub(super) fn walk_atom<S>(
+    universe: &ds_check::Universe,
+    atom: TypeId,
+    state: &mut S,
+    visit: &impl Fn(TypeId, &mut S),
+) {
+    visit(atom, state);
+    let Ok(decl) = universe.atom_decl(atom) else {
+        return;
+    };
+    match decl.kind.clone() {
+        AtomKind::Apply(_, args) => {
+            for &arg in &args {
+                walk_ty(universe, arg, state, visit);
+            }
+        },
+        AtomKind::Tuple(elements) => {
+            for &element in &elements {
+                walk_atom(universe, element, state, visit);
+            }
+        },
+        AtomKind::FnSig(params, ret) => {
+            for &param in &params {
+                walk_ty(universe, param, state, visit);
+            }
+            walk_ty(universe, ret, state, visit);
+        },
+        AtomKind::Unit | AtomKind::Struct(_) | AtomKind::Enum(_) | AtomKind::Reserved => {},
+    }
+}
+
 /// The own-package body's recorded types: the analyzed tables filtered
 /// to the body's span, in the fixed order the substitution domain reads.
-fn fill_body_types(analyzed: &Analyzed, inside: &impl Fn(Span) -> bool, out: &mut Vec<Ty>) {
+pub(super) fn fill_body_types(
+    analyzed: &Analyzed,
+    inside: &impl Fn(Span) -> bool,
+    out: &mut Vec<Ty>,
+) {
     let checked = &analyzed.checked;
     for (at, val) in &checked.expr_types {
         if inside(*at) {
@@ -528,50 +578,6 @@ fn fill_body_types(analyzed: &Analyzed, inside: &impl Fn(Span) -> bool, out: &mu
 /// these atoms and the instance declaration's minting is bridged by the
 /// written parameter name.
 fn body_vars(analyzed: &Analyzed, generic: &GenericFn, args: &[Ty]) -> HashMap<TypeId, Ty> {
-    /// Binds every atom one type mentions that names a generic
-    /// parameter of the signature.
-    fn visit_ty(
-        universe: &ds_check::Universe,
-        ty: Ty,
-        vars: &mut HashMap<TypeId, Ty>,
-        bind: &impl Fn(TypeId, &mut HashMap<TypeId, Ty>),
-    ) {
-        for &atom in universe.members(ty) {
-            visit_atom(universe, atom, vars, bind);
-        }
-    }
-    /// Binds one atom and walks the nested atoms its declaration
-    /// carries.
-    fn visit_atom(
-        universe: &ds_check::Universe,
-        atom: TypeId,
-        vars: &mut HashMap<TypeId, Ty>,
-        bind: &impl Fn(TypeId, &mut HashMap<TypeId, Ty>),
-    ) {
-        bind(atom, vars);
-        let Ok(decl) = universe.atom_decl(atom) else {
-            return;
-        };
-        match decl.kind.clone() {
-            AtomKind::Apply(_, args) => {
-                for &arg in &args {
-                    visit_ty(universe, arg, vars, bind);
-                }
-            },
-            AtomKind::Tuple(elements) => {
-                for &element in &elements {
-                    visit_atom(universe, element, vars, bind);
-                }
-            },
-            AtomKind::FnSig(params, ret) => {
-                for &param in &params {
-                    visit_ty(universe, param, vars, bind);
-                }
-                visit_ty(universe, ret, vars, bind);
-            },
-            AtomKind::Unit | AtomKind::Struct(_) | AtomKind::Enum(_) | AtomKind::Reserved => {},
-        }
-    }
     let universe = &analyzed.decls.universe;
     let Some(sig) = analyzed.decls.fns.get(&generic.def) else {
         return HashMap::new();
@@ -597,9 +603,9 @@ fn body_vars(analyzed: &Analyzed, generic: &GenericFn, args: &[Ty]) -> HashMap<T
         }
     };
     for &ty in params {
-        visit_ty(universe, ty, &mut vars, &bind);
+        walk_ty(universe, ty, &mut vars, &bind);
     }
-    visit_ty(universe, ret, &mut vars, &bind);
+    walk_ty(universe, ret, &mut vars, &bind);
     vars
 }
 
@@ -695,19 +701,12 @@ impl Plan {
                 .collect::<Result<Vec<_>, _>>()?;
             let ret = substituted(ret)?;
             let name = self.instance_name(found, &generic.name, &key);
-            let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-            self.functions.push(PlannedFn {
-                name,
-                lambda: Rc::clone(&generic.lambda),
+            let index = self.push_fn(PlannedFn {
                 def: Some(generic.def),
-                deinit: None,
-                captures: Rc::new(Vec::new()),
                 decl: Some(Rc::clone(&generic.decl)),
                 ret: Some(ret),
                 evidence: generic.pairs.clone(),
                 bounds: generic.bounds.clone(),
-                spawn_child: false,
-                free_generic: false,
                 instance: Some(Rc::new(Instance {
                     params: params.into(),
                 })),
@@ -716,10 +715,8 @@ impl Plan {
                     ds_check::type_of::InstanceBody::Fn(generic.def),
                     Rc::clone(&solved_args),
                 ))),
-                comptime_path: Vec::new(),
-                comptime_stack: Vec::new(),
                 replay: generic.replay.clone(),
-                next_synthetic: 0,
+                ..PlannedFn::skeleton(name, Rc::clone(&generic.lambda))
             });
             self.instances.insert((generic.def, key), index);
             planned = true;
@@ -742,8 +739,14 @@ impl Plan {
 
     /// One instance's table name: the generic fn's name at the shape
     /// key's digest, so a body keeps its name across compiles while its
-    /// shape holds. A digest two keys share gets an ordinal.
-    fn instance_name(&self, found: &Discovery<'_, '_>, name: &str, key: &InstanceKey) -> String {
+    /// shape holds. A digest two keys share gets an ordinal. The free
+    /// generic fn's and the impl member's planners share the mint.
+    pub(super) fn instance_name(
+        &self,
+        found: &Discovery<'_, '_>,
+        name: &str,
+        key: &InstanceKey,
+    ) -> String {
         let probe = Shapes::new(found.analyzed, found.types, HashSet::new());
         let rendered = probe.render_key(key);
         let digest = u64::from_le_bytes(
@@ -754,7 +757,7 @@ impl Plan {
         let base = format!("{name}@{digest:016x}");
         let mut candidate = base.clone();
         let mut ordinal = 1;
-        while self.functions.iter().any(|entry| entry.name == candidate) {
+        while self.taken_names.contains(&candidate) {
             candidate = format!("{base}~{ordinal}");
             ordinal += 1;
         }

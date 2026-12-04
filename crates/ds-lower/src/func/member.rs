@@ -80,101 +80,7 @@ fn member_body_types(analyzed: &Analyzed, generic: &GenericMember) -> Vec<Ty> {
     if let Some(&ret) = analyzed.decls.impl_fn_rets.get(&generic.decl_span) {
         out.push(ret);
     }
-    let checked = &analyzed.checked;
-    for (at, val) in &checked.expr_types {
-        if inside(*at) {
-            out.push(val.ty);
-        }
-    }
-    for (at, fact) in &checked.binders {
-        if inside(*at) {
-            out.push(fact.ty);
-        }
-    }
-    for (at, solved) in &checked.generic_calls {
-        if inside(*at) {
-            out.extend(solved);
-        }
-    }
-    for (at, bounds) in &checked.generic_call_bounds {
-        if inside(*at) {
-            out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
-        }
-    }
-    for (at, call) in &checked.trait_calls {
-        if inside(*at) {
-            out.push(call.recv);
-        }
-    }
-    for (at, params) in &checked.member_call_params {
-        if inside(*at) {
-            out.extend(params);
-        }
-    }
-    for (at, solved) in &checked.member_call_clauses {
-        if inside(*at) {
-            out.extend(solved);
-        }
-    }
-    for (at, ty) in &checked.is_tests {
-        if inside(*at) {
-            out.push(*ty);
-        }
-    }
-    for (at, store) in &checked.place_stores {
-        if inside(*at) {
-            out.push(store.root_ty);
-            for step in &store.steps {
-                match step {
-                    PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
-                        out.push(*ty);
-                    },
-                }
-            }
-        }
-    }
-    for ((_, at), rec) in &checked.comptime_records {
-        if !inside(*at) {
-            continue;
-        }
-        if let Some(val) = &rec.val {
-            out.push(val.ty);
-        }
-        if let Some(fact) = &rec.binder {
-            out.push(fact.ty);
-        }
-        if let Some(solved) = &rec.generic_call {
-            out.extend(solved.iter().copied());
-        }
-        if let Some(bounds) = &rec.generic_bounds {
-            out.extend(bounds.iter().map(|(_, _, _, ty)| *ty));
-        }
-        if let Some(call) = &rec.trait_call {
-            out.push(call.recv);
-        }
-        if let Some(params) = &rec.member_params {
-            out.extend(params.iter().copied());
-        }
-        if let Some(solved) = &rec.member_clause {
-            out.extend(solved.iter().copied());
-        }
-        if let Some(ty) = rec.is_test {
-            out.push(ty);
-        }
-        if let Some(store) = &rec.place_store {
-            out.push(store.root_ty);
-            for step in &store.steps {
-                match step {
-                    PlaceStep::Field { ty, .. } | PlaceStep::Index { elem: ty, .. } => {
-                        out.push(*ty);
-                    },
-                }
-            }
-        }
-        if let Some(ty) = rec.handler_handled {
-            out.push(ty);
-        }
-    }
+    instance::fill_body_types(analyzed, &inside, &mut out);
     out.sort_unstable_by_key(|ty: &Ty| ty.index());
     out.dedup();
     out
@@ -521,15 +427,7 @@ impl Plan {
     /// sites stage its runtime-evidence demands as trailing words,
     /// exactly a free generic fn's ONE body.
     fn push_member_one_body(&mut self, generic: &GenericMember, ret: Ty) -> u32 {
-        let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-        self.impl_index
-            .insert((generic.impl_site, generic.member.clone()), index);
-        self.functions.push(PlannedFn {
-            name: generic.name.clone(),
-            lambda: Rc::clone(&generic.body),
-            def: None,
-            deinit: None,
-            captures: Rc::new(Vec::new()),
+        let index = self.push_fn(PlannedFn {
             decl: Some(Rc::new(DeclFn {
                 params: Rc::clone(&generic.params),
                 body: Rc::clone(&generic.body),
@@ -537,16 +435,11 @@ impl Plan {
             ret: Some(ret),
             evidence: Rc::clone(&generic.pairs),
             bounds: Rc::clone(&generic.bounds),
-            spawn_child: false,
             free_generic: true,
-            instance: None,
-            subst: None,
-            comptime_instance: None,
-            comptime_path: Vec::new(),
-            comptime_stack: Vec::new(),
-            replay: None,
-            next_synthetic: 0,
+            ..PlannedFn::skeleton(generic.name.clone(), Rc::clone(&generic.body))
         });
+        self.impl_index
+            .insert((generic.impl_site, generic.member.clone()), index);
         index
     }
 
@@ -659,14 +552,8 @@ impl Plan {
                     .copied()
                     .expect("a planned member body carries a solved return"),
             )?;
-            let name = self.member_instance_name(found, &generic.name, &key);
-            let index = u32::try_from(self.functions.len()).expect("function index fits u32");
-            self.functions.push(PlannedFn {
-                name,
-                lambda: Rc::clone(&generic.body),
-                def: None,
-                deinit: None,
-                captures: Rc::new(Vec::new()),
+            let name = self.instance_name(found, &generic.name, &key);
+            let index = self.push_fn(PlannedFn {
                 decl: Some(Rc::new(DeclFn {
                     params: Rc::clone(&generic.params),
                     body: Rc::clone(&generic.body),
@@ -674,17 +561,12 @@ impl Plan {
                 ret: Some(ret),
                 evidence: Rc::clone(&generic.pairs),
                 bounds: Rc::clone(&generic.bounds),
-                spawn_child: false,
-                free_generic: false,
                 instance: Some(Rc::new(Instance {
                     params: params.into(),
                 })),
                 subst: Some(subst),
                 comptime_instance: Some(Rc::new((scope, Rc::new(args.to_vec())))),
-                comptime_path: Vec::new(),
-                comptime_stack: Vec::new(),
-                replay: None,
-                next_synthetic: 0,
+                ..PlannedFn::skeleton(name, Rc::clone(&generic.body))
             });
             self.member_instances
                 .insert((generic.impl_site, generic.member.clone(), key), index);
@@ -712,32 +594,6 @@ impl Plan {
             Rc::clone(&types),
         );
         types
-    }
-
-    /// One instance's table name: the member's mangled name at the
-    /// shape key's digest, so a body keeps its name across compiles
-    /// while its shape holds.
-    fn member_instance_name(
-        &self,
-        found: &Discovery<'_, '_>,
-        name: &str,
-        key: &Rc<InstanceKey>,
-    ) -> String {
-        let probe = Shapes::new(found.analyzed, found.types, HashSet::new());
-        let rendered = probe.render_key(key);
-        let digest = u64::from_le_bytes(
-            ds_mod::Hash128::compute(rendered.as_bytes()).as_bytes()[..8]
-                .try_into()
-                .expect("a digest holds eight bytes"),
-        );
-        let base = format!("{name}@{digest:016x}");
-        let mut candidate = base.clone();
-        let mut ordinal = 1;
-        while self.functions.iter().any(|entry| entry.name == candidate) {
-            candidate = format!("{base}~{ordinal}");
-            ordinal += 1;
-        }
-        candidate
     }
 
     /// Whether any body's runtime-evidence demands name this member of
@@ -826,14 +682,10 @@ fn member_vars(analyzed: &Analyzed, generic: &GenericMember, args: &[Ty]) -> Has
             let Some(fact) = analyzed.checked.binders.get(&param.name.span) else {
                 continue;
             };
-            for &atom in universe.members(fact.ty) {
-                bind_member_var(universe, atom, generic, args, &[], &mut vars);
-            }
+            bind_vars(analyzed, fact.ty, generic, args, &[], &mut vars);
         }
         if let Some(&ret) = analyzed.decls.impl_fn_rets.get(&generic.decl_span) {
-            for &atom in universe.members(ret) {
-                bind_member_var(universe, atom, generic, args, &[], &mut vars);
-            }
+            bind_vars(analyzed, ret, generic, args, &[], &mut vars);
         }
         return vars;
     }
@@ -847,120 +699,85 @@ fn member_vars(analyzed: &Analyzed, generic: &GenericMember, args: &[Ty]) -> Has
         .find(|param| param.name.name == "self")
         && let Some(fact) = analyzed.checked.binders.get(&param.name.span)
     {
-        collect_head_atoms(universe, fact.ty, &mut head_atoms);
+        instance::walk_ty(universe, fact.ty, &mut head_atoms, &collect_head);
     }
     for param in generic.params.iter() {
         let Some(fact) = analyzed.checked.binders.get(&param.name.span) else {
             continue;
         };
-        for &atom in universe.members(fact.ty) {
-            bind_member_var(universe, atom, generic, args, &head_atoms, &mut vars);
-        }
+        bind_vars(analyzed, fact.ty, generic, args, &head_atoms, &mut vars);
     }
     if let Some(&ret) = analyzed.decls.impl_fn_rets.get(&generic.decl_span) {
-        for &atom in universe.members(ret) {
-            bind_member_var(universe, atom, generic, args, &head_atoms, &mut vars);
-        }
+        bind_vars(analyzed, ret, generic, args, &head_atoms, &mut vars);
     }
     vars
 }
 
-/// Every atom one type mentions, the nested declarations included.
-fn collect_head_atoms(universe: &ds_check::Universe, ty: Ty, out: &mut Vec<TypeId>) {
-    for &atom in universe.members(ty) {
-        collect_head_atom(universe, atom, out);
-    }
-}
-
-/// One atom and the nested atoms its declaration carries.
-fn collect_head_atom(universe: &ds_check::Universe, atom: TypeId, out: &mut Vec<TypeId>) {
-    if out.contains(&atom) {
-        return;
-    }
-    out.push(atom);
-    let Ok(decl) = universe.atom_decl(atom) else {
-        return;
-    };
-    match decl.kind.clone() {
-        AtomKind::Apply(_, bound) => {
-            for &arg in &bound {
-                collect_head_atoms(universe, arg, out);
-            }
-        },
-        AtomKind::Tuple(elements) => {
-            for &element in &elements {
-                collect_head_atom(universe, element, out);
-            }
-        },
-        AtomKind::FnSig(params, ret) => {
-            for &param in &params {
-                collect_head_atoms(universe, param, out);
-            }
-            collect_head_atoms(universe, ret, out);
-        },
-        AtomKind::Unit | AtomKind::Struct(_) | AtomKind::Enum(_) | AtomKind::Reserved => {},
-    }
-}
-
-/// Binds one atom (and the nested atoms its declaration carries)
-/// against the two segments: a declared default's atom names a trait
-/// variable and binds at its declared position, an impl member's atom
-/// the receiver's set holds names an impl generic and binds at its
-/// declared position, and every other named atom belongs to the
-/// member's own clause, binding positionally behind the head segment.
-fn bind_member_var(
-    universe: &ds_check::Universe,
-    atom: TypeId,
+/// One type's atom walk under the two-segment binding.
+fn bind_vars(
+    analyzed: &Analyzed,
+    ty: Ty,
     generic: &GenericMember,
     args: &[Ty],
     head_atoms: &[TypeId],
     vars: &mut HashMap<TypeId, Ty>,
 ) {
-    if let Some(name) = crate::shape::var_param_name(universe, atom) {
-        let in_head = generic.default_of.is_some() || head_atoms.contains(&atom);
-        let segment = if in_head {
-            generic
-                .generics
-                .iter()
-                .position(|param| *param == name)
-                .and_then(|at| args.get(at))
-        } else {
-            generic
-                .clause
-                .iter()
-                .position(|param| *param == name)
-                .and_then(|at| args.get(generic.generics.len() + at))
-        };
-        if let Some(&arg) = segment {
-            vars.insert(atom, arg);
-        }
+    let universe = &analyzed.decls.universe;
+    let mut state = VarBind {
+        universe,
+        generic,
+        args,
+        head_atoms,
+        vars,
+    };
+    instance::walk_ty(universe, ty, &mut state, &bind_var);
+}
+
+/// The two-segment binding walk's state: the declared segments and the
+/// impl head's atoms, over the vars map the visits fill.
+struct VarBind<'a> {
+    universe: &'a ds_check::Universe,
+    generic: &'a GenericMember,
+    args: &'a [Ty],
+    head_atoms: &'a [TypeId],
+    vars: &'a mut HashMap<TypeId, Ty>,
+}
+
+/// Binds one atom against the two segments: a declared default's atom
+/// names a trait variable and binds at its declared position, an impl
+/// member's atom the receiver's set holds names an impl generic and
+/// binds at its declared position, and every other named atom belongs
+/// to the member's own clause, binding positionally behind the head
+/// segment.
+fn bind_var(atom: TypeId, state: &mut VarBind<'_>) {
+    let Some(name) = crate::shape::var_param_name(state.universe, atom) else {
+        return;
+    };
+    let in_head = state.generic.default_of.is_some() || state.head_atoms.contains(&atom);
+    let segment = if in_head {
+        state
+            .generic
+            .generics
+            .iter()
+            .position(|param| *param == name)
+            .and_then(|at| state.args.get(at))
+    } else {
+        state
+            .generic
+            .clause
+            .iter()
+            .position(|param| *param == name)
+            .and_then(|at| state.args.get(state.generic.generics.len() + at))
+    };
+    if let Some(&arg) = segment {
+        state.vars.insert(atom, arg);
     }
-    if let Ok(decl) = universe.atom_decl(atom) {
-        match decl.kind.clone() {
-            AtomKind::Apply(_, bound) => {
-                for &arg in &bound {
-                    for &nested in universe.members(arg) {
-                        bind_member_var(universe, nested, generic, args, head_atoms, vars);
-                    }
-                }
-            },
-            AtomKind::Tuple(elements) => {
-                for &element in &elements {
-                    bind_member_var(universe, element, generic, args, head_atoms, vars);
-                }
-            },
-            AtomKind::FnSig(params, ret) => {
-                for &param in &params {
-                    for &nested in universe.members(param) {
-                        bind_member_var(universe, nested, generic, args, head_atoms, vars);
-                    }
-                }
-                for &nested in universe.members(ret) {
-                    bind_member_var(universe, nested, generic, args, head_atoms, vars);
-                }
-            },
-            AtomKind::Unit | AtomKind::Struct(_) | AtomKind::Enum(_) | AtomKind::Reserved => {},
-        }
+}
+
+/// Collects one atom into the head set, its first visit only.
+fn collect_head(atom: TypeId, out: &mut Vec<TypeId>) {
+    if !out.contains(&atom) {
+        out.push(atom);
     }
 }
 

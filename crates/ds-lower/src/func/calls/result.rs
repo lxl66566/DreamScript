@@ -264,13 +264,20 @@ impl FnLower<'_, '_, '_> {
     /// A local callee's per-parameter checked types, when its signature
     /// is static: a declared body's parameters come from the checked
     /// binder facts keyed by each parameter's name span, a def's from
-    /// its recorded signature. `None` keeps the runtime arity check.
-    pub(in crate::func) fn callee_param_types(&mut self, index: u32) -> Option<Vec<Ty>> {
-        let planned = self.plan.functions().get(index as usize)?;
+    /// its recorded signature. `None` keeps the runtime arity check;
+    /// the lens belt's refusal names a construct and stays loud, never
+    /// folding into the `None`.
+    pub(in crate::func) fn callee_param_types(
+        &mut self,
+        index: u32,
+    ) -> Result<Option<Vec<Ty>>, LowerError> {
+        let Some(planned) = self.plan.functions().get(index as usize) else {
+            return Ok(None);
+        };
         // An instance's parameter types are its solved ones — concrete
         // handles the call site re-spans its arguments against.
         if let Some(instance) = &planned.instance {
-            return Some(instance.params.to_vec());
+            return Ok(Some(instance.params.to_vec()));
         }
         // A ONE Raw-word body's parameter types read as written, never
         // through the caller's lens: the body lowers over the written
@@ -279,9 +286,10 @@ impl FnLower<'_, '_, '_> {
         // own it) while a wider written parameter — a union head —
         // re-spans the member argument into its whole region
         if planned.free_generic {
-            return planned
-                .decl
-                .as_ref()?
+            let Some(decl) = &planned.decl else {
+                return Ok(None);
+            };
+            return Ok(decl
                 .params
                 .iter()
                 .map(|param| {
@@ -292,10 +300,10 @@ impl FnLower<'_, '_, '_> {
                         .copied()
                         .map(|fact| fact.ty)
                 })
-                .collect();
+                .collect());
         }
         if let Some(decl) = &planned.decl {
-            return decl
+            return Ok(decl
                 .params
                 .iter()
                 .map(|param| {
@@ -304,12 +312,21 @@ impl FnLower<'_, '_, '_> {
                         .flatten()
                         .map(|fact| fact.ty)
                 })
-                .collect();
+                .collect());
         }
-        let def = planned.def?;
-        let fn_ty = self.def_type(def).ok()??;
-        let (params, _) = fn_sig_of(self.universe(), fn_ty)?;
-        Some(params.to_vec())
+        let Some(def) = planned.def else {
+            return Ok(None);
+        };
+        // the belt stays loud on this def read: a monomorphic callee's
+        // signature names no variable of the body being lowered, so an
+        // Err names a construct to report, not a static-read miss
+        let Some(fn_ty) = self.def_type(def)? else {
+            return Ok(None);
+        };
+        let Some((params, _)) = fn_sig_of(self.universe(), fn_ty) else {
+            return Ok(None);
+        };
+        Ok(Some(params.to_vec()))
     }
 
     /// The declared parameter modes of one planned function (a declared
@@ -392,19 +409,36 @@ impl FnLower<'_, '_, '_> {
         }
     }
 
-    pub(in crate::func) fn callee_param_words(&mut self, index: u32) -> Option<usize> {
-        let planned = self.plan.functions().get(index as usize)?;
+    pub(in crate::func) fn callee_param_words(
+        &mut self,
+        index: u32,
+    ) -> Result<Option<usize>, LowerError> {
+        let Some(planned) = self.plan.functions().get(index as usize) else {
+            return Ok(None);
+        };
         if planned.decl.is_some() {
-            return self.decl_param_words(index).map(|words| words.len());
+            return Ok(self.decl_param_words(index).map(|words| words.len()));
         }
-        let def = planned.def?;
-        let fn_ty = self.def_type(def).ok()??;
-        let (params, _) = fn_sig_of(self.universe(), fn_ty)?;
+        let Some(def) = planned.def else {
+            return Ok(None);
+        };
+        // the belt stays loud on this def read, exactly as on the types
+        // probe: an Err names a construct to report, not a static-read
+        // miss
+        let Some(fn_ty) = self.def_type(def)? else {
+            return Ok(None);
+        };
+        let Some((params, _)) = fn_sig_of(self.universe(), fn_ty) else {
+            return Ok(None);
+        };
         let mut total = 0;
         for ty in params {
-            total += self.shapes.words(*ty).ok()?.len();
+            let Some(words) = self.shapes.words(*ty).ok() else {
+                return Ok(None);
+            };
+            total += words.len();
         }
-        Some(total)
+        Ok(Some(total))
     }
 
     /// Whether one planned function's tail expression is a capturing

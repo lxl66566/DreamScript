@@ -139,7 +139,7 @@ impl<'a> FnLower<'a, '_, '_> {
             ));
         }
         if let Callee::Local(index) = target
-            && let Some(expected) = self.callee_param_words(index)
+            && let Some(expected) = self.callee_param_words(index)?
             && staged.len() != expected
         {
             return Err(LowerError::unsupported(
