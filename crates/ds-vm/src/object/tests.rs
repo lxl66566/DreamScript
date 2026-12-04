@@ -1853,3 +1853,187 @@ fn a_nested_guard_band_tests_every_level() {
     let inner = [Value::Tag(9), Value::Tag(7), Value::I64(1)];
     assert_eq!(fact.member_args(&inner), None, "the outer level misses");
 }
+
+/// The mutating list members' count rule over the door: a unique count
+/// answers the receiver's own word and the append lands in place, a
+/// shared count answers a fresh copy the append lands on (the sibling's
+/// span staying as it was). Either answer carries exactly one count, the
+/// word the member's re-store adopts, so the heap drains once the
+/// replaced word's claim dies.
+#[test]
+fn the_list_mutation_door_copies_at_a_shared_count_and_reuses_at_a_unique_one() {
+    let mut current = Objects::new(FIBER_ROOT);
+    let mut pool = vec![Fiber::empty(FIBER_ROOT)];
+    let mut claims = vec![ClaimTable::new(FIBER_ROOT)];
+    let word = |id: u32| RefId::new(FIBER_ROOT, id);
+    let unique = word(current.alloc_list(vec![Value::I64(1)]));
+    let (target, unique_answer) = {
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+        let (target, answer) = heaps
+            .list_mutation_word(unique)
+            .expect("the unique-count door answers");
+        heaps
+            .push_list(target, &[Value::I64(2)])
+            .expect("the append lands");
+        (target, answer)
+    };
+    let Value::Ref(unique_answer) = unique_answer else {
+        unreachable!("the door answers a reference word");
+    };
+    assert_eq!(target, unique, "the unique receiver mutates in place");
+    assert_eq!(
+        unique_answer, unique,
+        "the answer is the receiver's own word"
+    );
+    assert_eq!(
+        current.rc_at(unique.id()),
+        Ok(2),
+        "the birth count and the answer's"
+    );
+    assert_eq!(
+        current.list_at(unique.id()),
+        Ok(&[Value::I64(1), Value::I64(2)][..]),
+        "the append landed in place"
+    );
+
+    let shared = word(current.alloc_list(vec![Value::I64(1)]));
+    let (copy, shared_answer) = {
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+        heaps.inc(shared).expect("the second alias claims a share");
+        let (copy, answer) = heaps
+            .list_mutation_word(shared)
+            .expect("the shared-count door answers");
+        heaps
+            .push_list(copy, &[Value::I64(2)])
+            .expect("the append lands");
+        (copy, answer)
+    };
+    let Value::Ref(shared_answer) = shared_answer else {
+        unreachable!("the door answers a reference word");
+    };
+    assert_ne!(copy, shared, "the shared receiver's answer is a fresh copy");
+    assert_eq!(shared_answer, copy, "the answer is the copy's own word");
+    assert_eq!(
+        current.rc_at(shared.id()),
+        Ok(2),
+        "the receiver and its alias"
+    );
+    assert_eq!(
+        current.rc_at(copy.id()),
+        Ok(1),
+        "the copy's birth count is the answer's"
+    );
+    assert_eq!(
+        current.list_at(shared.id()),
+        Ok(&[Value::I64(1)][..]),
+        "the sibling never sees the write"
+    );
+    assert_eq!(
+        current.list_at(copy.id()),
+        Ok(&[Value::I64(1), Value::I64(2)][..]),
+        "the copy took the write"
+    );
+
+    let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+    heaps.dec(unique_answer).expect("the answer drops");
+    heaps.dec(unique).expect("the receiver drops");
+    heaps.dec(shared_answer).expect("the copy's answer drops");
+    heaps.dec(shared).expect("the alias drops");
+    heaps.dec(shared).expect("the receiver drops");
+    assert!(
+        current.is_empty(),
+        "the door leaves no count behind on either path"
+    );
+}
+
+/// [`the_list_mutation_door_copies_at_a_shared_count_and_reuses_at_a_unique_one`]'s
+/// map shape: the row store behind `map_mutation_word` lands on the
+/// receiver at a unique count and on a fresh copy at a shared one, the
+/// sibling's rows untouched.
+#[test]
+fn the_map_mutation_door_copies_at_a_shared_count_and_reuses_at_a_unique_one() {
+    let mut current = Objects::new(FIBER_ROOT);
+    let mut pool = vec![Fiber::empty(FIBER_ROOT)];
+    let mut claims = vec![ClaimTable::new(FIBER_ROOT)];
+    let word = |id: u32| RefId::new(FIBER_ROOT, id);
+    let unique = word(current.alloc_map());
+    let (target, unique_answer) = {
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+        heaps
+            .set_map(unique, Value::I64(1), &[Value::I64(10)])
+            .expect("the row stores");
+        let (target, answer) = heaps
+            .map_mutation_word(unique)
+            .expect("the unique-count door answers");
+        heaps
+            .set_map(target, Value::I64(2), &[Value::I64(20)])
+            .expect("the row stores");
+        (target, answer)
+    };
+    let Value::Ref(unique_answer) = unique_answer else {
+        unreachable!("the door answers a reference word");
+    };
+    assert_eq!(target, unique, "the unique receiver mutates in place");
+    assert_eq!(
+        unique_answer, unique,
+        "the answer is the receiver's own word"
+    );
+    assert_eq!(
+        current.rc_at(unique.id()),
+        Ok(2),
+        "the birth count and the answer's"
+    );
+    assert_eq!(
+        current.map_len(unique.id()),
+        Ok(2),
+        "the row landed in place"
+    );
+
+    let shared = word(current.alloc_map());
+    let (copy, shared_answer) = {
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+        heaps
+            .set_map(shared, Value::I64(1), &[Value::I64(10)])
+            .expect("the row stores");
+        heaps.inc(shared).expect("the second alias claims a share");
+        let (copy, answer) = heaps
+            .map_mutation_word(shared)
+            .expect("the shared-count door answers");
+        heaps
+            .set_map(copy, Value::I64(2), &[Value::I64(20)])
+            .expect("the row stores");
+        (copy, answer)
+    };
+    let Value::Ref(shared_answer) = shared_answer else {
+        unreachable!("the door answers a reference word");
+    };
+    assert_ne!(copy, shared, "the shared receiver's answer is a fresh copy");
+    assert_eq!(shared_answer, copy, "the answer is the copy's own word");
+    assert_eq!(
+        current.rc_at(shared.id()),
+        Ok(2),
+        "the receiver and its alias"
+    );
+    assert_eq!(
+        current.rc_at(copy.id()),
+        Ok(1),
+        "the copy's birth count is the answer's"
+    );
+    assert_eq!(
+        current.map_len(shared.id()),
+        Ok(1),
+        "the sibling never sees the write"
+    );
+    assert_eq!(current.map_len(copy.id()), Ok(2), "the copy took the write");
+
+    let mut heaps = Heaps::new(FIBER_ROOT, &mut current, &mut pool, &mut claims, true);
+    heaps.dec(unique_answer).expect("the answer drops");
+    heaps.dec(unique).expect("the receiver drops");
+    heaps.dec(shared_answer).expect("the copy's answer drops");
+    heaps.dec(shared).expect("the alias drops");
+    heaps.dec(shared).expect("the receiver drops");
+    assert!(
+        current.is_empty(),
+        "the door leaves no count behind on either path"
+    );
+}

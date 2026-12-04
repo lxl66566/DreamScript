@@ -77,16 +77,16 @@ impl Objects {
     }
 
     /// Appends one element — its whole inline word span — onto a list
-    /// object in place: the construction append behind list literals,
-    /// where the list is freshly created and uniquely owned by the
-    /// constructing frame. The first append onto an empty list fixes the
-    /// list's element stride (`words.len()`); a later append must repeat
-    /// it exactly, so a hand-assembled mismatch traps instead of
-    /// misaligning the payload. Storing a `Ref` word acquires a count for
-    /// the list, one per `Ref` word of the span — the staged words stay
-    /// owned by their own frame too (the placement pass's native-borrow
-    /// discipline). Every other in-place mutation stays the
-    /// exclusive-window story.
+    /// object in place: the construction append behind list literals and
+    /// the combinators' accumulation, plus the mutating members' store
+    /// behind the copy-before-write door, whose target is the receiver
+    /// itself at a unique count or its fresh copy at a shared one. The
+    /// first append onto an empty list fixes the list's element stride
+    /// (`words.len()`); a later append must repeat it exactly, so a
+    /// hand-assembled mismatch traps instead of misaligning the payload.
+    /// Storing a `Ref` word acquires a count for the list, one per `Ref`
+    /// word of the span — the staged words stay owned by their own frame
+    /// too (the placement pass's native-borrow discipline).
     ///
     /// # Errors
     ///

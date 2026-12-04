@@ -280,9 +280,10 @@ impl Objects {
         None
     }
 
-    /// Stores one key and its value span into a map object in place, the
-    /// exclusive window's one mutation (the `map_set` native). The value
-    /// is the value type's whole inline word span — one word for a
+    /// Stores one key and its value span into a map object in place: the
+    /// `map_set` native and the copy-before-write door's target (the
+    /// receiver at a unique count, its fresh copy at a shared one). The
+    /// value is the value type's whole inline word span — one word for a
     /// scalar, a tag-plus-region span for a union value — and the first
     /// store onto an empty map fixes the value stride every later store
     /// must repeat. Every stored `Ref` word is acquired for the map
