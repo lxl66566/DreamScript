@@ -25,4 +25,8 @@ fn main() {
     for root in input_roots(&manifest) {
         println!("cargo:rerun-if-changed={}", root.watch);
     }
+    // The fold set's own source: `mod build_inputs` puts it outside every
+    // input root, so without this watch an edit to the set itself leaves the
+    // baked identity standing over a fold the working tree does not run.
+    println!("cargo:rerun-if-changed=build_inputs.rs");
 }

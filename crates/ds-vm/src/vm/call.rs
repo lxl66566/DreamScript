@@ -352,7 +352,7 @@ pub(super) fn invoke_bound(
     fp: usize,
 ) -> Result<NativeResult, Trap> {
     let body_len = caller.body_len();
-    check_bound_call_site(caller, staged, bound_answer_words(ret))?;
+    check_bound_call_site(caller, staged, usize::from(ret.answer_words()))?;
     let start = caller.arg_area().start;
     let mut inline = [Value::I64(0); INLINE_WORDS];
     let mut heap = Vec::new();

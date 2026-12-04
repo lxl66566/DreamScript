@@ -153,6 +153,22 @@ pub enum BoundRet {
     Wide,
 }
 
+impl BoundRet {
+    /// The overlay words the answer spans, which every call site sizes the
+    /// caller's area to: the absent word a unit return rides, one word for
+    /// every scalar answer and for the boxed pair (the pair's element word
+    /// is one slot), two for the wide envelope. The match is exhaustive so
+    /// a new kind must decide its width here, at the one authority both the
+    /// CALL and the CALLT pre-invocation checks read.
+    #[must_use]
+    pub const fn answer_words(self) -> u8 {
+        match self {
+            Self::Unit | Self::Int | Self::Bool | Self::Float | Self::Str | Self::Bytes => 1,
+            Self::Wide => 2,
+        }
+    }
+}
+
 /// How a generic dispatch's staged real words map onto the table entry's
 /// named parameter words: one word per named parameter; one element span
 /// leading the named words (a `cons` head's whole inline span rides the

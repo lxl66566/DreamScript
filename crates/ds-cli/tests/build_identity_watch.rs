@@ -65,6 +65,24 @@ fn the_baked_identity_matches_a_fresh_fold_of_the_tree() {
     }
 }
 
+/// The run-path set by name: every file whose bytes decide what a warm
+/// entry answers folds into the identity, so a source file missing here
+/// re-keys nothing when its own encoding moves. The verdict sidecar's
+/// framing is the one a count could not catch on its own.
+#[test]
+fn the_run_path_fold_set_is_pinned_by_name() {
+    assert_eq!(build_inputs::RUN_PATH_FILES, [
+        "main.rs",
+        "run.rs",
+        "run_cache.rs",
+        "verdict.rs",
+        "dsi_cache.rs",
+        "source.rs",
+        "ambient_dsmod.rs",
+        "package.rs",
+    ]);
+}
+
 /// The spelling scheme itself: siblings and the lock escape the
 /// package root through `..`, the run path stays inside it, and no
 /// spelling carries a backslash (cargo takes forward slashes on every

@@ -1,12 +1,13 @@
 ---
 id: abi-boundret-width-dup
 description: The BoundRet overlay width lives in ds-vm's bound_answer_words behind a '_ => 1' catch-all; a new two-word return kind under-counts silently
-status: open
+status: done
 priority: 2
 type: task
 tags: [abi, marshaling]
 created_at: 2026-12-04T08:03:11.508466604Z
-updated_at: 2026-12-04T08:03:11.508466604Z
+updated_at: 2026-12-04T08:32:35.859720177Z
+done_at: 2026-12-04T08:32:34.763009349Z
 ---
 ## Current state
 
@@ -25,3 +26,8 @@ Option 3 is the durable one; option 2 alone still leaves two readings of the sam
 ## Pin
 
 Whatever lands, a ds-abi test table over every variant (`Unit/Int/Bool/Float/Str/Bytes` = 1, `Wide` = 2) and a ds-vm test that a one-word-short caller area refuses a `Wide` answer before the foreign call runs.
+
+## Landed (lane residburn, commit ea2e6424)
+
+`ds_abi::BoundRet::answer_words` is the width authority now: an exhaustive `match`, `u8`, `#[must_use]`. `ds-vm`'s `bound_answer_words` is deleted; `invoke_bound`'s call-site check and `check_bound_overlay` both read the accessor, so a new two-word kind is a compile error at the ABI instead of a silent `_ => 1`.
+Pins: `crates/ds-abi/tests/bound_answer_words.rs` (table over all seven kinds, one word each except `Wide` = 2); `crates/ds-vm/tests/bound_dispatch.rs` `a_wide_answer_answers_the_field_pair` (a root CALLT hands back both field words in declaration order) and `a_wide_answer_past_the_caller_area_refuses_pre_invocation` (a one-word area answers `StagingTooSmall { available: 1, needed: 2 }` for the CALL and `RetSpanTooWide { span: 2, caller_area: 1 }` for a called frame's tail ride, both before the foreign call runs). A root-level CALLT one word short refuses at the invocation seam's staging check rather than the overlay check, since a root frame has no original caller to size.

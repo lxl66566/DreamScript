@@ -120,16 +120,6 @@ pub(in crate::vm) fn check_native_call_site(
     check_native_overlay(area, nf)
 }
 
-/// The overlay words a bound extern's return takes: one (a scalar word,
-/// the reference word a `string`/`bytes` answer boxes into, the absent
-/// word a unit return rides), or the wide envelope's two field words.
-pub(in crate::vm) fn bound_answer_words(ret: BoundRet) -> usize {
-    match ret {
-        BoundRet::Wide => 2,
-        _ => 1,
-    }
-}
-
 /// The pre-invocation width check for a bound extern's CALL: the staged
 /// words and the answer's overlay words must fit the caller's staging
 /// area — the same discipline [`check_native_call_site`] applies,
@@ -156,7 +146,7 @@ pub(in crate::vm) fn check_bound_call_site(
 /// slot 0 aliases it), so the frame below supplies the area — the same
 /// rule [`check_native_overlay`] applies to a native's `result_words`.
 pub(in crate::vm) fn check_bound_overlay(area: usize, ret: BoundRet) -> Result<(), Trap> {
-    let span = bound_answer_words(ret);
+    let span = usize::from(ret.answer_words());
     if area < span {
         return Err(Trap::RetSpanTooWide {
             span: u16::try_from(span).expect("answer widths fit u16"),

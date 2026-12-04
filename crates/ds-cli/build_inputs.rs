@@ -27,11 +27,15 @@ pub const BYTECODE_CRATES: [&str; 10] = [
     "ds-stdlib",
 ];
 
-/// The ds-cli sources on the run path itself.
-pub const RUN_PATH_FILES: [&str; 7] = [
+/// The ds-cli sources on the run path itself: the files whose bytes decide
+/// what a warm entry or a served artifact answers. The entry verdict's
+/// sidecar framing is one of them — its tag is part of the answer a sidecar
+/// carries, so an encoding change must re-key the entries holding one.
+pub const RUN_PATH_FILES: [&str; 8] = [
     "main.rs",
     "run.rs",
     "run_cache.rs",
+    "verdict.rs",
     "dsi_cache.rs",
     "source.rs",
     "ambient_dsmod.rs",

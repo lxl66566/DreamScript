@@ -14,12 +14,12 @@ use std::{
     process::Command,
 };
 
-use ds_abi::BoundRet;
+use ds_abi::{BoundRet, SlideError};
 
 mod support;
-use ds_mod::{Constant, Function, Hash128, Module, TargetClass, read, write};
+use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass, read, write};
 use ds_vm::{
-    BoundModule, FrameAnswer, LoadError, ModuleRegistry, Value, Vm,
+    BoundModule, FrameAnswer, LoadError, ModuleRegistry, Trap, Value, Vm,
     abi::{
         ConstIdx, FrameLayout, SlotType,
         SlotType::{F64, I64},
@@ -536,5 +536,107 @@ fn a_bytes_answer_boxes_into_the_interpreter_heap() {
         vm.objects().bytes_at(word.id()),
         Ok(&[0x01, 0xff][..]),
         "the callee's buffer reads back as a fresh interpreter bytes object"
+    );
+}
+/// A wide answer rides the call's whole result span: the aggregate's two
+/// field words in declaration order, not one boxed word. A root CALLT hands
+/// the span back whole, so both fields are readable.
+#[test]
+fn a_wide_answer_answers_the_field_pair() {
+    let (bytes, path) = fixture("wide");
+    let (_, names) = bound_of(&bytes, &path);
+    let index = names
+        .iter()
+        .position(|name| name == "ds_greeting")
+        .expect("the fixture exports ds_greeting");
+    let module = call_module(
+        &[I64, I64],
+        vec![Constant::Bound {
+            module: "math".to_owned(),
+            index: u32::try_from(index).expect("the export index fits u32"),
+            ret: BoundRet::Wide,
+        }],
+        true,
+    );
+    let mut vm = vm_over(bound_again(&bytes, &path), &module);
+    let answer = vm.run("app", "main", &[]).expect("the wide answer runs");
+    let [Value::I64(_ptr), Value::I64(len)] = answer.as_slice() else {
+        panic!(
+            "the answer is the envelope's two field words: {:?}",
+            answer.as_slice()
+        );
+    };
+    assert_eq!(*len, 5, "the pair's length rides the answer's second word");
+}
+
+/// A wide answer past the caller's area refuses before the foreign call
+/// runs: a CALL sizes off its own staging area, a tail ride one frame in off
+/// the original caller's overlay words the reused frame's slots alias.
+#[test]
+fn a_wide_answer_past_the_caller_area_refuses_pre_invocation() {
+    let (bytes, path) = fixture("wide-short");
+    let (_, names) = bound_of(&bytes, &path);
+    let index = names
+        .iter()
+        .position(|name| name == "ds_greeting")
+        .expect("the fixture exports ds_greeting");
+    let bound = Constant::Bound {
+        module: "math".to_owned(),
+        index: u32::try_from(index).expect("the export index fits u32"),
+        ret: BoundRet::Wide,
+    };
+    let module = call_module(&[I64], vec![bound.clone()], false);
+    let mut vm = vm_over(bound_again(&bytes, &path), &module);
+    assert_eq!(
+        vm.run("app", "main", &[]),
+        Err(Trap::CallLayout(SlideError::StagingTooSmall {
+            available: 1,
+            needed: 2,
+        })),
+        "the CALL refuses the answer's second word past its one-word area"
+    );
+    // a called frame tail-riding the symbol: the answer lands on the
+    // original caller's overlay words, whose one-word area the span check
+    // refuses before the foreign call runs
+    let leaf = Function::new("leaf", layout(&[I64], 0, 1), vec![bound], vec![
+        Uop::Funcf { frame_slots: 1 },
+        Uop::Callt {
+            callee: k(0),
+            nargs: 0,
+        },
+    ])
+    .expect("valid function");
+    let main = Function::new(
+        "main",
+        layout(&[I64], 0, 1),
+        vec![Constant::FuncRef {
+            key: FuncRefKey::Dep(0),
+            func: 1,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 1 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 0,
+            },
+            Uop::Ret { src: 0 },
+        ],
+    )
+    .expect("valid function");
+    let module = Module::new(
+        "app",
+        TargetClass::Bytecode,
+        Hash128::compute(b"bound wide tail source"),
+    )
+    .with_function(main)
+    .with_function(leaf);
+    let mut vm = vm_over(bound_again(&bytes, &path), &module);
+    assert_eq!(
+        vm.run("app", "main", &[]),
+        Err(Trap::RetSpanTooWide {
+            span: 2,
+            caller_area: 1,
+        }),
+        "the span check refuses the answer past the original caller's area"
     );
 }
