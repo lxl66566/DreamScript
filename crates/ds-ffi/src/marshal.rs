@@ -226,6 +226,12 @@ impl Pair {
         if self.ptr == 0 || self.len > MAX_ANSWER_BYTES {
             return Err(MarshalError::Pair { len: self.len });
         }
+        // A pair whose range wraps the address space cannot describe a
+        // readable buffer; refusing keeps the slice's own contract
+        // (the range must not wrap) ahead of the unsafe construction.
+        if self.ptr.checked_add(self.len).is_none() {
+            return Err(MarshalError::Pair { len: self.len });
+        }
         // SAFETY: the callee's contract answers a pair describing `len`
         // bytes of buffer that stays live at this copy-out, which runs
         // after the callee returned; a callee that answers dead storage
@@ -620,6 +626,19 @@ mod tests {
             crate::MAX_PARAMS,
             "two pairs fill the word envelope exactly"
         );
+    }
+
+    /// A pair whose range wraps the address space refuses before the
+    /// unsafe slice is ever formed.
+    #[test]
+    fn an_address_wrapping_pair_refuses() {
+        let over = super::Pair {
+            ptr: usize::MAX,
+            len: 1,
+        };
+        assert_eq!(over.copy_out(), Err(MarshalError::Pair { len: 1 }));
+        let text = over.text();
+        assert_eq!(text, Err(MarshalError::Pair { len: 1 }));
     }
 
     /// An argument disagreeing with its parameter's encoding refuses

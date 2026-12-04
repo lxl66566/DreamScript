@@ -1023,7 +1023,10 @@ fn match_rank(label: &str, prefix: &str) -> u8 {
         if word_boundary {
             return 1;
         }
-        at = boundary + 1;
+        // A match always begins at a char boundary, so the next scan
+        // starts past the match's first character; a plain `boundary + 1`
+        // would slice a multibyte prefix's character mid-byte and panic.
+        at = boundary + prefix.chars().next().map_or(1, char::len_utf8);
     }
     if label.contains(prefix) { 2 } else { 3 }
 }
@@ -1348,6 +1351,18 @@ mod tests {
         // A position behind no dot names no member position.
         assert_eq!(member_dot(source, 2), None);
         assert_eq!(member_dot("a + b", 5), None);
+    }
+
+    #[test]
+    fn a_multibyte_prefix_ranks_without_slicing_mid_character() {
+        // A multibyte prefix matching inside a label's own multibyte
+        // characters must rank without slicing past the match's first
+        // byte: the label answers the substring rank.
+        assert_eq!(match_rank("αβ", "β"), 2);
+        assert_eq!(match_rank("日本語", "本語"), 2);
+        // A word-boundary-shaped match still answers the boundary rank
+        // when the boundary itself is spelled in bytes the scan reads.
+        assert_eq!(match_rank("my_β", "β"), 1);
     }
 
     #[test]
