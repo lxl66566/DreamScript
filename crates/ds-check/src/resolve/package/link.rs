@@ -76,11 +76,19 @@ impl Package {
                                 .or_default()
                                 .linked
                                 .push(imp.span);
-                            // the shared tag mapping's rows collect here:
-                            // the lowering seeds its table with them, so
-                            // duplicate rows (two imports of one package)
-                            // ride twice and the seed stays idempotent
-                            self.linked_tags.extend(member_surface.tags.iter().cloned());
+                            // the shared tag mapping's rows collect
+                            // here, each beside the import declaration
+                            // whose member served it (a refusing row
+                            // answers at its own import): the lowering
+                            // seeds its table with them, so duplicate
+                            // rows (two imports of one package) ride
+                            // twice and the seed stays idempotent
+                            self.linked_tags.extend(
+                                member_surface
+                                    .tags
+                                    .iter()
+                                    .map(|row| (row.clone(), imp.span)),
+                            );
                             // the generic bodies' template rows collect
                             // keyed by the def each selection registered:
                             // the replay seeds the plan's generics under

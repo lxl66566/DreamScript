@@ -2743,3 +2743,57 @@ fn a_zero_case_enum_s_name_solves_to_its_type() {
         ["DS2001 `function body` has type `int`, not contained in `never`"]
     );
 }
+
+/// Checks a member source beside a first file that already declares the
+/// prelude's atoms, answering the diagnostics whole (message, notes,
+/// labels) — the two-file shape the shadowing tags mint under.
+fn check_two_files(first: &str, second: &str) -> Vec<ds_diag::Diagnostic> {
+    let mut files = Files::new();
+    let one = files.add_source("first.ds", first);
+    let two = files.add_source("second.ds", second);
+    let ast_one = parse(&files, one).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    let ast_two = parse(&files, two).unwrap_or_else(|diags| panic!("should parse: {diags:?}"));
+    type_check(&files, &[ast_one, ast_two]).diags
+}
+
+#[test]
+fn a_shadowing_tag_renders_both_declarations() {
+    // A second file's `tag bool` mints its own atom under the spelling
+    // the first file's declaration already owns, so a mismatch between
+    // the two renders both sides by the same label. The message keeps
+    // its shape; the disambiguation points at each side's own
+    // declaration and notes the shared spelling.
+    let second = concat!(
+        "tag bool\n",
+        "fn main() -> () {\n",
+        "  const c: bool = none\n",
+        "  if c { }\n",
+        "}\n",
+    );
+    let diags = check_two_files("tag bool\n", second);
+    let texts: Vec<String> = diags
+        .iter()
+        .map(|d| format!("{} {}", d.code.as_str(), d.message))
+        .collect();
+    assert_eq!(texts, [
+        "DS2001 `annotated binding` has type `none`, not contained in `bool`",
+        "DS2001 condition has type `bool`, expected `bool`",
+    ]);
+    let condition = &diags[1];
+    assert_eq!(condition.notes, ["two declarations share the `bool` \
+                                  spelling; the labels point at each \
+                                  side's own"]);
+    let labels: Vec<&str> = condition
+        .labels
+        .iter()
+        .map(|label| label.label.as_str())
+        .collect();
+    assert_eq!(labels, [
+        "not a boolean",
+        "the expected `bool`'s declaration",
+        "this `bool`'s declaration",
+    ]);
+    // The two declarations are the two files' own.
+    assert_eq!(condition.labels[1].span.file.as_u32(), 0);
+    assert_eq!(condition.labels[2].span.file.as_u32(), 1);
+}

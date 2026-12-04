@@ -96,13 +96,15 @@ pub struct Package {
     /// bound name.
     pub(super) reexports: Vec<(DefId, String, Span)>,
     /// The linked modules' tag-table rows the link pass collected (the
-    /// shared tag mapping): a union-typed word crossing a module
+    /// shared tag mapping), each beside the import declaration whose
+    /// member served it: a union-typed word crossing a module
     /// boundary carries the producing module's tag ids as immediates,
     /// so the consuming compile's lowering seeds its own table with
     /// these rows — identity from the linked module's artifact, never a
-    /// positional guess. Duplicate rows (two imports of one package)
-    /// ride twice; the seed is idempotent per name and id.
-    pub(super) linked_tags: Vec<ds_mod::MemberTag>,
+    /// positional guess. A row that refuses to join answers at its own
+    /// import. Duplicate rows (two imports of one package) ride twice;
+    /// the seed is idempotent per name and id.
+    pub(super) linked_tags: Vec<(ds_mod::MemberTag, Span)>,
     /// The linked members' trait-impl facts the link pass collected: the
     /// owner-keyed member links a consuming trait call site
     /// dispatches through, deduplicated per linked impl — two imports

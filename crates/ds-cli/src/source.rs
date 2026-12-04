@@ -1338,13 +1338,19 @@ fn reject(files: &Files, diags: &[Diagnostic], summary: &str) -> anyhow::Error {
 /// One lowering failure's diagnostic: a spanned construct renders under
 /// [`ErrorCode::LowerUnsupported`], a replay refusal under its own
 /// registered code pointing at the import declaration that pulled the
-/// body in; the package-level errors render one line and have none.
+/// body in, a linked tag row's refusal under its own code pointing at
+/// the import that served the row; the package-level errors render one
+/// line and have none.
 pub(crate) fn lower_diagnostic(error: &LowerError) -> Option<Diagnostic> {
+    let label = match error {
+        LowerError::LinkedTagRow { .. } => "the import serving this row",
+        _ => "the import replaying this body",
+    };
     match (error.code(), error.span()) {
         (Some(code), at) => {
             let diagnostic = Diagnostic::error(code, error.to_string());
             Some(match at {
-                Some(span) => diagnostic.with_primary(span, "the import replaying this body"),
+                Some(span) => diagnostic.with_primary(span, label),
                 None => diagnostic,
             })
         },
@@ -2120,5 +2126,26 @@ mod tests {
                 content_hash: ds_mod::Hash128::ZERO,
             },
         ]);
+    }
+
+    /// The linked tag-row refusal renders its own registered code
+    /// pointing at the import declaration that served the row — the
+    /// same spanned shape the replay refusals carry, over its own
+    /// label instead of theirs.
+    #[test]
+    fn a_linked_tag_row_refusal_answers_at_its_import() {
+        let import = ds_diag::Span::new(ds_diag::FileId::new(0), 3, 9);
+        let error = ds_lower::LowerError::LinkedTagRow {
+            name: "tone".to_owned(),
+            id: 5,
+            reason: "`quiet` already owns the id".to_owned(),
+            import,
+        };
+        let diagnostic = super::lower_diagnostic(&error).expect("the refusal renders");
+        assert_eq!(diagnostic.code, ds_diag::ErrorCode::LinkedTagRowRefused);
+        assert_eq!(diagnostic.labels, [ds_diag::LabeledSpan::primary(
+            import,
+            "the import serving this row"
+        )]);
     }
 }

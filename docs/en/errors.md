@@ -67,7 +67,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2031` | A `comptime` parameter outside the round-one shape: every parameter comptime and `type`-annotated, on a free fn (the message names the broken clause). |
 | `DS2032` | A type name used as a value, or a reflection builtin called, outside a comptime evaluation context. |
 | `DS2033` | A world-touching call inside a comptime function: the evaluation's fence refuses it as a compile error. |
-| `DS2034` | The comptime evaluator's honest refusals: an argument shape it does not stage, a result it cannot embed, or a trap the fenced run raised. |
+| `DS2034` | The comptime evaluator's honest refusals: an argument shape it does not stage, a result it cannot embed, a trap the fenced run raised, or a call reaching a bodiless `fn` signature with no collected body to drive. |
 | `DS2035` | A pooled fork-join child's body reaches a sibling-addressing fiber control native. |
 | `DS2036` | A pooled fork-join child's body reaches the world surface. |
 | `DS2037` | The comptime fence's callee admission refuses a runtime callee: an impure effect row, a generic body's evidence seam, or a member call with no planned body. |
@@ -142,3 +142,4 @@ The tutorial's [Modules and script mode](tutorial.md#modules-and-script-mode) se
 | `DS4026` | A linked generic body carries a comptime per-instance expansion: the bundle's instance-keyed rows address the producer's own instances, which this compile never walks, so the replay refuses the body instead of lowering an expansion whose facts never exist here. |
 | `DS4027` | A linked generic body's records bundle names an atom — a type, one of the producer's minted variables — this compile's universe cannot resolve. The message names the linked generic and the refused name. |
 | `DS4028` | An import selects a linked definition whose mint never completes: a selected type whose structural fact names a word this compile's universe cannot resolve, or a selected fn whose signature names such a type — the def binds no shape, so the selection refuses at its own import row. |
+| `DS4029` | A linked module's tag-table row cannot join this compile's own table: two linked modules disagreeing on one id (their code immediates frozen in their artifacts), or a row reaching the platform's reserved range. The message names the row and the import that served it. |

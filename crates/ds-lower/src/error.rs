@@ -126,13 +126,16 @@ pub enum LowerError {
         id: u8,
         /// Why the row refuses.
         reason: String,
+        /// The import declaration whose member served the row.
+        import: Span,
     },
 }
 
 impl LowerError {
     /// The refusal's registered code when it names a typed door of the
-    /// replay seam; `None` for every package-level condition that
-    /// renders one line without a code.
+    /// link seam (a replay refusal, a linked tag row); `None` for every
+    /// other package-level condition that renders one line without a
+    /// code.
     #[must_use]
     pub fn code(&self) -> Option<ds_diag::ErrorCode> {
         match self {
@@ -143,20 +146,22 @@ impl LowerError {
                 Some(ds_diag::ErrorCode::ReplayComptimeExpansion)
             },
             Self::ReplayAtomUnresolved { .. } => Some(ds_diag::ErrorCode::ReplayAtomUnresolved),
+            Self::LinkedTagRow { .. } => Some(ds_diag::ErrorCode::LinkedTagRowRefused),
             _ => None,
         }
     }
 
     /// The span the diagnostic points at: the offending node's for a
-    /// spanned construct, the import declaration a replay refusal answers
-    /// to; `None` for the package-level errors.
+    /// spanned construct, the import declaration a replay or tag-row
+    /// refusal answers to; `None` for the package-level errors.
     #[must_use]
     pub fn span(&self) -> Option<Span> {
         match self {
             Self::Unsupported { span, .. } | Self::ForeignBind { span, .. } => Some(*span),
             Self::ReplayDeclarationUnbound { import, .. }
             | Self::ReplayComptimeExpansion { import, .. }
-            | Self::ReplayAtomUnresolved { import, .. } => Some(*import),
+            | Self::ReplayAtomUnresolved { import, .. }
+            | Self::LinkedTagRow { import, .. } => Some(*import),
             _ => None,
         }
     }

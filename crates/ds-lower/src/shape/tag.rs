@@ -133,7 +133,8 @@ impl Shapes<'_> {
     }
 
     /// Seeds the tag table from the linked modules' rows (the shared tag
-    /// mapping): a union-typed word crossing a module boundary carries
+    /// mapping), each row beside the import declaration whose member
+    /// served it: a union-typed word crossing a module boundary carries
     /// the producing module's tag ids as immediates, so this compile's
     /// own table reserves each row's id for the atom the linked facts
     /// mint under the same name before any body lowers here — and the
@@ -149,18 +150,23 @@ impl Shapes<'_> {
     /// refused at the walk), and a name resolving to nothing here (the
     /// producer's private atoms) crosses the same way never. Rows may
     /// repeat (two imports of one package); an exact repeat is a no-op.
-    /// A row whose id another name already owns refuses: two linked
+    /// A row whose id another name already owns refuses — a refusal
+    /// that answers at its own import — naming the row: two linked
     /// packages disagreeing on one id is a cross-wire no remap can fix
     /// (their code immediates are frozen in their artifacts), the
     /// shared mapping tier's own refusal.
-    pub(crate) fn seed_linked(&mut self, rows: &[ds_mod::MemberTag]) -> Result<(), LowerError> {
-        for row in rows {
+    pub(crate) fn seed_linked(
+        &mut self,
+        rows: &[(ds_mod::MemberTag, ds_diag::Span)],
+    ) -> Result<(), LowerError> {
+        for (row, import) in rows {
             let name = &row.name;
             let id = row.id;
             let refuse = |reason: String| LowerError::LinkedTagRow {
                 name: name.clone(),
                 id,
                 reason,
+                import: *import,
             };
             if id >= FIRST_RESERVED_TAG {
                 return Err(refuse(
@@ -275,14 +281,18 @@ mod tests {
     /// linked names claiming one id refuse with the row named.
     #[test]
     fn linked_tag_rows_seed_key_mints_and_refuse_crossed_ids() {
-        /// One linked row: the label under the producer's own declaring
-        /// declaration name (the test's spellings share both).
-        fn row(label: &str, id: u8) -> ds_mod::MemberTag {
-            ds_mod::MemberTag {
-                decl: label.to_owned(),
-                name: label.to_owned(),
-                id,
-            }
+        /// One linked row beside the import declaration that served it:
+        /// the label under the producer's own declaring declaration name
+        /// (the test's spellings share both).
+        fn row(label: &str, id: u8, at: ds_diag::Span) -> (ds_mod::MemberTag, ds_diag::Span) {
+            (
+                ds_mod::MemberTag {
+                    decl: label.to_owned(),
+                    name: label.to_owned(),
+                    id,
+                },
+                at,
+            )
         }
         let mut files = Files::new();
         let source = concat!(
@@ -415,11 +425,11 @@ mod tests {
         let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
         shapes
             .seed_linked(&[
-                row("quiet", 5),
-                row("loud", 6),
-                row("quiet", 5),
-                row("local", 3),
-                row("private", 4),
+                row("quiet", 5, at),
+                row("loud", 6, at),
+                row("quiet", 5, at),
+                row("local", 3, at),
+                row("private", 4, at),
             ])
             .expect("the rows seed");
         assert_eq!(shapes.tag_id(atom_of("quiet")), Ok(5));
@@ -438,15 +448,17 @@ mod tests {
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut crossed = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
         crossed
-            .seed_linked(&[row("quiet", 5)])
+            .seed_linked(&[row("quiet", 5, at)])
             .expect("the first row seeds");
         let err = crossed
-            .seed_linked(&[row("loud", 5)])
+            .seed_linked(&[row("loud", 5, at)])
             .expect_err("two linked mints cannot share one id");
         assert!(
             err.to_string().contains("loud") && err.to_string().contains("quiet"),
             "the refusal names the row and the holder: {err}"
         );
+        assert_eq!(err.code(), Some(ds_diag::ErrorCode::LinkedTagRowRefused));
+        assert_eq!(err.span(), Some(at));
 
         // a row reaching the reserved range refuses
         let empty_apply = FxHashMap::default();
@@ -455,12 +467,13 @@ mod tests {
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut reserved = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
         let err = reserved
-            .seed_linked(&[row("quiet", FIRST_RESERVED_TAG)])
+            .seed_linked(&[row("quiet", FIRST_RESERVED_TAG, at)])
             .expect_err("the reserved range is closed");
         assert!(
             err.to_string().contains("reserved"),
             "the refusal names the range: {err}"
         );
+        assert_eq!(err.span(), Some(at));
     }
 
     /// The reserved package's ambient-shared rows validate the one
@@ -472,14 +485,18 @@ mod tests {
     /// ambient's own mint already holds differently refuses loud.
     #[test]
     fn the_shared_rows_validate_the_ambient_mint() {
-        /// One linked row: the label under the producer's own declaring
-        /// declaration name (the test's spellings share both).
-        fn row(label: &str, id: u8) -> ds_mod::MemberTag {
-            ds_mod::MemberTag {
-                decl: label.to_owned(),
-                name: label.to_owned(),
-                id,
-            }
+        /// One linked row beside the import declaration that served it:
+        /// the label under the producer's own declaring declaration name
+        /// (the test's spellings share both).
+        fn row(label: &str, id: u8, at: ds_diag::Span) -> (ds_mod::MemberTag, ds_diag::Span) {
+            (
+                ds_mod::MemberTag {
+                    decl: label.to_owned(),
+                    name: label.to_owned(),
+                    id,
+                },
+                at,
+            )
         }
         let mut files = Files::new();
         let source = concat!(
@@ -627,10 +644,10 @@ mod tests {
             crate::types::Types::new(&analyzed.decls.universe, &empty_apply, &empty_enum_apply);
         let mut shapes = Shapes::new(&analyzed, &types, std::collections::HashSet::new());
         shapes
-            .seed_linked(&[row("quiet", 4), row("loud", 5)])
+            .seed_linked(&[row("quiet", 4, at), row("loud", 5, at)])
             .expect("the shared rows seed");
         shapes
-            .seed_linked(&[row("quiet", 4), row("loud", 5)])
+            .seed_linked(&[row("quiet", 4, at), row("loud", 5, at)])
             .expect("the exact repeat is a no-op");
         assert_eq!(shapes.tag_id(quiet), Ok(4));
         assert_eq!(shapes.tag_id(loud), Ok(5));
@@ -643,7 +660,7 @@ mod tests {
         assert_eq!(keyed.tag_id(quiet), Ok(0));
         assert_eq!(keyed.tag_id(loud), Ok(1));
         let err = keyed
-            .seed_linked(&[row("quiet", 5)])
+            .seed_linked(&[row("quiet", 5, at)])
             .expect_err("the ambient's own mint cannot re-key");
         assert!(
             err.to_string().contains("quiet") && err.to_string().contains("holds id 0"),

@@ -20,12 +20,13 @@ impl Package {
     }
 
     /// The linked modules' tag-table rows the link pass collected (the
-    /// shared tag mapping): the lowering seeds its own table with them
+    /// shared tag mapping), each beside the import declaration whose
+    /// member served it: the lowering seeds its own table with them
     /// before any body mints, so a union-typed word crossing a module
     /// boundary carries ids both modules agree on. Each row carries the
     /// producing declaration's name beside the label.
     #[must_use]
-    pub fn linked_tag_rows(&self) -> &[ds_mod::MemberTag] {
+    pub fn linked_tag_rows(&self) -> &[(ds_mod::MemberTag, Span)] {
         &self.linked_tags
     }
 
