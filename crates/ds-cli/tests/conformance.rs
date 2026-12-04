@@ -290,13 +290,25 @@ fn the_json_width_vocabulary_round_trips_both_derive_families() {
 fn the_arena_surface_builds_traverses_and_reuses() {
     // the handle table: the walk over the rows the inserts seeded
     // answers two hops, the at answers reading as counted values (a
-    // mutating native on the shared-count answer landing on its copy,
-    // cyclic building dead for reference elements until the read-side
-    // aliasing round), the removal retires the slot the reuse reanswers
-    // under the bumped generation, the handle crosses calls as a plain
-    // int word, and the dangling probe stays uncalled — its trap is the
-    // ds-cli arena_face suite's pin
-    run_golden("arena_surface.ds", "walk 2\nreuse 0\ncrossed 7\n");
+    // mutating native on the shared-count answer landing on its copy),
+    // the removal retires the slot the reuse reanswers under the bumped
+    // generation, the handle crosses calls as a plain int word, the
+    // checked reference mints over a live handle and its copy reads and
+    // compares equal, and the dangling probe stays uncalled — its trap
+    // is the ds-cli arena_face suite's pin
+    run_golden("arena_surface.ds", "walk 2\nreuse 0\ncrossed 7\nref 0\n");
+}
+
+#[test]
+fn the_channel_payload_doors_fire_once_at_the_ending_death() {
+    // a delivered element's claim transfers to the receiving binding and
+    // fires at its death, a never-delivered buffered element fires at the
+    // channel's death (the send being the handle's last use), and the
+    // guarded union's error arm releases silently — no extra line prints
+    run_golden(
+        "chan_surface.ds",
+        "got 1\nheld 1 gone\nheld 2 gone\nsent\nerror\n",
+    );
 }
 
 #[test]
@@ -319,6 +331,20 @@ fn the_tagless_application_crosses_every_position_and_compares() {
     run_golden(
         "tagless_application.ds",
         "field 6\nreturn 4\ntuple 15\nunion 9 0\nequality true\n",
+    );
+}
+
+#[test]
+fn the_generic_application_surface_mints_its_cases_per_position() {
+    // a multi-case generic enum application per position: the payloaded
+    // case's named-field construction, the generic fn instantiating over
+    // each applied shape, the application as one member of a wider union
+    // (its tag tested before the case's, the struct payload read), the
+    // nested application as a payload, the unit arm, and the qualified
+    // case spellings constructing and discriminating
+    run_golden(
+        "generic_application_surface.ds",
+        "size 1 0 1\nwide 7 0 1 2\nnested 20 0\nnamed 5 0 11\n",
     );
 }
 
@@ -555,7 +581,9 @@ fn the_box_surface_moves_stores_and_walks_the_recursive_chain() {
     run_golden(
         "box_surface.ds",
         "held 3\ncopied 3 3\nset 41\nsplit 82\ntotal 6\nboxed negative input\nunbox 11\nkept 5 \
-         still 5\neq true true\nshow box(s) wrapshow { n: 3, b: box(4) }\nchain 7 dies\n",
+         still 5\neq true true\nshow box(s) wrapshow { n: 3, b: box(4) }\nres 1 \
+         gone\nreplaced\nres 2 gone\nclaim 0\ntaken 3\nres 3 gone\ntake 0\nguarded\nres 4 \
+         gone\nguard 0\nchain 7 dies\n",
     );
 }
 

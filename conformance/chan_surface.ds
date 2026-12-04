@@ -1,0 +1,52 @@
+// source: the channel payload round (item 80, the deinit-carrying payload), the failure taxonomy's qualified spellings
+// purpose: the bounded channel's deinit-carrying payload doors: a delivered element's claim transfers to the receiving binding and fires at its death, a never-delivered buffered element fires at the channel's death (the send is the handle's last use), and the same channel over a guarded union releases the error arm silently; the parked and deadline twins stay in the ds-cli chan and ds-lower chan_e2e suites
+// items:
+// held: stage: run
+// outcome: stage: run
+// delivered: stage: run
+// never-delivered: stage: run
+// error-arm: stage: run
+// main: stage: run
+
+struct held: ~Copyable {
+  id: int
+  deinit { println("held ${self.id} gone") }
+}
+
+type outcome = held | io_err
+
+// delivery adopts the receiver's registration: the claim fires at the
+// received binding's death
+fn delivered() -> int {
+  const ch = chan[held](2)
+  ch.send(held { id: 1 })
+  const got = ch.recv()
+  println("got ${got.id}")
+  0
+}
+
+// the buffered element the channel never delivers fires at the channel's
+// own death door, which runs at the send's flush
+fn never_delivered() -> int {
+  const ch = chan[held](1)
+  ch.send(held { id: 2 })
+  println("sent")
+  0
+}
+
+// the error arm of the same channel type stages no hook fact, so the
+// never-delivered element releases silently
+fn error_arm() -> int {
+  const ch = chan[outcome](1)
+  const e: outcome = io_err::not_found(path: "gone")
+  ch.send(e)
+  println("error")
+  0
+}
+
+fn main() -> int {
+  delivered()
+  never_delivered()
+  error_arm()
+  0
+}

@@ -1492,6 +1492,29 @@ fn tag_resolution_items_check_with_the_directed_refusals() {
         .map(|(_, _, d)| d)
         .unwrap();
     assert_eq!(ambiguous.labels.len(), 3, "the use plus both declarations");
+    // the redeclaration refusals are two-span pairs: the first definition
+    // then the redefinition, whichever declaration order the file writes
+    for id in ["timeout", "refused"] {
+        let diag = rejects
+            .iter()
+            .find(|(rid, ..)| *rid == id)
+            .map(|(_, _, d)| d)
+            .unwrap_or_else(|| panic!("missing reject item {id}"));
+        assert_eq!(diag.code.as_str(), "DS2005", "{id}: the redeclaration");
+        assert_eq!(
+            diag.labels.len(),
+            2,
+            "{id}: the first declaration and the redefinition"
+        );
+        assert!(
+            diag.labels[0].label.contains("first defined"),
+            "{id}: the primary label names the first declaration"
+        );
+        assert!(
+            diag.labels[1].label.contains("redefined"),
+            "{id}: the secondary label names the redefinition"
+        );
+    }
 }
 
 /// The corpus header discipline over every conformance file, not only

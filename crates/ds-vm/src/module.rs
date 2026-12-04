@@ -1551,4 +1551,48 @@ mod tests {
         .expect("valid module");
         assert_eq!(version.function("sum_to").map(|f| f.pool.len()), Some(2));
     }
+
+    /// The run-entry hint is a hint: a foreign-keyed or previous-generation
+    /// entry costs one full slot walk, never an answer. Its key is the
+    /// (module, function, install generation) triple, so neither a foreign
+    /// name nor a stale stamp can serve the entry it holds.
+    #[test]
+    fn a_stale_or_foreign_entry_hint_costs_a_miss() {
+        let mut reg = ModuleRegistry::new();
+        let version = reg.install(
+            ModuleVersion::new("m", vec![empty_def("a"), empty_def("b")]).expect("valid module"),
+        );
+        let other = reg.install(ModuleVersion::new("other", vec![empty_def("a")]).expect("valid"));
+        let b = reg.resolve("m", "b").expect("the entry resolves");
+        assert_eq!(b, (version, 1), "b sits at table index 1");
+        let stamp = reg.generation();
+
+        // a foreign name's entry at the current generation
+        *reg.entry.borrow_mut() = Some(ResolvedEntry {
+            module: "other".into(),
+            func: "a".into(),
+            stamp,
+            version: other,
+            func_id: 0,
+        });
+        assert_eq!(
+            reg.resolve("m", "b"),
+            Some(b),
+            "a foreign key is a miss, never another entry's answer"
+        );
+
+        // a correctly keyed entry the current install never issued a stamp for
+        *reg.entry.borrow_mut() = Some(ResolvedEntry {
+            module: "m".into(),
+            func: "b".into(),
+            stamp: stamp.wrapping_sub(1),
+            version: other,
+            func_id: 0,
+        });
+        assert_eq!(
+            reg.resolve("m", "b"),
+            Some(b),
+            "a stale generation is a miss, never the retired slot's answer"
+        );
+    }
 }

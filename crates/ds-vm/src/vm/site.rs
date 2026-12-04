@@ -909,3 +909,448 @@ impl Vm {
         Ok(id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ds_abi::{Inst, Uop};
+
+    use super::*;
+    use crate::program::{FunctionDef, assemble};
+
+    fn k(idx: u16) -> ConstIdx {
+        ConstIdx(idx)
+    }
+
+    fn def(
+        name: &str,
+        slots: &[SlotType],
+        params: usize,
+        args: usize,
+        pool: Vec<Const>,
+        body: &[Inst],
+    ) -> FunctionDef {
+        FunctionDef {
+            name: name.into(),
+            layout: FrameLayout::new(slots.to_vec(), params, args).expect("valid fixture layout"),
+            pool,
+            code: assemble(body).expect("fixture body encodes"),
+        }
+    }
+
+    /// `scaled(n) = n * scale`: the CALL/CALLT/CALLS target the fixture
+    /// installs twice under different names, so a banked entry naming the
+    /// wrong one answers a different number.
+    fn scaled(name: &str, scale: i64) -> ModuleVersion {
+        ModuleVersion::new(name, vec![def(
+            "scaled",
+            &[SlotType::I64, SlotType::I64],
+            1,
+            0,
+            vec![Const::I64(scale)],
+            &[
+                Uop::Funcf { frame_slots: 2 }.into(),
+                Uop::Kimm { dst: 1, kidx: k(0) }.into(),
+                Uop::MulI64 {
+                    dst: 0,
+                    lhs: 0,
+                    rhs: 1,
+                }
+                .into(),
+                Uop::Ret { src: 0 }.into(),
+            ],
+        )])
+        .expect("valid scaled module")
+    }
+
+    /// The generic dispatch target: `body(n, evidence) = n`, the two-parameter
+    /// shape a CALLG site slides its argument and evidence word into.
+    fn gimpl() -> ModuleVersion {
+        ModuleVersion::new("gimpl", vec![def(
+            "body",
+            &[SlotType::I64, SlotType::I64],
+            2,
+            0,
+            Vec::new(),
+            &[
+                Uop::Funcf { frame_slots: 2 }.into(),
+                Uop::Ret { src: 0 }.into(),
+            ],
+        )])
+        .expect("valid gimpl module")
+    }
+
+    /// One `app` entry per resolution seam the tier-1 banks serve: CALL, the
+    /// native shape, CALLT, CALLS, the generic dispatch site, and KSTR. They
+    /// answer 42, 21, and true off the `lib` scale of 2, the width bridge's
+    /// pass-through, and a repeated pool constant. The call sites sit at
+    /// distinct pcs because the bank is direct-mapped on the pc: two sites
+    /// sharing one would evict each other instead of each pinning its own
+    /// resolution; the padding copies write a dead local.
+    fn app() -> ModuleVersion {
+        let scaled_call = |name: &str, pads: usize, tail: bool| {
+            let mut body = vec![Inst::from(Uop::Funcf { frame_slots: 3 })];
+            for _ in 0..pads {
+                body.push(Inst::from(Uop::Mov { dst: 1, src: 0 }));
+            }
+            body.push(Inst::from(Uop::Mov { dst: 2, src: 0 }));
+            body.push(Inst::from(if tail {
+                Uop::Callt {
+                    callee: k(0),
+                    nargs: 1,
+                }
+            } else {
+                Uop::Call {
+                    callee: k(0),
+                    nargs: 1,
+                }
+            }));
+            body.push(Inst::from(Uop::Ret { src: 2 }));
+            def(
+                name,
+                &[SlotType::I64, SlotType::I64, SlotType::I64],
+                1,
+                1,
+                vec![Const::FuncRef(ConstFuncRef::Named {
+                    module: "lib".into(),
+                    func: 0,
+                })],
+                &body,
+            )
+        };
+        ModuleVersion::new("app", vec![
+            scaled_call("direct", 0, false),
+            scaled_call("tail", 1, true),
+            def(
+                "native",
+                &[SlotType::I64, SlotType::I64, SlotType::I64],
+                1,
+                1,
+                vec![Const::FuncRef(ConstFuncRef::Named {
+                    module: "builtin".into(),
+                    func: crate::native::BUILTIN_INT_OF_U32,
+                })],
+                &[
+                    Uop::Funcf { frame_slots: 3 }.into(),
+                    Uop::Mov { dst: 1, src: 0 }.into(),
+                    Uop::Mov { dst: 1, src: 0 }.into(),
+                    Uop::Mov { dst: 2, src: 0 }.into(),
+                    Uop::Call {
+                        callee: k(0),
+                        nargs: 1,
+                    }
+                    .into(),
+                    Uop::Ret { src: 2 }.into(),
+                ],
+            ),
+            def(
+                "word",
+                &[SlotType::Fn, SlotType::Fn, SlotType::I64],
+                1,
+                1,
+                vec![Const::I64(21)],
+                &[
+                    Uop::Funcf { frame_slots: 3 }.into(),
+                    Uop::Mov { dst: 1, src: 0 }.into(),
+                    Uop::Mov { dst: 1, src: 0 }.into(),
+                    Uop::Mov { dst: 1, src: 0 }.into(),
+                    Uop::Kimm { dst: 2, kidx: k(0) }.into(),
+                    Uop::Calls {
+                        callee_slot: 1,
+                        nargs: 1,
+                    }
+                    .into(),
+                    Uop::Ret { src: 2 }.into(),
+                ],
+            ),
+            def(
+                "dispatch",
+                &[
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                    SlotType::I64,
+                ],
+                1,
+                3,
+                vec![
+                    Const::I64(42),
+                    Const::I64(7),
+                    Const::FuncRef(ConstFuncRef::Named {
+                        module: "gimpl".into(),
+                        func: 0,
+                    }),
+                ],
+                &[
+                    Uop::Funcf { frame_slots: 5 }.into(),
+                    Uop::Mov { dst: 1, src: 0 }.into(),
+                    Uop::Mov { dst: 1, src: 0 }.into(),
+                    Uop::Mov { dst: 2, src: 0 }.into(),
+                    Uop::Kimm { dst: 3, kidx: k(0) }.into(),
+                    Uop::Kimm { dst: 4, kidx: k(1) }.into(),
+                    Uop::Callg {
+                        callee: k(2),
+                        nargs: 1,
+                    }
+                    .into(),
+                    Uop::Ret { src: 2 }.into(),
+                ],
+            ),
+            def(
+                "kstr",
+                &[SlotType::Bool, SlotType::Ref, SlotType::Ref],
+                0,
+                0,
+                vec![Const::Str("dispatch-cache".into())],
+                &[
+                    Uop::Funcf { frame_slots: 3 }.into(),
+                    Uop::Kstr { dst: 1, kidx: k(0) }.into(),
+                    Uop::Kstr { dst: 2, kidx: k(0) }.into(),
+                    Uop::EqStr {
+                        dst: 0,
+                        lhs: 1,
+                        rhs: 2,
+                    }
+                    .into(),
+                    RcOp::Dec { src: 1 }.into(),
+                    RcOp::Dec { src: 2 }.into(),
+                    Uop::Ret { src: 0 }.into(),
+                ],
+            ),
+        ])
+        .expect("valid app module")
+    }
+
+    fn registry() -> ModuleRegistry {
+        let mut reg = ModuleRegistry::new();
+        reg.install(scaled("lib", 2));
+        reg.install(scaled("rival", 100));
+        reg.install(gimpl());
+        reg.install(app());
+        reg
+    }
+
+    /// Every banked seam's answer over the fixture set, in fixture order:
+    /// CALL, the native shape, CALLT, CALLS, the generic dispatch, KSTR's
+    /// within-run reuse, and the hosted-call reentry memo.
+    fn answers(vm: &mut Vm) -> Vec<Result<FrameAnswer, Trap>> {
+        let word = Value::Fn(FuncRef::new(
+            vm.registry().module_id("lib").expect("installed"),
+            0,
+        ));
+        vec![
+            vm.run("app", "direct", &[Value::I64(21)]),
+            vm.run("app", "native", &[Value::I64(21)]),
+            vm.run("app", "tail", &[Value::I64(21)]),
+            vm.run("app", "word", &[word]),
+            vm.run("app", "dispatch", &[Value::I64(21)]),
+            vm.run("app", "kstr", &[]),
+            vm.call_hosted(word, &[Value::I64(21)]),
+        ]
+    }
+
+    /// Empties every bank the dispatch path probes.
+    fn clear_banks(vm: &mut Vm) {
+        vm.call_cache.fill(None);
+        vm.word_cache.fill(None);
+        vm.reentry = None;
+    }
+
+    /// Stamps every filled entry with a generation no install issued and
+    /// points it at `rival`: the keys stay right, so only the stamp check
+    /// stands between the entry and its wrong target — the shape an install
+    /// that swapped the resolved body leaves behind.
+    fn stale_banks(vm: &mut Vm) {
+        let stale = vm.registry.generation().wrapping_sub(1);
+        let rival = vm.registry.slots("rival").expect("installed").current_idx();
+        let refused = SiteFacts::Refused(SlideError::LengthMismatch {
+            src_len: 1,
+            dst_len: 2,
+        });
+        for entry in vm.call_cache.iter_mut().flatten() {
+            entry.stamp = stale;
+            entry.callee = CachedCallee::Uop {
+                version: rival,
+                func: 0,
+                facts: refused.clone(),
+            };
+        }
+        for entry in vm.word_cache.iter_mut().flatten() {
+            entry.stamp = stale;
+            entry.version = rival;
+            entry.func = 0;
+        }
+        if let Some(memo) = vm.reentry.as_mut() {
+            memo.stamp = stale;
+            memo.version = rival;
+            memo.func = 0;
+        }
+    }
+
+    /// Plants a conflicting entry in every slot of each bank: the keys name
+    /// no dispatch site, and the targets are real (`rival`'s body, or a
+    /// refused layout pair), so an entry served on a key mismatch answers a
+    /// visible wrong word instead of the fixture's own.
+    fn poison_banks(vm: &mut Vm) {
+        let stamp = vm.registry.generation();
+        let rival = vm.registry.slots("rival").expect("installed").current_idx();
+        let refused = SiteFacts::Refused(SlideError::LengthMismatch {
+            src_len: 1,
+            dst_len: 2,
+        });
+        for slot in &mut vm.call_cache {
+            *slot = Some(CallSite {
+                caller: usize::MAX,
+                pc: u32::MAX,
+                stamp,
+                callee: CachedCallee::Uop {
+                    version: rival,
+                    func: 0,
+                    facts: refused.clone(),
+                },
+            });
+        }
+        for slot in &mut vm.word_cache {
+            *slot = Some(WordCallee {
+                funcref: FuncRef::new(u32::MAX, u32::MAX),
+                owner: None,
+                nargs: u8::MAX,
+                stamp,
+                version: rival,
+                func: 0,
+            });
+        }
+        vm.reentry = Some(HostedReentry {
+            funcref: FuncRef::new(u32::MAX, u32::MAX),
+            owner: None,
+            nargs: u8::MAX,
+            stamp,
+            version: rival,
+            func: 0,
+        });
+    }
+
+    /// The tier-1 banks are hints: a cleared, stale-stamped, or foreign-keyed
+    /// entry costs one full resolution, never a served answer. The fixture
+    /// set covers every seam a bank holds across drives (CALL, the native
+    /// shape, CALLT, CALLS, the generic dispatch site, the hosted reentry
+    /// memo); a KSTR row dies with its fiber, so its key
+    /// discipline is pinned beside its own table.
+    #[test]
+    fn cleared_stale_and_foreign_entries_only_cost_a_miss() {
+        let mut vm = Vm::new(registry());
+        let cold = answers(&mut vm);
+        assert_eq!(
+            cold,
+            vec![
+                Ok(FrameAnswer::one(Value::I64(42))),
+                Ok(FrameAnswer::one(Value::I64(21))),
+                Ok(FrameAnswer::one(Value::I64(42))),
+                Ok(FrameAnswer::one(Value::I64(42))),
+                Ok(FrameAnswer::one(Value::I64(21))),
+                Ok(FrameAnswer::one(Value::Bool(true))),
+                Ok(FrameAnswer::one(Value::I64(42))),
+            ],
+            "the fixture set answers through the full resolution path"
+        );
+        // the cold run must have filled every bank, or the legs below prove
+        // nothing about it
+        assert!(
+            vm.call_cache
+                .iter()
+                .flatten()
+                .any(|entry| matches!(entry.callee, CachedCallee::Uop { .. })),
+            "the CALL sites filled the bank"
+        );
+        assert!(
+            vm.call_cache
+                .iter()
+                .flatten()
+                .any(|entry| matches!(entry.callee, CachedCallee::Native { .. })),
+            "the native site filled the bank"
+        );
+        assert!(
+            vm.word_cache.iter().flatten().next().is_some(),
+            "the CALLS and hosted seams filled the word bank"
+        );
+        assert!(vm.reentry.is_some(), "the hosted seam filled its memo");
+
+        assert_eq!(
+            answers(&mut vm),
+            cold,
+            "a warm bank answers exactly the full path's words"
+        );
+        clear_banks(&mut vm);
+        assert_eq!(
+            answers(&mut vm),
+            cold,
+            "a cleared bank costs a miss, never an answer"
+        );
+        stale_banks(&mut vm);
+        assert_eq!(
+            answers(&mut vm),
+            cold,
+            "a stale generation costs a miss, never the swapped target's answer"
+        );
+        poison_banks(&mut vm);
+        assert_eq!(
+            answers(&mut vm),
+            cold,
+            "a foreign key costs a miss, never an answer"
+        );
+        // the foreign fill really stood in the probed slots: the run replaced
+        // them with its own resolutions
+        let foreign = FuncRef::new(u32::MAX, u32::MAX);
+        assert!(
+            vm.call_cache
+                .iter()
+                .flatten()
+                .any(|entry| entry.caller != usize::MAX),
+            "the CALL sites refilled over the foreign entries"
+        );
+        assert!(
+            vm.word_cache
+                .iter()
+                .flatten()
+                .any(|entry| entry.funcref != foreign),
+            "the word-keyed sites refilled over the foreign entries"
+        );
+        assert!(
+            vm.reentry
+                .as_ref()
+                .is_some_and(|memo| memo.funcref != foreign),
+            "the hosted seam refilled its memo"
+        );
+    }
+    /// A KSTR row slot names its row only while the key agrees: a reused pool
+    /// address or another loading fiber costs one key probe and a fresh row,
+    /// never the old row's ids. A row dies with its fiber, so this
+    /// is the whole wrong-key defence the in-run hit path needs.
+    #[test]
+    fn a_kstr_row_slot_serves_only_its_own_key() {
+        let mut rows = KstrRows::default();
+        let (slot, row) = rows.open((0x1000, 1), 2);
+        row.ids[0] = Some(KstrId {
+            id: 7,
+            pinned: true,
+        });
+        assert_eq!(
+            rows.row(slot, (0x1000, 1)).and_then(|row| row.ids[0]),
+            Some(KstrId {
+                id: 7,
+                pinned: true
+            })
+        );
+        assert!(
+            rows.row(slot, (0x2000, 1)).is_none(),
+            "a reused pool address is another row's key"
+        );
+        assert!(
+            rows.row(slot, (0x1000, 2)).is_none(),
+            "another loading fiber is another row's key"
+        );
+        let (fresh, row) = rows.open((0x2000, 1), 2);
+        assert_ne!(fresh.0, slot.0, "the foreign key opens its own row");
+        assert_eq!(row.ids, vec![None, None], "the fresh row carries no ids");
+    }
+}

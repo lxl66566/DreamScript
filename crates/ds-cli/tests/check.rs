@@ -277,6 +277,15 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // union's tagless member, and a generic application atom compares in
     // every position (the whole-file run golden sits beside)
     assert_corpus_clean("tagless_application.ds", 0);
+    // zero noise — a multi-case generic enum application's per-position
+    // case atoms, the applied union member, and the generic fn instances
+    assert_corpus_clean("generic_application_surface.ds", 0);
+    // zero noise — the channel's deinit-carrying payload doors check under
+    // the ambient (the whole-file run golden sits beside)
+    assert_corpus_clean("chan_surface.ds", 0);
+    // zero noise — the arena items and the checked reference's field,
+    // copy, equality, and deref positions check under the ambient
+    assert_corpus_clean("arena_surface.ds", 0);
 }
 
 /// The two-file visibility package: `pub(pkg)` and `pub` names answer a

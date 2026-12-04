@@ -1,10 +1,12 @@
-// source: todo item 119, the read-side aliasing round (ruled 2026-11-25)
-// purpose: the @std arena's library surface — the walk over the rows the inserts seeded, the at answer as a counted value read (a mutating native on the shared-count answer landing on its copy, so the stored row keeps its seed and building cyclic graphs through at answers is dead for reference elements until the read-side aliasing round), the retire/reuse walk under the generation bump, and the free len — with the dangling trap's probe declared but never called from main (its deterministic report is pinned in the ds-lower arena_e2e and ds-cli arena_face suites)
+// source: todo item 119, the read-side aliasing round (ruled 2026-11-25); the reference word's read-side grant (ruled 2026-11-28, item 120)
+// purpose: the @std arena's library surface — the walk over the rows the inserts seeded, the at answer as a counted value read (a mutating native on the shared-count answer landing on its copy, so the stored row keeps its seed), the retire/reuse walk under the generation bump, the checked reference `a.ref(h)`/`r.deref()` its field, copy, and equality positions, and the free len — with the dangling trap's probe declared but never called from main (its deterministic report is pinned in the ds-lower arena_e2e and ds-cli arena_face suites)
 // items:
 // value-read-walk: stage: run
 // retire-reuse: stage: run
 // read-through: stage: run
 // handle-int-word: stage: run
+// cursor: stage: run
+// ref-walk: stage: run
 // dangling-probe: stage: run (traps deterministically at the run; the probe stays uncalled from main, exactly shift_bitwise's own trap items)
 // main: stage: run
 
@@ -62,10 +64,33 @@ fn handle_int_word() -> int {
   read_through(h, a)
 }
 
+// The checked reference the read-side aliasing round mints: `a.ref(h)`
+// remembers the slot (no copy), a struct field holds it, the copy and the
+// structural `==` compare the two-slot words, and `deref` reads the
+// element back under the generation check.
+struct cursor {
+  r: ref[int]
+  label: string
+}
+
+fn ref_walk() -> int {
+  var a = arena[int]()
+  const h = a.insert(41)
+  const c = cursor { r: a.ref(h), label: "first" }
+  const copy = c.r
+  if c.r.deref() != 41 { return 1 }
+  if copy.deref() != c.r.deref() { return 2 }
+  if copy != c.r { return 3 }
+  a.remove(h)
+  const fresh = a.insert(7)
+  if fresh == h { return 4 }
+  0
+}
+
 // The deterministic trap: a handle copy taken before the removal names
-// a retired slot, and at answers the trap instead of the reused
-// element. Declared but never called from main — its report and exit
-// status are pinned in the ds-cli arena_face suite.
+// a retired slot, and at answers the trap instead of the reused element.
+// Declared but never called from main — its report and exit status are
+// pinned in the ds-cli arena_face suite.
 fn dangling_probe() -> int {
   var a = arena[int]()
   const stale = a.insert(41)
@@ -79,4 +104,5 @@ fn main() -> () {
   println("walk ${value_read_walk()}")
   println("reuse ${retire_reuse()}")
   println("crossed ${handle_int_word()}")
+  println("ref ${ref_walk()}")
 }

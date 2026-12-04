@@ -7,7 +7,7 @@ type: task
 tags: [M7, conformance]
 assignee: lane-cc
 created_at: 2026-12-02T22:44:44.482848973Z
-updated_at: 2026-12-02T22:55:05.944545808Z
+updated_at: 2026-12-04T08:14:22.8632359Z
 done_at: 2026-12-02T22:44:44.496932251Z
 ---
 Landed (all fixtures fmt-canonical, goldens pinned from live runs, the ds-cli conformance target 36 -> 44 entries, base 6b9f4122):
@@ -28,3 +28,20 @@ Observations for follow-up (not this card's slices):
 - ds-cli::dsi_surface's four LSP tests time out at nextest's 120s on this box; verified reproducible on a pristine checkout (stash check), so pre-existing/environmental, not this round's diff.
 - Adjacent seam observed while probing (crate pins only read scalar fields through a claimed borrowed const alias, and the fixtures follow): reading a Ref-word field (a string field) through the alias after the fire traps "reference 0 names no heap object" (a later read after a len call) or answers the empty string (first read in an interpolation) — worth its own probe card if a program ever reads a Ref field through a borrowed box read.
 - Resolved (6a6df462, lane-sg): the fmt-gate overlap above landed corpus-side after the check-parity keying (98bcebc6) made it real — syntax_ts_heart.ds now stages under conformance/library/ beside its own ds.pkg (the fixtures/negative/entry precedent: the manifest pins the library reading for every verb), so the CI ds-fmt bare-glob gate exits 0 again (129 files unchanged); the file moved byte-identical (100% rename), check answers its 9 staged leftovers in place, and the header-discipline/affine/effects/fuzz/perf/README-completeness gates resolve it through conformance/library/; the conformance suite stays 44/44; packages/ was rejected as the home (its no-golden grammar forbids the header's bare `run` stages and its check leg pins reject-only noise)
+
+## Coverage audit (2026-12-04, lane corpusaudit2)
+
+Landed corpus cases over documented runnable gaps: `generic_application_surface.ds` (multi-case generic enum applications, the applied union member, the nested application, the qualified and named payload spellings), `chan_surface.ds` (the deinit-carrying payload doors), `box_surface.ds`'s claimed held-value doors, `arena_surface.ds`'s checked-reference items (its purpose's stale "until the read-side aliasing round" clause retired), and the tag_resolution DS2005 pair pins in the ds-check gate.
+
+Remaining ideas:
+- `cell[t]` has no corpus surface file: the design-decision landing and the ds-cli `cell_face` e2e pin it, but `docs/en/status.md`'s "The lowered subset" never mentions the cell, so the corpus row waits on that documentation (status.md is outside this lane's ownership).
+- A rendered checker-diagnostic byte golden belongs in the ds-cli `negative_goldens` suite, not the corpus; the corpus pins the tag_resolution DS2005 two-span shape structurally in ds-check's gate instead.
+- The tier-pair differential fixtures stay in crates/ds-vm's tier-pair suite: they pin host codegen, not a user program.
+- The channel's parked and deadline doors stay in `chan_e2e` and the ds-cli chan suite: their output depends on the scheduler, not on a corpus shape.
+- A cyclic graph built through `ref[t]` stays in `ref_e2e`; the corpus item holds the reference in a struct field, its copy and two-word `==`, and a deref, because a fresh arena handle cannot name a not-yet-inserted node without an update door.
+
+Follow-up surfaces with no corpus item (each already has a crate e2e pin, so a corpus row needs a surface round that wants user-facing coverage):
+- the call-site named-instance selection `x.f() as name` (`crates/ds-cli/tests/named_instances_e2e.rs`);
+- the computed callee `f()()` and `fs[i]()` (`crates/ds-lower`'s callable-word suites);
+- the fn-typed field's dot-call `a.f(x)` (`crates/ds-cli/tests/fn_field_face.rs`);
+- the cell's `get`/`set` surface (`crates/ds-cli/tests/cell_face.rs` and the `cell[t]` design-decision landing), blocked on the status doc naming the cell in "The lowered subset".
