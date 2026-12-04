@@ -22,10 +22,11 @@ use tower_lsp::{
         DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
         DidSaveTextDocumentParams, DocumentFormattingParams, DocumentOnTypeFormattingOptions,
         DocumentOnTypeFormattingParams, DocumentSymbolParams, DocumentSymbolResponse,
-        GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverContents, HoverParams,
-        HoverProviderCapability, InitializeParams, InitializeResult, InitializedParams,
-        MarkupContent, MarkupKind, OneOf, PrepareRenameResponse, ReferenceParams, RenameOptions,
-        RenameParams, SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions,
+        FoldingRangeParams, FoldingRangeProviderCapability, GotoDefinitionParams,
+        GotoDefinitionResponse, Hover, HoverContents, HoverParams, HoverProviderCapability,
+        InitializeParams, InitializeResult, InitializedParams, MarkupContent, MarkupKind, OneOf,
+        PrepareRenameResponse, ReferenceParams, RenameOptions, RenameParams,
+        SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions,
         SemanticTokensParams, SemanticTokensResult, SemanticTokensServerCapabilities,
         ServerCapabilities, ServerInfo, SignatureHelp, SignatureHelpOptions, SignatureHelpParams,
         TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
@@ -443,6 +444,9 @@ impl LanguageServer for Backend {
                     work_done_progress_options: WorkDoneProgressOptions::default(),
                 }),
                 document_symbol_provider: Some(OneOf::Left(true)),
+                // Whole lines only: the server answers the line span each
+                // body, member list, and separator section covers.
+                folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
                 document_formatting_provider: Some(OneOf::Left(true)),
                 // A newline inside a body formats the enclosing
                 // declaration; a `}` formats the declaration it closed.
@@ -785,6 +789,20 @@ impl LanguageServer for Backend {
             .call(move |reply| Request::Symbols { path, reply })
             .await?;
         Ok((!symbols.is_empty()).then_some(DocumentSymbolResponse::Nested(symbols)))
+    }
+
+    async fn folding_range(
+        &self,
+        params: FoldingRangeParams,
+    ) -> jsonrpc::Result<Option<Vec<lsp::FoldingRange>>> {
+        let doc = params.text_document;
+        let Some(path) = Self::path_of(&doc.uri) else {
+            return Ok(None);
+        };
+        let ranges = self
+            .call(move |reply| Request::Folding { path, reply })
+            .await?;
+        Ok(Some(ranges))
     }
 
     async fn formatting(

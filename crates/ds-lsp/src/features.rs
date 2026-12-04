@@ -1709,6 +1709,26 @@ impl Session {
         Ok(convert::symbols(self.db.files(), ast, self.encoding))
     }
 
+    /// The document's folding ranges out of its parse tree: each braced
+    /// body, each braced member list, and each `##` separator section
+    /// that spans more than one line. A document whose parse failed
+    /// answers none.
+    pub(super) fn folding(&mut self, file: FileId) -> Result<Vec<lsp::FoldingRange>, QueryError> {
+        let parse = self.db.get::<ParseFile>(file)?;
+        let Some(ast) = &parse.ast else {
+            return Ok(Vec::new());
+        };
+        // The shared walk's constructor probes decide only how a bracketed
+        // argument traverses; the resolved package answers that probe.
+        let resolved = self.db.get::<Resolve>(PackageId::new(0))?;
+        Ok(crate::folding::ranges(
+            self.db.files(),
+            ast,
+            &resolved.package,
+            self.encoding,
+        ))
+    }
+
     /// The document's canonical-format whole-file edit, or an empty edit
     /// list when the source already carries the canonical form.
     pub(super) fn format(

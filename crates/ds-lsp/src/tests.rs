@@ -11,6 +11,7 @@ use super::*;
 mod autoimport;
 mod commands;
 mod completion;
+mod folding;
 mod hover;
 mod ontype;
 mod rename;

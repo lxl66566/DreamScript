@@ -3,8 +3,8 @@
 
 use ds_diag::{ErrorCode, Files, Location};
 use ds_parse::{
-    Ast, BlockExpr, EnumPayload, Expr, ItemKind, Literal, Pattern, StmtKind, StrPart, StructMember,
-    TraitMember, TriviaKind, Type, parse,
+    Ast, BlockExpr, Delim, EnumPayload, Expr, ItemKind, Literal, Pattern, StmtKind, StrPart,
+    StructMember, TraitMember, TriviaKind, Type, parse,
 };
 
 fn ok(src: &str) -> Ast {
@@ -806,6 +806,29 @@ fn case_type_refs_keep_their_head_path() {
     };
     assert_eq!(path.text(), "badnumber");
     assert_eq!(args.len(), 1);
+}
+
+#[test]
+fn zero_arg_case_type_refs_keep_the_paren_delim() {
+    // The paren pair is what separates a zero-argument case-type reference
+    // from the nominal path, so conversion keeps its delimiter with an empty
+    // argument list.
+    let ast = ok("type e = badnumber() | missing\n");
+    let ItemKind::TypeAlias(t) = &ast.blocks[0].items[0].kind else {
+        panic!("alias");
+    };
+    let Type::Union { left, .. } = &t.ty else {
+        panic!("union");
+    };
+    let Type::Path {
+        path, args, delim, ..
+    } = &**left
+    else {
+        panic!("case ref");
+    };
+    assert_eq!(path.text(), "badnumber");
+    assert!(args.is_empty(), "the reference applies no argument");
+    assert_eq!(*delim, Delim::Paren);
 }
 
 #[test]

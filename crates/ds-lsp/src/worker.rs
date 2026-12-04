@@ -114,6 +114,11 @@ pub(crate) enum Request {
         path: PathBuf,
         reply: Reply<Vec<lsp::DocumentSymbol>>,
     },
+    /// The document's folding ranges.
+    Folding {
+        path: PathBuf,
+        reply: Reply<Vec<lsp::FoldingRange>>,
+    },
     /// The document's canonical-format edits.
     Format {
         path: PathBuf,
@@ -411,6 +416,15 @@ fn handle(request: Request, session: &mut Session) {
                 session.file(&path).map_or_else(
                     || Ok(Vec::new()),
                     |file| session.symbols(file).map_err(|error| error.to_string()),
+                )
+            });
+            reply.send(answer).ok();
+        },
+        Request::Folding { path, reply } => {
+            let answer = guarded(move || {
+                session.file(&path).map_or_else(
+                    || Ok(Vec::new()),
+                    |file| session.folding(file).map_err(|error| error.to_string()),
                 )
             });
             reply.send(answer).ok();

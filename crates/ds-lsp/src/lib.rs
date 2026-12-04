@@ -69,7 +69,9 @@
 //! type-directed selection, and a member's edit set covers its own
 //! declaration, each of its trait's impl members, its qualified
 //! `Trait::f` uses, and every dot-call that selects it — document symbols
-//! from the parse tree, whole-document formatting through `ds-fmt`,
+//! from the parse tree, folding ranges over the parse tree's braced
+//! bodies, braced member lists, and `##` separator sections,
+//! whole-document formatting through `ds-fmt`,
 //! on-type formatting
 //! of the tightest declaration region the trigger names (a newline
 //! inside a body, a closing `}`) through `ds-fmt`'s per-item seam, and
@@ -95,6 +97,8 @@
 //!   the first decode failure).
 //! * Script-mode files fail the library-mode parse (top-level statements are syntax errors); that
 //!   stays honest until the loading round.
+//! * Folding ranges answer whole lines only (no character bounds), and a range answers only where
+//!   it spans more than one line; a document whose parse failed answers none.
 //! * Semantic tokens serve full documents only (no delta, no range); a document whose parse failed
 //!   answers an empty stream. Punctuation is never emitted, and keywords and operators answer only
 //!   where the tree or a verified gap spells them — a gap a comment occupies answers nothing. A
@@ -184,6 +188,7 @@ mod autoimport;
 mod completion;
 mod convert;
 mod features;
+mod folding;
 mod frame;
 mod server;
 mod session;

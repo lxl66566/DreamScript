@@ -245,9 +245,27 @@ fn trailing_block_sugar_keeps_the_pair_where_the_bare_form_would_reparse() {
 #[test]
 fn zero_arg_case_type_refs_keep_their_parens() {
     // A case-type reference's parens are load-bearing even with no argument:
-    // `badnumber` alone is the nominal path, a different parsed type.
-    assert_eq!(
-        fmt_once("t.ds", "type e = badnumber() | missing\n"),
-        "type e = badnumber() | missing\n"
-    );
+    // `badnumber` alone is the nominal path, a different parsed type. The
+    // formatted line re-parses with the same delimiter and case-type reading.
+    use ds_diag::Files;
+    use ds_parse::{Delim, ItemKind, Type, parse};
+
+    let src = "type e = badnumber() | missing\n";
+    let out = fmt_once("t.ds", src);
+    assert_eq!(out, src);
+
+    let mut files = Files::new();
+    let file = files.add_source("t.ds", &out);
+    let ast = parse(&files, file).expect("the formatted line parses");
+    let ItemKind::TypeAlias(alias) = &ast.blocks[0].items[0].kind else {
+        panic!("alias item");
+    };
+    let Type::Union { left, .. } = &alias.ty else {
+        panic!("union");
+    };
+    let Type::Path { args, delim, .. } = &**left else {
+        panic!("case ref");
+    };
+    assert!(args.is_empty(), "the reference applies no argument");
+    assert_eq!(*delim, Delim::Paren);
 }

@@ -495,7 +495,7 @@ pub struct ImplDecl {
 
 /// The delimiter a path type's application was spelled with: case-type
 /// parentheses (`bad_number(string)`) or generic brackets (`list[int]`).
-/// Synthesized trees pick the bracket spelling.
+/// A synthesized generic application picks the bracket spelling.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "ast-serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Delim {
@@ -515,9 +515,12 @@ pub enum Type {
         span: Span,
         /// The path.
         path: Path,
-        /// Generic arguments.
+        /// The application arguments: generic arguments, or a case-type
+        /// reference's payload.
         args: Vec<Type>,
-        /// The application's delimiter; read only when `args` is non-empty.
+        /// The application's delimiter; load-bearing with an empty argument
+        /// list too: `bad_number()` is a case-type reference, `bad_number`
+        /// the nominal path.
         delim: Delim,
     },
     /// `t?` — exactly `t | none`.

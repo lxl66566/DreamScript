@@ -619,7 +619,7 @@ fn every_example_has_a_gate() {
     assert!(gated > 0, "the examples dir holds at least one example");
 }
 
-/// `examples/README.md` lists every example beside its surface, and the
+/// The examples readme lists every example beside its surface, and the
 /// list is one set with the files: a new example without a bullet fails
 /// here instead of leaving the reader-facing list stale, and a removed
 /// example leaves no orphaned bullet.

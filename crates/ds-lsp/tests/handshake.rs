@@ -156,6 +156,10 @@ async fn the_handshake_diagnoses_and_answers() {
             true
         );
         assert_eq!(
+            reply["result"]["capabilities"]["foldingRangeProvider"],
+            true
+        );
+        assert_eq!(
             reply["result"]["capabilities"]["documentFormattingProvider"],
             true
         );
