@@ -697,7 +697,7 @@ fn linearity_modes_rc_items_pass_with_expected_facts() {
 /// DS3xxx diagnostic with the recorded two-span shape.
 #[test]
 fn linearity_negative_rejects_render_recorded_shapes() {
-    let (rejects, ..) = gate_full(
+    let (rejects, all, ..) = gate_full(
         "../../conformance/linearity_negative.ds",
         LINEARITY_NEG_AMBIENT,
     );
@@ -710,7 +710,7 @@ fn linearity_negative_rejects_render_recorded_shapes() {
     };
     assert_eq!(
         rejects.len(),
-        7,
+        9,
         "every reject item carries exactly its affine diagnostic"
     );
     for (id, _, diag) in &rejects {
@@ -728,6 +728,28 @@ fn linearity_negative_rejects_render_recorded_shapes() {
     assert_eq!(labels.len(), 2, "the moved/used pair is two spans");
     assert_eq!(labels[0].label, "moved here");
     assert_eq!(labels[1].label, "used again here after move");
+
+    // A var re-initialized in every arm is live again after the join, so
+    // those two items check clean; a single arm that keeps the moved
+    // value — whether the re-initializing arm comes first or second —
+    // still refuses the tail use.
+    for clean_id in ["reopened-in-both-arms", "reopened-in-every-match-arm"] {
+        assert!(
+            all.iter().all(|(id, ..)| id != clean_id),
+            "{clean_id}: re-initialization in every arm must check clean, got {all:#?}"
+        );
+    }
+    for reject_id in ["reopened-in-one-arm-only", "reopened-in-one-match-arm"] {
+        let (id, what, diag) = by_id(reject_id);
+        assert!(what.contains("DS3001"), "{id}: {what}");
+        assert_eq!(diag.code.as_str(), "DS3001");
+        assert_eq!(diag.message, "value `h` is no longer usable");
+        assert_eq!(
+            diag.labels.len(),
+            2,
+            "{id}: the moved/used pair is two spans"
+        );
+    }
 
     let (id, what, diag) = by_id("moved-across-arms");
     assert!(what.contains("DS3001"), "{id}: {what}");

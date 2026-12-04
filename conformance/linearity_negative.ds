@@ -1,5 +1,5 @@
 // source: negative regression items for the affine pass (record C1, C5; corpus README stage vocabulary)
-// purpose: moved-then-used pairs, move-mode parameters, projection transfers, use-after-move across a match join and inside a re-executing loop, deinit outside ~Copyable
+// purpose: moved-then-used pairs, move-mode parameters, projection transfers, use-after-move across a match join and inside a re-executing loop, deinit outside ~Copyable, and a var re-initialized across branch joins (live again only when every arm re-initializes)
 // items:
 // bool: stage: typecheck
 // ready: stage: typecheck
@@ -17,6 +17,10 @@
 // param-moved-then-used: stage: reject a `move`-mode parameter is consumed by the first close_handle and used again by the second (DS3001)
 // projection-moved-then-used: stage: reject the first `s.inner` projection consumes `s` and the second uses it again (DS3001)
 // captured-var-then-used: stage: reject the lambda moved `n` into its capture block and the tail reads it after the construction (DS3001, the 2026-11-25 affine-closure ruling)
+// reopened-in-both-arms: stage: typecheck
+// reopened-in-every-match-arm: stage: typecheck
+// reopened-in-one-arm-only: stage: reject the then arm keeps the moved value, so the tail close_handle uses `h` again after the if (DS3001)
+// reopened-in-one-match-arm: stage: reject the later arm keeps the moved value, so the tail close_handle uses `h` again after the match (DS3001)
 
 tag bool
 
@@ -88,4 +92,64 @@ fn captured_var_then_used() -> int {
   const bump = () => { n = n + 1 }
   bump()
   n
+}
+
+fn reopened_in_both_arms(p: string, b: bool) -> int {
+  var h = open_handle(p)
+  close_handle(h)
+  const r = if b {
+    h = open_handle(p)
+    1
+  } else {
+    h = open_handle(p)
+    2
+  }
+  close_handle(h)
+  r
+}
+
+fn reopened_in_every_match_arm(p: string, s: ready | later) -> int {
+  var h = open_handle(p)
+  close_handle(h)
+  const r = match s {
+    ready => {
+      h = open_handle(p)
+      1
+    }
+    later => {
+      h = open_handle(p)
+      2
+    }
+  }
+  close_handle(h)
+  r
+}
+
+fn reopened_in_one_arm_only(p: string, b: bool) -> int {
+  var h = open_handle(p)
+  close_handle(h)
+  const r = if b {
+    1
+  } else {
+    h = open_handle(p)
+    2
+  }
+  close_handle(h)
+  r
+}
+
+fn reopened_in_one_match_arm(p: string, s: ready | later) -> int {
+  var h = open_handle(p)
+  close_handle(h)
+  const r = match s {
+    ready => {
+      h = open_handle(p)
+      1
+    }
+    later => {
+      2
+    }
+  }
+  close_handle(h)
+  r
 }

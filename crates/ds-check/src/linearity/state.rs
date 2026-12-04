@@ -81,22 +81,33 @@ pub(super) struct StateUndo {
 }
 
 /// Merges one branch's delta into the accumulator over the join's entry
-/// state: a place is live after the join only when live on both sides, and a
-/// move on either side wins the recorded span, the accumulator's side first.
+/// state: a place is live after the join only when live on every arm's
+/// exit state, and a move on any arm wins the recorded span, the
+/// accumulator's side first.
 ///
-/// The join reads only places the branches wrote: a place neither wrote keeps
-/// its entry state, so it cannot change and never enters the result.
+/// An arm's exit state for a place it wrote is its own write — a move
+/// before the join that every arm re-initialized is live again — so the
+/// entry state joins in as a side only for an arm that never wrote the
+/// place. A place no arm wrote keeps its entry state, so it cannot change
+/// and never enters the result.
 pub(super) fn merge_branch(acc: &mut Delta, entry: &States, branch: &Delta) {
-    // Places the accumulator already holds and this branch never wrote: the
-    // entry state joins in as the branch side.
-    acc.retain(|place, state| match entry.get(place) {
-        Some(entry_state)
-            if matches!(state, State::Live) && !matches!(entry_state, State::Live) =>
-        {
-            false
-        },
-        Some(entry_state) => *entry_state != *state,
-        None => true,
+    // Places the accumulator already holds and this branch never wrote:
+    // the entry state joins in as the branch side. A place the branch
+    // wrote stays for the loop below, which joins it against the
+    // branch's own write.
+    acc.retain(|place, state| {
+        if branch.contains_key(place) {
+            return true;
+        }
+        match entry.get(place) {
+            Some(entry_state)
+                if matches!(state, State::Live) && !matches!(entry_state, State::Live) =>
+            {
+                false
+            },
+            Some(entry_state) => *entry_state != *state,
+            None => true,
+        }
     });
     for (place, branch_state) in branch {
         let state = match acc.get(place).or(entry.get(place)) {
