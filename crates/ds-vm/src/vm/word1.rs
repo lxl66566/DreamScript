@@ -12,12 +12,14 @@
 //! the push would raise at a bad staged word rises here instead.
 //!
 //! A covered body can trap where tier 1 traps it, so the page answers a
-//! second door: the trap record at the scratch array's base — the kind
-//! code, the trapping word's stream pc, and the trapping function's
-//! table index. A page that trapped reports through it, and the seam
-//! raises the trap naming the position the interpreted dispatch's
-//! report would; the drive's caller sites then render the callee's
-//! frame exactly where tier 1's answer would.
+//! second door: the trap record at the scratch array's base. A page that
+//! trapped reports through it, and the seam raises the trap naming the
+//! position the interpreted dispatch's report would; the drive's caller
+//! sites then render a frame per compiled hop exactly where tier 1's
+//! pushes would have put them. The chain rides the trap words themselves:
+//! each page records its function index and call-site word in the callee
+//! base, and a trapped take records the callee base's offset, so the seam
+//! walks the links between the entered page and the trapping one.
 //!
 //! The compiled leaf answers without growing the value stack: a chain of
 //! compiled calls rides the host's native stack, so the per-entry
@@ -26,23 +28,62 @@
 //! trapping.
 
 use ds_jit::word1::{
-    TRAP_FN_SLOT, TRAP_K_CVT_OUT_OF_RANGE, TRAP_K_DIVIDE_BY_ZERO, TRAP_K_INTEGER_OVERFLOW,
-    TRAP_K_OVERSIZED_SHIFT, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS,
+    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_K_CVT_OUT_OF_RANGE,
+    TRAP_K_DIVIDE_BY_ZERO, TRAP_K_INTEGER_OVERFLOW, TRAP_K_OVERSIZED_SHIFT, TRAP_KIND_SLOT,
+    TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS,
 };
 
 use super::*;
 
+/// One page's row in a trap report: the page's function index and the word
+/// of its call site in its own caller.
+#[derive(Clone, Copy)]
+pub(super) struct CallRow {
+    /// The calling page's function-table index.
+    pub func: u32,
+    /// The call instruction's stream pc in the calling page.
+    pub pc: u32,
+}
+
+/// A page's trap report: the trapping position plus the chain of compiled
+/// hops below the seam's entered page.
+pub(super) struct PageTrap {
+    /// The trapping function's table index.
+    pub func: u32,
+    /// The trapping word's stream pc.
+    pub at: u32,
+    /// The compiled hops between the entered page and the trapping one,
+    /// outermost first: one row per page, its own function index and call
+    /// site.
+    pub rows: Vec<CallRow>,
+}
+
 /// Why a compiled call refused at the seam: the trap plus where the
-/// report belongs. The page's own record names the trapping function and
-/// word; a staging refusal names no position, so the caller's own
-/// call-site pc answers — the same position the interpreted push's
-/// refusal would report.
+/// report belongs. The page's own record names the trapping position and
+/// the chain that led there; a staging refusal names no position, so the
+/// caller's own call-site pc answers — the same position the interpreted
+/// push's refusal would report.
 pub(super) struct SeamRefusal {
     /// The refusal itself.
     pub trap: Trap,
-    /// The trapping function's table index and the trapping word's
-    /// stream pc, present exactly when the page trapped.
-    pub page: Option<(u32, u32)>,
+    /// The page's trap report, present exactly when the page trapped.
+    pub page: Option<PageTrap>,
+}
+
+/// The report frames a page trap renders, innermost last: one frame per
+/// compiled hop, each carrying the page's function index and the return pc
+/// its row shows — the call site's word in its own caller, `entry` for the
+/// seam's entered page. Tier 1 pushes exactly these frames for the same
+/// chain, so the report's rows agree.
+pub(super) fn report_frames(page: &PageTrap, entry: u32) -> Vec<(u32, u32)> {
+    let mut frames = Vec::with_capacity(page.rows.len() + 1);
+    for (index, row) in page.rows.iter().enumerate() {
+        let return_pc = if index == 0 { entry } else { page.rows[index - 1].pc + 1 };
+        frames.push((row.func, return_pc));
+    }
+    let return_pc = page.rows.last().map_or(entry, |row| row.pc + 1);
+    frames.push((page.func, return_pc));
+    frames
 }
 
 /// Enters a resolved uop callee's compiled page when its descriptor
@@ -104,13 +145,47 @@ pub(super) fn call(
             u32::try_from(scratch[TRAP_FN_SLOT]).expect("the writer's own table index fits u32");
         let at =
             u32::try_from(scratch[TRAP_PC_SLOT]).expect("the writer's own word index fits u32");
-        return Err(seam(trap, Some((func, at))));
+        let rows = chain_rows(registry, version, &scratch);
+        return Err(seam(trap, Some(PageTrap { func, at, rows })));
     }
     Ok(Some(value_of(answer, facts.answer)))
 }
 
+/// The chain rows a trapping page's record links together, outermost
+/// first: each page's call boundary wrote its own function index and
+/// call-site word into the callee base, so walking the links from the
+/// entered page names every page between it and the trap. A page that
+/// trapped itself left its link cleared, which ends the walk; the module's
+/// function table bounds it, since no acyclic chain visits a function
+/// twice. A link outside the seam's buffer degrades to the rows read so
+/// far.
+fn chain_rows(registry: &ModuleRegistry, version: VersionIdx, scratch: &[u64]) -> Vec<CallRow> {
+    let limit = registry.pinned(version).functions().len();
+    let mut rows = Vec::new();
+    let mut at = 0usize;
+    while rows.len() < limit {
+        let link = match u32::try_from(scratch[at + TRAP_LINK_SLOT]) {
+            Ok(0) | Err(_) => break,
+            Ok(link) => usize::try_from(link).expect("a word offset fits usize"),
+        };
+        let child = at + link;
+        if child + TRAP_WORDS > scratch.len() {
+            break;
+        }
+        let (Ok(func), Ok(pc)) = (
+            u32::try_from(scratch[child + TRAP_CALLER_FN_SLOT]),
+            u32::try_from(scratch[child + TRAP_CALLER_PC_SLOT]),
+        ) else {
+            break;
+        };
+        rows.push(CallRow { func, pc });
+        at = child;
+    }
+    rows
+}
+
 /// One seam refusal in flight.
-fn seam(trap: Trap, page: Option<(u32, u32)>) -> SeamRefusal {
+fn seam(trap: Trap, page: Option<PageTrap>) -> SeamRefusal {
     SeamRefusal { trap, page }
 }
 

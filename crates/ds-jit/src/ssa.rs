@@ -265,11 +265,13 @@ pub enum Ins {
     /// payload words are ordinary register definitions in the following
     /// instructions.
     TagNew { dst: Vreg, tag: u8 },
-    /// A one-word answer call.
+    /// A one-word answer call. `pc` is the word index of the call in the
+    /// tier-1 stream, the call site a trap report names for this frame.
     Call {
         dst: Vreg,
         callee: Callee,
         args: Vec<Vreg>,
+        pc: u32,
     },
     /// A multi-word answer call: the words overlay `dsts` in order in the
     /// tier-1 spelling (a native span channel's discriminant plus payload,

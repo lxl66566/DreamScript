@@ -387,7 +387,9 @@ impl Machine {
             Ins::TagNew { dst, tag } => {
                 frame.vals[dst.index()] = Some(Value::Tag(*tag));
             },
-            Ins::Call { dst, callee, args } => {
+            Ins::Call {
+                dst, callee, args, ..
+            } => {
                 let answer = self.dispatch(*callee, args, &[], frame, module)?;
                 let Answer::One(v) = answer else {
                     return Err(Trap::Type);

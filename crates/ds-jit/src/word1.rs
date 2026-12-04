@@ -36,33 +36,35 @@
 //! # The trap report path
 //!
 //! A covered body can trap where tier 1 traps it, and the report must
-//! answer the same position. Every page's scratch array holds a
-//! three-word record at its base: the trap kind, the trapping word's
-//! stream pc, and the owning function's table index. The entry clears
-//! the kind word; a checked stencil's trap arm writes the trap record and
-//! jumps to the page's own trap exit; a caller page's pasted take
-//! copies a trapped callee's record verbatim and exits in turn, so the
-//! innermost position stands through any chain of pages. The
-//! interpreter's call seam reads the trap record and raises the trap with the
-//! trapping function and pc — the drive renders the callee's frame where
-//! the interpreted dispatch's answer would. Frames between the trapping
-//! callee and the interpreter's caller page ride the host stack, so the
-//! report elides them: the rendered innermost position and every
-//! interpreter-side caller position agree, the middle frames a later
-//! chain-recording step answers.
+//! answer the same positions. Every page's scratch array holds a six-word
+//! record at its base: the trapping position's kind, stream pc, and owning
+//! function's index, the calling page's function index and call-site
+//! stream pc, and the offset of the callee base a trapped take propagated
+//! from. The entry clears the kind and the link; a checked stencil's trap
+//! arm writes the trapping position and jumps to the page's own trap exit;
+//! a caller page's pasted take copies a trapped callee's position verbatim,
+//! records the callee base's offset, and exits in turn, so the innermost
+//! position stands through any chain of pages. The interpreter's call seam
+//! reads the trap words and walks the links: one report row per compiled hop,
+//! in the order and at the positions tier 1's pushed frames would render,
+//! with the rows' call sites the callee bases' caller records.
 //!
 //! # The entry contract
 //!
 //! The compiled code is a leaf entered by the interpreter's call seam
 //! under the SysV argument registers: `rdi` the scratch word array,
-//! `rsi` the answer word's address. The array's first words hold the
-//! trap record; the function's parameters occupy the scratch words past
-//! it (every block's parameters are slot-anchored), so the seam stages
-//! the arguments there before the call and reads the answer word back
-//! after it. Non-parameter vregs take fresh
-//! scratch words past the frame's body span, and an edge's move sequence
-//! transfers the predecessor's exit versions into the target block's
-//! anchored positions before its body runs.
+//! `rsi` the answer word's address. The array's first words hold the trap
+//! record; the function's parameters occupy the scratch words past it (every
+//! block's parameters are slot-anchored), so the seam stages the arguments
+//! there before the call and reads the answer word back after it. A caller
+//! page stages its own function index and call-site stream pc into the
+//! callee region's record, and the take records the callee base's offset,
+//! so a trap under a chain of pages keeps every page's row.
+//!
+//! Non-parameter vregs take fresh scratch words past the frame's body
+//! span, and an edge's move sequence transfers the predecessor's exit
+//! versions into the target block's anchored positions before its body
+//! runs.
 //!
 //! The compiled leaf answers its caller without growing the interpreter's
 //! value stack: a call into compiled code pushes no frame, so a chain of
@@ -129,8 +131,9 @@ mod stencil {
 /// The trap record's shape and kind codes, generated beside the stencil
 /// table so the C stencils, the writer, and the VM call seam share one
 /// spelling. The record sits at the base of every compiled page's scratch
-/// array: kind word, trapping word's stream pc, owning function's table
-/// index — the three words a trap report reads.
+/// array: the trapping position's kind, stream pc, and function index, the
+/// calling page's function index and call-site pc, and the offset of the
+/// callee base a trapped take propagated from.
 mod trap {
     include!(concat!(env!("OUT_DIR"), "/word1_trap.rs"));
 }
@@ -140,8 +143,9 @@ use page::Page;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use stencil::HoleKind;
 pub use trap::{
-    TRAP_FN_SLOT, TRAP_K_CVT_OUT_OF_RANGE, TRAP_K_DIVIDE_BY_ZERO, TRAP_K_INTEGER_OVERFLOW,
-    TRAP_K_OVERSIZED_SHIFT, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS,
+    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_K_CVT_OUT_OF_RANGE,
+    TRAP_K_DIVIDE_BY_ZERO, TRAP_K_INTEGER_OVERFLOW, TRAP_K_OVERSIZED_SHIFT, TRAP_KIND_SLOT,
+    TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS,
 };
 
 /// Why a function refuses compilation. A refusal stores nothing and flips
@@ -804,6 +808,7 @@ impl Emitter<'_> {
                 dst,
                 callee: Callee::Uop(at),
                 ref args,
+                pc,
             } => {
                 let Some(&link) = self.links.get(at as usize).and_then(|l| l.as_ref()) else {
                     return Err(Refused::Callee);
@@ -829,18 +834,32 @@ impl Emitter<'_> {
                 let shifted =
                     i64::try_from(TRAP_WORDS + self.answer).expect("a slot index fits i64");
                 let base = -shifted * 8;
-                self.fill(CALL, start, &[self.spill, self.region, self.answer], &[
-                    link.code as u64,
-                    dst_off.cast_unsigned(),
-                    base.cast_unsigned(),
-                ]);
+                self.fill(
+                    CALL,
+                    start,
+                    &[
+                        self.spill,
+                        self.region,
+                        self.answer,
+                        self.region + TRAP_CALLER_FN_SLOT,
+                        self.region + TRAP_CALLER_PC_SLOT,
+                    ],
+                    &[
+                        link.code as u64,
+                        dst_off.cast_unsigned(),
+                        base.cast_unsigned(),
+                        u64::from(pc),
+                        u64::from(self.func),
+                    ],
+                );
                 // the trap take: a trapped callee's report propagates out
                 // of this page verbatim, the callee's record words sitting
-                // at the region's base
+                // at the region's base, and the callee base's offset joins
+                // the chain the report walks
                 self.paste_trap(
                     TRAP_TAKE,
                     &[self.region, self.region + 1, self.region + 2],
-                    &[],
+                    &[u64::try_from(self.region + TRAP_WORDS).expect("a slot index fits u64")],
                 );
             },
             Ins::Call {

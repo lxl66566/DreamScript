@@ -42,13 +42,15 @@ register uint64_t *slots asm("r11");
 register uint64_t *ans asm("r10");
 
 // The two-argument entry: sets the persistent registers from the call
-// registers and clears the trap record's kind word, so a caller never
-// reads a stale record from a previous page the same words served. The
-// paste starts here; the trailing return is cut.
+// registers and clears the stale trap words a previous page's use of the same
+// scratch array could leave: the trap kind, and the chain link a trapped
+// callee would have written. The caller has already recorded its own call
+// site in the base words, so the entry leaves those standing.
 void s_entry(uint64_t *s, uint64_t *a) {
     slots = s;
     ans = a;
     slots[TRAP_KIND_SLOT] = 0;
+    slots[TRAP_LINK_SLOT] = 0;
 }
 
 // A word copy between scratch slots (block-parameter moves).
@@ -236,6 +238,13 @@ void s_ret_one(void) {
 //   region offset under the compiler's constant algebra and patch wrong;
 // - the patch writes DSTOFF and BASE as raw byte offsets around the
 //   answer word's address, not slot indices;
+// - the caller's own function index and this call site's stream pc land in
+//   the callee base's record words before the call, so a trap report reads
+//   this page's row off the callee's base without a separate buffer. Those
+//   stores take their own scaled holes: a constant index on a
+//   `&slots[M(...)]` pointer local folds with the magic into one immediate
+//   no role names, which the extraction refuses and the whole stencil table
+//   then degrades;
 // - the host stack pointer may move in balanced pairs around the call: the
 //   paste stays stack-neutral and the callee-saved registers stay the
 //   host's.
@@ -243,6 +252,8 @@ void s_call(void) {
     uint64_t *region = &slots[M(call, REGION)];
     uint64_t *answer = &slots[M(call, ANSWER)];
     void *target = (void *)M(call, ENTRY);
+    slots[M(call, CALLER_FN)] = M(call, FN);
+    slots[M(call, CALLER_PC)] = M(call, PC);
     slots[M(call, SPILL)] = (uint64_t)ans;
     ((void (*)(uint64_t *, uint64_t *))target)(region, answer);
     uint64_t word = *ans;
@@ -253,16 +264,19 @@ void s_call(void) {
 }
 
 // The trap report path out of a page. Every compiled page's scratch array
-// holds a three-word record at its base: the kind code, the trapping
-// word's stream pc, and the owning function's table index. A trap edge
-// writes the trap record and jumps to the page's trap exit through the exit
-// hole; the clean arm writes the answer and falls through to the next
-// pasted byte through the alt hole, the same two-arm shape the
-// conditional transfer verified. The exit answers the caller through the
-// ordinary return, registers and stack untouched beyond that, and the
-// record words are the only communication: the interpreter's call seam
-// and each caller page read them, so a trap propagates out of a
-// page-to-page chain verbatim with the innermost position standing.
+// holds a six-word record at its base: the kind code, the trapping word's
+// stream pc, the owning function's table index, the calling page's
+// function index and call-site stream pc, and the offset of the callee
+// base a trapped take propagated from. A trap edge writes the trap record
+// and jumps to the page's trap exit through the exit hole; the clean arm
+// writes the answer and falls through to the next pasted byte through the
+// alt hole, the same two-arm shape the conditional transfer verified. The
+// exit answers the caller through the ordinary return, registers and stack
+// untouched beyond that, and the record words are the only communication:
+// the interpreter's call seam and each caller page read them, so a trap
+// propagates out of a page-to-page chain verbatim with the innermost
+// position standing. The caller record and the link are what name the
+// chain's middle pages: one row per compiled hop, innermost first.
 //
 // The record's positions and the kind codes come from the generated
 // header, one spelling with the writer's and the seam's constants.
@@ -399,12 +413,14 @@ void s_f2i(void) {
 // The post-call trap take: reads the callee's record where its scratch
 // array sits (the caller's region words), copies it verbatim into this
 // page's own record so the innermost position stands through the chain,
-// and exits; a clean callee falls through.
+// records the callee base's offset as the chain link, and exits; a clean
+// callee falls through.
 void s_trap_take(void) {
     if (slots[M(trap_take, DST)]) {
         slots[TRAP_KIND_SLOT] = slots[M(trap_take, DST)];
         slots[TRAP_PC_SLOT] = slots[M(trap_take, LHS)];
         slots[TRAP_FN_SLOT] = slots[M(trap_take, RHS)];
+        slots[TRAP_LINK_SLOT] = M(trap_take, LINK);
         goto *(void *)M(trap_take, EXIT);
     }
     goto *(void *)M(trap_take, ALT);

@@ -302,6 +302,71 @@ impl StackState<'_> {
         })
     }
 
+    /// Pushes one report frame per compiled hop, innermost last:
+    /// `frames` names each hop's function index and the return pc its frame
+    /// renders. A compiled chain answers no per-call frame, so a page trap's
+    /// report renders the rows tier 1's pushes would have produced. Every
+    /// frame lands at its own caller's frame, so each hop's frame size and
+    /// body length come from its own layout. All-or-nothing: a push the
+    /// limit refuses drops the frames pushed so far, and the caller reports
+    /// its own position.
+    pub(super) fn push_report_chain(
+        &mut self,
+        version: VersionIdx,
+        frames: &[(u32, u32)],
+        fp: usize,
+        body_len: usize,
+    ) -> Result<(), Trap> {
+        let floor = (self.stack.len(), self.callinfo.len());
+        let mut at = fp;
+        let mut len = body_len;
+        for &(func, return_pc) in frames {
+            let layout = &self.versions.pinned(version).functions()[func as usize].layout;
+            let next = at + 1 + len;
+            if let Err(trap) =
+                self.push_frame(version, func, layout.frame_size(), len, at, return_pc)
+            {
+                self.stack.truncate(floor.0);
+                self.callinfo.truncate(floor.1);
+                return Err(trap);
+            }
+            at = next;
+            len = layout.body_len();
+        }
+        Ok(())
+    }
+
+    /// Re-enters the tail contract's reused frame for a page trap and pushes
+    /// the hop frames above it: the frame keeps the row the interpreted tail
+    /// call would render (the tail callee's identity, one more elided frame),
+    /// and the pushed hops stand between it and the trapping page. The pushes
+    /// bind first, so a refused one leaves the frame's metadata untouched.
+    pub(super) fn enter_report_tail(
+        &mut self,
+        version: VersionIdx,
+        func: u32,
+        frames: &[(u32, u32)],
+        fp: usize,
+    ) -> Result<(), Trap> {
+        let layout = &self.versions.pinned(version).functions()[func as usize].layout;
+        let (body_len, frame_size) = (layout.body_len(), layout.frame_size());
+        if !matches!(self.stack[fp], Word::Meta(_)) {
+            return Err(Trap::MetaWordCorrupt { fp });
+        }
+        // the reused frame's entry stands before the pushed hops: the tail
+        // rewrite renames it, never the frame the trap itself names
+        let at = self.callinfo.len() - 1;
+        self.push_report_chain(version, frames, fp, body_len)?;
+        let Word::Meta(meta) = &mut self.stack[fp] else {
+            return Err(Trap::MetaWordCorrupt { fp });
+        };
+        meta.enter_tail_call(frame_size);
+        let frame = &mut self.callinfo[at];
+        frame.module = version;
+        frame.func = func;
+        Ok(())
+    }
+
     /// `RET`: the result word overlays slot 0 (the caller reads it from its
     /// outgoing-argument slot 0); the stack restores the caller's frame
     /// span; the caller resumes at the metadata word's return pc. The

@@ -57,18 +57,27 @@ fn op_code(role: &str) -> u64 {
         "PC" => 13,
         "FN" => 14,
         "EXIT" => 15,
+        "LINK" => 16,
+        "CALLER_FN" => 17,
+        "CALLER_PC" => 18,
         other => panic!("unknown stencil operand role {other}"),
     }
 }
 
 /// The trap record's shape and kind codes, shared by the stencil C, the
 /// writer, and the VM call seam: the header carries the C spelling, the
-/// generated trap module the Rust one, so the three cannot drift.
+/// generated trap module the Rust one, so the three cannot drift. The
+/// record's first three words name the trapping position, the next two the
+/// calling page's call site (its row in a trap report), and the last the
+/// callee base a trapped take propagated from (the chain's link).
 const TRAP: &[(&str, u64)] = &[
     ("KIND_SLOT", 0),
     ("PC_SLOT", 1),
     ("FN_SLOT", 2),
-    ("WORDS", 3),
+    ("CALLER_FN_SLOT", 3),
+    ("CALLER_PC_SLOT", 4),
+    ("LINK_SLOT", 5),
+    ("WORDS", 6),
     ("K_DIVIDE_BY_ZERO", 1),
     ("K_INTEGER_OVERFLOW", 2),
     ("K_OVERSIZED_SHIFT", 3),
@@ -289,7 +298,18 @@ const STENCILS: &[StencilSpec] = &[
     StencilSpec {
         name: "call",
         end: End::CutRet,
-        ops: &["SPILL", "REGION", "ANSWER", "ENTRY", "DSTOFF", "BASE"],
+        ops: &[
+            "SPILL",
+            "REGION",
+            "ANSWER",
+            "ENTRY",
+            "DSTOFF",
+            "BASE",
+            "PC",
+            "FN",
+            "CALLER_FN",
+            "CALLER_PC",
+        ],
         checked: false,
     },
     // The checked i64 arithmetic and the f64-to-i64 conversion: the trap
@@ -346,11 +366,12 @@ const STENCILS: &[StencilSpec] = &[
     },
     // The post-call trap take: reads the callee's record where its scratch
     // array sits (the caller's region words), copies it verbatim into this
-    // page's own record, and exits; a clean callee falls through.
+    // page's own record, records the callee base's offset as the chain
+    // link, and exits; a clean callee falls through.
     StencilSpec {
         name: "trap_take",
         end: End::Goto,
-        ops: &["DST", "LHS", "RHS", "EXIT", "ALT"],
+        ops: &["DST", "LHS", "RHS", "LINK", "EXIT", "ALT"],
         checked: false,
     },
     // The page's trap exit: one bare return every gate and take jumps to.
@@ -535,8 +556,25 @@ fn write_ids_header(path: &Path) -> Result<(), String> {
          << 48) | ((unsigned long long)(op) << 40) | 0x51ULL)\n",
     );
     for op in [
-        "DST", "LHS", "RHS", "COND", "TGT", "ALT", "IMM", "SPILL", "REGION", "ANSWER", "ENTRY",
-        "DSTOFF", "BASE", "PC", "FN", "EXIT",
+        "DST",
+        "LHS",
+        "RHS",
+        "COND",
+        "TGT",
+        "ALT",
+        "IMM",
+        "SPILL",
+        "REGION",
+        "ANSWER",
+        "ENTRY",
+        "DSTOFF",
+        "BASE",
+        "PC",
+        "FN",
+        "EXIT",
+        "LINK",
+        "CALLER_FN",
+        "CALLER_PC",
     ] {
         let _ = writeln!(text, "#define OP_{op} {}", op_code(op));
     }
@@ -711,10 +749,11 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                         at: offset + len - 8,
                         role,
                         kind: match spec.ops[role] {
-                            "DST" | "LHS" | "RHS" | "COND" | "SPILL" | "REGION" | "ANSWER" => {
-                                HoleKind::Slot { scaled }
+                            "DST" | "LHS" | "RHS" | "COND" | "SPILL" | "REGION" | "ANSWER"
+                            | "CALLER_FN" | "CALLER_PC" => HoleKind::Slot { scaled },
+                            "IMM" | "ENTRY" | "DSTOFF" | "BASE" | "PC" | "FN" | "LINK" => {
+                                HoleKind::Imm
                             },
-                            "IMM" | "ENTRY" | "DSTOFF" | "BASE" | "PC" | "FN" => HoleKind::Imm,
                             "TGT" | "EXIT" => HoleKind::Tgt,
                             "ALT" => HoleKind::Alt,
                             other => panic!("unknown operand role {other}"),

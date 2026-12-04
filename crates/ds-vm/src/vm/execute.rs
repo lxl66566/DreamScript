@@ -307,36 +307,28 @@ impl Vm {
                     }};
                 }
                 // a compiled page's trap report: the page named its own
-                // trapping position, so the drive renders the trapping
-                // function's frame where the interpreted dispatch's answer
-                // would — the callee's frame pushed for the report alone
-                // (the fiber is trapped; the backtrace is that frame's
-                // only reader), its return pc the call site's own word.
-                // A push the stack limit refuses leaves the caller's
-                // frame innermost with the caller's position: the
-                // compiled chain never pays the limit the push would,
-                // so that drive is one tier 1 refused before the callee
-                // ran at all. A staging refusal carries no page
-                // position, so the caller's own call-site pc answers,
-                // the same position the interpreted push's refusal
-                // reports.
+                // trapping position and the chain that led to it, so the
+                // drive pushes one report frame per compiled hop exactly
+                // where the interpreted dispatch would have pushed them
+                // (the fiber is trapped; the backtrace is those frames'
+                // only reader), each frame's return pc the call site's own
+                // word. A push the stack limit refuses drops the report
+                // frames and leaves the caller's frame innermost with the
+                // caller's position: the compiled chain never pays the
+                // limit those pushes would, so that drive is one tier 1
+                // refused before the callee ran at all. A staging refusal
+                // carries no page position, so the caller's own call-site
+                // pc answers, the same position the interpreted push's
+                // refusal reports.
                 macro_rules! word1_trap {
                     ($e:expr, $version:expr) => {
                         match $e.page {
                             None => ($e.trap, pc),
-                            Some((func, at)) => {
-                                let frame_size = self.registry.pinned($version).functions()
-                                    [func as usize]
-                                    .layout
-                                    .frame_size();
+                            Some(page) => {
+                                let frames = word1::report_frames(&page, pc.0 + 1);
                                 let mut st = stack_state!();
-                                match st.push_frame(
-                                    $version, func, frame_size, body_len, fp, pc.0 + 1,
-                                ) {
-                                    Ok(_) => ($e.trap, CodePc(at)),
-                                    // the push refused at the limit: the
-                                    // caller's frame stays innermost, so the
-                                    // caller's own position answers
+                                match st.push_report_chain($version, &frames, fp, body_len) {
+                                    Ok(()) => ($e.trap, CodePc(page.at)),
                                     Err(_) => ($e.trap, pc),
                                 }
                             },
@@ -345,30 +337,22 @@ impl Vm {
                 }
                 // a tail site's page trap: the tail contract already
                 // closed the caller's frame, so the report reuses it the
-                // way the interpreted tail call would — the metadata
-                // word takes the trapping function's frame size, the
-                // tail chain grows, and the innermost row renames the
-                // trapping function at the page's position
+                // way the interpreted tail call would — the metadata word
+                // takes the tail callee's frame size, the tail chain
+                // grows, and the rows above it are the compiled hops
+                // between that page and the trapping one
                 macro_rules! word1_tail_trap {
                     ($e:expr, $version:expr) => {
                         match $e.page {
                             None => return Err(($e.trap, pc)),
-                            Some((func, at)) => {
-                                let frame_size = self.registry.pinned($version).functions()
-                                    [func as usize]
-                                    .layout
-                                    .frame_size();
-                                match &mut self.stack[fp] {
-                                    Word::Meta(meta) => meta.enter_tail_call(frame_size),
-                                    Word::Slot(_) => {
-                                        return Err((Trap::MetaWordCorrupt { fp }, pc))
-                                    },
+                            Some(page) => {
+                                let frames = word1::report_frames(&page, pc.0 + 1);
+                                let mut st = stack_state!();
+                                match st.enter_report_tail($version, frames[0].0, &frames[1..], fp)
+                                {
+                                    Ok(()) => return Err(($e.trap, CodePc(page.at))),
+                                    Err(_) => return Err(($e.trap, pc)),
                                 }
-                                let frame =
-                                    self.callinfo.last_mut().expect("a frame is always live");
-                                frame.module = $version;
-                                frame.func = func;
-                                return Err(($e.trap, CodePc(at)));
                             },
                         }
                     };

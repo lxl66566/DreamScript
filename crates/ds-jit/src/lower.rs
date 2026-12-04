@@ -665,7 +665,12 @@ impl Lowerer<'_> {
         let ins = match (kinds.len(), evidence.is_empty()) {
             (1, true) => {
                 let dst = dsts[0];
-                Ins::Call { dst, callee, args }
+                Ins::Call {
+                    dst,
+                    callee,
+                    args,
+                    pc,
+                }
             },
             (_, true) => Ins::CallSpan {
                 dsts: dsts.clone(),

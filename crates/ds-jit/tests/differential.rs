@@ -16,13 +16,14 @@
 mod interp;
 
 use ds_abi::{
-    ConstIdx, FrameLayout, Inst, SlotType,
+    CodePc, ConstIdx, FrameLayout, Inst, SlotType,
     uop::{RcOp, Uop},
 };
 use ds_jit::lower::lower;
 use ds_mod::{Constant, FuncRefKey, Hash128, Module, TargetClass};
 use ds_vm::{
-    Const, ConstFuncRef, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
+    Const, ConstFuncRef, FrameAnswer, FramePc, FunctionDef, ModuleRegistry, ModuleVersion, Trap,
+    Value, Vm,
 };
 use interp::{Answer, Machine, Value as Word};
 
@@ -2850,13 +2851,12 @@ fn tier_pair_f2i_traps_identically() {
     );
 }
 
-/// A page-to-page chain trap: the interpreter's frame calls a compiled
-/// caller page, whose pasted call reaches the trapping leaf's page. The
-/// record propagates verbatim, so the innermost position agrees; the
-/// middle page rides the host stack, so its frame elides from the
-/// report — one fewer row, the first and last frames agreeing.
-#[test]
-fn tier_pair_chain_trap_keeps_the_innermost_position() {
+/// A three-page trap chain: the interpreter's frame calls a compiled page,
+/// whose pasted call reaches a compiled middle page, whose own pasted call
+/// reaches the trapping leaf. The record propagates verbatim, and the chain
+/// the call boundaries record answers a frame per hop, so both tiers render
+/// the innermost trap word followed by every caller's call site.
+fn trap_chain(tail: bool) -> Vec<FnFix> {
     let leaf = fix(
         "leaf",
         &[
@@ -2901,11 +2901,31 @@ fn tier_pair_chain_trap_keeps_the_innermost_position() {
             ret(2),                        // 4
         ],
     );
-    // the root stays interpreted through the uncovered word, so the
-    // drive enters the middle's page from the interpreter's own site
-    // the root stays the drive's interpreted entry whatever its own
-    // flip: a run entry always pushes its frame and drives it, and the
-    // chain the report pins starts at the root's call site
+    let top = fix(
+        "top",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: o0
+            SlotType::I64, // 3: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("mid")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(2, 0),                     // 1: stage x
+            mov(3, 1),                     // 2: stage y
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3: the middle page's
+            ret(2),                        // 4
+        ],
+    );
+    // the root stays the drive's interpreted entry whatever its own flip:
+    // a run entry always pushes its frame and drives it, and the chain the
+    // report pins starts at the root's call site
     let root = fix(
         "root",
         &[
@@ -2916,49 +2936,96 @@ fn tier_pair_chain_trap_keeps_the_innermost_position() {
         ],
         0,
         2,
-        vec![Pool::Int(i64::MAX), Pool::Int(1), Pool::Callee("mid")],
+        vec![Pool::Int(i64::MAX), Pool::Int(1), Pool::Callee("top")],
         vec![
             Uop::Funcf { frame_slots: 4 }, // 0
             kimm(2, 0),                    // 1: o0 = MAX
             kimm(3, 1),                    // 2: o1 = 1
-            Uop::Call {
-                callee: ConstIdx(2),
-                nargs: 2,
-            }, // 3: mid's page
-            ret(2),                        // 4 (dead)
+            if tail {
+                Uop::Callt {
+                    callee: ConstIdx(2),
+                    nargs: 2,
+                } // 3: the top page, reusing this frame
+            } else {
+                Uop::Call {
+                    callee: ConstIdx(2),
+                    nargs: 2,
+                } // 3: the top page
+            },
+            ret(2), // 4 (dead: the trap ends the drive)
         ],
     );
-    let defs = vec![leaf, mid, root];
-    let mut off = Vm::new(ModuleRegistry::new());
+    vec![leaf, mid, top, root]
+}
+
+/// The plain three-page chain trap: one report row per compiled hop, each
+/// at the position tier 1's push would have rendered.
+#[test]
+fn tier_pair_chain_trap_keeps_every_position() {
+    let defs = trap_chain(false);
+    assert_tier_trap_pair(MODULE, &defs, "root", &[], &["leaf", "mid", "top", "root"]);
+}
+
+/// The same chain entered by a tail site: the tail contract's reused frame
+/// answers the top page's row with the tail chain grown once, and the hops
+/// above it keep their own rows — the frames tier 1 pushes between the
+/// reused frame and the trapping page.
+#[test]
+fn tier_pair_tail_chain_trap_keeps_the_middle_rows() {
+    let defs = trap_chain(true);
+    assert_tier_trap_pair(MODULE, &defs, "root", &[], &["leaf", "mid", "top", "root"]);
+}
+
+/// The near-limit degradation: the value stack cannot take the report
+/// frames a compiled chain's trap would push, so the compiled drive answers
+/// the trapping leaf on the caller's own frame instead — the divergence the
+/// compiled call chain already pays, since its pages never run the
+/// per-entry limit the interpreted pushes would. Tier 1 refuses the
+/// callee's push outright.
+#[test]
+fn the_report_degrades_to_the_caller_when_the_limit_refuses_it() {
+    let defs = trap_chain(false);
+    // the entry frame alone fills the whole limit, so the first report
+    // frame can never be pushed
+    let mut probe = Vm::new(ModuleRegistry::new());
+    let row = probe
+        .install_dsmod(record_module(MODULE, &defs))
+        .expect("the fixture installs");
+    let limit = probe
+        .registry()
+        .version(row)
+        .expect("the row is live")
+        .functions()
+        .iter()
+        .find(|f| f.name == "root")
+        .expect("root is in the table")
+        .layout
+        .frame_size() as usize;
+    let mut off = Vm::with_limit(ModuleRegistry::new(), limit);
     off.install_dsmod(record_module(MODULE, &defs))
         .expect("the fixture installs");
     let off_trap = off
         .run(MODULE, "root", &[])
         .expect_err("the switch-off drive traps");
-    let mut on = Vm::new(ModuleRegistry::new());
+    assert!(
+        matches!(off_trap, Trap::StackOverflow { .. }),
+        "tier 1 refuses the callee's frame"
+    );
+    let mut on = Vm::with_limit(ModuleRegistry::new(), limit);
     on.enable_tier2();
     on.install_dsmod(record_module(MODULE, &defs))
         .expect("the fixture installs behind the switch");
     let on_trap = on
         .run(MODULE, "root", &[])
         .expect_err("the switch-on drive traps");
-    assert_eq!(off_trap, on_trap, "the tier states disagree on the trap");
-    let off_frames = off.backtrace();
-    let on_frames = on.backtrace();
+    assert_eq!(on_trap, Trap::IntegerOverflow, "the page's own trap stands");
+    let frames = on.backtrace();
+    assert_eq!(frames.len(), 1, "the report frames' pushes are refused");
+    assert_eq!(frames[0].func, "root");
     assert_eq!(
-        off_frames.first(),
-        on_frames.first(),
-        "the innermost frame and position must agree through the chain"
-    );
-    assert_eq!(
-        off_frames.len(),
-        on_frames.len() + 1,
-        "the compiled middle page's frame elides from the report"
-    );
-    assert_eq!(
-        off_frames.last(),
-        on_frames.last(),
-        "the interpreter-side frames keep their positions"
+        frames[0].pc,
+        FramePc::At(CodePc(3)),
+        "the caller's own call site answers"
     );
 }
 
