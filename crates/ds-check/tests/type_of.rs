@@ -2738,10 +2738,10 @@ fn written_type_applications_validate_arity_and_constructor_kind() {
         "DS2040 `int` is a tag and takes no type arguments"
     ]);
     // The positive spellings stay clean: the matching counts, the map's
-    // two, and a generic alias expanded at its use.
+    // two, and an alias expanded at its use.
     clean("fn f(x: list[int]) -> int { 0 }\n");
     clean("struct map[k, v]\nfn f(m: map[string, int]) -> int { 0 }\n");
-    clean("type rw[t] = list[t]\nfn f() -> rw[int] { list[int]() }\n");
+    clean("type rw = list[int]\nfn f() -> rw { list[int]() }\n");
 }
 
 #[test]

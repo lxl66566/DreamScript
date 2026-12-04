@@ -127,6 +127,7 @@ struct ScopeMark {
     refined: usize,
     assumptions: usize,
     ret: Option<Ty>,
+    ret_unresolved: bool,
 }
 
 /// One narrowing fact harvested from a condition.
@@ -981,6 +982,7 @@ where
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
             ret: None,
+            ret_unresolved: false,
             loop_depth: 0,
             loop_breaks: Vec::new(),
             frame_depth: 0,
@@ -1057,6 +1059,7 @@ where
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
             ret: None,
+            ret_unresolved: false,
             loop_depth: 0,
             loop_breaks: Vec::new(),
             frame_depth: 0,
@@ -1630,6 +1633,7 @@ fn expand_comptime_instances(
             assumptions: Vec::new(),
             assumption_marks: Vec::new(),
             ret: None,
+            ret_unresolved: false,
             loop_depth: 0,
             loop_breaks: Vec::new(),
             frame_depth: 0,
@@ -1852,6 +1856,7 @@ enum DirectedLabel {
 }
 
 /// The body checker over one file.
+#[allow(clippy::struct_excessive_bools)]
 struct Bodies<'a> {
     files: &'a Files,
     /// The package's trees, aligned with the resolutions by position: a
@@ -1967,6 +1972,10 @@ struct Bodies<'a> {
     assumption_marks: Vec<usize>,
     /// The enclosing return union; `None` outside function bodies.
     ret: Option<Ty>,
+    /// The enclosing declaration spells a return type the solver refused.
+    /// The solve refusal is the root cause, so an explicit `return` in the
+    /// body adds no second answer.
+    ret_unresolved: bool,
     loop_depth: usize,
     /// Break counts per enclosing loop, innermost last: index
     /// `loop_depth - 1` is the count for the loop being walked. The stack

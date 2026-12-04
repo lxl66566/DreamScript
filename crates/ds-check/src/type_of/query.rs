@@ -168,6 +168,7 @@ impl Bodies<'_> {
             refined: self.refined.mark(),
             assumptions: self.assumptions.len(),
             ret: self.ret,
+            ret_unresolved: self.ret_unresolved,
         }
     }
 
@@ -176,6 +177,7 @@ impl Bodies<'_> {
         self.refined.restore_to(saved.refined);
         self.assumptions.truncate(saved.assumptions);
         self.ret = saved.ret;
+        self.ret_unresolved = saved.ret_unresolved;
     }
 
     /// Runs the closure under one file's shadow tables: the file is set

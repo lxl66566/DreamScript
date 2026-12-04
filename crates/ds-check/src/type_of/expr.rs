@@ -183,10 +183,11 @@ impl Bodies<'_> {
                 // No written return annotation means the declaration has
                 // no return union; the message names the annotation the
                 // exit needs instead of claiming the body is not a
-                // function's.
+                // function's. A written return the solver refused already
+                // answered the root cause, so the exit adds none.
                 if let Some(ret) = self.ret {
                     self.expect_contains(value, ret, *span, "return");
-                } else {
+                } else if !self.ret_unresolved {
                     let (message, label) = if expr.is_none() {
                         (
                             "a bare `return` exits a function whose return type is spelled `-> \

@@ -112,6 +112,7 @@ impl Bodies<'_> {
             let unit = self.unit();
             let old_ret = self.ret;
             self.ret = Some(unit);
+            self.ret_unresolved = false;
             let block = Expr::Block(body.clone());
             self.value_pos = false;
             let val = self.expr(&block, Some(unit));
@@ -266,6 +267,7 @@ impl Bodies<'_> {
         self.locals.clear();
         self.refined.clear();
         self.ret = None;
+        self.ret_unresolved = false;
         // The initializer is its own frame: a lazily triggered fill
         // must not inherit the triggering walk's loop and frame depths.
         let (outer_loops, outer_frames) = (self.loop_depth, self.frame_depth);
@@ -393,6 +395,7 @@ impl Bodies<'_> {
         self.locals.clear();
         self.refined.clear();
         self.ret = None;
+        self.ret_unresolved = false;
         for (index, param) in f.params.iter().enumerate() {
             if index == 0 && self_ty.is_some() && param.name.name == "self" {
                 if let Some(ann) = &param.ty {

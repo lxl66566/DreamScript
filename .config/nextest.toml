@@ -13,7 +13,9 @@
 # sibling test reclaimed, and a process-global panic flag two worker tests
 # toggled), so the profile sets no retry count. A renamed test must move its
 # bound with it: `crates/ds-cli/tests/nextest_profile.rs` reds on a filter name
-# no live test answers.
+# no live test answers. No test target carries an override of its own: the
+# compile-bearing e2e targets' fixture cdylib compiles in 0.1-0.2s per test, so
+# the default period is their whole bound.
 
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 2 }

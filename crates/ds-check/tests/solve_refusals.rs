@@ -150,3 +150,32 @@ fn the_conversion_refusal_stands_alone() {
                                 declared type or a set over declared \
                                 types"]);
 }
+
+/// A top-level `fn` converts onto a local whose lambda carries the written
+/// return: an unsolvable return refuses at its own spelling, and the body's
+/// explicit `return` does not claim the declaration spells none.
+#[test]
+fn a_free_fn_s_unsolvable_return_refuses_at_its_spelling() {
+    for source in [
+        concat!("type pair[t] = (t, t)\n", "fn f() -> pair { 0 }\n"),
+        concat!("type pair[t] = (t, t)\n", "fn f() -> pair { return 0 }\n"),
+    ] {
+        let (files, diags) = check(source);
+        assert_eq!(lines(&diags), ["DS2001 return type `pair` does not solve \
+                                    against the package declarations; spell \
+                                    a declared type name"]);
+        assert_eq!(primary_text(&files, &diags[0]), "pair");
+    }
+}
+
+/// A solvable written return keeps directing its body, explicit exits
+/// included.
+#[test]
+fn a_free_fn_s_solvable_return_stays_clean() {
+    let (_, diags) = check(concat!(
+        "fn f() -> int { 0 }\n",
+        "fn g() -> int { return 1 }\n",
+        "fn h() -> (int, int) { (1, 2) }\n",
+    ));
+    assert!(diags.is_empty(), "{:?}", lines(&diags));
+}

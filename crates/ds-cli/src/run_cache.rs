@@ -34,7 +34,7 @@ const TARGET_SEGMENT: &str = "bytecode";
 /// stderr: `hit`, `miss`, `bypassed`, or `off`.
 const DEBUG_ENV: &str = "DS_RUN_CACHE_DEBUG";
 
-/// Loads one cache artifact through [`read_file`](ds_mod::read_file), the
+/// Loads one cache artifact through [`read_file`], the
 /// safe `fs::read` plus validating reader over the copied bytes; a debug run
 /// prints the load stage's wall time on stderr so the bench can split it from
 /// the install.

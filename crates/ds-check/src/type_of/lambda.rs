@@ -38,6 +38,7 @@ impl Bodies<'_> {
 
     /// `self_name` binds the block-local `fn` form: the declaration's
     /// own name inside its body alone, typed by the written signature.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn lambda(
         &mut self,
         e: &Expr,
@@ -240,6 +241,24 @@ impl Bodies<'_> {
             });
         }
         let mut declared_ret = ret.as_ref().and_then(|r| self.solve_here(r));
+        // A written return the solver refuses keeps its refusal alone: the
+        // body walks with no return union, and its exits answer none.
+        let ret_refused = ret.is_some() && declared_ret.is_none();
+        if ret_refused
+            && let Some(written) = ret
+            && !self.take_solve_reported()
+        {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "return type `{}` does not solve against the package declarations; \
+                     {DECLARED_TYPE_ACTION}",
+                    decls::render_type(written)
+                ),
+                self.solve_span.unwrap_or_else(|| written.span()),
+                "unsolvable return type",
+            );
+        }
         // The script fold's synthesized entry carries no written return
         // (its lambda's span is empty — no written node owns one): its
         // boundary return is `()` plus the ambient failure taxonomy, the
@@ -297,13 +316,18 @@ impl Bodies<'_> {
                         self.self_fns.insert(bind);
                     }
                 },
-                None => self.error(
-                    ErrorCode::InferenceFailed,
-                    "a block fn declares its return type, so its own name types inside its body"
-                        .to_owned(),
-                    *span,
-                    "block fn without a return type",
-                ),
+                None => {
+                    if ret.is_none() {
+                        self.error(
+                            ErrorCode::InferenceFailed,
+                            "a block fn declares its return type, so its own name types inside \
+                             its body"
+                                .to_owned(),
+                            *span,
+                            "block fn without a return type",
+                        );
+                    }
+                },
             }
         }
 
@@ -314,7 +338,9 @@ impl Bodies<'_> {
         // match against the fn-typed parameter.
         let expected_is_var = fn_ret_expected.is_some_and(|r| self.is_var_ty(r));
         let old_ret = self.ret;
+        let old_unresolved = self.ret_unresolved;
         self.ret = if expected_is_var { None } else { fn_ret_expected };
+        self.ret_unresolved = ret_refused;
         // A lambda body starts its own frame: the lexical loop depth
         // stays with the enclosing frame. The synthesized script entry
         // keeps the file walk's depth; its stray exits have no loop, and
@@ -355,6 +381,7 @@ impl Bodies<'_> {
             _ => body_val.ty,
         };
         self.ret = old_ret;
+        self.ret_unresolved = old_unresolved;
         self.restore(saved);
         self.pop_generics();
         let params_boxed: Box<[Ty]> = param_tys.into();

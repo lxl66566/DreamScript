@@ -494,6 +494,7 @@ impl Bodies<'_> {
         let declared_ret = ret.as_ref().and_then(|r| self.solve_here(r));
         let old_ret = self.ret;
         self.ret = declared_ret;
+        self.ret_unresolved = false;
         let frame = self.enter_frame();
         let outer_answers = std::mem::take(&mut self.spawn_answers);
         self.value_pos = false;
@@ -628,6 +629,7 @@ impl Bodies<'_> {
         let declared_ret = member.ret.as_ref().and_then(|r| self.solve_here(r));
         let old_ret = self.ret;
         self.ret = declared_ret;
+        self.ret_unresolved = false;
         let frame = self.enter_frame();
         let outer_answers = std::mem::take(&mut self.spawn_answers);
         self.value_pos = false;
