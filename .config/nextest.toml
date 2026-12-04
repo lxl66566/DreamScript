@@ -1,28 +1,19 @@
 # The workspace gate policy: any test wedging past the slow bound is killed
-# instead of hanging the run. The measured debug-gate ceiling is ~16s (the TCO
-# and dispatch-tail stress fixtures), the fuzz-exec oracle mirrors run 9-12s,
-# and everything else answers under 6s — so the default flags slow at 4x that
-# ceiling and kills at 8x, while the four heavy hitters carry their own bound
-# so a fully loaded machine never false-kills a stress fixture. A kill names a
-# hang (a dead-waiting net or io probe), never a loaded run.
+# instead of hanging the run. The measured debug ceiling is 30s (the fuzz-exec
+# oracle mirrors); the TCO and dispatch-tail stress fixtures run 9-19s, and the
+# rest of the measured suite answers under 8s — the bind and dispatch e2e legs
+# included, whose fixture cdylibs compile in under 0.35s per test measured
+# serially. So the default flags slow at 60s and kills at 120s, and the stress
+# fixtures alone carry the wide bound a loaded machine needs. A kill names a
+# hang (a dead-waiting net or io probe), never a loaded run. A renamed test
+# must move its bound with it: `crates/ds-cli/tests/nextest_profile.rs` reds on
+# a filter name no live test answers.
 
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 2 }
 
 [[profile.default.overrides]]
 filter       = "test(mutual_even_odd_at_ten_million_runs_at_constant_stack) or test(mutual_even_odd_across_two_modules_at_ten_million_runs_at_constant_stack) or test(dispatch_tails_slide_through_the_frame_reuse_transfer) or test(a_cross_module_tail_transfer_runs_a_ten_million_hop_loop_over_a_linked_package) or test(a_runaway_comptime_loop_answers_the_step_budget_at_the_run) or binary(fuzz_exec_gen)"
-slow-timeout = { period = "120s", terminate-after = 2 }
-
-# the bind e2e legs shell out to the host rustc for their fixture cdylib:
-# a compile under parallel-lane load is a bounded wait, not a hang
-[[profile.default.overrides]]
-filter       = "binary(fixture_dylib) or test(a_bound_artifact_reports_its_exported_c_symbols) or test(the_artifact_flag_selects_one_bound_library) or test(a_missing_artifact_refuses_the_bind) or test(the_marshaled_pair_answers_copy_into_the_interpreter_heap) or test(the_deinit_carrying_handle_answers_over_the_installed_artifact) or test(a_consuming_handle_parameter_hands_the_resource_over) or test(a_cut_child_fires_its_minted_handles_deinit_on_both_drives)"
-slow-timeout = { period = "120s", terminate-after = 2 }
-
-# the bound dispatch shells its fixture cdylib through the host rustc per test: the
-# same bounded-wait shape as the bind legs
-[[profile.default.overrides]]
-filter       = "binary(bound_dispatch)"
 slow-timeout = { period = "120s", terminate-after = 2 }
 
 # the pin-bake and miri lanes run whole-process Callgrind / interpreter passes
