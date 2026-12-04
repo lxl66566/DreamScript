@@ -5,7 +5,11 @@
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -42,16 +46,21 @@ use crate::{
 const DEBOUNCE: Duration = Duration::from_millis(200);
 
 /// One document's server-side state: the lock ordering concurrent
-/// change notifications for the document, and the publish gate with
-/// its debounce generation.
+/// change notifications for the document, the publish gate with its
+/// debounce generation, and the open that registered the entry.
 #[derive(Default)]
 struct DocState {
     /// Held across one document's change application, so concurrent
-    /// didChange notifications apply their edits in arrival order.
+    /// didChange notifications apply their edits in arrival order, and
+    /// across a close, so an edit lands either ahead of the installed
+    /// clear or not at all.
     changes: AsyncMutex<()>,
     /// The publish gate plus the debounce generation counting every
     /// scheduled publish: only the newest schedule survives its window.
     publish: AsyncMutex<Publish>,
+    /// The order stamp of the newest open that registered this entry: a
+    /// close evicts the entry only while no later open claimed it.
+    opened: AtomicU64,
 }
 
 /// The publish gate of one document: the last version tag shipped to
@@ -75,6 +84,11 @@ pub(crate) struct Backend {
     /// client racing its own close grows nothing). The open/close
     /// republish walks this table.
     docs: Mutex<FxHashMap<lsp::Url, Arc<DocState>>>,
+    /// Orders the open and close transitions: each notification stamps
+    /// itself before its worker command goes out (the worker's FIFO
+    /// applies them in the same order), so the table lets the later
+    /// notification own the entry however the handlers interleave.
+    next_stamp: AtomicU64,
 }
 
 impl Backend {
@@ -85,6 +99,7 @@ impl Backend {
             client,
             tx: spawn_worker(providers),
             docs: Mutex::new(FxHashMap::default()),
+            next_stamp: AtomicU64::new(0),
         }
     }
 
@@ -97,13 +112,21 @@ impl Backend {
             .cloned()
     }
 
-    /// The document's state entry, registering the open document's when
-    /// the table holds none (a reopen starts a fresh gate).
-    fn register(&self, uri: &lsp::Url) -> Arc<DocState> {
+    /// The next open or close transition's order stamp.
+    fn stamp(&self) -> u64 {
+        self.next_stamp.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Registers the open document's entry before its worker command goes
+    /// out, so a close racing the open always finds the entry to evict;
+    /// the stamp keeps a close stamped ahead of this open from evicting
+    /// it. A held entry keeps its gate (a duplicate open reuses it).
+    fn register(&self, uri: &lsp::Url, stamp: u64) {
         let mut docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
         docs.entry(uri.clone())
-            .or_insert_with(|| Arc::new(DocState::default()))
-            .clone()
+            .or_default()
+            .opened
+            .store(stamp, Ordering::Relaxed);
     }
 
     /// Sends one command to the worker and awaits its reply. The worker
@@ -201,28 +224,21 @@ impl Backend {
         });
     }
 
-    /// Drops the document's state entry: an open-and-closed URI used to
-    /// hold its `DocState` — both locks — for the session's whole life.
-    /// Both locks free says no in-flight publish or change still reads
-    /// the entry, and the close's own publish has already retired every
-    /// scheduled timer (their captured generations fell behind the
-    /// bump), so the entry serves no later message; a reopen re-inserts
-    /// through `state`.
-    fn evict(&self, uri: &lsp::Url) {
-        let state = {
-            let docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
-            docs.get(uri).cloned()
-        };
-        let Some(state) = state else {
-            return;
-        };
-        if state.changes.try_lock().is_err() || state.publish.try_lock().is_err() {
-            return;
+    /// Drops the document's state entry: the table is the open document
+    /// set, so a closed entry never stays behind. An in-flight change or
+    /// publish section cannot be waited out (nothing would retry the
+    /// drop) and need not be: both hold `Arc` clones that outlive the
+    /// map's row, and the close's own publish already bumped the gate
+    /// past every scheduled timer. `stamp` is the close's order stamp: a
+    /// later open's entry stays, since its stamp runs ahead of it.
+    fn evict(&self, uri: &lsp::Url, stamp: u64) {
+        let mut docs = self.docs.lock().unwrap_or_else(PoisonError::into_inner);
+        if docs
+            .get(uri)
+            .is_some_and(|state| state.opened.load(Ordering::Relaxed) <= stamp)
+        {
+            docs.remove(uri);
         }
-        self.docs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(uri);
     }
 }
 
@@ -418,6 +434,11 @@ impl LanguageServer for Backend {
             return;
         };
         let uri = doc.uri.clone();
+        // The entry registers before the worker command goes out: a close
+        // racing this open then always finds it to evict, and its stamp
+        // keeps a close stamped earlier from evicting it.
+        let stamp = self.stamp();
+        self.register(&doc.uri, stamp);
         let opened = self.call(move |reply| Request::Open {
             path,
             uri,
@@ -425,11 +446,11 @@ impl LanguageServer for Backend {
             reply,
         });
         if opened.await.is_err() {
+            self.evict(&doc.uri, stamp);
             return;
         }
         // The document is open from here on: its entry is what a change
         // or save finds, and what the next open or close republishes.
-        self.register(&doc.uri);
         self.publish_now(&doc.uri, Some(doc.version)).await;
         self.republish_open(&doc.uri).await;
     }
@@ -446,12 +467,17 @@ impl LanguageServer for Backend {
         let uri = doc.uri.clone();
         // The change lock keeps concurrent notifications for one
         // document in arrival order, so a client's ordered edits apply
-        // in order.
-        let state = self.state(&uri);
-        let changes = match &state {
-            Some(state) => Some(state.changes.lock().await),
-            None => None,
+        // in order. A document with no entry is not open, and the check
+        // runs again behind the lock: a close holds the lock across its
+        // eviction, so an edit queued behind one lands no content in the
+        // closed file.
+        let Some(state) = self.state(&uri) else {
+            return;
         };
+        let changes = state.changes.lock().await;
+        if self.state(&uri).is_none() {
+            return;
+        }
         let edited = self.call(move |reply| Request::Edit {
             path,
             changes: params.content_changes,
@@ -491,22 +517,35 @@ impl LanguageServer for Backend {
             self.reject("closing", &uri).await;
             return;
         };
+        let stamp = self.stamp();
+        // The change lock orders the close against an in-flight edit: the
+        // edit applies before the content empties, and an edit queued
+        // behind the close re-checks the table and finds the entry gone.
+        let state = self.state(&uri);
+        let changes = match &state {
+            Some(state) => Some(state.changes.lock().await),
+            None => None,
+        };
         // The content empties in place; the file id stays for a reopen.
         let closed = self.call(move |reply| Request::Set {
             path,
             text: String::new(),
             reply,
         });
-        if closed.await.is_err() {
-            return;
+        let emptied = closed.await.is_ok();
+        if emptied {
+            // The clear publishes through the entry's own gate — retiring
+            // every scheduled timer for the document — and then the entry
+            // leaves the table.
+            self.publish_now(&uri, None).await;
+            self.evict(&uri, stamp);
         }
-        // The clear publishes through the entry's own gate — retiring
-        // every scheduled timer for the document — and then the entry
-        // leaves the table; the documents still open republish, since the
-        // closed document's names leave the shared namespace.
-        self.publish_now(&uri, None).await;
-        self.evict(&uri);
-        self.republish_open(&uri).await;
+        drop(changes);
+        if emptied {
+            // The documents still open republish, since the closed
+            // document's names leave the shared namespace.
+            self.republish_open(&uri).await;
+        }
     }
 
     async fn goto_definition(
@@ -848,11 +887,12 @@ mod tests {
         }
     }
 
-    /// An entry with a change section in flight keeps its place: the
-    /// eviction refuses to drop a document whose locks are not both
-    /// free.
+    /// An in-flight change section holds no entry back: the eviction
+    /// retires the row without waiting the section out (the section's
+    /// `Arc` clone keeps the locks alive), so a close racing an edit
+    /// leaves no entry for a session-lifetime fanout to walk.
     #[tokio::test]
-    async fn eviction_skips_an_in_flight_section() {
+    async fn an_in_flight_change_section_does_not_hold_the_entry() {
         let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
         drain(socket);
         let backend = service.inner();
@@ -863,9 +903,142 @@ mod tests {
                 .await;
             let state = backend.state(&uri).expect("the open registers the entry");
             let changes = state.changes.lock().await;
-            backend.did_close(did_close(uri)).await;
-            assert_eq!(held(backend), 1, "the held change lock keeps the entry");
-            drop(changes);
+            // The close waits the held section out; the release runs
+            // after one yield, so the close parks on the lock at least
+            // once and the eviction lands once it frees.
+            let closer = backend.did_close(did_close(uri));
+            let release = async {
+                tokio::task::yield_now().await;
+                drop(changes);
+            };
+            futures::join!(closer, release);
+            assert_eq!(held(backend), 0, "the closed entry leaves the table");
+        }
+    }
+
+    /// A close racing an open leaves the entry to the later notification:
+    /// the close's eviction cannot drop a reopen stamped after it, and a
+    /// close stamped after an open evicts the row the open registered.
+    #[tokio::test]
+    async fn a_close_racing_an_open_leaves_the_later_notification_the_entry() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let uri = document_uri("ds_lsp_evict_race");
+            let text = "const a = 1\n";
+            // The open registers on its first poll and then awaits its
+            // reply; the close runs whole behind it, so the eviction lands
+            // before the open's publish but after its registration.
+            let mut opened = Box::pin(backend.did_open(did_open(uri.clone(), text)));
+            assert!(
+                futures::poll!(opened.as_mut()).is_pending(),
+                "the open awaits its worker reply"
+            );
+            backend.did_close(did_close(uri.clone())).await;
+            opened.await;
+            assert_eq!(held(backend), 0, "the later close evicts the open's row");
+            futures::join!(
+                backend.did_close(did_close(uri.clone())),
+                backend.did_open(did_open(uri.clone(), text)),
+            );
+            assert_eq!(held(backend), 1, "the later open keeps its row");
+        }
+    }
+
+    /// A change for a document that is not open lands nothing: the
+    /// close empties the file's content in place, and an edit behind it
+    /// must not re-seat the closed file as a package member (a later
+    /// document declaring the same name stays alone).
+    #[tokio::test]
+    async fn a_change_behind_the_close_applies_nothing() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let uri = document_uri("ds_lsp_evict_change");
+            backend
+                .did_open(did_open(uri.clone(), "const dup = 1\n"))
+                .await;
+            backend.did_close(did_close(uri.clone())).await;
+            backend
+                .did_change(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
+                        version: 2,
+                    },
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: "const dup = 2\n".to_owned(),
+                    }],
+                })
+                .await;
+            let other = document_uri("ds_lsp_evict_change_other");
+            backend
+                .did_open(did_open(other.clone(), "const dup = 3\n"))
+                .await;
+            let path = Backend::path_of(&other).expect("the temp path decodes");
+            let diags = backend
+                .call(|reply| crate::worker::Request::Diagnostics { path, reply })
+                .await
+                .expect("the diagnostics answer");
+            assert!(
+                diags.is_empty(),
+                "the closed file stays no member: {diags:?}"
+            );
+        }
+    }
+
+    /// An edit queued behind the close lands nothing too: the close holds
+    /// the change lock across its eviction, so the queued edit's own
+    /// check finds the row gone. The later document's clean diagnostics
+    /// witness the closed file contributing no name.
+    #[tokio::test]
+    async fn an_edit_queued_behind_the_close_applies_nothing() {
+        let (service, socket) = LspService::new(|client| Backend::spawn(client, Providers::none()));
+        drain(socket);
+        let backend = service.inner();
+        {
+            let uri = document_uri("ds_lsp_evict_queued");
+            backend
+                .did_open(did_open(uri.clone(), "const dup = 1\n"))
+                .await;
+            let state = backend.state(&uri).expect("the open registers the entry");
+            let changes = state.changes.lock().await;
+            // The close queues first, the edit behind it: the close owns
+            // the lock (tokio's mutex is fair) and evicts before the
+            // edit's check runs.
+            let closer = backend.did_close(did_close(uri.clone()));
+            let queued = backend.did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version: 2,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: "const dup = 2\n".to_owned(),
+                }],
+            });
+            let release = async {
+                tokio::task::yield_now().await;
+                drop(changes);
+            };
+            futures::join!(closer, queued, release);
+            let other = document_uri("ds_lsp_evict_queued_other");
+            backend
+                .did_open(did_open(other.clone(), "const dup = 3\n"))
+                .await;
+            let path = Backend::path_of(&other).expect("the temp path decodes");
+            let diags = backend
+                .call(|reply| crate::worker::Request::Diagnostics { path, reply })
+                .await
+                .expect("the diagnostics answer");
+            assert!(
+                diags.is_empty(),
+                "the closed file stays no member: {diags:?}"
+            );
         }
     }
 

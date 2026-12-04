@@ -9,15 +9,17 @@
 //! run lowers through the analyzed query's own expanded trees; the trap
 //! sessions pin the rollback's drain (a trapped line's own deinit
 //! bindings fire exactly once, a parked binding moved into the trapped
-//! call survives) and `:drop`'s declaration half (text-level only, the
-//! next round's check surfacing a still-referenced name); one session
+//! call survives) and `:drop`'s refusals (a referenced binding or
+//! declaration refuses and leaves the session answerable); one session
 //! pins the rollback's line-scoped nursery teardown (a trapping line's
 //! abandoned nursery dies with the rollback, so its never-entered
 //! child never runs and the next install clears the recycled
 //! slots); one session pins the lambda-then-declaration order (both
 //! orders install: the synthesized lambda's name keys by its mint
 //! ordinal, so a declaration shifting the table cannot rename the
-//! staged word's function) and the banner's effect-row note.
+//! staged word's function) and the banner's effect-row note; the reading
+//! sessions pin the multi-line state (a raw string, a block comment),
+//! the code-free no-op, and end of input inside an open submission.
 
 use std::{env, process::Command};
 
@@ -31,12 +33,18 @@ fn ds() -> Command {
 
 /// Runs one piped session and returns stdout plus the exit status.
 fn session(input: &str) -> (String, bool) {
+    let (out, _, ok) = session_streams(input);
+    (out, ok)
+}
+
+/// Runs one piped session and returns both streams plus the exit status.
+fn session_streams(input: &str) -> (String, String, bool) {
     use std::io::Write;
     let mut child = ds()
         .arg("repl")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the binary spawns");
     child
@@ -48,6 +56,7 @@ fn session(input: &str) -> (String, bool) {
     let out = child.wait_with_output().expect("the session drains");
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
         out.status.success(),
     )
 }
@@ -76,6 +85,47 @@ fn a_piped_session_renders_no_prompt() {
         "no continuation prompt reaches the pipe: {out}"
     );
     in_order(&out, &["2\n: int", "2\n: int"]);
+}
+
+/// A submission stays open while a literal is: a raw string spells across
+/// lines, so its first line alone is never submitted (which used to report
+/// the string as unterminated against the reader's own gap).
+#[test]
+fn a_multi_line_raw_string_submits_once() {
+    let (out, ok) = session("const s = r\"abc\ndef\"\nprintln(s)\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!out.contains("error["), "no diagnostic: {out}");
+    in_order(&out, &["s: string", "abc\ndef", ": ()"]);
+}
+
+/// A submission of comments and spacing alone carries no statement: it runs
+/// nothing, so the next answer still reads the value its own statement
+/// computed instead of the slot a desynced resume position left behind.
+#[test]
+fn a_comment_only_line_leaves_the_session_untouched() {
+    let (out, ok) = session("1 + 1\n/* note */\n2 + 2\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &["2\n: int", "4\n: int"]);
+    assert!(
+        !out.contains(": ()"),
+        "the comment line answers no story: {out}"
+    );
+}
+
+/// End of input inside an unfinished submission drops it: the session ends
+/// clean with no diagnostic (the text is not a program, and running it
+/// reports the session wrapper's own braces instead of the reader's gap)
+/// and one stderr note says it did not run.
+#[test]
+fn end_of_input_inside_a_submission_exits_clean() {
+    let (out, err, ok) = session_streams("const x = (\n");
+    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!out.contains("error["), "no diagnostic: {out}");
+    assert!(!out.contains("repl.ds"), "no source excerpt: {out}");
+    assert!(
+        err.contains("unfinished submission"),
+        "the stderr note names the gap: {err}"
+    );
 }
 
 #[test]
@@ -342,13 +392,12 @@ fn a_trapped_lines_abandoned_nursery_tears_down_at_the_rollback() {
     );
 }
 
-/// `:drop` of a declaration is text-level only: the block leaves the
-/// session at once (no frame words exist for it to release) and the next
-/// round's own check surfaces any name a surviving line still
-/// references — a binding's drop refuses up front instead (the earlier
-/// test).
+/// `:drop` of a declaration a surviving line still references refuses and
+/// leaves the session answerable: the block leaves at once when nothing
+/// references it (no frame words exist to release), and the referencing
+/// line would otherwise poison every later submission's check.
 #[test]
-fn dropping_a_declaration_surfaces_still_referenced_names_at_the_next_check() {
+fn a_referenced_declaration_refuses_its_drop_and_the_session_continues() {
     let (out, ok) = session(concat!(
         "fn twice(x: int) -> int { x * 2 }\n",
         "const a = twice(21)\n",
@@ -359,8 +408,28 @@ fn dropping_a_declaration_surfaces_still_referenced_names_at_the_next_check() {
     in_order(&out, &[
         "twice: fn(int) -> int",
         "a: int",
-        "dropped twice",
-        "error[DS2004]: unknown name `twice`",
+        "cannot drop twice: `const a = twice(21)` still references it",
+        "2\n: int",
+    ]);
+    assert!(
+        !out.contains("error["),
+        "the refused drop reports no diagnostic: {out}"
+    );
+
+    // a declaration nothing references leaves the session at once: the
+    // statement naming it next is the one that reports
+    let (out, ok) = session(concat!(
+        "fn f() -> int { 5 }\n",
+        ":drop f\n",
+        "f(1)\n",
+        "1 + 1\n",
+    ));
+    assert!(ok, "the session exits cleanly: {out}");
+    in_order(&out, &[
+        "f: fn() -> int",
+        "dropped f",
+        "error[DS2004]: unknown name `f`",
+        "2\n: int",
     ]);
 }
 

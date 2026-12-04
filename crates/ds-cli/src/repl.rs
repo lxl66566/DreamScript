@@ -73,6 +73,13 @@
 //! session's own output alone. Ctrl-C while a submission computes still kills the
 //! process: the VM has no step budget to observe an interrupt at.
 //!
+//! A submission stays open while an expression bracket, a literal, or a
+//! block comment is: the reader keeps asking until the text closes, and
+//! `:`-led lines stay content there. End of input inside an open
+//! submission drops it — an unfinished text is not a program — so a piped
+//! stream ends on its last complete submission. A submission carrying no
+//! code (comments and spacing alone) runs nothing and joins no submission.
+//!
 //! # The executor seam
 //!
 //! The session's VM installs the platform's reactor (the `ds run`
@@ -182,10 +189,14 @@ fn drive(session: &mut Session, reader: &mut dyn ReadsLines) -> Result<ExitCode>
                 // the read blocked for the host's whole wait: take the
                 // wake that landed under it before the line is judged
                 session.pump()?;
-                if line.trim().is_empty() {
+                // nothing but comments and spacing carries no statement:
+                // committing it would put the line count out of step with
+                // the lowered body's statements, and the next submission
+                // would resume at another statement's value end
+                if !scan_submission(&line).has_code {
                     continue;
                 }
-                if let Some(command) = line.strip_prefix(':') {
+                if let Some(command) = line.trim().strip_prefix(':') {
                     if !session.command(command)? {
                         session.vm.repl_teardown();
                         return Ok(ExitCode::SUCCESS);
@@ -209,6 +220,9 @@ struct Session {
     db: Db,
     file: FileId,
     decls: Vec<String>,
+    /// The statement submissions: one `main` body statement each, since
+    /// the resume position reads the lowered body's value ends by this
+    /// count. A submission carrying no code never lands here.
     stmts: Vec<String>,
     vm: Vm,
     /// The scheduler asks every fresh VM stages: the bridge serves the
@@ -739,16 +753,20 @@ impl Session {
     /// words neuter — and its line is renamed so later submissions cannot
     /// resolve the name (the text-level death; the renamed binder's slots
     /// stay reserved, keeping every later binding's placement stable).
-    /// A declaration drop removes the block: no frame words exist for
-    /// it, and the next submission's own lowering decides whether the session
-    /// still checks.
+    /// A declaration drop removes the block: no frame words exist for it.
+    /// A name a surviving line references refuses the drop either way.
     fn drop_binding(&mut self, name: &str) {
         let Some(pos) = self.stmts.iter().position(|s| binds_name(s, name)) else {
             if let Some(at) = self.decls.iter().position(|d| declares_name(d, name)) {
-                self.decls.remove(at);
-                let committed = self.committed();
-                if self.db.set_file_content(self.file, &committed).is_ok() {
-                    println!("dropped {name}");
+                let decl = self.decls.remove(at);
+                if let Some(line) = self.referencing_line(name, None) {
+                    self.decls.insert(at, decl);
+                    println!("cannot drop {name}: `{line}` still references it");
+                } else {
+                    let committed = self.committed();
+                    if self.db.set_file_content(self.file, &committed).is_ok() {
+                        println!("dropped {name}");
+                    }
                 }
             } else {
                 println!("no binding {name} in the session");
@@ -758,20 +776,7 @@ impl Session {
         // A name other lines still reference cannot die textually: the
         // referencing line (live or already-dropped) would stop checking,
         // refusing every later submission. The drop names them and stays.
-        let referencing: Vec<&str> = self
-            .stmts
-            .iter()
-            .enumerate()
-            .filter(|(at, line)| *at != pos && references_name(line, name))
-            .map(|(_, line)| first_line(line))
-            .chain(
-                self.decls
-                    .iter()
-                    .filter(|decl| references_name(decl, name))
-                    .map(|decl| first_line(decl)),
-            )
-            .collect();
-        if let Some(line) = referencing.first() {
+        if let Some(line) = self.referencing_line(name, Some(pos)) {
             println!("cannot drop {name}: `{line}` still references it");
             return;
         }
@@ -798,6 +803,25 @@ impl Session {
         if self.db.set_file_content(self.file, &committed).is_ok() {
             println!("dropped {name}");
         }
+    }
+
+    /// The first committed line referencing `name`, as its first line — the
+    /// blocker a `:drop` names. `skip` exempts the statement being dropped
+    /// (its own line names the binding it disposes of).
+    fn referencing_line(&self, name: &str, skip: Option<usize>) -> Option<String> {
+        self.stmts
+            .iter()
+            .enumerate()
+            .filter(|(at, line)| Some(*at) != skip && references_name(line, name))
+            .map(|(_, line)| first_line(line))
+            .chain(
+                self.decls
+                    .iter()
+                    .filter(|decl| references_name(decl, name))
+                    .map(|decl| first_line(decl)),
+            )
+            .next()
+            .map(str::to_owned)
     }
 
     /// The span of the `pos`-th statement's binder named `name`, from the
@@ -1027,9 +1051,9 @@ impl ReadsLines for EditorInput {
 }
 
 /// Reads one submission: lines until the bracket depth closes, `>>> ` for
-/// the first line and `... ` while open. End of input mid-submission
-/// answers the partial text; an interrupt discards it. A completed
-/// non-blank submission is recorded for recall. A `:`-led line wins over
+/// the first line and `... ` while open. End of input mid-submission drops
+/// the unfinished text; an interrupt discards it. A completed non-blank
+/// submission is recorded for recall. A `:`-led line wins over
 /// continuation: the pending text is abandoned and the command answers
 /// from a fresh prompt (an open bracket must not swallow `:quit` as
 /// submission text).
@@ -1040,11 +1064,10 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
         let line = match reader.read_line(prompt) {
             Ok(LineEvent::Line(line)) => line,
             Ok(LineEvent::Eof) => {
-                return if text.is_empty() {
-                    ReadOutcome::Eof
-                } else {
-                    ReadOutcome::Text(text.trim_end_matches(['\r', '\n']).to_owned())
-                };
+                if !text.is_empty() {
+                    eprintln!("end of input inside an unfinished submission; it did not run");
+                }
+                return ReadOutcome::Eof;
             },
             Ok(LineEvent::Interrupted) => return ReadOutcome::Interrupted,
             Err(error) => {
@@ -1053,18 +1076,20 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
             },
         };
         let continuation = !text.is_empty();
-        if continuation
-            && line.trim().starts_with(':')
-            && !bracket_scan(text.trim_end_matches(['\r', '\n'])).inside_literal
-        {
-            // The pending submission dies here (the interrupt's discard
-            // semantics); the command line is the whole submission.
-            text.clear();
+        if continuation && line.trim().starts_with(':') {
+            // a command answers from a fresh prompt unless the pending
+            // text still stands inside a literal or a block comment,
+            // where the line is content
+            let pending = scan_submission(text.trim_end_matches(['\r', '\n']));
+            if !pending.inside_literal && !pending.inside_comment {
+                text.clear();
+            }
         }
         text.push_str(&line);
         text.push('\n');
         let trimmed = text.trim_end_matches(['\r', '\n']);
-        if bracket_scan(trimmed).depth <= 0 {
+        let scan = scan_submission(trimmed);
+        if scan.depth <= 0 && !scan.inside_literal && !scan.inside_comment {
             let submission = trimmed.to_owned();
             if !submission.trim().is_empty() {
                 reader.record(&submission);
@@ -1074,21 +1099,28 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
     }
 }
 
-/// One submission scan's continuation facts: the open-bracket depth and
-/// whether the text ends inside a string, char, or raw literal (a
-/// `:`-led line there is literal content, never a command).
-struct BracketScan {
+/// One submission scan's continuation facts: the open-bracket depth, whether
+/// the text ends inside a string, char, or raw literal or inside a block
+/// comment (`:`-led lines there are content, never commands), and whether
+/// the text holds any content outside comments and spacing.
+struct SubmissionScan {
     depth: i32,
     inside_literal: bool,
+    inside_comment: bool,
+    has_code: bool,
 }
 
-/// Open-bracket depth of one submission: `(`/`[`/`{` open, the matching
-/// closers close, strings, chars, and `//` comments never count (a
-/// paren-depth scan is the slice's continuation contract).
-fn bracket_scan(text: &str) -> BracketScan {
-    let mut scan = BracketScan {
+/// Scans one submission's text: `(`/`[`/`{` open, the matching closers
+/// close (a paren-depth scan is the slice's continuation contract), and
+/// strings, chars, and both comment forms contribute no bracket and no
+/// code — a `//` comment never crosses a newline, a `/* */` comment and a
+/// raw string do.
+fn scan_submission(text: &str) -> SubmissionScan {
+    let mut scan = SubmissionScan {
         depth: 0,
         inside_literal: false,
+        inside_comment: false,
+        has_code: false,
     };
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -1100,7 +1132,19 @@ fn bracket_scan(text: &str) -> BracketScan {
                     }
                 }
             },
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                scan.inside_comment = true;
+                while let Some(c) = chars.next() {
+                    if c == '*' && chars.peek() == Some(&'/') {
+                        chars.next();
+                        scan.inside_comment = false;
+                        break;
+                    }
+                }
+            },
             '"' | '\'' => {
+                scan.has_code = true;
                 let quote = c;
                 scan.inside_literal = true;
                 while let Some(c) = chars.next() {
@@ -1116,8 +1160,15 @@ fn bracket_scan(text: &str) -> BracketScan {
                     return scan;
                 }
             },
-            '(' | '[' | '{' => scan.depth += 1,
-            ')' | ']' | '}' => scan.depth -= 1,
+            '(' | '[' | '{' => {
+                scan.depth += 1;
+                scan.has_code = true;
+            },
+            ')' | ']' | '}' => {
+                scan.depth -= 1;
+                scan.has_code = true;
+            },
+            c if !c.is_whitespace() => scan.has_code = true,
             _ => {},
         }
     }
@@ -1585,6 +1636,13 @@ mod read_tests {
         let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
         assert_eq!(code, std::process::ExitCode::SUCCESS);
         assert_eq!(session.stmts, ["1 + 1"], "the next submission committed");
+
+        // indentation never makes a command a language line
+        let mut reader = scripted(vec![LineEvent::Line("  :quit".into()), LineEvent::Eof]);
+        let mut session = Session::new(SchedulerArgs::default());
+        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert!(session.stmts.is_empty(), "the indented command answered");
     }
 
     /// The command wins only over continuation, never over literal
@@ -1599,6 +1657,99 @@ mod read_tests {
         ]);
         let read = read_submission(&mut reader);
         assert!(matches!(read, ReadOutcome::Text(text) if text == "println(r\"abc\n:quit\n\")"));
+    }
+
+    /// A literal opened outside any bracket keeps the submission open — a
+    /// raw string is the multi-line spelling, and submitting its first line
+    /// alone reports an unterminated string instead.
+    #[test]
+    fn an_open_literal_keeps_the_submission_open() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("const s = r\"abc".into()),
+            LineEvent::Line("def\"".into()),
+        ]);
+        let read = read_submission(&mut reader);
+        assert!(matches!(read, ReadOutcome::Text(text) if text == "const s = r\"abc\ndef\""));
+        assert_eq!(reader.recorded, ["const s = r\"abc\ndef\""]);
+    }
+
+    /// A block comment carries no bracket and spans lines: a closer inside
+    /// it never ends a submission and an opener inside it never begins one,
+    /// so a commented-out shape cannot swallow the lines after it.
+    #[test]
+    fn a_block_comment_contributes_no_bracket() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("/* ( */".into()),
+            LineEvent::Line("1 + 1".into()),
+        ]);
+        assert!(
+            matches!(read_submission(&mut reader), ReadOutcome::Text(text) if text == "/* ( */")
+        );
+
+        let mut reader = scripted(vec![
+            LineEvent::Line("fn f() {".into()),
+            LineEvent::Line("/* } */".into()),
+            LineEvent::Line("}".into()),
+        ]);
+        assert!(matches!(
+            read_submission(&mut reader),
+            ReadOutcome::Text(text) if text == "fn f() {\n/* } */\n}"
+        ));
+
+        let mut reader = scripted(vec![
+            LineEvent::Line("/* note".into()),
+            LineEvent::Line("*/".into()),
+        ]);
+        assert!(
+            matches!(read_submission(&mut reader), ReadOutcome::Text(text) if text == "/* note\n*/")
+        );
+    }
+
+    /// A `:`-led line inside an open block comment is content: the comment
+    /// owns the rest of its body, so only a closed one lets a command
+    /// answer.
+    #[test]
+    fn colon_lines_inside_a_block_comment_stay_content() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("/* note".into()),
+            LineEvent::Line(":quit".into()),
+            LineEvent::Line("*/".into()),
+        ]);
+        assert!(matches!(
+            read_submission(&mut reader),
+            ReadOutcome::Text(text) if text == "/* note\n:quit\n*/"
+        ));
+    }
+
+    /// A submission of comments and spacing alone carries no statement: the
+    /// session commits nothing, so the next submission's resume position still
+    /// names the statement it replaced.
+    #[test]
+    fn a_code_free_submission_commits_nothing() {
+        let mut reader = scripted(vec![
+            LineEvent::Line("1 + 1".into()),
+            LineEvent::Line("/* a note */".into()),
+            LineEvent::Line("2 + 2".into()),
+            LineEvent::Eof,
+        ]);
+        let mut session = Session::new(SchedulerArgs::default());
+        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        assert_eq!(
+            session.stmts,
+            ["1 + 1", "2 + 2"],
+            "the comment-only line joins no submission"
+        );
+    }
+
+    /// End of input inside an open submission drops the unfinished text: it
+    /// is not a program, and running it would report the wrapper's own
+    /// braces instead of the reader's gap.
+    #[test]
+    fn end_of_input_inside_a_submission_drops_it() {
+        let mut reader = scripted(vec![LineEvent::Line("const x = (".into()), LineEvent::Eof]);
+        assert!(matches!(read_submission(&mut reader), ReadOutcome::Eof));
+        assert!(reader.recorded.is_empty(), "the dropped text never recalls");
     }
 
     /// Ctrl-C at the prompt keeps the session: the injected interrupt
