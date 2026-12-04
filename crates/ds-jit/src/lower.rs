@@ -52,6 +52,12 @@ pub enum LowerError {
     },
     /// The body never opens with the frame declaration.
     MissingFuncf,
+    /// The frame declaration stands past the body's first word: `FUNCF` is
+    /// the entry's own.
+    FuncfNotAtEntry {
+        /// The instruction's pc.
+        pc: u32,
+    },
     /// `FUNCF` declares a slot count the layout disagrees with.
     FuncfSlotMismatch {
         /// The layout's slot count.
@@ -59,13 +65,19 @@ pub enum LowerError {
         /// `FUNCF`'s count.
         frame_slots: u16,
     },
-    /// A pool operand addresses past the function's pool (or a callee index
-    /// past the module's function table).
+    /// A pool operand addresses past the function's pool.
     PoolIndexOutOfRange {
         /// The instruction's pc.
         pc: u32,
         /// The out-of-range index.
         kidx: u16,
+    },
+    /// A pool entry's callee index addresses past the module's function table.
+    CalleeIndexOutOfRange {
+        /// The pool index.
+        kidx: u16,
+        /// The addressed function index.
+        func: u32,
     },
     /// A pool operand addresses an entry of the wrong kind (the loader's
     /// pool-kind validation, restated for the lowering's own reads).
@@ -79,11 +91,33 @@ pub enum LowerError {
         /// The kind the entry carries.
         found: PoolKind,
     },
-    /// A pool callee this slice does not lower: a cross-module dependency,
-    /// a native surface other than the builtin core, or a bound extern.
+    /// A pool callee this slice does not lower: a cross-module dependency, a
+    /// native surface other than the builtin core, or a bound extern. The pool
+    /// is a function-level fact, so the refusal names the entry rather than an
+    /// instruction.
     PoolCalleeUnsupported {
+        /// The pool index.
+        kidx: u16,
+        /// The callee's class.
+        callee: UnsupportedCallee,
+    },
+    /// A `KCONST` over a pool entry no constant word carries: a string
+    /// materializes through `KSTR` and a callee through the call form.
+    ConstantNotConst {
         /// The instruction's pc.
         pc: u32,
+        /// The pool index.
+        kidx: u16,
+        /// The entry's kind.
+        found: PoolKind,
+    },
+    /// A builtin row used as a value word: this slice mints callable words over
+    /// the module's function table alone.
+    CallableWordUnsupported {
+        /// The instruction's pc.
+        pc: u32,
+        /// The row's table index.
+        index: u32,
     },
     /// A builtin row no table names at the addressed index.
     UnknownBuiltinRow {
@@ -191,6 +225,18 @@ pub enum LowerError {
         /// The function's name.
         name: String,
     },
+}
+
+/// The pool callee classes this slice does not lower.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UnsupportedCallee {
+    /// A callee in another module of the header's dependency list, at that
+    /// position.
+    ForeignModule(u32),
+    /// A native surface other than the builtin core, named.
+    ForeignNative(String),
+    /// A bound extern's artifact, named.
+    Bound(String),
 }
 
 /// A pool entry's kind, the lowering's own view.
@@ -390,25 +436,6 @@ impl Lowerer<'_> {
             .ok_or(LowerError::PoolIndexOutOfRange { pc, kidx: kidx.0 })
     }
 
-    fn pool_kind(
-        &self,
-        pc: u32,
-        kidx: ConstIdx,
-        expected: PoolKind,
-    ) -> Result<&PoolConst, LowerError> {
-        let entry = self.pool_entry(pc, kidx)?;
-        let found = PoolKind::of(entry);
-        if found != expected {
-            return Err(LowerError::PoolKindMismatch {
-                pc,
-                kidx: kidx.0,
-                expected,
-                found,
-            });
-        }
-        Ok(entry)
-    }
-
     /// Reads a slot's current register. The demand mirrors the tier-1 read:
     /// the operation's kind, with a `Raw` register admitted as the word the
     /// runtime itself checks.
@@ -509,7 +536,7 @@ impl Lowerer<'_> {
         pc: u32,
         callee: ConstIdx,
     ) -> Result<(Callee, Vec<SlotType>), LowerError> {
-        match self.pool_kind(pc, callee, PoolKind::FuncRef)? {
+        match self.pool_entry(pc, callee)? {
             PoolConst::UopFunc(index) => {
                 let at = usize::try_from(*index)
                     .ok()
@@ -522,20 +549,14 @@ impl Lowerer<'_> {
                     .iter()
                     .find(|row| row.module == NativeModule::Builtin && row.index == *index)
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
-                let kinds = match row.shape {
-                    NativeShape::TaglessTotal | NativeShape::Borrowed => {
-                        return Err(LowerError::IndeterminateAnswerWidth { pc, index: *index });
-                    },
-                    NativeShape::Total(kind) => vec![kind],
-                    NativeShape::Fallible { payload, .. } => vec![SlotType::Tag, payload],
-                    NativeShape::Checked => vec![SlotType::Tag, SlotType::Raw],
-                    NativeShape::TotalByInstance
-                    | NativeShape::TotalByResultType
-                    | NativeShape::FallibleByResultType { .. } => vec![SlotType::Raw],
-                };
-                Ok((Callee::Native(*index), kinds))
+                Ok((Callee::Native(*index), answer_width(pc, *index, row.shape)?))
             },
-            _ => Err(LowerError::PoolCalleeUnsupported { pc }),
+            entry => Err(LowerError::PoolKindMismatch {
+                pc,
+                kidx: callee.0,
+                expected: PoolKind::FuncRef,
+                found: PoolKind::of(entry),
+            }),
         }
     }
 
@@ -549,7 +570,7 @@ impl Lowerer<'_> {
         callee: ConstIdx,
         nargs: u8,
     ) -> Result<(Callee, usize, Vec<SlotType>), LowerError> {
-        match self.pool_kind(pc, callee, PoolKind::FuncRef)? {
+        match self.pool_entry(pc, callee)? {
             PoolConst::UopFunc(index) => {
                 let at = usize::try_from(*index)
                     .ok()
@@ -592,19 +613,18 @@ impl Lowerer<'_> {
                         arg_area_len: self.facts.arg_area_len,
                     });
                 }
-                let kinds = match row.shape {
-                    NativeShape::Total(kind) => vec![kind],
-                    NativeShape::Checked => vec![SlotType::Tag, SlotType::Raw],
-                    NativeShape::Fallible { payload, .. } => vec![SlotType::Tag, payload],
-                    _ => vec![SlotType::Raw],
-                };
                 Ok((
                     Callee::GenericNative(*index),
                     usize::from(row.evidence),
-                    kinds,
+                    answer_width(pc, *index, row.shape)?,
                 ))
             },
-            _ => Err(LowerError::PoolCalleeUnsupported { pc }),
+            entry => Err(LowerError::PoolKindMismatch {
+                pc,
+                kidx: callee.0,
+                expected: PoolKind::FuncRef,
+                found: PoolKind::of(entry),
+            }),
         }
     }
 
@@ -718,10 +738,7 @@ impl Lowerer<'_> {
         match uop {
             Uop::Funcf { frame_slots } => {
                 if pc != 0 {
-                    return Err(LowerError::Unsupported {
-                        pc,
-                        op: "FUNCF (not at entry)",
-                    });
+                    return Err(LowerError::FuncfNotAtEntry { pc });
                 }
                 if usize::from(frame_slots) != self.facts.slots {
                     return Err(LowerError::FuncfSlotMismatch {
@@ -732,89 +749,74 @@ impl Lowerer<'_> {
                 Ok(None)
             },
             Uop::Kimm { dst, kidx } => {
-                let PoolConst::I64(imm) = self.pool_kind(pc, kidx, PoolKind::I64)? else {
-                    return Err(LowerError::PoolKindMismatch {
-                        pc,
-                        kidx: kidx.0,
-                        expected: PoolKind::I64,
-                        found: PoolKind::I64,
-                    });
+                let imm = match self.pool_entry(pc, kidx)? {
+                    PoolConst::I64(imm) => *imm,
+                    entry => {
+                        return Err(LowerError::ConstantNotConst {
+                            pc,
+                            kidx: kidx.0,
+                            found: PoolKind::of(entry),
+                        });
+                    },
                 };
-                let imm = *imm;
                 let v = self.vreg(SlotType::I64);
                 insts.push(Ins::LoadI64 { dst: v, imm });
                 self.write(env, pc, dst, v)?;
                 Ok(None)
             },
             Uop::Kconst { dst, kidx } => {
-                let found = PoolKind::of(self.pool_entry(pc, kidx)?);
-                match found {
-                    PoolKind::F64 => {
-                        let PoolConst::F64(imm) = self.pool_entry(pc, kidx)? else {
-                            return Err(LowerError::PoolKindMismatch {
-                                pc,
-                                kidx: kidx.0,
-                                expected: PoolKind::F64,
-                                found: PoolKind::F64,
-                            });
-                        };
-                        let imm = *imm;
+                let entry = self.pool_entry(pc, kidx)?.clone();
+                let v = match entry {
+                    PoolConst::F64(imm) => {
                         let v = self.vreg(SlotType::F64);
                         insts.push(Ins::LoadF64 { dst: v, imm });
-                        self.write(env, pc, dst, v)?;
-                        Ok(None)
+                        v
                     },
-                    PoolKind::Bool => {
-                        let PoolConst::Bool(imm) = self.pool_entry(pc, kidx)? else {
-                            return Err(LowerError::PoolKindMismatch {
-                                pc,
-                                kidx: kidx.0,
-                                expected: PoolKind::F64,
-                                found: PoolKind::Bool,
-                            });
-                        };
-                        let imm = *imm;
+                    PoolConst::Bool(imm) => {
                         let v = self.vreg(SlotType::Bool);
                         insts.push(Ins::LoadBool { dst: v, imm });
-                        self.write(env, pc, dst, v)?;
-                        Ok(None)
+                        v
                     },
-                    PoolKind::FuncRef => {
-                        let PoolConst::UopFunc(func) = self.pool_entry(pc, kidx)? else {
-                            // a builtin row is no callable word this slice
-                            // lowers: the value-site use would need the
-                            // native answer widths the table only floors
-                            return Err(LowerError::PoolCalleeUnsupported { pc });
-                        };
-                        let func = *func;
+                    PoolConst::UopFunc(func) => {
                         // the mint is the word's identity: tier 1 mints the
                         // same scalar word per load (a current-row ref
                         // verbatim), and the pool bound the index already
                         usize::try_from(func)
                             .ok()
                             .filter(|&i| i < self.shapes.len())
-                            .ok_or(LowerError::PoolIndexOutOfRange {
-                                pc,
-                                kidx: u16::try_from(func).unwrap_or(u16::MAX),
-                            })?;
+                            .ok_or(LowerError::CalleeIndexOutOfRange { kidx: kidx.0, func })?;
                         let v = self.vreg_fn(func);
                         insts.push(Ins::LoadFunc { dst: v, func });
-                        self.write(env, pc, dst, v)?;
-                        Ok(None)
+                        v
                     },
-                    // the remaining entry kinds are no KCONST word
-                    _ => Err(LowerError::PoolKindMismatch {
-                        pc,
-                        kidx: kidx.0,
-                        expected: PoolKind::F64,
-                        found,
-                    }),
-                }
+                    // a callable word names a function table index; a builtin
+                    // row has no SSA word of its own
+                    PoolConst::Builtin(index) => {
+                        return Err(LowerError::CallableWordUnsupported { pc, index });
+                    },
+                    entry => {
+                        return Err(LowerError::ConstantNotConst {
+                            pc,
+                            kidx: kidx.0,
+                            found: PoolKind::of(&entry),
+                        });
+                    },
+                };
+                self.write(env, pc, dst, v)?;
+                Ok(None)
             },
             // KSTR_BORROW is KSTR without the count claim: no dataflow
             // difference, so one SSA spelling serves both
             Uop::Kstr { dst, kidx } | Uop::KstrBorrow { dst, kidx } => {
-                self.pool_kind(pc, kidx, PoolKind::Str)?;
+                let entry = self.pool_entry(pc, kidx)?;
+                if PoolKind::of(entry) != PoolKind::Str {
+                    return Err(LowerError::PoolKindMismatch {
+                        pc,
+                        kidx: kidx.0,
+                        expected: PoolKind::Str,
+                        found: PoolKind::of(entry),
+                    });
+                }
                 let v = self.vreg(SlotType::Ref);
                 insts.push(Ins::LoadStr {
                     dst: v,
@@ -1171,6 +1173,25 @@ fn uop_name(uop: Uop) -> &'static str {
     }
 }
 
+/// The answer word kinds a builtin row's call site answers, or the refusal a
+/// width only the call site knows. The table floors a tag-less, a borrowed, and
+/// a keyed fallible answer's width; a lowering that guessed one would describe
+/// an answer span the call's own result type sizes.
+fn answer_width(pc: u32, index: u32, shape: NativeShape) -> Result<Vec<SlotType>, LowerError> {
+    match shape {
+        NativeShape::Total(kind) => Ok(vec![kind]),
+        NativeShape::Fallible { payload, .. } => Ok(vec![SlotType::Tag, payload]),
+        NativeShape::Checked => Ok(vec![SlotType::Tag, SlotType::Raw]),
+        // one word, its kind the receiver's instance or the call's result type
+        NativeShape::TotalByInstance | NativeShape::TotalByResultType => Ok(vec![SlotType::Raw]),
+        NativeShape::TaglessTotal
+        | NativeShape::Borrowed
+        | NativeShape::FallibleByResultType { .. } => {
+            Err(LowerError::IndeterminateAnswerWidth { pc, index })
+        },
+    }
+}
+
 /// The frame-entry zero word a slot kind admits, or `None` for the kinds
 /// whose zero is a lie (a reference or callable word).
 fn zeroable(ty: SlotType) -> bool {
@@ -1357,27 +1378,38 @@ fn lower_pool(record: &Function, func_count: usize) -> Result<Vec<PoolConst>, Lo
     record
         .constants()
         .iter()
-        .map(|constant| match constant {
-            Constant::I64(v) => Ok(PoolConst::I64(*v)),
-            Constant::F64(v) => Ok(PoolConst::F64(*v)),
-            Constant::Bool(v) => Ok(PoolConst::Bool(*v)),
-            Constant::Str(text) => Ok(PoolConst::Str(text.clone())),
-            Constant::FuncRef { key, func } => match key {
-                // position 0: the enclosing module, callees resolved within
-                FuncRefKey::Dep(0) => {
-                    if usize::try_from(*func).is_ok_and(|f| f < func_count) {
-                        Ok(PoolConst::UopFunc(*func))
-                    } else {
-                        Err(LowerError::PoolIndexOutOfRange {
-                            pc: 0,
-                            kidx: u16::try_from(*func).unwrap_or(u16::MAX),
-                        })
-                    }
+        .enumerate()
+        .map(|(at, constant)| {
+            let kidx = u16::try_from(at).expect("the pool fits u16");
+            match constant {
+                Constant::I64(v) => Ok(PoolConst::I64(*v)),
+                Constant::F64(v) => Ok(PoolConst::F64(*v)),
+                Constant::Bool(v) => Ok(PoolConst::Bool(*v)),
+                Constant::Str(text) => Ok(PoolConst::Str(text.clone())),
+                Constant::FuncRef { key, func } => match key {
+                    // position 0: the enclosing module, callees resolved within
+                    FuncRefKey::Dep(0) => {
+                        if usize::try_from(*func).is_ok_and(|f| f < func_count) {
+                            Ok(PoolConst::UopFunc(*func))
+                        } else {
+                            Err(LowerError::CalleeIndexOutOfRange { kidx, func: *func })
+                        }
+                    },
+                    FuncRefKey::Dep(position) => Err(LowerError::PoolCalleeUnsupported {
+                        kidx,
+                        callee: UnsupportedCallee::ForeignModule(*position),
+                    }),
+                    FuncRefKey::Native(name) if name == BUILTIN => Ok(PoolConst::Builtin(*func)),
+                    FuncRefKey::Native(name) => Err(LowerError::PoolCalleeUnsupported {
+                        kidx,
+                        callee: UnsupportedCallee::ForeignNative(name.clone()),
+                    }),
                 },
-                FuncRefKey::Native(name) if name == BUILTIN => Ok(PoolConst::Builtin(*func)),
-                _ => Err(LowerError::PoolCalleeUnsupported { pc: 0 }),
-            },
-            Constant::Bound { .. } => Err(LowerError::PoolCalleeUnsupported { pc: 0 }),
+                Constant::Bound { module, .. } => Err(LowerError::PoolCalleeUnsupported {
+                    kidx,
+                    callee: UnsupportedCallee::Bound(module.clone()),
+                }),
+            }
         })
         .collect()
 }

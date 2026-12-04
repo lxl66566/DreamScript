@@ -1333,6 +1333,33 @@ fn tier_pair_tag_construction_and_tests_answer_identically() {
     ]);
 }
 
+/// The HALT edge: the script entry's program-end word stops the drive and
+/// answers itself, so both tiers report the same run result.
+#[test]
+fn halt_answers_the_run_result_agrees() {
+    let defs = vec![fix(
+        "entry",
+        &[SlotType::I64, SlotType::Tag],
+        1,
+        1,
+        vec![Pool::Int(7)],
+        vec![
+            Uop::Funcf { frame_slots: 2 },  // 0
+            kimm(0, 0),                     // 1
+            Uop::TagNew { dst: 1, tag: 3 }, // 2: the run result's class
+            Uop::Halt { slot: 1 },          // 3
+        ],
+    )];
+    assert_same(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(0)],
+        Some(&[NWord::T(3)]),
+        false,
+    );
+}
+
 #[test]
 fn struct_span_return_agrees() {
     let defs = vec![

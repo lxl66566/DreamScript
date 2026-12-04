@@ -30,8 +30,10 @@
 //! evidence words, returns (word and span), and the placed RC words and
 //! the error trace mark as ordered effects. The closure pair (CLOSURE_NEW,
 //! CAPTURE_STORE), a CALLS whose callable word no mint names, the arena
-//! pair, and cross-module callees refuse with typed errors — later
-//! slices, not silent mislowerings.
+//! pair, a cross-module or bound callee, a builtin row used as a callable
+//! word, and a builtin row whose answer width only the call site knows (the
+//! tag-less and borrowed totals, the keyed fallible span) refuse with typed
+//! errors — later slices, not silent mislowerings.
 
 pub mod lower;
 pub mod ssa;
