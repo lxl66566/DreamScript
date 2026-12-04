@@ -10,8 +10,7 @@ use ds_check::{
 };
 use ds_diag::{FileId, Span};
 use ds_query::{
-    Analyzed, BlockIndex, DefId, EffectsOf, Expanded, PackageEffects, PackageId, ParseFile,
-    QueryError, Resolve, ScopeIndex,
+    Analyzed, BlockIndex, Expanded, PackageId, ParseFile, QueryError, Resolve, ScopeIndex,
 };
 use rustc_hash::FxHashSet;
 use tower_lsp::lsp_types as lsp;
@@ -215,7 +214,8 @@ impl Session {
             lsp::Position { line, character },
             self.encoding,
         );
-        let analyzed = self.linking(file)?.analyzed.clone();
+        let linking = self.linking(file)?;
+        let analyzed = linking.analyzed.clone();
         // The smallest covering expression span answers: spans nest, so
         // the tightest one is the expression the cursor sits in.
         let mut best: Option<(u32, u32)> = None;
@@ -246,8 +246,12 @@ impl Session {
             // row (the effects pass's per-span table, the same covering
             // predicate as the type lookup above); the enclosing definition's
             // row is the fallback when no recorded span covers the position.
-            let effects = self.db.get::<PackageEffects>(PackageId::new(0))?;
-            if let Some(row) = effects.effects.row_at(file, offset) {
+            // Both read the linking bundle — the one resolution the checked
+            // type above answers — so the row cannot miss or disagree with
+            // the type at an import-bound position (the package-free query
+            // values record no row for a call their resolution leaves
+            // unknown).
+            if let Some(row) = linking.effects.row_at(file, offset) {
                 contents = format!("{contents}\n~ {}", row.render());
             } else {
                 let index = self.db.get::<BlockIndex>(file)?;
@@ -263,7 +267,7 @@ impl Session {
                             && block.span.start <= def.span.start
                             && def.span.end <= block.span.end
                         {
-                            if let Ok(row) = self.db.get::<EffectsOf>(DefId::new(raw)) {
+                            if let Some(row) = linking.effects.of(PackageDef::from_raw(raw)) {
                                 contents = format!("{contents}\n~ {}", row.render());
                             }
                             break;

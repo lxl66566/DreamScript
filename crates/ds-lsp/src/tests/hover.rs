@@ -268,6 +268,41 @@ fn hover_answers_a_linked_names_signature() {
     );
 }
 
+/// Hover's effect row reads the linked bundle's own effects pass —
+/// the one resolution the checked type beside it answers: an
+/// import-bound call's row is the imported member's carried row, what
+/// the package-free query values cannot answer (their resolution
+/// leaves the callee unknown, so their pass records a pure row at the
+/// call), the split the publish path healed.
+#[test]
+fn hover_answers_the_linked_bundles_effect_row() {
+    let mut session = member_import_session(
+        "fn ask() -> int\n",
+        ds_check::EffectRow::of(ds_check::Effect::World),
+    );
+    let file = open(
+        &mut session,
+        "main.ds",
+        "import @lib (ask)\nfn probe() -> int {\n  ask()\n}\n",
+    );
+    // `ask` sits at line 2 chars 2..5; the cursor lands on its `s`.
+    let answer = session
+        .hover(&doc_path("main.ds"), file, 2, 3)
+        .expect("the pass runs")
+        .expect("the linked call covers the position");
+    assert!(answer.contents.contains("int"), "{}", answer.contents);
+    assert!(
+        answer.contents.contains("~ world"),
+        "the imported member's carried row answers: {}",
+        answer.contents
+    );
+    assert!(
+        !answer.contents.contains("~ pure"),
+        "the package-free pass's pure row never answers: {}",
+        answer.contents
+    );
+}
+
 /// The linked tier never displaces the session's own answers: an
 /// ambient name resolves through the ambient's parse and keeps its
 /// own `.dsi` line even when a provider offers a bogus one for the

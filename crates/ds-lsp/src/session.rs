@@ -10,8 +10,8 @@ use std::{
 
 use ds_diag::FileId;
 use ds_query::{
-    CheckedPackage, Db, PackageId, PackageLinearity, ParseFile, PlatformCheck, PooledCheck,
-    QueryError, ResolveOutput, Revision,
+    CheckedPackage, Db, PackageEffects, PackageId, PackageLinearity, ParseFile, PlatformCheck,
+    PooledCheck, QueryError, ResolveOutput, Revision,
 };
 use rustc_hash::FxHashMap;
 use tower_lsp::lsp_types as lsp;
@@ -47,6 +47,13 @@ pub(super) struct Linking {
     pub(super) platform: Arc<[ds_diag::Diagnostic]>,
     /// The pooled class over the session's resolution.
     pub(super) pooled: Arc<[ds_diag::Diagnostic]>,
+    /// The effects pass over the session's resolution: the per-span and
+    /// per-definition rows the hover tier reads, the same resolution the
+    /// classes above and the checked expressions answer. The graphless
+    /// session fills it from the query values (its one resolution); the
+    /// linked session computes it over the linked bundle — the platform
+    /// class rides the same pass.
+    pub(super) effects: Arc<ds_check::Effects>,
 }
 
 /// The documents the session holds at most, sized here alone: the
@@ -401,6 +408,11 @@ impl Session {
                     .diags
                     .clone(),
                 pooled: self.db.get::<PooledCheck>(PackageId::new(0))?.diags.clone(),
+                effects: self
+                    .db
+                    .get::<PackageEffects>(PackageId::new(0))?
+                    .effects
+                    .clone(),
                 imports,
             }
         } else {
@@ -444,7 +456,7 @@ impl Session {
         // of the graph sees, and the affine pass walks the linked
         // bundle's own tables. The query values' own answers would be a
         // second resolution inside one publish.
-        let effects = ds_check::effects::effects_of_resolved(
+        let effects = Arc::new(ds_check::effects::effects_of_resolved(
             &expanded.asts[..],
             &resolved.package,
             &resolved.resolutions,
@@ -453,7 +465,7 @@ impl Session {
             // the same ambient table the database was built from (the
             // query context's own read of it)
             ds_stdlib::world_caps(),
-        );
+        ));
         Ok(Linking {
             linear: linked_linearity(&analyzed, self.db.files()).diags.into(),
             platform: ds_check::check_platform(&expanded.asts[..], &effects).into(),
@@ -461,6 +473,7 @@ impl Session {
             check_diags: analyzed.check_diags().to_vec(),
             resolved,
             analyzed,
+            effects,
             imports,
         })
     }

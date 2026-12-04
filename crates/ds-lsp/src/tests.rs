@@ -1,9 +1,9 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use ds_diag::FileId;
+use ds_diag::{FileId, Span};
 use tower_lsp::lsp_types as lsp;
 
 use super::*;
@@ -89,6 +89,109 @@ fn lib_surface() -> std::sync::Arc<LinkedSurface> {
             "The identity: the number back, unchanged.".to_owned(),
         ])]),
         declarations: std::collections::HashMap::new(),
+    })
+}
+
+/// A session whose import tier serves one `@lib` member built from
+/// `source`'s first `fn` declaration: the written signature types the
+/// linked call and carries the affine layer's pass mode (the consume
+/// parameter moves the caller's binding), and `row` is the effect row
+/// the surface carries — the caller's edge unions it the way the
+/// linked module's own pass would. The fixture's own spans never
+/// render (the declaring member is not an open document), and
+/// `file_handle` is the ambient's own non-copyable struct, so the
+/// consumer's resolution knows the parameter's type and the affine
+/// layer tracks its moves.
+pub(crate) fn member_import_session(source: &str, row: ds_check::EffectRow) -> Session {
+    // The provider is `'static`: the fixture text and row move in,
+    // owned, so every request the session serves reads the same ones.
+    let source = source.to_owned();
+    let imports: ImportProvider = std::sync::Arc::new(
+        move |doc: &Path,
+              asts: &[std::sync::Arc<ds_parse::Ast>],
+              _files: &mut dyn ds_diag::LinkFiles| {
+            if doc.file_name().is_none_or(|name| name != "main.ds") {
+                return None;
+            }
+            let mut fixture = ds_diag::Files::new();
+            let fixture_file = fixture.add_source("lib.ds", &source);
+            let fixture_ast = ds_parse::parse(&fixture, fixture_file).expect("the fixture parses");
+            let Some(decl) = fixture_ast
+                .blocks
+                .iter()
+                .flat_map(|block| block.items.iter())
+                .find_map(|item| match &item.kind {
+                    ds_parse::ItemKind::Fn(decl) => Some(decl),
+                    _ => None,
+                })
+            else {
+                panic!("the fixture declares a fn");
+            };
+            let params = decl
+                .params
+                .iter()
+                .map(|param| ds_check::ParamSig {
+                    name: param.name.name.clone(),
+                    span: param.name.span,
+                    mode: ds_parse::ParamMode::Consume(param.span),
+                    ty: param.ty.clone(),
+                    default: None,
+                })
+                .collect();
+            let generics = decl
+                .generics
+                .iter()
+                .map(|param| ds_check::GenericParam {
+                    name: param.name.name.clone(),
+                    span: param.name.span,
+                    bound: param.bound.clone(),
+                })
+                .collect();
+            let sig = std::sync::Arc::new(ds_check::FnSig {
+                generics,
+                params,
+                ret: decl.ret.clone(),
+                bind: None,
+            });
+            let entry = ds_check::ForeignEntry {
+                name: decl.name.name.clone(),
+                vis: ds_check::Vis::Pub,
+                kind: ds_check::ForeignKind::Fn,
+                generic: false,
+                defaulted: false,
+                decl_span: Span::new(FileId::new(u32::MAX), 0, 5),
+                sig: Some(sig),
+                row,
+                caps: 0,
+                value: None,
+                ty: None,
+                link: 0,
+                origin: None,
+                func: None,
+                std: false,
+            };
+            let surface = ds_check::ImportSurface::Linked(ds_check::MemberSurface {
+                templates: Vec::new(),
+                entries: vec![entry],
+                impls: Vec::new(),
+                inherent: Vec::new(),
+                tags: Vec::new(),
+            });
+            let mut imports = ImportGraph::new();
+            for ast in asts {
+                for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+                    if let ds_parse::ItemKind::Import(import) = &item.kind {
+                        imports.add(import.span, surface.clone());
+                    }
+                }
+            }
+            (!imports.is_empty()).then_some(imports)
+        },
+    );
+    Session::with_providers(Providers {
+        surfaces: no_surface(),
+        imports,
+        link_names: no_link_names(),
     })
 }
 
