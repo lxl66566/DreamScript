@@ -76,6 +76,12 @@ const CHILD_ENV: &str = "PIN_BAKE_KERNEL";
 /// the codegen.
 const RECORD_ENV: &str = "PIN_BAKE_RECORD";
 
+/// The required-measurement switch: the leg that installs valgrind sets
+/// `PIN_BAKE_REQUIRE=1`, where the two skips below fail instead of
+/// answering green — on that leg a skip means the job's own setup
+/// broke, so its green would claim counts it never measured.
+const REQUIRE_ENV: &str = "PIN_BAKE_REQUIRE";
+
 /// The pin tolerance as a fraction of the recorded count.
 const TOLERANCE: f64 = 0.001;
 
@@ -205,17 +211,52 @@ fn measure(name: &str, out_file: &std::path::Path) -> Result<u64, String> {
         .map_err(|err| format!("callgrind's summary did not parse ({summary}): {err}"))
 }
 
+/// The table's shape, checked on every profile and every host: the
+/// counts need an optimized profile and valgrind, the pairing does not,
+/// so a kernel added without its committed row (or a row whose kernel
+/// moved) fails the workspace gate rather than only the bake leg.
+#[test]
+fn the_pin_table_names_every_kernel_exactly_once() {
+    let mut failures = Vec::new();
+    for kernel in KERNELS {
+        match PINS.iter().filter(|(pin, _)| *pin == kernel.name).count() {
+            1 => {},
+            0 => failures.push(format!("{}: no committed row", kernel.name)),
+            rows => failures.push(format!("{}: {rows} committed rows", kernel.name)),
+        }
+    }
+    for (pin, _) in PINS {
+        if !KERNELS.iter().any(|kernel| kernel.name == *pin) {
+            failures.push(format!("{pin}: no kernel"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the pin table and the kernel list disagree: {}",
+        failures.join("; ")
+    );
+}
+
 #[test]
 fn bakes_the_gungraun_pins_against_the_committed_table() {
     if let Some(name) = std::env::var_os(CHILD_ENV) {
         run_child(name.to_string_lossy().as_ref());
     }
+    let require = std::env::var_os(REQUIRE_ENV).is_some();
     if cfg!(debug_assertions) {
+        assert!(
+            !require,
+            "pin_bake: the required measurement needs an optimized profile"
+        );
         eprintln!("pin_bake: skipped, the counts need an optimized profile");
         eprintln!("pin_bake: cargo nextest run --cargo-profile bench -p ds-pins --test pin_bake");
         return;
     }
     if Command::new("valgrind").arg("--version").output().is_err() {
+        assert!(
+            !require,
+            "pin_bake: the required measurement has no valgrind"
+        );
         eprintln!("pin_bake: skipped, no valgrind on this host");
         return;
     }
@@ -263,12 +304,6 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
         }
         return;
     }
-    assert!(
-        KERNELS.len() == PINS.len(),
-        "every kernel must carry a pin and every pin a kernel: {} kernels, {} pins",
-        KERNELS.len(),
-        PINS.len()
-    );
     let mut failures = Vec::new();
     for (name, count) in &results {
         let count = count.as_ref().unwrap_or_else(|e| panic!("{name}: {e}"));

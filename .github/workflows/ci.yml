@@ -137,9 +137,13 @@ jobs:
       - uses: kunobi-ninja/kache-action@v1
       # The committed instruction-count pins are asserted under an optimized
       # profile with Callgrind; debug-profile runs and valgrind-less hosts
-      # skip with a note instead of failing.
+      # skip with a note instead of failing — except here, where this job
+      # installed valgrind itself and a skip would claim counts it never
+      # measured.
       - run: sudo apt-get update && sudo apt-get install -y valgrind
       - run: cargo nextest run --cargo-profile bench -p ds-pins --test pin_bake
+        env:
+          PIN_BAKE_REQUIRE: "1"
 
   docs:
     runs-on: ubuntu-latest

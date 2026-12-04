@@ -16,7 +16,7 @@ slow-timeout = { period = "120s", terminate-after = 2 }
 # the bind e2e legs shell out to the host rustc for their fixture cdylib:
 # a compile under parallel-lane load is a bounded wait, not a hang
 [[profile.default.overrides]]
-filter       = "binary(fixture_dylib) or test(a_bound_artifact_reports_its_exported_c_symbols) or test(the_artifact_flag_selects_one_bound_library) or test(a_missing_artifact_refuses_the_bind) or test(the_marshaled_pair_answers_copy_into_the_interpreter_heap) or test(the_deinit_carrying_handle_answers_over_the_installed_artifact) or test(a_moved_handle_parameter_refuses_the_run) or test(a_cut_child_fires_its_minted_handles_deinit_on_both_drives)"
+filter       = "binary(fixture_dylib) or test(a_bound_artifact_reports_its_exported_c_symbols) or test(the_artifact_flag_selects_one_bound_library) or test(a_missing_artifact_refuses_the_bind) or test(the_marshaled_pair_answers_copy_into_the_interpreter_heap) or test(the_deinit_carrying_handle_answers_over_the_installed_artifact) or test(a_consuming_handle_parameter_hands_the_resource_over) or test(a_cut_child_fires_its_minted_handles_deinit_on_both_drives)"
 slow-timeout = { period = "120s", terminate-after = 2 }
 
 # the bound dispatch shells its fixture cdylib through the host rustc per test: the
