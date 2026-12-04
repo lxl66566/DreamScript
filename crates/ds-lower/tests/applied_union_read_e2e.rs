@@ -22,8 +22,9 @@ const PRELUDE: &str = concat!(
 
 /// One source run end to end: parse -> check -> lower -> write -> read
 /// back -> install -> run, asserting the check is clean so failures
-/// are the lowerer's or the VM's.
-fn run_main(source: &str) -> Result<FrameAnswer, ds_vm::Trap> {
+/// are the lowerer's or the VM's. Answers the entry value beside the
+/// captured stdout.
+fn run_capturing(source: &str) -> (Result<FrameAnswer, ds_vm::Trap>, String) {
     let combined = format!("{PRELUDE}{source}");
     let mut files = Files::new();
     let id = files.add_source("applied_union_read.ds", &combined);
@@ -53,7 +54,14 @@ fn run_main(source: &str) -> Result<FrameAnswer, ds_vm::Trap> {
     registry.install_platform(Platform::std());
     loader::install(&mut registry, module).expect("the module installs");
     let mut vm = Vm::new(registry);
-    vm.run("applied_union_read", "main", &[])
+    vm.capture_output();
+    let answer = vm.run("applied_union_read", "main", &[]);
+    let output = String::from_utf8_lossy(vm.captured_output()).into_owned();
+    (answer, output)
+}
+
+fn run_main(source: &str) -> Result<FrameAnswer, ds_vm::Trap> {
+    run_capturing(source).0
 }
 
 /// A scalar payload binder reads the application member's own word: the
@@ -165,4 +173,73 @@ fn an_applications_unit_case_dispatches_inside_a_wide_union() {
         "}\n",
     );
     assert_eq!(run_main(source), Ok(FrameAnswer::one(Value::I64(100))));
+}
+
+/// An `is` narrow onto the multi-case application member re-bases the
+/// binder at the member's region word: the arm's dispatch tests the
+/// application's own tag there and the payload binder reads one word
+/// past it, while the `is` test itself reads the wide union's tag.
+#[test]
+fn an_is_narrow_reads_the_application_member_region() {
+    let source = concat!(
+        "tag other\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "extern fn println (s: string) -> ()\n",
+        "fn narrow(x: outer[int] | other) -> int {\n",
+        "  if x is outer[int] {\n",
+        "    match x { foo(n) => n, bar => 0 }\n",
+        "  } else {\n",
+        "    7\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${narrow(foo(1))} ${narrow(other)}\")\n",
+        "}\n",
+    );
+    let (answer, output) = run_capturing(source);
+    assert_eq!(answer, Ok(FrameAnswer::one(Value::I64(0))));
+    assert_eq!(output, "1 7\n", "the narrowed payload and the else branch");
+}
+
+/// A wrong-case arm's tag test slides to the later arm that names the
+/// case: the narrowed binder's region word decides both tests.
+#[test]
+fn a_wrong_case_arm_slides_to_the_matching_one() {
+    let source = concat!(
+        "tag other\n",
+        "enum outer[t] { foo(t), bar }\n",
+        "fn narrow(x: outer[int] | other) -> int {\n",
+        "  if x is outer[int] {\n",
+        "    match x { bar => 0, foo(n) => n }\n",
+        "  } else {\n",
+        "    7\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  narrow(foo(5)) + narrow(bar) + narrow(other)\n",
+        "}\n",
+    );
+    assert_eq!(run_main(source), Ok(FrameAnswer::one(Value::I64(12))));
+}
+
+/// A single-case application's narrow keeps its own layout: the
+/// application carries no tag of its own, so the binder reads the
+/// member's region words directly.
+#[test]
+fn a_single_case_applications_narrow_keeps_its_layout() {
+    let source = concat!(
+        "tag other\n",
+        "enum single[t] { only(t) }\n",
+        "fn narrow(x: single[int] | other) -> int {\n",
+        "  if x is single[int] {\n",
+        "    match x { only(n) => n }\n",
+        "  } else {\n",
+        "    7\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  narrow(only(3)) + narrow(other)\n",
+        "}\n",
+    );
+    assert_eq!(run_main(source), Ok(FrameAnswer::one(Value::I64(10))));
 }

@@ -5,8 +5,9 @@
 //!    overflow the stack on adversarial nesting, which aborts rather than panics, so [`MAX_NEST`]
 //!    rejects it as a diagnostic;
 //! 2. precise two-span diagnostics for the lexical class where pest's furthest-failure position is
-//!    useless: unterminated strings and interpolation holes, raw-string hash counting, unbalanced
-//!    or mismatched bracket pairs, stray semicolons, and characters valid in no token.
+//!    useless: unterminated strings and interpolation holes (unterminated, or crossing the line the
+//!    hole opens on), raw-string hash counting, unbalanced or mismatched bracket pairs, stray
+//!    semicolons, and characters valid in no token.
 
 // Span offsets are u32 by contract (Files::add_source rejects longer
 // sources), so narrowing casts from usize are total.
@@ -29,8 +30,9 @@ enum Frame {
     /// live recursion runs at the open (restored when the bracket closes).
     Open(char, u32, RunSnap),
     /// A `${` interpolation hole opened inside a string, with the live
-    /// recursion runs at the open (restored when the hole closes).
-    Hole(u32, RunSnap),
+    /// recursion runs at the open (restored when the hole closes) and
+    /// whether the hole's line break was already named.
+    Hole(u32, RunSnap, bool),
     /// A normal string opened at the `"` byte offset.
     Str(u32),
     /// A char or byte literal opened at the quote offset.
@@ -120,6 +122,18 @@ impl Frames {
             self.opens -= 1;
         }
         frame
+    }
+
+    /// Names the innermost hole's line break once: answers whether an
+    /// earlier break of that hole was already named, so one broken hole
+    /// reports one diagnostic rather than one per line.
+    fn name_hole_break(&mut self) -> bool {
+        for frame in self.stack.iter_mut().rev() {
+            if let Frame::Hole(_, _, named) = frame {
+                return std::mem::replace(named, true);
+            }
+        }
+        true
     }
 
     /// Pushes an opening bracket, guarding depth; `snap` is the live
@@ -216,7 +230,7 @@ pub(crate) fn scan(file: FileId, src: &str) -> Option<Vec<Diagnostic>> {
         // Skip the run of bytes the current context does not react to; the
         // dispatch below then sees exactly one reaction byte. The plain run
         // of code and hole context runs the arrow budget on the way.
-        i = skip_to_reaction(&mut frames, b, i, &mut arrows, file);
+        i = skip_to_reaction(&mut frames, b, i, &mut arrows, file, &mut diags);
         if let Some(d) = arrows.take_refusal() {
             return Some(vec![d]);
         }
@@ -287,7 +301,7 @@ fn dispatch(
             },
             b'$' => {
                 if at(1) == b'{' {
-                    frames.push(Frame::Hole(i as u32, arrows.snap()));
+                    frames.push(Frame::Hole(i as u32, arrows.snap(), false));
                     arrows.after_open();
                     i += 2;
                 } else if ident_ish(at(1)) && !at(1).is_ascii_digit() {
@@ -382,7 +396,7 @@ fn dispatch(
             b'}' => {
                 // Top of stack is the hole (an open `{` would have matched
                 // the Open arm below), so this closes the hole.
-                if let Some(Frame::Hole(_, snap)) = frames.pop() {
+                if let Some(Frame::Hole(_, snap, _)) = frames.pop() {
                     arrows.restore(snap);
                 }
                 arrows.after_operand_close();
@@ -520,12 +534,20 @@ fn skip_to_reaction(
     i: usize,
     arrows: &mut ArrowBudget,
     file: FileId,
+    diags: &mut Vec<Diagnostic>,
 ) -> usize {
     match frames.top() {
         Some(Frame::LineComment) => match memchr::memchr(b'\n', &b[i..]) {
             Some(p) => {
                 frames.pop();
                 arrows.newline();
+                // A comment opened at the hole's own level ends its line:
+                // the hole's spacing cannot reach the next line either.
+                if matches!(frames.top(), Some(Frame::Hole(..)))
+                    && let Some(d) = hole_line_break(file, b, i + p, frames, arrows)
+                {
+                    diags.push(d);
+                }
                 i + p + 1
             },
             None => b.len(),
@@ -533,16 +555,33 @@ fn skip_to_reaction(
         Some(Frame::BlockComment) => end_of_block_comment(frames, b, i),
         Some(Frame::Raw(hashes, _)) => end_of_raw(frames, b, i, hashes, arrows),
         Some(Frame::Str(_) | Frame::Char(_)) => byte_class::skip(b, i, byte_class::QUOTED),
-        Some(Frame::Hole(..) | Frame::Open(..)) | None => scan_plain(b, i, arrows, file),
+        Some(Frame::Hole(..) | Frame::Open(..)) | None => {
+            scan_plain(b, i, frames, arrows, file, diags)
+        },
     }
 }
 
 /// Walks the plain run of code or hole context — every byte the dispatch
 /// does not react to, including identifiers, operators, commas, and
 /// newlines — running the arrow budget over it, and stops at the next
-/// reaction byte.
-fn scan_plain(b: &[u8], mut i: usize, arrows: &mut ArrowBudget, file: FileId) -> usize {
+/// reaction byte. A newline at the hole's own level is checked on the way:
+/// the hole's spacing is horizontal, so the break needs an unfinished
+/// expression or a dot continuation to stay inside the hole.
+fn scan_plain(
+    b: &[u8],
+    mut i: usize,
+    frames: &mut Frames,
+    arrows: &mut ArrowBudget,
+    file: FileId,
+    diags: &mut Vec<Diagnostic>,
+) -> usize {
     while i < b.len() && byte_class::TABLE[b[i] as usize] & byte_class::CODE == 0 {
+        if b[i] == b'\n'
+            && matches!(frames.top(), Some(Frame::Hole(..)))
+            && let Some(d) = hole_line_break(file, b, i, frames, arrows)
+        {
+            diags.push(d);
+        }
         arrows.plain_byte(b, i, file);
         if arrows.is_refusing() {
             // The first refusal names the budget-crossing arrow; stop
@@ -552,6 +591,107 @@ fn scan_plain(b: &[u8], mut i: usize, arrows: &mut ArrowBudget, file: FileId) ->
         i += 1;
     }
     i
+}
+
+/// The line break that ends an interpolation hole's line without closing
+/// it. The hole's spacing is horizontal, so its `}` closes on the line the
+/// hole opens on; a break inside the expression is legal only where the
+/// expression still owes its operand (the arrow tail classifies operators
+/// and continuation keywords) or where a `.` continues the chain on the
+/// next line. The diagnostic names the hole, the way an unterminated
+/// literal names its opener.
+fn hole_line_break(
+    file: FileId,
+    b: &[u8],
+    at: usize,
+    frames: &mut Frames,
+    arrows: &ArrowBudget,
+) -> Option<Diagnostic> {
+    if arrows.unfinished_expression() || dot_continuation(b, at + 1) {
+        return None;
+    }
+    if frames.name_hole_break() {
+        return None;
+    }
+    let Some(Frame::Hole(open, ..)) = frames.top() else {
+        return None;
+    };
+    Some(
+        Diagnostic::error(
+            ErrorCode::InterpolationLineBreak,
+            "interpolation hole crosses a line break",
+        )
+        .with_primary(Span::new(file, at as u32, at as u32), "line ended here")
+        .with_secondary(Span::new(file, open, open + 2), "hole `${` opens here")
+        .with_note(
+            "a hole closes on the line it opens; only an operator, a control keyword, or a `.` \
+             carries its expression over the break",
+        ),
+    )
+}
+
+/// Whether the next token past `at` continues the expression with a `.`:
+/// a method chain may open on the next line, and the field name or keyed
+/// bracket it selects follows horizontal spacing.
+fn dot_continuation(b: &[u8], at: usize) -> bool {
+    let Some(mut i) = skip_spacing(b, at) else {
+        return false;
+    };
+    if b.get(i) != Some(&b'.') {
+        return false;
+    }
+    i += 1;
+    let Some(i) = skip_horizontal(b, i) else {
+        return false;
+    };
+    matches!(
+        b.get(i),
+        Some(c) if c.is_ascii_alphabetic() || *c == b'_' || *c == b'['
+    )
+}
+
+/// Advances past `sp` spelling (horizontal spacing, comments, and line
+/// breaks); `None` when a block comment never closes.
+fn skip_spacing(b: &[u8], mut i: usize) -> Option<usize> {
+    loop {
+        match b.get(i) {
+            Some(b' ' | b'\t' | b'\n') => i += 1,
+            Some(b'\r') if b.get(i + 1) == Some(&b'\n') => i += 1,
+            Some(b'/') if b.get(i + 1) == Some(&b'/') => {
+                i += memchr::memchr(b'\n', &b[i..]).unwrap_or(b.len() - i);
+            },
+            Some(b'/') if b.get(i + 1) == Some(&b'*') => i = block_comment_end(b, i)?,
+            _ => return Some(i),
+        }
+    }
+}
+
+/// Advances past `h` spelling (horizontal spacing and comments); `None`
+/// when a block comment never closes.
+fn skip_horizontal(b: &[u8], mut i: usize) -> Option<usize> {
+    loop {
+        match b.get(i) {
+            Some(b' ' | b'\t') => i += 1,
+            Some(b'/') if b.get(i + 1) == Some(&b'/') => {
+                i += memchr::memchr(b'\n', &b[i..]).unwrap_or(b.len() - i);
+            },
+            Some(b'/') if b.get(i + 1) == Some(&b'*') => i = block_comment_end(b, i)?,
+            _ => return Some(i),
+        }
+    }
+}
+
+/// The index just past the block comment opening at `i`, or `None` when it
+/// never closes.
+fn block_comment_end(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 2;
+    while j + 1 < b.len() {
+        if b[j] == b'*' && b[j + 1] == b'/' {
+            return Some(j + 2);
+        }
+        j += 1;
+    }
+    None
 }
 
 /// Advances past a block comment's body, popping the frame once the closing
@@ -623,7 +763,7 @@ fn report_unclosed(file: FileId, src: &str, stack: &[Frame], diags: &mut Vec<Dia
                 Diagnostic::error(ErrorCode::UnexpectedEof, "unterminated block comment")
                     .with_primary(Span::new(file, eof, eof), "end of input"),
             ),
-            Frame::Hole(hole_open, _) => {
+            Frame::Hole(hole_open, ..) => {
                 let str_open = stack
                     .iter()
                     .rev()
@@ -882,6 +1022,61 @@ mod tests {
         let d = first_diag("\"a ${x");
         assert_eq!(d.code, ErrorCode::UnterminatedString);
         assert_eq!(d.labels.len(), 3);
+    }
+
+    #[test]
+    fn hole_line_break_names_the_hole() {
+        let d = first_diag("const s = \"${1\n}\"\n");
+        assert_eq!(d.code, ErrorCode::InterpolationLineBreak);
+        assert_eq!(d.message, "interpolation hole crosses a line break");
+        assert_eq!(d.labels.len(), 2);
+        // The primary names the line break, the secondary the `${` opener.
+        assert_eq!(d.labels[0].span.start, 14);
+        assert_eq!(d.labels[0].span.end, 14);
+        assert_eq!(d.labels[1].span.start, 11);
+        assert_eq!(d.labels[1].span.end, 13);
+    }
+
+    #[test]
+    fn hole_line_break_after_a_line_comment_names_the_hole() {
+        let d = first_diag("const s = \"${ x // c\n}\"\n");
+        assert_eq!(d.code, ErrorCode::InterpolationLineBreak);
+        assert_eq!(d.labels[0].span.start, 20);
+    }
+
+    #[test]
+    fn one_hole_break_is_named_once() {
+        let mut files = Files::new();
+        let src = "const s = \"${ x\n\n y }\"\n";
+        let f = files.add_source("t.ds", src);
+        let diags = scan(f, src).expect("diagnostics");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].code, ErrorCode::InterpolationLineBreak);
+    }
+
+    #[test]
+    fn hole_continuations_cross_the_break_legally() {
+        for src in [
+            // A continuation keyword's `sp` reaches the next line.
+            "const s = \"${ x in\n xs }\"\n",
+            "const s = \"${ x is\n int }\"\n",
+            "const s = \"${ if c { 1 }\n else { 2 } }\"\n",
+            "const s = \"${ nursery\n { 1 } }\"\n",
+            // An operator's right operand follows `sp`.
+            "const s = \"${ x +\n 1 }\"\n",
+            // A `.` may open the next line (method chains).
+            "const s = \"${ x\n  .f() }\"\n",
+            "const s = \"${ x\n  // a comment\n  .f() }\"\n",
+            // A nested bracket, a block comment, and a raw string carry the
+            // break inside their own region.
+            "const s = \"${ g(a,\n b) }\"\n",
+            "const s = \"${ x /* a\n b */ }\"\n",
+            "const s = \"${ r\"a\n\" }\"\n",
+        ] {
+            let mut files = Files::new();
+            let f = files.add_source("t.ds", src);
+            assert!(scan(f, src).is_none(), "source: {src}");
+        }
     }
 
     #[test]

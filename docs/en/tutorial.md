@@ -486,7 +486,7 @@ struct stack[t] { items: list[t] }
 fn push[t: ~Copyable](s: stack[t], x: t) -> stack[t] { stack { items: s.items.cons(x) } }
 ```
 
-Trait dispatch, generic impls, and transitively chained nested dispatch are legal; a generic body entered through a variable-naming site keeps the one-word runtime-evidence seam, so a multi-word substitution there refuses at the entering site. A user-declared generic struct or enum's application constructs, reads, and narrows like the nominal head: a multi-case application's value is the union over its cases, so a wider union's arm dispatches the application's tag before the case's, while a single-case application lays out as its sole case's shape with no tag word, so `is` narrows it out of a wider union. A generic fn used as a value, a generic lambda value, and a builtin generic native (`cons`, `first`) over a bare variable refuse at lowering.
+Trait dispatch, generic impls, and transitively chained nested dispatch are legal; a generic body entered through a variable-naming site keeps the one-word runtime-evidence seam, so a multi-word substitution there refuses at the entering site. A user-declared generic struct or enum's application constructs, reads, and narrows like the nominal head: a multi-case application's value is the union over its cases, so a wider union's arm dispatches the application's tag before the case's, while a single-case application lays out as its sole case's shape with no tag word; `is` narrows either application out of a wider union, the binder re-based at the application's region. A generic fn used as a value, a generic lambda value, and a builtin generic native (`cons`, `first`) over a bare variable refuse at lowering.
 
 ```ts
 enum opt[t] { some(t), nada }
@@ -505,7 +505,11 @@ fn unwrap(u: only_one[int] | note) -> int {
   if u is only_one[int] { match u { only(n) => n } } else { -1 }
 }
 
-println("${total(some(7))} ${total(nada)} ${total(note)} ${unwrap(only(3))} ${unwrap(note)}")
+fn narrowed(u: opt[int] | note) -> int {
+  if u is opt[int] { match u { some(n) => n, nada => 0 } } else { -1 }
+}
+
+println("${total(some(7))} ${total(nada)} ${total(note)} ${unwrap(only(3))} ${unwrap(note)} ${narrowed(some(4))} ${narrowed(nada)} ${narrowed(note)}")
 ```
 
 Operators are fixed traits — `+` to `add`, indexing to `index` — over a closed token set under the frozen precedence table, `==` never overloadable, and the operator traits are surface only (user `+` refuses at the checker). Derives cover the mechanical cases (`hash`, `show`, `ord` as field-order lexicographic, `clone`, `default`, and the serialization pair `to_<driver>`/`from_<driver>` — `to_json`/`from_json` the first driver's spelling, any package's document type binding the shared codec face routing through the same synthesis), and `==` never derives. An enum's `default()` answers its first case, or the one `#[default]` annotates, which also settles a defaulting struct field typing the union; an un-annotated union-typed field refuses as ambiguous. A generic struct admits at the attribute — the trait families' parts dispatch through the added bound — and refuses at the doors: lowering owns the member's receiver frame, `default`'s construction, and `from_json`'s answer (a concrete application of a user generic struct has no runtime value), while a variable part of the type-keyed families (`default` and the json pair, their members never bound) refuses at the attribute. A unit-only generic enum derives `show`/`ord`/`hash`/`to_json`, the arms resolving their unit-case atoms over every application of the head, while a payloaded case over the generic head and a generic enum under the constructing families `clone`/`default`/`from_json` keep the attribute refusal (a constructed case types as its own atom, never the applied head). A zero-case enum hosts every family over the empty head but `default` (an empty enum has no value): the trait families vacuously, the json walks with `from_json` answering `parse_err` unconditionally and `to_json` vacuous.

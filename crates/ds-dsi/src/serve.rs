@@ -140,6 +140,7 @@ pub(super) fn serve(artifact: &PrefixDsi, tables: &ServedTables) -> ServedPrefix
         effect_methods,
         docs: Arc::from(artifact.docs.clone()),
         externs: Arc::clone(&tables.externs),
+        lines: Arc::from(artifact.lines.clone()),
     }
 }
 

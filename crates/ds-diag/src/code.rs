@@ -132,6 +132,8 @@ error_codes! {
     ReservedWord => "DS1020", Parse,
     /// The parser's own machinery failed: the grammar panicked, or the parse worker could not start or stopped. Never a judgment about the source's syntax.
     InternalParserError => "DS1021", Parse,
+    /// An interpolation hole's expression ends at a line break; the hole closes on the line it opens, and only an operator, a control keyword, or a `.` carries the expression over the break.
+    InterpolationLineBreak => "DS1022", Parse,
 
     /// Value's type is not contained in the expected type.
     TypeMismatch => "DS2001", Type,
@@ -364,6 +366,7 @@ mod tests {
             ("ComparisonChain", "DS1019", ErrorClass::Parse),
             ("ReservedWord", "DS1020", ErrorClass::Parse),
             ("InternalParserError", "DS1021", ErrorClass::Parse),
+            ("InterpolationLineBreak", "DS1022", ErrorClass::Parse),
             ("TypeMismatch", "DS2001", ErrorClass::Type),
             ("InferenceFailed", "DS2002", ErrorClass::Type),
             ("NonExhaustiveMatch", "DS2003", ErrorClass::Type),

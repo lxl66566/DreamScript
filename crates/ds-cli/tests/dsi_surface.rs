@@ -34,7 +34,9 @@ const LIB_MEMBER: &str = concat!(
 );
 
 /// The fixture root's source: imports the library, one exported fn of
-/// its own beside the entry.
+/// its own beside the entry, and one exported declaration of every kind
+/// the surface vocabulary spells — the binding's initializer and the
+/// alias's target included, the two the tables cannot spell.
 const ROOT_SOURCE: &str = concat!(
     "import @lib (pick)\n",
     "\n",
@@ -45,6 +47,21 @@ const ROOT_SOURCE: &str = concat!(
     "fn main() -> int {\n",
     "  twice(21)\n",
     "}\n",
+    "\n",
+    "pub const answer: int = 42\n",
+    "pub type ident[t] = t\n",
+    "pub struct carried {\n",
+    "  n: int\n",
+    "}\n",
+    "pub enum tone {\n",
+    "  quiet\n",
+    "  loud\n",
+    "}\n",
+    "pub tag unit\n",
+    "pub trait speak {\n",
+    "  fn speak(self) -> int\n",
+    "}\n",
+    "pub extern fn probe() -> int\n",
 );
 
 fn lib_manifest() -> String {
@@ -221,9 +238,10 @@ fn a_package_run_caches_the_dep_dsi_beside_its_dsmod() {
     fs::remove_dir_all(&cache).expect("the cache removes");
 }
 
-/// `ds info` serves the root's surface from the cached checked prefix
-/// when the run just wrote it, and answers the same document from
-/// source when no cache holds the compile — the artifact a pure cache.
+/// `ds info` answers one document for one file: every kind the surface
+/// vocabulary spells prints the same bytes cold (the source rendering)
+/// and warm (the cached `.dsi`) — the binding's initializer and the
+/// alias's target included.
 #[test]
 fn ds_info_serves_the_cached_prefix_and_the_source_alike() {
     let (app, cache) = fixture("info");
@@ -231,7 +249,16 @@ fn ds_info_serves_the_cached_prefix_and_the_source_alike() {
     let (code, _, err) = ds_code(&cache, &["run", entry.to_str().expect("utf-8 path")]);
     assert_eq!(code, Some(42), "the run answers its verdict: {err}");
 
-    let golden = "pub fn twice(n: int) -> int\n";
+    let golden = concat!(
+        "pub fn twice(n: int) -> int\n",
+        "pub const answer: int = 42\n",
+        "pub type ident[t] = t\n",
+        "pub struct carried { n: int }\n",
+        "pub enum tone { quiet, loud }\n",
+        "pub tag unit\n",
+        "pub trait speak { fn speak(self) -> int }\n",
+        "pub extern fn probe() -> int\n",
+    );
     let (ok, warm, err) = ds(&cache, &["info", entry.to_str().expect("utf-8 path")]);
     assert!(ok, "the warm info succeeds (stderr: {err})");
     assert_eq!(warm, golden, "the served surface: {warm}");
@@ -242,6 +269,7 @@ fn ds_info_serves_the_cached_prefix_and_the_source_alike() {
     let (ok, cold, err) = ds(&cold_cache, &["info", entry.to_str().expect("utf-8 path")]);
     assert!(ok, "the cold info succeeds (stderr: {err})");
     assert_eq!(cold, golden, "the source rendering: {cold}");
+    assert_eq!(cold, warm, "one document for one file, warm or cold");
     fs::remove_dir_all(app.parent().expect("the tree root")).expect("the tree removes");
     fs::remove_dir_all(&cache).expect("the cache removes");
     fs::remove_dir_all(&cold_cache).expect("the cold cache removes");

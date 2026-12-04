@@ -263,6 +263,7 @@ fn fixture() -> PrefixDsi {
             caps: 4,
         }],
         docs: vec![(0, vec!["The probe seam.".to_owned()])],
+        lines: vec![(0, "pub const probe = 1".to_owned())],
     }
 }
 
@@ -293,11 +294,11 @@ fn the_payloads_wire_shape_is_pinned() {
 }
 
 /// The fixture's payload length.
-const GOLDEN_LEN: usize = 405;
+const GOLDEN_LEN: usize = 427;
 
 /// The fixture's payload digest.
 const GOLDEN_DIGEST: Hash128 = Hash128::new([
-    13, 79, 202, 41, 234, 128, 103, 64, 109, 90, 202, 160, 253, 175, 247, 55,
+    52, 76, 123, 147, 85, 227, 95, 230, 46, 131, 113, 85, 229, 0, 170, 186,
 ]);
 
 /// The fixture decodes back to the payload that wrote it, and re-encodes

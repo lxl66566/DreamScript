@@ -25,8 +25,9 @@ fn malformed_detail(error: ExportError) -> String {
 /// A minimal PE32 image: one section mapping rva 0x1000..0x1200 onto
 /// file 0x200..0x400, carrying an export directory at `export_rva` that
 /// names one export. `export_rva` is the only free variable so the
-/// malformed cases mutate exactly the field the refusal class lives at.
-fn pe_image(export_rva: u32) -> Vec<u8> {
+/// malformed cases mutate exactly the field the refusal class lives at;
+/// `name` is the export's own bytes.
+fn pe_image(export_rva: u32, name: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0u8; 0x400];
     bytes[0..2].copy_from_slice(b"MZ");
     bytes[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes()); // e_lfanew
@@ -44,7 +45,7 @@ fn pe_image(export_rva: u32) -> Vec<u8> {
     bytes[0x218..0x21c].copy_from_slice(&1u32.to_le_bytes()); // name count
     bytes[0x220..0x224].copy_from_slice(&0x1040u32.to_le_bytes()); // name rvas
     bytes[0x240..0x244].copy_from_slice(&0x1060u32.to_le_bytes()); // name rva
-    bytes[0x260..0x26a].copy_from_slice(b"ds_export\0");
+    bytes[0x260..0x260 + name.len()].copy_from_slice(name);
     bytes
 }
 
@@ -70,12 +71,12 @@ fn a_pe_e_lfanew_past_the_buffer_refuses() {
 /// the refusal provably comes from the RVA walk and not an earlier check.
 #[test]
 fn a_pe_export_directory_past_the_last_section_refuses() {
-    let base = pe_image(0x1000);
+    let base = pe_image(0x1000, b"ds_export");
     assert_eq!(enumerate(&base).expect("the base image enumerates"), [
         "ds_export".to_owned()
     ]);
     // the sole section spans rva 0x1000..0x1200, so 0x2000 lies past it
-    let bytes = pe_image(0x2000);
+    let bytes = pe_image(0x2000, b"ds_export");
     let error = enumerate(&bytes).expect_err("an export rva past every section refuses");
     assert_eq!(
         malformed_detail(error),
@@ -83,12 +84,29 @@ fn a_pe_export_directory_past_the_last_section_refuses() {
     );
 }
 
+/// An export name whose bytes are not UTF-8 refuses loudly, the refusal
+/// carrying the bytes: the bind surface spells names as text, so neither
+/// table may answer a shorter enumeration as if the library exported
+/// nothing there.
+#[test]
+fn a_non_utf8_export_name_refuses_carrying_its_bytes() {
+    let name = b"ds_\xff\xfe";
+    for bytes in [pe_image(0x1000, name), elf64_image(name)] {
+        let error = enumerate(&bytes).expect_err("a non-UTF-8 name refuses the read");
+        assert!(
+            matches!(&error, ExportError::NotUtf8 { name: carried, .. } if carried.as_slice() == name.as_slice()),
+            "the refusal carries the name's bytes: {error:?}"
+        );
+    }
+}
+
 /// A minimal ELF64 shared object (496 bytes): one PT_LOAD mapping the
 /// whole file at vaddr 0, a PT_DYNAMIC at 0x120, a string table at 0x180
 /// bounded by DT_STRSZ, a two-entry symbol table at 0x1a0 whose second
 /// entry is a defined global, and a GNU hash table at 0x1d0 whose single
-/// bucket names symbol 1 with a terminal chain word.
-fn elf64_image() -> Vec<u8> {
+/// bucket names symbol 1 with a terminal chain word. `name` is the
+/// symbol's own bytes, NUL-terminated inside the string table.
+fn elf64_image(name: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0u8; 0x1f0];
     bytes[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
     bytes[4] = 2; // ELFCLASS64
@@ -114,7 +132,7 @@ fn elf64_image() -> Vec<u8> {
     bytes[0x158..0x160].copy_from_slice(&0x1d0u64.to_le_bytes());
     bytes[0x160..0x168].copy_from_slice(&0u64.to_le_bytes()); // DT_NULL
     // the string table at 0x180, bounded at 0x1a0
-    bytes[0x180..0x18a].copy_from_slice(b"ds_export\0");
+    bytes[0x180..0x180 + name.len()].copy_from_slice(name);
     // the symbol table at 0x1a0: entry 0 null, entry 1 a defined global
     bytes[0x1bc] = 0x11; // STB_GLOBAL | STT_FUNC
     bytes[0x1be..0x1c0].copy_from_slice(&1u16.to_le_bytes()); // st_shndx
@@ -135,7 +153,7 @@ fn elf64_image() -> Vec<u8> {
 /// mapping reads only segments that lie inside the image.
 #[test]
 fn an_elf64_truncated_dynamic_table_refuses() {
-    let base = elf64_image();
+    let base = elf64_image(b"ds_export");
     assert_eq!(enumerate(&base).expect("the base image enumerates"), [
         "ds_export".to_owned()
     ]);
@@ -156,14 +174,14 @@ fn an_elf64_truncated_dynamic_table_refuses() {
 /// table stays vaddr-mapped through the PT_LOADs.
 #[test]
 fn a_pt_dynamic_locates_at_its_p_offset() {
-    let mut bytes = elf64_image();
+    let mut bytes = elf64_image(b"ds_export");
     bytes[0x88..0x90].copy_from_slice(&0x9000u64.to_le_bytes()); // p_vaddr
     assert_eq!(
         enumerate(&bytes).expect("the table reads at its p_offset"),
         ["ds_export".to_owned()]
     );
 
-    let mut bytes = elf64_image();
+    let mut bytes = elf64_image(b"ds_export");
     bytes[0x80..0x88].copy_from_slice(&0x9000u64.to_le_bytes()); // p_offset
     let error = enumerate(&bytes).expect_err("a p_offset past the image refuses");
     assert_eq!(
@@ -180,14 +198,14 @@ fn an_elf64_gnu_hash_count_past_the_image_refuses() {
     // nbuckets far past the image: the bucket walk reads bucket 0 and
     // the chain word (both present, both naming symbol 1), then refuses
     // at the first absent bucket, which sits at the file's end (496)
-    let mut bytes = elf64_image();
+    let mut bytes = elf64_image(b"ds_export");
     bytes[0x1d0..0x1d4].copy_from_slice(&0x1_0000u32.to_le_bytes());
     let error = enumerate(&bytes).expect_err("a bucket count past the image refuses");
     assert_eq!(malformed_detail(error), "a u32 at 496 runs past the image");
 
     // bloom size 0x1000 pushes the bucket array to 0x81e0, past the
     // image, so the first bucket read refuses there
-    let mut bytes = elf64_image();
+    let mut bytes = elf64_image(b"ds_export");
     bytes[0x1d8..0x1dc].copy_from_slice(&0x1000u32.to_le_bytes());
     let error = enumerate(&bytes).expect_err("a bloom count past the image refuses");
     assert_eq!(
@@ -307,7 +325,7 @@ fn every_fixture_truncation_refuses_without_panicking() {
 /// panicking over the unchecked sum the old reader formed.
 #[test]
 fn a_pt_load_with_unbounded_fields_refuses() {
-    let base = elf64_image();
+    let base = elf64_image(b"ds_export");
     // p_filesz at PT_LOAD's p_filesz field: the sum with p_offset
     // overflows the u64 range under the old reader
     let mut huge = base.clone();

@@ -3,12 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use ds_check::{
-    Analyzed, AtomKind, Case, DefId, Effects, Field, FnSig, InstanceId, MethodOwner, Res,
+    Analyzed, AtomKind, Case, DefId, DefKind, Effects, Field, FnSig, InstanceId, MethodOwner, Res,
     ServedInstance, ServedMethodRow, TraitId, TypeExpr, TypeId, Universe,
 };
 use ds_diag::Span;
 use ds_mod::Hash128;
-use ds_parse::{Item, ItemKind, Pattern, Vis};
+use ds_parse::{Expr, Item, ItemKind, Pattern, Vis};
 
 use super::*;
 
@@ -151,6 +151,7 @@ pub fn extract(
     let tables = decls_data(decls, &mut names);
     let instances = instance_rows_of(decls, &mut names);
     let docs = doc_runs(analyzed, &def_of_name);
+    let lines = surface_text(analyzed, package, &def_of_name);
     PrefixDsi {
         names: names.finish(),
         package: PackageData {
@@ -193,6 +194,7 @@ pub fn extract(
             })
             .collect(),
         docs,
+        lines,
     }
 }
 
@@ -231,6 +233,66 @@ fn doc_runs(
     }
     out.sort_by_key(|(def, _)| *def);
     out
+}
+
+/// The exported declarations' `.dsi` lines for the kinds whose spelling
+/// reads the source text — a top-level binding's initializer and an
+/// alias's target: rendered through the one signature renderer here,
+/// where the source is at hand, and carried as the text a warm serve
+/// prints, since the tables hold neither. A const-arrow binding's line
+/// belongs to the fns table (the source spells it as a fn) and stays
+/// out; a destructuring binding answers once, at its first binder.
+fn surface_text(
+    analyzed: &Analyzed,
+    package: &ds_check::Package,
+    def_of_name: &HashMap<(u32, u32), u32>,
+) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    for tree in analyzed.asts.iter() {
+        for item in tree.blocks.iter().flat_map(|block| block.items.iter()) {
+            if !matches!(item.vis, Some(Vis::Pub(_))) {
+                continue;
+            }
+            let def = match &item.kind {
+                ItemKind::TypeAlias(alias) => {
+                    let span = alias.name.span;
+                    def_of_name.get(&(span.file.as_u32(), span.start)).copied()
+                },
+                ItemKind::Local(local) if !matches!(local.init, Expr::Lambda { .. }) => {
+                    first_binder_def(package, local.span)
+                },
+                _ => None,
+            };
+            let Some(def) = def else {
+                continue;
+            };
+            let src = analyzed.span_files[item.span.file.as_u32() as usize].source();
+            let mut line = String::new();
+            ds_fmt::signature::item(&mut line, src, item);
+            let line = line.trim_end();
+            if !line.is_empty() {
+                out.push((def, line.to_owned()));
+            }
+        }
+    }
+    out.sort_by_key(|(def, _)| *def);
+    out
+}
+
+/// The first definition a top-level binding declares: a pattern's binders
+/// register in pattern order, so the lowest def index whose name span
+/// sits inside the declaration's is the one its source line renders at.
+fn first_binder_def(package: &ds_check::Package, span: Span) -> Option<u32> {
+    package
+        .defs()
+        .enumerate()
+        .find(|(_, def)| {
+            def.span.file == span.file
+                && span.start <= def.span.start
+                && def.span.end <= span.end
+                && matches!(def.kind, DefKind::Const | DefKind::Var)
+        })
+        .map(|(index, _)| u32::try_from(index).expect("def count fits u32"))
 }
 
 /// The name occurrence a top-level item declares, the span its
@@ -818,21 +880,21 @@ pub(super) fn res_data(res: &Res) -> ResData {
 /// name, since a package keeps one table per namespace and a tag and
 /// a fn may share one label.
 #[must_use]
-pub fn type_namespaced(kind: ds_check::DefKind) -> bool {
+pub fn type_namespaced(kind: DefKind) -> bool {
     matches!(
         kind,
-        ds_check::DefKind::Struct
-            | ds_check::DefKind::Enum
-            | ds_check::DefKind::Tag
-            | ds_check::DefKind::Case
-            | ds_check::DefKind::Trait
-            | ds_check::DefKind::TypeAlias
+        DefKind::Struct
+            | DefKind::Enum
+            | DefKind::Tag
+            | DefKind::Case
+            | DefKind::Trait
+            | DefKind::TypeAlias
     )
 }
 
 /// The value-namespace complement of [`type_namespaced`]: the kinds a
 /// definition use or a call callee resolves through.
 #[must_use]
-pub fn value_namespaced(kind: ds_check::DefKind) -> bool {
+pub fn value_namespaced(kind: DefKind) -> bool {
     !type_namespaced(kind)
 }

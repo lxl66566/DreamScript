@@ -252,6 +252,45 @@ impl FnLower<'_, '_, '_> {
         }
     }
 
+    /// One narrowed binder use re-based onto the span its checked type
+    /// names: a binder declared over a wider union keeps that union's
+    /// base word, while a multi-case application member's own tag word
+    /// starts at the member's region word, so every reader of the use
+    /// (`tag_addr`, the dispatch chain, the binder offsets) addresses
+    /// the span's own base. A sub-union of the wider span shares its
+    /// tag word, and every other member shape reads through the wider
+    /// span's field offsets, so both keep the declared place.
+    pub(super) fn narrowed_use_place(&mut self, place: Place, ty: Ty) -> Result<Place, LowerError> {
+        let PlaceShape::Span(underlying) = place.shape else {
+            return Ok(place);
+        };
+        if underlying == ty || !self.is_span_ty(ty) {
+            return Ok(place);
+        }
+        let [app] = self.members(ty) else {
+            return Ok(place);
+        };
+        if !self.shapes.is_enum_application(*app) {
+            return Ok(place);
+        }
+        let Ok(shape) = self.shapes.shape(underlying) else {
+            return Ok(place);
+        };
+        let Shape::Union(union) = &*shape else {
+            return Ok(place);
+        };
+        let Some(member) = union.member(*app) else {
+            return Ok(place);
+        };
+        let [field] = member.fields.as_slice() else {
+            return Err(mismatch("an application member read"));
+        };
+        Ok(Place {
+            base: place.base + field.word,
+            shape: PlaceShape::Span(ty),
+        })
+    }
+
     /// Whether one type's values carry the tag-plus-region span: a
     /// multi-member union, or a user-declared generic enum's application
     /// whose own shape is the union over its case atoms, so its values

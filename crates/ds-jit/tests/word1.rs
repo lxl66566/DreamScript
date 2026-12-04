@@ -126,6 +126,60 @@ fn a_covered_leaf_compiles_and_answers() {
     }
 }
 
+/// A one-block leaf whose frame body span is `own` i64 words, the first a
+/// parameter it answers: every other slot takes the frame-entry zero word,
+/// so the page's own scratch map is exactly those words.
+fn own_word_leaf(own: usize) -> Module {
+    let frame_slots = u16::try_from(own + 1).expect("the fixture frame fits the codec");
+    let sum = Function::new(
+        "own",
+        FrameLayout::new(vec![SlotType::I64; own + 1], 1, 1).expect("fixture layout"),
+        vec![],
+        vec![Uop::Funcf { frame_slots }, Uop::Ret { src: 0 }],
+    )
+    .expect("fixture function");
+    Module::new("w1budget", TargetClass::Bytecode, Hash128::ZERO).with_function(sum)
+}
+
+/// The scratch budget's boundary: the trap record rides the one budget with
+/// the page's own words, so a page whose own span fills it compiles and
+/// answers through the seam's buffer, and one word past refuses by name
+/// instead of overrunning the array.
+#[test]
+fn the_scratch_budget_admits_its_boundary_and_refuses_one_word_past() {
+    if !stencils() {
+        return;
+    }
+    let own = word1::SCRATCH_SLOTS - TRAP_WORDS;
+    assert!(
+        own >= 64,
+        "the record rides the budget without narrowing the page's own below 64 words"
+    );
+    let lowered = lower(&own_word_leaf(own)).expect("the boundary leaf lowers");
+    let (body, facts) = word1::compile(&lowered.functions[0], 0)
+        .expect("a page whose own words fill the budget compiles");
+    assert_eq!(facts.scratch, word1::SCRATCH_SLOTS);
+    let mut scratch = vec![0u64; facts.scratch];
+    scratch[TRAP_WORDS] = 7;
+    let mut answer = 0;
+    unsafe {
+        enter(
+            body.code_ptr(),
+            scratch.as_mut_ptr(),
+            scratch.len(),
+            std::ptr::from_mut(&mut answer),
+        );
+    }
+    assert_eq!(answer, 7, "the boundary page answers its staged parameter");
+
+    let lowered = lower(&own_word_leaf(own + 1)).expect("the over-budget leaf lowers");
+    assert_eq!(
+        word1::compile(&lowered.functions[0], 0).err(),
+        Some(word1::Refused::ScratchOverflow),
+        "one word past the budget refuses by name"
+    );
+}
+
 /// A trapping arithmetic leaf compiles and reports through its record:
 /// the kind code, the trapping word's stream pc, and the owning
 /// function's table index — the words the call seam reads to raise the

@@ -1040,6 +1040,12 @@ parses! {
     interpolation_holes => "const s = \"a ${1 + 2} $name b\"\n",
     interpolation_nested_strings => "const s = \"a ${ \"inner ${deep}\" } b\"\n",
     interpolation_in_call => "fn f() { println(\"user ${u.name} total $t\")\n}\n",
+    interpolation_hole_operator_continues => "const s = \"a ${x +\n 1} b\"\n",
+    interpolation_hole_keyword_continues => "const s = \"a ${x in\n xs} b\"\n",
+    interpolation_hole_dot_continues => "const s = \"a ${x\n  .f()} b\"\n",
+    interpolation_hole_bracket_interior => "const s = \"a ${g(x,\n y)} b\"\n",
+    interpolation_hole_pointer_mode_continues => "const s = \"a ${x is *const\n int} b\"\n",
+    interpolation_hole_block_comment_crosses => "const s = \"a ${x /* a\n b */} b\"\n",
     escaped_dollar_and_escapes => "const s = \"\\$literal \\n \\t \\r \\0 \\\\ \\\" \\u{1F600}\"\n",
     raw_zero_hash => "const s = r\"no $interp \\n here\"\n",
     raw_one_hash => "const s = r#\"has \"quotes\" inside\"#\n",
@@ -2172,10 +2178,23 @@ fn lone_carriage_return_rejected_inside_tokens() {
 
 #[test]
 fn interpolation_hole_stays_on_one_line() {
-    // 6.1: ordinary strings are single-line; a hole's spacing never crosses
-    // a newline.
-    let (code, ..) = err("const s = \"a ${x\ny} b\"\n");
-    assert_eq!(code, ErrorCode::UnexpectedToken);
+    // Ordinary strings are single-line: a hole's spacing never crosses a
+    // newline, so the break is the refusal rather than the token pest
+    // fails on below it.
+    let (code, locs, labels) = err("const s = \"a ${x\ny} b\"\n");
+    assert_eq!(code, ErrorCode::InterpolationLineBreak);
+    assert_eq!(labels, 2);
+    // Primary: the line break. Secondary: the hole's `${`.
+    assert_eq!((locs[0].line, locs[0].col), (1, 17));
+    assert_eq!((locs[1].line, locs[1].col), (1, 14));
+}
+
+#[test]
+fn interpolation_hole_line_comment_break_names_the_hole() {
+    // A line comment opened at the hole's own level ends its line too.
+    let (code, locs, _) = err("const s = \"${ x // c\n}\"\n");
+    assert_eq!(code, ErrorCode::InterpolationLineBreak);
+    assert_eq!((locs[0].line, locs[0].col), (1, 21));
 }
 
 #[test]

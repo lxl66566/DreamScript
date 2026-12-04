@@ -70,8 +70,8 @@ const HEADER: usize = 32;
 /// The payload's version byte, the body's first byte. A later reshape
 /// bumps it; the decode refuses a mismatch by name, and a payload an
 /// unversioned format wrote reads a garbage byte there and refuses the
-/// same way.
-pub const PAYLOAD_VERSION: u8 = 2;
+/// same way. Version 3 added the surface's rendered declaration lines.
+pub const PAYLOAD_VERSION: u8 = 3;
 
 /// The drift gates' comparable views: one run's facts rendered to
 /// plain data, so a served run and a fresh run deep-compare without
@@ -425,6 +425,7 @@ mod tests {
             instances: Vec::new(),
             effects: Vec::new(),
             method_rows: Vec::new(),
+            lines: Vec::new(),
         }
     }
 

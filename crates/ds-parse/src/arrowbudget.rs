@@ -84,10 +84,12 @@ pub(crate) struct RunSnap {
 ///   restores the snapshot the scanner took at the `(`.
 /// - a newline after a completed operand — statements, match arms, and file items are all
 ///   repetitions (`stmt_list`, `arm_list`, `file_block`), so the siblings behind them are free too.
-///   A newline after an operator or `=>` continues one expression, and so does a newline after
-///   `in`, `else`, `if`, `while`, `match`, or `for`: the `sp`-crossed continuation reaches a
-///   `primary` (`in_rhs`, control heads, `else if`) that may be the next lambda. A field spelled
-///   `.` + keyword (`x.in`) does not suppress: a postfix chain cannot host an unbracketed lambda.
+///   A newline after an operator or `=>` continues one expression, and so does a newline after a
+///   keyword whose `sp` reaches the next line (`in`, `is`, `if`, `else`, `match`, `while`, `for`,
+///   `comptime`, and the block heads `nursery`/`spawn`/`defer`), or after a pointer type's
+///   `*const`/`*mut` mode: the continuation reaches a `primary` (`in_rhs`, control heads, `else
+///   if`, a loop body) that may be the next lambda. A field spelled `.` + keyword (`x.in`) does not
+///   suppress: a postfix chain cannot host an unbracketed lambda.
 /// - a closing bracket — restores the snapshot taken at the matching opener, so chains through
 ///   parameter lists (`(a) => (b) => ...`) or through parenthesized calls keep accumulating. A `}`
 ///   closing a block also restores, and when `else` follows across spacing the else run charges one
@@ -106,10 +108,12 @@ pub(crate) struct ArrowBudget {
     word: [u8; 8],
     word_len: u8,
     /// The trailing word was preceded by `.`, so it is a field name even
-    /// when it spells a keyword.
-    word_field: bool,
-    /// A `.` was the last meaningful byte; the next word is a field name.
-    after_dot: bool,
+    /// when it spells a keyword; a `*` makes `const`/`mut` a pointer
+    /// type's mode.
+    word_prefix: u8,
+    /// The last meaningful byte when it is punctuation (`.` or `*`, else
+    /// 0), carried to the word that follows.
+    prefix: u8,
     /// Whitespace was seen since the last word byte, so the next word
     /// byte starts a fresh word.
     word_gap: bool,
@@ -125,8 +129,8 @@ impl ArrowBudget {
             tail: Tail::Op,
             word: [0; 8],
             word_len: 0,
-            word_field: false,
-            after_dot: false,
+            word_prefix: 0,
+            prefix: 0,
             word_gap: false,
             refusal: None,
         }
@@ -168,12 +172,16 @@ impl ArrowBudget {
             },
             b'.' => {
                 self.op();
-                self.after_dot = true;
+                self.prefix = b'.';
+            },
+            b'*' => {
+                self.op();
+                self.prefix = b'*';
             },
             b'?' => {
                 self.tail = Tail::Operand;
                 self.word_len = 0;
-                self.after_dot = false;
+                self.prefix = 0;
             },
             b' ' | b'\t' => self.word_gap = true,
             c if c.is_ascii_alphanumeric() || c == b'_' => self.word_byte(c),
@@ -272,26 +280,44 @@ impl ArrowBudget {
         }
     }
 
-    /// The trailing word is a keyword whose `sp`-crossed continuation can
-    /// reach a lambda, so the newline is spacing inside one expression.
+    /// Whether the trailing token leaves its construct unfinished, so a
+    /// line break here is spacing inside one expression: an operand is
+    /// still owed (the tail is `Op`), or the trailing word opens the next
+    /// line's half of the construct.
+    pub(crate) fn unfinished_expression(&self) -> bool {
+        self.tail == Tail::Op || self.suppressing_word()
+    }
+
+    /// The trailing word is followed by more of its construct across the
+    /// newline: a keyword whose `sp`-crossed continuation reaches the next
+    /// line (`sp` sits between it and what it heads), or a pointer type's
+    /// `const`/`mut` mode, which prefixes the type it annotates.
     fn suppressing_word(&self) -> bool {
+        if self.word_prefix == b'.' {
+            return false;
+        }
         let len = usize::from(self.word_len);
-        !self.word_field
-            && matches!(
-                self.word
-                    .get(..len)
-                    .and_then(|w| std::str::from_utf8(w).ok()),
-                Some("in" | "is" | "if" | "else" | "match" | "while" | "for")
-            )
+        let word = self
+            .word
+            .get(..len)
+            .and_then(|w| std::str::from_utf8(w).ok());
+        match word {
+            Some("const" | "mut") => self.word_prefix == b'*',
+            Some(
+                "in" | "is" | "if" | "else" | "match" | "while" | "for" | "nursery" | "spawn"
+                | "defer" | "comptime",
+            ) => true,
+            _ => false,
+        }
     }
 
     fn word_byte(&mut self, c: u8) {
         if self.word_len == 0 || self.word_gap {
             self.word_len = 0;
-            self.word_field = self.after_dot;
+            self.word_prefix = self.prefix;
         }
         self.word_gap = false;
-        self.after_dot = false;
+        self.prefix = 0;
         let len = usize::from(self.word_len);
         if len < self.word.len() {
             self.word[len] = c;
@@ -303,13 +329,13 @@ impl ArrowBudget {
     fn op(&mut self) {
         self.tail = Tail::Op;
         self.word_len = 0;
-        self.after_dot = false;
+        self.prefix = 0;
     }
 
     fn operand(&mut self) {
         self.tail = Tail::Operand;
         self.word_len = 0;
-        self.after_dot = false;
+        self.prefix = 0;
     }
 
     /// Runs `src` through the tracker as one plain run, for tests.
@@ -394,6 +420,31 @@ mod tests {
     fn keyword_spelled_as_field_name_resets() {
         // `x.in` selects a field; a postfix chain hosts no lambda.
         assert_eq!(run_after("z => q.in\ny =>"), 1);
+    }
+
+    /// The interpolation-hole predicate reads this classifier: a break
+    /// stays inside the expression exactly when the trailing token still
+    /// owes its other half.
+    #[test]
+    fn unfinished_expression_reads_the_trailing_token() {
+        let unfinished = |feed: &str| {
+            let mut st = ArrowBudget::new();
+            st.feed(feed);
+            st.unfinished_expression()
+        };
+        assert!(unfinished("x =>"));
+        assert!(unfinished("a +"));
+        assert!(unfinished("x in"));
+        assert!(unfinished("else"));
+        assert!(unfinished("nursery"));
+        assert!(unfinished("for comptime"));
+        // A pointer type's mode prefixes the type it annotates.
+        assert!(unfinished("*const"));
+        assert!(!unfinished("x"));
+        assert!(!unfinished("3"));
+        assert!(!unfinished("a.b"));
+        // A keyword spelled as a field name completes the operand.
+        assert!(!unfinished("q.in"));
     }
 
     #[test]

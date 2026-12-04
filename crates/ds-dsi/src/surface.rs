@@ -6,13 +6,15 @@
 //! rendering (no second renderer forked).
 //!
 //! The honest boundary is what the artifact carries: signatures and
-//! shapes ride its tables, so functions (a bodied fn's const-arrow
-//! binding included), an `extern` declaration's keyword, structs, enums,
-//! tags, and traits render; a binding's initializer, an alias's target, a
-//! struct or enum's supers, a case's `#[default]` marker, an associated
-//! type, and an extern's bind target stay fresh outside the format, so
-//! those declarations render no line (or no target) here (the source
-//! rendering keeps spelling them). A generic function renders its generic
+//! shapes ride its tables, and a binding's initializer and an alias's
+//! target ride its rendered-line rows (the one signature renderer, run
+//! where the source text is at hand), so functions (a bodied fn's
+//! const-arrow binding included), an `extern` declaration's keyword and
+//! bind target, bindings, aliases, structs, enums, tags, and traits
+//! render; a struct or enum's supers, a case's `#[default]` marker, and
+//! an associated type stay fresh outside the format, so those
+//! declarations render no line (or no target) here (the source rendering
+//! keeps spelling them). A generic function renders its generic
 //! parameters — the bodiless spelling — where a bodied generic fn's source
 //! line drops them; the artifact's single `Fn` kind cannot tell the two
 //! apart.
@@ -128,12 +130,14 @@ fn line_of(
     def: &ds_check::Def,
     methods: &[(usize, &ds_check::MethodDecl)],
 ) -> Option<String> {
+    if let Some(line) = rendered_line(prefix, id) {
+        return Some(line);
+    }
     let decls = &prefix.decls.decls;
     let item = match def.kind {
         // a bodied fn converts onto a const-arrow binding whose
-        // signature the fns table carries beside the bodiless fn's; a
-        // plain binding (no stored signature) renders no line below
-        DefKind::Fn | DefKind::Const => {
+        // signature the fns table carries beside the bodiless fn's
+        DefKind::Fn | DefKind::Const | DefKind::Var => {
             let decl = fn_decl(&def.name, def.span, decls.fns.get(&id)?);
             if declares_extern(prefix, id) { ItemKind::ExternFn(decl) } else { ItemKind::Fn(decl) }
         },
@@ -189,10 +193,10 @@ fn line_of(
             })
         },
         DefKind::Trait => ItemKind::Trait(trait_decl(prefix, &def.name, def.span, id, methods)?),
-        // a binding's initializer, an alias's target, and an enum case's
-        // own row stay outside the artifact's tables: no line here, the
-        // source rendering keeps spelling them
-        DefKind::Var | DefKind::Case | DefKind::TypeAlias => return None,
+        // a plain binding and an alias answer their carried line above; a
+        // declaration with no row and an enum case's own row stay outside
+        // the artifact's tables
+        DefKind::Case | DefKind::TypeAlias => return None,
     };
     let mut line = String::new();
     ds_fmt::signature::item(&mut line, "", &Item {
@@ -209,6 +213,17 @@ fn line_of(
     });
     let trimmed = line.trim_end();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// One definition's carried line, `None` when the artifact holds no row:
+/// the first row at the index (the payload's own table is sorted by
+/// index).
+fn rendered_line(prefix: &ServedPrefix, def: DefId) -> Option<String> {
+    prefix
+        .lines
+        .binary_search_by_key(&def.index(), |(row, _)| *row)
+        .ok()
+        .map(|at| prefix.lines[at].1.clone())
 }
 
 /// Whether one definition declares a bodiless `extern` fn: the payload's
@@ -443,7 +458,9 @@ mod tests {
     /// The conversion answers the source rendering for the vocabulary
     /// that carries through extraction without the ambient's names — a
     /// locally declared type stands in for the ambient atoms — the proof
-    /// no second rendering was forked.
+    /// no second rendering was forked. The binding and alias lines ride
+    /// the artifact's rendered rows, so a serve prints the source's bytes
+    /// without holding the source text.
     #[test]
     fn the_surface_answers_the_source_rendering() {
         const SRC: &str = concat!(
@@ -453,6 +470,10 @@ mod tests {
             "pub fn id(c: carrier) -> carrier {\nc\n}\n",
             "pub enum tone {\nquiet\nloud\n}\n",
             "pub tag unit\n",
+            "pub const answer = unit\n",
+            "pub const (left, right) = (unit, unit)\n",
+            "pub var counter = unit\n",
+            "pub type ident[t] = t\n",
         );
         let prefix = served(&[("lib.ds", SRC)]);
         let surface = member_surface(&prefix, SurfaceBand::default());
@@ -463,6 +484,10 @@ mod tests {
                 "pub fn id(c: carrier) -> carrier\n",
                 "pub enum tone { quiet, loud }\n",
                 "pub tag unit\n",
+                "pub const answer = unit\n",
+                "pub const (left, right) = (unit, unit)\n",
+                "pub var counter = unit\n",
+                "pub type ident[t] = t\n",
             ),
             "the carried vocabulary's lines: {surface}"
         );
@@ -734,12 +759,16 @@ mod tests {
             effects: Vec::new(),
             method_rows: Vec::new(),
             docs: Vec::new(),
+            lines: vec![
+                (1, "pub const answer = 42".to_owned()),
+                (7, "pub type id = carrier".to_owned()),
+            ],
         }
     }
 
     /// The typed vocabulary renders exactly as the source rendering
-    /// spells it, and the kinds outside the artifact's tables (a
-    /// binding, an alias, an enum case's own row) answer no line.
+    /// spells it, and the kinds outside the artifact's tables (an enum
+    /// case's own row) answer no line, while a carried line renders.
     #[test]
     fn the_typed_vocabulary_renders_through_the_shared_renderer() {
         let artifact = crafted();
@@ -750,6 +779,7 @@ mod tests {
             member_surface(&prefix, SurfaceBand::default()),
             concat!(
                 "pub fn open_api[t](mut xs: list, seed) -> int\n",
+                "pub const answer = 42\n",
                 "pub struct rec[t] { n: t, items: list }\n",
                 "pub enum tone {\n",
                 "  quiet\n",
@@ -759,14 +789,20 @@ mod tests {
                 "}\n",
                 "pub tag unit\n",
                 "pub trait speak { fn speak(self) -> string }\n",
+                "pub type id = carrier\n",
             ),
             "the carried vocabulary's lines"
         );
-        for absent in ["answer", "id", "quiet", "internal"] {
+        for absent in ["quiet", "internal"] {
             assert!(
                 signature_line(&prefix, SurfaceBand::default(), absent).is_none(),
                 "`{absent}` renders no line"
             );
         }
+        assert_eq!(
+            signature_line(&prefix, SurfaceBand::default(), "answer").as_deref(),
+            Some("pub const answer = 42"),
+            "the hover tier answers a carried line"
+        );
     }
 }

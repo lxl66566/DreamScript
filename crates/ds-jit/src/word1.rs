@@ -110,10 +110,12 @@ use crate::{
     ssa::{Bin, Callee, Cvt, Ins, SsaFunction, Term},
 };
 
-/// The scratch word budget one compiled leaf may demand. The call seam
-/// stages one buffer of this size on its own frame; a function needing
-/// more refuses.
-pub const SCRATCH_SLOTS: usize = 64;
+/// The scratch word budget one compiled leaf may demand: the trap record's
+/// words at the array's base plus sixty-four the page's own. The call seam
+/// stages one buffer of this size on its own frame; a scratch map past it
+/// refuses. The record's width follows the report shape, so it is charged
+/// on top and a wider record never narrows the page's own span.
+pub const SCRATCH_SLOTS: usize = TRAP_WORDS + 64;
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod page;

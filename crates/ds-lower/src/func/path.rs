@@ -93,7 +93,9 @@ impl<'a> FnLower<'a, '_, '_> {
                 // against the binder's last-use facts at exactly this span
                 self.rc.use_of(bind, only.span);
                 match self.binders.get(&bind).cloned() {
-                    Some(place) => Ok(place),
+                    // a narrowed use reads its own span, not the
+                    // declared binder's wider layout
+                    Some(place) => self.narrowed_use_place(place, ty),
                     // a block-local `fn`'s own name inside its own frame:
                     // no slot binds it, the use reads the fn's own word
                     None if self.self_fn_name(&bind) => self.self_fn_word(),

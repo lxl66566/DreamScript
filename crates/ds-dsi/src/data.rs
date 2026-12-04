@@ -66,6 +66,11 @@ pub struct ServedPrefix {
     /// half, so a served line spells the keyword the source rendering
     /// spells.
     pub externs: Arc<[u32]>,
+    /// The declarations' `.dsi` lines for the kinds whose spelling reads
+    /// source text — a top-level binding's initializer and an alias's
+    /// target — keyed by raw def index in ascending order: the surface
+    /// conversion's line half.
+    pub lines: Arc<[(u32, String)]>,
 }
 
 /// The artifact's payload: everything one served run needs, all of it
@@ -99,6 +104,14 @@ pub struct PrefixDsi {
     /// answers a doc from, the cached `.dsi` being the only source it
     /// reads. Never consumed by the analyze serve.
     pub docs: Vec<(u32, Vec<String>)>,
+    /// The exported declarations' `.dsi` lines for the kinds whose
+    /// spelling reads source text — a top-level binding's initializer
+    /// and an alias's target — rendered through the shared signature
+    /// renderer at the generation, keyed by raw def index (a
+    /// destructuring binding answers at its first binder). The tables
+    /// carry neither, so this row is what lets a warm serve print the
+    /// source rendering's bytes. Never consumed by the analyze serve.
+    pub lines: Vec<(u32, String)>,
 }
 
 /// One collected file's record: the id every span addresses beside the

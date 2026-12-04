@@ -28,6 +28,7 @@ The tutorial's [Values and bindings](tutorial.md#values-and-bindings) section in
 | `DS1019` | Two comparison operators over one operand list (`a < b < c`); each comparison binds one pair, so parenthesize the grouping or join the separate tests with `&&`. |
 | `DS1020` | A reserved word appears where the grammar takes no keyword; the message names the word at its own span. |
 | `DS1021` | The parser's own machinery failed: the grammar panicked, or the parse worker could not start or stopped. Never a judgment about the source's syntax. |
+| `DS1022` | An interpolation hole's expression ends at a line break; the hole closes on the line it opens, and only an operator, a control keyword, or a `.` carries the expression over the break. |
 
 ## Type system (DS2xxx)
 The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the type system these codes police.

@@ -7,7 +7,7 @@ type: decision
 tags: [ds-dsi, format]
 assignee: lane-dsiencode
 created_at: 2026-12-04T10:56:53.577491475Z
-updated_at: 2026-12-04T10:56:53.577491475Z
+updated_at: 2026-12-04T13:13:25.708254Z
 ---
 Fresh audit of the checked-prefix artifact's writer (lane/dsiencode).
 
@@ -20,3 +20,5 @@ The wire-shape pin at `crates/ds-dsi/tests/payload_shape.rs` now fails on any re
 Decision wanted: bump `PAYLOAD_VERSION` to 3 and regenerate `crates/ds-stdlib/src/ambient.dsi` and `std.dsi` in the same commit (`gen-ambient-dsi`/`gen-std-dsi`, the artifacts ahead of the dsmod and bundle chain), and decide the retire question below in that reshape.
 
 Retire candidate: `DeclsData.traits` (the def-to-trait rows) is written by `extract` and installed by no decoder — the declaration build's reserve pass re-derives every def-to-trait row from the declaring trees of both served and fresh files, so the payload's copy is dead bytes in every artifact.
+
+Landed (2026-12-04, lane-dsidoc): the bump rode the surface reshape — `PAYLOAD_VERSION` is 3, with `crates/ds-stdlib/src/ambient.dsi` and `std.dsi` regenerated in the row order and the build-id-folding `ambient.dsmod`/`std.dsmod` last, in the same commit. The retire question below (`DeclsData.traits` riding every artifact as dead bytes) stays open for this card's owner.

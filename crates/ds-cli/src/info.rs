@@ -17,8 +17,10 @@
 //! persisted `.dsi` artifact — the checked-prefix tier under `$DS_CACHE`,
 //! keyed exactly as the run path keys it — and a miss (no cache root, no
 //! artifact, a drifted source) falls back to the source rendering below,
-//! the artifacts being a pure cache. The served rendering is the same
-//! document the source path prints over the kinds the artifact carries.
+//! the artifacts being a pure cache. The served rendering is the document
+//! the source path prints: every kind the surface vocabulary spells rides
+//! the artifact, its rendered line alone for the declarations whose
+//! spelling is source text.
 
 use std::{
     collections::BTreeMap,

@@ -2,10 +2,11 @@
 //! PE export directory and the ELF64 dynamic symbol table, parsed
 //! dependency-free so `ds bind` reports what a linked library offers
 //! without a binary-format crate. The reader is total: a file that is
-//! not a recognized shared object refuses naming why, and a malformed
-//! table refuses naming the offset that ran past the image — a report
-//! over untrusted library bytes never panics, with every address-sized
-//! sum over the library's own fields checked against overflow. The
+//! not a recognized shared object refuses naming why, a malformed table
+//! refuses naming the offset that ran past the image, and an export
+//! name outside UTF-8 refuses naming its bytes — a report over untrusted
+//! library bytes never panics, with every address-sized sum over the
+//! library's own fields checked against overflow. The
 //! narrowing of u32 fields stays unchecked where the value cannot
 //! exceed the host address space on the supported matrix
 //! (windows-msvc, linux x86_64/aarch64); a 32-bit port needs those
@@ -33,6 +34,19 @@ pub enum ExportError {
         /// What ran past the image.
         detail: String,
     },
+    /// An exported name whose bytes are not UTF-8: the loader spells a
+    /// symbol as a byte string, while every consumer of this enumeration
+    /// (the bound module's index space, `ds bind`'s report, the loader's
+    /// own lookup) spells names as text, so the read refuses naming the
+    /// bytes. The Mach-O leg refuses ahead of any name read, so this
+    /// refusal names the PE and ELF64 tables alone.
+    #[error("the {format} export name {name:02x?} is not UTF-8")]
+    NotUtf8 {
+        /// The format whose table refused.
+        format: &'static str,
+        /// The name's own bytes, unterminated.
+        name: Vec<u8>,
+    },
 }
 
 /// The library bytes' exported C symbol names, deduplicated and sorted —
@@ -40,8 +54,9 @@ pub enum ExportError {
 ///
 /// # Errors
 ///
-/// Every [`ExportError`] variant: an unrecognized or refused format, and
-/// a malformed export table naming the offset that failed.
+/// Every [`ExportError`] variant: an unrecognized or refused format, a
+/// malformed export table naming the offset that failed, and a name
+/// whose bytes are not UTF-8 naming its bytes.
 pub fn enumerate(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
     if bytes.starts_with(b"MZ") {
         return pe(bytes);
@@ -139,6 +154,18 @@ impl Reader<'_> {
     }
 }
 
+/// One export name's bytes as the bind surface's spelling: a name the
+/// consumers cannot spell as text refuses rather than leaving the
+/// enumeration.
+fn name_text(name: &[u8], format: &'static str) -> Result<String, ExportError> {
+    std::str::from_utf8(name)
+        .map(str::to_owned)
+        .map_err(|_| ExportError::NotUtf8 {
+            format,
+            name: name.to_vec(),
+        })
+}
+
 /// The PE export directory's named exports.
 fn pe(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
     let read = Reader { bytes };
@@ -195,9 +222,7 @@ fn pe(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
         let name = rva(name_rva)
             .and_then(|at| read.cstr_at(at, bytes.len()))
             .map_err(malformed)?;
-        if let Ok(text) = std::str::from_utf8(name) {
-            out.push(text.to_owned());
-        }
+        out.push(name_text(name, "PE")?);
     }
     out.sort();
     out.dedup();
@@ -386,9 +411,7 @@ fn elf(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
         let name = read
             .cstr_at(strtab + name_offset, strtab_end)
             .map_err(|_| malformed("the symbol name runs past the string table".to_owned()))?;
-        if let Ok(text) = std::str::from_utf8(name) {
-            out.push(text.to_owned());
-        }
+        out.push(name_text(name, "ELF64")?);
     }
     out.sort();
     out.dedup();
