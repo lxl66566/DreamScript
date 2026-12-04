@@ -170,8 +170,11 @@ impl Bodies<'_> {
                 if !self.take_solve_reported() {
                     self.error(
                         ErrorCode::TypeMismatch,
-                        format!("field `{}` of `{}` does not solve", name.name, only.name),
-                        name.span,
+                        format!(
+                            "field `{}` of `{}` does not solve; {DECLARED_TYPE_ACTION}",
+                            name.name, only.name
+                        ),
+                        self.solve_span.unwrap_or(name.span),
                         "unsolvable field type",
                     );
                 }
@@ -497,10 +500,11 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::TypeMismatch,
                     format!(
-                        "the type argument `{}` does not solve against the package declarations",
+                        "the type argument `{}` does not solve against the package declarations; \
+                         {DECLARED_TYPE_ACTION}",
                         decls::render_type(&arg_ty)
                     ),
-                    arg_ty.span(),
+                    self.solve_span.unwrap_or_else(|| arg_ty.span()),
                     "unsolvable type argument",
                 );
             }
@@ -690,10 +694,10 @@ impl Bodies<'_> {
                         ErrorCode::TypeMismatch,
                         format!(
                             "the type argument `{}` does not solve against the package \
-                             declarations",
+                             declarations; {DECLARED_TYPE_ACTION}",
                             decls::render_type(&ty)
                         ),
-                        ty.span(),
+                        this.solve_span.unwrap_or_else(|| ty.span()),
                         "unsolvable type argument",
                     );
                 }

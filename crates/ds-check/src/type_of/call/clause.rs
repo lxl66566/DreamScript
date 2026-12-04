@@ -56,7 +56,7 @@ impl Bodies<'_> {
         // it and records the operand's solved `show` at the call's span,
         // where the lowering stages the same member call.
         let str_site = match site {
-            ClauseSite::Free { def, .. } => self.str_conversion(def, &sig),
+            ClauseSite::Free { def, .. } => self.str_conversion(def, sig),
             ClauseSite::Member => false,
         };
         let mut str_operand: Option<Val> = None;
@@ -124,7 +124,9 @@ impl Bodies<'_> {
             }
             let mut param_tys = Vec::with_capacity(fn_params.len());
             for p in fn_params {
-                let written = p.ty.clone().unwrap_or_else(|| name_type(&p.name.name));
+                let written =
+                    p.ty.clone()
+                        .unwrap_or_else(|| name_type(&p.name.name, p.name.span));
                 let solved = self.solve_with(&written, &subst, &sig.generics);
                 param_tys.push(match solved {
                     Some(ty) => ty,

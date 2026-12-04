@@ -258,11 +258,10 @@ pub(super) fn linked_instance_diag(
              be pairwise disjoint"
                 .to_owned(),
         ),
-        other => Diagnostic::error(
-            ErrorCode::AmbiguousInstance,
-            format!("linked instance declaration rejected: {other}"),
-        )
-        .with_primary(fact.span, "rejected linked impl"),
+        _ => internal_instance_diag(
+            "a linked impl row refused a head its artifact had accepted",
+            Some((fact.span, "rejected linked impl")),
+        ),
     }
 }
 

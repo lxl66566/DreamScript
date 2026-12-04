@@ -134,10 +134,11 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::TypeMismatch,
                     format!(
-                        "impl target `{}` does not solve against the package declarations",
+                        "impl target `{}` does not solve against the package declarations; \
+                         {DECLARED_TYPE_ACTION}",
                         decls::render_type(&imp.target)
                     ),
-                    imp.target.span(),
+                    self.solve_span.unwrap_or_else(|| imp.target.span()),
                     "unsolvable target",
                 );
             }
@@ -324,10 +325,11 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::TypeMismatch,
                     format!(
-                        "annotation `{}` does not solve against the package declarations",
+                        "annotation `{}` does not solve against the package declarations; \
+                         {DECLARED_TYPE_ACTION}",
                         decls::render_type(ann)
                     ),
-                    ann.span(),
+                    self.solve_span.unwrap_or_else(|| ann.span()),
                     "unsolvable annotation",
                 );
             }
@@ -460,10 +462,11 @@ impl Bodies<'_> {
                     self.error(
                         ErrorCode::TypeMismatch,
                         format!(
-                            "return type `{}` does not solve against the package declarations",
+                            "return type `{}` does not solve against the package declarations; \
+                             {DECLARED_TYPE_ACTION}",
                             decls::render_type(r)
                         ),
-                        r.span(),
+                        self.solve_span.unwrap_or_else(|| r.span()),
                         "unsolvable return type",
                     );
                 }
@@ -661,10 +664,11 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::TypeMismatch,
                     format!(
-                        "annotation `{}` does not solve against the package declarations",
+                        "annotation `{}` does not solve against the package declarations; \
+                         {DECLARED_TYPE_ACTION}",
                         decls::render_type(ann)
                     ),
-                    ann.span(),
+                    self.solve_span.unwrap_or_else(|| ann.span()),
                     "unsolvable annotation",
                 );
             }

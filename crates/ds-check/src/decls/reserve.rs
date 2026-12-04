@@ -82,9 +82,9 @@ pub(super) fn package_coherence(decls: &mut Decls, diags: &mut Vec<Diagnostic>) 
                 None => diag,
             }
         },
-        other => Diagnostic::error(
-            other.code(),
-            format!("instance environment closure rejected: {other}"),
+        _ => internal_instance_diag(
+            "the closed instance set refused a row the declarations had accepted",
+            None,
         ),
     });
 }

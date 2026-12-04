@@ -255,6 +255,8 @@ error_codes! {
     CyclicFieldType => "DS2059", Type,
     /// A trait's supertrait graph reaches back to the trait itself, directly or transitively.
     SuperCycle => "DS2060", Type,
+    /// The checker's instance machinery failed: a declaration door met a typed error it never renders, or the closure pass over the closed instance set refused a row the declarations had accepted. Never a judgment about the source's construct; the message asks for a bug report.
+    InternalCheckError => "DS2061", Type,
     /// Binding used after being moved.
     MovedThenUsed => "DS3001", Linearity,
     /// Binding read on a path where it may not be initialized yet.
@@ -431,6 +433,7 @@ mod tests {
             ("ReferenceUncarriable", "DS2058", ErrorClass::Type),
             ("CyclicFieldType", "DS2059", ErrorClass::Type),
             ("SuperCycle", "DS2060", ErrorClass::Type),
+            ("InternalCheckError", "DS2061", ErrorClass::Type),
             ("MovedThenUsed", "DS3001", ErrorClass::Linearity),
             ("UninitializedUse", "DS3002", ErrorClass::Linearity),
             ("LinearCopy", "DS3003", ErrorClass::Linearity),

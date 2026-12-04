@@ -242,10 +242,10 @@ impl Bodies<'_> {
                         ErrorCode::TypeMismatch,
                         format!(
                             "the type-keyed receiver `{}` does not solve against the package \
-                             declarations",
+                             declarations; {DECLARED_TYPE_ACTION}",
                             decls::render_type(applied)
                         ),
-                        span,
+                        self.solve_span.unwrap_or(span),
                         "unsolvable application",
                     );
                 }

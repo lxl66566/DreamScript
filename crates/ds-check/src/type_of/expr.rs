@@ -18,22 +18,6 @@ impl Bodies<'_> {
         val
     }
 
-    /// Refusal for a conversion placeholder: a tree holding one never
-    /// leaves `parse`, so this arm only fires on a synthesized tree.
-    pub(super) fn invalid_expr(&mut self, span: Span) -> Val {
-        self.error(
-            ErrorCode::InferenceFailed,
-            "the expression was rejected at conversion".to_owned(),
-            span,
-            "rejected expression",
-        );
-        Val {
-            ty: self.empty(),
-            diverges: false,
-            poisoned: true,
-        }
-    }
-
     pub(super) fn expr_inner(&mut self, e: &Expr, expected: Option<Ty>) -> Val {
         // The position this expression occupies (statement or
         // value-consumed) was set by the parent walk; every sub-expression
@@ -253,11 +237,15 @@ impl Bodies<'_> {
                     poisoned: false,
                 }
             },
-            // A conversion placeholder only ever exists beside recorded
-            // conversion diagnostics, so `parse` never returns a tree
-            // holding one; refusing keeps a synthesized tree from reading
-            // as a loop exit.
-            Expr::Invalid(span) => self.invalid_expr(*span),
+            // A conversion placeholder never leaves `parse`: every
+            // insertion site records its refusal and the parse answers
+            // none, so a synthesized walk reaching one answers a
+            // poisoned value without a second report.
+            Expr::Invalid(_) => Val {
+                ty: self.empty(),
+                diverges: false,
+                poisoned: true,
+            },
             Expr::Nursery { body, span } => self.nursery_block(body, *span),
             // A spawned body runs as its own fiber: its loop exits stay
             // inside its frame, and its answer rides the join's

@@ -98,14 +98,10 @@ fn cross_spellings_reject_per_the_declaration() {
                                                      constructs per its \
                                                      declaration, not by \
                                                      type application"],);
-    // a value in the type-argument position
-    assert_eq!(
-        check("const x = 1\nconst bad = list[x]()\n")
-            .iter()
-            .filter(|line| line.contains("does not solve"))
-            .count(),
-        1,
-    );
+    // a value in the type-argument position keeps the resolver's word alone
+    assert_eq!(check("const x = 1\nconst bad = list[x]()\n"), [
+        "DS2004 unknown type `x`"
+    ],);
     // a type application outside a call constructs nothing
     assert_eq!(check("const bad = list[int]\n"), ["DS2001 `list` is a \
                                                    type; the application \

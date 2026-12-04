@@ -6,9 +6,18 @@ use super::*;
 
 impl Bodies<'_> {
     /// Solves a written type in the current scopes: type variables
-    /// innermost-first, then package atoms, aliases, and traits.
+    /// innermost-first, then package atoms, aliases, and traits. A
+    /// spelling a pass ahead already refused keeps that refusal alone:
+    /// the solve answers `None` marked reported, so its consumers never
+    /// cascade under the root cause.
     pub(super) fn solve_here(&mut self, ty: &Type) -> Option<Ty> {
         self.solve_reported = false;
+        self.solve_span = None;
+        if self.reported.covers(ty.span()) {
+            self.solve_reported = true;
+            self.solve_span = Some(ty.span());
+            return None;
+        }
         self.solve_with(ty, &FxHashMap::default(), &[])
     }
 
@@ -51,6 +60,7 @@ impl Bodies<'_> {
                     "unknown member",
                 );
                 self.solve_reported = true;
+                self.solve_span = Some(tail.span);
                 None
             },
             many => {
@@ -67,6 +77,7 @@ impl Bodies<'_> {
                 .with_primary(tail.span, "ambiguous member");
                 self.finish_ambiguous_label(diag, many);
                 self.solve_reported = true;
+                self.solve_span = Some(tail.span);
                 None
             },
         }
@@ -90,6 +101,7 @@ impl Bodies<'_> {
                     if let [head, tail] = path.segments.as_slice() {
                         return self.solve_qualified(head, tail, subst, generics);
                     }
+                    self.solve_span = Some(ty.span());
                     return None;
                 };
                 // The callee's substitution binds first: a called function's
@@ -117,16 +129,21 @@ impl Bodies<'_> {
                     // `self` is no type name: resolve reports DS2015, so
                     // suppress the generic fallbacks.
                     self.solve_reported = true;
+                    self.solve_span = Some(only.span);
                     return None;
                 }
                 // a case label keeps its type-side reading (the directed
                 // annotations, unions, and `is` tests ride it); only the
                 // shared type NAMESPACE exited, so a struct of the same
                 // label still wins its own entry here
-                let def = self
+                let Some(def) = self
                     .type_def_of(&only.name)
                     .or_else(|| self.case_def_of(&only.name))
-                    .or_else(|| self.decls.foreign_type(&only.name))?;
+                    .or_else(|| self.decls.foreign_type(&only.name))
+                else {
+                    self.solve_span = Some(only.span);
+                    return None;
+                };
                 if !args.is_empty() {
                     if let Err(mismatch) =
                         decls::check_application(self.package, def, args.len(), self.decls)
@@ -138,6 +155,7 @@ impl Bodies<'_> {
                             "type application",
                         );
                         self.solve_reported = true;
+                        self.solve_span = Some(*span);
                         return None;
                     }
                     let mut arg_tys = Vec::with_capacity(args.len());
@@ -190,6 +208,7 @@ impl Bodies<'_> {
                             "uncarriable reference element",
                         );
                         self.solve_reported = true;
+                        self.solve_span = Some(*span);
                         return None;
                     }
                     let apply = self.decls.universe.apply_atom(ctor, &arg_tys).ok()?;
@@ -213,6 +232,7 @@ impl Bodies<'_> {
                         }
                         let shape = self.decls.enums.get(&def)?.clone();
                         if !shape.params.is_empty() {
+                            self.solve_span = Some(*span);
                             return None;
                         }
                         // the case labels are the enum's own written
@@ -253,7 +273,9 @@ impl Bodies<'_> {
                                 this.solve_with(&body, subst, generics)
                             })
                         } else {
-                            None // generic aliases resolve through use-site args
+                            // generic aliases resolve through use-site args
+                            self.solve_span = Some(*span);
+                            None
                         }
                     },
                     DefKind::Trait => {
@@ -263,7 +285,10 @@ impl Bodies<'_> {
                             .solve(&TypeExpr::trait_ref(trait_id))
                             .ok()
                     },
-                    DefKind::Fn | DefKind::Const | DefKind::Var => None,
+                    DefKind::Fn | DefKind::Const | DefKind::Var => {
+                        self.solve_span = Some(*span);
+                        None
+                    },
                 }
             },
             Type::Optional { inner, .. } => {
@@ -272,12 +297,17 @@ impl Bodies<'_> {
             },
             Type::Negation { inner, .. } => {
                 let Type::Path { path, .. } = inner.as_ref() else {
-                    return None
+                    self.solve_span = Some(inner.span());
+                    return None;
                 };
                 let [only] = path.segments.as_slice() else {
-                    return None
+                    self.solve_span = Some(inner.span());
+                    return None;
                 };
-                let def = self.package.lookup_type(&only.name)?;
+                let Some(def) = self.package.lookup_type(&only.name) else {
+                    self.solve_span = Some(only.span);
+                    return None;
+                };
                 let trait_id = self.decls.traits.get(&def).copied()?;
                 self.decls.universe.solve(&TypeExpr::not(trait_id)).ok()
             },
@@ -318,6 +348,7 @@ impl Bodies<'_> {
                             "tuple distribution cap",
                         );
                         self.solve_reported = true;
+                        self.solve_span = Some(ty.span());
                         None
                     },
                     Err(_) => None,
@@ -332,7 +363,7 @@ impl Bodies<'_> {
                     let written = param
                         .ty
                         .clone()
-                        .unwrap_or_else(|| name_type(&param.name.name));
+                        .unwrap_or_else(|| name_type(&param.name.name, param.name.span));
                     param_tys.push(self.solve_with(&written, subst, generics)?);
                 }
                 let ret_ty = match ret {
@@ -347,7 +378,10 @@ impl Bodies<'_> {
             // indices carry it, and nothing constructs its values at
             // runtime.
             Type::TypeKw(_) => self.decls.universe.atom_ty(TypeId::TYPE).ok(),
-            Type::Ptr { .. } | Type::Foreign { .. } => None,
+            Type::Ptr { span, .. } | Type::Foreign { span, .. } => {
+                self.solve_span = Some(*span);
+                None
+            },
         }
     }
 

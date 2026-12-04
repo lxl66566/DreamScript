@@ -1323,11 +1323,11 @@ fn receivers_bind_self_and_annotate_self_type() {
         "}\n",
     ));
     // A member referencing `Self` outside the member scopes does not
-    // resolve: `Self` binds inside trait/impl declarations only (the
-    // resolve rejection plus the parameter's inference fallback).
+    // resolve: `Self` binds inside trait/impl declarations only, and the
+    // resolver's refusal stands alone (the parameter's inference
+    // fallback would only repeat it).
     assert_eq!(check("fn f(x: Self) -> int { 1 }\n").as_slice(), [
         "DS2004 unknown type `Self`",
-        "DS2002 parameter `x` has no expected type to infer from; annotate it",
     ]);
 }
 

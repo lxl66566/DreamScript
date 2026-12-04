@@ -81,16 +81,13 @@ fn bracketed_fn_types_refuse_at_their_own_spans() {
     // an unsolvable fn type reports at the fn type's own span
     assert_eq!(check("const bad = list[fn(bogus) -> int]()\n"), [
         "DS2001 the type argument `fn(bogus) -> int` does not solve against the package \
-         declarations"
+         declarations; spell a declared type name"
     ],);
-    // a value in the brackets stays the cross-spelling error
-    assert_eq!(
-        check("const x = 1\nconst bad = list[x]()\n")
-            .iter()
-            .filter(|line| line.contains("does not solve"))
-            .count(),
-        1,
-    );
+    // a value in the brackets keeps the resolver's unknown-type word alone,
+    // the solve's own refusal would only repeat it
+    assert_eq!(check("const x = 1\nconst bad = list[x]()\n"), [
+        "DS2004 unknown type `x`"
+    ],);
     // a fn type by itself never constructs: the application outside a call
     // is the same refusal as every other type application
     assert_eq!(check("const bad = list[fn(int) -> int]\n"), [

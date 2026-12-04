@@ -2220,7 +2220,6 @@ fn every_allocation_path_charges_its_payload_words() {
     );
 }
 
-
 /// A `Ref` word naming an object this store already freed: the hand-built
 /// span a typed source can never stage, the seam's own refusal probe.
 fn dead_word(objects: &mut Objects) -> RefId {
@@ -2338,4 +2337,3 @@ fn a_refused_chan_deposit_releases_the_counts_the_span_already_took() {
     assert_eq!(objects.rc_at(held), Ok(1), "the deposit released its edge");
     assert_eq!(objects.chan_pop(chan), Ok(None), "the buffer never took it");
 }
-

@@ -647,11 +647,14 @@ fn a_match_without_arms_names_its_head() {
             files.location(head.file, head.start),
             Location {
                 line,
-                col: 1 + src[..head.start as usize]
-                    .rsplit('\n')
-                    .next()
-                    .unwrap()
-                    .len() as u32,
+                col: 1 + u32::try_from(
+                    src[..head.start as usize]
+                        .rsplit('\n')
+                        .next()
+                        .unwrap()
+                        .len(),
+                )
+                .expect("the fixture's line fits a column"),
             },
             "source: {src}"
         );

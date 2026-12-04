@@ -46,7 +46,7 @@
 
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
-use ds_diag::{Diagnostic, ErrorCode, FileId, Files, LabelStyle, Span};
+use ds_diag::{Diagnostic, ErrorCode, FileId, Files, LabelStyle, Severity, Span};
 use ds_parse::{
     Ast, BinaryOp, BlockExpr, Delim, EnumPayload, Expr, FnDecl, Ident, ImplDecl, Item, ItemKind,
     Literal, LocalDecl, MatchArm, Param, Path, Pattern, Stmt, StrPart, TraitDecl, TraitMember,
@@ -694,8 +694,15 @@ pub fn analyze_resolved(
     resolve_diags: Vec<Diagnostic>,
     artifacts: Arc<ArtifactSymbols>,
 ) -> Analyzed {
-    let (decls, checked) = check_bodies(files, &asts[..], &package, &resolutions[..], None)
-        .expect("a fresh build carries no serve to drift");
+    let (decls, checked) = check_bodies(
+        files,
+        &asts[..],
+        &package,
+        &resolutions[..],
+        &resolve_diags,
+        None,
+    )
+    .expect("a fresh build carries no serve to drift");
     let diags = resolve_diags;
     let resolve_diag_count = u32::try_from(diags.len()).expect("diagnostic count fits u32");
     let checked = checked.with_diags(diags);
@@ -815,7 +822,14 @@ fn analyze_served_over(
         tables.push(uses);
         diags.append(&mut file_diags);
     }
-    let checked = check_bodies(files, &asts[..], &package, &tables[..], Some(served));
+    let checked = check_bodies(
+        files,
+        &asts[..],
+        &package,
+        &tables[..],
+        &diags,
+        Some(served),
+    );
     let (decls, checked) = if let Ok(pair) = checked {
         pair
     } else {
@@ -843,7 +857,7 @@ fn analyze_served_over(
         }
         package = fresh_package;
         tables = fresh_tables;
-        let (decls, checked) = check_bodies(files, &asts[..], &package, &tables[..], None)
+        let (decls, checked) = check_bodies(files, &asts[..], &package, &tables[..], &diags, None)
             .expect("a fresh build carries no serve to drift");
         (decls, checked)
     };
@@ -878,6 +892,7 @@ fn check_bodies<T>(
     asts: &[T],
     package: &Package,
     resolutions: &[Resolutions],
+    ahead: &[Diagnostic],
     served: Option<decls::ServedDecls>,
 ) -> Result<(Decls, Checked), ()>
 where
@@ -885,6 +900,7 @@ where
 {
     let trees: Vec<&Ast> = asts.iter().map(std::borrow::Borrow::borrow).collect();
     let (mut decls, mut diags) = decls::build_over(package, &trees, served).map_err(|_| ())?;
+    let reported = ReportedSpans::new(ahead.iter().chain(diags.iter()));
     let res_by_file = FilePositions::new(&trees);
     let mut def_types = FxHashMap::default();
     let mut binders = FxHashMap::default();
@@ -920,6 +936,7 @@ where
             package,
             res,
             resolutions,
+            reported: &reported,
             res_by_file: &res_by_file,
             file: Some(ast.file),
             decls: &mut decls,
@@ -970,6 +987,7 @@ where
             cond_depth: 0,
             visiting: Vec::new(),
             solve_reported: false,
+            solve_span: None,
             pattern_label_reported: false,
             value_pos: true,
             expected_ty_span: None,
@@ -994,6 +1012,7 @@ where
             package,
             res: &empty_res,
             resolutions: &empty_tables,
+            reported: &reported,
             res_by_file: &no_files,
             file: None,
             decls: &mut decls,
@@ -1044,6 +1063,7 @@ where
             cond_depth: 0,
             visiting: Vec::new(),
             solve_reported: false,
+            solve_span: None,
             pattern_label_reported: false,
             value_pos: true,
             expected_ty_span: None,
@@ -1115,11 +1135,13 @@ where
         nested_loops,
         self_fns,
     };
+    let reported = ReportedSpans::new(ahead.iter().chain(diags.iter()));
     let instance_diags = expand_comptime_instances(
         files,
         &trees[..],
         package,
         resolutions,
+        &reported,
         &mut decls,
         &def_types,
         &mut instance_tables,
@@ -1421,6 +1443,7 @@ fn expand_comptime_instances(
     trees: &[&Ast],
     package: &Package,
     resolutions: &[Resolutions],
+    reported: &ReportedSpans,
     decls: &mut Decls,
     def_types: &FxHashMap<DefId, Ty>,
     tables: &mut InstanceTables,
@@ -1563,6 +1586,7 @@ fn expand_comptime_instances(
             package,
             res,
             resolutions,
+            reported,
             res_by_file: &positions,
             file: Some(ast.file),
             decls,
@@ -1612,6 +1636,7 @@ fn expand_comptime_instances(
             cond_depth: 0,
             visiting: Vec::new(),
             solve_reported: false,
+            solve_span: None,
             pattern_label_reported: false,
             value_pos: true,
             expected_ty_span: None,
@@ -1766,6 +1791,56 @@ impl FilePositions {
     }
 }
 
+/// The action every unsolved written type's refusal names: the spelling
+/// that would satisfy the solve.
+const DECLARED_TYPE_ACTION: &str = "spell a declared type name";
+
+/// The primary spans the passes ahead of one body walk already reported
+/// at, per file and sorted by start: a solve that fails inside one of
+/// them repeats a root cause the pipeline has named already.
+struct ReportedSpans {
+    /// Per file, the `(start, end)` of every reported primary span.
+    by_file: Vec<Vec<(u32, u32)>>,
+}
+
+impl ReportedSpans {
+    fn new<'d>(diags: impl IntoIterator<Item = &'d Diagnostic>) -> Self {
+        let mut by_file: Vec<Vec<(u32, u32)>> = Vec::new();
+        for diag in diags {
+            if diag.severity != Severity::Error {
+                continue;
+            }
+            for label in &diag.labels {
+                if label.style != LabelStyle::Primary {
+                    continue;
+                }
+                let file = label.span.file.as_u32() as usize;
+                if by_file.len() <= file {
+                    by_file.resize(file + 1, Vec::new());
+                }
+                by_file[file].push((label.span.start, label.span.end));
+            }
+        }
+        for spans in &mut by_file {
+            spans.sort_unstable();
+        }
+        Self { by_file }
+    }
+
+    /// Whether a reported span lies inside `at`: the solve under it
+    /// derives from a root cause that pass already named.
+    fn covers(&self, at: Span) -> bool {
+        let Some(spans) = self.by_file.get(at.file.as_u32() as usize) else {
+            return false;
+        };
+        let from = spans.partition_point(|&(start, _)| start < at.start);
+        spans[from..]
+            .iter()
+            .take_while(|&(start, _)| *start <= at.end)
+            .any(|&(_, end)| end <= at.end)
+    }
+}
+
 /// One bare label's directed outcome against an expected union.
 enum DirectedLabel {
     /// Exactly one expected member carries the label: its atom.
@@ -1787,6 +1862,10 @@ struct Bodies<'a> {
     /// no matter which file's body triggered the memo fill.
     resolutions: &'a [Resolutions],
     res_by_file: &'a FilePositions,
+    /// The primary spans the passes ahead of this walk already reported
+    /// at: a solve that fails inside one under it is that report's
+    /// cascade, so the walk stays quiet there.
+    reported: &'a ReportedSpans,
     /// The file whose bodies this walk checks: a tag label resolves
     /// through the declaring file's shadow entry first, `None`
     /// in the foreign-defs pass where only linked names answer.
@@ -1907,6 +1986,10 @@ struct Bodies<'a> {
     /// distribution cap precisely; the generic fallbacks around
     /// `solve_here` consume it so DS2012 never layers under another code.
     solve_reported: bool,
+    /// The name span the last failed solve stopped on, when it is a
+    /// written spelling: the region's primary site, never the whole
+    /// type expression the refusal wraps.
+    solve_span: Option<Span>,
     /// Whether the expression currently being checked has its value
     /// consumed (a binding's initializer, an argument, an operand, an
     /// if/match arm's answer). A `return` there is refused: the early
@@ -1983,11 +2066,10 @@ fn comptime_annotation(ty: Option<&Type>) -> bool {
     }
 }
 
-/// A synthetic path type naming one identifier — the written form of a
-/// bare fn-type parameter (`fn(t) -> r`), resolved through scopes like any
-/// written type.
-fn name_type(name: &str) -> Type {
-    let span = Span::new(FileId::new(0), 0, 0);
+/// A synthetic path type naming one identifier at `span` — the written
+/// form of a bare fn-type parameter (`fn(t) -> r`), resolved through
+/// scopes like any written type.
+fn name_type(name: &str, span: Span) -> Type {
     Type::Path {
         span,
         path: Path {

@@ -95,6 +95,7 @@ The tutorial's [Types are sets](tutorial.md#types-are-sets) section teaches the 
 | `DS2058` | A `ref[t]` on a surface that cannot carry it: a linked package's field, parameter, or return, or an element type that is `~Copyable` or deinit-carrying. |
 | `DS2059` | A declaration whose value layout is cyclic: a struct, tag-payload, or enum case-payload field nests back into its own declaration with no container word between, so no finite frame layout exists. Recursion must be spelled through a container (`box[t]`, `list[t]`, `map[k, v]`, `chan[t]`, `arena[t]`, `ref[t]`). |
 | `DS2060` | A trait's supertrait graph reaches back to the trait itself, directly or transitively. |
+| `DS2061` | The checker's instance machinery failed: a declaration door met a typed error it never renders, or the closure pass over the closed instance set refused a row the declarations had accepted. Never a judgment about the source's construct; the message asks for a bug report. |
 
 ## Linearity and ownership (DS3xxx)
 The tutorial's [Linearity](tutorial.md#linearity) section teaches the ownership rules these codes enforce.

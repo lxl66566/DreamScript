@@ -438,8 +438,11 @@ impl Bodies<'_> {
                 if !self.take_solve_reported() {
                     self.error(
                         ErrorCode::TypeMismatch,
-                        format!("field `{}` does not solve", name.name),
-                        name.span,
+                        format!(
+                            "field `{}` does not solve; {DECLARED_TYPE_ACTION}",
+                            name.name
+                        ),
+                        self.solve_span.unwrap_or(name.span),
                         "unsolvable field type",
                     );
                 }

@@ -453,11 +453,32 @@ pub(super) fn instance_diag(
             "an instance head denotes the empty type",
         )
         .with_primary(target.span(), "empty head"),
-        other => Diagnostic::error(
-            ErrorCode::AmbiguousInstance,
-            format!("instance declaration rejected: {other}"),
+        crate::Error::TupleDistributionCap { tuple, cap, .. } => Diagnostic::error(
+            ErrorCode::TupleDistributionCap,
+            format!(
+                "the impl head's tuple `{tuple}` distributes into more than {cap} combinations; \
+                 narrow the head's tuple elements to declared sets"
+            ),
         )
-        .with_primary(item.span, "rejected impl"),
+        .with_primary(target.span(), "tuple head"),
+        _ => internal_instance_diag(
+            "the impl's instance refused a head the declaration walk had accepted",
+            Some((item.span, "rejected impl")),
+        ),
+    }
+}
+
+/// The invariant face of the instance declaration doors: a typed error
+/// through which the type core refuses a head the declaration walk had
+/// already accepted reached a door with no refusal of its own. A site
+/// stays the primary span when the door knows one, and the message asks
+/// for a bug report instead of naming the type core's internal ids.
+pub(super) fn internal_instance_diag(detail: &str, at: Option<(Span, &str)>) -> Diagnostic {
+    let message = format!("internal checker error: {detail}; report this compile as a bug");
+    let diag = Diagnostic::error(ErrorCode::InternalCheckError, message);
+    match at {
+        Some((span, label)) => diag.with_primary(span, label),
+        None => diag,
     }
 }
 
@@ -528,5 +549,73 @@ pub(super) fn item_name(item: &Item) -> &str {
         ItemKind::Tag(t) => t.name.name.as_str(),
         ItemKind::TypeAlias(a) => a.name.name.as_str(),
         ItemKind::Trait(t) => t.name.name.as_str(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ds_diag::Files;
+    use ds_parse::parse;
+
+    use super::*;
+
+    /// A typed error no declaration door answers renders under the
+    /// checker's own code, keeps the impl span, and never leaks the type
+    /// core's internal wording.
+    #[test]
+    fn a_typed_error_no_door_answers_renders_the_internal_face() {
+        let mut files = Files::new();
+        let file = files.add_source(
+            "probe.ds",
+            "tag int\ntrait t {\n  fn f(self) -> int\n}\nimpl t for int {\n  fn f(self) -> int { \
+             0 }\n}\n",
+        );
+        let ast = parse(&files, file).expect("the probe parses");
+        let item = ast
+            .blocks
+            .iter()
+            .flat_map(|block| &block.items)
+            .find(|item| matches!(item.kind, ItemKind::Impl(_)))
+            .expect("one impl declaration");
+        let ItemKind::Impl(imp) = &item.kind else {
+            unreachable!("the found item is the impl declaration")
+        };
+        let diag = instance_diag(
+            &Universe::new(),
+            &crate::Error::DuplicateName("int".to_owned()),
+            item,
+            &imp.target,
+        );
+        assert_eq!(diag.code, ErrorCode::InternalCheckError);
+        let primary = diag
+            .labels
+            .iter()
+            .find(|label| label.style == ds_diag::LabelStyle::Primary)
+            .expect("the impl site stays primary");
+        assert_eq!(primary.span, item.span);
+        assert!(
+            diag.message.starts_with("internal checker error: "),
+            "{}",
+            diag.message
+        );
+        assert!(
+            diag.message.ends_with("; report this compile as a bug"),
+            "{}",
+            diag.message
+        );
+        assert!(
+            !diag.message.contains("already declared"),
+            "the type core's wording never renders: {}",
+            diag.message
+        );
+
+        // The closure pass holds no single declaration site, so its face
+        // renders bare instead of inventing one.
+        let bare = internal_instance_diag(
+            "the closed instance set refused a row the declarations had accepted",
+            None,
+        );
+        assert_eq!(bare.code, ErrorCode::InternalCheckError);
+        assert!(bare.labels.is_empty(), "the closure pass knows no site");
     }
 }
