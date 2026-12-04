@@ -144,8 +144,10 @@ fn duplicate_section_rejected() {
     bytes[FIRST_KIND_BYTE] = SectionKind::Constants.tag();
     let error = read(&bytes).expect_err("duplicate section");
     assert_eq!(error, ReadError::DuplicateSection {
-        kind: SectionKind::Constants
+        kind: SectionKind::Constants,
+        at: FIRST_KIND_BYTE + 3,
     });
+    assert_eq!(error.offset(), Some(FIRST_KIND_BYTE + 3));
     assert_diagnostic(&error, ErrorCode::ModuleSectionMalformed);
 }
 
@@ -693,5 +695,292 @@ fn a_span_row_past_the_function_table_refuses_at_its_row() {
         "the refusal lands on the offending row: {error:?}"
     );
     assert_eq!(error.offset(), Some(at));
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// The payload range of one section: the fixture's directory starts after
+/// the fixed prefix (32 header bytes, the 2-byte name `m`, the dependency
+/// count, the 16-byte source hash, and the row count), and every fixture
+/// value below 128 encodes as one uleb byte, so each row is three bytes.
+fn section_range(bytes: &[u8], kind: SectionKind) -> (usize, usize) {
+    for position in 0..6 {
+        let at = FIRST_KIND_BYTE + position * 3;
+        let (tag, offset, len) = (bytes[at], bytes[at + 1], bytes[at + 2]);
+        assert!(
+            offset & 0x80 == 0 && len & 0x80 == 0,
+            "the fixture's directory values are single-byte ulebs"
+        );
+        if tag == kind.tag() {
+            return (usize::from(offset), usize::from(len));
+        }
+    }
+    panic!("the fixture carries no {kind} row");
+}
+
+/// One function fixture the payload byte patches start from: the
+/// writer's own bytes, so the reader's framing checks stay satisfied.
+fn one_function() -> Module {
+    use ds_abi::{FrameLayout, SlotType::I64, Uop};
+    let function = ds_mod::Function::new(
+        "f",
+        FrameLayout::new(vec![I64], 1, 0).expect("fixture layout"),
+        Vec::new(),
+        vec![Uop::Ret { src: 0 }],
+    )
+    .expect("the fixture body validates");
+    Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_function(function)
+}
+
+/// The one-function record's bytes from the name length to the slot tag:
+/// `f` and its three counts stay below 128, so each is one byte.
+const FUNCTION_HEAD: [u8; 6] = [1, b'f', 1, 0, 1, 1];
+
+/// The single occurrence of `needle` in `bytes`.
+fn locate(bytes: &[u8], needle: &[u8]) -> usize {
+    let mut found = bytes
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, window)| *window == needle)
+        .map(|(at, _)| at);
+    let at = found.next().expect("the fixture carries the needle");
+    assert!(found.next().is_none(), "the needle is unique");
+    at
+}
+
+/// A chain row addresses a function of this module's own table and a tail
+/// index addresses the chain table: the builder carries any value the
+/// lowerer's splice produces, so the reader's two bounds are the gates.
+#[test]
+fn chain_rows_past_their_tables_rejected() {
+    let module =
+        Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_chain(ds_mod::EvidenceChain {
+            func: 0,
+            next: Vec::new(),
+        });
+    let error = read(&write(&module)).expect_err("chain past the function table");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("chain function index escapes")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+
+    let module = one_function().with_chain(ds_mod::EvidenceChain {
+        func: 0,
+        next: vec![2],
+    });
+    let error = read(&write(&module)).expect_err("chain tail past the chain table");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("chain tail index escapes")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A template row's two name fields are its identity and its declaring
+/// file: an empty or repeated body name and an empty file name refuse,
+/// so a consumer never re-instantiates a body it cannot address.
+#[test]
+fn template_row_rules_rejected() {
+    let empty_name = Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_template(
+        "",
+        "m.ds",
+        vec![1],
+        vec![2],
+    );
+    let error = read(&write(&empty_name)).expect_err("an empty template name");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. } if reason.contains("empty template name")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+
+    let repeated = Module::new("m", TargetClass::Bytecode, Hash128::ZERO)
+        .with_template("sift", "a.ds", vec![1], vec![2])
+        .with_template("sift", "b.ds", vec![3], vec![4]);
+    let error = read(&write(&repeated)).expect_err("a repeated template name");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("repeated template name")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+
+    let empty_file = Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_template(
+        "sift",
+        "",
+        vec![1],
+        vec![2],
+    );
+    let error = read(&write(&empty_file)).expect_err("an empty template file name");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("empty template file name")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A span region must name a position inside the covered body and a file
+/// of the section's own table, and the rows must ascend: the writer
+/// serializes whatever table the lowerer hands it, so the reader's bounds
+/// stay the only gate.
+#[test]
+fn span_region_classes_rejected() {
+    let files = || vec!["m.ds".to_owned()];
+    let region = |pc: u32, file: u16, line: u32| {
+        vec![ds_mod::FuncSpans {
+            func: 0,
+            regions: vec![ds_mod::SpanRegion {
+                pc,
+                at: ds_mod::SpanLocation { file, line, col: 1 },
+            }],
+        }]
+    };
+    // the fixture body is one word, so pc 1 is past it
+    let past_body = spans_module(ds_mod::SpanTable {
+        files: files(),
+        funcs: region(1, 0, 1),
+    });
+    let error = read(&write(&past_body)).expect_err("a region past the body");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("a region pc past its function's code")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+
+    let past_files = spans_module(ds_mod::SpanTable {
+        files: files(),
+        funcs: region(0, 1, 1),
+    });
+    let error = read(&write(&past_files)).expect_err("a region past the file table");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("a span region names a file past the table")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+
+    // a source position is 1-based: a zero line names no byte
+    let zero_line = spans_module(ds_mod::SpanTable {
+        files: files(),
+        funcs: region(0, 0, 0),
+    });
+    let error = read(&write(&zero_line)).expect_err("a zero line");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("zero line or column")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+
+    // two regions sharing a start: the table's lookup would answer one
+    let repeated = spans_module(ds_mod::SpanTable {
+        files: files(),
+        funcs: vec![ds_mod::FuncSpans {
+            func: 0,
+            regions: vec![
+                ds_mod::SpanRegion {
+                    pc: 0,
+                    at: ds_mod::SpanLocation {
+                        file: 0,
+                        line: 1,
+                        col: 1,
+                    },
+                },
+                ds_mod::SpanRegion {
+                    pc: 0,
+                    at: ds_mod::SpanLocation {
+                        file: 0,
+                        line: 2,
+                        col: 1,
+                    },
+                },
+            ],
+        }],
+    });
+    let error = read(&write(&repeated)).expect_err("repeated region starts");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("span regions out of order")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A slot byte outside the eight the ABI assigns refuses at its own byte,
+/// and so does a parameter count the slot list cannot cover.
+#[test]
+fn frame_layout_bytes_rejected() {
+    let mut bytes = write(&one_function());
+    let at = locate(&bytes, &FUNCTION_HEAD);
+    bytes[at + 5] = 8;
+    let error = read(&bytes).expect_err("unknown slot type");
+    assert!(
+        matches!(&error, ReadError::Malformed {
+            reason: "unknown frame slot type",
+            at: slot,
+        } if *slot == at + 5),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+
+    let mut bytes = write(&one_function());
+    let at = locate(&bytes, &FUNCTION_HEAD);
+    // one slot, five parameters: no layout can read that frame
+    bytes[at + 2] = 5;
+    let error = read(&bytes).expect_err("a layout wider than its slots");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("frame layout overruns its slots")),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// The entry-descriptor pair is the loader's: the on-disk words are zero,
+/// and a module carrying a filled word is one a loader wrote.
+#[test]
+fn nonzero_entry_descriptor_rejected() {
+    let mut bytes = write(&one_function());
+    let (offset, len) = section_range(&bytes, SectionKind::Blocks);
+    // the two trailing counts (chains, tags) follow the lone function
+    // record, whose entry pair closes it
+    let entry_at = offset + len - 10;
+    bytes[entry_at] = 1;
+    let error = read(&bytes).expect_err("a filled entry descriptor");
+    assert!(
+        matches!(&error, ReadError::Malformed {
+            reason: "entry descriptor words must be zero on disk",
+            at: word,
+        } if *word == entry_at),
+        "{error:?}"
+    );
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A bound extern's return byte is the marshaling word the FFI face
+/// reads: an unknown one refuses instead of choosing a word.
+#[test]
+fn unknown_bound_return_rejected() {
+    let module =
+        Module::new("m", TargetClass::Bytecode, Hash128::ZERO).with_constant(Constant::Bound {
+            module: "harness-artifact".to_owned(),
+            index: 0,
+            ret: ds_abi::BoundRet::Int,
+        });
+    let mut bytes = write(&module);
+    let mut needle = vec![5];
+    needle.extend_from_slice(b"\x10harness-artifact\x00\x01");
+    let at = locate(&bytes, &needle);
+    bytes[at + needle.len() - 1] = 11;
+    let error = read(&bytes).expect_err("an unknown marshaling word");
+    assert!(
+        matches!(&error, ReadError::Malformed { reason, .. }
+            if reason.contains("unknown bound return marshaling word")),
+        "{error:?}"
+    );
     assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
 }

@@ -93,6 +93,8 @@ pub enum ReadError {
     DuplicateSection {
         /// The duplicated kind.
         kind: SectionKind,
+        /// Offset of the second entry's kind byte.
+        at: usize,
     },
     /// A section required in every dsmod file is absent (DS4008).
     #[error("required section {kind} is missing")]
@@ -161,10 +163,9 @@ impl ReadError {
             | Self::InvalidUtf8 { at }
             | Self::Malformed { at, .. }
             | Self::UnknownSectionKind { at, .. }
-            | Self::NonCanonicalSectionOrder { at, .. } => Some(*at),
-            Self::HashMismatch { .. }
-            | Self::DuplicateSection { .. }
-            | Self::MissingSection { .. } => None,
+            | Self::NonCanonicalSectionOrder { at, .. }
+            | Self::DuplicateSection { at, .. } => Some(*at),
+            Self::HashMismatch { .. } | Self::MissingSection { .. } => None,
             Self::SectionOverrun { offset, .. } => Some(*offset),
         }
     }
@@ -232,7 +233,10 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
 
     // Section directory: (kind byte offset, kind, payload offset, length).
     let section_count = p.count()?;
-    let mut sections: [Option<(usize, usize)>; 6] = [None; 6];
+    // one slot per kind, sized off the kind table so a new kind cannot
+    // index past it
+    let mut sections: [Option<(usize, usize)>; SectionKind::ALL.len()] =
+        [None; SectionKind::ALL.len()];
     let mut entries: Vec<(usize, SectionKind, usize, usize)> =
         Vec::with_capacity(p.capacity_for(section_count, 3));
     for _ in 0..section_count {
@@ -244,7 +248,7 @@ pub fn read(bytes: &[u8]) -> Result<Module, ReadError> {
         let offset = p.count()?;
         let len = p.count()?;
         if sections[kind.index()].is_some() {
-            return Err(ReadError::DuplicateSection { kind });
+            return Err(ReadError::DuplicateSection { kind, at });
         }
         sections[kind.index()] = Some((offset, len));
         entries.push((at, kind, offset, len));

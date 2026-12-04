@@ -620,11 +620,13 @@ pub(super) const DEF_KINDS: [DefKind; 9] = [
 ];
 
 pub(super) fn kind_bits(kind: DefKind) -> u8 {
-    DEF_KINDS
-        .iter()
-        .position(|&k| k == kind)
-        .and_then(|p| u8::try_from(p).ok())
-        .unwrap_or(0)
+    u8::try_from(
+        DEF_KINDS
+            .iter()
+            .position(|&k| k == kind)
+            .expect("every DefKind joins the wire table"),
+    )
+    .expect("the kind table fits u8")
 }
 
 pub(super) fn kind_of(bits: u8) -> Result<DefKind, PrefixDsiError> {
@@ -641,11 +643,13 @@ pub(super) const DEF_VIS: [ds_check::Vis; 3] = [
 ];
 
 pub(super) fn vis_bits(vis: ds_check::Vis) -> u8 {
-    DEF_VIS
-        .iter()
-        .position(|&v| v == vis)
-        .and_then(|p| u8::try_from(p).ok())
-        .unwrap_or(0)
+    u8::try_from(
+        DEF_VIS
+            .iter()
+            .position(|&v| v == vis)
+            .expect("every Vis joins the wire table"),
+    )
+    .expect("the visibility table fits u8")
 }
 
 pub(super) fn vis_of(bits: u8) -> Result<ds_check::Vis, PrefixDsiError> {
@@ -653,4 +657,39 @@ pub(super) fn vis_of(bits: u8) -> Result<ds_check::Vis, PrefixDsiError> {
         .get(bits as usize)
         .copied()
         .ok_or(PrefixDsiError::Decode("unknown def visibility"))
+}
+
+#[cfg(test)]
+mod tests {
+    use ds_check::{DefKind, Vis};
+
+    use super::{kind_bits, kind_of, vis_bits, vis_of};
+
+    /// The discriminants are payload bytes: renumbering one re-keys every
+    /// artifact that carries it, so the numbering is pinned here rather
+    /// than following the enum's declaration order silently.
+    #[test]
+    fn the_wire_discriminants_are_fixed() {
+        for (expected, kind) in [
+            (0, DefKind::Fn),
+            (1, DefKind::Const),
+            (2, DefKind::Var),
+            (3, DefKind::Struct),
+            (4, DefKind::Enum),
+            (5, DefKind::Tag),
+            (6, DefKind::Case),
+            (7, DefKind::Trait),
+            (8, DefKind::TypeAlias),
+        ] {
+            assert_eq!(kind_bits(kind), expected, "{kind:?}");
+            assert_eq!(kind_of(kind_bits(kind)).ok(), Some(kind));
+        }
+        for (expected, vis) in [(0, Vis::Private), (1, Vis::Pkg), (2, Vis::Pub)] {
+            assert_eq!(vis_bits(vis), expected, "{vis:?}");
+            assert_eq!(vis_of(vis_bits(vis)).ok(), Some(vis));
+        }
+        // one past the last row is the decode's own refusal
+        assert!(kind_of(9).is_err());
+        assert!(vis_of(3).is_err());
+    }
 }

@@ -571,12 +571,11 @@ impl Objects {
                         // kept their own), so only the fact queues
                         for sender in data.senders.drain(..) {
                             if let Some(hook) = sender.hook {
-                                self.fires.push(ChanFire {
+                                self.fires.push(ChanFire::count_free(
                                     hook,
-                                    words: sender.payload,
-                                    held: Vec::new(),
-                                    collected: collected.is_some(),
-                                });
+                                    sender.payload,
+                                    collected.is_some(),
+                                ));
                             }
                         }
                         released

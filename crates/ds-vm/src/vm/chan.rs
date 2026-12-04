@@ -465,12 +465,8 @@ impl Vm {
     /// wake's loss shape.
     pub(crate) fn queue_sender_fire(&mut self, sender: ChanSender) {
         if let Some(hook) = sender.hook {
-            self.chan_fires.push(ChanFire {
-                hook,
-                words: sender.payload,
-                held: Vec::new(),
-                collected: false,
-            });
+            self.chan_fires
+                .push(ChanFire::count_free(hook, sender.payload, false));
         }
     }
 
@@ -492,12 +488,7 @@ impl Vm {
             };
             for sender in taken {
                 if let Some(hook) = sender.hook {
-                    fires.push(ChanFire {
-                        hook,
-                        words: sender.payload,
-                        held: Vec::new(),
-                        collected: false,
-                    });
+                    fires.push(ChanFire::count_free(hook, sender.payload, false));
                 }
             }
         }
@@ -533,12 +524,7 @@ impl Vm {
         let mut fires = std::mem::take(&mut self.chan_fires);
         fires.extend(self.objects.take_fires());
         for fire in fires {
-            // a collector-staged fire never gates: the same pass freed
-            // the garbage members its span names, and its held span was
-            // filtered at staging, so the hook fires exactly once
-            let stale =
-                !fire.collected && fire.held.is_empty() && !self.fire_words_live(&fire.words);
-            if stale || fire.words.len() != usize::from(fire.hook.width) {
+            if self.fire_gated_out(&fire) {
                 // a stale queue fire (dead span words) or a corrupted
                 // fact: fires nothing
                 continue;

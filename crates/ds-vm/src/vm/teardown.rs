@@ -124,9 +124,7 @@ impl Vm {
         let mut pending = std::mem::take(&mut self.chan_fires);
         pending.extend(self.take_store_fires(fiber));
         for fire in pending {
-            if (fire.held.is_empty() && !self.fire_words_live(&fire.words))
-                || fire.words.len() != usize::from(fire.hook.width)
-            {
+            if self.fire_gated_out(&fire) {
                 continue;
             }
             let Some(args) = fire.hook.member_args(&fire.words) else {
@@ -447,6 +445,12 @@ impl Vm {
         };
         self.hook_dirs.insert(key, Arc::clone(&sites));
         sites
+    }
+
+    /// Whether a fire door drops `fire` without firing it: the shared
+    /// [`ChanFire::gated_out`] gate over this door's own liveness read.
+    pub(crate) fn fire_gated_out(&mut self, fire: &ChanFire) -> bool {
+        fire.gated_out(|words| self.fire_words_live(words))
     }
 
     /// Whether every `Ref` word still names a live object: the fire

@@ -154,6 +154,35 @@ pub(crate) struct ChanFire {
     pub(crate) collected: bool,
 }
 
+impl ChanFire {
+    /// A fact a waiter-loss door queued without holding any count: a
+    /// parked sender's span (its frame kept the counts) or a channel's
+    /// queue entry at the cascade. `collected` marks a collector-staged
+    /// fact.
+    pub(crate) fn count_free(hook: ChanHook, words: Vec<Value>, collected: bool) -> Self {
+        Self {
+            hook,
+            words,
+            held: Vec::new(),
+            collected,
+        }
+    }
+
+    /// Whether a fire door drops this fact without firing it: a corrupted
+    /// width, or a stale queue entry — a span whose owner's drain already
+    /// freed its words while the fire holds no count to release. A
+    /// collector-staged fire never gates on liveness: the pass that staged
+    /// it freed the members its span names (its held span was filtered to
+    /// the survivors at staging), so its hook must still fire exactly once.
+    /// Both fire doors read this one gate, so neither can drift.
+    pub(crate) fn gated_out(&self, span_live: impl FnOnce(&[Value]) -> bool) -> bool {
+        if self.words.len() != usize::from(self.hook.width) {
+            return true;
+        }
+        !self.collected && self.held.is_empty() && !span_live(&self.words)
+    }
+}
+
 /// A fire's held span loses the words a collector pass frees in the same
 /// breath: their counts die with the set, so the door must release only
 /// what survives.
@@ -203,4 +232,47 @@ pub(crate) fn stage_fire(
         held,
         collected: collected.is_some(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fiber::FIBER_ROOT;
+
+    fn hook(width: u8) -> ChanHook {
+        ChanHook {
+            version: VersionIdx(0),
+            module: 0,
+            func: 0,
+            width,
+            guard: None,
+        }
+    }
+
+    /// The one fire gate both doors read: a stale queue entry (dead span
+    /// words, no held count) fires nothing, a corrupted width fires
+    /// nothing, and a collector-staged fact fires whatever its span reads
+    /// — the pass that staged it freed those words itself.
+    #[test]
+    fn a_collector_staged_fact_never_gates_on_liveness() {
+        let words = vec![Value::I64(1)];
+        let dead = |_: &[Value]| false;
+        let live = |_: &[Value]| true;
+        assert!(
+            !ChanFire::count_free(hook(1), words.clone(), true).gated_out(dead),
+            "a collector-staged fact still fires"
+        );
+        assert!(
+            ChanFire::count_free(hook(1), words.clone(), false).gated_out(dead),
+            "a stale queue entry fires nothing"
+        );
+        assert!(!ChanFire::count_free(hook(1), words.clone(), false).gated_out(live));
+        // a fire holding edge counts is a cascade's, and its span is live
+        // where it staged it: the held count alone keeps it firing
+        let mut held = ChanFire::count_free(hook(1), words.clone(), false);
+        held.held = vec![Value::Ref(RefId::new(FIBER_ROOT, 0))];
+        assert!(!held.gated_out(dead));
+        // a fact whose staged width disagrees with its span never fires
+        assert!(ChanFire::count_free(hook(2), words, false).gated_out(live));
+    }
 }
