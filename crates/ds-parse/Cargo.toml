@@ -22,8 +22,8 @@ pest_derive.workspace = true
 serde                 = { workspace = true, optional = true }
 
 [dev-dependencies]
-criterion.workspace      = true
 ds-corpus-path.workspace = true
+tourbillon.workspace     = true
 
 [features]
 # Serialize/Deserialize over the AST type family (plus ds-diag's

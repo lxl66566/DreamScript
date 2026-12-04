@@ -12,7 +12,7 @@
 //! arm and the arena bump path.
 //!
 //! Fixture builders are duplicated from tests/fixtures.rs on purpose
-//! (the criterion bench's note): benches link ds-vm as an external
+//! (the wall-clock bench's note): benches link ds-vm as an external
 //! crate, and the builders are small and stable. The registry build and
 //! the VM setup inside the bench fn are deterministic and a few orders
 //! below the loop's instruction mass (5M iterations), so the counts are

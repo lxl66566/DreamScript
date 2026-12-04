@@ -1,15 +1,21 @@
-//! Criterion timing of the claim ledger's two row-cost shapes (the ledger
+//! Wall-clock pairs over the claim ledger's two row-cost shapes (the ledger
 //! shape decision's reproducible record): the nursery shape — a spawn/join
 //! cycle where every child holds one foreign capture, one row per child
 //! ledger born at the handoff and freed at the child's drain — and the
 //! delivered shape — one fork-join batch whose joiner's ledger holds one
-//! foreign row per child-owned `Ref` answer, many rows in one ledger. The
-//! plain-child and i64-answer groups are the baselines each shape
-//! subtracts; their difference is the ledger row's own time.
+//! foreign row per child-owned `Ref` answer, many rows in one ledger. Each
+//! pair sets the known-cheaper arm as the candidate, so the expected verdict
+//! reads `improved` and the interleaved ratio is the ledger row's own
+//! drift-free share of the cycle; the arms' solo rows keep the absolute
+//! times the difference came from.
+//!
+//! Both pair bodies sit in the microsecond band, so the cost-adaptive
+//! confirmation would skip and a single unconfirmed draw can still read
+//! `regressed` on placement luck; `.confirm_draws(1)` forces the fresh-
+//! process redraw that keeps the verdicts stable.
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
 use ds_vm::{
     Const, ConstFuncRef, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
     abi::{
@@ -177,29 +183,66 @@ fn spawn_join(vm: &mut Vm, children: usize, capture: Option<Value>) {
     vm.join_nursery(n).expect("the join drives");
 }
 
-fn ledger_shapes(c: &mut Criterion) {
-    let mut group = c.benchmark_group("ledger_shapes");
-    let mut vm = Vm::new(lb_registry());
-    let capture = vm.intern_str("capture");
-    group.bench_function("nursery_64_plain_children", |b| {
-        b.iter(|| spawn_join(&mut vm, CHILDREN, None));
-    });
-    group.bench_function("nursery_64_capture_children", |b| {
-        b.iter(|| spawn_join(&mut vm, CHILDREN, Some(capture)));
-    });
-    group.bench_function("delivered_64_i64_answers", |b| {
-        b.iter(|| {
-            black_box(
-                vm.run("lb", "main_plain", &[])
-                    .expect("the i64 batch lands"),
-            )
-        });
-    });
-    group.bench_function("delivered_64_ref_answers", |b| {
-        b.iter(|| black_box(vm.run("lb", "main_ref", &[]).expect("the ref batch lands")));
-    });
-    group.finish();
+fn main() {
+    let registry = tourbillon::RegistryBuilder::new()
+        .ab_pair(nursery_pair())
+        .ab_pair(delivered_pair());
+    tourbillon::main_with(registry);
 }
 
-criterion_group!(benches, ledger_shapes);
-criterion_main!(benches);
+/// The nursery shape pair: plain children against children each holding
+/// one foreign capture for their whole life, one row per child ledger
+/// born at the handoff and freed at the drain. The plain arm is the
+/// candidate — the capture row is a known standing cost, so the expected
+/// verdict reads `improved` and a `regressed` verdict stays reserved for a
+/// real ledger regression. Each factory builds its own Vm per
+/// measurement draw, untimed, so every draw starts from fresh nursery
+/// state over identical fixture bytes (`ModuleRegistry` carries no
+/// `Clone`, so each draw rebuilds the same deterministic fixture).
+fn nursery_pair() -> tourbillon::AbPairSpec {
+    tourbillon::ab_pair_state(
+        "ledger_shapes/nursery_row",
+        || (),
+        |_| {
+            let mut vm = Vm::new(lb_registry());
+            Box::new(move || spawn_join(&mut vm, CHILDREN, None))
+        },
+        |_| {
+            let mut vm = Vm::new(lb_registry());
+            let capture = vm.intern_str("capture");
+            Box::new(move || spawn_join(&mut vm, CHILDREN, Some(capture)))
+        },
+    )
+    .with_arm_names("plain", "capture")
+    .group(["ledger_shapes"])
+    .confirm_draws(1)
+}
+
+/// The delivered shape pair: i64 answers against child-owned `Ref`
+/// answers over one fork-join batch, the joiner's ledger holding one
+/// foreign row per `Ref` answer, many rows in one ledger. The i64 arm is
+/// the candidate for the same reason as the nursery pair's plain arm.
+fn delivered_pair() -> tourbillon::AbPairSpec {
+    tourbillon::ab_pair_state(
+        "ledger_shapes/delivered_row",
+        || (),
+        |_| {
+            let mut vm = Vm::new(lb_registry());
+            Box::new(move || {
+                black_box(
+                    vm.run("lb", "main_plain", &[])
+                        .expect("the i64 batch lands"),
+                );
+            })
+        },
+        |_| {
+            let mut vm = Vm::new(lb_registry());
+            Box::new(move || {
+                black_box(vm.run("lb", "main_ref", &[]).expect("the ref batch lands"));
+            })
+        },
+    )
+    .with_arm_names("i64", "ref")
+    .group(["ledger_shapes"])
+    .confirm_draws(1)
+}

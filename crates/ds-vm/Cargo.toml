@@ -35,10 +35,10 @@ webpki-roots.workspace = true
 youpipe.workspace      = true
 
 [dev-dependencies]
-criterion.workspace = true
 # the local TLS test servers' self-signed certificates
-rcgen.workspace     = true
-tempfile.workspace  = true
+rcgen.workspace      = true
+tempfile.workspace   = true
+tourbillon.workspace = true
 
 [features]
 # The RC balance tripwires: ds-rt's hard asserts on rc underflow/overflow

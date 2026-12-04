@@ -26,15 +26,15 @@ rustc-hash.workspace = true
 thiserror.workspace  = true
 
 [dev-dependencies]
-criterion.workspace = true
 # the run-diff leg's formatter twin formats the generated consumer
 # beside the parse the leg drives
-ds-fmt              = { path = "../ds-fmt" }
+ds-fmt               = { path = "../ds-fmt" }
 # the derive-expanding analyze entries the e2e tests run raw sources through
-ds-meta             = { path = "../ds-meta" }
+ds-meta              = { path = "../ds-meta" }
 # the ambient core source the union-element probes compose beside a user file
-ds-stdlib           = { workspace = true }
-ds-vm               = { path = "../ds-vm" }
+ds-stdlib            = { workspace = true }
+ds-vm                = { path = "../ds-vm" }
+tourbillon.workspace = true
 
 [lints]
 workspace = true

@@ -1,10 +1,13 @@
-//! Criterion wall-clock benches over the encoded fixture programs of
+//! Wall-clock benches over the encoded fixture programs of
 //! tests/fixtures.rs: the `sum_to` arithmetic loop, the mutual even/odd
 //! CALLT tail chain, per-call qualified dispatch through the two-slot module
 //! table, and the fixed per-run setup each of them pays once per iteration.
 //! Every group states its measured unit: `sum_to` and `module_dispatch` count
 //! loop iterations or dispatched calls per run, `run_setup` counts whole
-//! runs.
+//! runs. Each tier's Vm is built and its answer verified before the entry
+//! registers, so fixture construction and the correctness check stay
+//! outside every timing loop while the warm registry answers every
+//! measured run.
 //!
 //! Fixture builders are duplicated from tests/fixtures.rs on purpose:
 //! benches link ds-vm as an external crate, so sharing would require new
@@ -12,7 +15,6 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, SamplingMode, Throughput, criterion_group, criterion_main};
 use ds_vm::{
     Const, ConstFuncRef, FrameAnswer, FunctionDef, ModuleRegistry, ModuleVersion, Value, Vm,
     abi::{
@@ -214,114 +216,96 @@ fn trivial_fixture() -> ModuleRegistry {
     ])])
 }
 
-fn bench_sum_to(c: &mut Criterion) {
-    let mut group = c.benchmark_group("sum_to");
-    // `run_setup` reports the fixed per-run cost: it stays near 1% of the
-    // smallest tier, so every tier's per-iteration throughput holds.
-    for (label, n) in [("1e3", 1_000_i64), ("1e5", 100_000_i64)] {
-        // loop iterations per run: gives uops/sec for the arithmetic body
-        group.throughput(Throughput::Elements(n.unsigned_abs()));
-        let mut vm = Vm::new(sum_to_fixture());
-        assert_eq!(
-            vm.run("mut", "sum_to", &[Value::I64(n)]),
-            Ok(FrameAnswer::one(Value::I64(n * (n + 1) / 2))),
-            "the fixture sums before it is timed"
+/// One `sum_to` tier: `n` loop iterations per run give uops/sec for the
+/// arithmetic body. `run_setup` reports the fixed per-run cost, which stays
+/// near 1% of the smallest tier, so every tier's per-iteration throughput
+/// holds.
+fn sum_to(label: &str, n: i64) -> tourbillon::BenchSpec {
+    let mut vm = Vm::new(sum_to_fixture());
+    assert_eq!(
+        vm.run("mut", "sum_to", &[Value::I64(n)]),
+        Ok(FrameAnswer::one(Value::I64(n * (n + 1) / 2))),
+        "the fixture sums before it is timed"
+    );
+    tourbillon::bench_fn(label, move || {
+        black_box(
+            vm.run("mut", "sum_to", &[Value::I64(n)])
+                .expect("sum_to runs"),
         );
-        group.bench_function(label, |b| {
-            b.iter(|| {
-                let v = vm
-                    .run("mut", "sum_to", &[Value::I64(n)])
-                    .expect("sum_to runs");
-                black_box(v);
-            });
-        });
-    }
-    group.finish();
+    })
+    .group(["sum_to"])
+    .throughput(tourbillon::Throughput::Elements(n.unsigned_abs()))
 }
 
-fn bench_even_odd_callt(c: &mut Criterion) {
-    let mut group = c.benchmark_group("even_odd_callt");
-    // The 1e7 chain runs long enough per iteration that Auto's batched
-    // sampling would dominate the whole bench run: Flat takes one
-    // measurement per sample, and 10 samples suffice for a smoke-grade
-    // harness (no formal gate before the C-baseline comparison).
-    group.sampling_mode(SamplingMode::Flat);
-    group.sample_size(10);
-    for (label, depth) in [("1e5", 100_000_i64), ("1e7", 10_000_000_i64)] {
-        // tail calls per run: gives CALLT slides/sec
-        group.throughput(Throughput::Elements(depth.unsigned_abs()));
-        let mut vm = Vm::new(even_odd_fixture());
-        group.bench_function(label, |b| {
-            b.iter(|| {
-                let v = vm
-                    .run("mut", "even", &[Value::I64(depth)])
-                    .expect("even runs");
-                black_box(v);
-            });
-        });
-    }
-    group.finish();
-}
-
-fn bench_module_dispatch(c: &mut Criterion) {
-    // The per-call dispatch cost, not the run: one `drive(n)` run issues n
-    // cross-module pool FuncRef CALLs, each resolved through the two-slot
-    // module table's current slot (the CALL-site inline cache serves the
-    // repeat sites) while a retiring version occupies the second slot. The
-    // measured unit is one such CALL per element, carrying the five
-    // loop-header uops around it as a constant term; the fixed per-run setup
-    // is `run_setup`'s. The install/swap itself is NOT benched: ModuleVersion
-    // construction dominates it and would hide the dispatch cost this bench
-    // exists to expose.
-    let mut group = c.benchmark_group("module_dispatch");
-    for (label, calls) in [("1e3", 1_000_i64), ("1e5", 100_000_i64)] {
-        // qualified calls per run: gives per-call dispatch cost
-        group.throughput(Throughput::Elements(calls.unsigned_abs()));
-        let mut vm = Vm::new(dispatch_loop_fixture());
-        assert_eq!(
-            vm.run("driver", "drive", &[Value::I64(calls)]),
-            Ok(FrameAnswer::one(Value::I64(calls * 2))),
-            "the fixture dispatches before it is timed"
+/// One even/odd tier: `depth` tail calls per run give CALLT slides/sec. The
+/// 1e7 chain runs long enough per iteration that the harness's per-batch
+/// sizing settles on single-iteration batches; the adaptive sampling loop
+/// then spends its budget only until the interval is tight.
+fn even_odd_callt(label: &str, depth: i64) -> tourbillon::BenchSpec {
+    let mut vm = Vm::new(even_odd_fixture());
+    tourbillon::bench_fn(label, move || {
+        black_box(
+            vm.run("mut", "even", &[Value::I64(depth)])
+                .expect("even runs"),
         );
-        group.bench_function(label, |b| {
-            b.iter(|| {
-                let v = vm
-                    .run("driver", "drive", &[Value::I64(calls)])
-                    .expect("drive runs");
-                black_box(v);
-            });
-        });
-    }
-    group.finish();
+    })
+    .group(["even_odd_callt"])
+    .throughput(tourbillon::Throughput::Elements(depth.unsigned_abs()))
 }
 
-fn bench_run_setup(c: &mut Criterion) {
-    // One whole `Vm::run` over a one-uop body: the fixed cost every other
-    // group carries once per iteration. The measured unit is one run.
-    let mut group = c.benchmark_group("run_setup");
-    group.throughput(Throughput::Elements(1));
+/// One `drive(n)` tier of the per-call dispatch cost: one run issues `calls`
+/// cross-module pool FuncRef CALLs, each resolved through the two-slot
+/// module table's current slot (the CALL-site inline cache serves the
+/// repeat sites) while a retiring version occupies the second slot. The
+/// measured unit is one such CALL per element, carrying the five
+/// loop-header uops around it as a constant term; the fixed per-run setup
+/// is `run_setup`'s. The install/swap itself is NOT benched: ModuleVersion
+/// construction dominates it and would hide the dispatch cost this bench
+/// exists to expose.
+fn module_dispatch(label: &str, calls: i64) -> tourbillon::BenchSpec {
+    let mut vm = Vm::new(dispatch_loop_fixture());
+    assert_eq!(
+        vm.run("driver", "drive", &[Value::I64(calls)]),
+        Ok(FrameAnswer::one(Value::I64(calls * 2))),
+        "the fixture dispatches before it is timed"
+    );
+    tourbillon::bench_fn(label, move || {
+        black_box(
+            vm.run("driver", "drive", &[Value::I64(calls)])
+                .expect("drive runs"),
+        );
+    })
+    .group(["module_dispatch"])
+    .throughput(tourbillon::Throughput::Elements(calls.unsigned_abs()))
+}
+
+/// One whole `Vm::run` over a one-uop body: the fixed cost every other
+/// group carries once per iteration. The measured unit is one run, which
+/// is the time/iter column itself, so the entry declares no throughput.
+fn run_setup() -> tourbillon::BenchSpec {
     let mut vm = Vm::new(trivial_fixture());
     assert_eq!(
         vm.run("mut", "trivial", &[Value::I64(7)]),
         Ok(FrameAnswer::one(Value::I64(7))),
         "the fixture answers before it is timed"
     );
-    group.bench_function("trivial_run", |b| {
-        b.iter(|| {
-            let v = vm
-                .run("mut", "trivial", &[Value::I64(7)])
-                .expect("trivial runs");
-            black_box(v);
-        });
-    });
-    group.finish();
+    tourbillon::bench_fn("run_setup/trivial_run", move || {
+        black_box(
+            vm.run("mut", "trivial", &[Value::I64(7)])
+                .expect("trivial runs"),
+        );
+    })
+    .group(["run_setup"])
 }
 
-criterion_group!(
-    benches,
-    bench_sum_to,
-    bench_even_odd_callt,
-    bench_module_dispatch,
-    bench_run_setup
-);
-criterion_main!(benches);
+fn main() {
+    let registry = tourbillon::RegistryBuilder::new()
+        .bench(sum_to("sum_to/1e3", 1_000))
+        .bench(sum_to("sum_to/1e5", 100_000))
+        .bench(even_odd_callt("even_odd_callt/1e5", 100_000))
+        .bench(even_odd_callt("even_odd_callt/1e7", 10_000_000))
+        .bench(module_dispatch("module_dispatch/1e3", 1_000))
+        .bench(module_dispatch("module_dispatch/1e5", 100_000))
+        .bench(run_setup());
+    tourbillon::main_with(registry);
+}

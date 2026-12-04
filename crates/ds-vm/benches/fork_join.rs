@@ -5,17 +5,19 @@
 //! overhead over the same trivial element body: youpipe's fused scoped
 //! pipeline and std's scoped threads (the naive bracket of any
 //! hand-rolled work-stealing pool's spawn/steal/wakeup floor), plus the
-//! landed worker pool's own pair — the trivial slice under the pool
-//! (the ownership-transfer overhead per child) and the heavy-body pair
-//! where the pool's parallelism pays (the acceptance witness: real
-//! speedup with byte-identical answers). These numbers are the backend
-//! decision's reproducible record:
+//! landed worker pool's own pairs — the trivial-slice pair pricing the
+//! pool's per-child ownership transfer on trivial bodies (a small cost
+//! that lands near the pair's noise band, so the pair forces both rigor
+//! overrides the cost-adaptive defaults would drop there), and the
+//! heavy pair where the pool's parallelism pays (the
+//! acceptance witness: real speedup with byte-identical answers). These
+//! numbers are the backend decision's reproducible record:
 //! per-child and per-element costs are the totals' difference over the
-//! 64-element span.
+//! 64-element span, and each pair's interleaved ratio is the drift-free
+//! form of that difference.
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
 use ds_vm::{
     Const, ConstFuncRef, FunctionDef, ModuleRegistry, ModuleVersion, Vm,
     abi::{BuiltinInstance, ConstIdx, FrameLayout, SlotType, SlotType::Raw, uop::Uop},
@@ -182,80 +184,122 @@ fn fork_registry(elems: &[i64]) -> ModuleRegistry {
     reg
 }
 
-fn fork_join_backend(c: &mut Criterion) {
-    let mut group = c.benchmark_group("fork_join_backend");
+fn main() {
     let elems: Vec<i64> = (1..=ELEMENTS).map(i64::from).collect();
-    let mut vm = Vm::new(fork_registry(&elems));
-    group.bench_function("vm_slice_64_children", |b| {
-        b.iter(|| {
-            black_box(vm.run("bm", "main", &[]).expect("the slice join lands"));
-        });
-    });
-    group.bench_function("vm_slice_0_children", |b| {
-        b.iter(|| {
-            black_box(
-                vm.run("bm", "main_empty", &[])
-                    .expect("the empty slice lands"),
-            );
-        });
-    });
-    group.bench_function("youpipe_pipe_64", |b| {
-        b.iter(|| {
-            black_box(youpipe::scope(|s| {
-                s.pipe(1..=ELEMENTS as usize).map(|x: usize| x + 1).count()
-            }));
-        });
-    });
-    group.bench_function("std_scoped_threads_64", |b| {
-        b.iter(|| {
-            black_box(std::thread::scope(|scope| {
-                let handles: Vec<_> = (1..=ELEMENTS)
-                    .map(|x| scope.spawn(move || u64::from(x) + 1))
-                    .collect();
-                let mut total = 0u64;
-                for handle in handles {
-                    total = total.wrapping_add(handle.join().expect("the thread answers"));
-                }
-                total
-            }))
-        });
-    });
-    // the landed worker pool: the trivial slice under the pool isolates
-    // the ownership-transfer overhead per child (expected above the
-    // sequential slice — the price of the parallel tier's dispatch),
-    // and the heavy pair is the acceptance witness — the same program,
-    // the same answers, the pool dividing the element bodies across
-    // workers
-    let mut pool = Vm::new(fork_registry(&elems));
-    pool.enable_fork_pool();
-    group.bench_function("vm_pool_slice_64_children", |b| {
-        b.iter(|| {
-            black_box(pool.run("bm", "main", &[]).expect("the pooled join lands"));
-        });
-    });
-    let mut heavy_seq = Vm::new(fork_registry(&elems));
-    group.bench_function("vm_seq_heavy_64_children", |b| {
-        b.iter(|| {
-            black_box(
-                heavy_seq
-                    .run("bm", "main_heavy", &[])
-                    .expect("the heavy join lands"),
-            );
-        });
-    });
-    let mut heavy_pool = Vm::new(fork_registry(&elems));
-    heavy_pool.enable_fork_pool();
-    group.bench_function("vm_pool_heavy_64_children", |b| {
-        b.iter(|| {
-            black_box(
-                heavy_pool
-                    .run("bm", "main_heavy", &[])
-                    .expect("the pooled heavy join lands"),
-            );
-        });
-    });
-    group.finish();
+    // the empty slice's floor: the slice pair's arms both fork over the
+    // 64 elements, so the 0-child run isolates the parked-slice floor the
+    // 64-child arms sit on
+    let mut empty_vm = Vm::new(fork_registry(&elems));
+    let registry = tourbillon::RegistryBuilder::new()
+        .bench(
+            tourbillon::bench_fn("fork_join_backend/vm_slice_0_children", move || {
+                black_box(
+                    empty_vm
+                        .run("bm", "main_empty", &[])
+                        .expect("the empty slice lands"),
+                );
+            })
+            .group(["fork_join_backend"]),
+        )
+        .bench(
+            tourbillon::bench_fn("fork_join_backend/youpipe_pipe_64", || {
+                black_box(youpipe::scope(|s| {
+                    s.pipe(1..=ELEMENTS as usize).map(|x: usize| x + 1).count()
+                }));
+            })
+            .group(["fork_join_backend"]),
+        )
+        .bench(
+            tourbillon::bench_fn("fork_join_backend/std_scoped_threads_64", || {
+                black_box(std::thread::scope(|scope| {
+                    let handles: Vec<_> = (1..=ELEMENTS)
+                        .map(|x| scope.spawn(move || u64::from(x) + 1))
+                        .collect();
+                    let mut total = 0u64;
+                    for handle in handles {
+                        total = total.wrapping_add(handle.join().expect("the thread answers"));
+                    }
+                    total
+                }));
+            })
+            .group(["fork_join_backend"]),
+        )
+        .ab_pair(slice_pair(elems.clone()))
+        .ab_pair(heavy_pair(elems));
+    tourbillon::main_with(registry);
 }
 
-criterion_group!(benches, fork_join_backend);
-criterion_main!(benches);
+/// The trivial-slice pair: the plain slice against the pooled slice over
+/// the same 64 passthrough children. The pool's per-child ownership
+/// transfer is expected to lose on trivial bodies, so the plain slice is
+/// the candidate — the expected verdict reads `improved`, and a
+/// `regressed` verdict stays reserved for a real backend regression. Each
+/// factory builds its own Vm per measurement draw, untimed, so every draw
+/// starts from fresh fork state over the same shared elements (the
+/// registry builder is deterministic, and `ModuleRegistry` carries no
+/// `Clone`, so each draw rebuilds identical fixture bytes instead of
+/// sharing one). The pair body sits in the microsecond band, where the
+/// cost-adaptive confirmation would skip and a single unconfirmed draw
+/// can read `regressed` on placement luck, so `.confirm_draws(1)` forces
+/// the fresh-process redraw that keeps the verdict stable.
+fn slice_pair(elems: Vec<i64>) -> tourbillon::AbPairSpec {
+    tourbillon::ab_pair_state(
+        "fork_join_backend/slice_64_children",
+        move || elems,
+        |elems| {
+            let mut vm = Vm::new(fork_registry(&elems));
+            Box::new(move || {
+                black_box(vm.run("bm", "main", &[]).expect("the slice join lands"));
+            })
+        },
+        |elems| {
+            let mut vm = Vm::new(fork_registry(&elems));
+            vm.enable_fork_pool();
+            Box::new(move || {
+                black_box(vm.run("bm", "main", &[]).expect("the pooled join lands"));
+            })
+        },
+    )
+    .with_arm_names("slice", "pool")
+    .group(["fork_join_backend"])
+    // the pair's effect sits near the noise band and moves with the
+    // binary's link layout across rebuilds (a confirmed +0.2% on one
+    // build read -2.6% on the next), so both rigor overrides apply:
+    // the layout sweep samples the placement component the
+    // cheap-and-micro default would drop, and the confirmation redraw
+    // checks the verdict in fresh processes
+    .layout_copies(4)
+    .confirm_draws(1)
+}
+
+/// The heavy pair — the acceptance witness: the pooled backend against the
+/// sequential slice over element bodies sized past the pool's per-child
+/// transfer cost, so the interleaved ratio is the parallelism itself and
+/// a pool that loses it reads as a regression.
+fn heavy_pair(elems: Vec<i64>) -> tourbillon::AbPairSpec {
+    tourbillon::ab_pair_state(
+        "fork_join_backend/heavy_64_children",
+        move || elems,
+        |elems| {
+            let mut vm = Vm::new(fork_registry(&elems));
+            vm.enable_fork_pool();
+            Box::new(move || {
+                black_box(
+                    vm.run("bm", "main_heavy", &[])
+                        .expect("the pooled heavy join lands"),
+                );
+            })
+        },
+        |elems| {
+            let mut vm = Vm::new(fork_registry(&elems));
+            Box::new(move || {
+                black_box(
+                    vm.run("bm", "main_heavy", &[])
+                        .expect("the heavy join lands"),
+                );
+            })
+        },
+    )
+    .with_arm_names("pool", "seq")
+    .group(["fork_join_backend"])
+}

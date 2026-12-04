@@ -1,19 +1,22 @@
-//! Criterion bench of the cache-probe shape over the provider seam: a
-//! store holding many installed bundles, a root manifest pinning a
-//! subset, and one probe = a fresh provider's resolution plus the
-//! materialization of every resolved dep's member identity — the work
-//! `ds info`'s prefix tier and the LSP's linked surfaces pay per probe.
-//! The two benches differ only in the materialization: the per-dep
-//! bundle loads the store answered before the seam carried identities,
-//! and the seam-carried identities the probe reads today (the provider
-//! folds them where it decodes each demand's pinned bundle, so the
+//! Wall-clock A/B pair over the cache-probe shape on the provider seam: a
+//! store holding many installed bundles, a root manifest pinning a subset,
+//! and one probe = a fresh provider's resolution plus the materialization of
+//! every resolved dep's member identity — the work `ds info`'s prefix tier
+//! and the LSP's linked surfaces pay per probe. The arms differ only in
+//! the materialization: the `per_dep_loads` arm loads each resolved dep's
+//! bundle the way the probe worked before the seam carried identities, the
+//! `seam` arm reads the seam-carried identities the probe reads today (the
+//! provider folds them where it decodes each demand's pinned bundle, so the
 //! probe's own work beyond resolution is the field read — and the
 //! resolution under it reads one file per demand, never the installed
-//! population).
+//! population). The interleaved ratio is the seam fold's saving, and the
+//! seam arm is the candidate so a losing fold reads as a regression. The
+//! pair body sits in the microsecond band, so `.confirm_draws(1)` forces
+//! the fresh-process redraw the cost-adaptive default would skip there,
+//! keeping the verdict stable against placement luck.
 
-use std::{fmt::Write as _, path::Path};
+use std::{fmt::Write as _, hint::black_box, path::Path};
 
-use criterion::{Criterion, criterion_group, criterion_main};
 use ds_diag::FileId;
 use ds_mod::Hash128;
 use ds_pkg::{Demand, Fetched, Manifest, Package, Store, StoreProvider, resolve};
@@ -123,19 +126,22 @@ fn probe_over_the_seam(store: &Store, root: &Manifest) -> Vec<Hash128> {
         .collect()
 }
 
-fn bench(criterion: &mut Criterion) {
-    let (_dir, store, root) = fixture();
-    let mut group = criterion.benchmark_group("probe");
-    group.sample_size(30);
-    group.throughput(criterion::Throughput::Elements(DEPS as u64));
-    group.bench_function("identities_over_per_dep_loads", |bench| {
-        bench.iter(|| probe_over_per_dep_loads(&store, &root));
-    });
-    group.bench_function("identities_over_the_seam", |bench| {
-        bench.iter(|| probe_over_the_seam(&store, &root));
-    });
-    group.finish();
+fn main() {
+    let registry = tourbillon::RegistryBuilder::new().ab_pair(
+        tourbillon::ab_pair(
+            "probe/identities",
+            fixture,
+            |fixture| {
+                black_box(probe_over_the_seam(&fixture.1, &fixture.2));
+            },
+            |fixture| {
+                black_box(probe_over_per_dep_loads(&fixture.1, &fixture.2));
+            },
+        )
+        .with_arm_names("seam", "per_dep_loads")
+        .group(["probe"])
+        .throughput(tourbillon::Throughput::Elements(DEPS as u64))
+        .confirm_draws(1),
+    );
+    tourbillon::main_with(registry);
 }
-
-criterion_group!(benches, bench);
-criterion_main!(benches);

@@ -1,12 +1,13 @@
-//! Criterion parse-only bench: every conformance `.ds` file through
-//! `ds_parse::parse` with no checker, lowerer, or VM behind it, so the group
-//! measures the lexer plus the pest grammar alone. The corpus is the fixed
-//! parse workload the conformance gate already keeps valid; a file that fails
-//! to parse fails the bench instead of timing a diagnostic path.
+//! Wall-clock bench of the lexer plus the pest grammar alone: every
+//! conformance `.ds` file through `ds_parse::parse` with no checker,
+//! lowerer, or VM behind it. The corpus is the fixed parse workload the
+//! conformance gate already keeps valid, built once outside the timing
+//! loop and parsed once before the bench registers, so the timed body
+//! only ever runs a corpus already known to parse; a file that fails to
+//! parse fails the bench instead of timing a diagnostic path.
 
 use std::path::PathBuf;
 
-use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use ds_diag::{FileId, Files};
 use ds_parse::parse;
 
@@ -46,23 +47,28 @@ fn corpus() -> Corpus {
     Corpus { files, ids, bytes }
 }
 
-fn bench_parse(c: &mut Criterion) {
+fn main() {
     let corpus = corpus();
+    let bytes = corpus.bytes;
     for id in &corpus.ids {
         parse(&corpus.files, *id).expect("the corpus file parses");
     }
-    let mut group = c.benchmark_group("parse");
-    group.throughput(Throughput::Bytes(corpus.bytes));
-    group.bench_function("corpus", |b| {
-        b.iter(|| {
-            for id in &corpus.ids {
-                let ast = parse(&corpus.files, *id).expect("the corpus file parses");
-                std::hint::black_box(ast);
-            }
-        });
-    });
-    group.finish();
+    // The corpus rides into the setup thunk, so its build stays outside
+    // every timing loop while the body reads the same registry the
+    // pre-flight parses proved valid.
+    let registry = tourbillon::RegistryBuilder::new().bench(
+        tourbillon::bench_with_setup(
+            "parse/corpus",
+            move || corpus,
+            |corpus| {
+                for id in &corpus.ids {
+                    let ast = parse(&corpus.files, *id).expect("the corpus file parses");
+                    std::hint::black_box(ast);
+                }
+            },
+        )
+        .group(["parse"])
+        .throughput(tourbillon::Throughput::Bytes(bytes)),
+    );
+    tourbillon::main_with(registry);
 }
-
-criterion_group!(benches, bench_parse);
-criterion_main!(benches);

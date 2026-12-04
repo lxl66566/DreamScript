@@ -26,6 +26,8 @@ ds-corpus-path.workspace = true
 # the fuzz mirrors render `render::to_json`
 ds-diag                  = { path = "../ds-diag", features = ["json"] }
 ds-stdlib.workspace      = true
+# the wall-clock harness of the check_perf bench
+tourbillon.workspace     = true
 
 [lints]
 workspace = true
