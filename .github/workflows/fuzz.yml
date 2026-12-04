@@ -31,6 +31,7 @@ jobs:
           - { package: ds-pkg, test: fuzz_pkg }
           - { package: ds-lower, test: fuzz_run_diff }
           - { package: ds-abi, test: fuzz_code_words }
+          - { package: ds-jit, test: fuzz_lower }
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

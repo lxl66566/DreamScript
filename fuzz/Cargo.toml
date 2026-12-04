@@ -92,11 +92,19 @@ name  = "fuzz_code_words"
 path  = "fuzz_targets/fuzz_code_words.rs"
 test  = false
 
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_lower"
+path  = "fuzz_targets/fuzz_lower.rs"
+test  = false
+
 [dependencies]
 ds-abi        = { path = "../crates/ds-abi" }
 ds-check      = { path = "../crates/ds-check" }
 ds-diag       = { path = "../crates/ds-diag", features = ["json"] }
 ds-fmt        = { path = "../crates/ds-fmt" }
+ds-jit        = { path = "../crates/ds-jit" }
 ds-lower      = { path = "../crates/ds-lower" }
 ds-meta       = { path = "../crates/ds-meta" }
 ds-mod        = { path = "../crates/ds-mod" }

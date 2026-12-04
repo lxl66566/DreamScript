@@ -108,8 +108,12 @@
 //! failure), header names lowercased with a repeated name keeping its
 //! last value, the body close-delimited (a `Content-Length` truncating
 //! to its count) — and a transport failure (no terminator, a status
-//! line that does not parse, a body past the cap or invalid UTF-8) is
-//! the `net_err` the class mapping names. No chunked transfer decodes.
+//! line that names no `HTTP/1.x` answer, a body past the cap or invalid
+//! UTF-8) is the `net_err` the class mapping names. An interim `1xx`
+//! answer precedes the final one and carries no body, so the parse
+//! restarts past it; no transfer coding (`chunked` among them) decodes
+//! at this tier, and a coded body refuses rather than reaching the
+//! caller as its framing.
 //!
 //! The server half rides the same capability: the
 //! host or test pins the rustls server identity
@@ -755,47 +759,62 @@ where
 /// machine's shared finish: the status line and the header section
 /// parse into the response record, the body the bytes after the header
 /// terminator (a `Content-Length` bounding it), refused without the
-/// terminator, past the cap, over a status line that does not parse,
-/// over a body that is not UTF-8, or over a body shorter than its
-/// announced count.
+/// terminator, past the cap, over a status line that names no `HTTP/1.x`
+/// answer, over a body that is not UTF-8, over a body shorter than its
+/// announced count, or over a body this tier cannot decode.
 pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
-    let Some(at) = seen.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err(io::Error::other("malformed response: no header terminator"));
-    };
-    let head = &seen[..at];
-    let text = |bytes: &[u8]| {
-        String::from_utf8(bytes.to_owned())
-            .map_err(|_| io::Error::other("malformed response: headers are not UTF-8"))
-    };
-    let (line, header_lines) = match head.windows(2).position(|w| w == b"\r\n") {
-        Some(end) => (&head[..end], &head[end + 2..]),
-        None => (head, &[][..]),
-    };
-    let line = text(line)?;
-    let status = line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse::<i64>().ok())
-        .filter(|code| (100..600).contains(code))
-        .ok_or_else(|| io::Error::other(format!("malformed response: status line {line:?}")))?;
-    let mut headers = Vec::new();
-    for line in text(header_lines)?.lines() {
-        let Some((name, value)) = line.split_once(':') else {
-            return Err(io::Error::other(format!(
-                "malformed response: header line {line:?}"
-            )));
+    // an interim answer precedes the final one and carries no body, so the
+    // parse restarts past its header terminator; a protocol switch ends the
+    // HTTP/1 exchange instead of preceding another answer (RFC 9110 15.2)
+    let mut rest = seen;
+    let (status, headers, body) = loop {
+        let Some(at) = rest.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return Err(io::Error::other("malformed response: no header terminator"));
         };
-        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
-    }
-    let mut body = &seen[at + 4..];
-    if let Some((_, len)) = headers
+        let (status, headers) = parse_head(&rest[..at])?;
+        let body = &rest[at + 4..];
+        match status {
+            100..=199 if status != 101 => rest = body,
+            101 => {
+                return Err(io::Error::other(
+                    "malformed response: 101 Switching Protocols answers no upgrade request",
+                ));
+            },
+            _ => break (status, headers, body),
+        }
+    };
+    // no transfer coding decodes at this tier: a coded body's framing is not
+    // its payload, and the chunk sizes would reach the caller as body text
+    let codings: Vec<&str> = headers
         .iter()
-        .rev()
-        .find(|(name, _)| name == "content-length")
-    {
+        .filter(|(name, _)| name == "transfer-encoding")
+        .flat_map(|(_, value)| value.split(','))
+        .map(str::trim)
+        .filter(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case("identity"))
+        .collect();
+    if !codings.is_empty() {
+        return Err(io::Error::other(format!(
+            "undecoded transfer coding {}",
+            codings.join(", ")
+        )));
+    }
+    let mut body = body;
+    let mut announced: Option<usize> = None;
+    for (_, len) in headers.iter().filter(|(name, _)| name == "content-length") {
         let len: usize = len
             .parse()
             .map_err(|_| io::Error::other("malformed response: Content-Length"))?;
+        // a duplicate the rows disagree on leaves the body's extent ambiguous
+        if let Some(before) = announced
+            && before != len
+        {
+            return Err(io::Error::other(format!(
+                "conflicting Content-Length {before} and {len}"
+            )));
+        }
+        announced = Some(len);
+    }
+    if let Some(len) = announced {
         // a body the received bytes do not reach is a short read: taking
         // the partial bytes as the whole answer would hand a caller a
         // silently cut payload, while bytes past the count belong to the
@@ -818,6 +837,51 @@ pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
         headers,
         body,
     })
+}
+
+/// One response head: the status line's code and the header section's
+/// rows with every name lowercased. The status line names an `HTTP/1.x`
+/// answer, so another protocol's bytes (a peer's greeting, the TLS alert
+/// a server answers a plaintext request) refuse instead of parsing as a
+/// status.
+fn parse_head(head: &[u8]) -> Result<(i64, Vec<(String, String)>), io::Error> {
+    let text = |bytes: &[u8]| {
+        String::from_utf8(bytes.to_owned())
+            .map_err(|_| io::Error::other("malformed response: headers are not UTF-8"))
+    };
+    let (line, header_lines) = match head.windows(2).position(|w| w == b"\r\n") {
+        Some(end) => (&head[..end], &head[end + 2..]),
+        None => (head, &[][..]),
+    };
+    let line = text(line)?;
+    let mut parts = line.split_whitespace();
+    let version = parts.next().unwrap_or_default();
+    let status = parts
+        .next()
+        .filter(|_| is_http_version(version))
+        .and_then(|code| code.parse::<i64>().ok())
+        .filter(|code| (100..600).contains(code))
+        .ok_or_else(|| io::Error::other(format!("malformed response: status line {line:?}")))?;
+    let mut headers = Vec::new();
+    for line in text(header_lines)?.lines() {
+        // a folded continuation line carries no field name, so it refuses like
+        // any other line the section cannot read
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(io::Error::other(format!(
+                "malformed response: header line {line:?}"
+            )));
+        };
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+    }
+    Ok((status, headers))
+}
+
+/// Whether the token is an `HTTP/1.x` version: this tier speaks HTTP/1
+/// alone, and only HTTP/1 sends a text status line.
+fn is_http_version(token: &str) -> bool {
+    token
+        .strip_prefix("HTTP/1.")
+        .is_some_and(|minor| !minor.is_empty() && minor.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// The fetch's success answer: the response record as the union's
@@ -1955,10 +2019,160 @@ mod tests {
             binary.expect_err("a non-UTF-8 body refuses").to_string(),
             "invalid UTF-8 in the response body"
         );
+        // a folded continuation line carries no field name: the section reads
+        // whole lines alone, so the obsolete form refuses
+        let folded = parse_response(b"HTTP/1.0 200 OK\r\nX-Long: one\r\n  two\r\n\r\n");
+        assert_eq!(
+            folded.expect_err("a folded header refuses").to_string(),
+            "malformed response: header line \"  two\""
+        );
+    }
+
+    /// The status line names an `HTTP/1.x` answer: another protocol's bytes
+    /// (a plaintext port's TLS alert, a peer's greeting) carry a numeric
+    /// second token too, so the version is what tells a response apart.
+    #[test]
+    fn a_non_http_answer_refuses_its_status_line() {
+        let greeting = parse_response(b"HELLO 200 OK\r\n\r\nbody");
+        assert_eq!(
+            greeting.expect_err("a greeting is no response").to_string(),
+            "malformed response: status line \"HELLO 200 OK\""
+        );
+        // a TLS record's warning alert answering the plaintext GET
+        let alert = parse_response(&[0x15, 0x03, 0x01, 0x00, 0x02, 0x02, 0x0a]);
+        assert_eq!(
+            alert.expect_err("a TLS alert is no response").to_string(),
+            "malformed response: no header terminator"
+        );
+        // a server answering HTTP/1.1 parses like a 1.0 one
+        let resp = parse_response(b"HTTP/1.1 200 OK\r\n\r\nbody").expect("1.1 parses");
+        assert_eq!((resp.status, resp.body.as_str()), (200, "body"));
+    }
+
+    /// An interim `1xx` answer precedes the final one and carries no body, so
+    /// the parse restarts past it; the protocol switch ends the exchange.
+    #[test]
+    fn an_interim_answer_precedes_the_final_one() {
+        let interim =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody";
+        let resp = parse_response(interim).expect("the final answer parses");
+        assert_eq!((resp.status, resp.body.as_str()), (200, "body"));
+        let chained = b"HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.0 404 Not Found\r\n\r\nmissed";
+        let resp = parse_response(chained).expect("two interims parse");
+        assert_eq!((resp.status, resp.body.as_str()), (404, "missed"));
+        let lone = parse_response(b"HTTP/1.1 100 Continue\r\n\r\n");
+        assert_eq!(
+            lone.expect_err("a lone interim is no answer").to_string(),
+            "malformed response: no header terminator"
+        );
+        let switched = parse_response(b"HTTP/1.1 101 Switching Protocols\r\n\r\n");
+        assert_eq!(
+            switched
+                .expect_err("no upgrade request was sent")
+                .to_string(),
+            "malformed response: 101 Switching Protocols answers no upgrade request"
+        );
+    }
+
+    /// The body's framing: a transfer coding this tier never decodes answers
+    /// instead of handing its chunk framing out as the body, and the rows that
+    /// announce a length must agree.
+    #[test]
+    fn the_body_framing_refuses_what_it_cannot_decode() {
+        let chunked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        let err = parse_response(chunked).expect_err("chunk framing is no payload");
+        assert_eq!(err.to_string(), "undecoded transfer coding chunked");
+        assert_eq!(
+            NetClass::of(&err),
+            NetClass::Other,
+            "an undecoded body folds into the floor"
+        );
+        let stacked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nContent-Length: 4\r\n\r\nbody";
+        assert_eq!(
+            parse_response(stacked)
+                .expect_err("the coding wins over the length")
+                .to_string(),
+            "undecoded transfer coding gzip, chunked"
+        );
+        let identity = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\n\r\nbody";
+        assert_eq!(
+            parse_response(identity)
+                .expect("identity is no coding")
+                .body,
+            "body"
+        );
+        let agreed = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nkept-out";
+        assert_eq!(
+            parse_response(agreed)
+                .expect("agreeing duplicates parse")
+                .body,
+            "kept-"
+        );
+        // names are case-insensitive: the bound and the coding read lowercased
+        let upper = b"HTTP/1.0 200 OK\r\nCONTENT-LENGTH: 5\r\n\r\nkept-out";
+        assert_eq!(
+            parse_response(upper)
+                .expect("an uppercased name bounds too")
+                .body,
+            "kept-"
+        );
+        let upper_coded = b"HTTP/1.0 200 OK\r\nTRANSFER-ENCODING: Chunked\r\n\r\n0\r\n\r\n";
+        assert_eq!(
+            parse_response(upper_coded)
+                .expect_err("an uppercased coding refuses too")
+                .to_string(),
+            "undecoded transfer coding Chunked"
+        );
+        let conflicting =
+            b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!";
+        assert_eq!(
+            parse_response(conflicting)
+                .expect_err("a split body extent refuses")
+                .to_string(),
+            "conflicting Content-Length 5 and 6"
+        );
+    }
+
+    /// The decode over a loopback socket: the interim answer a server sends
+    /// ahead of its final one costs the caller nothing, and an undecoded body
+    /// answers instead of arriving as text.
+    #[test]
+    fn the_loopback_exchange_parses_past_an_interim_answer() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+        let addr = listener.local_addr().expect("local address");
+        let server = std::thread::spawn(move || {
+            for response in [
+                &b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\nbody"[..],
+                &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"[..],
+            ] {
+                let (mut sock, _) = listener.accept().expect("the exchange connects");
+                let mut request = [0; 18];
+                sock.read_exact(&mut request)
+                    .expect("the server reads the request");
+                assert_eq!(&request, b"GET / HTTP/1.0\r\n\r\n");
+                sock.write_all(response)
+                    .expect("the server sends its response");
+            }
+        });
+        let mut interim = TcpStream::connect(addr).expect("loopback connect");
+        let resp = exchange(&mut interim, "GET / HTTP/1.0\r\n\r\n", NET_TIMEOUT)
+            .expect("the final answer parses");
+        assert_eq!((resp.status, resp.body.as_str()), (200, "body"));
+        let mut chunked = TcpStream::connect(addr).expect("loopback connect");
+        assert_eq!(
+            exchange(&mut chunked, "GET / HTTP/1.0\r\n\r\n", NET_TIMEOUT)
+                .expect_err("the chunk framing refuses")
+                .to_string(),
+            "undecoded transfer coding chunked"
+        );
+        server.join().expect("the server thread ends");
     }
 
     /// The success answer: the response record's three words under the ok
-    /// discriminant, the header map's rows readable back by name.
+    /// discriminant, the header map's rows readable back by name — a repeated
+    /// name crossing as its last value, the recorded loss.
     #[test]
     fn the_answer_spans_the_response_record() {
         let mut objects = Objects::new(FIBER_ROOT);
@@ -1967,7 +2181,11 @@ mod tests {
         let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
         let resp = HttpResponse {
             status: 201,
-            headers: vec![("server".to_owned(), "probe".to_owned())],
+            headers: vec![
+                ("server".to_owned(), "probe".to_owned()),
+                ("set-cookie".to_owned(), "a".to_owned()),
+                ("set-cookie".to_owned(), "b".to_owned()),
+            ],
             body: "made".to_owned(),
         };
         let answer = resp_answer(&mut heaps, resp);
@@ -1987,6 +2205,17 @@ mod tests {
         };
         let value = heaps.str_at(word).expect("the value reads").to_owned();
         assert_eq!(value, "probe");
+        let cookie = heaps.new_str("set-cookie".to_owned());
+        let Some(MapHit::One(Value::Ref(word))) =
+            heaps.map_at(map, cookie).expect("the repeated name reads")
+        else {
+            panic!("the repeated name collapses to one row");
+        };
+        assert_eq!(
+            heaps.str_at(word).expect("the last value reads"),
+            "b",
+            "a repeated name keeps its last value"
+        );
         let Value::Ref(body) = payload[2] else {
             panic!("word 2 is the body string");
         };
