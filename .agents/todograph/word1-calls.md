@@ -5,7 +5,7 @@ status: open
 priority: 1
 type: task
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-04T07:43:48.728994193Z
+updated_at: 2026-12-04T08:49:42.863926798Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -54,3 +54,13 @@ The H1.5 landing order's third step (the first x86-64 word-1 writer, 996d3dfa) r
 - The compiled-call chain rides the host's native stack with no per-entry limit; acyclicity bounds it, but the H1.5 text should state the host-stack budget for the whole-page tier (the seam already accepted this per entry).
 - The stencil verifier trusts semantic facts it cannot check from bytes alone: that the callee leaves the entry pair standing at page exit, and that the record's kind codes agree with the seam's mapping. The shape checks pin the bytes; the tier-pair legs pin the semantics at runtime; a compiler that broke the invariant would degrade via the differential, not the extraction.
 - The near-limit report degradation is pinned now: a compiled chain whose report frames the value stack cannot take drops them all and answers the caller's own position (tier 1 would have refused the push with StackOverflow before the callee ran); the trap kind diverges there by the compiled path's documented bypass of the per-entry limit, so the fallback names the same divergence the call-chain ruling accepted.
+
+## Audit 2026-12-04 (the stencil verification pipeline)
+
+Hardening landed, emitted semantics unchanged: the build validates its own manifest before compiling anything (unique names, known and unique operand roles per row, one target role per goto row, `EXIT` and `ALT` on a checked row, the trap record's slot indices and width, distinct nonzero kind codes), answers the operand roles from one table (`OPS`) that feeds the C header, the magic codes, and the hole encoding, refuses an internal branch that lands mid-instruction or past the pasted bytes, and refuses a hole whose 8-byte immediate escapes the pasted region (the writer patches the same offsets, so a hole past `len` would overwrite the next pasted stencil). The writer's trap choice now reads the manifest's own `CHECKED` row instead of a second hand list of trapping operations. Two pins hold the agreement: every manifest row is reached by the writer's structural pastes or its operation table, and every hole sits inside its pasted bytes.
+
+Remainders, in headroom order:
+- The paste's operand order is positional: `fill` and `paste_trap` consume slots and immediates in the manifest's `ops` declaration order within each kind class, so swapping two roles of the same kind (`CALLER_FN`/`CALLER_PC`, `DST`/`LHS`) patches the wrong values with no build failure and no pin covering it. A table carrying each hole's role name, and a paste that looks up by role, retires the coupling; it rewrites `Hole`, `fill`, `paste_trap`, and every call site.
+- `build.rs`'s target gate (`CARGO_CFG_TARGET_ARCH`/`_OS`) and the crate's `cfg(all(target_arch = "x86_64", target_os = "linux"))` attributes are two spellings of one fact: adding an arch to the writer without the build (or the reverse) answers `available()` false and silently falls back to tier 1.
+- The trap kind codes are single-sourced between the stencil C and the generated Rust module, and the VM seam maps them by name behind a wildcard arm (`_ => unreachable!`). A fifth kind code added to the manifest is a runtime panic on the trap edge, not a compile error; a generated enum with an exhaustive conversion would make the seam's map total at compile time.
+- The extraction trusts three semantic facts no byte check can see: the callee page leaves the entry pair standing, the record's kind codes agree with the seam's mapping, and the `checked` flag's op set agrees with the tier-1 dispatch's trap set (the writer now derives its trap paste from that flag, so a wrong flag changes semantics rather than shapes).

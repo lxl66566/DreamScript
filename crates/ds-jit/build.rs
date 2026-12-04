@@ -39,29 +39,145 @@ enum End {
     KeepRet,
 }
 
-fn op_code(role: &str) -> u64 {
-    match role {
-        "DST" => 0,
-        "LHS" => 1,
-        "RHS" => 2,
-        "COND" => 3,
-        "TGT" => 4,
-        "ALT" => 5,
-        "IMM" => 6,
-        "SPILL" => 7,
-        "REGION" => 8,
-        "ANSWER" => 9,
-        "ENTRY" => 10,
-        "DSTOFF" => 11,
-        "BASE" => 12,
-        "PC" => 13,
-        "FN" => 14,
-        "EXIT" => 15,
-        "LINK" => 16,
-        "CALLER_FN" => 17,
-        "CALLER_PC" => 18,
-        other => panic!("unknown stencil operand role {other}"),
+/// How the paste computes one operand role's value.
+#[derive(Clone, Copy)]
+enum RoleKind {
+    /// A scratch slot index.
+    Slot,
+    /// A raw immediate word.
+    Imm,
+    /// An absolute paste address: the taken arm.
+    Tgt,
+    /// An absolute paste address: the not-taken arm.
+    Alt,
+}
+
+/// Every operand role, one spelling for the manifest, the generated C
+/// header, and the extraction's hole encoding. A role's position is its
+/// magic code, so an insert renumbers the C constants and the extraction
+/// together.
+const OPS: &[(&str, RoleKind)] = &[
+    ("DST", RoleKind::Slot),
+    ("LHS", RoleKind::Slot),
+    ("RHS", RoleKind::Slot),
+    ("COND", RoleKind::Slot),
+    ("TGT", RoleKind::Tgt),
+    ("ALT", RoleKind::Alt),
+    ("IMM", RoleKind::Imm),
+    ("SPILL", RoleKind::Slot),
+    ("REGION", RoleKind::Slot),
+    ("ANSWER", RoleKind::Slot),
+    ("ENTRY", RoleKind::Imm),
+    ("DSTOFF", RoleKind::Imm),
+    ("BASE", RoleKind::Imm),
+    ("PC", RoleKind::Imm),
+    ("FN", RoleKind::Imm),
+    ("EXIT", RoleKind::Tgt),
+    ("LINK", RoleKind::Imm),
+    ("CALLER_FN", RoleKind::Slot),
+    ("CALLER_PC", RoleKind::Slot),
+];
+
+/// A role's magic code and hole encoding.
+fn operand_role(role: &str) -> Result<(u64, RoleKind), String> {
+    let at = OPS
+        .iter()
+        .position(|(spelling, _)| *spelling == role)
+        .ok_or_else(|| format!("the operand role {role} is unknown"))?;
+    Ok((at as u64, OPS[at].1))
+}
+
+/// The manifest's own contract: a row the extraction or the paste would
+/// misread fails the build here, before any compiler's output is
+/// consulted. The extraction's shape checks judge the emitted bytes; these
+/// judge the table that instructs them.
+fn validate_manifest() -> Result<(), String> {
+    for (at, spec) in STENCILS.iter().enumerate() {
+        if STENCILS[..at].iter().any(|seen| seen.name == spec.name) {
+            return Err(format!("the stencil name {} repeats", spec.name));
+        }
+        for (index, role) in spec.ops.iter().enumerate() {
+            let _ = operand_role(role).map_err(|problem| format!("{}: {problem}", spec.name))?;
+            if spec.ops[..index].contains(role) {
+                return Err(format!(
+                    "{}: the operand role {role} repeats, so one magic names two holes",
+                    spec.name
+                ));
+            }
+        }
+        let target = spec
+            .ops
+            .iter()
+            .filter(|role| matches!(**role, "TGT" | "EXIT"))
+            .count();
+        let alt = spec.ops.contains(&"ALT");
+        match spec.end {
+            // a straight-line stencil's paste keeps no jump hole: a body
+            // that branches there contradicts the shape it declares
+            End::CutRet | End::KeepRet => {
+                if target > 0 || alt {
+                    return Err(format!(
+                        "{}: a straight-line stencil names a jump hole",
+                        spec.name
+                    ));
+                }
+            },
+            // the paste patches one target hole per arm: the exit or the
+            // taken arm, and the conditional transfer's fallthrough
+            End::Goto => {
+                if target != 1 {
+                    return Err(format!(
+                        "{}: a goto stencil names one target role",
+                        spec.name
+                    ));
+                }
+            },
+        }
+        // a checked row's trap arm leaves through the exit hole and its
+        // clean arm falls through the fallthrough hole; the take shares
+        // the shape without reading a trap edge
+        if spec.checked && (!spec.ops.contains(&"EXIT") || !alt) {
+            return Err(format!(
+                "{}: a checked stencil traps through the exit hole and falls through ALT",
+                spec.name
+            ));
+        }
     }
+    validate_trap_record()
+}
+
+/// The trap record's shape: the generated C header, the generated Rust
+/// module, and the writer's slot arithmetic all derive its width from these
+/// rows, so a slot added without its width, or two kind codes sharing a
+/// word's meaning, corrupts a report silently.
+fn validate_trap_record() -> Result<(), String> {
+    let mut slots = Vec::new();
+    let mut kinds = Vec::new();
+    let mut words = None;
+    for (name, value) in TRAP {
+        if name.ends_with("_SLOT") {
+            slots.push(*value);
+        } else if name.starts_with("K_") {
+            kinds.push(*value);
+        } else if *name == "WORDS" {
+            words = Some(*value);
+        } else {
+            return Err(format!("the trap record row {name} names no slot or kind"));
+        }
+    }
+    let words = words.ok_or("the trap record carries its width")?;
+    slots.sort_unstable();
+    if slots != (0..u64::try_from(slots.len()).expect("a row count fits u64")).collect::<Vec<_>>() {
+        return Err("the trap record's slots are not indices from zero".to_owned());
+    }
+    if words != u64::try_from(slots.len()).expect("a row count fits u64") {
+        return Err("the trap record's width disagrees with its slots".to_owned());
+    }
+    kinds.sort_unstable();
+    if kinds.contains(&0) || kinds.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err("the trap kind codes are distinct and nonzero".to_owned());
+    }
+    Ok(())
 }
 
 /// The trap record's shape and kind codes, shared by the stencil C, the
@@ -407,6 +523,9 @@ const STENCILS: &[StencilSpec] = &[
 fn main() {
     println!("cargo:rerun-if-changed=stencil/x86_64.c");
     println!("cargo:rerun-if-changed=build.rs");
+    if let Err(problem) = validate_manifest() {
+        panic!("the stencil manifest is malformed: {problem}");
+    }
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let attempt = arch == "x86_64" && os == "linux";
@@ -466,8 +585,16 @@ fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
                 id
             );
         }
+        out.push_str(&emit_checked());
         return out;
     };
+    // the rows and the ids both derive from the manifest, so a length
+    // disagreement would mislabel every row after it
+    assert_eq!(
+        extracted.len(),
+        STENCILS.len(),
+        "one extracted stencil per manifest row"
+    );
     for (id, stencil) in extracted.iter().enumerate() {
         let name = STENCILS[id].name;
         let _ = writeln!(out, "    // {name}");
@@ -498,6 +625,20 @@ fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
             id
         );
     }
+    out.push_str(&emit_checked());
+    out
+}
+
+/// Which rows carry a trap edge, the manifest's fact: the writer chooses
+/// the trap paste from this table instead of keeping its own list of the
+/// trapping operations.
+fn emit_checked() -> String {
+    let mut out = String::from("pub(super) const CHECKED: [bool; ");
+    let _ = write!(out, "{}] = [", STENCILS.len());
+    for spec in STENCILS {
+        let _ = write!(out, "{},", spec.checked);
+    }
+    out.push_str("];\n");
     out
 }
 
@@ -576,28 +717,8 @@ fn write_ids_header(path: &Path) -> Result<(), String> {
         "#pragma once\n#define MAGIC(id, op) (0x6a00000000000000ULL | ((unsigned long long)(id) \
          << 48) | ((unsigned long long)(op) << 40) | 0x51ULL)\n",
     );
-    for op in [
-        "DST",
-        "LHS",
-        "RHS",
-        "COND",
-        "TGT",
-        "ALT",
-        "IMM",
-        "SPILL",
-        "REGION",
-        "ANSWER",
-        "ENTRY",
-        "DSTOFF",
-        "BASE",
-        "PC",
-        "FN",
-        "EXIT",
-        "LINK",
-        "CALLER_FN",
-        "CALLER_PC",
-    ] {
-        let _ = writeln!(text, "#define OP_{op} {}", op_code(op));
+    for (code, (op, _)) in OPS.iter().enumerate() {
+        let _ = writeln!(text, "#define OP_{op} {code}");
     }
     text.push_str("#define M(name, op) MAGIC(S_##name##_ID, OP_##op)\n");
     for (id, spec) in STENCILS.iter().enumerate() {
@@ -665,17 +786,22 @@ fn extract_one(
 fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<ExtractedStencil, String> {
     use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 
-    let mut expected: Vec<Option<u64>> = spec
-        .ops
-        .iter()
-        .map(|role| Some(magic(id as u64, op_code(role))))
-        .collect();
+    let mut expected: Vec<Option<u64>> = Vec::with_capacity(spec.ops.len());
+    for role in spec.ops {
+        let (code, _) = operand_role(role).expect("the manifest validated");
+        expected.push(Some(magic(id as u64, code)));
+    }
     let mut holes: Vec<ExtractedHole> = Vec::new();
     let mut decoder = Decoder::new(64, bytes, DecoderOptions::NONE);
     let mut last: Option<Instruction> = None;
     let mut pos = 0usize;
     let mut indirect = 0usize;
     let mut conditional = 0usize;
+    // every decoded instruction's offset, and every internal branch target:
+    // a branch keeps the paste's byte layout, so it must land on an
+    // instruction the extraction saw
+    let mut starts: Vec<usize> = Vec::new();
+    let mut branches: Vec<u64> = Vec::new();
     let is_call = spec.name == "call";
     // the call stencil's own stack discipline: one call, and every stack
     // pointer move or callee-saved save it makes stays balanced inside the
@@ -689,6 +815,7 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
         pos += ins.len();
         let len = ins.len();
         let at_end = offset + len >= bytes.len();
+        starts.push(offset);
         // the persistent registers and the stack are the paste's state: no
         // stencil may clobber either side (the entry is the one setter of
         // the persistent pair, the answer return its one reader)
@@ -766,18 +893,15 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
                         .ok_or_else(|| format!("an unknown hole immediate in {}", spec.name))?;
                     let scaled = expected[role].is_some_and(|value| value.wrapping_mul(8) == imm);
                     expected[role] = None;
+                    let (_, kind) = operand_role(spec.ops[role]).expect("the manifest validated");
                     holes.push(ExtractedHole {
                         at: offset + len - 8,
                         role,
-                        kind: match spec.ops[role] {
-                            "DST" | "LHS" | "RHS" | "COND" | "SPILL" | "REGION" | "ANSWER"
-                            | "CALLER_FN" | "CALLER_PC" => HoleKind::Slot { scaled },
-                            "IMM" | "ENTRY" | "DSTOFF" | "BASE" | "PC" | "FN" | "LINK" => {
-                                HoleKind::Imm
-                            },
-                            "TGT" | "EXIT" => HoleKind::Tgt,
-                            "ALT" => HoleKind::Alt,
-                            other => panic!("unknown operand role {other}"),
+                        kind: match kind {
+                            RoleKind::Slot => HoleKind::Slot { scaled },
+                            RoleKind::Imm => HoleKind::Imm,
+                            RoleKind::Tgt => HoleKind::Tgt,
+                            RoleKind::Alt => HoleKind::Alt,
                         },
                     });
                 }
@@ -787,25 +911,13 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             FlowControl::Next => {},
             FlowControl::IndirectCall if is_call => {},
             FlowControl::ConditionalBranch => {
-                let target = ins.near_branch_target();
-                if target >= bytes.len() as u64 {
-                    return Err(format!(
-                        "{}: a stencil's internal branch escapes its bytes",
-                        spec.name
-                    ));
-                }
+                branches.push(ins.near_branch_target());
                 conditional += 1;
             },
             // a checked stencil may share its record-write tail through an
-            // internal direct jump; the target must stay inside the bytes
+            // internal direct jump
             FlowControl::UnconditionalBranch if spec.checked => {
-                let target = ins.near_branch_target();
-                if target >= bytes.len() as u64 {
-                    return Err(format!(
-                        "{}: a stencil's internal branch escapes its bytes",
-                        spec.name
-                    ));
-                }
+                branches.push(ins.near_branch_target());
             },
             FlowControl::IndirectBranch => indirect += 1,
             FlowControl::Return => {
@@ -862,6 +974,33 @@ fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<Extracted
             "{}: a stencil's indirect jumps disagree with its contract",
             spec.name
         ));
+    }
+    // the pasted region is `len` bytes: a hole or an internal branch that
+    // reaches past it would patch or jump into the next pasted stencil
+    for target in &branches {
+        let Ok(target) = usize::try_from(*target) else {
+            return Err(format!("{}: a stencil's branch target fits", spec.name));
+        };
+        if target >= len {
+            return Err(format!(
+                "{}: a stencil's internal branch escapes its pasted bytes",
+                spec.name
+            ));
+        }
+        if starts.binary_search(&target).is_err() {
+            return Err(format!(
+                "{}: a stencil's internal branch lands inside an instruction",
+                spec.name
+            ));
+        }
+    }
+    for hole in &holes {
+        if hole.at.saturating_add(8) > len {
+            return Err(format!(
+                "{}: a stencil's hole escapes its pasted bytes",
+                spec.name
+            ));
+        }
     }
     if spec.checked && conditional == 0 {
         return Err(format!(

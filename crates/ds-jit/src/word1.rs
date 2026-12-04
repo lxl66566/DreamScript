@@ -781,11 +781,11 @@ impl Emitter<'_> {
                     self.scratch_of[rhs.0 as usize],
                 );
                 let id = stencil_of(op)?;
-                if trapping(op) {
-                    // the trapping forms carry the report words — the
-                    // trapping word's stream pc and the owning function's
-                    // index — and exit the page through their own trap
-                    // arms
+                if CHECKED[id] {
+                    // the manifest's checked rows carry the trap report
+                    // words — the trapping word's stream pc and the
+                    // owning function's index — and exit the page through
+                    // their own trap arms
                     self.paste_trap(id, &[dst, lhs, rhs], &[u64::from(pc), u64::from(self.func)]);
                 } else {
                     self.paste_slots(id, &[dst, lhs, rhs]);
@@ -941,19 +941,116 @@ fn stencil_of(op: Bin) -> Result<usize, Refused> {
     })
 }
 
-/// Whether the operation carries a trap edge the tier-1 dispatch raises
-/// over the same words, so the paste writes the report words and follows
-/// the stencil with the gate.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn trapping(op: Bin) -> bool {
-    matches!(
-        op,
-        Bin::AddI64
-            | Bin::SubI64
-            | Bin::MulI64
-            | Bin::DivI64
-            | Bin::ModI64
-            | Bin::ShlI64
-            | Bin::ShrI64
-    )
+/// The manifest and the writer agree on every row, a pin over the
+/// build-generated table: the build refuses a row it would misread, and
+/// these refuse a row the writer would never paste or patch out of bounds.
+#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+mod pins {
+    use super::*;
+
+    /// Every binary operation the SSA carries. A new variant either joins
+    /// the writer's set or refuses, and this list with it.
+    const BIN_OPS: [Bin; 34] = [
+        Bin::AddI64,
+        Bin::SubI64,
+        Bin::MulI64,
+        Bin::DivI64,
+        Bin::ModI64,
+        Bin::WrapAddI64,
+        Bin::WrapSubI64,
+        Bin::WrapMulI64,
+        Bin::ShlI64,
+        Bin::ShrI64,
+        Bin::BitAndI64,
+        Bin::BitXorI64,
+        Bin::BitOrI64,
+        Bin::AddF64,
+        Bin::SubF64,
+        Bin::MulF64,
+        Bin::DivF64,
+        Bin::EqI64,
+        Bin::NeqI64,
+        Bin::LtI64,
+        Bin::GeI64,
+        Bin::LeI64,
+        Bin::GtI64,
+        Bin::EqF64,
+        Bin::NeqF64,
+        Bin::LtF64,
+        Bin::GeF64,
+        Bin::LeF64,
+        Bin::GtF64,
+        Bin::EqBool,
+        Bin::NeqBool,
+        Bin::EqStr,
+        Bin::NeqStr,
+        Bin::StrCat,
+    ];
+
+    /// Every row is one the writer pastes: the emitter's structural
+    /// pastes, the conversion arms, and the operation table together name
+    /// the whole manifest. A row outside that set is dead weight no test
+    /// can reach, so the paste never exercises it.
+    #[test]
+    fn every_stencil_row_is_reached() {
+        if stencil::TABLE.is_empty() {
+            // a degraded build ships the empty table: the manifest that
+            // would disagree with the writer never compiled
+            return;
+        }
+        let mut reached = vec![false; stencil::TABLE.len()];
+        for id in [
+            stencil::ENTRY,
+            stencil::MOVE,
+            stencil::LOAD_I64,
+            stencil::LOAD_F64,
+            stencil::LOAD_BOOL,
+            stencil::LOAD_ZERO,
+            stencil::TAG_NEW,
+            stencil::TAG_TEST,
+            stencil::TAG_TEST_NOT,
+            stencil::I2F,
+            stencil::F2I,
+            stencil::JMP,
+            stencil::JMPIF,
+            stencil::RET_ONE,
+            stencil::CALL,
+            stencil::TRAP_TAKE,
+            stencil::TRAP_EXIT,
+        ] {
+            reached[id] = true;
+        }
+        for op in BIN_OPS {
+            if let Ok(id) = stencil_of(op) {
+                reached[id] = true;
+            }
+        }
+        let missed: Vec<usize> = reached
+            .iter()
+            .enumerate()
+            .filter_map(|(id, hit)| (!hit).then_some(id))
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "the writer never pastes the manifest rows {missed:?}"
+        );
+        assert_eq!(stencil::CHECKED.len(), stencil::TABLE.len());
+    }
+
+    /// Every hole lies inside the bytes the paste copies: the writer
+    /// patches the same offsets, so a hole past the pasted length would
+    /// overwrite the next pasted stencil.
+    #[test]
+    fn every_hole_sits_inside_the_pasted_bytes() {
+        for stencil in stencil::TABLE {
+            for hole in stencil.holes {
+                assert!(
+                    hole.at as usize + 8 <= stencil.len,
+                    "a hole at {} escapes the {} pasted bytes",
+                    hole.at,
+                    stencil.len
+                );
+            }
+        }
+    }
 }
