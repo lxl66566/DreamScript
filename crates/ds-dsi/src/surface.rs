@@ -7,14 +7,15 @@
 //!
 //! The honest boundary is what the artifact carries: signatures and
 //! shapes ride its tables, so functions (a bodied fn's const-arrow
-//! binding included), structs, enums, tags, and traits render; a
-//! binding's initializer, an alias's target, a struct or enum's supers,
-//! a case's `#[default]` marker, an associated type, and an extern's
-//! `extern` keyword stay fresh outside the format, so those
-//! declarations render no line here (the source rendering keeps spelling
-//! them). A generic function renders its generic parameters — the
-//! bodiless spelling — where a bodied generic fn's source line drops
-//! them; the artifact's single `Fn` kind cannot tell the two apart.
+//! binding included), an `extern` declaration's keyword, structs, enums,
+//! tags, and traits render; a binding's initializer, an alias's target, a
+//! struct or enum's supers, a case's `#[default]` marker, an associated
+//! type, and an extern's bind target stay fresh outside the format, so
+//! those declarations render no line (or no target) here (the source
+//! rendering keeps spelling them). A generic function renders its generic
+//! parameters — the bodiless spelling — where a bodied generic fn's source
+//! line drops them; the artifact's single `Fn` kind cannot tell the two
+//! apart.
 
 use ds_check::{DefId, DefKind, MethodId, MethodOwner, Vis};
 use ds_diag::Span;
@@ -133,7 +134,8 @@ fn line_of(
         // signature the fns table carries beside the bodiless fn's; a
         // plain binding (no stored signature) renders no line below
         DefKind::Fn | DefKind::Const => {
-            ItemKind::Fn(fn_decl(&def.name, def.span, decls.fns.get(&id)?))
+            let decl = fn_decl(&def.name, def.span, decls.fns.get(&id)?);
+            if declares_extern(prefix, id) { ItemKind::ExternFn(decl) } else { ItemKind::Fn(decl) }
         },
         DefKind::Struct => {
             let shape = decls.structs.get(&id)?;
@@ -207,6 +209,12 @@ fn line_of(
     });
     let trimmed = line.trim_end();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Whether one definition declares a bodiless `extern` fn: the payload's
+/// own row, so the rendered line keeps the keyword the source spells.
+fn declares_extern(prefix: &ServedPrefix, id: DefId) -> bool {
+    prefix.externs.binary_search(&id.index()).is_ok()
 }
 
 /// One stored signature as a bodiless declaration.
@@ -457,6 +465,33 @@ mod tests {
                 "pub tag unit\n",
             ),
             "the carried vocabulary's lines: {surface}"
+        );
+    }
+
+    /// A bodiless `extern` declaration answers the source rendering's
+    /// keyword on the served path too: the payload's own row is what the
+    /// extraction recorded, so the document `ds info` prints and the
+    /// hover line spell `extern` from a warm serve exactly as from the
+    /// source, a bind target included.
+    #[test]
+    fn an_extern_declaration_keeps_its_keyword() {
+        const SRC: &str = concat!(
+            "struct carrier { }\n",
+            "pub fn plain(c: carrier) -> carrier {\nc\n}\n",
+            "pub extern fn seam(c: carrier) -> carrier\n",
+            "pub extern \"math\" fn bound(c: carrier) -> carrier\n",
+        );
+        let prefix = served(&[("lib.ds", SRC)]);
+        let surface = member_surface(&prefix, SurfaceBand::default());
+        assert_eq!(surface, rendered(&[("lib.ds", SRC)]), "one rendering");
+        assert_eq!(
+            surface,
+            concat!(
+                "pub fn plain(c: carrier) -> carrier\n",
+                "pub extern fn seam(c: carrier) -> carrier\n",
+                "pub extern \"math\" fn bound(c: carrier) -> carrier\n",
+            ),
+            "the extern rows keep their keyword: {surface}"
         );
     }
 

@@ -61,6 +61,11 @@ pub struct ServedPrefix {
     /// index: the surface conversion's doc half, never consumed by the
     /// analyze serve.
     pub docs: Arc<[(u32, Vec<String>)]>,
+    /// The exported definitions that declare a bodiless `extern` fn, by
+    /// raw def index in ascending order: the surface conversion's extern
+    /// half, so a served line spells the keyword the source rendering
+    /// spells.
+    pub externs: Arc<[u32]>,
 }
 
 /// The artifact's payload: everything one served run needs, all of it

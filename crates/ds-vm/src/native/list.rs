@@ -177,13 +177,8 @@ pub(super) fn list_set_fn(
 ) -> Result<NativeResult, Trap> {
     // the staged span is the list word, the index word, then the
     // element's whole inline word span (`list_push`'s variadic shape at
-    // the element position)
-    if args.len() < 3 {
-        return Err(Trap::ArityMismatch {
-            expected: 3,
-            given: args.len(),
-        });
-    }
+    // the element position); the variadic site gate demands at least the
+    // three named words
     let (target, answer) = heaps.list_mutation_word(ref_arg(args, 0)?)?;
     heaps.set_list(target, i64_arg(args, 1)?, &args[2..])?;
     Ok(NativeResult::Word(answer))
@@ -206,12 +201,6 @@ pub(super) fn list_insert_fn(
 ) -> Result<NativeResult, Trap> {
     // `list_set`'s staging shape: the list word, the index word, then
     // the element's whole inline word span
-    if args.len() < 3 {
-        return Err(Trap::ArityMismatch {
-            expected: 3,
-            given: args.len(),
-        });
-    }
     let (target, answer) = heaps.list_mutation_word(ref_arg(args, 0)?)?;
     heaps.insert_list(target, i64_arg(args, 1)?, &args[2..])?;
     Ok(NativeResult::Word(answer))

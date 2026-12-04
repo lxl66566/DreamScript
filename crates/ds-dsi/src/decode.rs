@@ -142,6 +142,10 @@ pub struct ServedTables {
     /// The solved method rows, cloned per serve the same way: method ids
     /// alone, the same share the namespace base rides.
     pub effect_methods: Arc<[ServedMethodRow]>,
+    /// The definitions that declare a bodiless `extern` fn, by raw def
+    /// index in ascending order: the surface conversion's keyword, read
+    /// off the payload's own row.
+    pub externs: Arc<[u32]>,
 }
 
 /// Converts the artifact's namespace and declaration tables into shared
@@ -237,6 +241,14 @@ pub fn convert_tables(artifact: &PrefixDsi) -> Result<ServedTables, PrefixDsiErr
             caps: row.caps,
         })
         .collect::<Vec<_>>();
+    let externs: Vec<u32> = artifact
+        .package
+        .defs
+        .iter()
+        .enumerate()
+        .filter(|(_, def)| def.is_extern)
+        .map(|(index, _)| u32::try_from(index).expect("def count fits u32"))
+        .collect();
     Ok(ServedTables {
         package,
         resolutions,
@@ -254,5 +266,6 @@ pub fn convert_tables(artifact: &PrefixDsi) -> Result<ServedTables, PrefixDsiErr
         inherent_impls: Arc::new(inherent_impls),
         effect_defs: effect_defs.into(),
         effect_methods: effect_methods.into(),
+        externs: externs.into(),
     })
 }

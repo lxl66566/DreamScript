@@ -6,7 +6,7 @@ priority: 3
 type: task
 tags: [performance, plumbing]
 created_at: 2026-12-04T09:57:28.348873797Z
-updated_at: 2026-12-04T10:48:17.593837147Z
+updated_at: 2026-12-04T10:50:22.8838851Z
 done_at: 2026-12-04T10:48:17.593837147Z
 ---
 `ds --version` answers the crate version alone (`ds 0.1.0`), so neither bench harness can tell which commit the binary under test was built from. A `DS_BIN` from another worktree or commit, or a `target/release/ds` left over from a pre-edit build, measures the wrong program: the delta against a committed table is phantom, and the same class is already recorded for the corpus byte-diff base binary ("rebuild it from the worktree's own HEAD, since a shared-cache binary from another commit shows phantom diffs").
@@ -26,3 +26,4 @@ Every harness now records the subject of its rows and refuses a build that canno
 - `benchmarks/selftest.sh` pins the four verdicts over stand-ins fixed to `touch -t 200001010000`.
 
 The stamp itself is still missing: `ds --version` answers the crate version alone, so the probe is an mtime heuristic and does not tell a cache-restored build from a foreign one. That half lives in `crates/ds-cli` and is carded as `ds-version-build-stamp`.
+Landed at 60bf9042.
