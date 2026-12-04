@@ -13,10 +13,12 @@
 //! used, the one name that resolves manifest-free — the reserved `@std`
 //! package at the toolchain's own version and content — pins into a
 //! generated ds.pkg, and the ordinary save reads it back, compiles, and
-//! installs. The pin needs the whole-package link the declaring graph
-//! serves; a member-selector import pins nothing (the merged reading's
-//! spelling). Any other import resolves nowhere manifest-free, so the
-//! generation refuses loudly and writes nothing.
+//! installs. A member-selector import of that package (`@std/<module>`)
+//! pins nothing: the declaration takes the shrunk-core reading only when
+//! the dep row is there, and a listed row would demand an import for
+//! every migrated name a merged-reading script reaches bare. Any other
+//! import resolves nowhere manifest-free, so the generation refuses
+//! loudly and writes nothing.
 
 use std::{
     collections::BTreeMap,
@@ -51,9 +53,12 @@ pub struct SaveArgs {
 /// refuses, a package the save-time compile or its own resolution
 /// refuses, and a store the platform will not write.
 pub fn save(args: &SaveArgs) -> Result<()> {
-    let manifest_path = args.dir.join(MANIFEST_FILE);
+    // The root resolves once: a lexically spelled `.` or `..` names no
+    // directory, and a generated manifest takes the directory's own name.
+    let dir = ds_pkg::canonicalize_bare(&args.dir);
+    let manifest_path = dir.join(MANIFEST_FILE);
     if !manifest_path.is_file() {
-        generate_manifest(&args.dir, &manifest_path)?;
+        generate_manifest(&dir, &manifest_path)?;
     }
     let manifest = package::read_manifest(&manifest_path)?;
     if manifest.name == ds_stdlib::STD_PACKAGE_NAME {
@@ -63,7 +68,7 @@ pub fn save(args: &SaveArgs) -> Result<()> {
             ds_stdlib::STD_PACKAGE_NAME
         );
     }
-    let sources = collect_members(&args.dir)?;
+    let sources = collect_members(&dir)?;
     let texts = member_texts(&sources)?;
     let bundle = Package::new(&manifest, sources).map_err(|error| anyhow!("{error}"))?;
     let Some(root) = ds_pkg::store::cache_root() else {
@@ -80,7 +85,7 @@ pub fn save(args: &SaveArgs) -> Result<()> {
     let hash = bundle
         .content_hash()
         .map_err(|error| anyhow!("the bundle does not frame: {error}"))?;
-    package::compile_for_save(&args.dir, &manifest.name, &texts, hash)
+    package::compile_for_save(&dir, &manifest.name, &texts, hash)
         .context("ds save refuses to install a package a consumer's link compile would refuse")?;
     let store = Store::open(&root);
     let identity = store.install(&bundle).map_err(|error| anyhow!("{error}"))?;
@@ -96,23 +101,23 @@ pub fn save(args: &SaveArgs) -> Result<()> {
 /// live under), the imports they record name the deps the package used,
 /// and the resolvable one pins into a generated ds.pkg — the reserved
 /// `@std` package at the toolchain's own version and bundle content,
-/// the pin the resolution validates the default install against. Only a
-/// whole-package link pins: a declaring graph serves the reserved
-/// package through `import @std (...)` alone, while the member-selector
-/// spelling (`import @std/io`) is the merged reading's — a dep row
-/// turns that import into a linked member no bundle carries, and the
-/// save gate would refuse the package this generation just wrote. A
-/// self-named import stays local (the link validation's own rule); any
-/// other name refuses, nothing written — a manifest pinning an
-/// unresolvable import would install a package no consumer links.
+/// the pin the resolution validates the default install against. A
+/// whole-package spelling pins it; a member-selector spelling
+/// (`import @std/io`) pins nothing on its own, since the row is what
+/// switches a compile to the shrunk core, where every migrated name
+/// needs its own import — the selector binds beside a row another
+/// member's whole-package import writes, and a tree carrying both
+/// spellings saves that way. A self-named import stays local (the link
+/// validation's own rule); any other name refuses, nothing written — a
+/// manifest pinning an unresolvable import would install a package no
+/// consumer links.
 ///
 /// # Errors
 ///
 /// A root with no .ds source, a member outside UTF-8 or the
 /// package-member grammar, a directory whose name no manifest can
-/// carry, both reserved-package spellings in one member set (one
-/// reading per package), and a manifest already at the path (a
-/// concurrent writer's race; the ordinary path refuses the same way).
+/// carry, and a manifest already at the path (a concurrent writer's
+/// race; the ordinary path refuses the same way).
 fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
     let mut manifest = scaffold::scaffold_manifest(dir)?;
     let texts = member_texts(&collect_members(dir)?)?;
@@ -141,7 +146,6 @@ fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
         }
     }
     let mut pins_std = false;
-    let mut selects_std = false;
     for (name, whole) in used {
         if name == manifest.name {
             continue;
@@ -153,20 +157,7 @@ fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
                  install prints the pin), or `ds link <dir>` for a local package"
             );
         }
-        if whole {
-            pins_std = true;
-        } else {
-            selects_std = true;
-        }
-    }
-    if pins_std && selects_std {
-        bail!(
-            "the members spell the reserved package both ways: `import {} (...)` links the whole \
-             package, while `import {}/<member>` selects a member of the merged reading a \
-             declaring graph cannot serve; keep one spelling",
-            ds_stdlib::STD_PACKAGE_NAME,
-            ds_stdlib::STD_PACKAGE_NAME
-        );
+        pins_std |= whole;
     }
     let mut deps = BTreeMap::new();
     if pins_std {

@@ -29,10 +29,13 @@ const ALIASED: &str = "pub fn z() -> int {\n4\n}\n";
 /// The fixture manifest.
 const MANIFEST: &str = "name = \"@walk\"\nversion = \"1.0.0\"\n";
 
-/// Writes one package tree: the manifest plus its sources.
-fn write_pkg(dir: &Path, manifest: &str, sources: &[(&str, &str)]) {
+/// Writes one package tree: the manifest when one is given, then its
+/// sources.
+fn write_pkg(dir: &Path, manifest: Option<&str>, sources: &[(&str, &str)]) {
     fs::create_dir_all(dir).expect("the package dir creates");
-    fs::write(dir.join("ds.pkg"), manifest).expect("the manifest writes");
+    if let Some(manifest) = manifest {
+        fs::write(dir.join("ds.pkg"), manifest).expect("the manifest writes");
+    }
     for (path, text) in sources {
         fs::write(dir.join(path), text).expect("the member writes");
     }
@@ -65,10 +68,33 @@ fn ds(args: &[&str]) -> (bool, String, String) {
     )
 }
 
+/// Runs the built binary from one working directory against the shared
+/// test store and flattens the outcome.
+fn ds_in(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", test_cache())
+        .env_remove("DS_REGISTRY")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("the ds binary runs");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
 /// The canonical bundle identity a member set frames to: the same bytes
 /// `ds save` writes, computed without the walk.
 fn bundle_identity(sources: &[(&str, &str)]) -> Hash128 {
-    let manifest = Manifest::parse(MANIFEST, FileId::new(0)).expect("fixture manifest parses");
+    bundle_identity_of(MANIFEST, sources)
+}
+
+/// The canonical bundle identity a member set frames to under one
+/// manifest text.
+fn bundle_identity_of(manifest: &str, sources: &[(&str, &str)]) -> Hash128 {
+    let manifest = Manifest::parse(manifest, FileId::new(0)).expect("fixture manifest parses");
     let bundle = Package::new(
         &manifest,
         sources
@@ -136,7 +162,7 @@ fn remove_link(link: &Path) {
 fn a_link_free_tree_saves_its_canonical_identity() {
     let work = temp_dir("plain");
     let pkg = work.join("pkg");
-    write_pkg(&pkg, MANIFEST, &[("a.ds", MEMBER)]);
+    write_pkg(&pkg, Some(MANIFEST), &[("a.ds", MEMBER)]);
 
     let (ok, out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
     assert!(ok, "the link-free save exits 0 (stderr: {err})");
@@ -157,7 +183,7 @@ fn a_link_free_tree_saves_its_canonical_identity() {
 fn a_directory_link_never_moves_the_member_set() {
     let work = temp_dir("dir-link");
     let pkg = work.join("pkg");
-    write_pkg(&pkg, MANIFEST, &[("a.ds", MEMBER)]);
+    write_pkg(&pkg, Some(MANIFEST), &[("a.ds", MEMBER)]);
     let identity = format!("blake3:{}", bundle_identity(&[("a.ds", MEMBER)]));
     let outside = work.join("outside");
     fs::create_dir_all(&outside).expect("the outside dir creates");
@@ -196,7 +222,7 @@ fn a_directory_link_never_moves_the_member_set() {
 fn a_ds_link_bundles_only_inside_the_root() {
     let work = temp_dir("file-link");
     let pkg = work.join("pkg");
-    write_pkg(&pkg, MANIFEST, &[("a.ds", MEMBER)]);
+    write_pkg(&pkg, Some(MANIFEST), &[("a.ds", MEMBER)]);
     fs::write(pkg.join("linked.txt"), ALIASED).expect("the aliased target writes");
     let outside = work.join("outside");
     fs::create_dir_all(&outside).expect("the outside dir creates");
@@ -239,7 +265,7 @@ fn a_ds_link_bundles_only_inside_the_root() {
 fn a_spoofed_ambient_trait_declaration_refuses_at_save() {
     let work = temp_dir("spoof");
     let pkg = work.join("pkg");
-    write_pkg(&pkg, MANIFEST, &[(
+    write_pkg(&pkg, Some(MANIFEST), &[(
         "a.ds",
         "trait show {\n  fn show(self) -> string\n}\n",
     )]);
@@ -272,13 +298,14 @@ fn a_spoofed_ambient_trait_declaration_refuses_at_save() {
 /// A clean save compiles and stays byte-identical: the same tree saves
 /// twice under the canonical framing's identity, the gate adding no
 /// bytes of its own and the install answering the same content address
-/// both times.
+/// both times — the installed file's own bytes being what that address
+/// hashes.
 #[test]
 fn a_clean_save_compiles_and_stays_byte_identical() {
     let work = temp_dir("clean");
     let pkg = work.join("pkg");
     let member = "pub fn shout(s: string) -> string {\n  s\n}\n";
-    write_pkg(&pkg, MANIFEST, &[("a.ds", member)]);
+    write_pkg(&pkg, Some(MANIFEST), &[("a.ds", member)]);
     let identity = format!("blake3:{}", bundle_identity(&[("a.ds", member)]));
 
     let (ok, out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
@@ -296,6 +323,29 @@ fn a_clean_save_compiles_and_stays_byte_identical() {
         "the second save answers the same content address"
     );
 
+    let installed = test_cache().join(ds_pkg::SEGMENT).join(format!(
+        "{}.pkg",
+        identity
+            .strip_prefix("blake3:")
+            .expect("the token names its domain")
+    ));
+    let bytes = fs::read(&installed).expect("the install wrote the bundle below its identity");
+    assert_eq!(
+        format!("blake3:{}", ds_pkg::bundle_content_hash(&bytes)),
+        identity,
+        "the installed bytes are the identity the save reported"
+    );
+    let decoded = Package::from_bytes(&bytes).expect("the installed bytes decode canonically");
+    assert_eq!(
+        decoded
+            .members()
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+            .collect::<Vec<_>>(),
+        vec![("a.ds", member.as_bytes()), ("ds.pkg", MANIFEST.as_bytes())],
+        "the installed members are the walked tree's sources beside the manifest"
+    );
+
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
@@ -308,7 +358,7 @@ fn a_producer_compiles_over_its_saved_dep_at_save() {
     let work = temp_dir("dep");
     let dep = work.join("dep");
     let dep_manifest = "name = \"@dep\"\nversion = \"1.0.0\"\n";
-    write_pkg(&dep, dep_manifest, &[(
+    write_pkg(&dep, Some(dep_manifest), &[(
         "d.ds",
         "pub fn f() -> int {\n7\n}\n",
     )]);
@@ -322,7 +372,7 @@ fn a_producer_compiles_over_its_saved_dep_at_save() {
         saved_hash(&dep_out)
     );
     let member = "import @dep/d (f)\n\npub fn g() -> int {\n  f()\n}\n";
-    write_pkg(&pkg, &manifest, &[("p.ds", member)]);
+    write_pkg(&pkg, Some(manifest.as_str()), &[("p.ds", member)]);
 
     let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
     assert!(
@@ -345,7 +395,7 @@ fn an_unresolved_dep_refuses_at_save() {
         "@ghost = { ver = \"0.9.0\", hash = \"blake3:",
         "00000000000000000000000000000000\" }\n",
     );
-    write_pkg(&pkg, manifest, &[("a.ds", MEMBER)]);
+    write_pkg(&pkg, Some(manifest), &[("a.ds", MEMBER)]);
 
     let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
     assert!(!ok, "the unresolved dep refuses the save (stderr: {err})");
@@ -363,7 +413,7 @@ fn an_unresolved_dep_refuses_at_save() {
 fn a_non_utf8_member_refuses_at_save() {
     let work = temp_dir("non-utf8");
     let pkg = work.join("pkg");
-    write_pkg(&pkg, MANIFEST, &[("a.ds", MEMBER)]);
+    write_pkg(&pkg, Some(MANIFEST), &[("a.ds", MEMBER)]);
     fs::write(pkg.join("b.ds"), [0xff, 0xfe, 0x00]).expect("the raw member writes");
 
     let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
@@ -371,6 +421,110 @@ fn a_non_utf8_member_refuses_at_save() {
     assert!(
         err.contains("`b.ds`") && err.contains("UTF-8"),
         "the refusal names the member (stderr: {err})"
+    );
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A manifest-free root spelled `.` freezes: the walk resolves the
+/// spelling to the directory it names, so the generated manifest takes
+/// that directory's name and the frozen package runs from its written
+/// files.
+#[test]
+fn a_dot_spelled_manifest_free_root_saves_and_runs() {
+    let work = temp_dir("dot");
+    let pkg = work.join("pkg");
+    let member = "fn main() -> () {\n  println(\"dot\")\n}\n";
+    write_pkg(&pkg, None, &[("main.ds", member)]);
+
+    let (ok, out, err) = ds_in(&pkg, &["save", "."]);
+    assert!(ok, "the dot-spelled save exits 0 (stderr: {err})");
+    let generated = fs::read_to_string(pkg.join("ds.pkg")).expect("the manifest generates");
+    assert_eq!(
+        generated, "name = \"pkg\"\nversion = \"0.1.0\"\n",
+        "the generated manifest names the directory the spelling resolves to"
+    );
+    assert_eq!(
+        saved_hash(&out),
+        format!(
+            "blake3:{}",
+            bundle_identity_of(&generated, &[("main.ds", member)])
+        ),
+        "the install frames the canonical bundle of the walked tree"
+    );
+    let (ok, out, err) = ds_in(&pkg, &["run", "main.ds"]);
+    assert!(ok, "the frozen package runs (stderr: {err})");
+    assert_eq!(out, "dot\n", "the entry's output is the frozen tree's");
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// One tree may spell the reserved package both ways: a whole-package
+/// link pins it, and the member selector beside it binds at the
+/// declaring root the generated manifest makes of the tree.
+#[test]
+fn both_reserved_package_spellings_save_and_run() {
+    let work = temp_dir("both-std");
+    let pkg = work.join("pkg");
+    let member = concat!(
+        "import @std (println)\n",
+        "import @std/io (file_exists)\n",
+        "\n",
+        "fn main() -> () {\n",
+        "  println(\"both\")\n",
+        "  const _ = file_exists(\".\")\n",
+        "}\n",
+    );
+    write_pkg(&pkg, None, &[("main.ds", member)]);
+
+    let (ok, out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the both-spellings save exits 0 (stderr: {err})");
+    let generated = fs::read_to_string(pkg.join("ds.pkg")).expect("the manifest generates");
+    assert!(
+        generated.contains(&format!(
+            "@std = {{ ver = \"{}\"",
+            ds_stdlib::STD_PACKAGE_VERSION
+        )),
+        "the whole-package link pins the reserved dep (generated: {generated})"
+    );
+    assert_eq!(
+        saved_hash(&out),
+        format!(
+            "blake3:{}",
+            bundle_identity_of(&generated, &[("main.ds", member)])
+        ),
+        "the install frames the generated manifest"
+    );
+    let (ok, out, err) = ds_in(&pkg, &["run", "main.ds"]);
+    assert!(ok, "the saved tree runs (stderr: {err})");
+    assert_eq!(out, "both\n", "both spellings bind in the frozen package");
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A member path no bundle can carry refuses the freeze: the member
+/// grammar is `/`-separated printable ASCII, so a platform-legal file
+/// name outside it names the offender instead of framing a bundle no
+/// consumer reads back.
+#[test]
+fn a_member_path_outside_the_bundle_grammar_refuses_at_save() {
+    let work = temp_dir("odd-path");
+    let pkg = work.join("pkg");
+    write_pkg(&pkg, Some(MANIFEST), &[("a.ds", MEMBER)]);
+    fs::write(pkg.join("\u{e9}.ds"), MEMBER).expect("the non-ASCII member writes");
+
+    let (ok, out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(
+        !ok,
+        "the unframeable member refuses the save (stderr: {err})"
+    );
+    assert!(
+        err.contains("\u{e9}.ds") && err.contains("outside the grammar"),
+        "the refusal names the member path (stderr: {err})"
+    );
+    assert!(
+        !out.contains("saved"),
+        "a refused save installs nothing (stdout: {out})"
     );
 
     fs::remove_dir_all(&work).expect("the temp tree removes");

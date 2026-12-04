@@ -103,3 +103,28 @@ fn a_driver_decode_list_refusal_names_the_driver() {
         "the refusal names the toml family: {diags:?}"
     );
 }
+
+/// The `==` refusal labels its own argument, like every sibling name
+/// refusal: `#[derive(show, ==)]` points at the `==` inside the list,
+/// never at the whole attribute.
+#[test]
+fn the_eq_refusal_labels_the_argument() {
+    let source = concat!("tag int\n", "#[derive(show, ==)] struct point { x: int }\n");
+    let mut files = Files::new();
+    let id = files.add_source("m.ds", source);
+    let ast = parse(&files, id).expect("parses");
+    let (_asts, diags) = expand_derives(std::slice::from_ref(&ast));
+    let refusal = diags
+        .iter()
+        .find(|d| d.code.as_str() == "DS2027")
+        .unwrap_or_else(|| panic!("`==` refuses: {diags:?}"));
+    let start = u32::try_from(source.find("==").expect("the argument occurs")).expect("fits u32");
+    assert_eq!(
+        refusal
+            .labels
+            .first()
+            .map(|label| (label.span.start, label.span.end)),
+        Some((start, start + 2)),
+        "the primary label covers the `==` argument alone"
+    );
+}

@@ -66,10 +66,11 @@ const HASH_MIX: &str = "1099511628211";
 /// every other part derives through a `show` dispatch.
 const PRINTABLE: &[&str] = &["int", "float", "bool", "char", "string"];
 
-/// Expands every derive attribute in the package: consumed attributes
-/// are stripped and their impls appended beside the attributed item,
-/// refused names keep the attribute and contribute a diagnostic. Files
-/// without derive attributes come back byte-identical (a plain copy).
+/// Expands every derive attribute in the package: fully spent attributes
+/// are stripped and their impls appended beside the attributed item, an
+/// attribute keeping only the arguments that refused contributes a
+/// diagnostic each. Files without derive attributes come back
+/// byte-identical (a plain copy).
 /// `asts` may hold shared trees (`Borrow<Ast>`): the query layer
 /// expands its parse memos, copying once per tree.
 #[must_use]
@@ -160,12 +161,9 @@ fn expand_tree_in_place(ast: &mut Ast, linear: &[String], diags: &mut Vec<Diagno
         // in the block is never shifted past the walk.
         let mut rebuilt = Vec::with_capacity(block.items.len());
         for item in block.items.drain(..) {
-            let (extra, strip) = expand_item(&item, &unions, linear, diags);
+            let (extra, attrs) = expand_item(&item, &unions, linear, diags);
             let mut item = item;
-            if strip {
-                item.attrs.retain(|a| a.name.name != "derive");
-            }
-            item.attrs.retain(|a| a.name.name != "default");
+            item.attrs = attrs;
             rebuilt.push(item);
             rebuilt.extend(extra);
         }
@@ -207,37 +205,40 @@ fn linear_heads(asts: &[&Ast]) -> Vec<String> {
 }
 
 /// Expands one item's derive attributes. Returns the synthesized impl
-/// items to insert after it and whether every derive argument was
-/// consumed (the attribute is then stripped).
+/// items to insert after it and the attributes the item keeps: a spent
+/// derive attribute is consumed whole, one keeping a refused argument
+/// keeps exactly those, so expanding an expanded tree synthesizes
+/// nothing.
 fn expand_item(
     item: &Item,
     unions: &UnionDefaults,
     linear: &[String],
     diags: &mut Vec<Diagnostic>,
-) -> (Vec<Item>, bool) {
+) -> (Vec<Item>, Vec<Attribute>) {
     let mut extra = Vec::new();
-    let mut consumed = 0;
-    let mut derive_attrs = 0;
     // One mint per attributed item, shared by every family expanding
     // it: two families minting from scratch would hand the same byte
     // range's spans to two different name uses, and the member fn
     // declarations mint here too, so two families' fns never share one
     // span.
     let mut mint = Mint::new(item);
+    let mut attrs = Vec::with_capacity(item.attrs.len());
     for attr in &item.attrs {
+        // The annotation belongs to an enum case: the item-level
+        // spelling refuses and never stays on the tree.
         if attr.name.name == "default" {
             diags.push(misplaced_default(attr));
             continue;
         }
         if attr.name.name != "derive" {
+            attrs.push(attr.clone());
             continue;
         }
-        derive_attrs += 1;
-        let mut attr_consumed = true;
+        let mut refused: Vec<Path> = Vec::new();
         for arg in &attr.args {
             let Some(name) = single_segment(arg) else {
                 diags.push(unknown(arg.span, &arg.text()));
-                attr_consumed = false;
+                refused.push(arg.clone());
                 continue;
             };
             // The serialization driver pair routes by the driver name:
@@ -252,50 +253,49 @@ fn expand_item(
             // declaration, never an engine-side registry.
             if let Some(driver) = name.strip_prefix("to_").filter(|d| !d.is_empty()) {
                 let items = driver_encode(item, attr, &mut mint, linear, driver, diags);
-                attr_consumed &= !items.is_empty();
+                if items.is_empty() {
+                    refused.push(arg.clone());
+                }
                 extra.extend(items);
             } else if let Some(driver) = name.strip_prefix("from_").filter(|d| !d.is_empty()) {
                 let items = driver_decode(item, attr, &mut mint, linear, driver, diags);
-                attr_consumed &= !items.is_empty();
+                if items.is_empty() {
+                    refused.push(arg.clone());
+                }
                 extra.extend(items);
             } else {
-                match name {
+                let synthesized = match name {
                     "==" => {
-                        diags.push(eq_refused(attr.span));
-                        attr_consumed = false;
+                        diags.push(eq_refused(arg.span));
+                        None
                     },
-                    "show" => match show_impl(item, attr, &mut mint, linear, diags) {
-                        Some(impl_item) => extra.push(impl_item),
-                        None => attr_consumed = false,
-                    },
-                    "ord" => match ord_impl(item, attr, &mut mint, linear, diags) {
-                        Some(impl_item) => extra.push(impl_item),
-                        None => attr_consumed = false,
-                    },
-                    "hash" => match hash_impl(item, attr, &mut mint, linear, diags) {
-                        Some(impl_item) => extra.push(impl_item),
-                        None => attr_consumed = false,
-                    },
-                    "clone" => match clone_impl(item, attr, &mut mint, linear, diags) {
-                        Some(impl_item) => extra.push(impl_item),
-                        None => attr_consumed = false,
-                    },
-                    "default" => match default_impl(item, attr, &mut mint, unions, linear, diags) {
-                        Some(impl_item) => extra.push(impl_item),
-                        None => attr_consumed = false,
-                    },
+                    "show" => show_impl(item, attr, &mut mint, linear, diags),
+                    "ord" => ord_impl(item, attr, &mut mint, linear, diags),
+                    "hash" => hash_impl(item, attr, &mut mint, linear, diags),
+                    "clone" => clone_impl(item, attr, &mut mint, linear, diags),
+                    "default" => default_impl(item, attr, &mut mint, unions, linear, diags),
                     _ => {
                         diags.push(unknown(arg.span, name));
-                        attr_consumed = false;
+                        None
                     },
+                };
+                match synthesized {
+                    Some(impl_item) => extra.push(impl_item),
+                    None => refused.push(arg.clone()),
                 }
             }
         }
-        if attr_consumed {
-            consumed += 1;
+        // An attribute keeps exactly the arguments that refused: a spent
+        // argument never expands twice over one tree.
+        if !refused.is_empty() {
+            attrs.push(Attribute {
+                span: attr.span,
+                name: attr.name.clone(),
+                args: refused,
+            });
         }
     }
-    (extra, consumed == derive_attrs && derive_attrs > 0)
+    (extra, attrs)
 }
 
 /// The derive name: a single-segment path argument.
