@@ -179,6 +179,7 @@ pub fn comptime_module() -> Vec<NativeFunction> {
             name: row.name,
             params: row.params,
             variadic: row.variadic,
+            refused: None,
             result_words: row.shape.result_words(),
             control: None,
             channel: None,
@@ -191,21 +192,40 @@ pub fn comptime_module() -> Vec<NativeFunction> {
         .collect()
 }
 
-/// The builtin core's table as the comptime fence serves it: the
-/// runtime table with the world-touching builtin rows dropped, so the
-/// slice's own load refuses a call to one exactly the platform
-/// natives' unserved ops — the fence's world refusal, as a compile
-/// error. The fenced rows run from the timer race's `timeout` through
-/// the channel deadlines' `chan_send_deadline`/`chan_recv_deadline`
-/// twins: each parks the calling fiber against the clock, a world
-/// touch no fenced run may make. The dropped rows sit at the table's
-/// tail, so the remaining indices keep their pinned ids.
+/// The builtin core's table as the comptime fence serves it: every row at
+/// its pinned index, with the world-touching rows marked refused — the
+/// timer race's `timeout` and the channel deadlines'
+/// `chan_send_deadline`/`chan_recv_deadline` twins each park the calling
+/// fiber against the clock, a world touch no fenced run may make. A
+/// marked row refuses at the slice's own load exactly like the platform
+/// natives' unserved ops, so the fence's world refusal stays a compile
+/// error; marking rather than truncating keeps the ids of every row
+/// appended after them.
 #[must_use]
 pub fn fenced_builtin_module() -> Vec<NativeFunction> {
     let mut table = crate::native::builtin_module();
-    table.truncate(crate::native::BUILTIN_TIMEOUT as usize);
+    for (index, reason) in REFUSED_BUILTIN_ROWS {
+        table[index as usize].refused = Some(reason);
+    }
     table
 }
+
+/// The builtin rows the fence refuses, with the reason its refusal names:
+/// the clock-parking rows, the only world surface the builtin core serves.
+const REFUSED_BUILTIN_ROWS: [(u32, &str); 3] = [
+    (
+        crate::native::BUILTIN_TIMEOUT,
+        "the call parks the calling fiber against the clock",
+    ),
+    (
+        crate::native::BUILTIN_CHAN_SEND_DEADLINE,
+        "the call parks the calling fiber against the clock",
+    ),
+    (
+        crate::native::BUILTIN_CHAN_RECV_DEADLINE,
+        "the call parks the calling fiber against the clock",
+    ),
+];
 
 #[cfg(test)]
 mod tests {

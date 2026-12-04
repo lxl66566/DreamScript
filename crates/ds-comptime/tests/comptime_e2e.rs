@@ -1102,9 +1102,27 @@ fn a_large_terminating_computation_passes_the_budget() {
 }
 
 #[test]
+fn a_pure_builtin_row_past_the_clock_rows_serves_inside_the_fence() {
+    // the fenced table marks the clock rows refused in place, so the rows
+    // appended after them keep serving: the list membership read answers
+    // at comptime
+    let out = output_of(&source(concat!(
+        "extern fn list_contains[t] (xs: list[t], x: t) -> bool\n",
+        "fn present(comptime t: type) -> bool {\n",
+        "  const xs = [1, 2]\n",
+        "  list_contains(xs, 2)\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${present(int)}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "true\n");
+}
+
+#[test]
 fn the_timer_race_refuses_at_the_fence() {
-    // a world-touching builtin core row: the fenced VM's builtin table
-    // drops it, so the slice's own load refuses the call as a compile
+    // a world-touching builtin core row: the fenced table marks it refused
+    // in place, so the slice's own load refuses the call as a compile
     // error exactly the platform natives' unserved ops
     let rendered = evaluate_refused(
         "timer_fence",
@@ -1128,8 +1146,8 @@ fn the_timer_race_refuses_at_the_fence() {
 
 #[test]
 fn the_channel_deadline_twins_refuse_at_the_fence() {
-    // the deadline twins ride the same dropped tail: the fenced table
-    // ends at the timer race's predecessor row, so a channel deadline
+    // the deadline twins ride the same refusal: the fenced table marks
+    // every clock-parking row refused in place, so a channel deadline
     // call refuses with the same world refusal naming its own row
     let rendered = evaluate_refused(
         "chan_deadline_fence",

@@ -21,12 +21,13 @@
 //! the i64-to-f64 conversion, the checked i64 arithmetic with its trap
 //! edges (add/sub/mul overflow, divide and remainder over zero and
 //! `MIN / -1`, the shifts past the bit width) and the f64-to-i64
-//! conversion's range trap, branches, the one-word return, and plain
+//! conversion's range trap, branches, the one-word return, the tag
+//! discriminant word's construction and its two tests, and plain
 //! intra-module calls whose callee compiled: a caller reaches the callee's
 //! page through the pasted call stencil, its staged arguments riding the
 //! caller's own scratch array. A call whose callee refused, a module whose
 //! plain calls form a cycle, native and generic callees, callable words,
-//! strings, tags, heap words, placed RC counts, and the error mark refuse:
+//! strings, heap words, placed RC counts, and the error mark refuse:
 //! the function stays interpreted, its entry descriptor never flips, and
 //! the refusal is invisible except as speed. Frame slots hold i64, f64,
 //! bool, or tag words only — any other slot kind refuses the whole
@@ -790,6 +791,19 @@ impl Emitter<'_> {
                     self.paste_slots(id, &[dst, lhs, rhs]);
                 }
             },
+            Ins::TagNew { dst, tag } => {
+                self.paste_imm(TAG_NEW, self.scratch_of[dst.0 as usize], u64::from(tag));
+            },
+            Ins::TagTest { dst, src, tag } | Ins::TagTestNot { dst, src, tag } => {
+                let id =
+                    if matches!(ins, Ins::TagTestNot { .. }) { TAG_TEST_NOT } else { TAG_TEST };
+                let (dst, src) = (
+                    self.scratch_of[dst.0 as usize],
+                    self.scratch_of[src.0 as usize],
+                );
+                let start = self.paste_simple(id);
+                self.fill(id, start, &[dst, src], &[u64::from(tag)]);
+            },
             Ins::Cvt { dst, op, src, pc } => {
                 let (dst, src) = (
                     self.scratch_of[dst.0 as usize],
@@ -868,9 +882,6 @@ impl Emitter<'_> {
             }
             | Ins::LoadStr { .. }
             | Ins::LoadFunc { .. }
-            | Ins::TagTest { .. }
-            | Ins::TagTestNot { .. }
-            | Ins::TagNew { .. }
             | Ins::CallSpan { .. }
             | Ins::CallGeneric { .. }
             | Ins::Rc(_)

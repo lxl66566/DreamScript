@@ -1262,6 +1262,77 @@ fn enum_construct_and_match_agrees() {
     );
 }
 
+/// The tag work pair the tier pair shares: `same` constructs a discriminant
+/// and pins both tests against it, `other` pins the not-taken arm. Both
+/// bodies are scalar worlds the writer covers end to end.
+fn tag_ops() -> Vec<FnFix> {
+    let probe = |name: &'static str, body: Vec<Uop>| {
+        fix(
+            name,
+            &[SlotType::Tag, SlotType::Bool, SlotType::Bool],
+            0,
+            0,
+            vec![],
+            body,
+        )
+    };
+    vec![
+        probe("same", vec![
+            Uop::Funcf { frame_slots: 3 },  // 0
+            Uop::TagNew { dst: 0, tag: 7 }, // 1: the some tag
+            Uop::TagTest {
+                dst: 1,
+                src: 0,
+                tag: 7,
+            }, // 2: true
+            Uop::TagTestNot {
+                dst: 2,
+                src: 0,
+                tag: 7,
+            }, // 3: false
+            Uop::EqBool {
+                dst: 1,
+                lhs: 1,
+                rhs: 2,
+            }, // 4: false
+            ret(1),                         // 5
+        ]),
+        probe("other", vec![
+            Uop::Funcf { frame_slots: 3 },  // 0
+            Uop::TagNew { dst: 0, tag: 7 }, // 1
+            Uop::TagTestNot {
+                dst: 1,
+                src: 0,
+                tag: 9,
+            }, // 2: true
+            ret(1),                         // 3
+        ]),
+    ]
+}
+
+/// The tag world's answers: the construction, both tests, and the
+/// same/different arms — tier 1 and the SSA reader agree.
+#[test]
+fn tag_construction_and_tests_agree() {
+    let defs = tag_ops();
+    assert_same(MODULE, &defs, "same", &[], Some(&[NWord::B(false)]), false);
+    assert_same(MODULE, &defs, "other", &[], Some(&[NWord::B(true)]), false);
+}
+
+/// The compiled page answers the tag world identically: the writer covers
+/// both bodies, so the descriptors flip behind the switch and every test
+/// rides its own stencil.
+#[test]
+fn tier_pair_tag_construction_and_tests_answer_identically() {
+    let defs = tag_ops();
+    assert_tier_pair(MODULE, &defs, "same", &[], Some(&[NWord::B(false)]), &[
+        "same", "other",
+    ]);
+    assert_tier_pair(MODULE, &defs, "other", &[], Some(&[NWord::B(true)]), &[
+        "same", "other",
+    ]);
+}
+
 #[test]
 fn struct_span_return_agrees() {
     let defs = vec![

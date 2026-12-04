@@ -355,6 +355,7 @@ pub fn platform_module(platform: &Platform) -> Vec<NativeFunction> {
                 name: row.name,
                 params: row.params,
                 variadic: false,
+                refused: None,
                 result_words: row.shape.result_words(),
                 control: None,
                 channel: None,

@@ -77,6 +77,13 @@ void s_load_zero(void) {
     slots[M(load_zero, DST)] = M(load_zero, IMM);
 }
 
+// Tag construction: the discriminant word of a tag+payload union. The
+// payload words are ordinary register definitions the following
+// instructions write, so the stencil reaches no heap and no fiber.
+void s_tag_new(void) {
+    slots[M(tag_new, DST)] = M(tag_new, IMM);
+}
+
 // Wrapping i64 arithmetic and the bitwise trio: signed overflow wraps
 // (the wrap build flag), no trap exists.
 void s_wrap_add(void) {
@@ -198,6 +205,16 @@ void s_eq_bool(void) {
 
 void s_neq_bool(void) {
     slots[M(neq_bool, DST)] = slots[M(neq_bool, LHS)] != slots[M(neq_bool, RHS)];
+}
+
+// The tag tests: the discriminant word against the case's own tag, the
+// 0/1 bool word answered. Scalar like the construction.
+void s_tag_test(void) {
+    slots[M(tag_test, DST)] = slots[M(tag_test, LHS)] == M(tag_test, IMM);
+}
+
+void s_tag_test_not(void) {
+    slots[M(tag_test_not, DST)] = slots[M(tag_test_not, LHS)] != M(tag_test_not, IMM);
 }
 
 // i64 to f64, the one total conversion.

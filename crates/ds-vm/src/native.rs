@@ -449,6 +449,11 @@ pub struct NativeFunction {
     /// (`list_push`'s element). The dispatcher's arity check relaxes to
     /// "at least", and the body owns the tail's contract.
     pub variadic: bool,
+    /// Why the fence refuses the row while keeping its index, or `None`
+    /// for a served row: the fenced builtin table keeps its world rows
+    /// positionally (the pinned ids stay stable) and marks them here, and
+    /// the loader refuses a marked row exactly like an absent one.
+    pub refused: Option<&'static str>,
     /// How many overlay words the result needs: 1 for a single word, 2 for
     /// a fallible native's tag+payload span or a checked read. The static
     /// floor, pre-checked at the call site against the caller's staging
@@ -550,6 +555,7 @@ fn reserved_entry(func: NativeFn) -> NativeFunction {
         name: "reserved",
         params: &[],
         variadic: false,
+        refused: None,
         result_words: 1,
         control: None,
         channel: None,

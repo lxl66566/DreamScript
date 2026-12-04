@@ -5,7 +5,7 @@ status: open
 priority: 1
 type: task
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-04T07:37:28.427302309Z
+updated_at: 2026-12-04T07:43:48.728994193Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -33,9 +33,17 @@ The H1.5 landing order's third step (the first x86-64 word-1 writer, 996d3dfa) r
 - `StackState::push_report_chain` pushes the frames where tier 1's pushes would land, each hop's frame size and body length from its own layout, all-or-nothing on the value-stack limit; `StackState::enter_report_tail` renames the *reused* frame's callinfo entry (not the last one, which a pushed hop owns) to the tail callee, grows the tail chain once, then pushes the hops above it.
 - Pins (crates/ds-jit/tests/differential.rs): the three-page chain leg compares the whole backtrace (plain entry), the three-page tail leg pins the reused frame's row plus the hop rows above it, and `the_report_degrades_to_the_caller_when_the_limit_refuses_it` pins the near-limit degradation (tier 1 refuses the callee's push, the compiled drive answers the caller's own call site). The former `tier_pair_chain_trap_keeps_the_innermost_position` elision leg is replaced by exact whole-backtrace equality.
 
+## Landed 2026-12-04 (tag construction and the tag tests, the string/tag remainder's reachable half)
+
+- The card's grouping was imprecise: the tag words need no fiber at all. `TagNew` writes the discriminant word and `TagTest`/`TagTestNot` compare it against the case's tag, all over the scratch array, so three straight-line stencils (`s_tag_new`, `s_tag_test`, `s_tag_test_not`) cover the whole tag face.
+- The tag tests are the first stencils whose immediate is a comparison operand rather than a load: the extraction finds it because the magic exceeds imm32, so gcc materializes it with `movabs` (a `mov r64, imm64` the hole carrier) before the `cmp`/`sete` pair. A smaller immediate would encode as an imm32 the extraction cannot name, which is why the magic width is load-bearing.
+- Pins: `tag_construction_and_tests_agree` (tier 1 against the SSA reader, both arms), `tier_pair_tag_construction_and_tests_answer_identically` (the switch-off drive and the flipped pages agree, the flip list pinned), and `a_tag_body_compiles_and_answers` (the writer's assembled tag body through the entry contract). The existing tier-pair degradation legs keep asserting the interpreted answer when a target ships no stencils.
+- The remainder's heap half is not a stencil gap: see the chained remainders below.
+
 ## Chained remainders, in headroom order
 
-- String/tag/heap words: the KSTR hole patches to the owning fiber's `intern_borrow` call (the H1.5 invariant), so LoadStr/TagNew/RC need a fiber-reachable patch source the page does not hold yet.
+- String and heap words: the KSTR hole patches to the owning fiber's `intern_borrow` call (the H1.5 invariant), so LoadStr needs a fiber-reachable patch source the page does not hold. This is a refs design, not a stencil: `LoadStr`'s dst is a Ref slot, which the writer's slot-kind gate refuses before the instruction, and `Ins::LoadStr` also drops the KSTR vs KSTR_BORROW claim fact the SSA reader never needed. Decision cards word1-fiber-route (the route and its contract) and word1-kstr-claim (the dropped claim fact) hold the options and the evidence; the writer keeps refusing until one is ruled.
+- The RC words share that barrier: their src is a counted slot, and over a slot kind the current gate admits tier 1's `read_ref` traps `SlotTypeMismatch`, which the six-word trap record's four kind codes cannot carry, while over a Ref/Raw slot the slot-kind gate refuses first. Covering them needs the same refs design, not a new stencil.
 - Native and generic callees from inside a page: a re-entry stub that constructs a tier-1 frame and bounces into the interpreter; also span-answer callees (CallSpan) and CALLS over a word no mint names.
 - Callable-word bodies: the mint (LoadFunc) refuses, so a CALLS body refuses before its call shape matters.
 - Tail-call frame reuse inside pages: CALLT lowers to the plain call, so a tail chain costs one native frame per hop; the page-level jump-with-restaged-args shape is a later optimization.

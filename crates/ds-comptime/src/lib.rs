@@ -516,17 +516,35 @@ fn slice_refusal(error: &ds_lower::LowerError, sites: &[ConstSite]) -> Diagnosti
     }
 }
 
-/// The world-touching builtin rows the fenced table drops: each parks
-/// the calling fiber against the clock — the timer race, the channel
-/// deadline twins. Answers the row's ambient name for the fence
-/// refusal, `None` for a row the fenced table serves.
-fn dropped_clock_row(index: u32) -> Option<&'static str> {
-    match index {
-        ds_vm::native::BUILTIN_TIMEOUT => Some("timeout"),
-        ds_vm::native::BUILTIN_CHAN_SEND_DEADLINE => Some("chan_send_deadline"),
-        ds_vm::native::BUILTIN_CHAN_RECV_DEADLINE => Some("chan_recv_deadline"),
-        _ => None,
-    }
+/// The world-touching builtin row the fenced table refuses at `index`: its
+/// ambient name and the reason the fence's marker carries, or `None` for
+/// a row the fence serves. The fenced table is the one source of which
+/// rows refuse — the tail truncation it replaces would drop every row
+/// appended past the clock rows with it.
+fn fenced_builtin_row(index: u32) -> Option<(&'static str, &'static str)> {
+    ds_vm::comptime::fenced_builtin_module()
+        .get(usize::try_from(index).ok()?)
+        .and_then(|row| row.refused.map(|reason| (row.name, reason)))
+}
+
+/// The exported const the load error names: the slice plans one body per
+/// const under its own name, and the error carries the name of the body
+/// whose pool holds the refused reference. A name the slice does not
+/// carry falls back to the first site — the load walks the slice's own
+/// bodies, so a miss is artifact drift, never a user's.
+fn named_site<'a>(sites: &'a [ConstSite], func: &str) -> &'a ConstSite {
+    sites
+        .iter()
+        .find(|site| site.name == func)
+        .unwrap_or(&sites[0])
+}
+
+/// The comptime function the load error names, by the same rule: its own
+/// span, or the first call site's when the name matches none.
+fn named_fn_span(fns: &[ComptimeFn], sites: &[CallSite], func: &str) -> Span {
+    fns.iter()
+        .find(|f| f.name == func)
+        .map_or(sites[0].span, |f| f.span)
 }
 
 /// One fence owner's voice: the wording and the spans the
@@ -534,7 +552,7 @@ fn dropped_clock_row(index: u32) -> Option<&'static str> {
 /// initializer and its binding, the comptime call naming the comptime
 /// function the load error reached and the first call site.
 enum FenceVoice<'a> {
-    /// The dep-side const: the first site's initializer primary, the
+    /// The dep-side const: the named site's initializer primary, its
     /// binding secondary.
     Const(&'a [ConstSite]),
     /// The comptime call: the named function's span primary (the first
@@ -549,7 +567,7 @@ impl FenceVoice<'_> {
     fn world_refusal(&self, func: &str, surface: &str) -> Diagnostic {
         match self {
             FenceVoice::Const(sites) => site_refusal(
-                &sites[0],
+                named_site(sites, func),
                 &format!(
                     "the initializer calls the world surface ({surface}); the evaluation fence \
                      refuses world-touching calls as compile errors"
@@ -562,35 +580,40 @@ impl FenceVoice<'_> {
                      fence refuses world-touching calls as compile errors"
                 ),
             )
-            .with_primary(
-                fns.iter()
-                    .find(|f| f.name == *func)
-                    .map_or(sites[0].span, |f| f.span),
-                "the comptime function",
-            )
+            .with_primary(named_fn_span(fns, sites, func), "the comptime function")
             .with_secondary(sites[0].span, "evaluated at this comptime call"),
         }
     }
 
-    /// The unresolved callee outside the dropped clock rows: the comptime
-    /// voice keeps its own arm; the const voice reads the callee as the
-    /// plain load error.
+    /// The unresolved callee outside the refused builtin rows: the comptime
+    /// voice keeps its own arm; the const voice names the const the load
+    /// error reached and reads the callee as the plain load error.
     fn unresolved_callee(&self, func: &str, module: &str, error: &LoadError) -> Diagnostic {
         match self {
-            FenceVoice::Const(_) => self.install_refusal(error),
-            FenceVoice::Comptime(fns, sites) => Diagnostic::error(
-                ErrorCode::ComptimeFenceRefusal,
-                format!(
-                    "the comptime function `{func}` calls `{module}`, which the comptime slice \
-                     does not carry; a comptime function may call the pure builtins, other \
-                     comptime functions, and the helpers the fence admits this round (a pure or \
-                     trap-only row)"
-                ),
-            )
-            .with_primary(
-                fns.first().map_or(sites[0].span, |f| f.span),
-                "the comptime function",
+            FenceVoice::Const(sites) => site_refusal(
+                named_site(sites, func),
+                &format!("the evaluation slice does not install: {error:?}"),
             ),
+            FenceVoice::Comptime(fns, sites) => {
+                let diagnostic = Diagnostic::error(
+                    ErrorCode::ComptimeFenceRefusal,
+                    format!(
+                        "the comptime function `{func}` calls `{module}`, which the comptime \
+                         slice does not carry; a comptime function may call the pure builtins, \
+                         other comptime functions, and the helpers the fence admits this round (a \
+                         pure or trap-only row)"
+                    ),
+                );
+                match fns.iter().find(|f| f.name == func) {
+                    Some(named) => diagnostic
+                        .with_primary(named.span, "the comptime function")
+                        .with_secondary(sites[0].span, "evaluated at this comptime call"),
+                    // a same-module index past the slice's own table: the
+                    // error's `func` names the body holding the pool, so a
+                    // miss here is artifact drift
+                    None => diagnostic.with_primary(sites[0].span, "the comptime call"),
+                }
+            },
         }
     }
 
@@ -620,20 +643,17 @@ fn fence_load_refusal(error: &LoadError, voice: &FenceVoice) -> Diagnostic {
         LoadError::UnprovidedPlatformOp {
             func, capability, ..
         } => voice.world_refusal(func, &format!("`{capability}`")),
-        // the world-touching builtin rows the fenced table drops: the
-        // call parks the calling fiber against the clock, the same
-        // world refusal the unserved platform ops take
+        // the world-touching builtin rows the fenced table refuses: each
+        // parks the calling fiber against the clock, the same world
+        // refusal the unserved platform ops take
         LoadError::UnresolvedCallee {
             func,
             module,
             index,
         } if *module == ds_vm::native::BUILTIN_MODULE
-            && let Some(row) = dropped_clock_row(*index) =>
+            && let Some((row, reason)) = fenced_builtin_row(*index) =>
         {
-            voice.world_refusal(
-                func,
-                &format!("`{row}`: the call parks the calling fiber against the clock"),
-            )
+            voice.world_refusal(func, &format!("`{row}`: {reason}"))
         },
         LoadError::UnresolvedCallee { func, module, .. } => {
             voice.unresolved_callee(func, module, error)
@@ -1614,9 +1634,13 @@ fn path_target<'r>(path: &Path, res: &'r ds_check::Resolutions) -> Option<&'r Re
 
 #[cfg(test)]
 mod tests {
-    use ds_check::{Effect, EffectRow};
+    use ds_check::{DefId, Effect, EffectRow};
+    use ds_diag::{ErrorCode, Files, Span};
+    use ds_vm::loader::LoadError;
 
-    use crate::admission::row_admits;
+    use crate::{
+        CallSite, ComptimeFn, ConstSite, FenceVoice, admission::row_admits, fence_load_refusal,
+    };
 
     /// The fence's row predicate: a pure row
     /// and a row of `trap` alone admit — the over-approximation the
@@ -1641,5 +1665,98 @@ mod tests {
         assert!(!row_admits(
             EffectRow::of(Effect::World) | EffectRow::of(Effect::Cancel)
         ));
+    }
+
+    /// The fenced builtin table refuses the clock rows alone and serves
+    /// every other row at its own index: a truncated table would also drop
+    /// the rows appended after the clock rows, so a pure builtin call in a
+    /// comptime body would refuse as an unresolved module.
+    #[test]
+    fn the_fenced_builtin_table_refuses_the_clock_rows_alone() {
+        let runtime = ds_vm::native::builtin_module();
+        let fenced = ds_vm::comptime::fenced_builtin_module();
+        assert_eq!(fenced.len(), runtime.len(), "every row keeps its index");
+        for (index, (row, served)) in fenced.iter().zip(&runtime).enumerate() {
+            assert_eq!(row.name, served.name, "row {index} keeps its name");
+            let refused = [
+                ds_vm::native::BUILTIN_TIMEOUT,
+                ds_vm::native::BUILTIN_CHAN_SEND_DEADLINE,
+                ds_vm::native::BUILTIN_CHAN_RECV_DEADLINE,
+            ]
+            .contains(&u32::try_from(index).expect("a row index fits u32"));
+            assert_eq!(
+                row.refused.is_some(),
+                refused,
+                "row {index} `{}` is refused exactly when it is a clock row",
+                row.name
+            );
+        }
+    }
+
+    /// One install refusal over a package of several owners points at the
+    /// owner the load error names — the body whose pool holds the refused
+    /// reference — with its call site as the secondary, never at the first
+    /// owner the slice happens to carry.
+    #[test]
+    fn an_install_refusal_points_at_the_owner_the_error_reached() {
+        let mut files = Files::new();
+        let file = files.add_source("m.ds", "fn first () -> () { } fn second () -> () { }");
+        let call = Span::new(file, 40, 41);
+        let fns = [
+            ComptimeFn {
+                def: DefId::from_raw(0),
+                name: "first".to_owned(),
+                span: Span::new(file, 3, 8),
+            },
+            ComptimeFn {
+                def: DefId::from_raw(1),
+                name: "second".to_owned(),
+                span: Span::new(file, 25, 31),
+            },
+        ];
+        let sites = [CallSite {
+            def: DefId::from_raw(1),
+            span: call,
+            args: Vec::new(),
+        }];
+        let error = LoadError::UnresolvedCallee {
+            func: "second".to_owned(),
+            module: "@std/io".to_owned(),
+            index: 0,
+        };
+        let diagnostic = fence_load_refusal(&error, &FenceVoice::Comptime(&fns, &sites));
+        assert_eq!(diagnostic.code.as_str(), "DS2033");
+        assert_eq!(
+            diagnostic.labels[0].span, fns[1].span,
+            "the reached function"
+        );
+        assert_eq!(diagnostic.labels[1].span, call, "its call site");
+
+        let consts = [
+            ConstSite {
+                def: DefId::from_raw(2),
+                name: "seed".to_owned(),
+                decl_span: Span::new(file, 50, 54),
+                span: Span::new(file, 57, 58),
+            },
+            ConstSite {
+                def: DefId::from_raw(3),
+                name: "step".to_owned(),
+                decl_span: Span::new(file, 60, 64),
+                span: Span::new(file, 67, 68),
+            },
+        ];
+        let error = LoadError::UnresolvedCallee {
+            func: "step".to_owned(),
+            module: "@std/io".to_owned(),
+            index: 0,
+        };
+        let diagnostic = fence_load_refusal(&error, &FenceVoice::Const(&consts));
+        assert_eq!(diagnostic.code, ErrorCode::LinkedConstEvalRefusal);
+        assert_eq!(
+            diagnostic.labels[0].span, consts[1].span,
+            "the reached const"
+        );
+        assert_eq!(diagnostic.labels[1].span, consts[1].decl_span);
     }
 }

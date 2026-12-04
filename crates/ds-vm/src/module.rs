@@ -1077,12 +1077,15 @@ impl ModuleRegistry {
     }
 
     /// Resolves a pool FuncRef against the native modules: the function
-    /// at `func`'s index, if the module is installed and the index is in
-    /// range.
+    /// at `func`'s index, if the module is installed, the index is in
+    /// range, and the row is not a fence-marked refusal (a marked row
+    /// keeps its index for the rows beside it and refuses exactly like an
+    /// absent one).
     #[must_use]
     pub fn resolve_native(&self, module: &str, func: u32) -> Option<&NativeFunction> {
         let fns = self.natives.get(module)?;
-        (usize::try_from(func).is_ok_and(|i| i < fns.len())).then(|| &fns[func as usize])
+        fns.get(usize::try_from(func).ok()?)
+            .filter(|row| row.refused.is_none())
     }
 
     /// The native module table a pool FuncRef addresses, if installed: the

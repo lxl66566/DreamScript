@@ -127,6 +127,14 @@ const STENCILS: &[StencilSpec] = &[
         ops: &["DST", "IMM"],
         checked: false,
     },
+    // Tag construction: the discriminant word is a scalar, so the stencil
+    // reaches no heap and no fiber.
+    StencilSpec {
+        name: "tag_new",
+        end: End::CutRet,
+        ops: &["DST", "IMM"],
+        checked: false,
+    },
     StencilSpec {
         name: "wrap_add",
         end: End::CutRet,
@@ -269,6 +277,19 @@ const STENCILS: &[StencilSpec] = &[
         name: "neq_bool",
         end: End::CutRet,
         ops: &["DST", "LHS", "RHS"],
+        checked: false,
+    },
+    // The tag tests: the discriminant word against the case's tag.
+    StencilSpec {
+        name: "tag_test",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "IMM"],
+        checked: false,
+    },
+    StencilSpec {
+        name: "tag_test_not",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "IMM"],
         checked: false,
     },
     StencilSpec {

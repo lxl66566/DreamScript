@@ -217,6 +217,80 @@ fn an_uncovered_form_refuses() {
     );
 }
 
+/// A tag body compiles: the construction writes the discriminant word and
+/// both tests answer the 0/1 bool over it, all scalar over the scratch
+/// array.
+#[test]
+fn a_tag_body_compiles_and_answers() {
+    if !stencils() {
+        return;
+    }
+    let record = || {
+        let probe = |name: &str, body: Vec<Uop>| {
+            Function::new(
+                name,
+                FrameLayout::new(vec![SlotType::Tag, SlotType::Bool, SlotType::Bool], 0, 0)
+                    .expect("fixture layout"),
+                vec![],
+                body,
+            )
+            .expect("fixture function")
+        };
+        Module::new("w1tag", TargetClass::Bytecode, Hash128::ZERO)
+            .with_function(probe("same", vec![
+                Uop::Funcf { frame_slots: 3 },
+                Uop::TagNew { dst: 0, tag: 7 },
+                Uop::TagTest {
+                    dst: 1,
+                    src: 0,
+                    tag: 7,
+                },
+                Uop::TagTestNot {
+                    dst: 2,
+                    src: 0,
+                    tag: 7,
+                },
+                Uop::EqBool {
+                    dst: 1,
+                    lhs: 1,
+                    rhs: 2,
+                },
+                Uop::Ret { src: 1 },
+            ]))
+            .with_function(probe("other", vec![
+                Uop::Funcf { frame_slots: 3 },
+                Uop::TagNew { dst: 0, tag: 7 },
+                Uop::TagTestNot {
+                    dst: 1,
+                    src: 0,
+                    tag: 9,
+                },
+                Uop::Ret { src: 1 },
+            ]))
+    };
+    let lowered = lower(&record()).expect("the tag bodies lower");
+    let compiled = word1::compile_module(&lowered);
+    for (index, want) in [(0usize, false), (1usize, true)] {
+        let (body, facts) = compiled[index].as_ref().expect("the tag body compiles");
+        assert_eq!(facts.answer, SlotType::Bool);
+        let mut scratch = vec![0u64; facts.scratch];
+        let mut answer = 0u64;
+        unsafe {
+            enter(
+                body.code_ptr(),
+                scratch.as_mut_ptr(),
+                scratch.len(),
+                std::ptr::from_mut(&mut answer),
+            );
+        }
+        assert_eq!(
+            answer != 0,
+            want,
+            "the compiled tag body answers its own test"
+        );
+    }
+}
+
 /// A reference-typed slot refuses the whole function: the scratch words
 /// stay value-only.
 #[test]
