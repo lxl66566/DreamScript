@@ -1,12 +1,14 @@
 ---
 id: midaudit-comptime-reflection-u8-cap
 description: The comptime reflection table caps at 256 u8 indices and an overflow mislabels the refusal as a missing entry
-status: open
+status: done
 priority: 2
 type: task
 tags: [ds-comptime, diagnostics]
+assignee: lane-midfix
 created_at: 2026-12-04T04:39:13.0981547Z
-updated_at: 2026-12-04T04:39:13.0981547Z
+updated_at: 2026-12-04T04:43:43.92117674Z
+done_at: 2026-12-04T04:43:43.92117674Z
 ---
 Fresh-eyes audit of the middle layer (lane/midaudit).
 

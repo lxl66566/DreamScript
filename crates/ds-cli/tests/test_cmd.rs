@@ -607,3 +607,77 @@ fn a_wedged_test_dies_named_under_the_per_test_budget() {
         "{stdout}"
     );
 }
+
+/// The `--target` fold on `ds test`: the same host override the run and
+/// bind paths spell selects the root graph's `[artifacts]` rows — a
+/// manifest declaring no row for the physical host refuses the root's
+/// tests ahead of any run, while the flag folds the declared row and the
+/// tests pass. The re-entries the runner spawns inherit the folded
+/// spelling the way they inherit a staged environment value.
+#[test]
+fn the_target_flag_folds_the_host_selection_on_test() {
+    let base = support::guarded_dir("ds-cli-test-cmd-target-");
+    let bytes: &[u8] = b"a prebuilt native library's bytes";
+    let identity = ds_pkg::artifact_content_hash(bytes);
+    let root = base.join("app");
+    fs::create_dir_all(root.join("tests")).expect("the test tree creates");
+    fs::write(
+        root.join("ds.pkg"),
+        format!(
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts]\nnativelib = {{ ver = \"1.0.0\", \
+             target = \"fake-one\", hash = \"blake3:{identity}\" }}\n"
+        ),
+    )
+    .expect("the manifest writes");
+    fs::write(root.join("app.ds"), "pub fn one() -> int {\n1\n}\n").expect("the member writes");
+    fs::write(
+        root.join("tests").join("ok.ds"),
+        "fn main() -> () {\n  if one() != 1 {\n    die(\"one drifted\")\n  }\n}\n",
+    )
+    .expect("the test writes");
+    let cache = base.join("cache");
+    ds_pkg::Store::open(&cache)
+        .install_artifact(identity, bytes)
+        .expect("the fixture library installs");
+    let root_arg = run_path(&root);
+
+    // no override: the manifest declares no row for the physical host
+    let produced = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", &cache)
+        .arg("test")
+        .arg(&root_arg)
+        .output()
+        .expect("the ds binary runs");
+    assert!(
+        !produced.status.success(),
+        "a manifest without a host row refuses the tests"
+    );
+    // the runner captures the re-entry's refusal under the failure's fence
+    let captured = String::from_utf8_lossy(&produced.stdout).into_owned();
+    assert!(
+        captured.contains("declares no build for host triple"),
+        "the refusal names the host demand (captured: {captured})"
+    );
+
+    // the flag folds the declared row and the tests run
+    let produced = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .env("DS_CACHE", &cache)
+        .arg("test")
+        .arg("--target")
+        .arg("fake-one")
+        .arg(&root_arg)
+        .output()
+        .expect("the ds binary runs");
+    assert!(
+        produced.status.success(),
+        "the folded run passes the tests (stderr: {}, stdout: {})",
+        String::from_utf8_lossy(&produced.stderr),
+        String::from_utf8_lossy(&produced.stdout)
+    );
+    let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
+    assert!(
+        stdout.contains("test tests/ok.ds ... ok")
+            && stdout.contains("test result: ok. 1 passed; 0 failed; 1 total"),
+        "the tests pass under the folded row (stdout: {stdout})"
+    );
+}

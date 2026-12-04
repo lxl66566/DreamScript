@@ -1,12 +1,14 @@
 ---
 id: midaudit-comptime-admission-dead-bool
 description: Admission::states carries a bool marking finished admissions that no read ever consults
-status: open
+status: done
 priority: 3
 type: task
 tags: [ds-comptime, dead-code]
+assignee: lane-midfix
 created_at: 2026-12-04T04:39:17.228566505Z
-updated_at: 2026-12-04T04:39:17.228566505Z
+updated_at: 2026-12-04T04:47:08.867146259Z
+done_at: 2026-12-04T04:47:08.867146259Z
 ---
 Fresh-eyes audit of the middle layer (lane/midaudit).
 

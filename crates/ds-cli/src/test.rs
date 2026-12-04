@@ -84,6 +84,10 @@ pub struct TestArgs {
     run_one: Option<PathBuf>,
     #[command(flatten)]
     scheduler: SchedulerArgs,
+    /// The target triple whose artifact rows the tests select,
+    /// overriding the host triple (the `DS_TARGET` spelling)
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<String>,
 }
 
 impl TestArgs {
@@ -111,6 +115,7 @@ struct Failure {
 /// A root that is not a directory, an unreadable `tests/` directory, a
 /// failed spawn, and the re-entry's compile and run refusals.
 pub fn test(args: &TestArgs) -> Result<ExitCode> {
+    package::apply_target_override(args.target.as_deref());
     if let Some(one) = &args.run_one {
         return run_one(&args.root, one, args.no_cache, &args.scheduler);
     }

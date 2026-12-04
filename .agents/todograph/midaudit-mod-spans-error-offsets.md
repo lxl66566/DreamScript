@@ -1,12 +1,14 @@
 ---
 id: midaudit-mod-spans-error-offsets
 description: parse_debug_spans points several malformed() errors at the section's first byte instead of the offending row
-status: open
+status: done
 priority: 3
 type: task
 tags: [ds-mod, diagnostics]
+assignee: lane-midfix
 created_at: 2026-12-04T04:39:21.287811672Z
-updated_at: 2026-12-04T04:39:21.287811672Z
+updated_at: 2026-12-04T04:45:28.771509445Z
+done_at: 2026-12-04T04:45:28.771509445Z
 ---
 Fresh-eyes audit of the middle layer (lane/midaudit).
 

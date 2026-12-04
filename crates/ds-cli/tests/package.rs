@@ -6407,6 +6407,57 @@ fn an_artifact_declaring_package_installs_and_runs() {
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
+/// The `--target` fold on `ds build`: the same host override the run and
+/// bind paths spells selects the build's `[artifacts]` rows — a manifest
+/// declaring no row for the physical host refuses the build ahead of any
+/// compile, the env spelling folds the declared row, and the flag's
+/// spelling wins over a staged environment value.
+#[test]
+fn the_target_flag_folds_the_host_selection_on_build() {
+    let work = temp_dir("build-target");
+    let identity = ds_pkg::artifact_content_hash(LIBRARY_BYTES);
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts]\nnativelib = {{ ver = \"1.0.0\", \
+         target = \"fake-one\", hash = \"blake3:{identity}\" }}\n"
+    );
+    let root = write_root(&work, &manifest, "fn main() -> int {\n0\n}\n");
+    let entry = root.join("app.ds");
+    let entry = entry.to_str().expect("temp path is UTF-8");
+    let cache = work.join("cache");
+    Store::open(&cache)
+        .install_artifact(identity, LIBRARY_BYTES)
+        .expect("the fixture library installs");
+    let out_path = work.join("app.dsmod");
+    let out = out_path.to_str().expect("temp path is UTF-8");
+
+    // no override: the manifest declares no row for the physical host
+    let (ok, _, err) = ds_env(&cache, None, &["build", entry, "--out", out]);
+    assert!(!ok, "a manifest without a host row refuses the build");
+    assert!(
+        err.contains("declares no build for host triple"),
+        "the refusal names the host demand (stderr: {err})"
+    );
+    assert!(
+        err.contains("declared: fake-one"),
+        "the refusal lists the declared rows (stderr: {err})"
+    );
+
+    // the env spelling folds the same row the run path reads
+    let (ok, _, err) = ds_env_target(&cache, None, "fake-one", &["build", entry, "--out", out]);
+    assert!(ok, "the env override builds (stderr: {err})");
+    assert!(out_path.is_file(), "the build wrote its artifact");
+
+    // the flag's spelling wins over a staged environment value
+    fs::remove_file(&out_path).expect("the built artifact removes");
+    let (ok, _, err) = ds_env_target(&cache, None, "no-such-row", &[
+        "build", entry, "--target", "fake-one", "--out", out,
+    ]);
+    assert!(ok, "the flag's spelling wins (stderr: {err})");
+    assert!(out_path.is_file(), "the folded build wrote its artifact");
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
 // ---- the reserved @std package (the library-boundary loading round) ----
 
 /// The default @std package's facts the std-dep tests pin against: the

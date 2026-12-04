@@ -26,9 +26,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
-use ds_diag::{Files, render};
+use ds_diag::Files;
 use ds_mod::Hash128;
 use ds_parse::parse;
 
@@ -55,14 +55,15 @@ pub fn info(args: &InfoArgs) -> Result<()> {
         print!("{served}");
         return Ok(());
     }
-    let members = members(&args.target)?;
+    let members = crate::package::member_files(&args.target)?;
     let mut files = Files::new();
     let mut asts = Vec::new();
     for path in &members {
         let source =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let file = files.add_source(path.to_string_lossy().into_owned(), &source);
-        let ast = parse(&files, file).map_err(|diags| plain(&diags, &files))?;
+        let ast = parse(&files, file)
+            .map_err(|diags| crate::package::rendered_refusal(&diags, &files))?;
         asts.push((ast, file));
     }
     let mut out = String::new();
@@ -144,36 +145,4 @@ fn cached_surface(target: &Path) -> Option<String> {
         trailing: 1,
     };
     Some(ds_dsi::surface::member_surface(&prefix, band))
-}
-
-/// Every diagnostic rendered as plain text, the run's error to print.
-fn plain(diags: &[ds_diag::Diagnostic], files: &Files) -> anyhow::Error {
-    anyhow::anyhow!(
-        "{}",
-        diags
-            .iter()
-            .map(|diag| render::human(diag, files))
-            .collect::<String>()
-    )
-}
-
-/// The target's member files: the file itself, or every .ds below a root
-/// in ascending path order — the same link-safe walk `ds save` collects
-/// (a directory link never expands, a .ds link stays only inside the
-/// root), so both verbs read one member set off the worktree.
-///
-/// # Errors
-///
-/// A missing target and a root holding no .ds source.
-fn members(target: &Path) -> Result<Vec<PathBuf>> {
-    if target.is_file() {
-        return Ok(vec![target.to_path_buf()]);
-    }
-    anyhow::ensure!(target.exists(), "{} does not exist", target.display());
-    let mut members = crate::package::walk_sources(target)?;
-    if members.is_empty() {
-        bail!("{} holds no .ds source member", target.display());
-    }
-    members.sort();
-    Ok(members)
 }

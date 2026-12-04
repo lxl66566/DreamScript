@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::Args;
 use ds_diag::{ErrorClass, ErrorCode, Files};
 use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, Trivia, TriviaKind, Vis};
@@ -168,7 +168,7 @@ fn toolchain_reference() -> Result<String> {
 /// root in the walk `ds save` collects, merged into one sorted surface.
 fn target_reference(target: &Path) -> Result<String> {
     let mut entries = Vec::new();
-    for path in member_files(target)? {
+    for path in crate::package::member_files(target)? {
         let source =
             fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         collect_source(&mut entries, &path.display().to_string(), &source)?;
@@ -177,25 +177,6 @@ fn target_reference(target: &Path) -> Result<String> {
     let mut out = String::new();
     render_section(&mut out, "Surface", &entries);
     Ok(out)
-}
-
-/// The target's member files: the file itself, or every .ds below a root
-/// in ascending path order — the same walk `ds save` collects.
-///
-/// # Errors
-///
-/// A missing target and a root holding no .ds source.
-fn member_files(target: &Path) -> Result<Vec<PathBuf>> {
-    if target.is_file() {
-        return Ok(vec![target.to_path_buf()]);
-    }
-    anyhow::ensure!(target.exists(), "{} does not exist", target.display());
-    let mut members = crate::package::walk_sources(target)?;
-    members.sort();
-    if members.is_empty() {
-        bail!("{} holds no .ds source member", target.display());
-    }
-    Ok(members)
 }
 
 /// The error-code table: every registry code with its own registered
@@ -261,15 +242,8 @@ const fn class_heading(class: ErrorClass) -> &'static str {
 fn collect_source(out: &mut Vec<Entry>, name: &str, source: &str) -> Result<()> {
     let mut files = Files::new();
     let file = files.add_source(name.to_owned(), source);
-    let ast = ds_parse::parse(&files, file).map_err(|diags| {
-        anyhow::anyhow!(
-            "{}",
-            diags
-                .iter()
-                .map(|diag| ds_diag::human(diag, &files))
-                .collect::<String>()
-        )
-    })?;
+    let ast = ds_parse::parse(&files, file)
+        .map_err(|diags| crate::package::rendered_refusal(&diags, &files))?;
     collect(out, source, &ast);
     Ok(())
 }

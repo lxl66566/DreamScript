@@ -769,6 +769,41 @@ pub(crate) fn walk_sources(root: &Path) -> Result<Vec<PathBuf>> {
     ds_pkg::walk_sources(root).map_err(|error| anyhow!("{error}"))
 }
 
+/// The member files one `ds info` or `ds doc` target carries: the file
+/// target itself, or every .ds source below a directory target in
+/// ascending path order — the same walk `ds save` collects, so both
+/// verbs read one member set off the worktree.
+///
+/// # Errors
+///
+/// A missing target and a root holding no .ds source.
+pub(crate) fn member_files(target: &Path) -> Result<Vec<PathBuf>> {
+    if target.is_file() {
+        return Ok(vec![target.to_path_buf()]);
+    }
+    anyhow::ensure!(target.exists(), "{} does not exist", target.display());
+    let mut members = walk_sources(target)?;
+    if members.is_empty() {
+        bail!("{} holds no .ds source member", target.display());
+    }
+    members.sort();
+    Ok(members)
+}
+
+/// Every diagnostic of one refusal rendered into the error the CLI
+/// prints: the human rendering of each diagnostic concatenated — the
+/// fold `ds info` and `ds doc` share over a target whose member refuses
+/// to parse.
+pub(crate) fn rendered_refusal(diags: &[ds_diag::Diagnostic], files: &Files) -> anyhow::Error {
+    anyhow!(
+        "{}",
+        diags
+            .iter()
+            .map(|diag| render::human(diag, files))
+            .collect::<String>()
+    )
+}
+
 /// The members one package-root entry carries (one package, one
 /// namespace): a manifest-free entry stays the single member the
 /// script rule always compiled — the manifest-free run path over the

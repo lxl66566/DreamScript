@@ -32,6 +32,10 @@ pub struct BuildArgs {
     /// Compile without the stdlib ambient package member
     #[arg(long)]
     no_ambient: bool,
+    /// The target triple whose artifact rows the build selects,
+    /// overriding the host triple (the `DS_TARGET` spelling)
+    #[arg(long, value_name = "TRIPLE")]
+    target: Option<String>,
 }
 
 /// Compiles one source and writes its module.
@@ -43,6 +47,7 @@ pub struct BuildArgs {
 /// already commits to. The written bytes are verified against the
 /// module value in debug builds instead.
 pub fn build(args: &BuildArgs) -> Result<()> {
+    package::apply_target_override(args.target.as_deref());
     let (module, identities) = match package::open(&args.file, args.no_ambient)? {
         Some(graph) => {
             let compiled = build_root(&args.file, &graph, args.no_ambient, false)?;

@@ -43,8 +43,12 @@ use ds_check::{DefKind, corpus};
 use ds_diag::{Diagnostic, LabelStyle, render};
 use ds_query::{
     Analyzed, BlockIndex, Db, DefId, EffectsOf, LinearityCheck, PackageId, ParseFile,
-    PlatformCheck, QueryError, Resolve, TypeOf,
+    PlatformCheck, Resolve, TypeOf,
 };
+
+// the host-shared focus and query helpers repl.rs publishes, the same
+// pair dev.rs consumes
+use crate::repl::{block_key_overflow, focus, query};
 
 /// The `ds check` surface: the package's source files and the diagnostic
 /// rendering.
@@ -170,7 +174,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
         for block in index.blocks.iter() {
             let Ok(def) = DefId::from_block(block.id) else {
                 reports.push(Report {
-                    diag: crate::repl::block_key_overflow(block),
+                    diag: block_key_overflow(block),
                     fatal: true,
                 });
                 continue;
@@ -240,19 +244,6 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
     }
 }
 
-/// Sort key of one diagnostic: the focus span (primary label, else
-/// first), grouping by file then source position; a labelless diagnostic
-/// sorts last.
-fn focus(diag: &Diagnostic) -> (u32, u32, u32) {
-    diag.labels
-        .iter()
-        .find(|label| label.style == LabelStyle::Primary)
-        .or_else(|| diag.labels.first())
-        .map_or((u32::MAX, u32::MAX, u32::MAX), |label| {
-            (label.span.file.as_u32(), label.span.start, label.span.end)
-        })
-}
-
 /// Whether the diagnostic's primary label lies inside an item the
 /// corpus stages away from `typecheck` — run leftovers, intended
 /// rejections, later-milestone constructs. The primary span names the
@@ -281,9 +272,4 @@ fn exempt(scopes: &[Option<Vec<corpus::ItemStage>>], diag: &Diagnostic) -> bool 
                 })
             })
     })
-}
-
-/// One query failure, self-describing with the pass that failed.
-fn query<T>(result: Result<T, QueryError>, pass: &str) -> Result<T> {
-    result.with_context(|| format!("{pass} query failed"))
 }
