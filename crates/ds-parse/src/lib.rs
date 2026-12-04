@@ -57,6 +57,7 @@ mod arrowbudget;
 mod ast;
 mod cond;
 mod convert;
+pub mod doc;
 mod guardtail;
 mod lexscan;
 pub mod rebase;
@@ -380,9 +381,16 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
                 );
             }
             // Positives repeat the same rule across the precedence chain's
-            // attempts, so each phrase is kept once, in report order.
+            // attempts, so each phrase is kept once, in report order. The
+            // comment rules never describe a way for the user to continue
+            // the program — a comment is consumed as trivia and the real
+            // token is still owed — so they drop out of the expectation
+            // list.
             let mut expected: Vec<String> = Vec::new();
             for rule in positives {
+                if is_trivia_rule(rule) {
+                    continue;
+                }
                 let phrase = format_rule(rule);
                 if !expected.iter().any(|seen| seen.as_str() == phrase) {
                     expected.push(phrase.to_owned());
@@ -456,13 +464,24 @@ fn brace_map_colon(src: &str, pos: usize) -> bool {
     src[brace + 1..pos].chars().any(|ch| !ch.is_whitespace())
 }
 
+/// Whether a rule names trivia rather than program text: the spacing
+/// wrappers list the comment rules, so a furthest-failure positive can
+/// name one even though no comment continues the program.
+fn is_trivia_rule(rule: Rule) -> bool {
+    matches!(
+        rule,
+        Rule::comment | Rule::line_comment | Rule::block_comment
+    )
+}
+
 /// Human phrasing of one grammar rule for parse-error messages: the match
 /// is exhaustive over the grammar's rules, so every rule a failure can
 /// report maps to a user-facing phrase, and no internal variant name (or
 /// placeholder word) reaches the user.
 fn format_rule(rule: Rule) -> &'static str {
     match rule {
-        // Trivia and sentinels.
+        // Trivia and sentinels: the comment phrases exist for match
+        // totality only, never for an expectation list.
         Rule::line_comment | Rule::block_comment | Rule::comment => "a comment",
         Rule::EOI => "end of input",
         // Keywords and their control forms: their own spelling.

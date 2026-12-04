@@ -1,13 +1,16 @@
 ---
 id: fe-doc-run-shared-rule
-description: "The /// doc-run attachment rule lives twice (ds-parse convert and ds-fmt recovery); one shared spelling in ds-parse so the two cannot drift"
-status: open
+description: The /// doc-run attachment rule lives twice (ds-parse convert and ds-fmt recovery); one shared spelling in ds-parse so the two cannot drift
+status: done
 priority: 2
 type: task
 tags: [review, fmt, parse]
-assignee: lane/feaudit
-created_at: 2026-12-04T04:25:00.000000000Z
-updated_at: 2026-12-04T04:25:00.000000000Z
+assignee: lane-fefix
+created_at: 2026-12-04T04:25:00Z
+updated_at: 2026-12-04T04:31:54.253520425Z
+done_at: 2026-12-04T04:31:54.253520425Z
 ---
 Fresh-eyes review of the front-end trio (2026-12-04). The maximal-contiguous-own-line-`///`-run rule is implemented independently on both sides of the parse/fmt seam: ds-parse attach_docs walks it at crates/ds-parse/src/convert/mod.rs:100 (`walk_run`), :124 (`is_doc_line`), :195 (`starts_own_line`); ds-fmt recovers it at crates/ds-fmt/src/decl.rs:434 (`doc_run_after`), :456 (`is_doc_line`), :464 (`starts_own_line`), and its own comment states the drift contract verbatim ("the parse layer's spelling, so the recovery claims exactly the runs the parse layer's slots would"). A one-sided edit to either copy silently breaks the other: a comment run the formatter's recovery claims but the parse layer's slots do not (or vice versa) drops or duplicates doc lines in fmt output, and the corpus round-trip gate only catches it if a fixture happens to sit on the changed shape. Both crates already share the line-index source (ds_diag::line_starts_of), so the remaining shared seam is small.
 Proposed slice: expose one doc-run query from ds-parse (e.g. `ds_parse::doc::run_above(src, line_starts, pool, anchor, floor)` plus the `is_doc_line`/`starts_own_line` predicates) built on the convert spelling, have convert/mod.rs and ds-fmt decl.rs both delegate to it, and add a differential corpus test: for every struct field and trait/impl member the fmt recovery must reproduce exactly the parse layer's attached `doc` slots.
+Landed 2026-12-04 (lane/fefix, 7ff28869): the rule now lives once as ds_parse::doc (`is_doc_line`, `starts_own_line`, and `run_above(src, line_starts, pool, anchor, floor)`), built on the convert spelling with the formatter's floor parameter folded in; convert/mod.rs delegates both its item-level and member runs (the own-line guard is inert for the item run: the leading channel routes same-line comments to the previous item's trailing slot and a `##` separator claims the rest of its own line), and ds-fmt's decl.rs delegates doc_run_above/doc_run_after, its Ctx growing a line_starts() accessor the shared query needs. Surprises: (1) the formatter's old starts_own_line used rfind('
+') where the shared spelling uses the line-starts table, and the old doc_run_after partitioned the pool before walking where member_doc_run did the same — both unified inside run_above with no behavior change; (2) the fmt side's panic-free line_of used try_from+expect, which clippy's pedantic casts lint forced to keep rather than the cast the convert side used (convert has a module-level cast allow). The differential gate is ds-fmt/tests/doc_runs.rs: for every conformance/*.ds and POSITIVE fixture plus an edge-shape suite, the struct-field and trait/impl-member doc slots must be identical before and after a format pass; a mutation that severs a printed run from its member (blank line inserted by push_doc) fails both tests, so the gate has teeth. Enum payload and tag field slots are excluded: their one-line payload migrations (case/tag-site recovery with the floor contract) are documented formatter behavior the parse slots do not mirror. The dsmods were reseeded over the final tree inside the same commit.

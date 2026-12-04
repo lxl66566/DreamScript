@@ -56,6 +56,12 @@ thread_local! {
     static REFUSE_SPAWNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+#[cfg(test)]
+/// Makes the worker's next grammar run panic; the worker thread cannot
+/// read this thread's locals, so the pin is a plain static.
+static FORCE_GRAMMAR_PANIC: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// What handing one job to this thread's worker did.
 enum Handoff {
     Sent,
@@ -126,15 +132,34 @@ fn hand_off(job: Job) -> Handoff {
     })
 }
 
+/// The detail for a grammar panic: the payload's message when it is a
+/// string (the shape every `panic!` and assert produces), the bare
+/// spelling for a payload with no message. The message is the only
+/// evidence of a parser bug the diagnostic can carry.
+fn panic_detail(payload: &(dyn std::any::Any + Send)) -> String {
+    let message = payload
+        .downcast_ref::<&'static str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned());
+    match message {
+        Some(message) => format!("the grammar panicked: {message}"),
+        None => "the grammar panicked".to_owned(),
+    }
+}
+
 /// Serves one job at a time until the owner's sender drops.
 fn serve(jobs: mpsc::Receiver<Job>) {
     for job in jobs {
         // A pest panic is a parser bug; answer it as a diagnostic so the
-        // worker outlives it.
+        // worker outlives it, carrying the panic's own message.
         let out = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            FORCE_GRAMMAR_PANIC
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+                .then(|| panic!("forced grammar panic"));
             crate::run_grammar(job.file, &job.src, job.script)
         }))
-        .unwrap_or_else(|_| Err(vec![internal_error("the grammar panicked")]));
+        .unwrap_or_else(|payload| Err(vec![internal_error(&panic_detail(&*payload))]));
         let _ = job.reply.send(out);
     }
 }
@@ -178,6 +203,25 @@ mod tests {
             SPAWNS.with(std::cell::Cell::get),
             spawned,
             "the caller thread keeps its worker"
+        );
+    }
+
+    /// A grammar panic answers the internal-error diagnostic with the
+    /// panic's message in the detail, so a parser bug is diagnosable
+    /// from the diagnostic alone.
+    #[test]
+    fn a_grammar_panic_carries_the_panic_message() {
+        FORCE_GRAMMAR_PANIC.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", "fn f() -> () {}\n");
+        let out = run(f, files.source(f), false);
+        FORCE_GRAMMAR_PANIC.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            matches!(&out, Err(diags)
+                if diags.len() == 1
+                    && diags[0].code == ErrorCode::InternalParserError
+                    && diags[0].message == "internal parser error: the grammar panicked: forced grammar panic"),
+            "the diagnostic carries the panic's message: {out:?}"
         );
     }
 

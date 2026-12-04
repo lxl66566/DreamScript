@@ -2231,10 +2231,31 @@ fn long_type_chains_report_depth_diagnostics() {
 fn expected_phrases_dedup_preserving_report_order() {
     let (code, message, ..) = first_diag("const x = @\n");
     assert_eq!(code, ErrorCode::UnexpectedToken);
-    assert_eq!(
-        message,
-        "unexpected token, expected one of: a comment, an expression"
-    );
+    assert_eq!(message, "unexpected token, expected one of: an expression");
+}
+
+/// No expectation list names trivia: a comment is consumed as trivia and
+/// the real token is still owed, so the comment rules the spacing
+/// wrappers leak into the positives never describe a way for the user to
+/// continue the program.
+#[test]
+fn expectation_lists_name_no_trivia() {
+    let cases = [
+        ("const x = @\n", "an expression"),
+        ("x.\nbar()\n", "a name, an index"),
+        ("fn f() -> () { if x\n}\n", "a block"),
+    ];
+    for (src, tail) in cases {
+        let (_, message, _) = first_diag(src);
+        assert!(
+            message.contains(tail),
+            "{src:?} keeps its program-text expectations: {message}"
+        );
+        assert!(
+            !message.contains("a comment"),
+            "{src:?} leaks a trivia phrase: {message}"
+        );
+    }
 }
 
 /// The refused map-literal shape names the constructor spelling: the
@@ -2290,8 +2311,10 @@ fn internal_rule_names_never_reach_error_messages() {
         message.contains("a call, index, field access, or `?`"),
         "{message}"
     );
-    // The phrase list is deduped: `a comment` reports once.
-    assert!(!message.contains("a comment, a comment"), "{message}");
+    // The phrase list is deduped: each phrase reports once, and trivia
+    // never surfaces.
+    assert!(!message.contains("an operator, an operator"), "{message}");
+    assert!(!message.contains("a comment"), "{message}");
 }
 
 /// A leading BOM is invisible and part of no token, so it is refused by

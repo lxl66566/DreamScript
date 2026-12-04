@@ -169,12 +169,14 @@ impl<'s> Ctx<'s> {
     /// doc runs count line adjacency the way the parse layer's line-start
     /// table does.
     pub(crate) fn line_of(&self, off: u32) -> u32 {
-        let starts = self
-            .line_starts
-            .get_or_init(|| ds_diag::line_starts_of(self.src));
-        // Every line start at or below the offset opens a line the offset has
-        // reached, its own line inclusive.
-        u32::try_from(starts.partition_point(|&start| start <= off))
+        u32::try_from(self.line_starts().partition_point(|&start| start <= off))
             .expect("line count overflows u32")
+    }
+
+    /// The line starts of the source, shared with the doc-run recovery
+    /// queries in the parse layer.
+    pub(crate) fn line_starts(&self) -> &[u32] {
+        self.line_starts
+            .get_or_init(|| ds_diag::line_starts_of(self.src))
     }
 }

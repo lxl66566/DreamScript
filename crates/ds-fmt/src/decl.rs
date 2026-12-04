@@ -26,7 +26,7 @@ use ds_diag::Span;
 use ds_parse::{
     Attribute, EnumCase, EnumDecl, EnumPayload, Expr, FieldDecl, FnDecl, Ident, ImplDecl,
     ImportDecl, Item, ItemKind, LocalDecl, Param, Pattern, PlatformDecl, StructDecl, StructMember,
-    TagDecl, TraitDecl, TraitMember, Trivia, TriviaKind, Type, TypeAliasDecl, TypeParam, Vis,
+    TagDecl, TraitDecl, TraitMember, Trivia, Type, TypeAliasDecl, TypeParam, Vis,
 };
 
 use crate::{
@@ -422,7 +422,9 @@ pub(crate) fn enum_case_docs(ctx: &Ctx, e: &EnumDecl, deep: &[Trivia]) -> Vec<Ve
 
 /// The contiguous own-line `///` lines ending directly above `anchor`. The
 /// pool holds only the trivia ending before the anchor; comments below it
-/// own nothing below them.
+/// own nothing below them. The attachment rule is the parse layer's shared
+/// query, so the recovery claims exactly the runs the parse layer's slots
+/// would.
 fn doc_run_above(ctx: &Ctx, deep: &[Trivia], anchor: u32) -> Vec<Trivia> {
     doc_run_after(ctx, deep, anchor, 0)
 }
@@ -432,41 +434,7 @@ fn doc_run_above(ctx: &Ctx, deep: &[Trivia], anchor: u32) -> Vec<Trivia> {
 /// above it belongs to whatever precedes the declaration — hoisting it into a
 /// member site would duplicate the declaration's own doc.
 fn doc_run_after(ctx: &Ctx, deep: &[Trivia], anchor: u32, floor: u32) -> Vec<Trivia> {
-    let above = deep.partition_point(|t| t.span.end <= anchor);
-    let mut below = ctx.line_of(anchor);
-    let mut run = Vec::new();
-    for t in deep[..above].iter().rev() {
-        if ctx.line_of(t.span.end) <= floor {
-            break;
-        }
-        if !is_doc_line(ctx, t) || !starts_own_line(ctx, t) || ctx.line_of(t.span.end) + 1 != below
-        {
-            break;
-        }
-        run.push(*t);
-        below = ctx.line_of(t.span.end);
-    }
-    run.reverse();
-    run
-}
-
-/// Whether a trivia is a doc line: `///` followed by the line's end or a
-/// non-slash, the parse layer's spelling, so the recovery claims exactly
-/// the runs the parse layer's slots would.
-fn is_doc_line(ctx: &Ctx, t: &Trivia) -> bool {
-    t.kind == TriviaKind::Line && {
-        let text = &ctx.src()[t.span.start as usize..];
-        text.starts_with("///") && !text[3..].starts_with('/')
-    }
-}
-
-/// Whether a trivia is the first non-whitespace text of its source line.
-fn starts_own_line(ctx: &Ctx, t: &Trivia) -> bool {
-    let src = ctx.src();
-    let line_start = src[..t.span.start as usize]
-        .rfind('\n')
-        .map_or(0, |i| i + 1);
-    src[line_start..t.span.start as usize].trim().is_empty()
+    ds_parse::doc::run_above(ctx.src(), ctx.line_starts(), deep, anchor, floor)
 }
 
 /// The recovered `///` runs for a tag's struct-payload fields, one per field

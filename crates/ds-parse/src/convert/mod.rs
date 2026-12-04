@@ -92,49 +92,15 @@ fn attach_docs(src: &str, line_starts: &[u32], blocks: &mut [Block]) {
     }
 }
 
-/// The maximal run of consecutive doc lines immediately above `def_start`'s
-/// line (the definition's first token), drawn from `pool` in source order.
-/// Anything else between the run and the definition — a blank line, an
-/// ordinary `//` or a block comment — leaves the run loose; only the
-/// contiguous `///` lines directly above the definition attach.
-fn walk_run(
-    line_starts: &[u32],
-    pool: &[Trivia],
-    def_start: u32,
-    is_doc: impl Fn(&Trivia) -> bool,
-) -> Vec<Trivia> {
-    // 1-based line of an offset, like `Ctx::line`.
-    let line = |off: u32| line_starts.partition_point(|&s| s <= off) as u32;
-    let mut run: Vec<Trivia> = Vec::new();
-    let mut below = line(def_start);
-    for t in pool.iter().rev() {
-        if !is_doc(t) || line(t.span.end) + 1 != below {
-            break;
-        }
-        run.push(*t);
-        below = line(t.span.end);
-    }
-    run.reverse();
-    run
-}
-
-/// Whether a trivia is a doc line: `///` followed by the line's end or a
-/// non-slash (Rust's convention). `////` and longer are the ordinary-
-/// comment separator form, never a doc.
-fn is_doc_line(src: &str, t: &Trivia) -> bool {
-    t.kind == TriviaKind::Line && {
-        let text = &src[t.span.start as usize..];
-        text.starts_with("///") && !text[3..].starts_with('/')
-    }
-}
-
-/// The doc run of one definition: the maximal suffix of `leading` made of
-/// `///` line comments on consecutive source lines, the last sitting
-/// immediately above `def_start` (the item's first token, attributes
-/// included). The leading channel routes same-line comments to the previous
-/// item's trailing slot already, so no own-line guard is needed here.
+/// The doc run of one definition: the maximal run of `///` line comments
+/// on consecutive source lines, the last sitting immediately above
+/// `def_start` (the item's first token, attributes included). The leading
+/// channel routes same-line comments to the previous item's trailing slot
+/// and a `##` separator claims the rest of its own line, so every doc
+/// line in `leading` already starts its own line; the shared query's
+/// own-line guard is inert here.
 fn doc_run(src: &str, line_starts: &[u32], leading: &[Trivia], def_start: u32) -> Vec<Trivia> {
-    walk_run(line_starts, leading, def_start, |t| is_doc_line(src, t))
+    crate::doc::run_above(src, line_starts, leading, def_start, 0)
 }
 
 /// Fills the member and field doc slots from the item's deep trivia: the
@@ -180,23 +146,12 @@ fn member_docs(src: &str, line_starts: &[u32], deep: &[Trivia], kind: &mut ItemK
 }
 
 /// The doc run of one member or field: [`doc_run`]'s rule over the item's
-/// deep trivia, plus the own-line requirement — deep trivia has no same-
-/// line routing, so a comment sharing its line with other code trails that
-/// code and never leads the member below. The pool also holds comments
-/// below the member; only the prefix ending at the member can lead it.
+/// deep trivia (the shared query in [`crate::doc`]), over the whole pool:
+/// deep trivia has no same-line routing, so a comment sharing its line
+/// with other code trails that code and never leads the member below, and
+/// comments below the member own nothing below them.
 fn member_doc_run(src: &str, line_starts: &[u32], deep: &[Trivia], def_start: u32) -> Vec<Trivia> {
-    let above = deep.partition_point(|t| t.span.end <= def_start);
-    walk_run(line_starts, &deep[..above], def_start, |t| {
-        is_doc_line(src, t) && starts_own_line(src, line_starts, t)
-    })
-}
-
-/// Whether the trivia is the first non-whitespace text of its source line.
-fn starts_own_line(src: &str, line_starts: &[u32], t: &Trivia) -> bool {
-    let line_start = line_starts[line_starts.partition_point(|&s| s <= t.span.start) - 1];
-    src[line_start as usize..t.span.start as usize]
-        .trim()
-        .is_empty()
+    crate::doc::run_above(src, line_starts, deep, def_start, 0)
 }
 
 /// Non-trivia children of a pair.
