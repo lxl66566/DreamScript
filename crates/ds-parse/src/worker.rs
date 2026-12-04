@@ -67,6 +67,17 @@ enum Handoff {
     Refused,
 }
 
+/// One internal parser failure as a diagnostic: the parser's own machinery
+/// failed — a parser bug, or a host that refused the worker thread — never
+/// a judgment about the source, so it rides the dedicated internal code
+/// rather than a user-facing syntax code.
+fn internal_error(detail: &str) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::InternalParserError,
+        format!("internal parser error: {detail}"),
+    )
+}
+
 /// Runs the grammar and the conversion for one source on this caller thread's
 /// worker, answering on the caller's stack.
 pub(super) fn run(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diagnostic>> {
@@ -85,19 +96,13 @@ pub(super) fn run(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diag
             // answer every other worker failure gives, never a panic on the
             // caller's stack.
             Handoff::Refused => {
-                return Err(vec![Diagnostic::error(
-                    ErrorCode::UnexpectedToken,
-                    "internal parser error: the parse worker could not start",
-                )]);
+                return Err(vec![internal_error("the parse worker could not start")]);
             },
         }
     }
-    answer.recv().unwrap_or_else(|_| {
-        Err(vec![Diagnostic::error(
-            ErrorCode::UnexpectedToken,
-            "internal parser error: the parse worker stopped",
-        )])
-    })
+    answer
+        .recv()
+        .unwrap_or_else(|_| Err(vec![internal_error("the parse worker stopped")]))
 }
 
 /// Hands one job to this thread's worker, spawning a worker when the slot is
@@ -129,12 +134,7 @@ fn serve(jobs: mpsc::Receiver<Job>) {
         let out = catch_unwind(AssertUnwindSafe(|| {
             crate::run_grammar(job.file, &job.src, job.script)
         }))
-        .unwrap_or_else(|_| {
-            Err(vec![Diagnostic::error(
-                ErrorCode::UnexpectedToken,
-                "internal parser error: the grammar panicked",
-            )])
-        });
+        .unwrap_or_else(|_| Err(vec![internal_error("the grammar panicked")]));
         let _ = job.reply.send(out);
     }
 }
@@ -192,7 +192,9 @@ mod tests {
         let out = run(f, files.source(f), false);
         assert!(
             matches!(&out, Err(diags)
-                if diags.len() == 1 && diags[0].message.contains("could not start")),
+                if diags.len() == 1
+                    && diags[0].code == ErrorCode::InternalParserError
+                    && diags[0].message.contains("could not start")),
             "a refused spawn answers the internal error diagnostic: {out:?}"
         );
     }

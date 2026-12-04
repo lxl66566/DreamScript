@@ -130,6 +130,8 @@ error_codes! {
     ComparisonChain => "DS1019", Parse,
     /// A reserved word appears where the grammar takes no keyword; the message names the word at its own span.
     ReservedWord => "DS1020", Parse,
+    /// The parser's own machinery failed: the grammar panicked, or the parse worker could not start or stopped. Never a judgment about the source's syntax.
+    InternalParserError => "DS1021", Parse,
 
     /// Value's type is not contained in the expected type.
     TypeMismatch => "DS2001", Type,
@@ -357,6 +359,7 @@ mod tests {
             ("ElseChainTooDeep", "DS1018", ErrorClass::Parse),
             ("ComparisonChain", "DS1019", ErrorClass::Parse),
             ("ReservedWord", "DS1020", ErrorClass::Parse),
+            ("InternalParserError", "DS1021", ErrorClass::Parse),
             ("TypeMismatch", "DS2001", ErrorClass::Type),
             ("InferenceFailed", "DS2002", ErrorClass::Type),
             ("NonExhaustiveMatch", "DS2003", ErrorClass::Type),

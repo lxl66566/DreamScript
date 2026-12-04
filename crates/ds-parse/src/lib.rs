@@ -331,11 +331,7 @@ fn dangling_tail(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
     }
     let token = &src[start..end];
     let mut diagnostic = Diagnostic::error(ErrorCode::UnexpectedToken, message).with_primary(
-        Span::new(
-            file,
-            u32::try_from(start).expect("source overflows u32 byte offsets"),
-            u32::try_from(end).expect("source overflows u32 byte offsets"),
-        ),
+        Span::from_offsets(file, start, end),
         format!("`{token}` ends the line"),
     );
     if let Some(note) = note {
@@ -365,11 +361,7 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
                     format!("`{word}` is a reserved word"),
                 )
                 .with_primary(
-                    Span::new(
-                        file,
-                        u32::try_from(pos).expect("source overflows u32 byte offsets"),
-                        u32::try_from(pos + word.len()).expect("source overflows u32 byte offsets"),
-                    ),
+                    Span::from_offsets(file, pos, pos + word.len()),
                     "reserved word",
                 )
                 .with_note(
@@ -383,11 +375,7 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
                     "`let` starts no binding; bindings spell `const` or `var`",
                 )
                 .with_primary(
-                    Span::new(
-                        file,
-                        u32::try_from(start).expect("source overflows u32 byte offsets"),
-                        u32::try_from(end).expect("source overflows u32 byte offsets"),
-                    ),
+                    Span::from_offsets(file, start, end),
                     "`let` is not the binding spelling",
                 );
             }

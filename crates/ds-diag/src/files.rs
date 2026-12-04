@@ -66,6 +66,21 @@ impl Span {
     pub const fn is_empty(self) -> bool {
         self.start == self.end
     }
+
+    /// Builds a span from `usize` byte offsets into a registered source,
+    /// the natural spelling at a diagnostic minted over a `&str` slice.
+    /// [`Files::add_source`] refuses a source past the `u32` byte-offset
+    /// range, so every offset into a stored source fits — this
+    /// constructor is that contract's one statement.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an offset exceeds the `u32` byte-offset range (4 GiB):
+    /// a source [`Files::add_source`] would have refused.
+    #[must_use]
+    pub fn from_offsets(file: FileId, start: usize, end: usize) -> Self {
+        Self::new(file, source_offset(start), source_offset(end))
+    }
 }
 
 /// A 1-based line and column position within a source file.
@@ -172,6 +187,19 @@ pub struct Files {
     files: Vec<SourceFile>,
 }
 
+/// One source byte offset or length as `u32`: [`Files::add_source`]
+/// refuses a source past the `u32` byte-offset range, so every offset
+/// into a stored source fits. The registry's own non-span bookkeeping
+/// (the line index, the file length) narrows through here, the same
+/// contract [`Span::from_offsets`] states for spans.
+///
+/// # Panics
+///
+/// Panics if `offset` exceeds the `u32` byte-offset range (4 GiB).
+fn source_offset(offset: usize) -> u32 {
+    u32::try_from(offset).expect("source overflows u32 byte offsets")
+}
+
 /// Byte offset at which each 1-based line starts: offset 0 plus the offset
 /// after every `\n`. One builder serves every consumer of a line index
 /// ([`Files`] itself, the parser's comment routing, the formatter's
@@ -186,7 +214,7 @@ pub fn line_starts_of(source: &str) -> Vec<u32> {
     let mut line_starts = vec![0];
     for (i, b) in source.bytes().enumerate() {
         if b == b'\n' {
-            line_starts.push(u32::try_from(i + 1).expect("source overflows u32 byte offsets"));
+            line_starts.push(source_offset(i + 1));
         }
     }
     line_starts
@@ -218,7 +246,7 @@ impl Files {
         let file = FileId::new(u32::try_from(self.files.len()).expect("file count overflows u32"));
         let source: Arc<str> = Arc::from(source);
         let line_starts: Arc<[u32]> = line_starts_of(&source).into();
-        let len = u32::try_from(source.len()).expect("source overflows u32 byte offsets");
+        let len = source_offset(source.len());
         self.files.push(SourceFile {
             name: name.into(),
             len,
@@ -276,7 +304,7 @@ impl Files {
             .get_mut(file.as_u32() as usize)
             .unwrap_or_else(|| panic!("unknown FileId {}", file.as_u32()));
         let source: Arc<str> = Arc::from(source);
-        f.len = u32::try_from(source.len()).expect("source overflows u32 byte offsets");
+        f.len = source_offset(source.len());
         f.line_starts = line_starts_of(&source).into();
         f.source = source;
     }
@@ -529,14 +557,14 @@ mod tests {
         let source = "a\u{65e5}\r\nbb\n\nccc";
         let file = files.add_source("m.ds", source);
         let spans = files.file_spans(file);
-        for offset in 0..=u32::try_from(source.len()).expect("the fixture fits u32") {
+        for offset in 0..=source_offset(source.len()) {
             assert_eq!(
                 spans.location(offset),
                 files.location(file, offset),
                 "offset {offset} of {source:?}"
             );
         }
-        let end = u32::try_from(source.len()).expect("the fixture fits u32");
+        let end = source_offset(source.len());
         assert_eq!(spans.location_clamped(u32::MAX), files.location(file, end));
     }
 }
