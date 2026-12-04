@@ -14,7 +14,7 @@
 //!   |     ^ used again here after move
 //!   |
 //!   = note: `h` is `~Copyable` and was consumed
-//!   = help: replace with `h2`
+//!   = help: replace with `h2` at main.ds:2:5
 //! ```
 
 #[cfg(feature = "json")]
@@ -50,17 +50,50 @@ macro_rules! emit {
 /// diagnostic into a file dump.
 const MAX_EXCERPT_LINES_PER_LABEL: u32 = 6;
 
+/// Placeholder name both renderers give a span whose file was never
+/// registered: the registry cannot resolve a position there, so the
+/// rendering refuses to invent one.
+const UNKNOWN_FILE: &str = "<unknown file>";
+
+/// `span` folded into its file's current bounds, or `None` when its file
+/// was never registered. A stale offset degrades to the file's end instead
+/// of panicking; an unregistered file degrades to [`UNKNOWN_FILE`] with no
+/// excerpt, so one broken label never aborts the whole report.
+fn resolved(files: &Files, span: Span) -> Option<Span> {
+    files
+        .is_registered(span.file)
+        .then(|| files.clamp_span(span))
+}
+
+/// Index of the label the header points at: the first primary label, else
+/// the first, among labels whose file is registered. A span in an
+/// unregistered file carries no position to point at.
+fn focus_index(files: &Files, diagnostic: &Diagnostic) -> Option<usize> {
+    let first = |primary_only: bool| {
+        diagnostic.labels.iter().position(|l| {
+            files.is_registered(l.span.file) && (!primary_only || l.style == LabelStyle::Primary)
+        })
+    };
+    first(true).or_else(|| first(false))
+}
+
 /// Renders `diagnostic` against `files` as plain text.
 ///
 /// The header points at the first primary label (the first label when
-/// none is primary). Each label gets one excerpt block; a label spanning
+/// none is primary; a label in an unregistered file is skipped, naming no
+/// position). Each label gets one excerpt block; a label spanning
 /// multiple lines gets one caret line per line, with the label text on
 /// the first, up to `MAX_EXCERPT_LINES_PER_LABEL` shown lines: a longer
-/// span shows its first and last lines around an ellipsis naming the
-/// skipped count. An excerpt in a file other than the one last shown
-/// (starting with the header's) is introduced by its own `-->` location
-/// line, so cross-file diagnostics stay readable. Notes and suggestion
-/// helps follow under `= note:` / `= help:`.
+/// span shows its first and last lines around a gutter-aligned ellipsis
+/// naming the skipped count. An excerpt in a file other than the one last
+/// shown (starting with the header's) is introduced by its own `-->`
+/// location line, so cross-file diagnostics stay readable. Notes and
+/// suggestion helps follow under `= note:` / `= help:`, each help naming
+/// the location its edit applies to.
+///
+/// A label whose file was never registered is a producer contract
+/// violation: its location line names `<unknown file>` and its excerpt is
+/// dropped, so one broken label never aborts the whole report.
 ///
 /// Excerpt lines and their caret lines both render through the display
 /// cell rule ([`display_text`]), so a caret sits under the byte it names
@@ -77,16 +110,9 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
         diagnostic.message
     );
 
-    let focus = diagnostic
-        .labels
-        .iter()
-        .find(|l| l.style == LabelStyle::Primary)
-        .or_else(|| diagnostic.labels.first());
+    let focus = focus_index(files, diagnostic).map(|i| &diagnostic.labels[i]);
     let mut shown_file: Option<FileId> = None;
-    if let Some(label) = focus {
-        // A span may predate a `set_source` swap; rendering clamps it into
-        // the current bounds instead of panicking.
-        let span = files.clamp_span(label.span);
+    if let Some(span) = focus.and_then(|label| resolved(files, label.span)) {
         let loc = files.location(span.file, span.start);
         emit!(
             out,
@@ -101,7 +127,12 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
     let width = gutter_width(diagnostic, files);
     for label in &diagnostic.labels {
         emit!(out, "{:>width$} |\n", "");
-        let span = files.clamp_span(label.span);
+        let Some(span) = resolved(files, label.span) else {
+            // No source to draw. The location line alone names the gap, and
+            // the announcement state stays with the file last drawn.
+            emit!(out, "{:>width$} --> {UNKNOWN_FILE}\n", "");
+            continue;
+        };
         if shown_file != Some(span.file) {
             let loc = files.location(span.file, span.start);
             emit!(
@@ -157,7 +188,7 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
             }
             let skipped = covered - 2 * keep;
             let noun = if skipped == 1 { "line" } else { "lines" };
-            emit!(out, "... {skipped} {noun} skipped\n");
+            emit!(out, "{:>width$} | ... {skipped} {noun} skipped\n", "");
             for line in last_line - keep + 1..=last_line {
                 emit_line(&mut out, line);
             }
@@ -178,7 +209,7 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
                 out,
                 "{:>width$} = help: {}\n",
                 "",
-                suggestion_help(suggestion)
+                suggestion_help(suggestion, files)
             );
         }
     }
@@ -189,7 +220,9 @@ pub fn human(diagnostic: &Diagnostic, files: &Files) -> String {
 fn gutter_width(diagnostic: &Diagnostic, files: &Files) -> usize {
     let mut max_line = 0;
     for label in &diagnostic.labels {
-        let span = files.clamp_span(label.span);
+        let Some(span) = resolved(files, label.span) else {
+            continue;
+        };
         max_line = max_line
             .max(files.location(span.file, span.start).line)
             .max(files.location(span.file, last_offset(span)).line);
@@ -241,12 +274,24 @@ fn line_text(files: &Files, file: FileId, line: u32) -> &str {
     &files.source(file)[range.start as usize..range.end as usize]
 }
 
-/// One-line human phrasing of a suggestion.
-fn suggestion_help(suggestion: &Suggestion) -> String {
+/// `name:line:col` of the first byte of `span`: the location a suggestion
+/// edits, so a cross-file help line still names a place to go to.
+fn location_text(files: &Files, span: Span) -> String {
+    let Some(span) = resolved(files, span) else {
+        return UNKNOWN_FILE.to_owned();
+    };
+    let loc = files.location(span.file, span.start);
+    format!("{}:{}:{}", files.name(span.file), loc.line, loc.col)
+}
+
+/// One-line human phrasing of a suggestion, naming the location its edit
+/// applies to.
+fn suggestion_help(suggestion: &Suggestion, files: &Files) -> String {
+    let at = location_text(files, suggestion.span());
     match suggestion {
-        Suggestion::Replace { with, .. } => format!("replace with `{with}`"),
-        Suggestion::Insert { text, .. } => format!("insert `{text}`"),
-        Suggestion::Remove { .. } => "remove this".to_owned(),
+        Suggestion::Replace { with, .. } => format!("replace with `{with}` at {at}"),
+        Suggestion::Insert { text, .. } => format!("insert `{text}` at {at}"),
+        Suggestion::Remove { .. } => format!("remove this at {at}"),
     }
 }
 
@@ -284,7 +329,7 @@ error[DS3001]: value `h` is no longer usable
   |     ^ used again here after move
   |
   = note: `h` is `~Copyable` and was consumed
-  = help: replace with `h2`
+  = help: replace with `h2` at main.ds:2:5
 ";
         assert_eq!(human(&diag, &files), expected);
     }
@@ -322,9 +367,9 @@ error[DS1001]: multi-line span rendering
     }
 
     /// A span covering more lines than the excerpt cap shows its head and
-    /// tail lines around an ellipsis naming the skipped count: conversion
-    /// labels span whole constructs, and the cap keeps one pathological
-    /// span from turning the message into a file dump.
+    /// tail lines around a gutter-aligned ellipsis naming the skipped
+    /// count: conversion labels span whole constructs, and the cap keeps
+    /// one pathological span from turning the message into a file dump.
     #[test]
     fn multi_line_span_past_cap_shows_head_ellipsis_tail() {
         let mut files = Files::new();
@@ -343,7 +388,7 @@ error[DS1001]: whole construct
    | ^^^^^^
  3 | line 3
    | ^^^^^^
-... 14 lines skipped
+   | ... 14 lines skipped
 18 | line 18
    | ^^^^^^^
 19 | line 19
@@ -427,8 +472,40 @@ error[DS3001]: value `h` is no longer usable
         #[cfg(feature = "json")]
         assert_eq!(
             to_json(&diag, &files),
-            r#"{"code":"DS3001","severity":"error","message":"value `h` is no longer usable","spans":[{"file":"main.ds","start_line":1,"start_col":6,"end_line":1,"end_col":6,"label":"moved here","primary":false},{"file":"main.ds","start_line":1,"start_col":6,"end_line":1,"end_col":6,"label":"used again here after move","primary":true}],"notes":[],"suggestions":[]}"#
+            r#"{"code":"DS3001","severity":"error","message":"value `h` is no longer usable","spans":[{"file":"main.ds","start_line":1,"start_col":6,"end_line":1,"end_col":6,"label":"moved here","primary":false,"focus":false},{"file":"main.ds","start_line":1,"start_col":6,"end_line":1,"end_col":6,"label":"used again here after move","primary":true,"focus":true}],"notes":[],"suggestions":[]}"#
         );
+    }
+
+    /// A label whose file the registry never held is producer misuse: the
+    /// renderer names it `<unknown file>` in place of a location, drops its
+    /// excerpt (there is no source to draw), and leaves the rest of the
+    /// report intact — the header still points at a span it can locate.
+    #[test]
+    fn unregistered_label_file_degrades_to_unknown_file() {
+        let mut files = Files::new();
+        let main = files.add_source("main.ds", "log(h.path)\n");
+        let ghost = FileId::new(9);
+        let diag = Diagnostic::error(ErrorCode::MovedThenUsed, "value `h` is no longer usable")
+            .with_primary(Span::new(ghost, 3, 4), "moved here")
+            .with_secondary(Span::new(main, 4, 5), "used again here after move")
+            .with_note("`h` is `~Copyable` and was consumed")
+            .with_suggestion(Suggestion::Replace {
+                span: Span::new(ghost, 3, 4),
+                with: "h2".to_owned(),
+            });
+        let expected = "\
+error[DS3001]: value `h` is no longer usable
+ --> main.ds:1:5
+  |
+  --> <unknown file>
+  |
+1 | log(h.path)
+  |     - used again here after move
+  |
+  = note: `h` is `~Copyable` and was consumed
+  = help: replace with `h2` at <unknown file>
+";
+        assert_eq!(human(&diag, &files), expected);
     }
 
     /// A diagnostic whose labels sit in two files: the header names the

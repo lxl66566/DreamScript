@@ -3,13 +3,16 @@
 //! The schema is a stable contract: field names and shapes never change;
 //! fields are only added, never renamed or removed. Positions are 1-based
 //! line/column pairs resolved against the [`Files`] registry; `end_col` is
-//! the column of the first byte after the span.
+//! the column of the first byte after the span. A span whose file was never
+//! registered answers `<unknown file>` with zero positions: positions are
+//! 1-based, so zero names no location.
 
 use serde::Serialize;
 
 use crate::{
     diagnostic::{Diagnostic, LabelStyle, Severity, Suggestion},
     files::{Files, Span},
+    render::{UNKNOWN_FILE, focus_index},
 };
 
 /// One resolved location range: file plus 1-based start/end line/column.
@@ -37,6 +40,10 @@ pub struct JsonSpan {
     pub label: String,
     /// Whether the span is the diagnostic's primary location.
     pub primary: bool,
+    /// Whether this is the span the human header points at: the first
+    /// primary label, else the first, among labels in a registered file.
+    /// No span is focused when the header has no position to point at.
+    pub focus: bool,
 }
 
 /// One entry of the `suggestions` array.
@@ -71,6 +78,7 @@ impl<'a> JsonDiagnostic<'a> {
     /// Resolves `diagnostic` against `files` for serialization.
     #[must_use]
     pub fn new(diagnostic: &'a Diagnostic, files: &Files) -> Self {
+        let focus = focus_index(files, diagnostic);
         Self {
             code: diagnostic.code.as_str(),
             severity: match diagnostic.severity {
@@ -81,10 +89,12 @@ impl<'a> JsonDiagnostic<'a> {
             spans: diagnostic
                 .labels
                 .iter()
-                .map(|l| JsonSpan {
+                .enumerate()
+                .map(|(i, l)| JsonSpan {
                     loc: json_loc(files, l.span),
                     label: l.label.clone(),
                     primary: l.style == LabelStyle::Primary,
+                    focus: focus == Some(i),
                 })
                 .collect(),
             notes: &diagnostic.notes,
@@ -106,6 +116,15 @@ impl<'a> JsonDiagnostic<'a> {
 }
 
 fn json_loc(files: &Files, span: Span) -> JsonLoc {
+    if !files.is_registered(span.file) {
+        return JsonLoc {
+            file: UNKNOWN_FILE.to_owned(),
+            start_line: 0,
+            start_col: 0,
+            end_line: 0,
+            end_col: 0,
+        };
+    }
     // A span may predate a `set_source` swap; rendering clamps it into the
     // current bounds instead of panicking.
     let span = files.clamp_span(span);
@@ -131,7 +150,10 @@ pub fn to_json(diagnostic: &Diagnostic, files: &Files) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{code::ErrorCode, files::Span};
+    use crate::{
+        code::ErrorCode,
+        files::{FileId, Span},
+    };
 
     /// Same diagnostic as the human golden: pins schema, field order, and
     /// the two-span shape.
@@ -147,7 +169,34 @@ mod tests {
                 span: Span::new(file, 25, 26),
                 with: "h2".to_owned(),
             });
-        let expected = r#"{"code":"DS3001","severity":"error","message":"value `h` is no longer usable","spans":[{"file":"main.ds","start_line":1,"start_col":19,"end_line":1,"end_col":20,"label":"moved here","primary":false},{"file":"main.ds","start_line":2,"start_col":5,"end_line":2,"end_col":6,"label":"used again here after move","primary":true}],"notes":["`h` is `~Copyable` and was consumed"],"suggestions":[{"kind":"replace","span":{"file":"main.ds","start_line":2,"start_col":5,"end_line":2,"end_col":6},"text":"h2"}]}"#;
+        let expected = r#"{"code":"DS3001","severity":"error","message":"value `h` is no longer usable","spans":[{"file":"main.ds","start_line":1,"start_col":19,"end_line":1,"end_col":20,"label":"moved here","primary":false,"focus":false},{"file":"main.ds","start_line":2,"start_col":5,"end_line":2,"end_col":6,"label":"used again here after move","primary":true,"focus":true}],"notes":["`h` is `~Copyable` and was consumed"],"suggestions":[{"kind":"replace","span":{"file":"main.ds","start_line":2,"start_col":5,"end_line":2,"end_col":6},"text":"h2"}]}"#;
+        assert_eq!(to_json(&diag, &files), expected);
+    }
+
+    /// The focus flag carries the human header's own rule: with no primary
+    /// label the first label is the one the header points at, so a
+    /// consumer never re-derives the fallback.
+    #[test]
+    fn focus_marks_the_first_label_when_none_is_primary() {
+        let mut files = Files::new();
+        let file = files.add_source("main.ds", "a\nb\n");
+        let diag = Diagnostic::error(ErrorCode::UnresolvedName, "unknown name")
+            .with_secondary(Span::new(file, 0, 1), "first")
+            .with_secondary(Span::new(file, 2, 3), "second");
+        let expected = r#"{"code":"DS2004","severity":"error","message":"unknown name","spans":[{"file":"main.ds","start_line":1,"start_col":1,"end_line":1,"end_col":2,"label":"first","primary":false,"focus":true},{"file":"main.ds","start_line":2,"start_col":1,"end_line":2,"end_col":2,"label":"second","primary":false,"focus":false}],"notes":[],"suggestions":[]}"#;
+        assert_eq!(to_json(&diag, &files), expected);
+    }
+
+    /// A span in a file the registry never held keeps its entry under the
+    /// `<unknown file>` placeholder with zero positions: positions are
+    /// 1-based, so zero names no location, and no span is focused because
+    /// the header has nowhere to point.
+    #[test]
+    fn unregistered_file_answers_unknown_with_zero_positions() {
+        let files = Files::new();
+        let diag = Diagnostic::error(ErrorCode::MovedThenUsed, "ghost")
+            .with_primary(Span::new(FileId::new(4), 5, 9), "ghost span");
+        let expected = r#"{"code":"DS3001","severity":"error","message":"ghost","spans":[{"file":"<unknown file>","start_line":0,"start_col":0,"end_line":0,"end_col":0,"label":"ghost span","primary":true,"focus":false}],"notes":[],"suggestions":[]}"#;
         assert_eq!(to_json(&diag, &files), expected);
     }
 

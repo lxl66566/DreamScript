@@ -268,6 +268,14 @@ impl Files {
         self.files.is_empty()
     }
 
+    /// Whether `file` was registered here. The rendering paths consult it
+    /// before any lookup: a span may name a file this registry never held,
+    /// and every other accessor panics on one.
+    #[must_use]
+    pub fn is_registered(&self, file: FileId) -> bool {
+        (file.as_u32() as usize) < self.files.len()
+    }
+
     /// The span facts of one registered file: the shared text and line
     /// index beside its name, cloned for a bundle that must resolve
     /// spans without the registry.

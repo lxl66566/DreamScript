@@ -1,9 +1,11 @@
 //! Randomized renderer property, the render-side companion of the parse
 //! and checker mirrors: `human` and `to_json` never panic on any
 //! diagnostic shape over any registered files — spans in bounds, stale
-//! offsets past the end of their file (clamped to the file's span), labels crossing
-//! files in any order (each label naming its own file), empty spans, and
-//! every registered error code. Rendering is data out, never an abort.
+//! offsets past the end of their file (clamped to the file's span), labels
+//! in a file the registry never held (degraded to `<unknown file>`), labels
+//! crossing files in any order (each label naming its own file), empty
+//! spans, and every registered error code. Rendering is data out, never an
+//! abort.
 
 use ds_diag::{Diagnostic, ErrorCode, Files, LabeledSpan, Severity, Span, Suggestion, render};
 
@@ -37,15 +39,25 @@ fn fixture_files() -> Files {
     files
 }
 
+/// Candidate label files: three registered (id, source length) and one the
+/// registry never holds, so the degrade path is exercised too.
+const FILES: [(u32, Option<usize>); 4] = [(0, Some(40)), (1, Some(46)), (2, Some(0)), (7, None)];
+
 /// A random span for `file`: mostly in bounds (start at a line start,
 /// end on the same or next line), sometimes a stale offset past the end,
-/// sometimes empty.
-fn random_span(rng: &mut Rng, files: &Files, file: (u32, usize)) -> Span {
+/// sometimes empty. An unregistered file answers offsets from no registry
+/// read at all.
+fn random_span(rng: &mut Rng, files: &Files, file: (u32, Option<usize>)) -> Span {
     let id = ds_diag::FileId::new(file.0);
-    let len = u32::try_from(file.1).expect("fits u32");
+    let Some(len) = file.1.map(|len| u32::try_from(len).expect("fits u32")) else {
+        let start = u32::try_from(rng.below(64)).expect("fits u32");
+        let reach = u32::try_from(rng.below(8)).expect("fits u32");
+        return Span::new(id, start, start + reach);
+    };
     match rng.below(6) {
         0 | 1 => {
-            let start = u32::try_from(rng.below(file.1 + 1)).expect("fits u32");
+            let start = u32::try_from(rng.below(usize::try_from(len).expect("fits usize") + 1))
+                .expect("fits u32");
             Span::new(id, start, start)
         },
         2 => Span::new(id, len + 1, len + 7),
@@ -65,9 +77,8 @@ fn property(rng: &mut Rng, files: &Files) {
     let code = ErrorCode::ALL[rng.below(ErrorCode::ALL.len())];
     let severity = if rng.below(4) == 0 { Severity::Warning } else { Severity::Error };
     let mut diag = Diagnostic::new(severity, code, format!("msg {}", rng.next_u64() % 97));
-    let file_lens: [(u32, usize); 3] = [(0, 40), (1, 46), (2, 0)];
     for label in 0..rng.below(5) {
-        let file = file_lens[rng.below(file_lens.len())];
+        let file = FILES[rng.below(FILES.len())];
         let span = random_span(rng, files, file);
         let label = if label == rng.below(5) {
             LabeledSpan::primary(span, format!("primary {label}"))
@@ -80,7 +91,7 @@ fn property(rng: &mut Rng, files: &Files) {
         diag = diag.with_note(format!("note {}", rng.next_u64() % 89));
     }
     if rng.below(2) == 0 {
-        let file = file_lens[rng.below(file_lens.len())];
+        let file = FILES[rng.below(FILES.len())];
         let span = random_span(rng, files, file);
         let suggestion = match rng.below(3) {
             0 => Suggestion::Replace {
