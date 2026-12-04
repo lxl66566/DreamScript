@@ -45,6 +45,12 @@ jobs:
       # tier 2 is a frozen budget that may only fall.
       - run: python3 tools/check_comment_refs.py --self-test
       - run: python3 tools/check_comment_refs.py
+      # The working record states its own size in a status line and three
+      # reader-facing files repeat that total as prose, so this gate derives
+      # the decision ids from the record's headings and requires every stated
+      # number to agree.
+      - run: python3 tools/check_decision_count.py --self-test
+      - run: python3 tools/check_decision_count.py
 
   test:
     strategy:
@@ -158,6 +164,25 @@ jobs:
       - run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: "-D warnings"
+
+  bench-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: kunobi-ninja/kache-action@v1
+      # The harness scripts' own test: argument refusals, exit codes, and the
+      # interrupt reaping over fabricated interpreter stand-ins. No benchmark
+      # runs and no lock; the campaigns ride the golden-compare leg.
+      - run: sh benchmarks/selftest.sh
+      # The harness-free benches are compiled by clippy and nothing executes
+      # them, so a fixture staging a moved surface panics on the first real
+      # run months later. One cheap leg registers its fixtures (the asserts
+      # run at registration) and measures under a suite cap; placement noise
+      # on a shared runner must not fail it. The gungraun pin kernels are
+      # excluded: they need the pinned runner and theirs is the pin-bake leg.
+      - run: cargo bench -p ds-mod --bench read -- --max-suite-time 30s --no-fail-on-regressed
 
   bench-goldens:
     runs-on: ubuntu-latest
