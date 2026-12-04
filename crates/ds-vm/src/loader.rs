@@ -376,7 +376,9 @@ fn map_function(
 ///
 /// The module is consumed: each record's body words reach the installed
 /// table without a copy, and a failed install drops the consumed
-/// module (rebuild the module before retrying).
+/// module (rebuild the module before retrying). This raw registry seam
+/// builds no tier-2 lowering — the tier switch rides the VM's install
+/// doors.
 ///
 /// # Errors
 ///
@@ -386,7 +388,7 @@ pub fn install(
     registry: &mut ModuleRegistry,
     module: ds_mod::Module,
 ) -> Result<VersionIdx, LoadError> {
-    let version = build(registry, module)?;
+    let version = build(registry, module, false)?;
     Ok(registry.install(version))
 }
 
@@ -399,6 +401,11 @@ pub fn install(
 /// The registry is read, never written: a failed build leaves every slot
 /// untouched, exactly like a refused install.
 ///
+/// `tier2` is the VM's tier switch threaded through: on, the built
+/// version carries the ds-jit SSA lowering built read-only from the
+/// records — a module the lowering refuses carries none; off, none is
+/// built. The lowering's presence changes no installed byte.
+///
 /// # Errors
 ///
 /// Returns [`LoadError`] for FuncRefs naming no function and for bodies
@@ -406,6 +413,7 @@ pub fn install(
 pub fn build(
     registry: &ModuleRegistry,
     module: ds_mod::Module,
+    tier2: bool,
 ) -> Result<ModuleVersion, LoadError> {
     let name = module.name().to_owned();
     let deps = module.deps().to_vec();
@@ -419,6 +427,11 @@ pub fn build(
     let own_id = registry.id_for_install(&name);
     let chains = module.chains().to_vec();
     let spans = module.pc_spans().cloned();
+    // the tier-2 read, behind the switch: the SSA lowering consumes the
+    // records read-only before the mapping consumes them — bytecode,
+    // pool, and dispatch stay untouched either way; a refused module
+    // stores no lowering, and nothing else about the install changes
+    let lowering = if tier2 { ds_jit::lower::lower(&module).ok() } else { None };
     let functions = module.into_functions();
     let local_len = functions.len();
     // the function table's length is known and a `Result` collect gets no
@@ -434,7 +447,8 @@ pub fn build(
         .with_chains(chains)
         .map_err(LoadError::Build)?
         .with_content_hash(content_hash)
-        .with_spans(spans))
+        .with_spans(spans)
+        .with_lowering(lowering))
 }
 
 #[cfg(test)]

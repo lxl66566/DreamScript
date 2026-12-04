@@ -229,6 +229,13 @@ pub struct ModuleVersion {
     /// profiler name positions through. `None` when the module was
     /// stripped or built directly.
     spans: Option<ds_mod::SpanTable>,
+    /// The tier-2 SSA lowering the load path built behind the tier
+    /// switch: a read-only pass over the module's own records, stored
+    /// whole for the later word-1 writer and consumed by nothing in
+    /// tier 1. `None` for a switch-off load, a direct host build, or a
+    /// module the lowering refused — the tier-2 map simply lacks the
+    /// entry, and no tier-1 behavior reads the absence.
+    lowering: Option<ds_jit::LoweredModule>,
 }
 
 impl ModuleVersion {
@@ -263,6 +270,7 @@ impl ModuleVersion {
             index,
             content_hash: None,
             spans: None,
+            lowering: None,
         })
     }
 
@@ -293,6 +301,7 @@ impl ModuleVersion {
             index,
             content_hash: None,
             spans: None,
+            lowering: None,
         }
     }
 
@@ -348,6 +357,21 @@ impl ModuleVersion {
     pub fn with_spans(mut self, spans: Option<ds_mod::SpanTable>) -> Self {
         self.spans = spans;
         self
+    }
+
+    /// Attaches the tier-2 lowering the load path built behind the tier
+    /// switch: the crate-internal write side ([`crate::loader::build`]),
+    /// while [`Self::lowering`] is the word-1 writer's read side.
+    pub(crate) fn with_lowering(mut self, lowering: Option<ds_jit::LoweredModule>) -> Self {
+        self.lowering = lowering;
+        self
+    }
+
+    /// The version's tier-2 SSA lowering, when the load built one: the
+    /// word-1 writer's input. `None` never changes tier-1 behavior.
+    #[must_use]
+    pub fn lowering(&self) -> Option<&ds_jit::LoweredModule> {
+        self.lowering.as_ref()
     }
 
     /// The version's pc-to-span table, `None` when stripped or absent:

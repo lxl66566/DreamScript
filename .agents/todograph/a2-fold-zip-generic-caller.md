@@ -1,12 +1,13 @@
 ---
 id: a2-fold-zip-generic-caller
 description: A fold or zip call over a type variable in a shared generic body refused DS4009; both spellings now lower, the demanded ONE body is the residue
-status: open
+status: done
 priority: 1
 type: task
 tags: [M6, M, correctness]
 created_at: 2026-12-02T21:14:32.878810014Z
-updated_at: 2026-12-03T06:57:03.954599358Z
+updated_at: 2026-12-03T20:15:32.897122298Z
+done_at: 2026-12-03T20:15:32.897122298Z
 ---
 Current state (audited 2026-12-03 against worktree `audit-mt2` tip `557979cc`, probed through its built `ds` over a private DS_CACHE): every concrete fold/zip call site answers per shape (main-body sites, both ambient readings, served and fresh), but a fold or zip call whose receiver names a type variable — a free generic fn's body or a generic impl member's body, the two shared-body shapes — refuses at the lowering with DS4009 and the program never compiles. The checker accepts everything; the free spellings that used to serve this shape were retired by the member move, so no alternative spelling exists.
 

@@ -533,6 +533,13 @@ pub struct Vm {
     /// The thread that last drove a worker-owned fiber for this VM (the
     /// ran-on-a-worker witness, the drive counter's identity half).
     last_worker_thread: Option<std::thread::ThreadId>,
+    /// The tier switch (the tiering ruling's tier-off switch): off by
+    /// default, and the only surface it arms today is the module load
+    /// path's tier-2 SSA construction — the stored lowering is consumed
+    /// by nothing until the word-1 writer lands, so a switch-on VM still
+    /// answers byte-identically. The pin-bake job and the differential's
+    /// forced-tier selector share this one switch.
+    tier2: bool,
     /// The builtin core native table's shared handle, captured at
     /// construction: the host-shadow bounce's one cheap table test — a
     /// native resolved from any other table is a world/platform (or an
@@ -741,6 +748,7 @@ impl Vm {
             multithread_executor: false,
             worker_owned_drives: 0,
             last_worker_thread: None,
+            tier2: false,
             builtin_table,
             shadow_dispatch: false,
             cargo_door: None,
@@ -807,6 +815,18 @@ impl Vm {
     /// byte-identically, while the opt-in stands off.
     pub fn enable_multithread_executor(&mut self) {
         self.multithread_executor = true;
+    }
+
+    /// The tier switch: opts this VM's module loads into the tier-2 SSA
+    /// construction — every dsmod this VM installs, directly or through
+    /// the deps walk, carries the built lowering on its installed
+    /// version (`ModuleVersion::lowering`), stored for the word-1 writer
+    /// and read by nothing else; a module the lowering refuses stores
+    /// no lowering. Default off. Tier-1 behavior is byte-identical in
+    /// both states today: no tier-2 code exists, and the entry
+    /// descriptor's word-1 flip stays uncalled until its writer lands.
+    pub fn enable_tier2(&mut self) {
+        self.tier2 = true;
     }
 
     /// Opts this VM's completion-shaped net ops — `net_accept`, `net_recv`, `net_send`, and

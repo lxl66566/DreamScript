@@ -67,6 +67,11 @@ enum Step {
 /// none, so a host module joined to hash-validated links installs
 /// through the dsmod path (or records its hash) to participate.
 ///
+/// `tier2` is the VM's tier switch threaded through: every module the
+/// walk builds carries its tier-2 SSA lowering exactly as
+/// [`crate::loader::build`] maps it, so a dep installed under the switch
+/// is no different from a directly installed one.
+///
 /// # Errors
 ///
 /// Returns [`LoadError::DepCycle`] when a dep entry names a module still
@@ -78,6 +83,7 @@ pub fn load_built(
     registry: &mut ModuleRegistry,
     root: Module,
     mut provider: impl FnMut(&str, Hash128) -> Option<Module>,
+    tier2: bool,
 ) -> Result<ModuleVersion, LoadError> {
     let mut root_version = None;
     // names of modules under construction (entered, not yet installed):
@@ -149,7 +155,7 @@ pub fn load_built(
                 // the walk's seed is only built: the host installs it after
                 // the swap re-checks read the built table; every dependency
                 // is already current and swaps no slot
-                let version = build(registry, module)?;
+                let version = build(registry, module, tier2)?;
                 if root {
                     root_version = Some(version);
                 } else {
@@ -165,7 +171,8 @@ pub fn load_built(
 /// the root's built version: the walk of [`load_built`] plus the root's
 /// slot swap, answering the installed row. The host that needs the swap
 /// re-checks against the incoming table calls [`load_built`] and installs
-/// the answer itself.
+/// the answer itself. This raw registry seam builds no tier-2 lowering —
+/// the tier switch rides the VM's load door.
 ///
 /// # Errors
 ///
@@ -175,7 +182,7 @@ pub fn load(
     root: Module,
     provider: impl FnMut(&str, Hash128) -> Option<Module>,
 ) -> Result<VersionIdx, LoadError> {
-    let version = load_built(registry, root, provider)?;
+    let version = load_built(registry, root, provider, false)?;
     Ok(registry.install(version))
 }
 

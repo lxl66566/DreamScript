@@ -48,7 +48,10 @@
 //!   ordinary frame push bounded by the stack limit.
 //! - Entries. Every function carries a two-word [`ds_abi::EntryDescriptor`]; word 0 (the function's
 //!   table index, written once at module load and immutable after) is all that exists until the JIT
-//!   does. All calls route through [`ds_abi::EntryDescriptor::resolve`].
+//!   does. All calls route through [`ds_abi::EntryDescriptor::resolve`]. Behind the
+//!   `Vm::enable_tier2` opt-in, the load path builds each installed version's ds-jit SSA lowering
+//!   and stores it on the version, consumed by nothing until the word-1 writer lands; the off state
+//!   is byte-identical.
 //! - Loading. [`load_dsmod`] walks a root module's dep list depth-first through a caller-supplied
 //!   provider, installing dependencies before their dependent (deterministic first-install ids) and
 //!   validating every link's content hash against the installed slot or the fetched module's source

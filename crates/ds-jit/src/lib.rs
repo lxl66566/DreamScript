@@ -23,12 +23,14 @@
 //! # What lowers today
 //!
 //! The pure tier-1 core the entry slice's differential shapes need:
-//! constants (the pool's i64/f64/bool/string entries), typed arithmetic and
-//! comparisons, conversions, slot moves, tag construction and tests, plain
-//! and tail calls, CALLG with its evidence words, returns (word and span),
-//! and the placed RC words as ordered count effects. The callable-word call
-//! form (CALLS, CLOSURE_NEW, CAPTURE_STORE), the arena pair, the error
-//! trace mark, and cross-module callees refuse with typed errors — later
+//! constants (the pool's i64/f64/bool/string entries, and the minted
+//! function words), typed arithmetic and comparisons, conversions, slot
+//! moves, tag construction and tests, plain and tail calls, callable-word
+//! calls (a minted word resolved through the CALLS seam), CALLG with its
+//! evidence words, returns (word and span), and the placed RC words and
+//! the error trace mark as ordered effects. The closure pair (CLOSURE_NEW,
+//! CAPTURE_STORE), a CALLS whose callable word no mint names, the arena
+//! pair, and cross-module callees refuse with typed errors — later
 //! slices, not silent mislowerings.
 
 pub mod lower;

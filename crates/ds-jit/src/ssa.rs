@@ -237,6 +237,10 @@ pub enum Ins {
     /// object per distinct content. Allocating, so it stays an instruction
     /// and keeps its order — never a pure constant.
     LoadStr { dst: Vreg, pool: u16 },
+    /// The pool's callable word: the enclosing module's function at this
+    /// table index, minted as the scalar Fn word (`KCONST` over a FuncRef
+    /// entry). The CALLS seam resolves its target from this word.
+    LoadFunc { dst: Vreg, func: u32 },
     /// `dst = op(lhs, rhs)`.
     Binary {
         dst: Vreg,
@@ -288,6 +292,11 @@ pub enum Ins {
     /// The ordering stays in the block (dup/drop balance is an effect
     /// ordering), and an interpreting reader skips it.
     Rc(RcOp),
+    /// The error trace mark: tier 1 records the raise's hop in the fiber's
+    /// error ring. No result and no dataflow, but an ordered effect —
+    /// impure and never movable, so it keeps its place in the block, and
+    /// an interpreting reader skips it.
+    ErrMark,
 }
 
 /// A block's terminator: the only control flow there is. Every edge names

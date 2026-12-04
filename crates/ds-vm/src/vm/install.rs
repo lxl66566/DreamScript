@@ -48,7 +48,7 @@ impl Vm {
         // build first, so the re-checks read the incoming table in its
         // installed spelling (a failed build touches no slot, exactly like
         // a refused swap)
-        let version = crate::loader::build(&self.registry, module)?;
+        let version = crate::loader::build(&self.registry, module, self.tier2)?;
         let swap = self.validate_staged_swap(&name, &version)?;
         let mut dead_pools = self.retiring_pool_addrs(&name);
         let row = self.registry.install(version);
@@ -87,7 +87,7 @@ impl Vm {
         // only the root can swap a slot (already-installed deps validate
         // and skip), so the re-checks read the built table before the
         // install lands and the pre-walk retiring pools are its own
-        let version = crate::load::load_built(&mut self.registry, root, provider)?;
+        let version = crate::load::load_built(&mut self.registry, root, provider, self.tier2)?;
         let swap = self.validate_staged_swap(&name, &version)?;
         let mut dead_pools = self.retiring_pool_addrs(&name);
         let row = self.registry.install(version);

@@ -23,6 +23,9 @@
 //! `CALLT`/`CALLTG` lower onto the same call instructions as their
 //! non-tail twins: the tail contract is a stack discipline, invisible in
 //! answers, and its label-loop spelling is a codegen-slice concern.
+//! `CALLS` joins them when the callable word names its mint: the word's
+//! defining load is the target resolution, the answer kinds read off the
+//! resolved function's plan, and a word no mint names refuses.
 
 use ds_abi::{
     ConstIdx, FrameLayout, SlotType,
@@ -97,8 +100,9 @@ pub enum LowerError {
         /// The row's table index.
         index: u32,
     },
-    /// A uop outside this slice's boundary: the callable-word call form,
-    /// the arena pair, the error trace mark.
+    /// A uop outside this slice's boundary: the arena pair, the arena
+    /// strcat, the closure pair — and a CALLS whose callable word no mint
+    /// names.
     Unsupported {
         /// The instruction's pc.
         pc: u32,
@@ -125,6 +129,17 @@ pub enum LowerError {
         expected: SlotType,
         /// The found kind.
         found: SlotType,
+    },
+    /// A callable-word call's argument count disagrees with the minted
+    /// callee's parameter count — the static counterpart of the arity
+    /// demand tier 1 answers when it resolves the word.
+    ArityMismatch {
+        /// The instruction's pc.
+        pc: u32,
+        /// The callee's parameter count.
+        expected: usize,
+        /// The call's argument count.
+        given: u8,
     },
     /// CALLG stages more evidence words than the callee's parameter count
     /// can absorb behind the real arguments.
@@ -345,12 +360,27 @@ struct Lowerer<'a> {
     /// fallback a terminator's edge names when the walk's environment
     /// carries no version (the never-written reference local).
     entry_params: Option<Vec<Vreg>>,
+    /// The mint each register carries: the module function's table index
+    /// for a minted callable word (`LoadFunc`), `None` for everything
+    /// else. The CALLS seam resolves a word's target through it; a block
+    /// parameter starts a fresh register, so a mint is flow-local to a
+    /// block.
+    mints: Vec<Option<u32>>,
 }
 
 impl Lowerer<'_> {
     fn vreg(&mut self, ty: SlotType) -> Vreg {
         let v = Vreg(u32::try_from(self.vregs.len()).expect("vreg table fits u32"));
         self.vregs.push(ty);
+        self.mints.push(None);
+        v
+    }
+
+    /// Defines a minted callable word register: the pool's function word,
+    /// the target the CALLS seam resolves.
+    fn vreg_fn(&mut self, func: u32) -> Vreg {
+        let v = self.vreg(SlotType::Fn);
+        self.mints[v.index()] = Some(func);
         v
     }
 
@@ -744,8 +774,30 @@ impl Lowerer<'_> {
                         self.write(env, pc, dst, v)?;
                         Ok(None)
                     },
-                    // a callable word load rides the CALLS seam, out of this
-                    // slice
+                    PoolKind::FuncRef => {
+                        let PoolConst::UopFunc(func) = self.pool_entry(pc, kidx)? else {
+                            // a builtin row is no callable word this slice
+                            // lowers: the value-site use would need the
+                            // native answer widths the table only floors
+                            return Err(LowerError::PoolCalleeUnsupported { pc });
+                        };
+                        let func = *func;
+                        // the mint is the word's identity: tier 1 mints the
+                        // same scalar word per load (a current-row ref
+                        // verbatim), and the pool bound the index already
+                        usize::try_from(func)
+                            .ok()
+                            .filter(|&i| i < self.shapes.len())
+                            .ok_or(LowerError::PoolIndexOutOfRange {
+                                pc,
+                                kidx: u16::try_from(func).unwrap_or(u16::MAX),
+                            })?;
+                        let v = self.vreg_fn(func);
+                        insts.push(Ins::LoadFunc { dst: v, func });
+                        self.write(env, pc, dst, v)?;
+                        Ok(None)
+                    },
+                    // the remaining entry kinds are no KCONST word
                     _ => Err(LowerError::PoolKindMismatch {
                         pc,
                         kidx: kidx.0,
@@ -948,11 +1000,19 @@ impl Lowerer<'_> {
             Uop::Callg { callee, nargs } | Uop::Calltg { callee, nargs } => {
                 self.lower_generic_call(pc, callee, nargs, env, insts)
             },
-            Uop::ErrMark
-            | Uop::ArenaMark { .. }
+            Uop::Calls { callee_slot, nargs } => {
+                self.lower_calls(pc, callee_slot, nargs, env, insts)
+            },
+            // the error trace mark: an ordered effect, no result and no
+            // dataflow — the ring record stays tier-1 state, the SSA keeps
+            // only the order
+            Uop::ErrMark => {
+                insts.push(Ins::ErrMark);
+                Ok(None)
+            },
+            Uop::ArenaMark { .. }
             | Uop::ArenaRestore { .. }
             | Uop::StrCatArena { .. }
-            | Uop::Calls { .. }
             | Uop::ClosureNew { .. }
             | Uop::CaptureStore { .. } => Err(LowerError::Unsupported {
                 pc,
@@ -990,6 +1050,82 @@ impl Lowerer<'_> {
         Ok(None)
     }
 
+    /// A CALLS: the callable-word call form, the ISA's one dynamic
+    /// dispatch point. Tier 1 resolves the callee word at runtime and
+    /// demands the slot's Fn/Ref classification and the word's callable
+    /// kind; the lowering mirrors those demands statically and resolves
+    /// the same word from the mint its defining load carries. A word no
+    /// mint names (a callable parameter, a word across a block edge, a
+    /// call answer) carries its target as runtime data the lowered words
+    /// do not state, and refuses. The resolved target's answer kinds read
+    /// off its own plan, exactly `CALL`'s rule, onto the same call
+    /// instructions.
+    fn lower_calls(
+        &mut self,
+        pc: u32,
+        callee_slot: u8,
+        nargs: u8,
+        env: &mut [Option<Vreg>],
+        insts: &mut Vec<Ins>,
+    ) -> Result<Option<Term>, LowerError> {
+        // the slot's static classification selects the read, never a
+        // runtime value test — tier 1's own boundary
+        match self.facts.slot_tys.get(usize::from(callee_slot)).copied() {
+            Some(SlotType::Fn | SlotType::Ref) => {},
+            Some(found) => {
+                return Err(LowerError::SlotTypeMismatch {
+                    pc,
+                    expected: SlotType::Fn,
+                    found,
+                });
+            },
+            None => {
+                return Err(LowerError::UndefSlotRead {
+                    pc,
+                    slot: callee_slot,
+                });
+            },
+        }
+        let word = self.read(env, pc, callee_slot, None)?;
+        match self.vregs[word.index()] {
+            SlotType::Fn => {},
+            // a closure word rides the capture seam (CLOSURE_NEW and
+            // CAPTURE_STORE still refuse); none can be minted here yet
+            SlotType::Ref => {
+                return Err(LowerError::Unsupported { pc, op: "CALLS" });
+            },
+            found => {
+                return Err(LowerError::SlotTypeMismatch {
+                    pc,
+                    expected: SlotType::Fn,
+                    found,
+                });
+            },
+        }
+        let Some(func) = self.mints[word.index()] else {
+            return Err(LowerError::Unsupported { pc, op: "CALLS" });
+        };
+        let at = usize::try_from(func)
+            .ok()
+            .filter(|&i| i < self.shapes.len())
+            .ok_or(LowerError::PoolIndexOutOfRange {
+                pc,
+                kidx: u16::try_from(func).unwrap_or(u16::MAX),
+            })?;
+        // tier 1 demands the arity where it resolves the word, per call
+        let params_len = self.layouts[at].params_len();
+        if usize::from(nargs) != params_len {
+            return Err(LowerError::ArityMismatch {
+                pc,
+                expected: params_len,
+                given: nargs,
+            });
+        }
+        let kinds = self.answer_kinds(at, self.shapes[at]);
+        self.emit_call(pc, Callee::Uop(func), nargs, 0, &kinds, env, insts)?;
+        Ok(None)
+    }
+
     fn binary(
         &mut self,
         pc: u32,
@@ -1021,7 +1157,6 @@ fn uop_name(uop: Uop) -> &'static str {
         Uop::ArenaMark { .. } => "ARENA_MARK",
         Uop::ArenaRestore { .. } => "ARENA_RESTORE",
         Uop::StrCatArena { .. } => "STRCAT_ARENA",
-        Uop::Calls { .. } => "CALLS",
         Uop::ClosureNew { .. } => "CLOSURE_NEW",
         Uop::CaptureStore { .. } => "CAPTURE_STORE",
         _ => "unreachable uop naming",
@@ -1102,6 +1237,7 @@ fn lower_function(
         pool,
         vregs: Vec::new(),
         entry_params: None,
+        mints: Vec::new(),
     };
     let mut blocks: Vec<Block> = Vec::with_capacity(leaders.len());
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); leaders.len()];

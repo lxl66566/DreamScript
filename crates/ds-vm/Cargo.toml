@@ -26,6 +26,8 @@ name    = "ledger"
 ds-abi                 = { path = "../ds-abi" }
 # the bound externs' scalar C-ABI marshaling seam (H5)
 ds-ffi                 = { path = "../ds-ffi" }
+# the tier-2 SSA the load path builds behind the tier switch
+ds-jit                 = { path = "../ds-jit" }
 ds-mod                 = { path = "../ds-mod" }
 ds-rt                  = { path = "../ds-rt" }
 # the platform net face's TLS tier (the host-selected tls capability)

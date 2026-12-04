@@ -3,7 +3,8 @@
 //! fixture body on both tiers and compare answers.
 //!
 //! The interpreter models exactly the vocabulary the entry slice lowers: the
-//! scalar words, tag words, interned pool strings, the list and map objects
+//! scalar words, tag words, interned pool strings, the minted callable
+//! words the CALLS seam resolves, the list and map objects
 //! the checked container natives answer, and the trapping edges the tier-1
 //! dispatch carries (overflow, zero divide, the shift window, the f64-to-i64
 //! range). Counts do not exist here: RC words are ordered effects the walk
@@ -42,6 +43,10 @@ pub enum Value {
     Tag(u8),
     /// A heap reference: the owning machine's object index.
     Ref(usize),
+    /// A minted callable word: the module's function at this table index.
+    /// A frame word only — the comparable-answer guards refuse it at any
+    /// answer.
+    Fn(u32),
 }
 
 /// One heap object.
@@ -310,6 +315,11 @@ impl Machine {
                 // (a zero i64 whatever the slot's kind reads it as)
                 frame.vals[dst.index()] = Some(Value::I64(0));
             },
+            Ins::LoadFunc { dst, func } => {
+                // the minted callable word: the module's function at this
+                // table index (the CALLS seam resolves its target from it)
+                frame.vals[dst.index()] = Some(Value::Fn(*func));
+            },
             Ins::LoadStr { dst, pool } => {
                 let ds_jit::PoolConst::Str(text) = &frame.func.pool[*pool as usize] else {
                     return Err(Trap::Type);
@@ -404,8 +414,10 @@ impl Machine {
                     frame.vals[dst.index()] = Some(v);
                 }
             },
-            // an RC word: ordered count effect, the walk skips it
-            Ins::Rc(_) => {},
+            // ordered effects the walk skips: a placed RC word (the
+            // dup/drop balance) and the error trace mark (the ring record
+            // is tier-1 state)
+            Ins::Rc(_) | Ins::ErrMark => {},
         }
         Ok(Flow::Next)
     }

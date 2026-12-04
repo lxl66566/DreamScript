@@ -6,7 +6,8 @@
 //! annotated: pool constants, typed arithmetic, locals and branches,
 //! loops with carried slots, plain and tail calls, CALLG with evidence
 //! words (a user generic body's trailing evidence parameters, and the
-//! checked container rows), tag construction and tests, a span-returning
+//! checked container rows), callable-value calls (a fn value minted from a plain module fn, called
+//! through it), the error-face mark and rethrow, tag construction and tests, a span-returning
 //! constructor, list and map basics over the real builtin natives, and
 //! placed RC words. Reference words never cross the comparison: the
 //! fixtures answer scalars and tags only, their heap objects observed
@@ -185,7 +186,7 @@ fn of_word(v: &Word) -> NWord {
         Word::F64(x) => NWord::F(x.to_bits()),
         Word::Bool(b) => NWord::B(b),
         Word::Tag(t) => NWord::T(t),
-        Word::Ref(_) => panic!("fixture answers stay comparable: got {v:?}"),
+        Word::Ref(_) | Word::Fn(_) => panic!("fixture answers stay comparable: got {v:?}"),
     }
 }
 
@@ -943,6 +944,145 @@ fn plain_and_tail_calls_agree() {
     );
 }
 
+/// A callable-value call chain: a fn value minted from a plain module fn
+/// (KCONST over a FuncRef pool entry), carried through a MOV rebinding,
+/// and called through twice. Tier 1 resolves the word per CALLS; the SSA
+/// resolves the same word statically from the mint the load defines and
+/// lowers onto the plain call instructions.
+#[test]
+fn callable_value_call_chain_agrees() {
+    let dbl = fix("dbl", &[SlotType::I64; 3], 1, 1, vec![Pool::Int(2)], vec![
+        Uop::Funcf { frame_slots: 3 }, // 0
+        kimm(1, 0),                    // 1: two = 2
+        Uop::MulI64 {
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        }, // 2
+        ret(2),                        // 3
+    ]);
+    let defs = vec![
+        dbl,
+        fix(
+            "chain",
+            &[
+                SlotType::I64, // 0: x
+                SlotType::Fn,  // 1: f
+                SlotType::Fn,  // 2: g
+                SlotType::I64, // 3: a
+                SlotType::Raw, // 4: overlay head
+            ],
+            1,
+            1,
+            vec![Pool::Callee("dbl")],
+            vec![
+                Uop::Funcf { frame_slots: 5 }, // 0
+                kconst(1, 0),                  // 1: f = fn dbl
+                mov(2, 1),                     // 2: g = f (the rebinding)
+                mov(4, 0),                     // 3: stage x
+                Uop::Calls {
+                    callee_slot: 2,
+                    nargs: 1,
+                }, // 4: dbl(x) -> o0
+                mov(3, 4),                     // 5: a = dbl(x)
+                mov(4, 3),                     // 6: stage a
+                Uop::Calls {
+                    callee_slot: 1,
+                    nargs: 1,
+                }, // 7: dbl(a) -> o0
+                mov(3, 4),                     // 8: a = dbl(a)
+                ret(3),                        // 9
+            ],
+        ),
+    ];
+    assert_same(
+        MODULE,
+        &defs,
+        "chain",
+        &[Value::I64(5)],
+        Some(&[NWord::I(20)]),
+        false,
+    );
+}
+
+/// The error-face mark and rethrow: a fallible body marks the `?` leg's
+/// hop before answering its err span, and the caller marks the same hop
+/// when it propagates the face upward. The mark is an ordered effect with
+/// no dataflow — both tiers answer identical words, and the bodies lower
+/// instead of refusing.
+#[test]
+fn error_face_mark_rethrow_agrees() {
+    let err_tag: u8 = 3;
+    let fail = fix(
+        "fail",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::Tag, // 1: the discriminant
+            SlotType::Raw, // 2: overlay head
+            SlotType::Raw, // 3
+        ],
+        1,
+        2,
+        vec![],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            Uop::TagNew {
+                dst: 1,
+                tag: err_tag,
+            }, // 1: the err face
+            mov(2, 1),                     // 2: stage the tag
+            mov(3, 0),                     // 3: stage the payload
+            Uop::ErrMark,                  // 4: the raise face's hop
+            Uop::RetSpan { src: 2, n: 2 }, // 5
+        ],
+    );
+    let defs = vec![
+        fail,
+        fix(
+            "entry",
+            &[
+                SlotType::I64,  // 0: x
+                SlotType::I64,  // 1: r
+                SlotType::Bool, // 2: t
+                SlotType::I64,  // 3: p
+                SlotType::Raw,  // 4: overlay head
+                SlotType::Raw,  // 5
+            ],
+            1,
+            2,
+            vec![Pool::Callee("fail"), Pool::Int(0)],
+            vec![
+                Uop::Funcf { frame_slots: 6 }, // 0
+                mov(4, 0),                     // 1: stage x
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 1,
+                }, // 2: the (tag, payload) span
+                Uop::TagTest {
+                    dst: 2,
+                    src: 4,
+                    tag: err_tag,
+                }, // 3: the err face?
+                mov(3, 5),                     // 4: p = the payload
+                Uop::JmpifNot { cond: 2, target: 9 }, // 5: the ok face at 9
+                Uop::ErrMark,                  // 6: the rethrow face's hop
+                mov(1, 3),                     // 7: r = the payload
+                Uop::Jmp { target: 10 },       // 8
+                kimm(1, 1),                    // 9: ok: r = 0
+                ret(1),                        // 10
+            ],
+        ),
+    ];
+    assert_same(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(41)],
+        Some(&[NWord::I(41)]),
+        false,
+    );
+}
+
 #[test]
 fn generic_user_body_evidence_agrees() {
     // pick(x, y, ev): the trailing evidence parameter selects the int
@@ -1654,9 +1794,10 @@ fn string_equality_agrees() {
     assert_same(MODULE, &defs, "streq", &[], Some(&[NWord::B(true)]), false);
 }
 
-/// The lowering refuses the uops outside the entry slice's boundary with
-/// typed errors — a smoke pin on the honest boundary (CALLS names the
-/// callable-word call form).
+/// The dynamic dispatch point stays an honest refusal: this CALLS's
+/// callable word is the entry parameter itself — its target is runtime
+/// data no mint names, a fact the lowered words do not carry — so the
+/// lowering refuses instead of guessing a target.
 #[test]
 fn unsupported_call_form_refuses_loudly() {
     let module = Module::new(MODULE, TargetClass::Bytecode, Hash128::ZERO).with_function(
