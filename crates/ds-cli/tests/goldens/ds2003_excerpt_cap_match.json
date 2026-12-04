@@ -1,0 +1,1 @@
+{"code":"DS2003","severity":"error","message":"match on `a | b | c | d | e | f | g | h` is not exhaustive: missing: `h`","spans":[{"file":"tests/fixtures/negative/ds2003_excerpt_cap_match.ds","start_line":14,"start_col":3,"end_line":22,"end_col":4,"label":"missing members","primary":true,"focus":true}],"notes":[],"suggestions":[]}

@@ -78,6 +78,34 @@ const OPS: &[(&str, RoleKind)] = &[
     ("CALLER_PC", RoleKind::Slot),
 ];
 
+/// The Rust spelling of one operand role: the manifest's spelling with
+/// each `_`-separated segment capitalized, so the role table and the paste
+/// share one source.
+fn role_ident(role: &str) -> String {
+    let mut out = String::new();
+    for segment in role.split('_') {
+        let mut chars = segment.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.extend(chars.flat_map(char::to_lowercase));
+        }
+    }
+    out
+}
+
+/// The C spelling of one trap kind variant: the variant's camel case split
+/// into screaming snake, so the header keeps its `TRAP_K_*` names.
+fn screaming_snake(name: &str) -> String {
+    let mut out = String::new();
+    for (at, ch) in name.chars().enumerate() {
+        if at > 0 && ch.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(ch.to_ascii_uppercase());
+    }
+    out
+}
+
 /// A role's magic code and hole encoding.
 fn operand_role(role: &str) -> Result<(u64, RoleKind), String> {
     let at = OPS
@@ -152,17 +180,14 @@ fn validate_manifest() -> Result<(), String> {
 /// word's meaning, corrupts a report silently.
 fn validate_trap_record() -> Result<(), String> {
     let mut slots = Vec::new();
-    let mut kinds = Vec::new();
     let mut words = None;
-    for (name, value) in TRAP {
+    for (name, value) in TRAP_SLOTS {
         if name.ends_with("_SLOT") {
             slots.push(*value);
-        } else if name.starts_with("K_") {
-            kinds.push(*value);
         } else if *name == "WORDS" {
             words = Some(*value);
         } else {
-            return Err(format!("the trap record row {name} names no slot or kind"));
+            return Err(format!("the trap record row {name} names no slot"));
         }
     }
     let words = words.ok_or("the trap record carries its width")?;
@@ -173,6 +198,18 @@ fn validate_trap_record() -> Result<(), String> {
     if words != u64::try_from(slots.len()).expect("a row count fits u64") {
         return Err("the trap record's width disagrees with its slots".to_owned());
     }
+    let mut kinds = Vec::new();
+    for (at, (name, code)) in TRAP_KINDS.iter().enumerate() {
+        if !name.starts_with(|c: char| c.is_ascii_uppercase())
+            || !name.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return Err(format!("the trap kind {name} is not a Rust variant name"));
+        }
+        if TRAP_KINDS[..at].iter().any(|seen| seen.0 == *name) {
+            return Err(format!("the trap kind {name} repeats"));
+        }
+        kinds.push(*code);
+    }
     kinds.sort_unstable();
     if kinds.contains(&0) || kinds.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err("the trap kind codes are distinct and nonzero".to_owned());
@@ -180,13 +217,13 @@ fn validate_trap_record() -> Result<(), String> {
     Ok(())
 }
 
-/// The trap record's shape and kind codes, shared by the stencil C, the
-/// writer, and the VM call seam: the header carries the C spelling, the
-/// generated trap module the Rust one, so the three cannot drift. The
-/// record's first three words name the trapping position, the next two the
-/// calling page's call site (its row in a trap report), and the last the
-/// callee base a trapped take propagated from (the chain's link).
-const TRAP: &[(&str, u64)] = &[
+/// The trap record's slot positions, shared by the stencil C, the writer,
+/// and the VM call seam: the header carries the C spelling, the generated
+/// trap module the Rust one, so the three cannot drift. The record's first
+/// three words name the trapping position, the next two the calling page's
+/// call site (its row in a trap report), and the last the callee base a
+/// trapped take propagated from (the chain's link).
+const TRAP_SLOTS: &[(&str, u64)] = &[
     ("KIND_SLOT", 0),
     ("PC_SLOT", 1),
     ("FN_SLOT", 2),
@@ -194,10 +231,18 @@ const TRAP: &[(&str, u64)] = &[
     ("CALLER_PC_SLOT", 4),
     ("LINK_SLOT", 5),
     ("WORDS", 6),
-    ("K_DIVIDE_BY_ZERO", 1),
-    ("K_INTEGER_OVERFLOW", 2),
-    ("K_OVERSIZED_SHIFT", 3),
-    ("K_CVT_OUT_OF_RANGE", 4),
+];
+
+/// The trap kind codes, one `TrapKind` variant per row: the generated enum
+/// makes the VM seam's kind-to-trap map exhaustive, so a new kind fails the
+/// seam's build instead of reaching a wildcard at runtime. The C define
+/// derives from the variant name (`DivideByZero` spells
+/// `TRAP_K_DIVIDE_BY_ZERO`).
+const TRAP_KINDS: &[(&str, u64)] = &[
+    ("DivideByZero", 1),
+    ("IntegerOverflow", 2),
+    ("OversizedShift", 3),
+    ("CvtOutOfRange", 4),
 ];
 
 /// The hole immediate a magic occupies: distinct high bits per stencil so
@@ -555,16 +600,32 @@ fn main() {
     fs::write(trap, emit_trap()).expect("the build writes its generated trap facts");
 }
 
-/// The trap facts the whole crate shares: record word positions and kind
-/// codes, one `pub` constant per manifest row, generated whatever the
+/// The trap facts the whole crate shares: record slot positions, one `pub`
+/// constant per manifest row, and the kind enum. Generated whatever the
 /// target so the VM call seam compiles wherever the writer does not.
 fn emit_trap() -> String {
     let mut out = String::new();
-    for (name, value) in TRAP {
-        // one spelling with the C header's defines: TRAP_K_* kind codes,
-        // TRAP_*_SLOT record positions
+    for (name, value) in TRAP_SLOTS {
+        // one spelling with the C header's defines: TRAP_*_SLOT record
+        // positions
         let _ = writeln!(out, "pub const TRAP_{name}: usize = {value};");
     }
+    out.push_str("/// One trap kind a compiled page reports in its record's kind word.\n");
+    out.push_str(
+        "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n#[repr(u64)]\npub enum TrapKind {\n",
+    );
+    for (name, code) in TRAP_KINDS {
+        let _ = writeln!(out, "    {name} = {code},");
+    }
+    out.push_str("}\n\nimpl TrapKind {\n");
+    out.push_str("    /// The kind a record's kind word names; `None` for a word no\n");
+    out.push_str("    /// manifest row spells.\n");
+    out.push_str("    #[must_use]\n    pub const fn from_code(code: u64) -> Option<Self> {\n");
+    out.push_str("        match code {\n");
+    for (name, code) in TRAP_KINDS {
+        let _ = writeln!(out, "            {code} => Some(Self::{name}),");
+    }
+    out.push_str("            _ => None,\n        }\n    }\n}\n");
     out
 }
 
@@ -572,7 +633,15 @@ fn emit_trap() -> String {
 /// Any failure degrades to the empty table: the writer refuses every
 /// function and no compiled code exists to mistrust.
 fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
-    let mut out = String::from(match extracted {
+    // the holes' role names, generated from the one operand table so a
+    // paste names its operands instead of relying on declaration order
+    let mut out =
+        String::from("#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub(super) enum Role {\n");
+    for (code, (role, _)) in OPS.iter().enumerate() {
+        out.push_str(&format!("    {} = {code},\n", role_ident(role)));
+    }
+    out.push_str("}\n");
+    out.push_str(match extracted {
         Some(_) => {
             "pub(super) const AVAILABLE: bool = true;\npub(super) static TABLE: &[Stencil] = &[\n"
         },
@@ -618,7 +687,12 @@ fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
                 HoleKind::Tgt => "HoleKind::Tgt".to_owned(),
                 HoleKind::Alt => "HoleKind::Alt".to_owned(),
             };
-            let _ = write!(out, "Hole {{ at: {}, kind: {kind} }},", hole.at);
+            let role = role_ident(STENCILS[id].ops[hole.role]);
+            let _ = write!(
+                out,
+                "Hole {{ at: {}, role: Role::{role}, kind: {kind} }},",
+                hole.at
+            );
         }
         out.push_str("] },\n");
     }
@@ -656,8 +730,8 @@ fn emit_checked() -> String {
 struct ExtractedHole {
     at: usize,
     kind: HoleKind,
-    /// The operand this hole patches: the emitted table orders holes by
-    /// role, so the paste fills positionally.
+    /// The operand this hole patches: the emitted table names the role, so
+    /// the paste looks it up rather than reading declaration order.
     role: usize,
 }
 
@@ -732,10 +806,14 @@ fn write_ids_header(path: &Path) -> Result<(), String> {
     for (id, spec) in STENCILS.iter().enumerate() {
         let _ = writeln!(text, "#define S_{}_ID {}", spec.name, id);
     }
-    for (name, value) in TRAP {
-        // one spelling with the generated Rust module: TRAP_K_* kind
-        // codes, TRAP_*_SLOT record positions
+    for (name, value) in TRAP_SLOTS {
+        // one spelling with the generated Rust module: TRAP_*_SLOT record
+        // positions
         let _ = writeln!(text, "#define TRAP_{name} {value}");
+    }
+    for (name, value) in TRAP_KINDS {
+        // the C define derives from the generated variant name
+        let _ = writeln!(text, "#define TRAP_K_{} {value}", screaming_snake(name));
     }
     fs::write(path, text).map_err(|e| e.to_string())
 }

@@ -1,0 +1,31 @@
+// source: item 170, the collection value semantics ruling 2026-11-27 (provisional)
+// purpose: list, map and box are values: a mutating member at a shared count copies before writing, so an alias's mutation stays invisible at the other name, an aliased for-loop mutation leaves the iterated collection intact, and a box store copies at its alias
+// items:
+// main: stage: run
+
+fn main() -> int {
+  var xs = [1, 2]
+  var ys = xs
+  xs.push(3)
+  println("alias ${ys.len()} ${xs.len()}")
+
+  var looped = [1, 2]
+  var walked = looped
+  var seen = 0
+  for x in walked {
+    looped.push(x)
+    seen += 1
+  }
+  println("loop ${seen} ${walked.len()} ${looped.len()}")
+
+  var m = map[int, list[int]]()
+  m.set(1, list[int]())
+  m[1].push(5)
+  println("mapval ${m[1].len()} ${m.len()}")
+
+  var b = box[int](5)
+  var held = b
+  b.set(6)
+  println("box ${b.get()} ${held.get()}")
+  0
+}

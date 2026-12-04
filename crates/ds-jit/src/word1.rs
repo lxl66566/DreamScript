@@ -131,13 +131,15 @@ mod stencil {
         pub(super) len: usize,
         /// The compiled bytes.
         pub(super) bytes: &'static [u8],
-        /// The holes, in the operand declaration order the paste patches.
+        /// The holes, each naming the operand role the paste looks up.
         pub(super) holes: &'static [Hole],
     }
 
     pub(super) struct Hole {
         /// The hole's byte offset inside the stencil's pasted bytes.
         pub(super) at: u32,
+        /// The operand role this hole patches.
+        pub(super) role: Role,
         /// How the patch computes the value.
         pub(super) kind: HoleKind,
     }
@@ -170,11 +172,10 @@ mod trap {
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use page::Page;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-use stencil::HoleKind;
+use stencil::{HoleKind, Role};
 pub use trap::{
-    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_K_CVT_OUT_OF_RANGE,
-    TRAP_K_DIVIDE_BY_ZERO, TRAP_K_INTEGER_OVERFLOW, TRAP_K_OVERSIZED_SHIFT, TRAP_KIND_SLOT,
-    TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS,
+    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_LINK_SLOT,
+    TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
 };
 
 /// Why a function refuses compilation. A refusal stores nothing and flips
@@ -588,7 +589,7 @@ fn compile_x64(
                 for (slot, &v) in args.iter().enumerate() {
                     let src = scratch_of[v.0 as usize];
                     if src != slot {
-                        e.paste_slots(stencil::MOVE, &[slot, src]);
+                        e.paste_slots(stencil::MOVE, &[(Role::Dst, slot), (Role::Lhs, src)]);
                         moved = true;
                     }
                 }
@@ -655,7 +656,7 @@ fn compile_x64(
             },
             Term::Ret { word } => {
                 let word = scratch_of[word.0 as usize];
-                e.paste_slots(stencil::RET_ONE, &[word]);
+                e.paste_slots(stencil::RET_ONE, &[(Role::Lhs, word)]);
             },
             Term::RetSpan { .. } | Term::Halt { .. } => return Err(Refused::AnswerShape),
         }
@@ -761,9 +762,8 @@ struct Emitter<'a> {
 
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 impl Emitter<'_> {
-    /// The holes of one pasted stencil: slot values then immediates, in
-    /// the operand roles' order.
-    fn paste_slots(&mut self, id: usize, slots: &[usize]) {
+    /// The holes of one pasted stencil, keyed by operand role.
+    fn paste_slots(&mut self, id: usize, slots: &[(Role, usize)]) {
         let start = self.paste_simple(id);
         self.fill(id, start, slots, &[]);
     }
@@ -771,34 +771,15 @@ impl Emitter<'_> {
     /// The constant stencil: one slot hole plus one immediate hole.
     fn paste_imm(&mut self, id: usize, dst: usize, imm: u64) {
         let start = self.paste_simple(id);
-        self.fill(id, start, &[dst], &[imm]);
+        self.fill(id, start, &[(Role::Dst, dst)], &[(Role::Imm, imm)]);
     }
 
-    /// One trap stencil's paste: the slot and immediate holes fill in
-    /// the operand roles' order, the exit hole names the page's own trap
-    /// exit, the fallthrough hole the next pasted byte.
-    fn paste_trap(&mut self, id: usize, slots: &[usize], imms: &[u64]) {
+    /// One trap stencil's paste: the value holes by role, the exit hole
+    /// naming the page's own trap exit and the fallthrough hole the next
+    /// pasted byte.
+    fn paste_trap(&mut self, id: usize, slots: &[(Role, usize)], imms: &[(Role, u64)]) {
         let start = self.paste_simple(id);
-        let len = stencil::TABLE[id].len;
-        let mut next_slot = 0;
-        let mut next_imm = 0;
-        for hole in stencil::TABLE[id].holes {
-            let at = start + hole.at as usize;
-            match hole.kind {
-                HoleKind::Slot { scaled } => {
-                    let value = slot_word(slots[next_slot], scaled);
-                    next_slot += 1;
-                    self.values.push((at, value));
-                },
-                HoleKind::Imm => {
-                    let value = imms[next_imm];
-                    next_imm += 1;
-                    self.values.push((at, value));
-                },
-                HoleKind::Tgt => self.exits.push(at),
-                HoleKind::Alt => self.nexts.push((at, start + len)),
-            }
-        }
+        self.fill(id, start, slots, imms);
     }
 
     fn paste_simple(&mut self, id: usize) -> usize {
@@ -808,29 +789,39 @@ impl Emitter<'_> {
         start
     }
 
-    /// Fills one stencil's holes: slot values and immediates in the
-    /// operand roles' order, matching the emitted table's hole sort.
-    fn fill(&mut self, id: usize, start: usize, slots: &[usize], imms: &[u64]) {
+    /// Patches one pasted stencil's holes: a value hole takes its role's
+    /// operand, the exit hole names the page's own trap exit, and the
+    /// fallthrough hole the next pasted byte.
+    fn fill(&mut self, id: usize, start: usize, slots: &[(Role, usize)], imms: &[(Role, u64)]) {
         let st = &stencil::TABLE[id];
-        let mut next_slot = 0;
-        let mut next_imm = 0;
+        let mut slot_used = 0;
+        let mut imm_used = 0;
         for hole in st.holes {
+            let at = start + hole.at as usize;
             match hole.kind {
                 HoleKind::Slot { scaled } => {
-                    let value = slot_word(slots[next_slot], scaled);
-                    next_slot += 1;
-                    self.values.push((start + hole.at as usize, value));
+                    let slot = operand(slots, hole.role, id);
+                    self.values.push((at, slot_word(slot, scaled)));
+                    slot_used += 1;
                 },
                 HoleKind::Imm => {
-                    let value = imms[next_imm];
-                    next_imm += 1;
-                    self.values.push((start + hole.at as usize, value));
+                    self.values.push((at, operand(imms, hole.role, id)));
+                    imm_used += 1;
                 },
-                HoleKind::Tgt | HoleKind::Alt => {
-                    unreachable!("a value stencil holds no jump hole")
-                },
+                HoleKind::Tgt => self.exits.push(at),
+                HoleKind::Alt => self.nexts.push((at, start + st.len)),
             }
         }
+        assert_eq!(
+            slot_used,
+            slots.len(),
+            "stencil {id}: the paste supplies an unused slot role"
+        );
+        assert_eq!(
+            imm_used,
+            imms.len(),
+            "stencil {id}: the paste supplies an unused immediate role"
+        );
     }
 
     fn ins(&mut self, ins: &Ins) -> Result<(), Refused> {
@@ -870,9 +861,13 @@ impl Emitter<'_> {
                     // words — the trapping word's stream pc and the
                     // owning function's index — and exit the page through
                     // their own trap arms
-                    self.paste_trap(id, &[dst, lhs, rhs], &[u64::from(pc), u64::from(self.func)]);
+                    self.paste_trap(
+                        id,
+                        &[(Role::Dst, dst), (Role::Lhs, lhs), (Role::Rhs, rhs)],
+                        &[(Role::Pc, u64::from(pc)), (Role::Fn, u64::from(self.func))],
+                    );
                 } else {
-                    self.paste_slots(id, &[dst, lhs, rhs]);
+                    self.paste_slots(id, &[(Role::Dst, dst), (Role::Lhs, lhs), (Role::Rhs, rhs)]);
                 }
             },
             Ins::TagNew { dst, tag } => {
@@ -886,7 +881,10 @@ impl Emitter<'_> {
                     self.scratch_of[src.0 as usize],
                 );
                 let start = self.paste_simple(id);
-                self.fill(id, start, &[dst, src], &[u64::from(tag)]);
+                self.fill(id, start, &[(Role::Dst, dst), (Role::Lhs, src)], &[(
+                    Role::Imm,
+                    u64::from(tag),
+                )]);
             },
             Ins::Cvt { dst, op, src, pc } => {
                 let (dst, src) = (
@@ -895,10 +893,13 @@ impl Emitter<'_> {
                 );
                 match op {
                     Cvt::I2F => {
-                        self.paste_slots(I2F, &[dst, src]);
+                        self.paste_slots(I2F, &[(Role::Dst, dst), (Role::Lhs, src)]);
                     },
                     Cvt::F2I => {
-                        self.paste_trap(F2I, &[dst, src], &[u64::from(pc), u64::from(self.func)]);
+                        self.paste_trap(F2I, &[(Role::Dst, dst), (Role::Lhs, src)], &[
+                            (Role::Pc, u64::from(pc)),
+                            (Role::Fn, u64::from(self.func)),
+                        ]);
                     },
                 }
             },
@@ -917,7 +918,7 @@ impl Emitter<'_> {
                 // clobber one.
                 for (index, &arg) in args.iter().enumerate() {
                     let src = self.scratch_of[arg.0 as usize];
-                    self.paste_slots(MOVE, &[index, src]);
+                    self.paste_slots(MOVE, &[(Role::Dst, index), (Role::Lhs, src)]);
                 }
                 // the transfer jumps into the callee's body past its
                 // entry stencil: the entry pair is this page's own (the
@@ -949,7 +950,10 @@ impl Emitter<'_> {
                 // slot, past the trap record's words at the callee array's base
                 for (index, &arg) in args.iter().enumerate() {
                     let src = self.scratch_of[arg.0 as usize];
-                    self.paste_slots(MOVE, &[self.region + TRAP_WORDS + index, src]);
+                    self.paste_slots(MOVE, &[
+                        (Role::Dst, self.region + TRAP_WORDS + index),
+                        (Role::Lhs, src),
+                    ]);
                 }
                 // the pasted call: the callee's entry pointer is the
                 // immediate, and the restores ride the answer word's
@@ -970,18 +974,18 @@ impl Emitter<'_> {
                     CALL,
                     start,
                     &[
-                        self.spill,
-                        self.region,
-                        self.answer,
-                        self.region + TRAP_CALLER_FN_SLOT,
-                        self.region + TRAP_CALLER_PC_SLOT,
+                        (Role::Spill, self.spill),
+                        (Role::Region, self.region),
+                        (Role::Answer, self.answer),
+                        (Role::CallerFn, self.region + TRAP_CALLER_FN_SLOT),
+                        (Role::CallerPc, self.region + TRAP_CALLER_PC_SLOT),
                     ],
                     &[
-                        link.code as u64,
-                        dst_off.cast_unsigned(),
-                        base.cast_unsigned(),
-                        u64::from(pc),
-                        u64::from(self.func),
+                        (Role::Entry, link.code as u64),
+                        (Role::Dstoff, dst_off.cast_unsigned()),
+                        (Role::Base, base.cast_unsigned()),
+                        (Role::Pc, u64::from(pc)),
+                        (Role::Fn, u64::from(self.func)),
                     ],
                 );
                 // the trap take: a trapped callee's report propagates out
@@ -990,8 +994,15 @@ impl Emitter<'_> {
                 // the chain the report walks
                 self.paste_trap(
                     TRAP_TAKE,
-                    &[self.region, self.region + 1, self.region + 2],
-                    &[u64::try_from(self.region + TRAP_WORDS).expect("a slot index fits u64")],
+                    &[
+                        (Role::Dst, self.region),
+                        (Role::Lhs, self.region + 1),
+                        (Role::Rhs, self.region + 2),
+                    ],
+                    &[(
+                        Role::Link,
+                        u64::try_from(self.region + TRAP_WORDS).expect("a slot index fits u64"),
+                    )],
                 );
             },
             Ins::Call {
@@ -1007,6 +1018,16 @@ impl Emitter<'_> {
         }
         Ok(())
     }
+}
+
+/// One hole's operand, looked up by role: the paste names its operands,
+/// so the manifest's declaration order carries no meaning at patch time.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn operand<T: Copy>(values: &[(Role, T)], role: Role, id: usize) -> T {
+    values
+        .iter()
+        .find_map(|(name, value)| (*name == role).then_some(*value))
+        .unwrap_or_else(|| panic!("stencil {id}: the paste supplies no {role:?} hole"))
 }
 
 /// The scratch word a slot hole patches: the addressing carries the byte

@@ -265,6 +265,19 @@ fn collection_equality_compares_nested_content_and_membership() {
 }
 
 #[test]
+fn the_collection_value_semantics_copy_at_each_shared_alias() {
+    // a mutating member at a shared count copies before writing: the
+    // alias's push stays invisible at the other name, the aliased
+    // for-loop mutation leaves the iterated collection intact, a map
+    // value's mutation lands on the read copy, and the box's store
+    // copies at its alias
+    run_golden(
+        "collection_value_semantics.ds",
+        "alias 2 3\nloop 2 2 4\nmapval 0 1\nbox 6 5\n",
+    );
+}
+
+#[test]
 fn the_json_width_vocabulary_round_trips_both_derive_families() {
     // byte/char/u32/bytes fields with their edge values through both
     // json derive families: byte and u32 as json numbers (the u32 words
@@ -312,6 +325,18 @@ fn the_channel_payload_doors_fire_once_at_the_ending_death() {
 }
 
 #[test]
+fn the_channel_deadline_twins_answer_past_deadlines_at_once() {
+    // a past deadline bounds only the wait: a blocked send and a starved
+    // receive answer the io taxonomy's timed_out at once, while the
+    // buffered read and the free slot answer the ok span under the same
+    // past deadline
+    run_golden(
+        "chan_deadline_surface.ds",
+        "blocked=-1 drained=5 stocked=7 starved=-4\n",
+    );
+}
+
+#[test]
 fn the_string_view_surface_holds_cursors_into_a_shared_base() {
     // the zero-copy parsing face: the validated construction, the
     // checked char read, the composing slice, the content equality, and
@@ -346,6 +371,14 @@ fn the_generic_application_surface_mints_its_cases_per_position() {
         "generic_application_surface.ds",
         "size 1 0 1\nwide 7 0 1 2\nnested 20 0\nnamed 5 0 11\n",
     );
+}
+
+#[test]
+fn the_member_clause_stages_its_bound_at_every_site() {
+    // a member's own generic clause instantiates per solved shape: the
+    // inherent member and the trait impl's member each answer the int
+    // and string clause sites through the bound's own serving instance
+    run_golden("member_clause_surface.ds", "inherent 7 x\ntrait 8 y\n");
 }
 
 #[test]

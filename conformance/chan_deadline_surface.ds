@@ -1,0 +1,17 @@
+// source: the bounded channel's deadline twins (2026-11-26)
+// purpose: the deadline twins' at-once doors: a past deadline answers the io taxonomy's timed_out on a blocked send and a starved receive, while a servable channel answers the ok span under the same past deadline (the buffered read and the free slot)
+// items:
+// main: stage: run
+
+fn main() -> int {
+  const full = chan[int](1)
+  full.send(5)
+  const blocked = full.send_deadline(0, 6).ok((_: ()) => 0).err((_: timed_out) => -1)
+  const drained = full.recv_deadline(0).ok((x: int) => x).err((_: timed_out) => -3)
+  full.send_deadline(0, 7).ok((_: ()) => 0).err((_: timed_out) => 0)
+  const stocked = full.recv_deadline(0).ok((x: int) => x).err((_: timed_out) => -5)
+  const empty = chan[int](1)
+  const starved = empty.recv_deadline(0).ok((x: int) => x).err((_: timed_out) => -4)
+  println("blocked=${blocked} drained=${drained} stocked=${stocked} starved=${starved}")
+  0
+}

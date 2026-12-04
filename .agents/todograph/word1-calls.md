@@ -5,7 +5,7 @@ status: open
 priority: 1
 type: task
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-04T10:13:59.520813685Z
+updated_at: 2026-12-04T14:05:38.725250Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -72,3 +72,9 @@ Remainders, in headroom order:
 - `build.rs`'s target gate (`CARGO_CFG_TARGET_ARCH`/`_OS`) and the crate's `cfg(all(target_arch = "x86_64", target_os = "linux"))` attributes are two spellings of one fact: adding an arch to the writer without the build (or the reverse) answers `available()` false and silently falls back to tier 1.
 - The trap kind codes are single-sourced between the stencil C and the generated Rust module, and the VM seam maps them by name behind a wildcard arm (`_ => unreachable!`). A fifth kind code added to the manifest is a runtime panic on the trap edge, not a compile error; a generated enum with an exhaustive conversion would make the seam's map total at compile time.
 - The extraction trusts three semantic facts no byte check can see: the callee page leaves the entry pair standing, the record's kind codes agree with the seam's mapping, and the `checked` flag's op set agrees with the tier-1 dispatch's trap set (the writer now derives its trap paste from that flag, so a wrong flag changes semantics rather than shapes).
+
+## Landed 2026-12-04 (the audit remainders' role table and trap kind enum)
+
+- The hole role table: `build.rs` emits a `Role` enum from the one `OPS` table and stamps each hole with its role, and `fill`/`paste_trap` look each value up by role instead of consuming slots and immediates in declaration order; a missing or unused role panics at splice time. The pasted bytes are unchanged: all 49 stencils' `len` and `bytes` compare equal before and after, and the ds-jit differential (44 legs) and writer (13 legs) pins stay green.
+- The trap kind enum: the `TRAP_KINDS` rows generate a `TrapKind` enum plus `from_code`, the C header's `TRAP_K_*` defines derive from the variant names, and the VM seam maps every variant to its `Trap`, so a fifth kind fails the seam's build (probed: a `FifthProbe` row answered `E0004: non-exhaustive patterns: TrapKind::FifthProbe not covered`).
+- The audit remainders' other two items stand: the build's target gate and the crate's `cfg` attributes are still two spellings of the x86-64 Linux fact, and the extraction still trusts the entry-pair, kind-agreement, and checked-set semantics a byte check cannot see.

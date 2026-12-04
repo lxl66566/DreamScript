@@ -12,7 +12,7 @@ use ds_jit::{
     lower::lower,
     ssa::AnswerShape,
     word1,
-    word1::{TRAP_FN_SLOT, TRAP_K_INTEGER_OVERFLOW, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS},
+    word1::{TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_PC_SLOT, TRAP_WORDS, TrapKind},
 };
 use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
 
@@ -234,7 +234,8 @@ fn a_trapping_leaf_compiles_and_reports() {
     );
     let (scratch, _answer) = enter(i64::MAX, 1);
     assert_eq!(
-        scratch[TRAP_KIND_SLOT], TRAP_K_INTEGER_OVERFLOW as u64,
+        scratch[TRAP_KIND_SLOT],
+        TrapKind::IntegerOverflow as u64,
         "overflow reports"
     );
     assert_eq!(
@@ -783,5 +784,30 @@ fn a_call_cycle_compiles_nothing() {
     assert!(
         compiled.iter().all(Option::is_none),
         "the cycle refuses every direction"
+    );
+}
+
+/// The generated trap kinds decode from a kind word and cast back to
+/// it: the stencil C, the writer, and the VM seam share one code list,
+/// and a code no row spells answers nothing.
+#[test]
+fn trap_kind_codes_round_trip() {
+    for kind in [
+        TrapKind::DivideByZero,
+        TrapKind::IntegerOverflow,
+        TrapKind::OversizedShift,
+        TrapKind::CvtOutOfRange,
+    ] {
+        assert_eq!(
+            TrapKind::from_code(kind as u64),
+            Some(kind),
+            "the kind decodes from its own code"
+        );
+    }
+    assert_eq!(TrapKind::from_code(0), None, "a clean record names no kind");
+    assert_eq!(
+        TrapKind::from_code(5),
+        None,
+        "an unspelled code names no kind"
     );
 }

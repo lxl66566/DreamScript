@@ -99,6 +99,14 @@ const CASES: &[Case] = &[
         json: include_str!("goldens/ds2003_non_exhaustive_match.json"),
     },
     Case {
+        // The match spans more lines than ds-diag's excerpt cap, so its
+        // label renders head and tail lines around the skipped-count
+        // marker, the gutter two cells wide over a two-digit line.
+        stem: "ds2003_excerpt_cap_match",
+        human: include_str!("goldens/ds2003_excerpt_cap_match.human"),
+        json: include_str!("goldens/ds2003_excerpt_cap_match.json"),
+    },
+    Case {
         stem: "ds2004_unresolved_dot_callee",
         human: include_str!("goldens/ds2004_unresolved_dot_callee.human"),
         json: include_str!("goldens/ds2004_unresolved_dot_callee.json"),

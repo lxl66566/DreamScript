@@ -1,0 +1,23 @@
+// A match over an eight-member union whose arms stop short: its label
+// spans a whole construct longer than the excerpt cap.
+
+tag a
+tag b
+tag c
+tag d
+tag e
+tag f
+tag g
+tag h
+tag int
+fn classify(x: a | b | c | d | e | f | g | h) -> int {
+  match x {
+    y: a => 1,
+    y: b => 2,
+    y: c => 3,
+    y: d => 4,
+    y: e => 5,
+    y: f => 6,
+    y: g => 7,
+  }
+}

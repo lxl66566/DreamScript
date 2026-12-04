@@ -31,9 +31,8 @@
 //! trapping.
 
 use ds_jit::word1::{
-    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_K_CVT_OUT_OF_RANGE,
-    TRAP_K_DIVIDE_BY_ZERO, TRAP_K_INTEGER_OVERFLOW, TRAP_K_OVERSIZED_SHIFT, TRAP_KIND_SLOT,
-    TRAP_LINK_SLOT, TRAP_PC_SLOT, TRAP_WORDS,
+    TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_LINK_SLOT,
+    TRAP_PC_SLOT, TRAP_WORDS, TrapKind,
 };
 
 use super::*;
@@ -153,14 +152,15 @@ pub(super) fn call(
         // the page trapped: the trap record names the kind, the trapping
         // word's pc, and the trapping function, all same-build facts the
         // writer's own stencils wrote
-        let kind =
-            usize::try_from(scratch[TRAP_KIND_SLOT]).expect("the trap record's kind fits usize");
+        let kind = TrapKind::from_code(scratch[TRAP_KIND_SLOT])
+            .expect("the trap record's kind comes from this build's own stencils");
+        // exhaustive over the generated kinds: a manifest row added without
+        // its trap here fails this seam's build
         let trap = match kind {
-            TRAP_K_INTEGER_OVERFLOW => Trap::IntegerOverflow,
-            TRAP_K_DIVIDE_BY_ZERO => Trap::DivideByZero,
-            TRAP_K_OVERSIZED_SHIFT => Trap::OversizedShift,
-            TRAP_K_CVT_OUT_OF_RANGE => Trap::CvtOutOfRange,
-            _ => unreachable!("the trap record's kind comes from this build's own stencils"),
+            TrapKind::IntegerOverflow => Trap::IntegerOverflow,
+            TrapKind::DivideByZero => Trap::DivideByZero,
+            TrapKind::OversizedShift => Trap::OversizedShift,
+            TrapKind::CvtOutOfRange => Trap::CvtOutOfRange,
         };
         let func =
             u32::try_from(scratch[TRAP_FN_SLOT]).expect("the writer's own table index fits u32");

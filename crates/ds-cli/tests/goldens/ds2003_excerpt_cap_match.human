@@ -1,0 +1,16 @@
+error[DS2003]: match on `a | b | c | d | e | f | g | h` is not exhaustive: missing: `h`
+ --> tests/fixtures/negative/ds2003_excerpt_cap_match.ds:14:3
+   |
+14 |   match x {
+   |   ^^^^^^^^^ missing members
+15 |     y: a => 1,
+   | ^^^^^^^^^^^^^^
+16 |     y: b => 2,
+   | ^^^^^^^^^^^^^^
+   | ... 3 lines skipped
+20 |     y: f => 6,
+   | ^^^^^^^^^^^^^^
+21 |     y: g => 7,
+   | ^^^^^^^^^^^^^^
+22 |   }
+   | ^^^
