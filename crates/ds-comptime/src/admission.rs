@@ -69,10 +69,10 @@ pub(super) struct Admission<'a> {
     const_roots: Vec<(String, Span, usize, &'a Expr)>,
     /// The admitted defs, in first-admit order — the slice's plan set.
     admitted: Vec<DefId>,
-    /// Per-def admission state: present while a def is walked (a cycle
-    /// admits, the fenced VM's stack bounding it), the value marking a
-    /// finished admission.
-    states: HashMap<DefId, bool>,
+    /// Per-def admission state: present from the def's walk start on —
+    /// a cycle re-entering a walk in progress admits, the fenced VM's
+    /// stack bounding it.
+    states: HashSet<DefId>,
     /// Every struct whose declaration carries a `deinit` member:
     /// the slice plans no hooks, so a literal of one refuses at the
     /// fence — the hook's side effects cannot silently skip at comptime.
@@ -175,7 +175,7 @@ impl<'a> Admission<'a> {
             roots,
             const_roots,
             admitted: Vec::new(),
-            states: HashMap::default(),
+            states: HashSet::default(),
             deinits,
             impl_bodies,
             members: Vec::new(),
@@ -191,8 +191,7 @@ impl<'a> Admission<'a> {
     /// Walks every comptime fn's and evaluation site's reaches; the
     /// first refusal wins.
     pub(super) fn check(&mut self, fns: &[ComptimeFn]) -> Option<Diagnostic> {
-        let roots = self.roots.clone();
-        for (def, file, body) in roots {
+        for (def, file, body) in std::mem::take(&mut self.roots) {
             let Some(f) = fns.iter().find(|f| f.def == def) else {
                 continue;
             };
@@ -206,8 +205,7 @@ impl<'a> Admission<'a> {
                 return Some(diagnostic);
             }
         }
-        let roots = self.const_roots.clone();
-        for (name, span, file, body) in roots {
+        for (name, span, file, body) in std::mem::take(&mut self.const_roots) {
             let owner = Owner {
                 name,
                 span,
@@ -518,10 +516,10 @@ impl<'a> Admission<'a> {
     /// reaches admitting the same way (the rows close the loop, so a
     /// cycle only re-enters a def already proven pure).
     fn admit(&mut self, owner: &Owner, def: DefId, span: Span) -> Result<(), Diagnostic> {
-        if self.states.contains_key(&def) {
+        if self.states.contains(&def) {
             return Ok(()); // admitted, or a cycle re-entering a walk in progress
         }
-        self.states.insert(def, false);
+        self.states.insert(def);
         let analyzed = self.analyzed;
         let name = analyzed.package.def(def).name.clone();
         let Some(row) = self.effects.of(def) else {
@@ -574,7 +572,6 @@ impl<'a> Admission<'a> {
         if let Some(diagnostic) = self.walk_body(owner, file, body, Some(&name)) {
             return Err(diagnostic);
         }
-        self.states.insert(def, true);
         self.admitted.push(def);
         Ok(())
     }

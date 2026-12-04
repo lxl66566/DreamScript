@@ -85,15 +85,20 @@ pub fn fmt(args: &FmtArgs) -> ExitCode {
 /// write back only when the output differs — an already-formatted file
 /// is never touched.
 fn format_file(path: &Path, check_only: bool) -> Result<Action> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    if ext != "ds" {
-        return Err(anyhow!(
-            "`{}` has extension `{ext}`; ds fmt formats .ds sources",
-            path.display()
-        ));
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("ds") => {},
+        Some(ext) => {
+            return Err(anyhow!(
+                "`{}` has extension `{ext}`; ds fmt formats .ds sources",
+                path.display()
+            ));
+        },
+        None => {
+            return Err(anyhow!(
+                "`{}` has no extension; ds fmt formats .ds sources",
+                path.display()
+            ));
+        },
     }
     let source =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;

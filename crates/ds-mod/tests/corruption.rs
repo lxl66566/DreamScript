@@ -569,3 +569,129 @@ fn huge_chain_count_rejected() {
     assert_eq!(error, ReadError::UnexpectedEof { at: constants_at });
     assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
 }
+
+/// One minimal function so the spans rows have a real function table to
+/// name, with the given pc-span table attached: the writer serializes
+/// whatever rows the table carries, so the reader's own bounds stay the
+/// only gate.
+fn spans_module(spans: ds_mod::SpanTable) -> Module {
+    use ds_abi::{FrameLayout, Uop};
+    let function = ds_mod::Function::new(
+        "f",
+        FrameLayout::new(vec![ds_abi::SlotType::I64], 1, 0).expect("layout"),
+        Vec::new(),
+        vec![Uop::Ret { src: 0 }],
+    )
+    .expect("fixture validates");
+    Module::new("m", TargetClass::Bytecode, Hash128::ZERO)
+        .with_function(function)
+        .with_pc_spans(spans)
+}
+
+/// The debug-spans payload's start: needle-searched from the file table's
+/// lone entry, so each row's byte position is measured from the payload,
+/// not the section tiling.
+fn spans_payload_at(bytes: &[u8]) -> usize {
+    let needle = b"\x01\x04m.ds";
+    bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("span file table present")
+        - 2
+}
+
+/// The payload prefix before the first function row: version, reserved,
+/// the file table, and the function count.
+const SPANS_FUNC_ROW_AT: usize = 9;
+
+/// A span function index one past u32's range refuses at the row's own
+/// first byte, not the section's.
+#[test]
+fn a_span_function_index_over_u32_refuses_at_its_row() {
+    let module = spans_module(ds_mod::SpanTable {
+        files: vec!["m.ds".to_owned()],
+        funcs: vec![ds_mod::FuncSpans {
+            func: u32::MAX,
+            regions: Vec::new(),
+        }],
+    });
+    let mut bytes = write(&module);
+    // u32::MAX encodes as the five-byte uleb ending 0x0F; raising the tail
+    // to 0x10 names 2^32, one past the index word — no writer emits the
+    // patched value, the same hand-damage the reader must refuse.
+    let needle = [0xff, 0xff, 0xff, 0xff, 0x0f];
+    let pos = bytes
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("index uleb present");
+    bytes[pos + 4] = 0x10;
+    let at = spans_payload_at(&bytes) + SPANS_FUNC_ROW_AT;
+    let error = read(&bytes).expect_err("index beyond u32");
+    assert!(
+        matches!(&error, ReadError::Malformed {
+            reason: "a span function index overflows u32",
+            at: row,
+        } if *row == at),
+        "the refusal lands on the offending row: {error:?}"
+    );
+    assert_eq!(error.offset(), Some(at));
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A function row whose index repeats its predecessor's refuses at the
+/// second row's first byte, not the section's.
+#[test]
+fn span_function_rows_out_of_order_refuse_at_the_second_row() {
+    let module = spans_module(ds_mod::SpanTable {
+        files: vec!["m.ds".to_owned()],
+        funcs: vec![
+            ds_mod::FuncSpans {
+                func: 0,
+                regions: Vec::new(),
+            },
+            ds_mod::FuncSpans {
+                func: 0,
+                regions: Vec::new(),
+            },
+        ],
+    });
+    let bytes = write(&module);
+    let error = read(&bytes).expect_err("repeated function row");
+    // One row (index uleb, region count) sits before the offending one.
+    let at = spans_payload_at(&bytes) + SPANS_FUNC_ROW_AT + 2;
+    assert!(
+        matches!(&error, ReadError::Malformed {
+            reason: "span function rows out of order",
+            at: row,
+        } if *row == at),
+        "the refusal lands on the offending row: {error:?}"
+    );
+    assert_eq!(error.offset(), Some(at));
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}
+
+/// A function row naming an index past the module's own function table
+/// refuses at the row's first byte, not the section's.
+#[test]
+fn a_span_row_past_the_function_table_refuses_at_its_row() {
+    // One function in the module, so index 1 addresses no function.
+    let module = spans_module(ds_mod::SpanTable {
+        files: vec!["m.ds".to_owned()],
+        funcs: vec![ds_mod::FuncSpans {
+            func: 1,
+            regions: Vec::new(),
+        }],
+    });
+    let bytes = write(&module);
+    let error = read(&bytes).expect_err("function past the table");
+    let at = spans_payload_at(&bytes) + SPANS_FUNC_ROW_AT;
+    assert!(
+        matches!(&error, ReadError::Malformed {
+            reason: "a span row names a function past the table",
+            at: row,
+        } if *row == at),
+        "the refusal lands on the offending row: {error:?}"
+    );
+    assert_eq!(error.offset(), Some(at));
+    assert_diagnostic(&error, ErrorCode::BytecodeMalformed);
+}

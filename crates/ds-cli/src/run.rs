@@ -179,11 +179,15 @@ enum FileKind {
 
 /// The file's kind, by extension.
 fn source_or_module(path: &Path) -> Result<FileKind> {
-    match path.extension().and_then(ds_std_ext).unwrap_or("") {
-        "dsmod" => Ok(FileKind::Dsmod),
-        "ds" => Ok(FileKind::Source),
-        other => Err(anyhow!(
+    match path.extension().and_then(ds_std_ext) {
+        Some("dsmod") => Ok(FileKind::Dsmod),
+        Some("ds") => Ok(FileKind::Source),
+        Some(other) => Err(anyhow!(
             "`{}` has extension `{other}`; ds run executes .ds sources and .dsmod modules",
+            path.display()
+        )),
+        None => Err(anyhow!(
+            "`{}` has no extension; ds run executes .ds sources and .dsmod modules",
             path.display()
         )),
     }

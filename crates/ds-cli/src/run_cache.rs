@@ -231,21 +231,6 @@ impl RunCache {
     }
 
     /// Resolves the cache for one package run. `enabled` is the
-    /// `--no-cache` off switch; `no_ambient` picks the ambient identity
-    /// the key folds (the ambient's impl bodies lower into the script
-    /// module, so the ambient text is a bytecode input — a package
-    /// compile over a graph that resolved `@std` lowers the shrunk
-    /// core, an entry script session the session composition, so
-    /// `script` follows the shape the session picks); `identities` are
-    /// the resolved graph's dep identities — a non-`@std` dep's
-    /// transitive bundle identity, the reserved row's member identity —
-    /// which the source text alone does not determine, so the key folds
-    /// them and a dep whose resolved content, or any content below it,
-    /// changed is another key; `artifacts` are
-    /// the resolved graph's native-artifact pins, each artifact's name
-    /// over the content hash of the library the resolution installed —
-    /// a bound constant addresses an export by the installed library's
-    /// Resolves the cache for one package run. `enabled` is the
     /// `--no-cache` off switch; `keys` are the linked lookup's key
     /// inputs — the resolved graph's dep identities (a non-`@std` dep's
     /// transitive bundle identity, the reserved row's member identity),

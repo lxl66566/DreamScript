@@ -682,6 +682,16 @@ struct Reflection<'a> {
     composites: HashMap<String, u8>,
 }
 
+/// A reflection registration's refusal: the declaration is missing from
+/// the projection's tables, or the table is out of rows — each index
+/// rides one u8 word in the natives' answer, so the table caps at 256
+/// rows and a package beyond it refuses by its own name, never as a
+/// missing entry.
+enum ReflectFail {
+    Missing,
+    Overflow,
+}
+
 impl<'a> Reflection<'a> {
     fn new(analyzed: &'a Analyzed) -> Self {
         Self {
@@ -699,11 +709,16 @@ impl<'a> Reflection<'a> {
 
     /// The reflection index of a declared atom, registering it (and its
     /// field closure) on first reach.
-    fn register_atom(&mut self, atom: TypeId) -> Option<u8> {
+    fn register_atom(&mut self, atom: TypeId) -> Result<u8, ReflectFail> {
         if let Some(&index) = self.atoms.get(&atom) {
-            return Some(index);
+            return Ok(index);
         }
-        let decl = self.analyzed.decls.universe.atom_decl(atom).ok()?;
+        let decl = self
+            .analyzed
+            .decls
+            .universe
+            .atom_decl(atom)
+            .map_err(|_| ReflectFail::Missing)?;
         let fields = match &decl.kind {
             ds_check::AtomKind::Struct(fields) => {
                 let mut records = Vec::with_capacity(fields.len());
@@ -739,7 +754,7 @@ impl<'a> Reflection<'a> {
             fields,
         })?;
         self.atoms.insert(atom, index);
-        Some(index)
+        Ok(index)
     }
 
     /// The reflection index of a declared non-generic enum, registering
@@ -749,11 +764,18 @@ impl<'a> Reflection<'a> {
     /// struct; the predeclared `none` atom when the case constructs
     /// bare), `tag` the constructor tag its values carry at runtime
     /// (the case's own name).
-    fn register_enum(&mut self, def: DefId) -> Option<u8> {
+    fn register_enum(&mut self, def: DefId) -> Result<u8, ReflectFail> {
         if let Some(&index) = self.enums.get(&def) {
-            return Some(index);
+            return Ok(index);
         }
-        let cases = self.analyzed.decls.enums.get(&def)?.cases.clone();
+        let cases = self
+            .analyzed
+            .decls
+            .enums
+            .get(&def)
+            .ok_or(ReflectFail::Missing)?
+            .cases
+            .clone();
         let mut records = Vec::with_capacity(cases.len());
         for (name, span, payload) in &cases {
             let type_index = match payload {
@@ -768,8 +790,15 @@ impl<'a> Reflection<'a> {
                         .lookup_type(name)
                         .or_else(|| self.analyzed.package.lookup_case(name))
                         .filter(|&d| self.analyzed.package.def(d).span == *span)
-                        .or_else(|| self.analyzed.decls.foreign_type(name))?;
-                    let atom = self.analyzed.decls.atoms.get(&case_def).copied()?;
+                        .or_else(|| self.analyzed.decls.foreign_type(name))
+                        .ok_or(ReflectFail::Missing)?;
+                    let atom = self
+                        .analyzed
+                        .decls
+                        .atoms
+                        .get(&case_def)
+                        .copied()
+                        .ok_or(ReflectFail::Missing)?;
                     self.register_atom(atom)?
                 },
             };
@@ -785,27 +814,26 @@ impl<'a> Reflection<'a> {
             fields: records,
         })?;
         self.enums.insert(def, index);
-        Some(index)
+        Ok(index)
     }
 
     /// One field's declared type to a reflection index: a bare atom
     /// registers traversably, anything else renders to a nameable
     /// non-traversable entry.
-    fn register_field_type(&mut self, ty: &TypeExpr) -> Option<u8> {
+    fn register_field_type(&mut self, ty: &TypeExpr) -> Result<u8, ReflectFail> {
         if let TypeExpr::Atom(id) = ty {
-            self.register_atom(*id)
-        } else {
-            let rendered = render_type_expr(ty, self.analyzed);
-            if let Some(&index) = self.composites.get(&rendered) {
-                return Some(index);
-            }
-            let index = self.push(ComptimeType {
-                name: rendered.clone(),
-                fields: Vec::new(),
-            })?;
-            self.composites.insert(rendered, index);
-            Some(index)
+            return self.register_atom(*id);
         }
+        let rendered = render_type_expr(ty, self.analyzed);
+        if let Some(&index) = self.composites.get(&rendered) {
+            return Ok(index);
+        }
+        let index = self.push(ComptimeType {
+            name: rendered.clone(),
+            fields: Vec::new(),
+        })?;
+        self.composites.insert(rendered, index);
+        Ok(index)
     }
 
     /// One staged argument word: the parameter's annotation decides the
@@ -866,15 +894,24 @@ impl<'a> Reflection<'a> {
         } else if self.analyzed.decls.enums.get(&def).is_some() {
             self.register_enum(def)
         } else {
-            None
+            Err(ReflectFail::Missing)
         };
-        index.ok_or_else(|| format!("`{}` has no reflection entry", only.name))
+        index.map_err(|fail| match fail {
+            ReflectFail::Missing => format!("`{}` has no reflection entry", only.name),
+            ReflectFail::Overflow => "the comptime reflection table caps at 256 rows (its indices \
+                                      ride one u8 word): a package with more distinct reflected \
+                                      types refuses here"
+                .to_owned(),
+        })
     }
 
-    fn push(&mut self, entry: ComptimeType) -> Option<u8> {
-        let index = u8::try_from(self.table.len()).ok()?;
+    fn push(&mut self, entry: ComptimeType) -> Result<u8, ReflectFail> {
+        // The natives read each index as one u8 word, so the table caps
+        // at 256 rows; row 257 refuses by its own name instead of
+        // surfacing as a missing entry.
+        let index = u8::try_from(self.table.len()).map_err(|_| ReflectFail::Overflow)?;
         self.table.push(entry);
-        Some(index)
+        Ok(index)
     }
 }
 
@@ -966,12 +1003,14 @@ fn stage_literal(vm: &mut Vm, kind: ScalarKind, arg: &Expr) -> Result<Value, Str
 }
 
 /// One integer literal's raw digit text (radix prefix kept, separators
-/// already stripped by the parser) to the integer word it denotes.
+/// already stripped by the parser) to the integer word it denotes. The
+/// grammar admits the uppercase radix spellings beside the lowercase
+/// ones, so both stage as the same word.
 fn parse_int_word(text: &str) -> Option<i64> {
     let (radix, digits) = match text.as_bytes() {
-        [b'0', b'x', ..] => (16, &text[2..]),
-        [b'0', b'b', ..] => (2, &text[2..]),
-        [b'0', b'o', ..] => (8, &text[2..]),
+        [b'0', b'x' | b'X', ..] => (16, &text[2..]),
+        [b'0', b'b' | b'B', ..] => (2, &text[2..]),
+        [b'0', b'o' | b'O', ..] => (8, &text[2..]),
         _ => (10, text),
     };
     i64::from_str_radix(digits, radix).ok()

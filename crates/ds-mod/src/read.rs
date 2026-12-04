@@ -650,23 +650,24 @@ fn parse_debug_spans(
     let mut funcs = Vec::with_capacity(func_count.min(4096));
     let mut prev_func = None;
     for _ in 0..func_count {
+        let row_at = p.abs();
         let func = u32::try_from(p.count()?)
-            .map_err(|_| malformed(offset, "a span function index overflows u32"))?;
+            .map_err(|_| malformed(row_at, "a span function index overflows u32"))?;
         if let Some(prev) = prev_func
             && func <= prev
         {
-            return Err(malformed(offset, "span function rows out of order"));
+            return Err(malformed(row_at, "span function rows out of order"));
         }
         prev_func = Some(func);
         let Some(code_len) = code_lens
             .get(
                 usize::try_from(func)
-                    .map_err(|_| malformed(offset, "a span function index overflows usize"))?,
+                    .map_err(|_| malformed(row_at, "a span function index overflows usize"))?,
             )
             .copied()
         else {
             return Err(malformed(
-                offset,
+                row_at,
                 "a span row names a function past the table",
             ));
         };

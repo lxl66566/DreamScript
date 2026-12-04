@@ -228,8 +228,8 @@ fn put_bytes<S: Sink>(out: &mut S, bytes: &[u8]) {
 }
 
 /// Versioned placeholder payload for the type-metadata and effect-rows
-/// sections: payload version 0 plus a reserved zero uleb. Completed at
-/// sections: payload version 0 plus a reserved zero uleb, inside
+/// sections: payload version 0 plus a reserved zero uleb, completed
+/// inside the locked framing by a payload-version bump.
 fn placeholder_into<S: Sink>(out: &mut S) {
     out.push(0);
     out.uleb(0);

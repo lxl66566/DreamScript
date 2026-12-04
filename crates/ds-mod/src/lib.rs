@@ -76,7 +76,7 @@
 //! # Blocks payload, version 5
 //!
 //! ```text
-//! u8    payload version = 4
+//! u8    payload version = 5
 //! uleb  function count
 //! per function:
 //!   uleb len + UTF-8   local function name (the qualified module path is

@@ -561,8 +561,8 @@ pub(super) fn payload_parts<'a>(
 }
 
 /// The part carve-outs: a function-typed part never shows, a written
-/// negation (`~Copyable`) is the linear layer, and a part headed by a linear-declared nominal is a
-/// resource. layer, and a part headed by a linear-declared nominal is a resource.
+/// negation (`~Copyable`) is the linear layer, and a part headed by a
+/// linear-declared nominal is a resource.
 /// Every other part flows through the ordinary checker: a part without
 /// `show` fails at the synthesized call with the standard missing-impl
 /// diagnostic over the part's own span.

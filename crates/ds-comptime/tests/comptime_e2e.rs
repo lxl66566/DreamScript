@@ -4,6 +4,8 @@
 //! and every unimplemented edge refuses with its own diagnostic — the
 //! fence itself for world-touching calls, the evaluator for the rest.
 
+use std::fmt::Write;
+
 use ds_check::{DeclaredRows, Effect, EffectRow, WorldCaps, analyze, effects};
 use ds_comptime::evaluate;
 use ds_diag::{Diagnostic, Files};
@@ -1128,5 +1130,47 @@ fn the_channel_deadline_twins_refuse_at_the_fence() {
         rendered.contains("comptime fence refuses world-touching calls")
             && rendered.contains("`chan_recv_deadline`"),
         "the fence names the channel deadline's world touch: {rendered}"
+    );
+}
+
+#[test]
+fn an_uppercase_radix_prefix_stages_like_the_lowercase_one() {
+    // the grammar admits `0X`/`0B`/`0O` beside the lowercase prefixes,
+    // so a plain uppercase-prefixed literal stages as the same word
+    let out = output_of(&source(concat!(
+        "fn twice(comptime n: int) -> int {\n",
+        "  n * 2\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  println(\"${twice(0X10)}\")\n",
+        "}\n",
+    )));
+    assert_eq!(out, "32\n");
+}
+
+/// A package whose distinct staged atoms exceed the reflection table's
+/// u8 index word refuses naming the 256-row cap, never surfacing as a
+/// missing reflection entry.
+#[test]
+fn a_reflection_table_over_its_u8_cap_refuses_by_name() {
+    let mut body = String::new();
+    for i in 0..257 {
+        let _ = writeln!(body, "struct t{i} {{ x: int }}");
+    }
+    body.push_str("fn one(comptime t: type) -> int { 1 }\n");
+    body.push_str("fn main() -> () {\n");
+    for i in 0..257 {
+        let _ = writeln!(body, "  const a{i} = one(t{i})");
+    }
+    body.push_str("  println(\"${a256}\")\n");
+    body.push_str("}\n");
+    let rendered = evaluate_refused("reflection_cap", &source(&body));
+    assert!(
+        rendered.contains("the comptime reflection table caps at 256 rows"),
+        "the overflow refuses by its own name: {rendered}"
+    );
+    assert!(
+        !rendered.contains("has no reflection entry"),
+        "the overflow never mislabels as a missing entry: {rendered}"
     );
 }
