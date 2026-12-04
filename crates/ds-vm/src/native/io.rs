@@ -142,7 +142,18 @@ pub(crate) fn fs_list_fn(
     // sorted, so listing order never depends on the platform's readdir
     let names = match std::fs::read_dir(&dir) {
         Ok(entries) => entries
-            .map(|entry| entry.map(|d| d.file_name().to_string_lossy().into_owned()))
+            .map(|entry| {
+                let entry = entry?;
+                match entry.file_name().into_string() {
+                    Ok(name) => Ok(name),
+                    // a name no string carries would list a path the caller
+                    // could not address back, so it refuses the entry
+                    Err(raw) => Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("entry name is not UTF-8: {}", raw.display()),
+                    )),
+                }
+            })
             .collect::<Result<Vec<String>, _>>(),
         Err(err) => Err(err),
     };
@@ -242,4 +253,84 @@ pub(crate) fn file_size_fn(
         },
         Err(err) => io_err(heaps, "file_size", &path, &err),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        claims::ClaimTable,
+        fiber::{FIBER_ROOT, Fiber},
+        object::Objects,
+    };
+
+    /// The fixture's temp path: concurrent lane gates share the temp dir,
+    /// so the stem takes the same pid suffix the fsys fixtures took.
+    fn probe_dir(stem: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("{stem}-{}", std::process::id()))
+    }
+
+    /// `fs_list` over `dir`: the tag and, under the ok member, the listed
+    /// names — a failure answers its message in the same vec (the payload
+    /// words intern into the fixture's own store, so they read out here).
+    fn list(dir: &std::path::Path) -> (u8, Vec<String>) {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<Fiber> = Vec::new();
+        let mut claims = vec![ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let word = heaps.new_str(dir.to_str().expect("a UTF-8 fixture path").to_owned());
+        let answer = fs_list_fn(&mut heaps, &mut out, &[word]).expect("the call traps nothing");
+        let NativeResult::Tag { tag, payload } = answer else {
+            panic!("fs_list answers a span: {answer:?}");
+        };
+        let Value::Ref(payload) = payload else {
+            panic!("the payload is a string or list word: {payload:?}");
+        };
+        if tag != PLATFORM_IO_OK {
+            let message = heaps.str_at(payload).expect("the message reads").to_owned();
+            return (tag, vec![message]);
+        }
+        let elems = heaps
+            .list_at(payload)
+            .expect("the ok payload is a list")
+            .0
+            .to_vec();
+        let names = elems
+            .iter()
+            .map(|elem| match *elem {
+                Value::Ref(word) => heaps.str_at(word).expect("the element reads").to_owned(),
+                other => panic!("a listed name is a string word: {other:?}"),
+            })
+            .collect();
+        (tag, names)
+    }
+
+    /// An entry name no string carries refuses its listing instead of a
+    /// lossy spelling the caller cannot address back; the decodable names
+    /// beside it list as before once the entry is gone.
+    #[cfg(unix)]
+    #[test]
+    fn an_unrepresentable_entry_name_refuses_the_listing() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = probe_dir("ds_vm_fs_list_utf8");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).expect("the fixture dir");
+        std::fs::write(dir.join("plain"), b"").expect("the fixture writes");
+        let raw = std::ffi::OsStr::from_bytes(b"not-\xff-utf8");
+        std::fs::write(dir.join(raw), b"").expect("the fixture writes");
+        let (tag, answer) = list(&dir);
+        assert_eq!(tag, PLATFORM_IO_OTHER, "the entry floors on io_other");
+        assert!(
+            answer[0].contains("entry name is not UTF-8"),
+            "the refusal names the entry: {answer:?}"
+        );
+        std::fs::remove_file(dir.join(raw)).expect("the fixture clears");
+        assert_eq!(
+            list(&dir),
+            (PLATFORM_IO_OK, vec!["plain".to_owned()]),
+            "the decodable names still list"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

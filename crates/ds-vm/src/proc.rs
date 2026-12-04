@@ -649,6 +649,19 @@ impl Procs {
     }
 }
 
+/// The table's last door: std's `Child` waits nothing when it drops, so a
+/// VM going away with live handles would leave its children running and
+/// their pids as zombies. The sink's drop runs the same kill-and-reap
+/// [`Procs::close`] every standing handle takes.
+impl Drop for Procs {
+    fn drop(&mut self) {
+        let ids: Vec<i64> = self.table.iter().map(|(id, _)| *id).collect();
+        for id in ids {
+            self.close(id);
+        }
+    }
+}
+
 /// One read of at most `max` bytes over a child's captured pipe, the
 /// platform's own blocking discipline: Linux answers the one bare
 /// blocking read it always did (a reactor-installing host parks the
@@ -1740,5 +1753,34 @@ mod tests {
             path, "ds-proc-test-no-such-program",
             "the not_found class answers the program it failed on: {path}"
         );
+    }
+
+    /// A dropped table kills and reaps every child still standing: std's
+    /// `Child` waits nothing when it drops, so a VM torn down mid-run
+    /// would leave a running child and its pid a zombie. The kernel frees
+    /// a pid only at the reap, so the probe reads the pid's own `/proc`
+    /// entry — a running and an exited child alike stand there until
+    /// reaped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dropped_table_reaps_its_children() {
+        let exe = std::env::current_exe().expect("the test binary's path");
+        let child = std::process::Command::new(exe)
+            .arg("--list")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the listing child spawns");
+        let pid = child.id();
+        let mut procs = Procs::default();
+        procs.register(child);
+        let standing = std::path::Path::new("/proc").join(pid.to_string());
+        assert!(
+            standing.exists(),
+            "the child stands while the table holds it"
+        );
+        drop(procs);
+        assert!(!standing.exists(), "the drop reaped pid {pid}");
     }
 }

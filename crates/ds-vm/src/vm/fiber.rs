@@ -354,6 +354,12 @@ impl Vm {
                 other => break other,
             }
         };
+        // the completed drive's exit-drop fires: the container deaths its final
+        // scope queued behind the last dispatch boundary fire here, the root
+        // drive's death door for a fiber this host face ended
+        if matches!(&outcome, Ok(DriveOutcome::Died(_))) {
+            self.drain_completed_fires();
+        }
         self.host_release();
         match outcome {
             Ok(DriveOutcome::Died(answer)) => {
@@ -486,6 +492,9 @@ impl Vm {
                         }
                     },
                     Ok(DriveOutcome::Died(answer)) => {
+                        // the completed fiber's exit-drop fires drain before the
+                        // context releases, whichever fiber the step ended
+                        self.drain_completed_fires();
                         self.host_release();
                         for value in answer.as_slice() {
                             self.host_delivery(value);
@@ -528,6 +537,9 @@ impl Vm {
                     step = Some((active, pc));
                 },
                 Ok(ExecutorStep::HostAnswer(answer)) => {
+                    // a sentinel delivery completed the host fiber: the same exit-drop
+                    // door drains while its store is still the live context
+                    self.drain_completed_fires();
                     self.host_release();
                     for value in answer.as_slice() {
                         self.host_delivery(value);

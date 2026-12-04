@@ -267,14 +267,18 @@ impl Vm {
     /// drive's final scope queue their hooks after every dispatch
     /// boundary the body ran (the CALL and HALT drains sit behind the
     /// RET epilogue), so the death itself is the door — the drive ends
-    /// on the just-died fiber with its store live, the same drain the
-    /// root drive's completion arm runs. The hook bodies pin fresh
-    /// canonical copies of their literals, and the death released the
-    /// store's intern pins before this door, so the door runs the
-    /// idempotent second release and drops the intern rows the hooks
-    /// reopened. A refusing hook consumes its fire, its effects standing:
-    /// the death is already ledgered, so the refusal surfaces no trap.
-    fn drain_completed_fires(&mut self) {
+    /// on the just-died fiber with its store live. Every drive that ends
+    /// a fiber's life outside a join sweep owes it (the root drive's
+    /// completion arm, the nursery drive, the host resume and its pump,
+    /// the executor's sentinel delivery, the REPL's drives); a child's
+    /// death walk drains the same queue through its teardown pass. The
+    /// hook bodies pin fresh canonical copies of their literals, and the
+    /// death released the store's intern pins before this door, so the
+    /// door runs the idempotent second release and drops the intern rows
+    /// the hooks reopened. A refusing hook consumes its fire, its effects
+    /// standing: the death is already ledgered, so the refusal surfaces
+    /// no trap.
+    pub(crate) fn drain_completed_fires(&mut self) {
         if self.chan_fires_pending() {
             let drained = self.drain_chan_fires();
             self.objects.release_pins();

@@ -640,6 +640,9 @@ impl Vm {
                     pc = at;
                 },
                 Ok(DriveOutcome::Died(answer)) => {
+                    // the submission's exit-drop fires drain before the context
+                    // releases, the root drive's death door
+                    self.drain_completed_fires();
                     self.host_release();
                     for value in answer.as_slice() {
                         self.host_delivery(value);
@@ -726,6 +729,9 @@ impl Vm {
                         continue;
                     },
                     Ok(DriveOutcome::Died(answer)) => {
+                        // the completed fiber's exit-drop fires drain before the
+                        // context releases, whichever fiber the pump ended
+                        self.drain_completed_fires();
                         self.host_release();
                         for value in answer.as_slice() {
                             self.host_delivery(value);
@@ -763,6 +769,9 @@ impl Vm {
                     step = Some((active, pc));
                 },
                 Ok(ExecutorStep::HostAnswer(answer)) => {
+                    // a sentinel delivery completed the submission: its exit-drop
+                    // fires drain while its store is still the live context
+                    self.drain_completed_fires();
                     self.host_release();
                     for value in answer.as_slice() {
                         self.host_delivery(value);

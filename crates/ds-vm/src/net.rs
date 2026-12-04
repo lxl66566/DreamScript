@@ -639,8 +639,8 @@ pub(crate) struct HttpResponse {
     pub(crate) status: i64,
     /// The headers, names lowercased, in arrival order.
     pub(crate) headers: Vec<(String, String)>,
-    /// The body text, close-delimited (a `Content-Length` truncating
-    /// to its count).
+    /// The body text, close-delimited (a `Content-Length` bounding it:
+    /// a shorter body is a short read, never a partial answer).
     pub(crate) body: String,
 }
 
@@ -682,9 +682,10 @@ where
 /// The response's decode, the blocking exchange's and the parked
 /// machine's shared finish: the status line and the header section
 /// parse into the response record, the body the bytes after the header
-/// terminator (a `Content-Length` truncating to its count), refused
-/// without the terminator, past the cap, over a status line that does
-/// not parse, or over a body that is not UTF-8.
+/// terminator (a `Content-Length` bounding it), refused without the
+/// terminator, past the cap, over a status line that does not parse,
+/// over a body that is not UTF-8, or over a body shorter than its
+/// announced count.
 pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
     let Some(at) = seen.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err(io::Error::other("malformed response: no header terminator"));
@@ -723,7 +724,20 @@ pub(crate) fn parse_response(seen: &[u8]) -> Result<HttpResponse, io::Error> {
         let len: usize = len
             .parse()
             .map_err(|_| io::Error::other("malformed response: Content-Length"))?;
-        body = &body[..body.len().min(len)];
+        // a body the received bytes do not reach is a short read: taking
+        // the partial bytes as the whole answer would hand a caller a
+        // silently cut payload, while bytes past the count belong to the
+        // connection's next message
+        if body.len() < len {
+            return Err(io::Error::new(
+                ErrorKind::UnexpectedEof,
+                format!(
+                    "response body truncated: announced {len} bytes, saw {}",
+                    body.len()
+                ),
+            ));
+        }
+        body = &body[..len];
     }
     let body = String::from_utf8(body.to_owned())
         .map_err(|_| io::Error::other("invalid UTF-8 in the response body"))?;
@@ -1282,6 +1296,37 @@ mod tests {
         );
         assert_eq!(err.to_string(), "timed out after 250ms");
         assert_eq!(NetClass::of(&err), NetClass::Timeout);
+    }
+
+    /// A body shorter than its announced `Content-Length` is the short
+    /// read it is, never the partial bytes as the whole answer; an exact
+    /// body answers, and bytes past the count are the next message's.
+    #[test]
+    fn a_truncated_body_refuses_its_short_read() {
+        let short = b"HTTP/1.0 200 OK\r\nContent-Length: 12\r\n\r\nshort".to_vec();
+        let err = parse_response(&short).expect_err("5 bytes never answer a 12-byte body");
+        assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(
+            err.to_string(),
+            "response body truncated: announced 12 bytes, saw 5"
+        );
+        assert_eq!(
+            NetClass::of(&err),
+            NetClass::Other,
+            "a truncation no net class names folds into the floor"
+        );
+        let exact = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec();
+        assert_eq!(
+            parse_response(&exact).expect("an exact body answers").body,
+            "hello"
+        );
+        let trailing = b"HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nhelloNEXT".to_vec();
+        assert_eq!(
+            parse_response(&trailing)
+                .expect("bytes past the count are the next message's")
+                .body,
+            "hello"
+        );
     }
 
     /// The widened error-class mapping: every kind a class

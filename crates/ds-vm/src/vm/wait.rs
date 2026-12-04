@@ -1156,6 +1156,10 @@ impl Vm {
                 match self.enter_woken(fiber)? {
                     Woken::Step(step) => return Ok(ExecutorStep::Continue(step)),
                     Woken::Completed(answer) => {
+                        // the sentinel delivery ended the fiber: its exit-drop fires drain
+                        // while the dead fiber's store is still the live context, the root
+                        // drive's death door for every fiber this loop completes
+                        self.drain_completed_fires();
                         if fiber == host_fiber {
                             return Ok(ExecutorStep::HostAnswer(answer));
                         }
