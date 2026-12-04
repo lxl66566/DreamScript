@@ -265,6 +265,36 @@ impl ModuleVersion {
         })
     }
 
+    /// A version built without the load checks: the entry-check pin's
+    /// seam. A host-registered module that skipped [`ModuleVersion::new`]
+    /// is the only way a frame past the u8 slot space reaches the
+    /// dispatcher, and the tests build exactly that.
+    #[cfg(test)]
+    pub(crate) fn unvalidated(name: impl Into<String>, defs: Vec<FunctionDef>) -> Self {
+        let mut functions = Vec::with_capacity(defs.len());
+        let mut index = BTreeMap::new();
+        for (position, def) in defs.into_iter().enumerate() {
+            let func_id = u32::try_from(position).expect("function table exceeds u32");
+            index.insert(def.name.clone(), func_id);
+            functions.push(Function {
+                entry: EntryDescriptor::new_interpreted(position),
+                content: OnceLock::new(),
+                name: def.name,
+                layout: def.layout,
+                pool: def.pool,
+                code: def.code,
+            });
+        }
+        Self {
+            name: name.into(),
+            functions,
+            chains: Vec::new(),
+            index,
+            content_hash: None,
+            spans: None,
+        }
+    }
+
     /// Attaches the module's evidence-chain table, validating every
     /// entry's function index against the function table and every tail
     /// index against the chain table itself.

@@ -1257,6 +1257,18 @@ impl Vm {
                 given: args.len(),
             });
         }
+        // Load validation (module.rs) refuses every frame past the u8
+        // slot space; a host-registered module that skipped it cannot
+        // address its own parameters, so the entry refuses before any
+        // word moves — the mismatch report's slot field is u8 and could
+        // not name an index past the space, and the report names the
+        // space's edge instead
+        if target.layout.params_len() > usize::from(MAX_FRAME_SLOTS) {
+            return Err(Trap::SlotOutOfRange {
+                slot: u8::MAX,
+                frame_slots: target.layout.slots().len(),
+            });
+        }
         for (i, (&arg, &ty)) in args.iter().zip(target.layout.params()).enumerate() {
             // one classification of the staged word serves the compare, the
             // exemptions, and the report; a Raw parameter is the wildcard
@@ -1269,7 +1281,8 @@ impl Vm {
                 && !(actual == SlotType::Ref && ty == SlotType::Fn)
             {
                 return Err(Trap::SlotTypeMismatch {
-                    slot: u8::try_from(i).expect("argument index exceeds u8"),
+                    slot: u8::try_from(i)
+                        .expect("parameter index fits u8: the entry cap bounds the area"),
                     expected: ty,
                     actual,
                 });
@@ -1490,6 +1503,33 @@ mod tests {
     use ds_abi::uop::{Inst, Uop};
 
     use super::*;
+
+    /// The pin: module.rs's load validation refuses every frame past
+    /// the u8 slot space, and the entry check holds that line on its
+    /// own — a host module that skipped validation answers the
+    /// slot-space trap instead of panicking on the mismatch report's
+    /// u8 slot index.
+    #[test]
+    fn an_entry_past_the_slot_cap_traps_instead_of_panicking() {
+        let def = crate::program::FunctionDef {
+            name: "wide".into(),
+            layout: FrameLayout::new(vec![SlotType::I64; 257], 257, 0).expect("valid layout"),
+            pool: Vec::new(),
+            code: Vec::new(),
+        };
+        let mut vm = Vm::new(ModuleRegistry::new());
+        let row = vm
+            .registry
+            .install(ModuleVersion::unvalidated("m", vec![def]));
+        let args = vec![Value::I64(0); 257];
+        assert_eq!(
+            vm.entry_checks(row, 0, &args),
+            Err(Trap::SlotOutOfRange {
+                slot: u8::MAX,
+                frame_slots: 257,
+            })
+        );
+    }
 
     /// The peek-next fusion's opcode bytes are ds-abi encoding facts, never
     /// hex copied into the interpreter: every byte the fused arms match
