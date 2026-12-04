@@ -883,6 +883,37 @@ impl FnLower<'_, '_, '_> {
         )?)])
     }
 
+    /// The staged evidence words a call into a generic impl member's
+    /// body stages for one of the body's demands: a demand on the
+    /// member's own clause parameter reads the call's generic-bound row
+    /// — the per-bound row a free generic body's entering site stages,
+    /// one answered bound per clause parameter — and every other demand
+    /// (the impl head's variables, a trait reference's arguments) reads
+    /// the dispatch's own per-bound record.
+    pub(in crate::func) fn member_evidence_words(
+        &mut self,
+        pair: &RuntimePair,
+        dispatch_bounds: &InherentCallBounds,
+        site: EvidenceSite,
+        call: Span,
+        what: &'static str,
+        span: Span,
+    ) -> Result<Vec<EvidenceSrc>, LowerError> {
+        let trait_id = self.pair_trait_id(pair, what, span)?;
+        let clause = self.written_generic_call_bounds(call);
+        let from_clause = clause.as_ref().is_some_and(|record| {
+            record.iter().any(|(var, bound, ..)| {
+                crate::shape::var_param_name(self.universe(), *var).as_deref()
+                    == Some(pair.var.as_str())
+                    && *bound == trait_id
+            })
+        });
+        match clause {
+            Some(record) if from_clause => self.free_evidence_words(pair, &record, what, span),
+            _ => self.evidence_words(pair, dispatch_bounds, site, what, span),
+        }
+    }
+
     /// The staged evidence words a call into a free generic fn's body
     /// stages for one of the body's demands: the checker's
     /// per-call record answers the pair's bound under this site's own

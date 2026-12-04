@@ -182,8 +182,22 @@ fn random_module(u: &mut Unstructured) -> Module {
     module
 }
 
+/// One slot kind a generated answer span may carry.
+fn random_slot(u: &mut Unstructured) -> SlotType {
+    match u8::arbitrary(u).unwrap_or(0) % 8 {
+        0 => SlotType::I32,
+        1 => SlotType::I64,
+        2 => SlotType::F64,
+        3 => SlotType::Bool,
+        4 => SlotType::Ref,
+        5 => SlotType::Tag,
+        6 => SlotType::Raw,
+        _ => SlotType::Fn,
+    }
+}
+
 fn random_constant(u: &mut Unstructured, dep_count: usize) -> Constant {
-    match u8::arbitrary(u).unwrap_or(0) % 6 {
+    match u8::arbitrary(u).unwrap_or(0) % 7 {
         0 => Constant::I64(i64::arbitrary(u).unwrap_or(0)),
         1 => Constant::F64(f64::from_bits(u64::arbitrary(u).unwrap_or(0))),
         2 => Constant::Bool(bool::arbitrary(u).unwrap_or(false)),
@@ -196,9 +210,18 @@ fn random_constant(u: &mut Unstructured, dep_count: usize) -> Constant {
             )),
             func: u32::arbitrary(u).unwrap_or(0),
         },
-        _ => Constant::FuncRef {
+        5 => Constant::FuncRef {
             key: FuncRefKey::Native(random_string(u, 8)),
             func: u32::arbitrary(u).unwrap_or(0),
+        },
+        _ => {
+            let count = 1 + usize::from(u8::arbitrary(u).unwrap_or(0) % 4);
+            let answer = (0..count).map(|_| random_slot(u)).collect();
+            Constant::NativeCall {
+                key: FuncRefKey::Native(random_string(u, 8)),
+                func: u32::arbitrary(u).unwrap_or(0),
+                answer,
+            }
         },
     }
 }

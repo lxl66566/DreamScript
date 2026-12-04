@@ -194,3 +194,97 @@ fn a_clause_sharing_the_head_parameter_name_binds_its_own_segment() {
         vm.objects().len()
     );
 }
+
+/// A member clause's declared bound stages the serving instance the
+/// entering site hands the body: the call records the same per-bound
+/// answers a free generic call does, the body's `show` demand reads the
+/// clause parameter's answer, and the clause's solved shapes key the
+/// instance beside the head's — equal shapes share one body, a different
+/// clause shape takes its own.
+#[test]
+fn a_member_clause_bound_stages_its_serving_instance() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "struct list[t]\n",
+        "extern fn println (s: string) -> ()\n",
+        "trait shows {\n",
+        "  fn show(self) -> string\n",
+        "}\n",
+        "impl shows for int {\n",
+        "  fn show(self) -> string { \"i\" }\n",
+        "}\n",
+        "impl shows for string {\n",
+        "  fn show(self) -> string { \"s\" }\n",
+        "}\n",
+        "impl[t] list[t] {\n",
+        "  fn tagish[u: shows] (self, x: u) -> string { x.show() }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  println([1, 2].tagish(7))\n",
+        "  println([3].tagish(9))\n",
+        "  println([4].tagish(\"x\"))\n",
+        "  0\n",
+        "}\n",
+    );
+    let lowered = lower_clean("bounded_member", source);
+    let tagish = instances_of(&lowered, "list[t]#tagish");
+    assert_eq!(
+        tagish.len(),
+        2,
+        "one body per clause shape, the two int sites sharing one (table: {:?})",
+        lowered.functions()
+    );
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("bounded_member", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0))),
+        "main returns its declared int"
+    );
+    assert_eq!(
+        vm.captured_output(),
+        concat!("i\n", "i\n", "s\n").as_bytes(),
+        "every site answers through the instance its clause bound solved"
+    );
+    assert!(
+        vm.objects().is_empty(),
+        "the heap drains when the run ends ({} live)",
+        vm.objects().len()
+    );
+}
+
+/// The same bound-answer row serves a trait impl's member: its own
+/// clause's serving instance stages ahead of the solved instance word,
+/// so the body's `show` demand dispatches through the clause's row.
+#[test]
+fn a_trait_member_clause_bound_stages_its_serving_instance() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "struct list[t]\n",
+        "extern fn println (s: string) -> ()\n",
+        "trait shows {\n",
+        "  fn show(self) -> string\n",
+        "}\n",
+        "impl shows for int {\n",
+        "  fn show(self) -> string { \"i\" }\n",
+        "}\n",
+        "trait laced {\n",
+        "  fn lace[u: shows] (self, x: u) -> string\n",
+        "}\n",
+        "impl[t] laced for list[t] {\n",
+        "  fn lace[u: shows] (self, x: u) -> string { x.show() }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  println([1, 2].lace(7))\n",
+        "  0\n",
+        "}\n",
+    );
+    let lowered = lower_clean("trait_bounded", source);
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("trait_bounded", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(0)))
+    );
+    assert_eq!(vm.captured_output(), b"i\n");
+}

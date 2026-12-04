@@ -226,9 +226,11 @@ impl Bodies<'_> {
             ClauseSite::Member => {
                 // A member clause's declared bound must hold for its solved
                 // type exactly as a free call's, answered per parameter that
-                // solved. The member site carries no bound-evidence row: the
-                // lowering's evidence staging reads the free call's record.
-                for param in &sig.generics {
+                // solved. The answered bounds record beside the call too: the
+                // lowering's evidence staging reads one row per demand, the
+                // same record a free generic call's entering site stages.
+                let mut call_bounds: GenericCallBounds = Vec::new();
+                for (param, atom) in sig.generics.iter().zip(var_atoms.iter()) {
                     let Some(bound) = &param.bound else { continue };
                     let Some(ty) = subst.get(&param.name).copied() else {
                         continue;
@@ -239,8 +241,20 @@ impl Bodies<'_> {
                     let mut arms = Vec::new();
                     self.bound_traits(bound, &mut arms);
                     for trait_id in arms {
-                        self.trait_satisfied(trait_id, ty, span);
+                        let satisfied = self.trait_satisfied(trait_id, ty, span);
+                        if solved.is_empty() {
+                            continue;
+                        }
+                        let served = if satisfied {
+                            self.instance_resolution(trait_id, ty).solved()
+                        } else {
+                            None
+                        };
+                        call_bounds.push((*atom, trait_id, served, ty));
                     }
+                }
+                if !call_bounds.is_empty() {
+                    self.record_generic_bounds(span, call_bounds);
                 }
                 // The site's solved clause records beside the call when
                 // every clause parameter solved: the instantiation the

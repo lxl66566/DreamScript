@@ -1396,6 +1396,23 @@ impl FnLower<'_, '_, '_> {
                 Slot::overlay(u8::try_from(at).expect("overlay word fits u8")),
             );
         }
+        // the held value of the call's box receiver carries a deinit
+        // claim (the box's hook fact names it): the take's move-out is
+        // the claim's only carrier, and the member read must borrow
+        // instead of copying out
+        let claimed_box = matches!(
+            target,
+            Callee::Builtin(native) if native.name == "box_take" || native.name == "box_get"
+        ) && match receiver_ty.and_then(|ty| self.shapes.box_element(ty)) {
+            Some(elem) => !self.deinit_claims(elem, callee_span)?.is_empty(),
+            None => false,
+        };
+        // The claimed held value's borrowed read answers under the
+        // receiver's own words, so a bound receiver stages as a borrow: no
+        // dup and no death at the call, its count and claim dying at the
+        // receiver's scope end beside the container's hook fact.
+        let borrowed_receiver =
+            claimed_box && matches!(target, Callee::Builtin(native) if native.name == "box_get");
         for &(index, slot) in &moves {
             if !tail_transfer {
                 self.emit(Op::Mov {
@@ -1442,7 +1459,10 @@ impl FnLower<'_, '_, '_> {
                 // never consumes) and never owns its count, and a
                 // closure-staging tail lowers in place below, so its
                 // flush always has a post-call position
-                if defaulted.contains(&index) {
+                if borrowed_receiver && word_arg.get(index) == Some(&0) && self.rc.bound_word(slot)
+                {
+                    self.rc.staged_native_keep(slot);
+                } else if defaulted.contains(&index) {
                     self.rc.staged_native(slot, false);
                 } else if window_answer && word_arg.get(index) == Some(&0) {
                     // a collection-mutating member's receiver: the native
@@ -1483,17 +1503,6 @@ impl FnLower<'_, '_, '_> {
                 self.rc.staged_move(&mut self.code, slot);
             }
         }
-        // the held value of the call's box receiver carries a deinit
-        // claim (the box's hook fact names it): the take's move-out is
-        // the claim's only carrier, and the member read must borrow
-        // instead of copying out
-        let claimed_box = matches!(
-            target,
-            Callee::Builtin(native) if native.name == "box_take" || native.name == "box_get"
-        ) && match receiver_ty.and_then(|ty| self.shapes.box_element(ty)) {
-            Some(elem) => !self.deinit_claims(elem, callee_span)?.is_empty(),
-            None => false,
-        };
         // The unbox's take is the move-out only at the receiver's own
         // death: a word that survives this call keeps its holder, so the
         // site specializes to the plain read and every holder keeps the
@@ -1660,7 +1669,7 @@ impl FnLower<'_, '_, '_> {
                             callee_span,
                         )?)]
                     } else {
-                        self.evidence_words(
+                        self.member_evidence_words(
                             pair,
                             &call.bounds,
                             EvidenceSite {
@@ -1669,6 +1678,7 @@ impl FnLower<'_, '_, '_> {
                                 recv: Some(call.recv),
                                 written_recv: self.written_trait_call(call_span).map(|tc| tc.recv),
                             },
+                            call_span,
                             "a trait-method call into a generic impl body",
                             callee_span,
                         )?
@@ -1712,7 +1722,7 @@ impl FnLower<'_, '_, '_> {
                 self.guard_staged_count(staged.len() + pairs.len())?;
                 let inherent_site = self.analyzed.decls.inherent_impls.get(method).copied();
                 for pair in pairs.iter() {
-                    let words = self.evidence_words(
+                    let words = self.member_evidence_words(
                         pair,
                         bounds,
                         EvidenceSite {
@@ -1721,6 +1731,7 @@ impl FnLower<'_, '_, '_> {
                             recv: receiver_ty,
                             written_recv: written_receiver_ty,
                         },
+                        call_span,
                         "an inherent method call into a generic impl body",
                         callee_span,
                     )?;
@@ -1813,7 +1824,7 @@ impl FnLower<'_, '_, '_> {
             .callee_result_words(target, generic_instance, ty)
             .map_err(|err| err.respanned(callee_span))?;
         self.overlay_site(&staged, &result_words);
-        let kidx = self.pool(self.funcref_const(target));
+        let kidx = self.pool(self.call_const(target, &result_words));
         // A native tail call transfers control only from the root frame:
         // CALLT-to-native (and CALLTG-to-generic) pops the frame inside
         // the instruction, so the staged borrows' decs have no code

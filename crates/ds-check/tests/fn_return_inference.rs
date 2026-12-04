@@ -231,6 +231,75 @@ fn a_member_clause_records_its_solved_row() {
     assert_eq!(member, ["int"], "the member row names the free row's types");
 }
 
+/// A member clause records the same per-bound answers a free generic
+/// call does: the clause parameter's minted variable, its trait, the
+/// unique instance serving the solved type, and the solved type itself.
+/// The lowering's evidence staging reads the row at the member call.
+#[test]
+fn a_member_clause_records_its_bound_answers() {
+    let source = concat!(
+        "trait shown {\n",
+        "  fn text(self) -> string\n",
+        "}\n",
+        "impl shown for int {\n",
+        "  fn text(self) -> string { \"n\" }\n",
+        "}\n",
+        "struct carrier {\n}\n",
+        "impl carrier {\n",
+        "  fn pick[u: shown] (self, x: u) -> string { x.text() }\n",
+        "}\n",
+        "fn probe(c: carrier) -> string { c.pick(7) }\n",
+    );
+    let mut files = Files::new();
+    let amb = files.add_source("ambient.ds", AMBIENT);
+    let src = files.add_source("probe.ds", source);
+    let asts = [
+        parse(&files, amb).expect("the ambient parses"),
+        parse(&files, src).expect("the probe parses"),
+    ];
+    let analyzed = analyze(&files, &asts);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the fixture checks clean"
+    );
+    let universe = &analyzed.decls.universe;
+    let shown = analyzed
+        .package
+        .lookup_type("shown")
+        .and_then(|def| analyzed.decls.traits.get(&def).copied())
+        .expect("the shown trait is declared");
+    let spans = call_spans(&asts[1]);
+    let [span] = spans.as_slice() else {
+        panic!("one call span in the probe body: {spans:?}");
+    };
+    let clause: Vec<String> = analyzed.checked.member_call_clauses[span]
+        .iter()
+        .map(|ty| universe.render(*ty))
+        .collect();
+    assert_eq!(clause, ["int"], "the clause row names the solved type");
+    let record = analyzed
+        .checked
+        .generic_call_bounds
+        .get(span)
+        .expect("the member call records its bound answers");
+    let [(_var, trait_id, served, solved)] = record.as_slice() else {
+        panic!("one bound entry per clause parameter: {record:?}");
+    };
+    assert_eq!(*trait_id, shown, "the bound names the shown trait");
+    assert_eq!(universe.render(*solved), "int", "the bound's solved type");
+    let &instance = served.as_ref().expect("a unique instance serves int");
+    assert_eq!(
+        analyzed
+            .decls
+            .instances
+            .head(instance)
+            .map(|ty| universe.render(ty))
+            .expect("the serving instance has a head"),
+        "int",
+        "the row names the instance serving the solved type"
+    );
+}
+
 /// Every call span in a top-level `fn` body, in walk order.
 fn call_spans(ast: &Ast) -> Vec<ds_diag::Span> {
     fn expr(e: &Expr, out: &mut Vec<ds_diag::Span>) {

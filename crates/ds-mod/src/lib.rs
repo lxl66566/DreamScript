@@ -45,7 +45,17 @@
 //! name), then a uleb function index within the addressed module's
 //! blocks payload; 5 = Bound extern (a uleb-length `[artifacts]` module
 //! name, a uleb symbol index in that module's export enumeration, and
-//! a return-marshaling byte: 0 the absent word, 1 int, 2 float, 3 bool).
+//! a return-marshaling byte: 0 the absent word, 1 int, 2 float, 3 bool);
+//! 6 = NativeCall (a FuncRef key selector and function index, then a uleb
+//! answer-word count and one compact slot-type byte per answer word).
+//!
+//! Tag 6 is additive inside the locked constants payload, the same
+//! precedent as the slot-type bytes past 5: a reader that predates it
+//! rejects the tag as unknown, never misreads it, so no format version
+//! moves. It carries the answer span a native call site's own result type
+//! sizes (the tag-less total, the borrowed total, and the keyed fallible
+//! span — the three shapes the row table only floors); the producer emits
+//! it for those shapes alone, and its consumer is ds-jit's typed lowering.
 //!
 //! The section directory lists kinds in the writer's canonical order
 //! (blocks, constants, type metadata, effect rows, templates, then

@@ -35,6 +35,20 @@ pub enum Constant {
         /// blocks payload.
         func: u32,
     },
+    /// A native call site: the row reference a `FuncRef` carries beside
+    /// the answer's solved word span. Only a shape whose width the call
+    /// site's result type sizes needs the span — the tag-less total, the
+    /// borrowed total, and the keyed fallible span — and the producer
+    /// emits the tag for those alone.
+    NativeCall {
+        /// The row's module key.
+        key: FuncRefKey,
+        /// The row's index within the addressed native table.
+        func: u32,
+        /// The answer words, in overlay order: the call's solved result
+        /// span.
+        answer: Vec<SlotType>,
+    },
     /// A bound extern's C-ABI callee: the `[artifacts]` name whose
     /// installed library owns the symbol, the symbol's position in that
     /// library's export enumeration, and the return's marshaling shape —
@@ -104,6 +118,12 @@ impl core::hash::Hash for Constant {
                 4u8.hash(state);
                 key.hash(state);
                 func.hash(state);
+            },
+            Self::NativeCall { key, func, answer } => {
+                6u8.hash(state);
+                key.hash(state);
+                func.hash(state);
+                answer.hash(state);
             },
             Self::Bound { module, index, ret } => {
                 5u8.hash(state);

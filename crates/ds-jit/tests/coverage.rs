@@ -36,6 +36,12 @@ enum Pool {
     Callee(&'static str),
     /// A builtin row's table index.
     Builtin(u32),
+    /// A builtin row's table index beside the answer span its call site
+    /// sizes.
+    NativeCall {
+        index: u32,
+        answer: &'static [SlotType],
+    },
 }
 
 /// One fixture function: the frame facts, the pool, the body words.
@@ -191,6 +197,11 @@ fn pool_of(defs: &[FnFix], pool: &[Pool]) -> Vec<Constant> {
             Pool::Builtin(index) => Constant::FuncRef {
                 key: FuncRefKey::Native("builtin".to_owned()),
                 func: *index,
+            },
+            Pool::NativeCall { index, answer } => Constant::NativeCall {
+                key: FuncRefKey::Native("builtin".to_owned()),
+                func: *index,
+                answer: answer.to_vec(),
             },
         })
         .collect()
@@ -1154,18 +1165,20 @@ fn lower_pool_entry(constant: Constant) -> Result<LoweredModule, LowerError> {
 }
 
 /// One builtin row's plain call site: the row's parameter kinds as the frame's
-/// parameters, one overlay word per argument staged from them.
-fn native_site(name: &str) -> (Vec<FnFix>, u32) {
+/// parameters, one overlay word per argument staged from them. `answer` is the
+/// span the site's result type sizes, carried by the pool entry when the row's
+/// width is the call site's own fact.
+fn native_site(name: &str, answer: Option<&'static [SlotType]>) -> (Vec<FnFix>, u32) {
     let row = NATIVES
         .iter()
         .find(|row| row.module == NativeModule::Builtin && row.name == name)
         .unwrap_or_else(|| panic!("{name} is in the builtin table"));
     let nargs = u8::try_from(row.params.len()).expect("the fixture arity fits u8");
+    let overlay = usize::from(nargs)
+        .max(2)
+        .max(answer.map_or(0, <[SlotType]>::len));
     let mut slots: Vec<SlotType> = row.params.to_vec();
-    slots.extend(std::iter::repeat_n(
-        SlotType::Raw,
-        usize::from(nargs).max(2),
-    ));
+    slots.extend(std::iter::repeat_n(SlotType::Raw, overlay));
     let mut ops = Vec::new();
     for at in 0..nargs {
         ops.push(Uop::Mov {
@@ -1179,28 +1192,38 @@ fn native_site(name: &str) -> (Vec<FnFix>, u32) {
         nargs,
     });
     ops.push(Uop::Ret { src: nargs });
+    let entry = match answer {
+        Some(answer) => Pool::NativeCall {
+            index: row.index,
+            answer,
+        },
+        None => Pool::Builtin(row.index),
+    };
     let def = FnFix::new(
         "entry",
         &slots,
         usize::from(nargs),
         slots.len() - usize::from(nargs),
-        vec![Pool::Builtin(row.index)],
+        vec![entry],
         &ops,
     );
     (vec![def], at)
 }
 
 /// One generic builtin row's call site: its parameters staged beside the
-/// evidence words the row declares.
-fn generic_site(name: &str) -> (Vec<FnFix>, u32) {
+/// evidence words the row declares. `answer` is the span the site's result
+/// type sizes, carried by the pool entry when the row's width is the call
+/// site's own fact.
+fn generic_site(name: &str, answer: Option<&'static [SlotType]>) -> (Vec<FnFix>, u32) {
     let row = GENERIC_NATIVES
         .iter()
         .find(|row| row.module == NativeModule::Builtin && row.name == name)
         .unwrap_or_else(|| panic!("{name} is in the generic table"));
     let nargs = u8::try_from(row.params.len()).expect("the fixture arity fits u8");
     let staged = usize::from(nargs) + usize::from(row.evidence);
+    let overlay = staged.max(2).max(answer.map_or(0, <[SlotType]>::len));
     let mut slots: Vec<SlotType> = row.params.to_vec();
-    slots.extend(std::iter::repeat_n(SlotType::Raw, staged.max(2)));
+    slots.extend(std::iter::repeat_n(SlotType::Raw, overlay));
     let mut ops = Vec::new();
     for at in 0..nargs {
         ops.push(Uop::Mov {
@@ -1221,20 +1244,28 @@ fn generic_site(name: &str) -> (Vec<FnFix>, u32) {
         nargs,
     });
     ops.push(Uop::Ret { src: nargs });
+    let entry = match answer {
+        Some(answer) => Pool::NativeCall {
+            index: row.index,
+            answer,
+        },
+        None => Pool::Builtin(row.index),
+    };
     let def = FnFix::new(
         "entry",
         &slots,
         usize::from(nargs),
         slots.len() - usize::from(nargs),
-        vec![Pool::Builtin(row.index), Pool::Int(1)],
+        vec![entry, Pool::Int(1)],
         &ops,
     );
     (vec![def], at)
 }
 
-/// A builtin row's answer width: the spans the table states exactly lower, and
-/// the ones only the call site knows refuse instead of guessing. Both tables
-/// answer the same way.
+/// A builtin row's answer width: the spans the table states exactly lower, the
+/// ones only the call site knows lower from the pool entry's answer span, and a
+/// record carrying none refuses instead of guessing. Both tables answer the
+/// same way.
 #[test]
 fn a_builtin_answer_width_split_is_pinned() {
     for (name, shape) in [
@@ -1243,13 +1274,46 @@ fn a_builtin_answer_width_split_is_pinned() {
         ("str_parse_int", "CallSpan->Ret"),
         ("box_get", "Call->Ret"),
     ] {
-        let (defs, _) = native_site(name);
+        let (defs, _) = native_site(name, None);
         Case {
             defs,
             want: Want::Accepts(vec![shape]),
         }
         .check(name);
     }
+    // the three shapes whose width the call site sizes: the tag-less total,
+    // the borrowed total, and the keyed fallible span
+    for (name, answer, shape) in [
+        (
+            "arena_ref",
+            &[SlotType::I64, SlotType::I64][..],
+            "CallSpan->Ret",
+        ),
+        ("ref_deref", &[SlotType::I64][..], "Call->Ret"),
+        (
+            "box_read",
+            &[SlotType::Ref, SlotType::I64][..],
+            "CallSpan->Ret",
+        ),
+        (
+            "timeout",
+            &[SlotType::Tag, SlotType::I64][..],
+            "CallSpan->Ret",
+        ),
+        (
+            "chan_recv_deadline",
+            &[SlotType::Tag, SlotType::Ref][..],
+            "CallSpan->Ret",
+        ),
+    ] {
+        let (defs, _) = native_site(name, Some(answer));
+        Case {
+            defs,
+            want: Want::Accepts(vec![shape]),
+        }
+        .check(name);
+    }
+    // the same rows without a carried span keep the refusal, one variant each
     for name in [
         "arena_ref",
         "ref_deref",
@@ -1257,7 +1321,7 @@ fn a_builtin_answer_width_split_is_pinned() {
         "timeout",
         "chan_recv_deadline",
     ] {
-        let (defs, at) = native_site(name);
+        let (defs, at) = native_site(name, None);
         Case {
             defs,
             want: Want::Refuses {
@@ -1268,13 +1332,13 @@ fn a_builtin_answer_width_split_is_pinned() {
         }
         .check(name);
     }
-    let (defs, _) = generic_site("coll_len");
+    let (defs, _) = generic_site("coll_len", None);
     Case {
         defs,
         want: Want::Accepts(vec!["LoadI64 CallGeneric->Ret"]),
     }
     .check("coll_len");
-    let (defs, at) = generic_site("list_partition");
+    let (defs, at) = generic_site("list_partition", None);
     Case {
         defs,
         want: Want::Refuses {
@@ -1282,6 +1346,12 @@ fn a_builtin_answer_width_split_is_pinned() {
             at: Some(at),
             detail: None,
         },
+    }
+    .check("list_partition");
+    let (defs, _) = generic_site("list_partition", Some(&[SlotType::Ref, SlotType::Ref]));
+    Case {
+        defs,
+        want: Want::Accepts(vec!["LoadI64 CallGeneric->Ret"]),
     }
     .check("list_partition");
 }

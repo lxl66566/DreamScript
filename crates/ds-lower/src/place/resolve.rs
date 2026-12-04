@@ -116,6 +116,14 @@ impl Placement {
         self.death.remove(&word);
     }
 
+    /// Whether the frame holds `word` under at least one binder: a
+    /// produced temporary carries none, so no scope waits to release it.
+    pub(crate) fn bound_word(&self, word: u8) -> bool {
+        self.binders
+            .get(&word)
+            .is_some_and(|binders| !binders.is_empty())
+    }
+
     /// A borrowing binder's registration (a parameter, a handler's
     /// member alias, a pattern field): `base` is the aliased value's
     /// own word, so it joins the borrowed set — a local later binding

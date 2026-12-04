@@ -239,8 +239,8 @@ fn main() -> int {
 
 /// The member read borrows: the answer's reach ends at the enclosing
 /// statement, no count moves and no claim registers, so the read itself
-/// fires nothing — the container dies at its last use (the read's
-/// statement) and fires the held member once.
+/// fires nothing — the container stays alive past the read and fires the
+/// held member once at its own scope end.
 #[test]
 fn the_guarded_member_read_borrows() {
     acceptance(
@@ -259,7 +259,7 @@ fn main() -> int {
 }
 "#,
         ),
-        "res 1 gone\nread 1\n",
+        "read 1\nres 1 gone\n",
     );
 }
 
@@ -439,7 +439,7 @@ fn main() -> int {
 /// A scalar-word held value read into a const fires the hook exactly
 /// once: the answer carries no claim of its own even over plain scalar
 /// words, so the const aliases the held words borrowed and the
-/// container's own fact is the only fire.
+/// container's own fact is the only fire, at the container's scope end.
 #[test]
 fn a_scalar_word_held_value_read_into_a_const_fires_once() {
     acceptance(
@@ -454,13 +454,14 @@ fn main() -> int {
 }
 "#,
         ),
-        "res 7 gone\ngot 7\n",
+        "got 7\nres 7 gone\n",
     );
 }
 
 /// A Ref-word held value read into a const fires the hook exactly once
-/// beside its held string's count: the container's death releases the
-/// held words, the const's alias ending with the statement.
+/// beside its held string's count: the container's death at its scope
+/// end releases the held words, the const's alias ending with the
+/// statement.
 #[test]
 fn a_ref_word_held_value_read_into_a_const_fires_once() {
     acceptance(
@@ -475,7 +476,80 @@ fn main() -> int {
 }
 "#,
         ),
-        "tagged 9 gone\ngot 9\n",
+        "got 9\ntagged 9 gone\n",
+    );
+}
+
+/// A claimed held value read twice through `get()` stays alive across
+/// both reads and fires its hook once at the container's death: the
+/// borrowed read stages the receiver without moving its count, so
+/// neither read is a fire door and the container's own scope end is.
+#[test]
+fn a_claimed_held_value_read_twice_fires_once_at_the_containers_death() {
+    acceptance(
+        "box_read_twice",
+        &source(
+            r#"
+fn main() -> int {
+  const b = box[res](res { id: 7 })
+  println("one ${b.get().id}")
+  println("between")
+  println("two ${b.get().id}")
+  println("end")
+  0
+}
+"#,
+        ),
+        "one 7\nbetween\ntwo 7\nend\nres 7 gone\n",
+    );
+}
+
+/// The const over a claimed read validates the borrowed answer later and
+/// still fires the hook once, at the container's death: the const
+/// aliases the answer without anchoring a claim of its own.
+#[test]
+fn a_const_over_a_claimed_read_validates_before_the_fire() {
+    acceptance(
+        "box_const_validated_read",
+        &source(
+            r#"
+fn main() -> int {
+  const h: outcome = res { id: 1 }
+  const b = box[outcome](h)
+  const k = b.get()
+  const seen = match k {
+    res { id } => id,
+    oops { note } => 0 - 1,
+  }
+  println("read ${seen}")
+  0
+}
+"#,
+        ),
+        "read 1\nres 1 gone\n",
+    );
+}
+
+/// The store and the container's death stay the firing doors beside a
+/// borrowed read: the replaced value fires once at the store, the read
+/// fires nothing, and the held value fires once at the container's
+/// death.
+#[test]
+fn the_store_and_death_doors_fire_once_beside_a_borrowed_read() {
+    acceptance(
+        "box_read_between_doors",
+        &source(
+            r#"
+fn main() -> int {
+  const b = box[res](res { id: 1 })
+  b.set(res { id: 2 })
+  println("read ${b.get().id}")
+  println("after")
+  0
+}
+"#,
+        ),
+        "res 1 gone\nread 2\nafter\nres 2 gone\n",
     );
 }
 

@@ -353,6 +353,12 @@ fn map_function(
                 resolve_funcref(registry, own_module, own_id, local_len, deps, &key, func)
                     .map_err(|()| unresolved(&key_name(&key, own_module, deps), func))?,
             ),
+            // the carried answer span is the typed lowering's fact; the
+            // dispatch resolves the same row a FuncRef names
+            ds_mod::Constant::NativeCall { key, func, .. } => Const::FuncRef(
+                resolve_funcref(registry, own_module, own_id, local_len, deps, &key, func)
+                    .map_err(|()| unresolved(&key_name(&key, own_module, deps), func))?,
+            ),
             ds_mod::Constant::Bound { module, index, ret } => Const::FuncRef(
                 resolve_bound(registry, &module, index, ret)
                     .map_err(|()| unresolved(&module, index))?,

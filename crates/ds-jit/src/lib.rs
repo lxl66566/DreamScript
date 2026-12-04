@@ -1,13 +1,22 @@
-//! The tier-2 entry slice: a typed SSA IR over the tier-1 body semantics,
-//! plus the lowering from the dsmod v6 function record into it.
+//! The tier-2 path: a typed SSA IR over the tier-1 body semantics, the
+//! lowering from the dsmod v6 function record into it, and the x86-64
+//! writer that compiles the covered subset of that IR into code pages.
 //!
 //! The uop contract names this crate's role: the tier-1 dispatch loop
 //! (`ds-vm`), the copy-and-patch stencils, and the bytecode-to-SSA lowering
 //! all consume the one uop set, and one bytecode-to-SSA lowering is
-//! shared by every tier. This crate carries that lowering and its IR. The
-//! VM does not call it yet — the landing is additive, and the codegen and
-//! tiering door (J-variants, loop-body OSR, stencils) waits on its own
-//! decision.
+//! shared by every tier. This crate carries that lowering, its IR, and
+//! the writer. The VM consumes them behind its tier switch: the load path
+//! builds each installed version's lowering and stores it read-only on
+//! that version, [`word1`] compiles the covered bodies at the same
+//! install and flips their entry descriptors, and the call seam enters a
+//! flipped descriptor's page instead of dispatching the body. A body the
+//! writer refuses keeps its descriptor null and runs interpreted, so the
+//! switch changes speed only.
+//!
+//! Promotion compiles whole bodies. Loop-body OSR, the in-frame J-variant
+//! transitions, superinstructions, stencils for other targets, and tier 3
+//! are not built.
 //!
 //! # The IR in one paragraph
 //!
@@ -30,10 +39,25 @@
 //! evidence words, returns (word and span), and the placed RC words and
 //! the error trace mark as ordered effects. The closure pair (CLOSURE_NEW,
 //! CAPTURE_STORE), a CALLS whose callable word no mint names, the arena
-//! pair, a cross-module or bound callee, a builtin row used as a callable
-//! word, and a builtin row whose answer width only the call site knows (the
-//! tag-less and borrowed totals, the keyed fallible span) refuse with typed
-//! errors — later slices, not silent mislowerings.
+//! pair, a cross-module or bound callee, and a builtin row used as a
+//! callable word refuse with typed errors. A builtin row whose answer width
+//! only the call site knows (the tag-less and borrowed totals, the keyed
+//! fallible span) lowers from the answer span its pool entry carries, and
+//! refuses when a pool entry carries none.
+//!
+//! # What compiles today
+//!
+//! [`word1`] compiles a whole body when every form it uses has a stencil:
+//! i64/f64/bool constants and the frame-entry zero, wrapping and bitwise
+//! i64 arithmetic, f64 arithmetic, the typed comparisons and conversions,
+//! the checked arithmetic with its trap edges and the report those edges
+//! raise out of a page, branches, the one-word return, the tag word's
+//! construction and its two tests, and plain and tail intra-module calls
+//! whose callee compiled. Strings, heap words, placed RC counts, the
+//! error mark, span answers, and native or generic callees get no page
+//! from the writer, and a bound callee or a callable word no mint names
+//! gets no lowering at all: the body stays interpreted, and a refusal is
+//! invisible except as speed.
 
 pub mod lower;
 pub mod ssa;

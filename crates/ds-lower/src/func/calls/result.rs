@@ -140,7 +140,7 @@ impl FnLower<'_, '_, '_> {
         let result_words = self.shapes.words(ty)?.to_vec();
         self.guard_staged_count(staged.len().max(result_words.len()))?;
         self.overlay_site(staged, &result_words);
-        let kidx = self.pool(self.funcref_const(Callee::Builtin(native)));
+        let kidx = self.pool(self.call_const(Callee::Builtin(native), &result_words));
         self.emit(Op::Call {
             callee: kidx,
             nargs: u8::try_from(staged.len()).expect("argument count fits u8"),
@@ -157,13 +157,17 @@ impl FnLower<'_, '_, '_> {
         // answer's words hold no claim of their own (the container's hook fact owns the
         // value's death), so letting a binder register over an unmarked answer would arm a
         // second claim beside the container's and fire the hook twice. The word scan alone
-        // misses a claimed span over plain scalar words.
+        // misses a claimed span over plain scalar words, and every claim's own anchor marks
+        // borrowed — a guarded union claims at its member's payload word, not the base.
         if !claims.is_empty()
             || result_words
                 .iter()
                 .any(|slot| matches!(slot, SlotType::Ref | SlotType::Raw))
         {
             self.rc.borrowed_answer(base);
+            for claim in &claims {
+                self.rc.borrowed_answer(base + claim.offset);
+            }
         }
         self.place_of_ty(base, ty)
     }
@@ -886,7 +890,7 @@ impl FnLower<'_, '_, '_> {
             self.overlay.resize(self.overlay_len, HashSet::new());
         }
         self.overlay[1].insert(fail_payload);
-        let kidx = self.pool(self.funcref_const(Callee::Builtin(native)));
+        let kidx = self.pool(self.call_const(Callee::Builtin(native), &result_words));
         self.emit(Op::Call {
             callee: kidx,
             nargs: u8::try_from(staged.len()).expect("argument count fits u8"),

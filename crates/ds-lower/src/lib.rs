@@ -1140,7 +1140,7 @@ fn plan_impl(
     let [only] = trait_ref.path.segments.as_slice() else {
         return;
     };
-    let bounds = Rc::new(impl_bounds(item.span, analyzed));
+    let head_bounds = impl_bounds(item.span, analyzed);
     for f in &imp.fns {
         let Some(body) = &f.body else {
             continue;
@@ -1162,7 +1162,7 @@ fn plan_impl(
         });
         let evidence = EvidenceEnv {
             pairs,
-            bounds: bounds.clone(),
+            bounds: Rc::new(member_bounds(&head_bounds, &f.generics, analyzed)),
         };
         // The trait application's written arguments join the mangle:
         // two applied faces over one target declare beside each other,
@@ -1239,7 +1239,7 @@ fn plan_inherent_impl(
     slice: bool,
     members: &[(Span, String)],
 ) {
-    let bounds = Rc::new(impl_bounds(item.span, analyzed));
+    let head_bounds = impl_bounds(item.span, analyzed);
     for f in &imp.fns {
         let Some(body) = &f.body else {
             continue;
@@ -1259,6 +1259,7 @@ fn plan_inherent_impl(
             impl_site: item.span,
             member: f.name.name.clone(),
         });
+        let bounds = Rc::new(member_bounds(&head_bounds, &f.generics, analyzed));
         let name = format!("{}#{}", render_type(&imp.target), f.name.name);
         // A generic impl's member bodies hold no table entry of their
         // own, exactly the trait form's: every entering site plans the
@@ -1390,19 +1391,16 @@ fn plan_trait_defaults(t: &ds_parse::TraitDecl, plan: &mut Plan, analyzed: &Anal
     }
 }
 
-/// The runtime-evidence bounds a trait's default bodies demand under:
-/// `Self` satisfies the trait itself (the scoped assumption the
-/// checker activates inside the member bodies, so default bodies call
-/// sibling members on `self` with no instance), plus the trait's own
-/// declared generic bounds.
-fn trait_bounds(
-    t: &ds_parse::TraitDecl,
-    trait_id: TraitId,
+/// The declared bounds of one written generic clause, keyed by the
+/// parameter's written name: the traits each `[t: trait]` bound names,
+/// resolved through the package's type namespace. A bound naming no trait
+/// (an affine marker, a non-single-segment path) bounds nothing.
+fn clause_bounds(
+    generics: &[ds_parse::TypeParam],
     analyzed: &Analyzed,
 ) -> HashMap<String, HashSet<TraitId>> {
     let mut out: HashMap<String, HashSet<TraitId>> = HashMap::new();
-    out.entry("Self".to_owned()).or_default().insert(trait_id);
-    for param in &t.generics {
+    for param in generics {
         let Some(ds_parse::Type::Path { path, .. }) = &param.bound else {
             continue;
         };
@@ -1419,6 +1417,36 @@ fn trait_bounds(
             .or_default()
             .insert(bound);
     }
+    out
+}
+
+/// One member body's declared bounds: its impl head's conditions plus the
+/// member fn's own clause — the two generic segments an entering site's
+/// solved arguments divide.
+fn member_bounds(
+    head: &HashMap<String, HashSet<TraitId>>,
+    generics: &[ds_parse::TypeParam],
+    analyzed: &Analyzed,
+) -> HashMap<String, HashSet<TraitId>> {
+    let mut out = head.clone();
+    for (name, traits) in clause_bounds(generics, analyzed) {
+        out.entry(name).or_default().extend(traits);
+    }
+    out
+}
+
+/// The runtime-evidence bounds a trait's default bodies demand under:
+/// `Self` satisfies the trait itself (the scoped assumption the
+/// checker activates inside the member bodies, so default bodies call
+/// sibling members on `self` with no instance), plus the trait's own
+/// declared generic bounds.
+fn trait_bounds(
+    t: &ds_parse::TraitDecl,
+    trait_id: TraitId,
+    analyzed: &Analyzed,
+) -> HashMap<String, HashSet<TraitId>> {
+    let mut out = clause_bounds(&t.generics, analyzed);
+    out.entry("Self".to_owned()).or_default().insert(trait_id);
     out
 }
 
@@ -1487,13 +1515,7 @@ where
                         });
                     },
                     ItemKind::Impl(imp) => {
-                        if imp.generics.is_empty() {
-                            continue;
-                        }
-                        let bounds = Rc::new(impl_bounds(item.span, analyzed));
-                        if bounds.is_empty() {
-                            continue;
-                        }
+                        let head = impl_bounds(item.span, analyzed);
                         for f in &imp.fns {
                             let Some(body) = &f.body else {
                                 continue;
@@ -1501,12 +1523,16 @@ where
                             if !analyzed.decls.impl_fn_rets.contains_key(&f.span) {
                                 continue;
                             }
+                            let bounds = Rc::new(member_bounds(&head, &f.generics, analyzed));
+                            if bounds.is_empty() {
+                                continue;
+                            }
                             bodies.push(Body {
                                 id: BodyId::Member {
                                     impl_site: item.span,
                                     member: f.name.name.clone(),
                                 },
-                                bounds: bounds.clone(),
+                                bounds,
                                 tree: Cow::Owned(Expr::Block(body.clone())),
                                 res: &analyzed.resolutions[f.span.file.as_u32() as usize],
                             });

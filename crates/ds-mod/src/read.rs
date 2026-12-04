@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use ds_abi::{FrameLayout, Inst};
+use ds_abi::{FrameLayout, Inst, uop::MAX_FRAME_SLOTS};
 use ds_diag::{Diagnostic, ErrorCode, FileId, Span};
 
 use crate::{
@@ -439,24 +439,7 @@ fn parse_constant(p: &mut Cursor<'_>, dep_count: usize) -> Result<Constant, Read
         },
         3 => Ok(Constant::Str(p.utf8()?.to_owned())),
         4 => {
-            let selector = p.u8()?;
-            let key = match selector {
-                0 => {
-                    let position_at = p.abs();
-                    let position = p.uleb()?;
-                    let position = u32::try_from(position)
-                        .map_err(|_| malformed(at, "FuncRef dep position exceeds u32"))?;
-                    if !usize::try_from(position).is_ok_and(|position| position <= dep_count) {
-                        return Err(malformed(
-                            position_at,
-                            "FuncRef dep position past the dependency list",
-                        ));
-                    }
-                    FuncRefKey::Dep(position)
-                },
-                1 => FuncRefKey::Native(p.utf8()?.to_owned()),
-                _ => return Err(malformed(at, "unknown FuncRef key selector")),
-            };
+            let key = parse_funcref_key(p, at, dep_count)?;
             let func = p.uleb()?;
             let func = u32::try_from(func)
                 .map_err(|_| malformed(at, "FuncRef function index exceeds u32"))?;
@@ -472,8 +455,60 @@ fn parse_constant(p: &mut Cursor<'_>, dep_count: usize) -> Result<Constant, Read
                 .ok_or_else(|| malformed(ret_at, "unknown bound return marshaling word"))?;
             Ok(Constant::Bound { module, index, ret })
         },
+        6 => {
+            let key = parse_funcref_key(p, at, dep_count)?;
+            let func = p.uleb()?;
+            let func = u32::try_from(func)
+                .map_err(|_| malformed(at, "a native call's row index exceeds u32"))?;
+            let count_at = p.abs();
+            let count = p.uleb()?;
+            let count = usize::try_from(count)
+                .ok()
+                .filter(|&count| (1..=usize::from(MAX_FRAME_SLOTS)).contains(&count))
+                .ok_or_else(|| {
+                    malformed(count_at, "a native call's answer span is empty or too wide")
+                })?;
+            let bytes = p.run(count, 1)?;
+            let mut answer = Vec::with_capacity(count);
+            for (index, &tag) in bytes.iter().enumerate() {
+                answer.push(
+                    slot_from_tag(tag).ok_or_else(|| {
+                        malformed(count_at + 1 + index, "unknown answer word type")
+                    })?,
+                );
+            }
+            Ok(Constant::NativeCall { key, func, answer })
+        },
         _ => Err(malformed(at, "unknown constant tag")),
     }
+}
+
+/// One `FuncRef` key selector: a dependency-list position or a native-surface
+/// name.
+fn parse_funcref_key(
+    p: &mut Cursor<'_>,
+    at: usize,
+    dep_count: usize,
+) -> Result<FuncRefKey, ReadError> {
+    let key_at = p.abs();
+    let key = match p.u8()? {
+        0 => {
+            let position_at = p.abs();
+            let position = p.uleb()?;
+            let position = u32::try_from(position)
+                .map_err(|_| malformed(at, "FuncRef dep position exceeds u32"))?;
+            if !usize::try_from(position).is_ok_and(|position| position <= dep_count) {
+                return Err(malformed(
+                    position_at,
+                    "FuncRef dep position past the dependency list",
+                ));
+            }
+            FuncRefKey::Dep(position)
+        },
+        1 => FuncRefKey::Native(p.utf8()?.to_owned()),
+        _ => return Err(malformed(key_at, "unknown FuncRef key selector")),
+    };
+    Ok(key)
 }
 
 /// The parsed blocks payload's tables: the function records, the

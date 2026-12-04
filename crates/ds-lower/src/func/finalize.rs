@@ -521,6 +521,35 @@ impl FnLower<'_, '_, '_> {
         }
     }
 
+    /// The pool constant of one call site: a native row whose answer width
+    /// only the call site knows carries that span beside its row reference,
+    /// and every other callee keeps the plain `FuncRef`.
+    pub(super) fn call_const(&self, target: Callee, answer: &[SlotType]) -> Constant {
+        let indeterminate = match target {
+            Callee::Builtin(native) => matches!(
+                native.shape,
+                NativeShape::TaglessTotal
+                    | NativeShape::Borrowed
+                    | NativeShape::FallibleByResultType { .. }
+            ),
+            Callee::Generic(generic) => matches!(generic.shape, NativeShape::TaglessTotal),
+            _ => false,
+        };
+        if !indeterminate {
+            return self.funcref_const(target);
+        }
+        let (key, func) = match target {
+            Callee::Builtin(native) => (self.native_key(native.module), native.index),
+            Callee::Generic(generic) => (self.native_key(generic.module), generic.index),
+            _ => unreachable!("only a native row carries the answer span"),
+        };
+        Constant::NativeCall {
+            key,
+            func,
+            answer: answer.to_vec(),
+        }
+    }
+
     pub(super) fn zero_word(&mut self, dst: u8, slot: SlotType) {
         let kidx = match slot {
             SlotType::I64 => {

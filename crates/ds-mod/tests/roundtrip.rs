@@ -49,6 +49,11 @@ fn sample_module() -> Module {
         key: FuncRefKey::Native("builtin".to_owned()),
         func: 7,
     })
+    .with_constant(Constant::NativeCall {
+        key: FuncRefKey::Native("builtin".to_owned()),
+        func: 11,
+        answer: vec![SlotType::Tag, SlotType::Ref],
+    })
     // the sample carries no functions, so the table holds the file row
     // alone; the location resolution probe below builds its own function
     .with_pc_spans(ds_mod::SpanTable {
@@ -85,7 +90,7 @@ fn round_trip_preserves_every_field() {
         Hash128::compute(b"csv package content")
     );
     assert_eq!(module.source_hash(), Hash128::compute(SOURCE));
-    assert_eq!(module.constants().len(), 8);
+    assert_eq!(module.constants().len(), 9);
     assert_eq!(module.constants()[0], Constant::I64(-42));
     assert_eq!(module.constants()[2], Constant::F64(3.25));
     assert_eq!(module.constants()[3], Constant::Bool(true));
@@ -101,6 +106,11 @@ fn round_trip_preserves_every_field() {
     assert_eq!(module.constants()[7], Constant::FuncRef {
         key: FuncRefKey::Native("builtin".to_owned()),
         func: 7
+    });
+    assert_eq!(module.constants()[8], Constant::NativeCall {
+        key: FuncRefKey::Native("builtin".to_owned()),
+        func: 11,
+        answer: vec![SlotType::Tag, SlotType::Ref],
     });
     // NaN payloads survive bit-exactly (NaN != NaN under derived equality).
     match &module.constants()[1] {

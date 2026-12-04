@@ -381,6 +381,15 @@ pub enum PoolConst {
     /// A builtin row addressed by its table index; the dispatching opcode
     /// (CALL vs CALLG) picks the plain or the generic table row.
     Builtin(u32),
+    /// A builtin row beside the answer span its call site's result type
+    /// sizes: the pool entry the producer emits for the shapes whose row
+    /// only floors the width.
+    NativeCall {
+        /// The row's table index.
+        index: u32,
+        /// The answer words, in overlay order.
+        answer: Vec<SlotType>,
+    },
 }
 
 /// One lowered function: the frame's static facts, the pool, and the body

@@ -801,3 +801,33 @@ fn a_member_clause_the_arguments_cannot_infer_refuses_at_the_call() {
             .collect::<String>()
     );
 }
+
+/// A monomorphic impl's member with its own clause stays the plain
+/// declared body: the per-shape registration covers generic impls alone,
+/// so the clause-typed parameter carries a type variable at the word
+/// shape and refuses there. A generic impl's member clause lowers in
+/// `member_clause_e2e.rs`.
+#[test]
+fn a_monomorphic_impls_generic_member_refuses_at_the_parameter_word() {
+    let source = concat!(
+        "tag int\n",
+        "tag string\n",
+        "extern fn println (s: string) -> ()\n",
+        "trait shown {\n",
+        "  fn text(self) -> string\n",
+        "}\n",
+        "impl shown for int {\n",
+        "  fn text(self) -> string { \"n\" }\n",
+        "}\n",
+        "struct carrier {\n",
+        "}\n",
+        "impl carrier {\n",
+        "  fn pick[u: shown] (self, x: u) -> string { x.text() }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  println(carrier {}.pick(7))\n",
+        "  0\n",
+        "}\n",
+    );
+    refuses_with(source, "a member parameter over the impl's type variable");
+}

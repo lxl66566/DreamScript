@@ -34,6 +34,10 @@ struct Job {
     file: FileId,
     src: String,
     script: bool,
+    /// Forces the grammar run for this job to panic, copied from the
+    /// caller thread's flag when the job is minted.
+    #[cfg(test)]
+    force_grammar_panic: bool,
     reply: mpsc::Sender<Result<Ast, Vec<Diagnostic>>>,
 }
 
@@ -54,13 +58,11 @@ thread_local! {
     /// Refuses every spawn on this caller thread, pinning the degrade a
     /// host that cannot start threads answers.
     static REFUSE_SPAWNS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Makes this caller thread's next grammar job panic. The worker serves
+    /// every caller's jobs from its own thread, so the flag rides the job
+    /// rather than staying process-wide.
+    static FORCE_GRAMMAR_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-
-#[cfg(test)]
-/// Makes the worker's next grammar run panic; the worker thread cannot
-/// read this thread's locals, so the pin is a plain static.
-static FORCE_GRAMMAR_PANIC: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 /// What handing one job to this thread's worker did.
 enum Handoff {
@@ -92,6 +94,8 @@ pub(super) fn run(file: FileId, src: &str, script: bool) -> Result<Ast, Vec<Diag
         file,
         src: src.to_owned(),
         script,
+        #[cfg(test)]
+        force_grammar_panic: FORCE_GRAMMAR_PANIC.get(),
         reply,
     };
     loop {
@@ -154,9 +158,7 @@ fn serve(jobs: mpsc::Receiver<Job>) {
         // worker outlives it, carrying the panic's own message.
         let out = catch_unwind(AssertUnwindSafe(|| {
             #[cfg(test)]
-            FORCE_GRAMMAR_PANIC
-                .swap(false, std::sync::atomic::Ordering::Relaxed)
-                .then(|| panic!("forced grammar panic"));
+            assert!(!job.force_grammar_panic, "forced grammar panic");
             crate::run_grammar(job.file, &job.src, job.script)
         }))
         .unwrap_or_else(|payload| Err(vec![internal_error(&panic_detail(&*payload))]));
@@ -211,11 +213,11 @@ mod tests {
     /// from the diagnostic alone.
     #[test]
     fn a_grammar_panic_carries_the_panic_message() {
-        FORCE_GRAMMAR_PANIC.store(true, std::sync::atomic::Ordering::Relaxed);
+        FORCE_GRAMMAR_PANIC.set(true);
         let mut files = Files::new();
         let f = files.add_source("t.ds", "fn f() -> () {}\n");
         let out = run(f, files.source(f), false);
-        FORCE_GRAMMAR_PANIC.store(false, std::sync::atomic::Ordering::Relaxed);
+        FORCE_GRAMMAR_PANIC.set(false);
         assert!(
             matches!(&out, Err(diags)
                 if diags.len() == 1
@@ -223,6 +225,39 @@ mod tests {
                     && diags[0].message == "internal parser error: the grammar panicked: forced grammar panic"),
             "the diagnostic carries the panic's message: {out:?}"
         );
+    }
+
+    /// The forced panic stays on the job that asked for it: a caller thread
+    /// parsing beside it runs its own worker and never inherits the panic.
+    #[test]
+    fn a_forced_panic_stays_on_its_own_job() {
+        const ROUNDS: usize = 64;
+        let barrier = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            let neighbour = scope.spawn(|| {
+                let mut files = Files::new();
+                let f = files.add_source("t.ds", "fn f() -> () {}\n");
+                barrier.wait();
+                for _ in 0..ROUNDS {
+                    run(f, files.source(f), false).expect("the neighbour job parses");
+                }
+            });
+            let mut files = Files::new();
+            let f = files.add_source("t.ds", "fn f() -> () {}\n");
+            barrier.wait();
+            for _ in 0..ROUNDS {
+                FORCE_GRAMMAR_PANIC.set(true);
+                let out = run(f, files.source(f), false);
+                FORCE_GRAMMAR_PANIC.set(false);
+                assert!(
+                    matches!(&out, Err(diags)
+                        if diags.len() == 1
+                            && diags[0].code == ErrorCode::InternalParserError),
+                    "the forced panic answers the internal error: {out:?}"
+                );
+            }
+            neighbour.join().expect("the neighbour thread finishes");
+        });
     }
 
     /// A host that cannot start the worker thread answers the internal

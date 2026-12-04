@@ -591,11 +591,12 @@ fn the_box_surface_moves_stores_and_walks_the_recursive_chain() {
 fn the_borrowed_box_reads_answer_one_word_and_fire_the_hook_once() {
     // the one-word claimed read answers in a helper frame whose widest
     // site is the read itself, and the scalar-word and Ref-word held
-    // values read into a const fire the container's hook exactly once —
-    // the const alias carrying no claim of its own
+    // values read into a const fire the container's hook exactly once at
+    // the container's own death — the const alias carrying no claim of its
+    // own and the read keeping the container alive
     run_golden(
         "box_borrowed_reads.ds",
-        "res 1 gone\nread 1\nres 7 gone\ngot 7\ntagged 9 gone\ngot 9\n",
+        "res 1 gone\nread 1\ngot 7\nres 7 gone\ngot 9\ntagged 9 gone\n",
     );
 }
 

@@ -117,14 +117,14 @@ fn the_claimed_held_value_fires_once_per_death_door() {
             "held 1\n",
             "unboxed 1\n",
             "owned 2 dies\n",
-            "owned 3 dies\n",
             "set 3\n",
             "shown box(owned { n: 6 })\n",
-            "owned 6 dies\n",
             "post 6\n",
             "owned 1 dies\n",
             "owned 4 dies\n",
+            "owned 3 dies\n",
             "owned 5 dies\n",
+            "owned 6 dies\n",
         ),
         "the claimed held value's golden stdout drifted: {stderr}"
     );
@@ -159,8 +159,8 @@ fn the_guarded_union_payload_rides_the_hook_fact() {
             "boxed\n",
             "handle 1 closed\n",
             "set\n",
-            "handle 2 closed\n",
             "read 2\n",
+            "handle 2 closed\n",
         ),
         "the guarded payload's golden stdout drifted: {}",
         String::from_utf8_lossy(&executed.stderr)

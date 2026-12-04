@@ -18,7 +18,9 @@
 //! callee's answer word kinds: the callee's own overlay slot kinds for a
 //! module function, the builtin row's result shape for a native. Where a
 //! row's width is a call-site fact the table only floors (`TaglessTotal`,
-//! `Borrowed`), the lowering refuses rather than guessing.
+//! `Borrowed`, `FallibleByResultType`), the pool entry carries the span the
+//! producer's call site sized, and an entry without one refuses rather than
+//! guessing.
 //!
 //! `CALLT` lowers onto the same call instruction as `CALL`, carrying the
 //! tail flag: the tail contract is a stack discipline, invisible in
@@ -129,7 +131,8 @@ pub enum LowerError {
         index: u32,
     },
     /// A builtin row whose answer width is a call-site fact the table only
-    /// floors: the lowering refuses instead of guessing a width.
+    /// floors and whose pool entry carries no such span: the lowering
+    /// refuses instead of guessing a width.
     IndeterminateAnswerWidth {
         /// The instruction's pc.
         pc: u32,
@@ -187,9 +190,9 @@ pub enum LowerError {
         /// The callee's parameter count.
         params_len: usize,
     },
-    /// A call's staged span (arguments, evidence, the solved instance word
-    /// a user dispatch validates) writes past the frame's outgoing-argument
-    /// area.
+    /// The staged span (arguments, evidence, the solved instance word a
+    /// user dispatch validates, or the answer words a call site's span
+    /// writes) does not fit the frame's outgoing-argument area.
     StagingOverflow {
         /// The instruction's pc.
         pc: u32,
@@ -263,7 +266,9 @@ impl PoolKind {
             PoolConst::F64(_) => Self::F64,
             PoolConst::Bool(_) => Self::Bool,
             PoolConst::Str(_) => Self::Str,
-            PoolConst::UopFunc(_) | PoolConst::Builtin(_) => Self::FuncRef,
+            PoolConst::UopFunc(_) | PoolConst::Builtin(_) | PoolConst::NativeCall { .. } => {
+                Self::FuncRef
+            },
         }
     }
 }
@@ -580,7 +585,20 @@ impl Lowerer<'_> {
                     .iter()
                     .find(|row| row.module == NativeModule::Builtin && row.index == *index)
                     .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
-                Ok((Callee::Native(*index), answer_width(pc, *index, row.shape)?))
+                Ok((
+                    Callee::Native(*index),
+                    answer_width(pc, *index, row.shape, None)?,
+                ))
+            },
+            PoolConst::NativeCall { index, answer } => {
+                let row = NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *index)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
+                Ok((
+                    Callee::Native(*index),
+                    answer_width(pc, *index, row.shape, Some(answer))?,
+                ))
             },
             entry => Err(LowerError::PoolKindMismatch {
                 pc,
@@ -647,7 +665,26 @@ impl Lowerer<'_> {
                 Ok((
                     Callee::GenericNative(*index),
                     usize::from(row.evidence),
-                    answer_width(pc, *index, row.shape)?,
+                    answer_width(pc, *index, row.shape, None)?,
+                ))
+            },
+            PoolConst::NativeCall { index, answer } => {
+                let row = GENERIC_NATIVES
+                    .iter()
+                    .find(|row| row.module == NativeModule::Builtin && row.index == *index)
+                    .ok_or(LowerError::UnknownBuiltinRow { pc, index: *index })?;
+                let staged = usize::from(nargs) + usize::from(row.evidence);
+                if staged > self.facts.arg_area_len {
+                    return Err(LowerError::StagingOverflow {
+                        pc,
+                        needed: staged,
+                        arg_area_len: self.facts.arg_area_len,
+                    });
+                }
+                Ok((
+                    Callee::GenericNative(*index),
+                    usize::from(row.evidence),
+                    answer_width(pc, *index, row.shape, Some(answer))?,
                 ))
             },
             entry => Err(LowerError::PoolKindMismatch {
@@ -698,10 +735,13 @@ impl Lowerer<'_> {
         } = shape;
         let base = self.facts.body_len;
         let staged = usize::from(nargs) + ev_count;
-        if staged > self.facts.arg_area_len {
+        // the arguments and the answer share the overlay: whichever span is
+        // wider sizes it
+        let needed = staged.max(kinds.len());
+        if needed > self.facts.arg_area_len {
             return Err(LowerError::StagingOverflow {
                 pc,
-                needed: staged,
+                needed,
                 arg_area_len: self.facts.arg_area_len,
             });
         }
@@ -827,7 +867,7 @@ impl Lowerer<'_> {
                     },
                     // a callable word names a function table index; a builtin
                     // row has no SSA word of its own
-                    PoolConst::Builtin(index) => {
+                    PoolConst::Builtin(index) | PoolConst::NativeCall { index, .. } => {
                         return Err(LowerError::CallableWordUnsupported { pc, index });
                     },
                     entry => {
@@ -1235,11 +1275,16 @@ fn uop_name(uop: Uop) -> &'static str {
     }
 }
 
-/// The answer word kinds a builtin row's call site answers, or the refusal a
-/// width only the call site knows. The table floors a tag-less, a borrowed, and
-/// a keyed fallible answer's width; a lowering that guessed one would describe
-/// an answer span the call's own result type sizes.
-fn answer_width(pc: u32, index: u32, shape: NativeShape) -> Result<Vec<SlotType>, LowerError> {
+/// The answer word kinds a builtin row's call site answers. The table floors a
+/// tag-less, a borrowed, and a keyed fallible answer's width, so those read the
+/// span their pool entry carries; an entry without one refuses instead of
+/// describing a span the call's own result type sizes.
+fn answer_width(
+    pc: u32,
+    index: u32,
+    shape: NativeShape,
+    answer: Option<&[SlotType]>,
+) -> Result<Vec<SlotType>, LowerError> {
     match shape {
         NativeShape::Total(kind) => Ok(vec![kind]),
         NativeShape::Fallible { payload, .. } => Ok(vec![SlotType::Tag, payload]),
@@ -1248,9 +1293,9 @@ fn answer_width(pc: u32, index: u32, shape: NativeShape) -> Result<Vec<SlotType>
         NativeShape::TotalByInstance | NativeShape::TotalByResultType => Ok(vec![SlotType::Raw]),
         NativeShape::TaglessTotal
         | NativeShape::Borrowed
-        | NativeShape::FallibleByResultType { .. } => {
-            Err(LowerError::IndeterminateAnswerWidth { pc, index })
-        },
+        | NativeShape::FallibleByResultType { .. } => answer
+            .map(<[SlotType]>::to_vec)
+            .ok_or(LowerError::IndeterminateAnswerWidth { pc, index }),
     }
 }
 
@@ -1462,6 +1507,29 @@ fn lower_pool(record: &Function, func_count: usize) -> Result<Vec<PoolConst>, Lo
                         callee: UnsupportedCallee::ForeignModule(*position),
                     }),
                     FuncRefKey::Native(name) if name == BUILTIN => Ok(PoolConst::Builtin(*func)),
+                    FuncRefKey::Native(name) => Err(LowerError::PoolCalleeUnsupported {
+                        kidx,
+                        callee: UnsupportedCallee::ForeignNative(name.clone()),
+                    }),
+                },
+                // a tag naming the enclosing module still resolves through
+                // the function table, whose own record sizes its answer
+                Constant::NativeCall { key, func, answer } => match key {
+                    FuncRefKey::Dep(0) => {
+                        if usize::try_from(*func).is_ok_and(|f| f < func_count) {
+                            Ok(PoolConst::UopFunc(*func))
+                        } else {
+                            Err(LowerError::CalleeIndexOutOfRange { kidx, func: *func })
+                        }
+                    },
+                    FuncRefKey::Dep(position) => Err(LowerError::PoolCalleeUnsupported {
+                        kidx,
+                        callee: UnsupportedCallee::ForeignModule(*position),
+                    }),
+                    FuncRefKey::Native(name) if name == BUILTIN => Ok(PoolConst::NativeCall {
+                        index: *func,
+                        answer: answer.clone(),
+                    }),
                     FuncRefKey::Native(name) => Err(LowerError::PoolCalleeUnsupported {
                         kidx,
                         callee: UnsupportedCallee::ForeignNative(name.clone()),

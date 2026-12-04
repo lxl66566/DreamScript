@@ -326,16 +326,7 @@ fn put_constant<S: Sink>(out: &mut S, constant: &Constant) {
         },
         Constant::FuncRef { key, func } => {
             out.push(4);
-            match key {
-                FuncRefKey::Dep(position) => {
-                    out.push(0);
-                    out.uleb(u64::from(*position));
-                },
-                FuncRefKey::Native(name) => {
-                    out.push(1);
-                    put_str(out, name);
-                },
-            }
+            put_funcref_key(out, key);
             out.uleb(u64::from(*func));
         },
         Constant::Bound { module, index, ret } => {
@@ -343,6 +334,30 @@ fn put_constant<S: Sink>(out: &mut S, constant: &Constant) {
             put_str(out, module);
             out.uleb(u64::from(*index));
             out.push(bound_ret_tag(*ret));
+        },
+        Constant::NativeCall { key, func, answer } => {
+            out.push(6);
+            put_funcref_key(out, key);
+            out.uleb(u64::from(*func));
+            out.uleb(uleb64(answer.len()));
+            for slot in answer {
+                out.push(slot_tag(*slot));
+            }
+        },
+    }
+}
+
+/// One `FuncRef` key selector: a dependency-list position or a native-surface
+/// name.
+fn put_funcref_key<S: Sink>(out: &mut S, key: &FuncRefKey) {
+    match key {
+        FuncRefKey::Dep(position) => {
+            out.push(0);
+            out.uleb(u64::from(*position));
+        },
+        FuncRefKey::Native(name) => {
+            out.push(1);
+            put_str(out, name);
         },
     }
 }
