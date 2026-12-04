@@ -238,6 +238,12 @@ pub enum Trap {
         /// The bogus object-table index.
         obj: u32,
     },
+    /// A staged hook-fact stamp does not decode: the index, window, or
+    /// guard band the stamp's tag promises is missing or holds the wrong
+    /// word kind. Lowered code mints stamps only in the shape the doors
+    /// decode, so this names hand-assembled code or a stale stamp — no
+    /// object id exists to name.
+    MalformedHookStamp,
     /// A result span (RETSPAN's, or a fallible native's tag+payload
     /// span) is wider than the caller's outgoing-argument area, so the
     /// caller could never receive it whole.

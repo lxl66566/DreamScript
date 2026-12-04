@@ -135,27 +135,27 @@ fn strip_hook_stamp(words: &mut Vec<Value>) -> Result<Option<(u32, Option<HookGu
     };
     let guarded = tag == HOOK_STAMP_GUARDED;
     words.pop();
-    let Value::I64(idx) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
-        return Err(Trap::UnknownObject { obj: 0 });
+    let Value::I64(idx) = words.pop().ok_or(Trap::MalformedHookStamp)? else {
+        return Err(Trap::MalformedHookStamp);
     };
     let guard = if guarded {
-        let Value::I64(window) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
-            return Err(Trap::UnknownObject { obj: 0 });
+        let Value::I64(window) = words.pop().ok_or(Trap::MalformedHookStamp)? else {
+            return Err(Trap::MalformedHookStamp);
         };
-        let count = HookGuard::members_in(window).ok_or(Trap::UnknownObject { obj: 0 })?;
+        let count = HookGuard::members_in(window).ok_or(Trap::MalformedHookStamp)?;
         let mut members = Vec::with_capacity(count);
         for _ in 0..count {
-            let Value::I64(member) = words.pop().ok_or(Trap::UnknownObject { obj: 0 })? else {
-                return Err(Trap::UnknownObject { obj: 0 });
+            let Value::I64(member) = words.pop().ok_or(Trap::MalformedHookStamp)? else {
+                return Err(Trap::MalformedHookStamp);
             };
             members.push(member);
         }
         members.reverse();
-        Some(HookGuard::decode(&members, window).ok_or(Trap::UnknownObject { obj: 0 })?)
+        Some(HookGuard::decode(&members, window).ok_or(Trap::MalformedHookStamp)?)
     } else {
         None
     };
-    let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+    let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
     Ok(Some((func, guard)))
 }
 
@@ -170,7 +170,7 @@ pub(super) fn take_hook_stamp(
     let Some((func, guard)) = strip_hook_stamp(words)? else {
         return Ok(None);
     };
-    let width = u8::try_from(words.len()).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+    let width = u8::try_from(words.len()).map_err(|_| Trap::MalformedHookStamp)?;
     Ok(Some(ChanHook {
         version,
         module,
@@ -197,12 +197,12 @@ pub(super) fn take_key_stamp(
     let (Some(Value::I64(idx)), Some(Value::Tag(tag))) =
         (words.get(1).copied(), words.get(2).copied())
     else {
-        return Err(Trap::UnknownObject { obj: 0 });
+        return Err(Trap::MalformedHookStamp);
     };
     if tag != HOOK_STAMP {
-        return Err(Trap::UnknownObject { obj: 0 });
+        return Err(Trap::MalformedHookStamp);
     }
-    let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+    let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
     words.drain(..3);
     Ok(Some(ChanHook {
         version,
@@ -228,7 +228,7 @@ pub(super) fn take_hook_stamps(
     while let Some((func, guard)) = strip_hook_stamp(words)? {
         facts.push((func, guard));
     }
-    let width = u8::try_from(words.len()).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+    let width = u8::try_from(words.len()).map_err(|_| Trap::MalformedHookStamp)?;
     facts.reverse();
     Ok(facts
         .into_iter()
@@ -383,6 +383,34 @@ mod tests {
             hooks[1].member_args(&words),
             Some([Value::I64(9)].as_slice()),
             "the second claim's window names the block's second word"
+        );
+    }
+
+    /// A corrupted or stale stamp traps under its own name: the words
+    /// the stamp's tag promises are missing or hold the wrong kind, so
+    /// the decode answers MalformedHookStamp — no object id exists to
+    /// name, so UnknownObject would misattribute the refusal.
+    #[test]
+    fn a_corrupted_stamp_traps_under_its_own_name() {
+        let mut headless = vec![Value::Tag(HOOK_STAMP)];
+        assert_eq!(
+            strip_hook_stamp(&mut headless),
+            Err(Trap::MalformedHookStamp),
+            "the stamp tag stands with no index word behind it"
+        );
+        let mut mistyped = vec![Value::Tag(0), Value::Tag(HOOK_STAMP)];
+        assert_eq!(
+            strip_hook_stamp(&mut mistyped),
+            Err(Trap::MalformedHookStamp),
+            "the promised index word holds a tag, not the scalar"
+        );
+        let mut headless_key = vec![Value::Tag(MAP_KEY_STAMP)];
+        assert!(
+            matches!(
+                take_key_stamp(&mut headless_key, VersionIdx(0), 0),
+                Err(Trap::MalformedHookStamp)
+            ),
+            "the key marker stands with no fact behind it"
         );
     }
 }

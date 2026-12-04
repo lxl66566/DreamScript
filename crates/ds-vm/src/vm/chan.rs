@@ -408,26 +408,25 @@ impl Vm {
             Value::Tag(tag) if tag == HOOK_STAMP => {
                 let idx = control_i64(&self.stack, fp, caller, usize::from(nargs) - 2)?;
                 payload.pop();
-                let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+                let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
                 payload.pop();
                 Some(ChanHook {
                     version,
                     module,
                     func,
-                    width: u8::try_from(payload.len())
-                        .map_err(|_| Trap::UnknownObject { obj: 0 })?,
+                    width: u8::try_from(payload.len()).map_err(|_| Trap::MalformedHookStamp)?,
                     guard: None,
                 })
             },
             Value::Tag(tag) if tag == HOOK_STAMP_GUARDED => {
                 let window_at = usize::from(nargs)
                     .checked_sub(3)
-                    .ok_or(Trap::UnknownObject { obj: 0 })?;
+                    .ok_or(Trap::MalformedHookStamp)?;
                 let window = control_i64(&self.stack, fp, caller, window_at)?;
-                let count = HookGuard::members_in(window).ok_or(Trap::UnknownObject { obj: 0 })?;
+                let count = HookGuard::members_in(window).ok_or(Trap::MalformedHookStamp)?;
                 let band_at = window_at
                     .checked_sub(count)
-                    .ok_or(Trap::UnknownObject { obj: 0 })?;
+                    .ok_or(Trap::MalformedHookStamp)?;
                 let idx = control_i64(&self.stack, fp, caller, window_at + 1)?;
                 // the band stages outermost first, directly after the payload
                 let mut members = Vec::with_capacity(count);
@@ -437,16 +436,14 @@ impl Vm {
                 for _ in 0..count + 3 {
                     payload.pop();
                 }
-                let func = u32::try_from(idx).map_err(|_| Trap::UnknownObject { obj: 0 })?;
+                let func = u32::try_from(idx).map_err(|_| Trap::MalformedHookStamp)?;
                 Some(ChanHook {
                     version,
                     module,
                     func,
-                    width: u8::try_from(payload.len())
-                        .map_err(|_| Trap::UnknownObject { obj: 0 })?,
+                    width: u8::try_from(payload.len()).map_err(|_| Trap::MalformedHookStamp)?,
                     guard: Some(
-                        HookGuard::decode(&members, window)
-                            .ok_or(Trap::UnknownObject { obj: 0 })?,
+                        HookGuard::decode(&members, window).ok_or(Trap::MalformedHookStamp)?,
                     ),
                 })
             },

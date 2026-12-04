@@ -3,7 +3,8 @@
 //! no driver, and where a driver answers the reactor keeps the door and
 //! the flag is ignored. This dev host (Linux) carries the epoll driver,
 //! so the pins here are the accepted-and-inert rows — the flag parses on
-//! `ds run`/`ds repl`/`ds dev` and changes nothing the reactor owns; the
+//! `ds run`/`ds repl`/`ds dev`/`ds test` and changes nothing the reactor
+//! owns; the
 //! driverless rows pin at the door's own seam beside `ds-vm`'s bridge
 //! tests. Hermetic: a loopback port, a late-dialing peer, no external
 //! network.
@@ -190,5 +191,36 @@ fn the_dev_takes_the_flag() {
     assert!(
         stdout.contains("flag dev"),
         "the entry ran: stdout {stdout:?}"
+    );
+}
+
+/// The test runner takes the flag: the runner parses both asks, and the
+/// per-test re-entry it spawns takes the forwarded asks too — a child
+/// that refused a flag would fail the run here.
+#[test]
+fn the_test_runner_takes_the_flag() {
+    let dir = support::guarded_dir("ds-cli-bridge-test-");
+    fs::create_dir_all(dir.join("tests")).expect("tests/ writes");
+    fs::write(
+        dir.join("tests/bridge_flag.ds"),
+        "fn main() -> int {\n  println(\"flag test\")\n  0\n}\n",
+    )
+    .expect("source writes");
+    let out = ds()
+        .arg("test")
+        .arg("--threadpool-bridge")
+        .arg("--multithread-executor")
+        .arg(&dir)
+        .output()
+        .expect("ds test spawns");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "the run exits clean: stdout {stdout}");
+    assert!(
+        stdout.contains("test tests/bridge_flag.ds ... ok"),
+        "the test ran: stdout {stdout:?}"
+    );
+    assert!(
+        stdout.contains("test result: ok"),
+        "the summary closes: {stdout:?}"
     );
 }

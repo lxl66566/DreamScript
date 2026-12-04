@@ -133,9 +133,8 @@ pub fn run(args: &RunArgs) -> Result<ExitCode> {
 /// or freshly compiled — installs through the same deps-first walk
 /// as a package run over the caller's cache handle (the walk's
 /// dep-member artifacts serve warm and store what compiles), then the
-/// run tail as ever: empty argv, the scheduler door (no bridge ask: the
-/// driver where one answers, the blocking natives where none does), the
-/// shutdown door, the `main` entry.
+/// run tail as ever: empty argv, the re-entry's scheduler asks through
+/// the shared install, the shutdown door, the `main` entry.
 ///
 /// # Errors
 ///
@@ -145,6 +144,7 @@ pub(crate) fn run_test_entry(
     verdicts: EntryVerdicts,
     graph: &package::Graph,
     cache: &RunCache,
+    scheduler: &SchedulerArgs,
 ) -> Result<ExitCode> {
     let signals = ShutdownWatch::install()?;
     let name = module.name().to_owned();
@@ -155,11 +155,11 @@ pub(crate) fn run_test_entry(
     let vm = install_package_root(module, graph, cache, None, &name, function_count)?;
     let mut prepared = PreparedRun { vm, name, verdicts };
     prepared.vm.set_argv(Vec::new());
-    // the test host asks for no bridge: the driver where one answers,
-    // the blocking natives where none does
-    prepared
-        .vm
-        .install_io_scheduler(ds_vm::reactor::platform_default(), false);
+    // the re-entry's asks install through the shared path: the
+    // executor opt-in arming the nursery drives beside the io
+    // scheduler door (the bridge where the ask stands on a driverless
+    // host, the blocking natives the floor)
+    scheduler.install(&mut prepared.vm);
     signals.arm(&mut prepared.vm)?;
     resolve_and_run(&mut prepared, "main", &signals, false)
 }
@@ -1331,6 +1331,9 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::UnknownObject { obj } => {
             format!("reference {obj} names no heap object")
         },
+        Trap::MalformedHookStamp => {
+            "a staged hook-fact stamp does not decode (hand-assembled code minted it)".to_owned()
+        },
         Trap::RetSpanTooWide { span, caller_area } => format!(
             "span return of {span} words exceeds the caller's {caller_area}-slot argument area"
         ),
@@ -1507,6 +1510,16 @@ mod tests {
                 limit: 40
             }),
             "nested container calls reached 41 levels of the host's reentry, the limit is 40"
+        );
+    }
+
+    /// A malformed hook stamp renders its own name, never an unknown
+    /// object id.
+    #[test]
+    fn a_malformed_hook_stamp_renders_its_own_name() {
+        assert_eq!(
+            describe_trap(&Trap::MalformedHookStamp),
+            "a staged hook-fact stamp does not decode (hand-assembled code minted it)"
         );
     }
 

@@ -37,6 +37,7 @@ use clap::Args;
 use crate::{
     package, run,
     run_cache::{AmbientMode, CacheKeys, RunCache},
+    scheduler::SchedulerArgs,
 };
 
 /// The per-test budget, the house nextest slow bound: one wedged test
@@ -62,7 +63,8 @@ fn test_budget() -> Duration {
 }
 
 /// The `ds test` surface: one package root directory, discovery and
-/// listing flags, the cache bypass, and the runner's own one-test
+/// listing flags, the cache bypass, the shared scheduler asks (the
+/// per-test re-entry's install), and the runner's own one-test
 /// re-entry.
 #[derive(Debug, Args)]
 pub struct TestArgs {
@@ -80,6 +82,8 @@ pub struct TestArgs {
     /// runner spawns one per discovered test; not a hand surface)
     #[arg(long, hide = true)]
     run_one: Option<PathBuf>,
+    #[command(flatten)]
+    scheduler: SchedulerArgs,
 }
 
 impl TestArgs {
@@ -108,7 +112,7 @@ struct Failure {
 /// failed spawn, and the re-entry's compile and run refusals.
 pub fn test(args: &TestArgs) -> Result<ExitCode> {
     if let Some(one) = &args.run_one {
-        return run_one(&args.root, one, args.no_cache);
+        return run_one(&args.root, one, args.no_cache, &args.scheduler);
     }
     if !args.root.is_dir() {
         bail!(
@@ -151,6 +155,12 @@ pub fn test(args: &TestArgs) -> Result<ExitCode> {
             .stderr(Stdio::piped());
         if args.no_cache {
             command.arg("--no-cache");
+        }
+        if args.scheduler.threadpool_bridge {
+            command.arg("--threadpool-bridge");
+        }
+        if args.scheduler.multithread_executor {
+            command.arg("--multithread-executor");
         }
         let (out, timed_out) =
             run_under_budget(&mut command, budget).with_context(|| format!("running {name}"))?;
@@ -259,7 +269,12 @@ fn drain<R: Read>(mut pipe: R) -> Vec<u8> {
 ///
 /// An unreadable root, test file, or member, and every compile and run
 /// refusal the composed run reports.
-fn run_one(root: &Path, file: &Path, no_cache: bool) -> Result<ExitCode> {
+fn run_one(
+    root: &Path,
+    file: &Path,
+    no_cache: bool,
+    scheduler: &SchedulerArgs,
+) -> Result<ExitCode> {
     let graph = match package::open_root(root, false)? {
         Some(graph) => graph,
         None => package::implicit_std_graph(),
@@ -273,13 +288,19 @@ fn run_one(root: &Path, file: &Path, no_cache: bool) -> Result<ExitCode> {
     let members = package::test_members(root, file)?;
     if let Some((module, sidecar)) = cache.lookup_root(file, &members) {
         let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_default();
-        return run::run_test_entry(module, verdicts, &graph, &cache);
+        return run::run_test_entry(module, verdicts, &graph, &cache, scheduler);
     }
     let compiled = package::compile_test(file, &members, &graph)?;
     let sidecar = crate::verdict::encode(&compiled.verdicts);
     cache.store(compiled.lowered.module(), &sidecar);
     let verdicts = compiled.verdicts;
-    run::run_test_entry(compiled.lowered.into_module(), verdicts, &graph, &cache)
+    run::run_test_entry(
+        compiled.lowered.into_module(),
+        verdicts,
+        &graph,
+        &cache,
+        scheduler,
+    )
 }
 
 /// The root's `tests/*.ds` entries, ascending path order — the run's

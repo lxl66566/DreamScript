@@ -4,7 +4,8 @@
 //! (a platform-keyed flag would break the day a host grows its
 //! driver). The docs live once here and clap's flatten composes the
 //! fields into each command's own surface (`ds run`/`ds repl`/`ds
-//! dev`); `ds test`'s re-entry installs neither ask.
+//! dev`/`ds test`); `ds test`'s runner itself installs nothing, the
+//! asks riding its per-test re-entry.
 
 use clap::Args;
 use ds_vm::Vm;
