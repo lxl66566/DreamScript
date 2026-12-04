@@ -281,16 +281,7 @@ fn dispatch(
                 if let Some(step) = escape_len(b, i) {
                     i += step;
                 } else {
-                    diags.push(
-                        Diagnostic::error(
-                            ErrorCode::InvalidEscape,
-                            "invalid escape sequence in string literal",
-                        )
-                        .with_primary(
-                            Span::new(file, i as u32, (i + 2).min(b.len()) as u32),
-                            "invalid escape",
-                        ),
-                    );
+                    diags.push(invalid_escape(file, b, i, "string literal"));
                     i += 1;
                 }
             },
@@ -331,16 +322,7 @@ fn dispatch(
                 if let Some(step) = escape_len(b, i) {
                     i += step;
                 } else {
-                    diags.push(
-                        Diagnostic::error(
-                            ErrorCode::InvalidEscape,
-                            "invalid escape sequence in character literal",
-                        )
-                        .with_primary(
-                            Span::new(file, i as u32, (i + 2).min(b.len()) as u32),
-                            "invalid escape",
-                        ),
-                    );
+                    diags.push(invalid_escape(file, b, i, "character literal"));
                     i += 1;
                 }
             },
@@ -830,6 +812,22 @@ fn closing_of(open: char) -> char {
         '[' => ']',
         _ => '}',
     }
+}
+
+/// One invalid escape sequence, naming the spellings an escape takes so the
+/// reader can replace the one it wrote.
+fn invalid_escape(file: FileId, b: &[u8], i: usize, literal: &str) -> Diagnostic {
+    Diagnostic::error(
+        ErrorCode::InvalidEscape,
+        format!(
+            "invalid escape sequence in {literal}: an escape spells `\\n`, `\\t`, `\\r`, `\\0`, \
+             `\\\\`, `\\\"`, `\\$`, `\\'`, or `\\u{{..}}`"
+        ),
+    )
+    .with_primary(
+        Span::new(file, i as u32, (i + 2).min(b.len()) as u32),
+        "invalid escape",
+    )
 }
 
 /// The literal class an unterminated frame belongs to; the message and the

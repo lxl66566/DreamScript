@@ -200,12 +200,23 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+
+    /// Serializes this module's tests: the zone is process-global (the
+    /// CRT's own table, re-read by `tzset`), so an override beside a pair
+    /// of reads straddles them — the clamp's two edges answered different
+    /// zones three runs in twenty.
+    static SERIAL: Mutex<()> = Mutex::new(());
 
     /// The offset stays inside the day: every real zone (the database's
     /// historical spellings included) sits within ±24h of UTC.
     #[test]
     fn the_offset_stays_inside_the_day() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for probe in [0, 1, -1, 951_782_400, 1_700_000_000, YEAR_FLOOR] {
             assert!(
                 local_offset(probe).abs() <= 86_400,
@@ -218,6 +229,9 @@ mod tests {
     /// far edges answer the same word the window's edge answers.
     #[test]
     fn the_far_edges_clamp_into_the_window() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             local_offset(i64::MIN),
             local_offset(YEAR_FLOOR),
@@ -238,10 +252,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_forced_posix_tz_answers_its_offset() {
+        let _serial = SERIAL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let had = std::env::var("TZ").ok();
         for (spell, want) in [("XXX0", 0), ("XXX-5", 18_000), ("XXX+3", -10_800)] {
-            // test-local: the runner gives each test its own process,
-            // and no other unit test reads TZ
+            // the override holds while this test's body runs and no
+            // sibling reads the zone beside it
             unsafe {
                 std::env::set_var("TZ", spell);
             }

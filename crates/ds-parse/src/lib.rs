@@ -619,6 +619,225 @@ fn dangling_tail(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
     Some(diagnostic)
 }
 
+/// The braced body a head still owes at a failure position: a `match`
+/// whose scrutinee ran into the next token without opening an arm list,
+/// or an `enum`/`trait` declaration whose body never opens. pest reports
+/// the token that could not serve the body, often a line below the head,
+/// and its expectation list can hold only the spacing rules, so the
+/// generic fallback would name no construct at all.
+fn head_without_body(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    match_without_arms(file, src, pos).or_else(|| declaration_without_body(file, src, pos))
+}
+
+/// A `match` head whose scrutinee never opens its arm list: the keyword
+/// sits on the failure's own line or the previous one, with no brace
+/// between it and the failure. A completed match carries its braces on
+/// that stretch, so only the missing-body shape reaches here.
+fn match_without_arms(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let line_start = src[..pos].rfind('\n').map_or(0, |i| i + 1);
+    let mut lines = vec![(line_start, &src[line_start..pos])];
+    if let Some((start, end)) = previous_code_line(src, line_start) {
+        lines.push((start, &src[start..end]));
+    }
+    for (base, line) in lines {
+        let Some(at) = last_keyword_outside_literals(line, "match") else {
+            continue;
+        };
+        let start = base + at;
+        // A brace anywhere between the head and the failure means the
+        // arm list already opened: this is a later refusal.
+        let rest = &src[start + "match".len()..pos];
+        if rest.contains('{') || rest.contains('}') {
+            continue;
+        }
+        return Some(bodyless_diagnostic(
+            file,
+            src,
+            pos,
+            start,
+            start + "match".len(),
+            "`match` expects its braced arm list (`match x { pattern => body }`); the scrutinee \
+             never opens one",
+            "the `match` head",
+        ));
+    }
+    None
+}
+
+/// An `enum` or `trait` head whose braced body never opens: the failure's
+/// own line or the previous code line carries the declaration head and no
+/// `{` follows it.
+fn declaration_without_body(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let line_start = src[..pos].rfind('\n').map_or(0, |i| i + 1);
+    let mut lines = vec![(line_start, &src[line_start..pos])];
+    if let Some((start, end)) = previous_code_line(src, line_start) {
+        lines.push((start, &src[start..end]));
+    }
+    for (base, line) in lines {
+        if let Some(diagnostic) = bodyless_declaration_here(file, src, pos, base, line) {
+            return Some(diagnostic);
+        }
+    }
+    None
+}
+
+/// One candidate line's bodyless `enum`/`trait` head, if it carries one.
+fn bodyless_declaration_here(
+    file: FileId,
+    src: &str,
+    pos: usize,
+    base: usize,
+    line: &str,
+) -> Option<Diagnostic> {
+    let head = line.find("//").map_or(line, |comment| &line[..comment]);
+    let trimmed = head.trim_start();
+    let mut at = head.len() - trimmed.len();
+    let mut head = trimmed;
+    // A visibility prefix keeps the declaration where it is: `pub enum
+    // tone` owes the same body as `enum tone`.
+    if let Some(after) = head.strip_prefix("pub")
+        && after
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    {
+        at += "pub".len();
+        head = after;
+        if head.starts_with("(pkg)") {
+            at += "(pkg)".len();
+            head = &head["(pkg)".len()..];
+        }
+        let skipped = head.len() - head.trim_start().len();
+        at += skipped;
+        head = head.trim_start();
+    }
+    let word = head
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    let (noun, spelling) = match word {
+        "enum" => ("case list", "enum name { case, case }"),
+        "trait" => ("member list", "trait name { fn member(self) -> type }"),
+        _ => return None,
+    };
+    let rest = &head[word.len()..];
+    if !rest
+        .trim_start()
+        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        || rest.contains('{')
+    {
+        return None;
+    }
+    let at = base + at;
+    Some(bodyless_diagnostic(
+        file,
+        src,
+        pos,
+        at,
+        at + word.len(),
+        format!(
+            "`{word}` expects its braced {noun} (`{spelling}`); the declaration never opens one"
+        ),
+        format!("the `{word}` head"),
+    ))
+}
+
+/// The previous line before `from` that carries code: blank lines and
+/// comment-only lines are skipped, since a bodyless head's owed body sits
+/// past them.
+fn previous_code_line(src: &str, from: usize) -> Option<(usize, usize)> {
+    let mut end = from.checked_sub(1)?;
+    loop {
+        while end > 0 && src.as_bytes()[end - 1] == b'\n' {
+            end -= 1;
+        }
+        if end == 0 {
+            return None;
+        }
+        let start = src[..end].rfind('\n').map_or(0, |i| i + 1);
+        let line = &src[start..end];
+        let code = line.find("//").map_or(line, |comment| &line[..comment]);
+        if !code.trim().is_empty() {
+            return Some((start, end));
+        }
+        if start == 0 {
+            return None;
+        }
+        end = start - 1;
+    }
+}
+
+/// The last `word` on one line outside string, character, and line-comment
+/// text.
+fn last_keyword_outside_literals(line: &str, word: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut found = None;
+    let mut in_string = false;
+    let mut in_char = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if in_string {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'"' => {
+                    in_string = false;
+                    i += 1;
+                },
+                _ => i += 1,
+            }
+        } else if in_char {
+            match bytes[i] {
+                b'\\' => i += 2,
+                b'\'' => {
+                    in_char = false;
+                    i += 1;
+                },
+                _ => i += 1,
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        } else if bytes[i] == b'"' {
+            in_string = true;
+            i += 1;
+        } else if bytes[i] == b'\'' {
+            in_char = true;
+            i += 1;
+        } else if line[i..].starts_with(word)
+            && (i == 0 || !ident(bytes[i - 1]))
+            && bytes.get(i + word.len()).is_none_or(|c| !ident(*c))
+        {
+            found = Some(i);
+            i += word.len();
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// One missing-body refusal at the head keyword, with the failure position
+/// as the secondary label naming where the body never opened.
+fn bodyless_diagnostic(
+    file: FileId,
+    src: &str,
+    pos: usize,
+    start: usize,
+    end: usize,
+    message: impl Into<String>,
+    label: impl Into<String>,
+) -> Diagnostic {
+    let code = if pos >= src.len() { ErrorCode::UnexpectedEof } else { ErrorCode::UnexpectedToken };
+    let place = if pos >= src.len() {
+        "input ended before the body opened"
+    } else {
+        "the body never opens here"
+    };
+    Diagnostic::error(code, message)
+        .with_primary(Span::from_offsets(file, start, end), label)
+        .with_secondary(Span::from_offsets(file, pos, pos), place)
+}
+
 /// Maps a pest failure onto a single-span diagnostic at the furthest
 /// position that failed to match.
 fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnostic {
@@ -633,6 +852,9 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
         ErrorVariant::ParsingError { positives, .. } => {
             if let Some(tail) = dangling_tail(file, src, pos) {
                 return tail;
+            }
+            if let Some(head) = head_without_body(file, src, pos) {
+                return head;
             }
             if let Some(word) = reserved_at(src, pos) {
                 return Diagnostic::error(

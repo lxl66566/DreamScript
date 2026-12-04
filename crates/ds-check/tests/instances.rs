@@ -1259,18 +1259,59 @@ fn the_source_head_door_splits_an_empty_set_from_an_uncheckable_spelling() {
         assert!(diags.is_empty(), "{head}: {diags:?}");
     }
 
-    // A spelling naming no checkable atom set keeps DS2001.
+    // A spelling naming no checkable atom set keeps DS2001, and the
+    // conversion door names the spelling the impl head may use instead.
     let (_, diags) = analyze_source("pointer_head.ds", &head_source("", "*const int"));
     assert!(!codes(&diags).contains(&ErrorCode::EmptyInstanceHead));
     assert!(codes(&diags).contains(&ErrorCode::TypeMismatch));
+    let conversion = &diags[0];
+    assert!(
+        conversion
+            .message
+            .contains("spell a declared type or a set over declared types"),
+        "{}",
+        conversion.message
+    );
+    assert_eq!(conversion.labels[0].label, "the impl head");
 
     // A negated constraint names a checkable set, but the door converts
-    // no complement head: the refusal states that class apart.
+    // no complement head: the refusal states that class apart and names
+    // the concrete spelling.
     let (_, diags) = analyze_source("negated_head.ds", &head_source("", "~Copyable"));
     assert_eq!(codes(&diags), vec![ErrorCode::TypeMismatch]);
     assert!(
-        diags[0].message.contains("converts no complement set"),
+        diags[0].message.contains("converts no complement set")
+            && diags[0].message.contains("spell the type without `~`"),
         "{}",
         diags[0].message
+    );
+}
+
+/// The impl trait argument's conversion door keeps the same action as the
+/// head's: a written pointer type names no checkable atom set, so the
+/// refusal names the declared-type spelling and the argument's own label.
+#[test]
+fn an_unsupported_impl_trait_argument_names_its_action() {
+    let source = "tag int\n\ntrait box[t] {\n  fn d(self) -> int\n}\n\nimpl box[*const int] for \
+                  int {\n  fn d(self) -> int { 0 }\n}\n";
+    let (_, diags) = analyze_source("pointer_trait_arg.ds", source);
+    let conversion = diags
+        .iter()
+        .find(|diag| diag.labels[0].label == "the impl trait argument")
+        .expect("the trait argument's conversion refusal reports");
+    assert_eq!(conversion.code, ErrorCode::TypeMismatch);
+    assert!(
+        conversion
+            .message
+            .contains("impl trait argument `*const int` names no type the impl door checks"),
+        "{}",
+        conversion.message
+    );
+    assert!(
+        conversion
+            .message
+            .contains("spell a declared type or a set over declared types"),
+        "{}",
+        conversion.message
     );
 }

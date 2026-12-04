@@ -1970,11 +1970,36 @@ pub(crate) fn validate_links(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::{
+        collections::BTreeMap,
+        path::{Path, PathBuf},
+        sync::{Arc, OnceLock},
+    };
 
     use ds_mod::Hash128;
 
     use super::{GraphKeys, Member, identities_of, member_identity};
+
+    /// The package tests' one staged store root: `$DS_CACHE` is
+    /// process-global, and the resolution front reads it, so the tests that
+    /// stage it share this private root instead of overwriting a sibling's
+    /// root mid-window (a plain `cargo test` runs them in one process).
+    /// The first caller publishes it once; the rest reuse it.
+    fn staged_cache() -> &'static Path {
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        ROOT.get_or_init(|| {
+            let root = std::env::temp_dir()
+                .join(format!("ds-cli-package-tests-cache-{}", std::process::id()));
+            std::fs::create_dir_all(&root).expect("the private cache root creates");
+            // Safety: this is the one write, from the thread that minted
+            // the root; every later caller reads the published value.
+            unsafe {
+                std::env::set_var("DS_CACHE", &root);
+                std::env::remove_var("DS_REGISTRY");
+            }
+            root
+        })
+    }
 
     /// The walk's `@std` demand at the bundle's member identity serves
     /// the embedded module ahead of the linked compile: the module's
@@ -2039,17 +2064,9 @@ mod tests {
     fn the_light_key_entry_answers_the_heavy_graph_folds() {
         let work =
             std::env::temp_dir().join(format!("ds-cli-package-light-{}", std::process::id()));
-        let cache = work.join("cache");
+        let cache = staged_cache();
         let root = work.join("root");
-        std::fs::create_dir_all(&cache).expect("the private cache root creates");
         std::fs::create_dir_all(&root).expect("the package root creates");
-        // The cache-root environment is test-local: the runner gives
-        // each test its own process, and no other unit test reads it.
-        let prior_cache = std::env::var_os("DS_CACHE");
-        unsafe {
-            std::env::set_var("DS_CACHE", &cache);
-            std::env::remove_var("DS_REGISTRY");
-        }
         let dep_manifest_text = "name = \"@dep\"\nversion = \"1.0.0\"\n";
         let manifest = ds_pkg::Manifest::parse(dep_manifest_text, ds_diag::FileId::new(0))
             .expect("the fixture manifest parses");
@@ -2060,7 +2077,7 @@ mod tests {
             ("extra.ds".to_owned(), sibling.as_bytes().to_vec()),
         ])
         .expect("the fixture bundle builds");
-        let hash = ds_pkg::Store::open(&cache)
+        let hash = ds_pkg::Store::open(cache)
             .install(&bundle)
             .expect("the dep installs");
         std::fs::write(
@@ -2083,14 +2100,6 @@ mod tests {
         let light = super::resolve_identities(&entry)
             .expect("the light entry resolves")
             .expect("the root carries a manifest");
-        // restore the environment ahead of the assertions, so a failure
-        // leaves it untouched
-        unsafe {
-            match prior_cache {
-                Some(value) => std::env::set_var("DS_CACHE", value),
-                None => std::env::remove_var("DS_CACHE"),
-            }
-        }
         std::fs::remove_dir_all(&work).expect("the work dir removes");
         assert_eq!(
             light.identities,
@@ -2237,13 +2246,8 @@ mod tests {
     fn a_replayed_generic_matches_the_own_declaration_s_instance_bytes() {
         let work =
             std::env::temp_dir().join(format!("ds-cli-package-replay-{}", std::process::id()));
-        let cache = work.join("cache");
-        std::fs::create_dir_all(&cache).expect("the private cache root creates");
-        let prior_cache = std::env::var_os("DS_CACHE");
-        unsafe {
-            std::env::set_var("DS_CACHE", &cache);
-            std::env::remove_var("DS_REGISTRY");
-        }
+        // the compile path resolves its store from `$DS_CACHE`
+        let _cache = staged_cache();
         let pick = "pub fn pick[t] (x: t, y: t) -> t {\nx\n}\n";
         let body = concat!(
             "fn main() -> int {\n",
@@ -2286,7 +2290,7 @@ mod tests {
             .expect("the own manifest writes");
         std::fs::write(own.join("main.ds"), format!("{pick}\n{body}"))
             .expect("the own entry writes");
-        let compile = |entry: &std::path::Path| {
+        let compile = |entry: &Path| {
             let graph = super::open(entry, false)
                 .expect("the entry resolves")
                 .expect("the root carries a manifest");
@@ -2296,14 +2300,6 @@ mod tests {
         };
         let replayed = compile(&app.join("main.ds"));
         let local = compile(&own.join("main.ds"));
-        // restore the environment ahead of the assertions, so a failure
-        // leaves it untouched
-        unsafe {
-            match prior_cache {
-                Some(value) => std::env::set_var("DS_CACHE", value),
-                None => std::env::remove_var("DS_CACHE"),
-            }
-        }
         std::fs::remove_dir_all(&work).expect("the work dir removes");
         let instances = |compiled: &super::CompiledSource| {
             compiled

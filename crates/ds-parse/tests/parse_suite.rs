@@ -624,6 +624,147 @@ fn a_field_named_like_a_tail_stays_generic() {
     }
 }
 
+/// A `match` whose scrutinee never opens its arm list once fell back to
+/// bare "invalid syntax" at the next token. The refusal names the head
+/// and points at it.
+#[test]
+fn a_match_without_arms_names_its_head() {
+    for (src, line) in [
+        ("fn f() -> () { match x\n}\n", 1),
+        ("fn f() -> () { match x\n  _ => ()\n}\n", 1),
+        ("fn f() -> () {\n  if c {\n    match x\n  }\n}\n", 3),
+        ("fn f() -> () { match x // c\n}\n", 1),
+        ("fn f() -> () { match x }\n", 1),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::UnexpectedToken, "source: {src}");
+        let head = d.labels[0].span;
+        assert_eq!(&src[head.start as usize..head.end as usize], "match");
+        assert_eq!(
+            files.location(head.file, head.start),
+            Location {
+                line,
+                col: 1 + src[..head.start as usize]
+                    .rsplit('\n')
+                    .next()
+                    .unwrap()
+                    .len() as u32,
+            },
+            "source: {src}"
+        );
+        assert!(
+            d.message.contains("`match` expects its braced arm list"),
+            "source: {src}: {}",
+            d.message
+        );
+        assert!(
+            d.labels[1].label.contains("body never opens"),
+            "source: {src}: {}",
+            d.labels[1].label
+        );
+    }
+}
+
+/// A completed `match` keeps the generic failure at the later token: the
+/// head already opened its braces, so it owns no missing body.
+#[test]
+fn a_completed_match_keeps_the_later_failure_generic() {
+    for src in [
+        "fn f() -> int {\n  const y = match x { 0 => 1 }\n  @\n}\n",
+        "fn f() -> int {\n  match x\n  { 0 => @ }\n}\n",
+        "const s = \"match x\"\n@\n",
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        assert!(
+            !diags[0]
+                .message
+                .contains("`match` expects its braced arm list"),
+            "source: {src}: {}",
+            diags[0].message
+        );
+    }
+}
+
+/// A bodyless `enum`/`trait` head names the declaration and the body it
+/// owes instead of the generic end-of-input face (or, next to a legal
+/// `fn`, the reserved-word face that misnames a legal keyword).
+#[test]
+fn a_bodyless_declaration_names_its_head() {
+    for (src, word, noun, code, place) in [
+        (
+            "enum tone\n",
+            "enum",
+            "case list",
+            ErrorCode::UnexpectedEof,
+            "input ended before the body opened",
+        ),
+        (
+            "trait show\n",
+            "trait",
+            "member list",
+            ErrorCode::UnexpectedEof,
+            "input ended before the body opened",
+        ),
+        (
+            "enum tone // cases\n",
+            "enum",
+            "case list",
+            ErrorCode::UnexpectedEof,
+            "input ended before the body opened",
+        ),
+        (
+            "pub enum tone\n",
+            "enum",
+            "case list",
+            ErrorCode::UnexpectedEof,
+            "input ended before the body opened",
+        ),
+        (
+            "enum tone",
+            "enum",
+            "case list",
+            ErrorCode::UnexpectedEof,
+            "input ended before the body opened",
+        ),
+        (
+            "// tone\nenum tone\n// next\n",
+            "enum",
+            "case list",
+            ErrorCode::UnexpectedEof,
+            "input ended before the body opened",
+        ),
+        (
+            "enum tone\nfn f() -> () { }\n",
+            "enum",
+            "case list",
+            ErrorCode::UnexpectedToken,
+            "the body never opens here",
+        ),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, code, "source: {src}");
+        let head = d.labels[0].span;
+        assert_eq!(&src[head.start as usize..head.end as usize], word);
+        assert!(
+            d.message
+                .contains(&format!("`{word}` expects its braced {noun}")),
+            "source: {src}: {}",
+            d.message
+        );
+        assert_eq!(d.labels[1].label, place, "source: {src}");
+    }
+    ok("enum tone { low }\n");
+    ok("trait draw {\n  fn d(self) -> int\n}\n");
+}
+
 #[test]
 fn trailing_operator_continuation_still_parses() {
     // The continuation spelling the dangling-operator diagnostic notes is
@@ -2083,6 +2224,32 @@ fn invalid_interpolation_start() {
 fn invalid_escape_reported() {
     let (code, ..) = err("const s = \"a\\q\"\n");
     assert_eq!(code, ErrorCode::InvalidEscape);
+}
+
+/// An invalid escape names the spellings an escape takes, in both literal
+/// kinds, so the reader can replace the one it wrote.
+#[test]
+fn an_invalid_escape_names_the_escape_vocabulary() {
+    for (src, literal) in [
+        ("const s = \"a\\q\"\n", "string literal"),
+        ("const c = '\\q'\n", "character literal"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::InvalidEscape, "source: {src}");
+        assert!(d.message.contains(literal), "source: {src}: {}", d.message);
+        for spelling in ["`\\n`", "`\\t`", "`\\\\`", "`\\u{..}`"] {
+            assert!(
+                d.message.contains(spelling),
+                "source: {src}: {} misses {spelling}",
+                d.message
+            );
+        }
+        let span = d.labels[0].span;
+        assert_eq!(&src[span.start as usize..span.end as usize], "\\q");
+    }
 }
 
 /// An escape naming no Unicode scalar value points at the escape itself: the

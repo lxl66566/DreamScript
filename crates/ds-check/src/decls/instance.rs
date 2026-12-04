@@ -162,7 +162,7 @@ pub(super) fn declare_instance(
         diags.push(conversion_refusal(
             "impl head",
             &imp.target,
-            "unsupported impl head",
+            "the impl head",
         ));
         return;
     };
@@ -212,7 +212,7 @@ pub(super) fn declare_instance(
             diags.push(conversion_refusal(
                 "impl trait argument",
                 arg,
-                "unsupported impl trait argument",
+                "the impl trait argument",
             ));
             return;
         };
@@ -402,12 +402,14 @@ fn super_obligation_diag(
 fn conversion_refusal(subject: &str, target: &Type, label: &str) -> Diagnostic {
     let message = if negates_constraint(target) {
         format!(
-            "{subject} `{}` negates a constraint; this door converts no complement set",
+            "{subject} `{}` negates a constraint; the impl door converts no complement set, so \
+             spell the type without `~`",
             render_type(target)
         )
     } else {
         format!(
-            "{subject} `{}` does not name atoms the type core can check",
+            "{subject} `{}` names no type the impl door checks; spell a declared type or a set \
+             over declared types",
             render_type(target)
         )
     };

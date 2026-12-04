@@ -287,7 +287,10 @@ impl PrefixCache {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::{
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicU32, Ordering},
+    };
 
     use ds_mod::Hash128;
 
@@ -326,14 +329,46 @@ mod tests {
         dir
     }
 
-    /// One source file per tag: the key folds the module name (the file's
-    /// stem) and the content.
+    /// One source file per call: the tag names the file stem (the key folds
+    /// it), and a process-wide counter beside the pid names the directory,
+    /// so two tests never stage one path. A shared path races a sibling's
+    /// compile against this call's truncating write, and the compile reads
+    /// the torn prefix as a source with no entry.
     fn write_source(tag: &str, text: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ds-cli-dsi-src-{}", std::process::id()));
+        static STAGED: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ds-cli-dsi-src-{}-{}",
+            std::process::id(),
+            STAGED.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::create_dir_all(&dir).expect("the source directory creates");
         let path = dir.join(format!("{tag}.ds"));
         std::fs::write(&path, text).expect("the source writes");
         path
+    }
+
+    /// Every staged source owns its path and keeps its tag as the stem: a
+    /// plain `cargo test` runs this module's tests in one process, so a
+    /// shared path lets one test's write truncate the bytes a sibling's
+    /// compile is reading, while the stem is what the cache key folds.
+    #[test]
+    fn every_staged_source_owns_its_path() {
+        let first = write_source("gate", GATE);
+        let second = write_source("gate", GATE);
+        assert_ne!(first, second, "a staged source path is per call");
+        assert_eq!(
+            first.file_stem(),
+            second.file_stem(),
+            "the file stem the key folds is the tag either way"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&first).expect("the first source reads"),
+            GATE
+        );
+        assert_eq!(
+            std::fs::read_to_string(&second).expect("the second source reads"),
+            GATE
+        );
     }
 
     /// The one `.dsi` artifact under a root, recursively: the write

@@ -253,6 +253,16 @@ impl Epoll {
         }
         Ok(())
     }
+
+    #[cfg(test)]
+    /// Seeds the token map with the row a closed fd leaves behind: the
+    /// kernel's interest died with the fd, so a registration under that
+    /// handle ADDs cleanly while the map still names the old wait. The
+    /// stale-row pin seeds it directly instead of racing the process's fd
+    /// allocator for the freed number.
+    pub(crate) fn seed_stale_row(&mut self, handle: IoHandle, token: u64) {
+        self.tokens.insert(handle, token);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -611,34 +621,31 @@ mod tests {
             .expect("a fresh token registers over the dropped row");
     }
 
-    /// A watched fd closed without a deregister leaves the token map
-    /// stale; the recycled fd number registers cleanly (the kernel's
-    /// row died with the fd, so the ADD succeeds) — a recycled number
-    /// never answers a false refusal.
+    /// A watched fd closed without a deregister leaves the token map stale;
+    /// a registration under that number ADDs cleanly (the kernel's row died
+    /// with the fd) — a stale row never answers a false refusal. The row is
+    /// seeded directly: chasing the process's fd allocator for the freed
+    /// number failed eight runs in ten beside the crate's socket tests.
     #[test]
-    fn a_recycled_fd_number_registers_cleanly_past_the_stale_map_row() {
-        use std::os::fd::AsRawFd as _;
+    fn a_stale_map_row_never_refuses_a_fresh_registration() {
         let (_dialer, acceptor) = pair();
-        let dead = handle(&acceptor);
+        let fresh = handle(&acceptor);
         let mut reactor = Epoll::new().expect("epoll set");
+        // the row a deregister-less close strands, with no kernel row left
+        reactor.seed_stale_row(fresh, 5);
         reactor
-            .register(dead, Direction::Read, 5)
-            .expect("register");
-        drop(acceptor);
-        // the freed number recycles to a fresh socket
-        let mut recycled = None;
-        for _ in 0..100 {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
-            if u64::try_from(listener.as_raw_fd()).is_ok_and(|fd| IoHandle(fd) == dead) {
-                recycled = Some(listener);
-                break;
-            }
-        }
-        assert!(recycled.is_some(), "the freed fd number recycles");
-        reactor
-            .register(dead, Direction::Read, 9)
-            .expect("the recycled number carries no standing interest");
-        drop(recycled);
+            .register(fresh, Direction::Read, 9)
+            .expect("the stale row carries no standing interest");
+        assert_eq!(
+            reactor.tokens.get(&fresh),
+            Some(&9),
+            "the stale token is replaced"
+        );
+        // a live row under another token keeps its refusal
+        assert!(
+            reactor.register(fresh, Direction::Read, 7).is_err(),
+            "a live row under another token still refuses the steal"
+        );
     }
 
     /// The platform default exists on Linux (the tier-1 host) and is
