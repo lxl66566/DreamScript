@@ -1445,10 +1445,22 @@ fn a_broken_path_target_refuses_with_the_fetches_words() {
         "main.ds",
         "fn main() {}\n",
     )]);
+
+    // a target that is not there: the platform's own refusal
     let manifest = path_manifest("app", "0.1.0", &[("@ghost", "../ghost")]);
     let error = resolve(&manifest, &root, path_only(&store)).expect_err("the missing dir refuses");
     assert!(matches!(error, ResolveError::PathRefused { .. }), "{error}");
-    assert!(error.to_string().contains("ds.pkg"), "{error}");
+    assert!(
+        error.to_string().contains("No such file") && error.to_string().contains("ghost"),
+        "{error}"
+    );
+
+    // a target that is a file, not a directory: the root's own refusal
+    std::fs::write(work.path().join("file.ds"), "fn member() {}\n").expect("the file writes");
+    let manifest = path_manifest("app", "0.1.0", &[("@filed", "../file.ds")]);
+    let error = resolve(&manifest, &root, path_only(&store)).expect_err("the file target refuses");
+    assert!(matches!(error, ResolveError::PathRefused { .. }), "{error}");
+    assert!(error.to_string().contains("is not a directory"), "{error}");
 
     // a present directory whose manifest names another package refuses
     // the name mismatch

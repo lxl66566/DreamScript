@@ -57,6 +57,11 @@ jobs:
       # number to agree.
       - run: python3 tools/check_decision_count.py --self-test
       - run: python3 tools/check_decision_count.py
+      # A diagnostic code is part of the language's API, so this gate requires
+      # every registered `DSnnnn` to be pinned by a test, a golden, or a corpus
+      # item, and names each code no surface exercises.
+      - run: python3 tools/check_error_code_coverage.py --self-test
+      - run: python3 tools/check_error_code_coverage.py
 
   test:
     strategy:
