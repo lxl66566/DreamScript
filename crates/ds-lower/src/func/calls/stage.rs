@@ -700,8 +700,9 @@ impl FnLower<'_, '_, '_> {
         // the claim's whole span width (the flat stamp's window
         // predicate reads it beside the claim's own anchor)
         let mut hook_whole = 0u8;
-        // the claim payload's anchor word's staged position: set inside
-        // the staging loop, read by the moves loop
+        // the element-slot claim's anchor word's staged position: set
+        // inside the staging loop, read by the moves loop (the map key's
+        // claim rides the key side's own spend position, key_claim_at)
         let mut claim_base_at: Option<usize> = None;
         // the map store's key side stages its own fact: the claim, the
         // key's whole span (one machine word), and the key word's staged
@@ -1217,8 +1218,13 @@ impl FnLower<'_, '_, '_> {
                 word_arg.push(index);
             } else {
                 // the claim payload's anchor word: the moves loop spends
-                // the claim at its own offset inside the staged span
-                if let Some((_, offset)) = hook_claim.as_ref() {
+                // the claim at its own offset inside the staged span. The
+                // map key's claim spends at the key word itself
+                // (key_claim_at), so it never touches the element slot's
+                // base: no staging order between the two sides binds it
+                if let Some((_, offset)) = hook_claim.as_ref()
+                    && !(map_set_key && index == 1)
+                {
                     claim_base_at = Some(staged.len() + usize::from(*offset));
                 }
                 let addrs = self
@@ -1267,7 +1273,6 @@ impl FnLower<'_, '_, '_> {
                 // the key's own staged position: the moves loop spends
                 // the claim there (a spent claim's spend is a no-op)
                 key_claim_at = Some(staged.len() - 1);
-                claim_base_at = None;
                 // a spent key stages as a plain word: its fact already
                 // armed the first store's row
                 if hook_live {

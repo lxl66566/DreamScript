@@ -4748,6 +4748,35 @@ fn a_map_store_over_both_sides_fires_each_hook_once() {
     );
 }
 
+/// A claimed key beside a value whose claim anchors inside its span
+/// (base plus offset): the element slot's base records the value's own
+/// anchor word past the key word and its key-side stamp, so each side's
+/// claim spends at its own staged position whatever order the two sides
+/// stage in — the displaced pair fires at the replaced store, the
+/// incoming pair at the map's last use.
+#[test]
+fn a_map_store_with_a_claimed_key_and_an_offset_anchored_value_fires_each_hook_once() {
+    let preamble =
+        format!("{ATOMS}{RES}{MAP_PINS}struct wrap {{\n  note: string\n  inner: res\n}}\n\n");
+    let body = concat!(
+        "fn main() -> int {\n",
+        "  var m = map[res, wrap]()\n",
+        "  const k = res { id: 1 }\n",
+        "  map_set(m, k, wrap { note: \"a\", inner: res { id: 2 } })\n",
+        "  println(\"stored\")\n",
+        "  map_set(m, res { id: 1 }, wrap { note: \"b\", inner: res { id: 3 } })\n",
+        "  println(\"end ${map_len(m)}\")\n",
+        "  0\n",
+        "}\n",
+    );
+    acceptance(
+        "deinit_map_key_offset_value",
+        &format!("{preamble}{body}"),
+        Value::I64(0),
+        b"stored\ndying 1\ndying 2\ndying 1\ndying 3\nend 1\n",
+    );
+}
+
 /// A spent binding's second store stages no fact: the claim spends at
 /// the first store's staging, so no second claim exists to arm a row,
 /// the second span lands as plain words, and the one armed row fires
