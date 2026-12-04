@@ -251,7 +251,9 @@ fn an_unreadable_index_refuses_hard_not_as_a_taxonomy() {
 fn malformed_rows_refuse_hard_naming_the_row_file() {
     let fixture = fixture();
     let registry = Registry::open(&fixture.index);
-    let row = registry.row_path("lib");
+    let row = registry
+        .row_path("lib")
+        .expect("the fixture name is grammar-valid");
     for text in [
         // no trailing newline
         "1.0.0 blake3:00000000000000000000000000000000",
@@ -301,7 +303,9 @@ fn malformed_rows_refuse_hard_naming_the_row_file() {
 fn a_row_without_a_stored_bundle_refuses_hard() {
     let fixture = fixture();
     let registry = Registry::open(&fixture.index);
-    let row = registry.row_path("lib");
+    let row = registry
+        .row_path("lib")
+        .expect("the fixture name is grammar-valid");
     std::fs::create_dir_all(row.parent().expect("the index segment exists"))
         .expect("the index segment creates");
     std::fs::write(
@@ -332,7 +336,9 @@ fn an_undecodable_bundle_refuses_hard() {
     let registry = Registry::open(&fixture.index);
     let bytes = b"not a bundle";
     let hash = Hash128::compute(bytes);
-    let row = registry.row_path("lib");
+    let row = registry
+        .row_path("lib")
+        .expect("the fixture name is grammar-valid");
     std::fs::create_dir_all(row.parent().expect("the index segment exists"))
         .expect("the index segment creates");
     std::fs::write(&row, format!("1.0.0 blake3:{hash}\n")).expect("the row writes");
@@ -380,7 +386,9 @@ fn a_pin_disagreement_with_the_index_refuses_independently() {
 fn a_crlf_row_file_serves_its_lf_twin_s_offer() {
     let fixture = fixture();
     let registry = Registry::open(&fixture.index);
-    let row = registry.row_path("lib");
+    let row = registry
+        .row_path("lib")
+        .expect("the fixture name is grammar-valid");
     std::fs::create_dir_all(row.parent().expect("the index segment exists"))
         .expect("the index segment creates");
     let lf = format!(
@@ -466,6 +474,44 @@ fn a_slashed_name_nests_as_its_own_segments() {
         resolved.deps()["acme/pipeline"].content_hash,
         nested.content_hash().expect("the fixture hashes")
     );
+}
+
+/// A traversal-shaped demand refuses hard at the join, never as a
+/// taxonomy: the row path is validated below the index segment, so a
+/// name the grammar refuses cannot read outside it — even with a
+/// readable row planted where the escape points — and the refusal
+/// names the grammar.
+#[test]
+fn a_traversal_shaped_name_refuses_hard_at_the_join() {
+    let fixture = fixture();
+    index_row(&fixture.index, &fixture.lib);
+    // A readable row sits where a `..` escape would land: the demand
+    // must refuse before the join, not serve the planted bytes.
+    let escaped = fixture.index.parent().unwrap().join("escape");
+    std::fs::write(
+        &escaped,
+        format!(
+            "1.0.0 blake3:{}\n",
+            fixture.lib.content_hash().expect("the fixture hashes")
+        ),
+    )
+    .expect("the planted row writes");
+    let registry = Registry::open(&fixture.index);
+    for name in ["../escape", "lib/../../escape", "..\\escape"] {
+        let Remote::Refused(message) = registry.fetch(name, &Version::new(1, 0, 0)) else {
+            panic!("the traversal-shaped name `{name}` refuses hard");
+        };
+        assert!(
+            message.contains("package name grammar"),
+            "the refusal names the grammar: {message}"
+        );
+        assert!(
+            message.contains(name),
+            "the refusal names the refused name: {message}"
+        );
+    }
+    // the validated join answers the same refusal on its own
+    assert!(registry.row_path("../escape").is_err());
 }
 
 /// The index's rows answer a multi-version offering: the demand takes

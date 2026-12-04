@@ -211,7 +211,9 @@ pub fn exercise(data: &[u8]) -> PkgDrawn {
     let root = scratch_root();
     std::fs::create_dir_all(&root).expect("the scratch root creates");
     let registry = Registry::open(&root);
-    let row_path = registry.row_path("acme/pipeline");
+    let row_path = registry
+        .row_path("acme/pipeline")
+        .expect("the fuzz name is grammar-valid");
     std::fs::create_dir_all(row_path.parent().expect("the row path has a parent"))
         .expect("the scratch index creates");
     let version = demand();

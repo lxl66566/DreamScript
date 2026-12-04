@@ -18,7 +18,7 @@ use std::{
 use ds_mod::Hash128;
 
 use crate::{
-    manifest::parse_hash,
+    manifest::{parse_hash, valid_name},
     package::{Package, bundle_content_hash},
     provider::Remote,
     remote::GitRegistry,
@@ -124,12 +124,24 @@ impl Registry {
         }
     }
 
-    /// The row file of one name: the package name verbatim below the
-    /// index segment — the name grammar admits no path traversal, and
-    /// a slashed name nests as its own segments.
-    #[must_use]
-    pub fn row_path(&self, name: &str) -> PathBuf {
-        self.root.join(INDEX_SEGMENT).join(name)
+    /// The row file of one name: the name verbatim below the index
+    /// segment, refused outside the package name grammar so the join
+    /// itself carries the no-traversal guarantee — a bad name never
+    /// reaches the filesystem below the segment, and a slashed name
+    /// nests as its own grammar-valid segments.
+    ///
+    /// # Errors
+    ///
+    /// [`String`] naming the refused name when it sits outside the
+    /// grammar (empty or `.` segments, separators, anything but
+    /// lowercase ASCII letters, digits, `_`, and `-`).
+    pub fn row_path(&self, name: &str) -> Result<PathBuf, String> {
+        if !valid_name(name) {
+            return Err(format!(
+                "the demanded name `{name}` sits outside the package name grammar"
+            ));
+        }
+        Ok(self.root.join(INDEX_SEGMENT).join(name))
     }
 
     /// The storage path of one bundle identity: the same
@@ -182,6 +194,12 @@ impl Registry {
     /// recompute to the row's identity — a mismatch refusing hard with
     /// both hashes named — and the verified bytes must decode as the
     /// bundle they claim.
+    /// One fetch-hook demand. The row names the demanded version's
+    /// bundle identity; the storage serves the bytes; the bytes must
+    /// recompute to the row's identity — a mismatch refusing hard with
+    /// both hashes named — and the verified bytes must decode as the
+    /// bundle they claim. A name outside the package name grammar
+    /// refuses hard before the row file is ever read.
     #[must_use]
     pub fn fetch(&self, name: &str, version: &Version) -> Remote {
         if !self.root.is_dir() {
@@ -190,7 +208,11 @@ impl Registry {
                 self.root.display()
             ));
         }
-        let text = match fs::read_to_string(self.row_path(name)) {
+        let row = match self.row_path(name) {
+            Ok(row) => row,
+            Err(reason) => return Remote::Refused(reason),
+        };
+        let text = match fs::read_to_string(&row) {
             Ok(text) => text,
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
                 return Remote::UnknownName;
@@ -199,7 +221,7 @@ impl Registry {
                 return Remote::Refused(format!("reading the registry row for `{name}`: {source}"));
             },
         };
-        let rows = match self.parse_rows(name, &text) {
+        let rows = match Self::parse_rows(&row, &text) {
             Ok(rows) => rows,
             Err(reason) => return Remote::Refused(reason),
         };
@@ -246,9 +268,8 @@ impl Registry {
     /// takes of its own text format — a checkout the editor or git
     /// rewrote onto CRLF parses and hashes like its LF twin instead of
     /// reading as a corrupted hash.
-    fn parse_rows(&self, name: &str, text: &str) -> Result<BTreeMap<Version, Hash128>, String> {
-        let path = self.row_path(name);
-        let file = path.display();
+    fn parse_rows(row: &Path, text: &str) -> Result<BTreeMap<Version, Hash128>, String> {
+        let file = row.display();
         let mut rows = BTreeMap::new();
         if text.is_empty() {
             return Ok(rows);
