@@ -876,3 +876,35 @@ fn nothing_dropped_over_the_corpus() {
         assert_eq!(out.matches("/*").count(), src.matches("/*").count());
     }
 }
+
+/// A struct literal — the struct and the enum-payload spellings share the
+/// node — folds inline whatever its source layout, so a multi-line field
+/// value indents from the literal's own line: the enclosing expression's
+/// base, never column 0. A tuple element and a nested literal carry the same
+/// base.
+#[test]
+fn a_literal_folds_its_multi_line_value_from_its_own_line() {
+    let src = concat!(
+        "fn f() {\n",
+        "  const p = point { f: (\n",
+        "    /// f doc\n",
+        "    x: int\n",
+        "  ) => x }\n",
+        "  const t = ((\n",
+        "    /// a doc\n",
+        "    a: int\n",
+        "  ) => a, 1)\n",
+        "  const n = outer { inner: inner { f: (\n",
+        "    /// n doc\n",
+        "    x: int\n",
+        "  ) => x } }\n",
+        "  const b = point { f: {\n",
+        "    g(x)\n",
+        "  } }\n",
+        "  const c = point { f: p\n",
+        "    .x }\n",
+        "}\n",
+    );
+    common::check("literal_multi_line_value", src);
+    assert_eq!(fmt_once("t.ds", src), src);
+}

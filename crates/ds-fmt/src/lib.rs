@@ -35,7 +35,9 @@
 //! - There is NO wrapping: long lines stay long. A braced container renders inline iff its span
 //!   lies on one source line; otherwise it opens up — the exceptions are struct literals and a
 //!   tag's struct payload, which fold to one line whatever the source spelled (their field lists
-//!   are comma-only in the grammar, so folding keeps one canonical spelling).
+//!   are comma-only in the grammar, so folding keeps one canonical spelling). A folded literal's
+//!   multi-line field value (an opened parameter list, a block body, a broken chain) indents from
+//!   the literal's own line at the enclosing base, never column 0.
 //! - Layout line breaks are bare LF; string and raw-string literals, comments, and foreign types
 //!   re-emit their source spans byte for byte, line endings included — [`format_source_tracked`]
 //!   names those ranges so an EOL fold can leave them alone.

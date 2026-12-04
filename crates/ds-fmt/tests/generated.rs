@@ -74,6 +74,10 @@ const DECLS: &[&str] = &[
     // the enclosing statement's deep trivia.
     "fn f() {\n  fn g(\n    /// the x param\n    x: int\n  ) -> int { x }\n  const h = (\n    /// \
      the a param\n    a: int\n  ) => a\n  g(1)\n}",
+    // A struct literal folds inline, so a lambda's opened parameter list among
+    // its fields indents from the literal's own line.
+    "fn f() {\n  const p = point { f: (\n    /// the f field\n    x: int\n  ) => x }\n  const n = \
+     outer { inner: point { f: (\n    /// the n field\n    x: int\n  ) => x } }\n}",
     "trait animal {\n  fn speak(\n    /// the name\n    name: string\n  ) -> string\n}",
     "impl json_val for int {\n  fn to_json(self) -> string { \"\" }\n}",
     "impl[t: json_val] json_val for list<t> {\n  fn to_json(self) -> string { \"\" }\n}",

@@ -21,9 +21,9 @@ fn decode_name(raw: bytes) -> string | box_err {
 fn report(r: string | box_err) -> string {
   if r is box_err {
     match r.payload {
-      parse_err { pos } => "${r.msg} (position ${str(pos)})",
-      utf8_err => r.msg,
-      _ => "failed: ${r.msg}",
+      parse_err { pos } => "${r.msg} (position ${str(pos)})"
+      utf8_err => r.msg
+      _ => "failed: ${r.msg}"
     }
   } else {
     r

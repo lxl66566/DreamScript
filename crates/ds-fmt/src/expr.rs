@@ -465,7 +465,7 @@ fn write_expr_inner(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
         Expr::Path { path, .. } => write_path(out, path),
         Expr::Struct { path, fields, .. } => {
             write_path(out, path);
-            write_struct_fields(ctx, out, fields);
+            write_struct_fields(ctx, out, base, fields);
         },
         Expr::List { items, .. } => {
             out.push('[');
@@ -792,8 +792,10 @@ fn write_lambda(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
     }
 }
 
-/// `path { field, field: expr }` — struct literals always render inline.
-fn write_struct_fields(ctx: &Ctx, out: &mut String, fields: &[(Ident, Option<Expr>)]) {
+/// `path { field, field: expr }` — struct literals always render inline, so
+/// a field value's multi-line layout indents from the literal's own line: the
+/// base the literal was written at.
+fn write_struct_fields(ctx: &Ctx, out: &mut String, base: usize, fields: &[(Ident, Option<Expr>)]) {
     if fields.is_empty() {
         out.push_str(" {}");
         return;
@@ -806,7 +808,7 @@ fn write_struct_fields(ctx: &Ctx, out: &mut String, fields: &[(Ident, Option<Exp
         out.push_str(&name.name);
         if let Some(v) = val {
             out.push_str(": ");
-            write_expr(ctx, out, 0, v);
+            write_expr(ctx, out, base, v);
         }
     }
     out.push_str(" }");

@@ -203,8 +203,10 @@ pub const POSITIVE: &[&str] = &[
     // case recovers it at its own line, the field's slot prints inside)
     "enum shape {\n/// Center and radius.\npoint {\n/// x\nx: int,\ny: int\n}\nnone\n}\n",
     // a block-local `fn`'s and a lambda's parameter doc runs (no parse-layer
-    // slot: the recovery reads the enclosing statement's deep trivia)
-    "fn f() {\nfn g(\n/// the x param\nx: int\n) -> int { x }\nconst h = (\n/// the a param\n      a: int\n) => a\n}\n",
+    // slot: the recovery reads the enclosing statement's deep trivia), and the
+    // same opened list inside a struct literal, a tuple, and a nested literal
+    // (the literal folds inline, so the list indents from its own line)
+    "fn f() {\nfn g(\n/// the x param\nx: int\n) -> int { x }\nconst h = (\n/// the a param\n      a: int\n) => a\n}\nfn f() {\n  const p = point { f: (\n    /// the f field\n    x: int\n  ) => x }\n  const t = ((\n    /// the t item\n    a: int\n  ) => a, 1)\n  const n = outer { inner: point { f: (\n    /// the n field\n    x: int\n  ) => x } }\n}\n",
 ];
 
 // ===== AST shape (the AST-preservation comparison) =====
