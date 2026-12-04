@@ -245,6 +245,223 @@ fn let_binding_before(src: &str, pos: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// The integer suffix spellings the grammar accepts; a literal takes one.
+const INT_SUFFIXES: [&str; 12] = [
+    "i128", "i64", "i32", "i16", "i8", "isize", "u128", "u64", "u32", "u16", "u8", "usize",
+];
+
+/// The float suffix spellings the grammar accepts.
+const FLOAT_SUFFIXES: [&str; 2] = ["f64", "f32"];
+
+/// The refusal a failure carries inside a token the grammar builds whole: a
+/// radix literal whose digits are missing, a bad or doubled numeric suffix,
+/// the fraction digit a trailing `.` owes, a character literal holding the
+/// wrong number of characters, or a non-ASCII byte where a name belongs.
+/// pest stops on the neighbour of the missing piece — the prefix's own
+/// letter, the second suffix's first byte, the line break — and its
+/// expectation list names postfixes, parameters, or patterns instead.
+fn token_refusal(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    radix_digits(file, src, pos)
+        .or_else(|| number_suffix(file, src, pos))
+        .or_else(|| fraction_digit(file, src, pos))
+        .or_else(|| char_body(file, src, pos))
+        .or_else(|| non_ascii_ident(file, src, pos))
+}
+
+/// A radix prefix whose digits are missing (`0x`, `0o`, `0b`): the failure
+/// sits on the prefix's own letter, and the literal owes the digit class
+/// the prefix selects.
+fn radix_digits(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let b = src.as_bytes();
+    if pos < 2 || pos >= b.len() || b[pos - 1] != b'0' {
+        return None;
+    }
+    // The zero must open the literal: in `10x` it closes a decimal one, and
+    // the stray letter is a different refusal.
+    if b[pos - 2].is_ascii_alphanumeric() || b[pos - 2] == b'_' {
+        return None;
+    }
+    let digit = match b[pos] {
+        b'x' | b'X' => "hex",
+        b'o' | b'O' => "octal",
+        b'b' | b'B' => "binary",
+        _ => return None,
+    };
+    let prefix = &src[pos - 1..=pos];
+    Some(
+        Diagnostic::error(
+            ErrorCode::UnexpectedToken,
+            format!("`{prefix}` expects at least one {digit} digit"),
+        )
+        .with_primary(
+            Span::from_offsets(file, pos - 1, pos + 1),
+            "the prefix's digits are missing",
+        )
+        .with_note("a radix literal spells its digits between the prefix and its suffix"),
+    )
+}
+
+/// A numeric literal's suffix: `1f` and `1i6` spell no suffix the grammar
+/// knows, and `1i64u32` glues a second one onto a complete literal. Both
+/// stop on the offending word's first byte.
+fn number_suffix(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let b = src.as_bytes();
+    // The suffix glues to the literal, with no space in between.
+    let literal = whole_literal_before(src, pos)?;
+    let mut end = pos;
+    while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') {
+        end += 1;
+    }
+    let word = &src[pos..end];
+    if FLOAT_SUFFIXES.contains(&word) || INT_SUFFIXES.contains(&word) {
+        return Some(
+            Diagnostic::error(
+                ErrorCode::UnexpectedToken,
+                format!("`{literal}` already carries a suffix: a number takes exactly one"),
+            )
+            .with_primary(Span::from_offsets(file, pos, end), "a second suffix"),
+        );
+    }
+    // A suffix spelling is its radix letter and a width in digits: `i6` is
+    // a typo, while `1foo` is an identifier glued to a number.
+    let (head, width) = word.split_at_checked(1)?;
+    if !matches!(head, "f" | "i" | "u") || !width.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let rule = if head == "f" {
+        "a float suffix spells `f32` or `f64`"
+    } else {
+        "an integer suffix spells `i` or `u` and a width (`8`, `16`, `32`, `64`, `128`, `size`)"
+    };
+    Some(
+        Diagnostic::error(ErrorCode::UnexpectedToken, format!("{rule}, not `{word}`"))
+            .with_primary(Span::from_offsets(file, pos, end), "no such suffix"),
+    )
+}
+
+/// The complete numeric literal ending exactly at `pos`, when the grammar
+/// reads one there: the literal a glued-on suffix follows.
+fn whole_literal_before(src: &str, pos: usize) -> Option<&str> {
+    let b = src.as_bytes();
+    let mut start = pos;
+    while start > 0 && (b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'_') {
+        start -= 1;
+    }
+    if start == pos {
+        return None;
+    }
+    let literal = &src[start..pos];
+    let reads = DsParser::parse(Rule::int_lit, literal).is_ok()
+        || DsParser::parse(Rule::float_lit, literal).is_ok();
+    reads.then_some(literal)
+}
+
+/// A number whose `.` ends the line: the dot opens a float fraction or a
+/// field read, and neither follows it. pest reports the line break with a
+/// span over the newline byte and the postfix vocabulary instead of the
+/// fraction digit the literal owes.
+fn fraction_digit(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let b = src.as_bytes();
+    if pos < b.len() && b[pos] != b'\n' {
+        return None;
+    }
+    let mut dot = pos;
+    while dot > 0 && matches!(b[dot - 1], b' ' | b'\t') {
+        dot -= 1;
+    }
+    if dot < 2 || b[dot - 1] != b'.' {
+        return None;
+    }
+    let mut start = dot - 1;
+    while start > 0 && (b[start - 1].is_ascii_digit() || b[start - 1] == b'_') {
+        start -= 1;
+    }
+    if start == dot - 1 {
+        return None;
+    }
+    let literal = &src[start..dot];
+    Some(
+        Diagnostic::error(
+            ErrorCode::UnexpectedToken,
+            format!("`{literal}` expects a fraction digit after its dot"),
+        )
+        .with_primary(
+            Span::from_offsets(file, start, dot),
+            "the fraction digit belongs here",
+        )
+        .with_note("a `.` after a number opens a float fraction, or a field read of a name"),
+    )
+}
+
+/// A character literal holding the wrong number of characters: `''` holds
+/// none and `'ab'` two, while the grammar takes exactly one. The failure
+/// stops on the literal's first body position, one past its opening quote.
+fn char_body(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let b = src.as_bytes();
+    if pos == 0 || b[pos - 1] != b'\'' {
+        return None;
+    }
+    let open = pos - 1;
+    // Walk the body to its closing quote; an escape is one character.
+    let mut count = 0;
+    let mut close = pos;
+    while close < b.len() {
+        match b[close] {
+            b'\\' => {
+                count += 1;
+                close += 2;
+            },
+            b'\'' => break,
+            b'\n' => return None,
+            _ => {
+                count += 1;
+                close += 1;
+            },
+        }
+    }
+    if b.get(close) != Some(&b'\'') {
+        return None;
+    }
+    let byte = open >= 1 && b[open - 1] == b'b';
+    let noun = if byte { "byte" } else { "character" };
+    let literal = &src[open..=close];
+    let holds = match count {
+        0 => "none".to_owned(),
+        n => format!("{n}"),
+    };
+    Some(
+        Diagnostic::error(
+            ErrorCode::UnexpectedToken,
+            format!("a {noun} literal holds exactly one character"),
+        )
+        .with_primary(
+            Span::from_offsets(file, open, close + 1),
+            format!("`{literal}` holds {holds}"),
+        ),
+    )
+}
+
+/// A non-ASCII alphanumeric byte where a name belongs: `ident_start` and
+/// `ident_cont` spell ASCII only, so pest names the enclosing rule (`a
+/// pattern`, `a parameter`, `a name`) instead of the character outside the
+/// identifier alphabet.
+fn non_ascii_ident(file: FileId, src: &str, pos: usize) -> Option<Diagnostic> {
+    let ch = src[pos..].chars().next()?;
+    if ch.is_ascii() || !ch.is_alphanumeric() {
+        return None;
+    }
+    Some(
+        Diagnostic::error(
+            ErrorCode::UnexpectedToken,
+            format!("identifiers spell ASCII letters, digits, and `_`; `{ch}` is none of them"),
+        )
+        .with_primary(
+            Span::from_offsets(file, pos, pos + ch.len_utf8()),
+            "outside the identifier alphabet",
+        ),
+    )
+}
+
 /// Where a dangling tail's continuation went missing: the line broke after
 /// it, or the input ended there.
 #[derive(Clone, Copy)]
@@ -440,6 +657,9 @@ fn pest_error(file: FileId, src: &str, err: pest::error::Error<Rule>) -> Diagnos
                     Span::from_offsets(file, start, end),
                     "`let` is not the binding spelling",
                 );
+            }
+            if let Some(refusal) = token_refusal(file, src, pos) {
+                return refusal;
             }
             // Positives repeat the same rule across the precedence chain's
             // attempts, so each phrase is kept once, in report order. The

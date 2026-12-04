@@ -1285,6 +1285,37 @@ fn byte_literals_reject_non_ascii_and_non_single_bodies() {
     assert_eq!(code, ErrorCode::UnexpectedToken);
 }
 
+/// A character literal's body holds exactly one character: the refusal for
+/// an empty or multi-character body states that rule and spans the literal
+/// the source wrote, instead of naming the escape list.
+#[test]
+fn character_literal_holds_exactly_one_character() {
+    for (src, bytes, label) in [
+        ("const c = ''\n", "''", "`''` holds none"),
+        ("const c = 'ab'\n", "'ab'", "`'ab'` holds 2"),
+        ("const b = b''\n", "''", "`''` holds none"),
+        ("const b = b'ab'\n", "'ab'", "`'ab'` holds 2"),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert!(
+            d.message.contains("holds exactly one character"),
+            "source: {src}: {}",
+            d.message
+        );
+        assert_eq!(d.labels[0].label, label, "source: {src}");
+        let span = d.labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            bytes,
+            "source: {src}"
+        );
+    }
+}
+
 #[test]
 fn raw_string_hash_counting_is_exact() {
     let ast = ok("const s = r##\"a \"# b\"##\n");
@@ -1373,6 +1404,85 @@ fn bad_number_forms_rejected() {
     ] {
         let (code, ..) = err(src);
         assert_eq!(code, ErrorCode::UnexpectedToken, "{src}");
+    }
+}
+
+/// A numeric literal's refusal names the piece it owes, on the literal's own
+/// bytes: the digit class a radix prefix selects, a suffix spelling the
+/// grammar has no rule for, the second suffix of a doubled one, and the
+/// fraction digit of a trailing `.` (whose span is the literal, never the
+/// newline byte pest stops on).
+#[test]
+fn numeric_literal_refusals_name_the_missing_piece() {
+    for (src, message, bytes) in [
+        (
+            "const a = 0x\n",
+            "`0x` expects at least one hex digit",
+            "0x",
+        ),
+        (
+            "const a = 0x_\n",
+            "`0x` expects at least one hex digit",
+            "0x",
+        ),
+        (
+            "const a = 0X\n",
+            "`0X` expects at least one hex digit",
+            "0X",
+        ),
+        (
+            "const a = 0o8\n",
+            "`0o` expects at least one octal digit",
+            "0o",
+        ),
+        (
+            "const a = 0b2\n",
+            "`0b` expects at least one binary digit",
+            "0b",
+        ),
+        (
+            "const a = 1f\n",
+            "a float suffix spells `f32` or `f64`, not `f`",
+            "f",
+        ),
+        (
+            "const a = 1f6\n",
+            "a float suffix spells `f32` or `f64`, not `f6`",
+            "f6",
+        ),
+        (
+            "const a = 1i6\n",
+            "an integer suffix spells `i` or `u` and a width",
+            "i6",
+        ),
+        (
+            "const a = 1i64u32\n",
+            "`1i64` already carries a suffix",
+            "u32",
+        ),
+        (
+            "const a = 0xFFi64i32\n",
+            "`0xFFi64` already carries a suffix",
+            "i32",
+        ),
+        (
+            "const a = 1.\n",
+            "`1.` expects a fraction digit after its dot",
+            "1.",
+        ),
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert!(d.message.contains(message), "source: {src}: {}", d.message);
+        let span = d.labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            bytes,
+            "source: {src}"
+        );
     }
 }
 
@@ -2137,6 +2247,40 @@ fn non_ascii_content_is_fine() {
         "// \u{6ce8}\u{91ca} comment\nconst s = \"\u{65e5}\u{672c}\u{8a9e}\"\nconst c = \
          '\u{4e16}'\n",
     );
+}
+
+/// Where a name belongs, a non-ASCII character is the offense: the refusal
+/// states the identifier alphabet and spans exactly that character, whatever
+/// rule the failure would otherwise have been phrased as (`a pattern`, `a
+/// parameter`, `a name`).
+#[test]
+fn non_ascii_identifier_names_the_ascii_alphabet() {
+    for src in [
+        "const \u{5909}\u{6570} = 1\n",
+        "const a\u{5909} = 1\n",
+        "fn f(\u{5909}: int) -> int { 1 }\n",
+        "type \u{5909} = int\n",
+        "struct s { \u{5909}: int }\n",
+        "const a = 1 + \u{5909}\n",
+    ] {
+        let mut files = Files::new();
+        let f = files.add_source("t.ds", src);
+        let diags = parse(&files, f).expect_err("should fail");
+        let d = &diags[0];
+        assert_eq!(d.code, ErrorCode::UnexpectedToken, "source: {src}");
+        assert!(
+            d.message
+                .contains("identifiers spell ASCII letters, digits, and `_`"),
+            "source: {src}: {}",
+            d.message
+        );
+        let span = d.labels[0].span;
+        assert_eq!(
+            &src[span.start as usize..span.end as usize],
+            "\u{5909}",
+            "source: {src}"
+        );
+    }
 }
 
 #[test]

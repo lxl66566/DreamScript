@@ -64,6 +64,18 @@ thread_local! {
     static WORKER_VM: RefCell<Option<(u64, Vm)>> = const { RefCell::new(None) };
 }
 
+/// The thread's worker VM for one drive: a context cached under the drive
+/// identity, built on first use and rebuilt whenever the identity moves.
+/// The key carries the whole resolution input — `build` is the only route
+/// to the drive's snapshot — so a wrong key builds a fresh context rather
+/// than answering the previous drive's.
+fn worker_vm(slot: &mut Option<(u64, Vm)>, drive: u64, build: impl FnOnce() -> Vm) -> &mut Vm {
+    if slot.as_ref().is_none_or(|(id, _)| *id != drive) {
+        *slot = Some((drive, build()));
+    }
+    &mut slot.as_mut().expect("the slot was just keyed").1
+}
+
 /// The ownership-transfer unit: one whole fork child — its fiber, its
 /// claim ledger, its pool identity, and the host nursery it reports its
 /// death into. `Send` is compiler-proved over the substrate (`Objects`,
@@ -267,10 +279,7 @@ pub(crate) fn exec_cargo(
     door: Option<&(Arc<BatchDoors>, usize)>,
 ) -> ForkReturn {
     WORKER_VM.with_borrow_mut(|slot| {
-        if slot.as_ref().is_none_or(|(id, _)| *id != drive) {
-            *slot = Some((drive, Vm::with_limit(code.to_registry(), limit)));
-        }
-        let vm = &mut slot.as_mut().expect("the slot was just keyed").1;
+        let vm = worker_vm(slot, drive, || Vm::with_limit(code.to_registry(), limit));
         run_on_worker(vm, cargo, shadow, door)
     })
 }
@@ -447,5 +456,39 @@ mod tests {
         assert_send::<Fiber>();
         assert_send::<ClaimTable>();
         assert_send::<Arc<BatchDoors>>();
+    }
+
+    /// The worker-VM memo keys on the drive identity alone: a standing key
+    /// answers the cached context, a moved one builds a fresh context — the
+    /// drive's snapshot, the builder's only input, never crossed over.
+    #[test]
+    fn the_worker_vm_memo_rekeys_when_the_drive_moves() {
+        let builds = std::cell::Cell::new(0_u32);
+        let build = || {
+            builds.set(builds.get() + 1);
+            Vm::new(crate::module::ModuleRegistry::new())
+        };
+        let mut slot: Option<(u64, Vm)> = None;
+        // a marker on the cached context: a freshly built context carries the
+        // builtin install alone, generation one
+        worker_vm(&mut slot, 1, build).registry = crate::module::ModuleRegistry::new();
+        assert_eq!(
+            worker_vm(&mut slot, 1, build).registry.generation(),
+            0,
+            "a standing key answers the cached context"
+        );
+        assert_eq!(builds.get(), 1, "the builder ran once for one drive");
+        assert_ne!(
+            worker_vm(&mut slot, 2, build).registry.generation(),
+            0,
+            "a moved key builds a fresh context"
+        );
+        assert_eq!(builds.get(), 2, "the moved key rebuilt");
+        assert_eq!(
+            worker_vm(&mut slot, 2, build).registry.generation(),
+            1,
+            "the second drive's own context stands"
+        );
+        assert_eq!(builds.get(), 2, "the second drive's key stands");
     }
 }

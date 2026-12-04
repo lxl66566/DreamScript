@@ -1026,7 +1026,7 @@ mod tests {
                 1,
                 1,
                 vec![Const::FuncRef(ConstFuncRef::Named {
-                    module: "builtin".into(),
+                    module: "probe".into(),
                     func: crate::native::BUILTIN_INT_OF_U32,
                 })],
                 &[
@@ -1127,6 +1127,7 @@ mod tests {
         reg.install(scaled("rival", 100));
         reg.install(gimpl());
         reg.install(app());
+        reg.install_native("probe", crate::native::builtin_module());
         reg
     }
 
@@ -1320,6 +1321,77 @@ mod tests {
                 .as_ref()
                 .is_some_and(|memo| memo.funcref != foreign),
             "the hosted seam refilled its memo"
+        );
+    }
+
+    /// A filled entry hands out its table's `Arc`, so a replaced native table
+    /// outlives the registry's own handle until the next install's sweep —
+    /// retention, never a served target: the stamp check refuses the entry
+    /// and refills it against the current table.
+    #[test]
+    fn a_filled_entry_retains_a_replaced_table_but_never_serves_it() {
+        let mut vm = Vm::new(registry());
+        vm.run("app", "native", &[Value::I64(21)])
+            .expect("the native site answers");
+        let table = Arc::clone(
+            vm.registry
+                .native_table("probe")
+                .expect("the probe table installs"),
+        );
+        let retired = Arc::downgrade(&table);
+        drop(table);
+        vm.registry
+            .install_native("probe", crate::native::builtin_module());
+        assert!(
+            retired.upgrade().is_some(),
+            "the filled entry pins the replaced table"
+        );
+        assert_eq!(
+            vm.run("app", "native", &[Value::I64(21)]),
+            Ok(FrameAnswer::one(Value::I64(21))),
+            "a replaced table never serves: the stamp check resolves fresh"
+        );
+        let current = vm
+            .registry
+            .native_table("probe")
+            .expect("the replacement installed");
+        assert!(
+            vm.call_cache.iter().flatten().any(|entry| {
+                matches!(
+                    &entry.callee,
+                    CachedCallee::Native { table, .. } if Arc::ptr_eq(table, current)
+                )
+            }),
+            "the refusal refilled against the current table"
+        );
+        assert!(
+            retired.upgrade().is_none(),
+            "the refill released the retired handle"
+        );
+        // the sweep door: the refilled entry alone pins its table, which the
+        // next install's sweep drops
+        vm.registry
+            .install_native("probe", crate::native::builtin_module());
+        let table = Arc::clone(
+            vm.registry
+                .native_table("probe")
+                .expect("the replacement installed"),
+        );
+        let swept = Arc::downgrade(&table);
+        drop(table);
+        vm.run("app", "native", &[Value::I64(21)])
+            .expect("the native site answers against the replacement");
+        vm.registry
+            .install_native("probe", crate::native::builtin_module());
+        assert!(
+            swept.upgrade().is_some(),
+            "the refilled entry alone pins its table"
+        );
+        vm.install_module(scaled("lib", 3))
+            .expect("the swap installs");
+        assert!(
+            swept.upgrade().is_none(),
+            "the next install's sweep drops the entry's handle"
         );
     }
     /// A KSTR row slot names its row only while the key agrees: a reused pool

@@ -1,27 +1,31 @@
 ---
 id: parse-lexscan-edge-residuals
 description: Numeric, float, char and non-ASCII identifier edge refusals land on a neighbouring byte with a generic expectation list
-status: open
+status: done
 priority: 3
 type: task
 tags: [parse, diagnostics, span]
 created_at: 2026-12-04T08:41:32.4241847Z
-updated_at: 2026-12-04T08:41:32.4241847Z
+updated_at: 2026-12-04T10:32:48.822707669Z
+done_at: 2026-12-04T10:32:48.822707669Z
 ---
-## Current state
+## Landed (commit a32d7b67)
 
-The lexer's remaining edge refusals land on a neighbouring token or a bare expectation list rather than the byte that broke the literal. None is wrong enough to be a bug on its own; each is one probe away from a named refusal:
+`crates/ds-parse/src/lib.rs` `token_refusal` runs beside `reserved_at`/`let_binding_before`/`dangling_tail` and re-mints the failure on the literal's or identifier's own bytes:
 
-- `const a = 0x` reports at the `x` (1:12) "expected one of: end of input, `in`, `is`, an operator, a call, index, field access, or `?`" — the missing piece is a hex digit after the prefix, and the list names nothing of the kind (`0b102` does land on the offending `2`, `0x_` behaves like `0x`).
-- `const a = 1f` reports at the `f` (1:12) with the same generic list; `1i64u32` reports at the second suffix's first byte.
-- `const a = 1.` reports at the newline with a span covering the `\n` byte (1:13..2:1) and the expectation "a name, an index": a field read after the dot, but the message names a postfix the user did not write.
-- `const c = ''` reports at the opening quote with "expected one of: an escape sequence, a character", and `'ab'` reports at the `a` with "an escape sequence" alone: a char literal takes exactly one char, which neither list says.
-- `const 変数 = 1` reports at the first byte of the identifier with "expected one of: a pattern": a non-ASCII identifier is the offense, and the ASCII-only `ident_start` rule never says so (the same shape reaches `const s = "日本" #` through the `#` refusal, which is precise).
+- `0x`/`0x_`/`0o8`/`0b2` say "`0x` expects at least one hex digit" (the digit class follows the prefix) over the two prefix bytes, with the note that a radix literal's digits sit between the prefix and its suffix. The zero must open the literal, so `10x` keeps the generic list.
+- `1f`/`1f6` say "a float suffix spells `f32` or `f64`, not `f`"; `1i6` names the `i`/`u` width set; `1i64u32`, `1i64i32`, `1f32f64` and `0xFFi64i32` say "`1i64` already carries a suffix: a number takes exactly one" over the second spelling. The word after the literal must itself be a suffix or a radix letter plus digits, so `1foo` stays generic.
+- `1.` says "`1.` expects a fraction digit after its dot" with the primary span over `1.` (never pest's newline byte) and a note naming the field read the dot could also open; the refusal needs the line to end after the dot.
+- `''`/`'ab'` — char and byte literals alike — say "a character literal holds exactly one character", the label naming the count (`` `''` holds none ``, `` `'ab'` holds 2 ``) and the span covering the literal.
+- `const 変数 = 1`, `fn f(変: int)`, `type 変`, `struct s { 変: int }`, `const a変 = 1`, `const a = 1 + 変` all say "identifiers spell ASCII letters, digits, and `_`; `変` is none of them" over the scalar's own bytes (the glued shape `a変` used to read bare "invalid syntax").
 
-## Cause / owning site
+Pins: parse_suite `numeric_literal_refusals_name_the_missing_piece`, `character_literal_holds_exactly_one_character`, `non_ascii_identifier_names_the_ascii_alphabet`; `bad_number_forms_rejected` and the byte-literal refusals keep their codes, and `ds doc` output is unchanged.
 
-All of these are pest furthest-failure reports at the first byte that cannot continue the token: `crates/ds-parse/src/lib.rs` `pest_error` phrases the grammar's positives, so the missing piece is either a `radix_int`/`float_lit`-specific phrasing (a digit, a suffix, a fraction) or a rule-specific note. The `1.` span comes from pest's own newline-spanning failure location; the scanner's `byte_class` table skips non-ASCII bytes as plain code, so no lexer rule sees them.
+## Remainder
 
-## Next slice
+Same class, one probe each, all still on the expression-continuation list at the stray byte:
 
-Extend the furthest-failure repair alongside `reserved_at`/`let_binding_before`/`dangling_tail`: when the failure sits inside `0x`/`0o`/`0b` digits or a float's fraction, name the digits the radix requires; when a non-ASCII byte is the failure position inside an identifier, name the ASCII-only identifier rule. Pins as `parse_suite` cases over the repros above.
+- `const a = 10x` — a letter no suffix spells, at the letter's byte.
+- `const a = 1e` / `const a = 1.0e` — an exponent with no digits after it.
+- `const a = 1_000_` — a digit separator with no digit after it.
+- `const a = 0b102` — the position is already right (the `2`), the message still lists postfixes; naming the digit outside the radix is the same repair class.
