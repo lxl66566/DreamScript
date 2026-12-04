@@ -4,7 +4,7 @@
 //! id error, and the declared-rows table the database carries.
 
 use ds_check::{DeclaredRows, EffectRow};
-use ds_query::{Db, DefId, Effect, EffectsOf, QueryError, QueryKey};
+use ds_query::{BlockIndex, Db, DefId, DefIndex, Effect, EffectsOf, QueryError, QueryKey};
 
 #[test]
 fn rows_compute_over_registered_files() {
@@ -13,16 +13,16 @@ fn rows_compute_over_registered_files() {
     db.add_file("b.ds", "fn g(x: int) -> int { f(x) + 1 }\n");
     let _ = a;
 
-    // DefIds are package indices: declaration order across the files.
-    let f_row = db.get::<EffectsOf>(DefId::new(0)).expect("f's row");
+    // DefIndex values are package indices: declaration order across the files.
+    let f_row = db.get::<EffectsOf>(DefIndex::new(0)).expect("f's row");
     assert!(f_row.is_pure());
-    let g_row = db.get::<EffectsOf>(DefId::new(1)).expect("g's row");
+    let g_row = db.get::<EffectsOf>(DefIndex::new(1)).expect("g's row");
     assert!(g_row.contains(Effect::Trap));
 
     // memoized across repeat reads.
-    let key = QueryKey::EffectsOf(DefId::new(0));
+    let key = QueryKey::EffectsOf(DefIndex::new(0));
     assert_eq!(db.compute_count(&key), 1);
-    let _ = db.get::<EffectsOf>(DefId::new(0)).unwrap();
+    let _ = db.get::<EffectsOf>(DefIndex::new(0)).unwrap();
     assert_eq!(db.compute_count(&key), 1);
 }
 
@@ -31,15 +31,15 @@ fn edits_recompute_the_row() {
     let mut db = Db::new();
     let a = db.add_file("a.ds", "fn f(x: int) -> int { x }\n");
     db.add_file("b.ds", "fn g(x: int) -> int { f(x) }\n");
-    assert!(db.get::<EffectsOf>(DefId::new(1)).unwrap().is_pure());
+    assert!(db.get::<EffectsOf>(DefIndex::new(1)).unwrap().is_pure());
 
     // package grain: an edit of the first file re-derives the second
     // file's definition's row through the callee edge.
     db.set_file_content(a, "fn f(x: int) -> int { x + 1 }\n")
         .unwrap();
-    let row = db.get::<EffectsOf>(DefId::new(1)).unwrap();
+    let row = db.get::<EffectsOf>(DefIndex::new(1)).unwrap();
     assert!(row.contains(Effect::Trap));
-    assert_eq!(db.compute_count(&QueryKey::EffectsOf(DefId::new(1))), 2);
+    assert_eq!(db.compute_count(&QueryKey::EffectsOf(DefIndex::new(1))), 2);
 }
 
 #[test]
@@ -52,7 +52,7 @@ fn propagation_contributes_error_through_the_query() {
             "fn f(x: int) -> int { read(x)? }\n",
         ),
     );
-    let row = db.get::<EffectsOf>(DefId::new(1)).expect("f's row");
+    let row = db.get::<EffectsOf>(DefIndex::new(1)).expect("f's row");
     assert!(row.contains(Effect::Error));
     assert_eq!(row.render(), "error");
 }
@@ -73,7 +73,7 @@ fn declared_rows_flow_through_the_database() {
             "fn g(x: int) -> int { read(x) }\n",
         ),
     );
-    let row = db.get::<EffectsOf>(DefId::new(1)).expect("g's row");
+    let row = db.get::<EffectsOf>(DefIndex::new(1)).expect("g's row");
     assert_eq!(row.render(), "error | world");
 
     // The default database declares nothing: every ambient name is pure.
@@ -85,7 +85,7 @@ fn declared_rows_flow_through_the_database() {
             "fn g(x: int) -> int { read(x) }\n",
         ),
     );
-    assert!(plain.get::<EffectsOf>(DefId::new(1)).unwrap().is_pure());
+    assert!(plain.get::<EffectsOf>(DefIndex::new(1)).unwrap().is_pure());
 }
 
 #[test]
@@ -93,8 +93,8 @@ fn unknown_definition_ids_error() {
     let mut db = Db::new();
     db.add_file("a.ds", "fn f(x: int) -> int { x }\n");
     assert_eq!(
-        db.get::<EffectsOf>(DefId::new(9)),
-        Err(QueryError::NoEffectRow(DefId::new(9)))
+        db.get::<EffectsOf>(DefIndex::new(9)),
+        Err(QueryError::NoEffectRow(DefIndex::new(9)))
     );
 }
 
@@ -103,11 +103,11 @@ fn type_level_definitions_carry_no_row() {
     let mut db = Db::new();
     db.add_file("a.ds", "tag io_err\nfn g(x: int) -> int { x + 1 }\n");
     assert_eq!(
-        db.get::<EffectsOf>(DefId::new(0)),
-        Err(QueryError::NoEffectRow(DefId::new(0)))
+        db.get::<EffectsOf>(DefIndex::new(0)),
+        Err(QueryError::NoEffectRow(DefIndex::new(0)))
     );
     assert!(
-        db.get::<EffectsOf>(DefId::new(1))
+        db.get::<EffectsOf>(DefIndex::new(1))
             .unwrap()
             .contains(Effect::Trap)
     );
@@ -121,6 +121,27 @@ fn broken_files_degrade_to_the_rest() {
 
     // the broken file's parse carries no tree: it contributes no
     // definitions, and the good file's definition takes index 0.
-    let row = db.get::<EffectsOf>(DefId::new(0)).expect("g's row");
+    let row = db.get::<EffectsOf>(DefIndex::new(0)).expect("g's row");
     assert!(row.contains(Effect::Trap));
+}
+
+/// The two definition grains name different numbers: the block loop's second
+/// block packs to 1, which is the second file's `g` at the package grain. A
+/// single key type served `g`'s row for a block that names no definition, so
+/// the row query accepts the package index alone.
+#[test]
+fn a_blocks_packing_is_not_a_package_index() {
+    let mut db = Db::new();
+    let a = db.add_file("a.ds", "fn f(x: int) -> int { x }\n##\n// tail\n");
+    db.add_file("b.ds", "fn g(x: int) -> int { x + 1 }\n");
+
+    let index = db.get::<BlockIndex>(a).unwrap();
+    assert_eq!(index.blocks.len(), 2, "the comment block indexes");
+    let block = DefId::from_block(index.blocks[1].id).expect("block 1 fits the packing");
+    assert_eq!(block.as_u32(), 1);
+
+    let g = db
+        .get::<EffectsOf>(DefIndex::new(block.as_u32()))
+        .expect("g's row");
+    assert!(g.contains(Effect::Trap));
 }

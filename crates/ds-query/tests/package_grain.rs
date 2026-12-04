@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use ds_diag::FileId;
 use ds_query::{
-    Analyzed, BlockId, BlockIndex, CheckedPackage, Db, DefId, EffectsOf, Expanded, LinearityCheck,
-    PackageEffects, PackageId, PackageLinearity, PlatformCheck, PooledCheck, QueryError, QueryKey,
-    Resolve, TypeOf,
+    Analyzed, BlockId, BlockIndex, CheckedPackage, Db, DefId, DefIndex, EffectsOf, Expanded,
+    LinearityCheck, PackageEffects, PackageId, PackageLinearity, PlatformCheck, PooledCheck,
+    QueryError, QueryKey, Resolve, TypeOf,
 };
 
 /// A file with declarations and one consuming definition: the affine pass
@@ -60,7 +60,7 @@ fn read_every_definition(db: &mut Db, blocks: &[(FileId, u32)], def_count: usize
     }
     for raw in 0..def_count {
         let raw = u32::try_from(raw).expect("def count fits u32");
-        match db.get::<EffectsOf>(DefId::new(raw)) {
+        match db.get::<EffectsOf>(DefIndex::new(raw)) {
             Ok(_) | Err(QueryError::NoEffectRow(_)) => {},
             Err(err) => panic!("effect row of definition {raw}: {err}"),
         }

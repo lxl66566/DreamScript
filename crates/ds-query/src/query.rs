@@ -12,7 +12,7 @@ use std::sync::Arc;
 use ds_diag::FileId;
 
 use crate::{
-    key::{BlockId, DefId, PackageId, QueryKey},
+    key::{BlockId, DefId, DefIndex, PackageId, QueryKey},
     value::{
         AnalyzedOutput, BlockIndexOutput, CheckedPackageOutput, ExpandedOutput, LinearityOutput,
         PackageEffectsOutput, PackageLinearityOutput, ParseOutput, PlatformCheckOutput,
@@ -178,12 +178,21 @@ impl Query for TypeOf {
 }
 
 /// Marker for the effects-of query: [`QueryKey::EffectsOf`]. The key is
-/// the definition's package index — declaration order across the
-/// registered files; the value is its effect row.
+/// the definition's package index ([`DefIndex`]) — declaration order across
+/// the registered files; the value is its effect row. A block-grain
+/// [`DefId`] is the other definition grain and does not build this key:
+///
+/// ```compile_fail
+/// use ds_query::{Db, DefId, EffectsOf};
+///
+/// let mut db = Db::new();
+/// db.add_file("a.ds", "fn f(x: int) -> int { x }\n");
+/// let _ = db.get::<EffectsOf>(DefId::new(0));
+/// ```
 pub struct EffectsOf;
 
 impl Query for EffectsOf {
-    type Key = DefId;
+    type Key = DefIndex;
     type Value = ds_check::EffectRow;
 
     fn make_key(key: Self::Key) -> QueryKey {

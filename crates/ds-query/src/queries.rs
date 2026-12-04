@@ -430,7 +430,8 @@ pub(crate) fn package_linearity(
 }
 
 /// One definition's effect row: a slice of the package's computed
-/// rows by the definition's package index.
+/// rows by the definition's package index ([`DefIndex`](crate::DefIndex)),
+/// the grain distinct from its block key.
 ///
 /// Package grain: every registered file is the package, so an
 /// edit anywhere — or a file registered mid-session — moves the row

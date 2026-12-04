@@ -10,6 +10,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege: the Rust, tools, and bench jobs only read the tree.
+# `vscode` scopes its own block, which replaces this one rather than
+# merging with it, and adds the pull-requests scope its paths filter reads.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # The registry client shells out to system git for `https://` remotes;

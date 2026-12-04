@@ -126,7 +126,7 @@ mod value;
 pub use db::{ComputeFn, Ctx, Db, Revision};
 pub use ds_check::{Effect, EffectRow};
 pub use error::QueryError;
-pub use key::{BlockId, DefId, Dependency, InputKey, PackageId, QueryKey, QueryKind};
+pub use key::{BlockId, DefId, DefIndex, Dependency, InputKey, PackageId, QueryKey, QueryKind};
 pub use query::{
     Analyzed, BlockIndex, BlockSource, CheckedPackage, EffectsOf, Expanded, LinearityCheck,
     PackageEffects, PackageLinearity, ParseFile, PlatformCheck, PooledCheck, Query, Resolve,

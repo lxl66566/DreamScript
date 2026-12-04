@@ -42,7 +42,7 @@ use clap::{Args, ValueEnum};
 use ds_check::{DefKind, corpus};
 use ds_diag::{Diagnostic, LabelStyle, render};
 use ds_query::{
-    Analyzed, BlockIndex, Db, DefId, EffectsOf, LinearityCheck, PackageId, ParseFile,
+    Analyzed, BlockIndex, Db, DefId, DefIndex, EffectsOf, LinearityCheck, PackageId, ParseFile,
     PlatformCheck, Resolve, TypeOf,
 };
 
@@ -204,7 +204,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
             resolved.package.def(ds_check::DefId::from_raw(raw)).kind,
             DefKind::Fn | DefKind::Const | DefKind::Var
         ) {
-            query(db.get::<EffectsOf>(DefId::new(raw)), "effects_of")?;
+            query(db.get::<EffectsOf>(DefIndex::new(raw)), "effects_of")?;
         }
     }
 

@@ -362,7 +362,26 @@ fi
 # Wall-clock one run per kernel and interpreter (stdout discarded). Repeat the
 # invocation under an exclusive flock for stable numbers. --json answers one
 # object per row with a meta line first, so a saved file carries its own
-# environment (date plus the interpreter versions in play).
+# environment (date, the tree's commit, and the interpreter versions in play).
+
+# The commit the ds binary claims to measure. `ds --version` answers the crate
+# version alone, and the target dir is shared across worktrees, so a
+# `target/release/ds` left over from an older build times code this tree does
+# not carry and reads as a phantom delta against every committed table. The
+# binary must therefore postdate the newest source it is measured for: the
+# identity the dsmod header folds covers the pipeline's crate trees and the
+# lock, and a bench also moves with ds-vm, so the probe walks every crate's
+# src beside the manifests. `check` reads correctness, never timing, so it
+# neither records nor refuses.
+repo=$(CDPATH= cd -- "$here/.." && pwd)
+ds_commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) || ds_commit=unknown
+newer_source=$(find "$repo/crates" "$repo/Cargo.lock" \
+    \( -path '*/src/*' -o -name Cargo.toml -o -name Cargo.lock \) \
+    -newer "$ds_bin" -print 2>/dev/null | head -n 1)
+if [ -n "$newer_source" ]; then
+    echo "run.sh: $ds_bin predates $newer_source, so it is not $ds_commit's build; rebuild it (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
+    exit 1
+fi
 
 # `date +%s%N` prints nanoseconds on GNU date only; BSD date answers
 # seconds plus a literal `N`. These numbers gate M8/M9 perf records, so
@@ -381,13 +400,15 @@ if [ "$json" = 1 ]; then
     [ -n "$lua_bin" ] && lua_ver=$($lua_bin -v 2>&1 | head -n 1)
     c_meta="absent"
     [ -n "$c_bin" ] && c_meta="$($c_bin --version 2>&1 | head -n 1) flags:$c_flags (nursery adds -pthread)"
-    printf '{"meta":{"date":"%s","ds":"%s","python":"%s","lua":"%s","node":"%s","c":"%s"}}\n' \
-        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$($ds_bin --version 2>&1)" \
+    printf '{"meta":{"date":"%s","git":"%s","ds":"%s","ds_path":"%s","python":"%s","lua":"%s","node":"%s","c":"%s"}}\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ds_commit" "$($ds_bin --version 2>&1)" \
+        "$ds_bin" \
         "$([ -n "$python_bin" ] && $python_bin --version 2>&1)" \
         "$lua_ver" \
         "$([ -n "$node_bin" ] && $node_bin --version 2>&1)" \
         "$c_meta"
 else
+    printf '# ds: %s (%s) git=%s\n' "$ds_bin" "$(TIMEOUT "$ds_bin" --version 2>&1)" "$ds_commit"
     printf '%-12s %-8s %10s\n' KERNEL INTERP MS
 fi
 failures=0

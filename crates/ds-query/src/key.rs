@@ -4,15 +4,16 @@ use ds_diag::FileId;
 
 use crate::error::QueryError;
 
-/// Placeholder identifier of one definition, to be replaced by the real id
-/// type when the definition table lands. Carried by the [`QueryKey`]
-/// def-keyed variants in two spellings: the `type_of` and
-/// `linearity_check` computes read it as the packed pair
-/// `(file << 8) | block` — a definition is its `##` block until real
-/// identity arrives, and the pair must be built by [`DefId::from_block`],
-/// which rejects what the 8-bit block field cannot hold (a packed block
-/// 256 would silently alias the next file's block 0) — while `effects_of`
-/// reads it as the definition's package index.
+/// Placeholder identifier of one definition at the block grain, to be
+/// replaced by the real id type when the definition table lands: the packed
+/// pair `(file << 8) | block` the [`QueryKey::TypeOf`] and
+/// [`QueryKey::LinearityCheck`] computes read, since a definition is its
+/// `##` block until real identity arrives. Build it through
+/// [`DefId::from_block`], which rejects what the 8-bit block field cannot
+/// hold (a packed block 256 would silently alias the next file's block 0).
+///
+/// The row query reads the other grain, a definition's package index
+/// ([`DefIndex`]): the two numbers have no relation, so no key serves both.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct DefId(u32);
 
@@ -37,6 +38,30 @@ impl DefId {
             return Err(QueryError::DefIdOverflow(block));
         }
         Ok(Self((block.file.as_u32() << 8) | block.index))
+    }
+
+    /// Returns the raw identifier.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+/// Placeholder identifier of one definition at the package grain: its index
+/// in the package's declaration order, the key [`QueryKey::EffectsOf`]
+/// reads.
+///
+/// Distinct from [`DefId`], whose packed block pair names no definition's
+/// index: a caller that mirrors the block loop and hands its key here reads
+/// another definition's row.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct DefIndex(u32);
+
+impl DefIndex {
+    /// Wraps a raw identifier.
+    #[must_use]
+    pub const fn new(index: u32) -> Self {
+        Self(index)
     }
 
     /// Returns the raw identifier.
@@ -130,8 +155,9 @@ pub enum QueryKey {
     /// `(file << 8) | block` like [`QueryKey::LinearityCheck`].
     TypeOf(DefId),
     /// Effect row of one definition: the definition's row out of the
-    /// package's [`QueryKey::PackageEffects`] value.
-    EffectsOf(DefId),
+    /// package's [`QueryKey::PackageEffects`] value. The key is the
+    /// definition's package index (`DefIndex`), never its block key.
+    EffectsOf(DefIndex),
     /// The linearity check of one definition: a slice of its
     /// package's [`QueryKey::PackageLinearity`] facts into the
     /// definition's block, with the slice taken by the same

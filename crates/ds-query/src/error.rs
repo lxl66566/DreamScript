@@ -3,7 +3,7 @@
 use ds_diag::FileId;
 use thiserror::Error;
 
-use crate::key::{BlockId, DefId, PackageId, QueryKey};
+use crate::key::{BlockId, DefIndex, PackageId, QueryKey};
 
 /// Everything the engine can fail with. Query computes that fail for
 /// language reasons report `ds-diag` diagnostics through their values
@@ -50,7 +50,7 @@ pub enum QueryError {
     /// The id names no definition of the package, or the definition is a
     /// type-level declaration, which carries no effect row.
     #[error("no effect row for definition {}", .0.as_u32())]
-    NoEffectRow(DefId),
+    NoEffectRow(DefIndex),
     /// A value of the wrong kind was produced for the key: an internal
     /// contract break between a compute function and its typed accessor.
     #[error("value kind does not match {0:?}")]

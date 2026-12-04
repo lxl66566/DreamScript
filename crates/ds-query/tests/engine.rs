@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ds_diag::{Diagnostic, ErrorCode, FileId};
 use ds_query::{
-    BlockId, BlockIndex, BlockInfo, BlockSource, ComputeFn, Ctx, Db, DefId, ParseFile, ParseOutput,
-    Query, QueryError, QueryKey, QueryValue,
+    BlockId, BlockIndex, BlockInfo, BlockSource, ComputeFn, Ctx, Db, DefId, DefIndex, ParseFile,
+    ParseOutput, Query, QueryError, QueryKey, QueryValue,
 };
 
 /// A clean two-block file: block 0 spans `const a = 1`, block 1 starts at
@@ -41,10 +41,10 @@ impl Query for TypeOf {
 struct EffectsOf;
 
 impl Query for EffectsOf {
-    type Key = DefId;
+    type Key = DefIndex;
     type Value = Arc<str>;
 
-    fn make_key(key: DefId) -> QueryKey {
+    fn make_key(key: DefIndex) -> QueryKey {
         QueryKey::EffectsOf(key)
     }
 
@@ -178,7 +178,7 @@ fn transitive_invalidation_reaches_exactly_the_dependents() {
     // Populate every memo.
     let _ = db.get::<TypeOf>(DefId::new(0)).unwrap();
     let _ = db.get::<TypeOf>(DefId::new(1)).unwrap();
-    let _ = db.get::<EffectsOf>(DefId::new(0)).unwrap();
+    let _ = db.get::<EffectsOf>(DefIndex::new(0)).unwrap();
     let _ = db.get::<ParseFile>(a).unwrap();
     let _ = db.get::<ParseFile>(b).unwrap();
 
@@ -194,7 +194,7 @@ fn transitive_invalidation_reaches_exactly_the_dependents() {
     let _ = db
         .get::<BlockSource>(BlockId { file: a, index: 0 })
         .unwrap();
-    let _ = db.get::<EffectsOf>(DefId::new(0)).unwrap();
+    let _ = db.get::<EffectsOf>(DefIndex::new(0)).unwrap();
     let _ = db.get::<ParseFile>(b).unwrap();
 
     // The a-chain re-derived; only block 1's downstream recomputed.
@@ -209,7 +209,7 @@ fn transitive_invalidation_reaches_exactly_the_dependents() {
     assert_eq!(db.compute_count(&parse_key(b)), 1);
     assert_eq!(db.compute_count(&index_key(b)), 1);
     assert_eq!(db.compute_count(&source_key(b, 0)), 1);
-    assert_eq!(db.compute_count(&QueryKey::EffectsOf(DefId::new(0))), 1);
+    assert_eq!(db.compute_count(&QueryKey::EffectsOf(DefIndex::new(0))), 1);
 
     for key in [
         parse_key(a),

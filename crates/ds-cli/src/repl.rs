@@ -112,9 +112,9 @@ use ds_lower::{LowerMode, lower_in_mode};
 use ds_mod::Hash128;
 use ds_parse::{Ast, ItemKind, LocalDecl, Pattern, StmtKind};
 use ds_query::{
-    Analyzed, BlockIndex, BlockInfo, Db, DefId, EffectsOf, LinearityCheck, PackageEffects,
-    PackageId, PackageLinearity, ParseFile, PlatformCheck, PooledCheck, QueryError, Resolve,
-    TypeOf,
+    Analyzed, BlockIndex, BlockInfo, Db, DefId, DefIndex, EffectsOf, LinearityCheck,
+    PackageEffects, PackageId, PackageLinearity, ParseFile, PlatformCheck, PooledCheck, QueryError,
+    Resolve, TypeOf,
 };
 use ds_vm::{
     FrameAnswer, LoadError, ModuleRegistry, Platform, ReplOutcome, SpliceError, Value, Vm,
@@ -640,7 +640,7 @@ impl Session {
                     DefKind::Fn | DefKind::Const | DefKind::Var => {
                         if let Some(&ty) = analyzed.checked.def_types.get(&def) {
                             println!("{name}: {}", universe.render(ty));
-                            self.print_row(def.index())?;
+                            self.print_row(DefIndex::new(def.index()))?;
                         }
                     },
                     _ => println!("{name} declared"),
@@ -711,10 +711,10 @@ impl Session {
         }
     }
 
-    /// The effect row of one definition, read through the `effects_of`
-    /// query: `pure` or the vocabulary row.
-    fn print_row(&mut self, index: u32) -> Result<()> {
-        let row = query(self.db.get::<EffectsOf>(DefId::new(index)), "effects_of")?;
+    /// The effect row of one definition at the package grain, read through
+    /// the `effects_of` query: `pure` or the vocabulary row.
+    fn print_row(&mut self, def: DefIndex) -> Result<()> {
+        let row = query(self.db.get::<EffectsOf>(def), "effects_of")?;
         println!("~ {}", row.render());
         Ok(())
     }

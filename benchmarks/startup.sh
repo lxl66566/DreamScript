@@ -157,6 +157,23 @@ done
 # One untimed warmup per stage (fs/av caches), then N timed runs, each
 # verified against the golden before its timing is kept.
 
+# The commit the ds binary claims to measure. `ds --version` answers the crate
+# version alone, and the target dir is shared across worktrees, so a
+# `target/release/ds` left over from an older build times code this tree does
+# not carry and reads as a phantom delta. The binary must therefore postdate
+# the newest source it is measured for: the probe walks every crate's src
+# beside the manifests, since a startup stage moves with crates the dsmod
+# identity does not fold (ds-vm among them).
+repo=$(CDPATH= cd -- "$here/.." && pwd)
+ds_commit=$(git -C "$repo" rev-parse --short HEAD 2>/dev/null) || ds_commit=unknown
+newer_source=$(find "$repo/crates" "$repo/Cargo.lock" \
+    \( -path '*/src/*' -o -name Cargo.toml -o -name Cargo.lock \) \
+    -newer "$ds_bin" -print 2>/dev/null | head -n 1)
+if [ -n "$newer_source" ]; then
+    echo "startup.sh: $ds_bin predates $newer_source, so it is not $ds_commit's build; rebuild it (cargo build -p ds-cli --release) instead of timing another tree's code" >&2
+    exit 1
+fi
+
 outtmp=$(mktemp 2>/dev/null) || outtmp="/tmp/ds-startup-out.$$"
 valstmp=$(mktemp 2>/dev/null) || valstmp="/tmp/ds-startup-vals.$$"
 nstmp=$(mktemp 2>/dev/null) || nstmp="/tmp/ds-startup-ns.$$"
@@ -278,8 +295,15 @@ case $probe in
 esac
 
 if [ "$json" = 0 ]; then
-    printf '# ds: %s (%s) runs=%s\n' "$ds_bin" "$(TIMEOUT "$ds_bin" --version 2>/dev/null)" "$runs"
+    printf '# ds: %s (%s) runs=%s git=%s\n' "$ds_bin" "$(TIMEOUT "$ds_bin" --version 2>/dev/null)" "$runs" "$ds_commit"
     printf '%-12s %5s %11s %11s %11s\n' METRIC RUNS MEDIAN_MS MIN_MS P95_MS
+else
+    # the meta line a saved row stream needs: the median rows repeat the
+    # binary's identity once per stage otherwise, and the date alone does
+    # not say which build answered
+    printf '{"meta":{"date":"%s","git":"%s","ds":"%s","ds_path":"%s","runs":%s}}\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ds_commit" "$(TIMEOUT "$ds_bin" --version 2>&1)" \
+        "$ds_bin" "$runs"
 fi
 
 for metric in $metrics; do
