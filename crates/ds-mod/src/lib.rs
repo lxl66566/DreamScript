@@ -1,5 +1,5 @@
 //! dsmod, DreamScript's binary module format: writer, validating reader,
-//! mmap loader, and cache path layout.
+//! file loader, and cache path layout.
 //!
 //! The byte layout is locked: readers, writers, and installed artifacts share
 //! these bytes, so a change to the header, the section framing, or the
@@ -11,7 +11,7 @@
 //! ULEB128. The format is fixed-width framed, index-based, and
 //! relocation-free: every payload is addressed by an offset/length pair in
 //! the section directory, so a module is position-independent and parses
-//! directly from a read-only mmap.
+//! from any read-only byte buffer.
 //!
 //! ```text
 //! offset  size  field
@@ -146,7 +146,7 @@
 mod cache;
 mod hash;
 mod header;
-mod mmap;
+mod load;
 mod module;
 mod read;
 mod varint;
@@ -155,7 +155,7 @@ mod write;
 pub use cache::cache_path;
 pub use hash::Hash128;
 pub use header::{CollectorHooks, Dep, Flags, SectionKind, TargetClass};
-pub use mmap::{LoadError, MappedModule, read_mmap};
+pub use load::{LoadError, read_file};
 pub use module::{
     Constant, EvidenceChain, FuncRefKey, FuncSpans, Function, FunctionError, MemberTag, Module,
     SpanLocation, SpanRegion, SpanTable, Template,

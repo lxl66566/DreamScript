@@ -1,6 +1,6 @@
 //! End-to-end: build a dsmod module with the mutual even/odd pair plus a
 //! main, serialize with the ds-mod writer, read it back (the round-trip
-//! path — the mmap loader hands the same `&Module` to the same install),
+//! path — the file loader hands the same `&Module` to the same install),
 //! install into the two-slot registry, and execute.
 
 use ds_mod::{
@@ -131,7 +131,7 @@ fn parity_module(depth: i64) -> Module {
 fn dsmod_round_trip_installs_and_runs_at_constant_stack() {
     let source = b"parity source";
     let bytes = write(&parity_module(1_000_000));
-    // the writer-reader round trip is the no-filesystem path; the mmap
+    // the writer-reader round trip is the no-filesystem path; the file
     // loader produces the same `Module` and the same install
     let module = read(&bytes).expect("dsmod bytes parse");
     assert_eq!(&module, &parity_module(1_000_000));

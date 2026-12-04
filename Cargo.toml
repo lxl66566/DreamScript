@@ -35,7 +35,6 @@ ds-vm          = { path = "crates/ds-vm" }
 gungraun       = "0.20"
 libffi         = "5"
 memchr         = "2"
-memmap2        = "0.9"
 pest           = "2"
 pest_derive    = "2"
 postcard       = { version = "1", default-features = false, features = ["alloc"] }

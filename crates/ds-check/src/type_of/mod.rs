@@ -46,7 +46,7 @@
 
 use std::{collections::HashSet, rc::Rc, sync::Arc};
 
-use ds_diag::{Diagnostic, ErrorCode, FileId, Files, LabelStyle, Severity, Span};
+use ds_diag::{Diagnostic, ErrorClass, ErrorCode, FileId, Files, LabelStyle, Severity, Span};
 use ds_parse::{
     Ast, BinaryOp, BlockExpr, Delim, EnumPayload, Expr, FnDecl, Ident, ImplDecl, Item, ItemKind,
     Literal, LocalDecl, MatchArm, Param, Path, Pattern, Stmt, StrPart, TraitDecl, TraitMember,
@@ -1795,9 +1795,11 @@ impl FilePositions {
 /// that would satisfy the solve.
 const DECLARED_TYPE_ACTION: &str = "spell a declared type name";
 
-/// The primary spans the passes ahead of one body walk already reported
-/// at, per file and sorted by start: a solve that fails inside one of
-/// them repeats a root cause the pipeline has named already.
+/// The primary spans the type-system passes ahead of one body walk
+/// already reported at, per file and sorted by start: a solve that fails
+/// inside one of them repeats a root cause the pipeline has named
+/// already. Refusals outside the type class (a private use, say) report
+/// beside a resolution they still answered, so they never quiet a solve.
 struct ReportedSpans {
     /// Per file, the `(start, end)` of every reported primary span.
     by_file: Vec<Vec<(u32, u32)>>,
@@ -1807,7 +1809,7 @@ impl ReportedSpans {
     fn new<'d>(diags: impl IntoIterator<Item = &'d Diagnostic>) -> Self {
         let mut by_file: Vec<Vec<(u32, u32)>> = Vec::new();
         for diag in diags {
-            if diag.severity != Severity::Error {
+            if diag.severity != Severity::Error || diag.code.class() != ErrorClass::Type {
                 continue;
             }
             for label in &diag.labels {

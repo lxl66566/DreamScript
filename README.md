@@ -100,7 +100,7 @@ The pipeline runs end to end through M7: front end and checker, Perceus memory, 
 | Command          | Purpose                                                                                               |
 | ---------------- | ----------------------------------------------------------------------------------------------------- |
 | `ds run file.ds` | parse, check, lower, and execute on the tier-1 VM                                                     |
-| `ds build`       | compile to a dsmod module (blake3-checked, mmap-loaded); `ds run` loads it back with identical output |
+| `ds build`       | compile to a dsmod module (blake3-checked); `ds run` loads it back with identical output              |
 | `ds check`       | static checks alone                                                                                   |
 | `ds fmt`         | formatter with zero style options                                                                     |
 | `ds save`        | install a package into the content-addressed store                                                    |

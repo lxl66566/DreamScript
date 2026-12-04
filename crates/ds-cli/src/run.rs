@@ -97,7 +97,7 @@ pub struct RunArgs {
     target: Option<String>,
 }
 
-/// Runs one module: the dsmod path mmaps and installs; the source path
+/// Runs one module: the dsmod path reads and installs; the source path
 /// compiles in-process first. Both then resolve one entry and run it.
 /// The host owns the exit code (the CLI process surface): a clean
 /// completion exits 0, a trap or an unhandled

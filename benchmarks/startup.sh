@@ -5,11 +5,9 @@
 #   startup.sh bench [--json] [-n runs] [metric...]
 #       metric... filters the stages: floor trivial small-real warm.
 #   startup.sh load [--json] [-n runs]
-#       the `warm` cell interleaved between the two artifact loaders —
-#       the mmap path and `DS_LOAD_PATH=read` (fs::read + the borrowing
-#       reader over the same bytes) — with each arm's artifact-load stage
-#       and page-fault counts beside its whole-run median. The loader
-#       switch exists for this mode alone; every run outside it maps.
+#       the `warm` cell over one primed private cache, with the artifact-load
+#       stage (`DS_RUN_CACHE_DEBUG`'s own wall time) and the page-fault bill
+#       printed beside its whole-run median.
 # Stages:
 #   floor       `ds --version` — the process + allocator + CLI-parse
 #               floor; no compiler or VM code runs.
@@ -22,9 +20,8 @@
 #   warm        `ds run startup/trivial.ds` served from the script-mode
 #               dsmod cache (a private DS_CACHE primed untimed) — the
 #               cache-hit path, so warm - floor is the artifact load +
-#               install + execute cost. The load mode's `mmap` and `read`
-#               rows are this stage per loader arm, and `mmap-load` /
-#               `read-load` are the artifact read alone.
+#               install + execute cost. The load mode's `warm-load` row is
+#               this stage's artifact read alone.
 # The cold stages force `--no-cache`: they never inherit or write a user
 # cache, and their numbers stay comparable with the pre-cache suite.
 # Adjacent deltas are the diagnostic (trivial - floor is pipeline entry
@@ -78,9 +75,8 @@ usage() {
     echo "usage: startup.sh bench [--json] [-n runs] [metric...]" >&2
     echo "       startup.sh load [--json] [-n runs]" >&2
     echo "  metrics: floor trivial small-real warm" >&2
-    echo "  load: the cache-hit cold start under the mmap artifact loader and" >&2
-    echo "        under DS_LOAD_PATH=read, interleaved, with the load stage and" >&2
-    echo "        the page-fault bill beside each arm's whole-run median" >&2
+    echo "  load: the cache-hit cold start with the artifact-load stage and" >&2
+    echo "        the page-fault bill beside the whole-run median" >&2
     exit 2
 }
 
@@ -199,27 +195,19 @@ stats_row() {
         }'
 }
 
-# ---- loader A/B ---------------------------------------------------------------
-# The cache-hit cold start under both artifact loaders over one primed private
-# cache: the same binary answers both arms, one arm after the other per round
-# (mmap, then DS_LOAD_PATH=read, then again) so a drift in machine state lands
-# on both. Every timed run carries DS_RUN_CACHE_DEBUG, whose artifact-load lines
-# answer the read stage's own wall time beside the whole run; the fault probes
-# re-run each arm under `perf stat` for the page-fault bill a mapping pays.
+# ---- artifact-load stage --------------------------------------------------------
+# The cache-hit cold start over one primed private cache, the artifact read stage
+# measured beside it: every timed run carries DS_RUN_CACHE_DEBUG, whose
+# artifact-load lines answer the read stage's own wall time, and the fault probes
+# re-run the cell under `perf stat` for the page-fault bill the read pays.
 
-# One cache-hit cold start under `arm` (`mmap` or `read`); the elapsed
-# nanoseconds land in `elapsed_ns`, stderr in `$errtmp`.
-run_warm_arm() {
-    arm=$1
+# One cache-hit cold start; the elapsed nanoseconds land in `elapsed_ns`, stderr
+# in `$errtmp`.
+run_warm() {
     (
         t0=$(date +%s%N)
-        if [ "$arm" = read ]; then
-            DS_LOAD_PATH=read DS_RUN_CACHE_DEBUG=1 DS_CACHE=$warm_cache \
-                TIMEOUT "$ds_bin" run --print-result "$sdir/trivial.ds" >"$outtmp" 2>"$errtmp"
-        else
-            DS_RUN_CACHE_DEBUG=1 DS_CACHE=$warm_cache \
-                TIMEOUT "$ds_bin" run --print-result "$sdir/trivial.ds" >"$outtmp" 2>"$errtmp"
-        fi
+        DS_RUN_CACHE_DEBUG=1 DS_CACHE=$warm_cache \
+            TIMEOUT "$ds_bin" run --print-result "$sdir/trivial.ds" >"$outtmp" 2>"$errtmp"
         status=$?
         t1=$(date +%s%N)
         printf '%s\n' $((t1 - t0)) >"$nstmp"
@@ -240,52 +228,44 @@ load_stage_ns() {
         awk '{ sum += $1 } END { if (NR > 0) printf "%d\n", sum }'
 }
 
-# One timed arm cell: run, verify against the fixture's golden, and append the
-# run's wall time and its load-stage wall time to their sample files.
-time_arm() {
-    arm=$1
-    values=$2
-    loads=$3
-    run_warm_arm "$arm" || die "load $arm: run exited $?"
+# One timed cell: run, verify against the fixture's golden, and append the run's
+# wall time and its load-stage wall time to their sample files.
+time_warm() {
+    values=$1
+    loads=$2
+    run_warm || die "load: run exited $?"
     check_stage warm
     load_ns=$(load_stage_ns)
-    [ -n "$load_ns" ] || die "load $arm: no artifact-load line on stderr (did the run take the cache?)"
+    [ -n "$load_ns" ] || die "load: no artifact-load line on stderr (did the run take the cache?)"
     printf '%s\n' "$elapsed_ns" >>"$values"
     printf '%s\n' "$load_ns" >>"$loads"
 }
 
-# One arm's page-fault bill: the same cell under `perf stat`. A host without
-# perf answers SKIP rows; the counts diagnose the mapping, they gate nothing.
+# The cell's page-fault bill under `perf stat`. A host without perf answers a
+# SKIP row; the counts gate nothing.
 faults_probe() {
-    arm=$1
-    probe=$2
+    probe=$1
     if ! command -v perf >/dev/null 2>&1; then
         if [ "$json" = 1 ]; then
-            printf '{"metric":"%s-faults","probe":%s,"skipped":"no perf"}\n' "$arm" "$probe"
+            printf '{"metric":"warm-faults","probe":%s,"skipped":"no perf"}\n' "$probe"
         else
-            printf '%-14s %5s %s\n' "$arm-faults" "$probe" SKIP
+            printf '%-14s %5s %s\n' warm-faults "$probe" SKIP
         fi
         return 0
     fi
-    if [ "$arm" = read ]; then
-        DS_LOAD_PATH=read DS_CACHE=$warm_cache perf stat -x, -e minor-faults,major-faults \
-            timeout -k "$TIMEOUT_GRACE_SECS" "$TIMEOUT_SECS" "$ds_bin" \
-            run --print-result "$sdir/trivial.ds" >/dev/null 2>"$faulttmp"
-    else
-        DS_CACHE=$warm_cache perf stat -x, -e minor-faults,major-faults \
-            timeout -k "$TIMEOUT_GRACE_SECS" "$TIMEOUT_SECS" "$ds_bin" \
-            run --print-result "$sdir/trivial.ds" >/dev/null 2>"$faulttmp"
-    fi
+    DS_CACHE=$warm_cache perf stat -x, -e minor-faults,major-faults \
+        timeout -k "$TIMEOUT_GRACE_SECS" "$TIMEOUT_SECS" "$ds_bin" \
+        run --print-result "$sdir/trivial.ds" >/dev/null 2>"$faulttmp"
     status=$?
-    [ "$status" -eq 0 ] || die "$arm-faults probe $probe: run exited $status"
+    [ "$status" -eq 0 ] || die "warm-faults probe $probe: run exited $status"
     minor=$(awk -F, '$3 == "minor-faults" { print $1 }' "$faulttmp")
     major=$(awk -F, '$3 == "major-faults" { print $1 }' "$faulttmp")
-    [ -n "$minor" ] && [ -n "$major" ] || die "$arm-faults probe $probe: no counter lines from perf stat"
+    [ -n "$minor" ] && [ -n "$major" ] || die "warm-faults probe $probe: no counter lines from perf stat"
     if [ "$json" = 1 ]; then
-        printf '{"metric":"%s-faults","probe":%s,"minor_faults":%s,"major_faults":%s}\n' \
-            "$arm" "$probe" "$minor" "$major"
+        printf '{"metric":"warm-faults","probe":%s,"minor_faults":%s,"major_faults":%s}\n' \
+            "$probe" "$minor" "$major"
     else
-        printf '%-14s %5s minor=%-7s major=%s\n' "$arm-faults" "$probe" "$minor" "$major"
+        printf '%-14s %5s minor=%-7s major=%s\n' warm-faults "$probe" "$minor" "$major"
     fi
 }
 
@@ -328,12 +308,8 @@ nstmp=$(mktemp 2>/dev/null) || nstmp="/tmp/ds-startup-ns.$$"
 errtmp=$(mktemp 2>/dev/null) || errtmp="/tmp/ds-startup-err.$$"
 faulttmp=$(mktemp 2>/dev/null) || faulttmp="/tmp/ds-startup-faults.$$"
 floorvals=$(mktemp 2>/dev/null) || floorvals="/tmp/ds-startup-floor.$$"
-mmapvals=$(mktemp 2>/dev/null) || mmapvals="/tmp/ds-startup-mmap.$$"
-readvals=$(mktemp 2>/dev/null) || readvals="/tmp/ds-startup-read.$$"
-mmaploads=$(mktemp 2>/dev/null) || mmaploads="/tmp/ds-startup-mmap-load.$$"
-readloads=$(mktemp 2>/dev/null) || readloads="/tmp/ds-startup-read-load.$$"
-deltavals=$(mktemp 2>/dev/null) || deltavals="/tmp/ds-startup-delta.$$"
-loaddeltavals=$(mktemp 2>/dev/null) || loaddeltavals="/tmp/ds-startup-load-delta.$$"
+warmvals=$(mktemp 2>/dev/null) || warmvals="/tmp/ds-startup-warm.$$"
+warmloads=$(mktemp 2>/dev/null) || warmloads="/tmp/ds-startup-warm-load.$$"
 warm_cache=${DS_BENCH_CACHE:-}
 if [ -z "$warm_cache" ]; then
     warm_cache=$(mktemp -d 2>/dev/null) || warm_cache="/tmp/ds-startup-warm.$$"
@@ -377,8 +353,7 @@ kill_tree() {
 
 cleanup() {
     rm -f "$outtmp" "$valstmp" "$nstmp" "$errtmp" "$faulttmp" \
-        "$floorvals" "$mmapvals" "$readvals" "$mmaploads" "$readloads" \
-        "$deltavals" "$loaddeltavals"
+        "$floorvals" "$warmvals" "$warmloads"
     rm -rf "$warm_cache"
 }
 
@@ -471,7 +446,7 @@ fi
 if [ "$mode" = load ]; then
     # the prime writes the private cache's root and dep artifacts; every timed
     # run below then takes the hit path
-    run_warm_arm mmap || die "load mmap: prime run exited $?"
+    run_warm || die "load: prime run exited $?"
     check_stage warm
     : >"$floorvals"
     i=0
@@ -483,48 +458,19 @@ if [ "$mode" = load ]; then
         printf '%s\n' "$elapsed_ns" >>"$floorvals"
         i=$((i + 1))
     done
-    : >"$mmapvals"
-    : >"$readvals"
-    : >"$mmaploads"
-    : >"$readloads"
-    : >"$deltavals"
-    : >"$loaddeltavals"
+    : >"$warmvals"
+    : >"$warmloads"
     i=0
     while [ "$i" -lt "$runs" ]; do
-        # alternate the arm order per round so neither side rides the pair's
-        # first slot (the page cache and the scheduler warm the second run)
-        if [ $((i % 2)) -eq 0 ]; then
-            time_arm mmap "$mmapvals" "$mmaploads"
-            mmap_ns=$elapsed_ns
-            mmap_load=$load_ns
-            time_arm read "$readvals" "$readloads"
-            read_ns=$elapsed_ns
-            read_load=$load_ns
-        else
-            time_arm read "$readvals" "$readloads"
-            read_ns=$elapsed_ns
-            read_load=$load_ns
-            time_arm mmap "$mmapvals" "$mmaploads"
-            mmap_ns=$elapsed_ns
-            mmap_load=$load_ns
-        fi
-        printf '%s\n' $((mmap_ns - read_ns)) >>"$deltavals"
-        printf '%s\n' $((mmap_load - read_load)) >>"$loaddeltavals"
+        time_warm "$warmvals" "$warmloads"
         i=$((i + 1))
     done
     stats_row floor "$floorvals" "$runs"
-    stats_row mmap "$mmapvals" "$runs"
-    stats_row read "$readvals" "$runs"
-    stats_row mmap-load "$mmaploads" "$runs"
-    stats_row read-load "$readloads" "$runs"
-    # paired per-round differences: mmap minus read, so a negative median is the
-    # mmap arm finishing sooner on the same round
-    stats_row mmap-read "$deltavals" "$runs"
-    stats_row mmap-load-read-load "$loaddeltavals" "$runs"
+    stats_row warm "$warmvals" "$runs"
+    stats_row warm-load "$warmloads" "$runs"
     p=1
     while [ "$p" -le 3 ]; do
-        faults_probe mmap "$p"
-        faults_probe read "$p"
+        faults_probe "$p"
         p=$((p + 1))
     done
     exit 0

@@ -18,7 +18,7 @@ One Cargo workspace at the repository root; a crate appears in the milestone tha
 |---|---|---|
 | `ds-diag` | Spans, error codes, diagnostics, the human and JSON renderers | M0 |
 | `ds-abi` | Frame layout, call ABI, CALLT, entry descriptors | M0 |
-| `ds-mod` | dsmod reader/writer, mmap loader, blake3, cache paths | M0 |
+| `ds-mod` | dsmod reader/writer, file loader, blake3, cache paths | M0 |
 | `ds-query` | Memoized queries, block/package invalidation | M1, grows every milestone |
 | `ds-stdlib` | The ambient stdlib sources, declared rows, and embedded serve artifacts | M3 |
 | `ds-parse` | Lexer, pest grammar, lossless AST, separator blocks | M1 |
@@ -44,7 +44,7 @@ Supporting directories: `conformance/` (seed corpus, stage expectations, goldens
 House-preferred crates plus domain needs; new dependencies enter at the latest version via `cargo add`.
 
 - `pest` + `pest_derive` for the parser; if the arrow-heavy grammar fights PEG, escalate to hand-written recursive descent behind the same `parse` query, then to fallback F1b.
-- `blake3` for source and package hashing [G3.5, H6] with `hex-simd`; `memmap2` for the dsmod mmap path; `mimalloc` under the reuse path [C4]; `tempfile` for atomic store writes.
+- `blake3` for source and package hashing [G3.5, H6] with `hex-simd`; `mimalloc` under the reuse path [C4]; `tempfile` for atomic store writes.
 - `clap` (derive) for the CLI; `thiserror` for library errors, anyhow in the binary only.
 - The registry's remote client shells out to the system `git` over https (`file://` locally); an unvetted git dependency queues on the author's policy like `notify`.
 - `cranelift-codegen` and `wasm-encoder` for tier 3; `crossfire` (never crossbeam-channel) if channels appear; `youpipe` as the measured fork-join scheduler candidate.
@@ -66,7 +66,7 @@ The milestone order is the schedule; each statement is its scope and acceptance 
 
 **M6 — Derives, comptime, reflection.** Scope: metaprogramming without macros — derives, world-fenced comptime evaluation, and static reflection over tags-as-data with no runtime type metadata [G1, G2]. Acceptance: generics_coherent_traits.ds runs including `schema(comptime T)`; user derives cover user structs; the comptime fence rejects world-touching calls as compile errors.
 
-**M7 — Modules, packages, FFI, tooling.** Scope: visibility [G3, G4], loading [G3.5], packages with the content-addressed store and `ds link`, a metadata-only registry, FFI [H5], platform providers [H5.5], the REPL, hot reload, and an LSP [H6]. Acceptance: a multi-package project (app, lib, `@std`) builds, runs, and hot-reloads; modules_hash_core.ds conformance; `ds save` round-trips a script into a package; cold startup under 10ms on the mmap hit path.
+**M7 — Modules, packages, FFI, tooling.** Scope: visibility [G3, G4], loading [G3.5], packages with the content-addressed store and `ds link`, a metadata-only registry, FFI [H5], platform providers [H5.5], the REPL, hot reload, and an LSP [H6]. Acceptance: a multi-package project (app, lib, `@std`) builds, runs, and hot-reloads; modules_hash_core.ds conformance; `ds save` round-trips a script into a package; cold startup under 10ms on the cache-hit path.
 
 **M8 — Tier 2 and tier 3.** Scope: JIT tiers over the one shared lowering — SSA shared by all tiers, copy-and-patch tier 2 with J-variant transitions and loop-body OSR, superinstructions [BL-4], aarch64 stencils, tier 3 through Cranelift and wasm [H1]. Acceptance: tier 1 within 3-10x the C baselines, tier 2 within 1.5-3x, tier 3 within 1-2x native and 1.5-2.5x wasm; scripts under 0.2s never pay tiering; startup unaffected by JIT machinery.
 
@@ -81,7 +81,7 @@ The milestone order is the schedule; each statement is its scope and acceptance 
 
 ## 6. Performance methodology
 - Every performance change lands with a before/after bench. On Linux: hotpath and perf for hotspots, gungraun for instruction-count regressions, cargo-show-asm for dispatch and stencils.
-- Fixed suites: startup (cold script, mmap hit, `--exe`), corpus throughput against C baselines, allocation and arena-residency counts, fiber switch and spawn cost, par scaling; the kernel A/B runner is `benchmarks/ab.sh`, the regression gate `benchmarks/run.sh check`, the fork-join bench `crates/ds-vm/benches/fork_join.rs`.
+- Fixed suites: startup (cold script, cache hit, `--exe`), corpus throughput against C baselines, allocation and arena-residency counts, fiber switch and spawn cost, par scaling; the kernel A/B runner is `benchmarks/ab.sh`, the regression gate `benchmarks/run.sh check`, the fork-join bench `crates/ds-vm/benches/fork_join.rs`.
 - When wall time and instruction counts disagree, re-measure and trust wall time.
 
 ## 7. Risks and recorded fallbacks
@@ -91,7 +91,7 @@ The milestone order is the schedule; each statement is its scope and acceptance 
 | Arrow-assignment grammar fights the parser [F1] | pest prototyping dead-ends in M1 | recursive descent behind `parse`, then F1b Gleam/Roc brace headlines |
 | Per-arch stencil toolchain unacceptable [H1] | windows-msvc stencil build unstable in M8 | H1b single method-JIT tier |
 | Affine friction worse than expected [C1] | corpus code drowning in move errors by M5 | C4b generational references |
-| Sub-10ms startup missed [G3.5] | cold-run bench above target in M7 | profile the mmap path, strip debug spans, lazy section loading |
+| Sub-10ms startup missed [G3.5] | cold-run bench above target in M7 | profile the cache-hit path, strip debug spans, lazy section loading |
 | RC/arena soundness bugs [C4] | any use-after-free or double-free in fuzzing | the diagnostic layer stays shippable behind a flag |
 
 ## 8. Scope guards

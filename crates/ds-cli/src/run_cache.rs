@@ -1,5 +1,5 @@
 //! The script-mode dsmod caches behind `ds run <file.ds>`: the CLI-owned
-//! key folds, the mmap hit paths, and the temp-plus-rename writes, over
+//! key folds, the cache-hit paths, and the temp-plus-rename writes, over
 //! the `$DS_CACHE` root ds-pkg resolves (the one authority the package
 //! store shares). Four artifact families share the root: the package
 //! root's own module, each linked dep member's compiled module, and the
@@ -22,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ds_mod::{FORMAT_VERSION, Hash128, LoadError, Module, cache_path, read, read_mmap};
+use ds_mod::{FORMAT_VERSION, Hash128, LoadError, Module, cache_path, read_file};
 
 /// The segment below `$DS_CACHE/ir` holding script artifacts. The source
 /// pipeline emits portable bytecode-class modules, so the segment names
@@ -34,27 +34,13 @@ const TARGET_SEGMENT: &str = "bytecode";
 /// stderr: `hit`, `miss`, `bypassed`, or `off`.
 const DEBUG_ENV: &str = "DS_RUN_CACHE_DEBUG";
 
-/// The loader the cold-start A/B selects: `read` loads an artifact through
-/// `fs::read` and the borrowing reader instead of mapping it; unset, or any
-/// other value, keeps the mmap path every run takes.
-const LOAD_PATH_ENV: &str = "DS_LOAD_PATH";
-
-/// Loads one cache artifact. The mmap path holds the `read_mmap` contract's
-/// only caller-side guarantee here: an artifact lands by temp-plus-rename
-/// under its content-addressed name and nothing rewrites it after, so the
-/// mapping stays valid for the parse. `DS_LOAD_PATH=read` takes the same
-/// bytes through `fs::read` and `read` for the cold-start loader A/B, and a
-/// debug run prints the load stage's wall time on stderr so the bench can
-/// split it from the install.
+/// Loads one cache artifact through [`read_file`](ds_mod::read_file), the
+/// safe `fs::read` plus validating reader over the copied bytes; a debug run
+/// prints the load stage's wall time on stderr so the bench can split it from
+/// the install.
 fn read_artifact(path: &Path) -> Result<Module, LoadError> {
     let started = std::time::Instant::now();
-    let module = if std::env::var_os(LOAD_PATH_ENV).is_some_and(|value| value == "read") {
-        read(&std::fs::read(path)?)?
-    } else {
-        // SAFETY: the artifact is content-addressed and written by
-        // temp-plus-rename; no writer truncates or rewrites it in place.
-        unsafe { read_mmap(path)? }.into_module()
-    };
+    let module = read_file(path)?;
     if std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty()) {
         eprintln!(
             "ds artifact load: {} ns {}",
@@ -791,7 +777,7 @@ fn read_verdict_sidecar(artifact: &Path) -> Option<Vec<u8>> {
 /// concurrent writers race to byte-identical content and a reader
 /// never sees a partial file. Windows rename refuses to replace, so a
 /// lost race (or a repair over a corrupt artifact) removes and retries
-/// once; a mapped file that cannot be removed waits for a later run.
+/// once; a file that cannot be removed waits for a later run.
 /// Every failure is silent — the caller's run already succeeded.
 pub(crate) fn write_atomic(artifact: &Path, bytes: &[u8]) {
     let Some(dir) = artifact.parent() else {

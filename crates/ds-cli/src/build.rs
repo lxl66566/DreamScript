@@ -1,6 +1,6 @@
 //! The `ds build` subcommand: compile one .ds source to a dsmod module
 //! (parse, check, lower, write) — the artifact loads through the existing
-//! `ds run <file.dsmod>` path and the cache's mmap read, and its header
+//! `ds run <file.dsmod>` path and the cache's file read, and its header
 //! carries the compile's content identity (the source's hash for a
 //! one-member root, the composed member fold otherwise), which
 //! [`ds_mod::read_checked`] verifies. A source with a `ds.pkg` beside it

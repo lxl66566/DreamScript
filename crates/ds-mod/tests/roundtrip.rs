@@ -6,7 +6,7 @@ use ds_abi::{
 };
 use ds_mod::{
     Constant, Flags, FuncRefKey, Function, FunctionError, Hash128, Module, TargetClass, read,
-    read_checked, read_mmap, write,
+    read_checked, read_file, write,
 };
 
 const SOURCE: &[u8] = b"fn even(n: int) -> Bool {\n  n == 0 || odd(n - 1)\n}\n";
@@ -320,15 +320,14 @@ fn checked_hash_validation_accepts_and_rejects() {
 }
 
 #[test]
-fn mmap_loader_round_trips_from_disk() {
+fn the_file_loader_round_trips_from_disk() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("pipeline.dsmod");
-    std::fs::write(&path, write(&sample_module())).expect("write artifact");
-    // SAFETY: the test wrote the file above and nothing rewrites or
-    // truncates it while the mapping lives.
-    let mapped = unsafe { read_mmap(&path) }.expect("mmap valid module");
-    assert_eq!(mapped.module().name(), "pipeline");
-    assert_eq!(mapped.bytes(), &write(&sample_module())[..]);
+    let bytes = write(&sample_module());
+    std::fs::write(&path, &bytes).expect("write artifact");
+    let module = read_file(&path).expect("the loader reads a valid module");
+    assert_eq!(module.name(), "pipeline");
+    assert_eq!(write(&module), bytes);
 }
 
 /// The reader binds no alignment: every field is assembled from byte arrays,

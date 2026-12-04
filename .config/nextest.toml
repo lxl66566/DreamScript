@@ -1,46 +1,58 @@
-# The workspace gate policy: any test wedging past the slow bound is killed
-# instead of hanging the run. The measured debug ceiling is 30s (the fuzz-exec
-# repetition arm at its 300-program default: 29.585s on the 32-core dev host);
-# the TCO and dispatch-tail stress fixtures run 9-19s, and the rest of the
-# measured suite answers under 8s — the bind and dispatch e2e legs included,
-# whose fixture cdylibs compile in under 0.35s per test measured serially. So
-# the default flags slow at 60s and kills at 120s, and the stress fixtures
-# alone carry the wide bound a loaded machine needs. A kill names a hang (a
-# dead-waiting net or io probe), never a loaded run. A renamed test must move
-# its bound with it: `crates/ds-cli/tests/nextest_profile.rs` reds on a filter
-# name no live test answers.
-#
-# The wide bound's fuzz-exec member buys its edge from the campaign knob: the
-# repetition arm is wall-linear at 98.6ms/program (300 programs in 29.585s)
-# and 101.1ms/program at the 1500-program edge (151.613s), so 102ms/program is
-# the marginal cost on this host. The two-core CI runner class applies the
-# pin-bake budget's 2.5x clock factor: 255ms/program. Spending at most 100s of
-# the 120s slow period gives 100s / 0.255s = 392 programs, so
-# `crates/ds-lower/tests/fuzz_exec_gen.rs` caps `FUZZ_RUNS` at 390 and refuses
-# a larger count; the 240s kill keeps a 140s margin.
+# The workspace gate policy: a test wedging past the slow bound is killed
+# instead of hanging the run. Every bound below carries the arithmetic of the
+# measured or recorded wall and the two-core CI runner class's 2.5x clock factor
+# (the factor the pin-bake budget records), never a round guess. The suite's
+# recorded per-test table tops out at 7.487s (the multithread executor legs),
+# and the heaviest default-profile wall recorded here is the comptime
+# step-budget refusal: recorded at 18.9s (re-measured at 15.367s here), so
+# 18.9s x 2.5 = 47.25s is the class ceiling. The default period is 60s (1.27x
+# above it) and the terminate-after's two periods kill at 120s (2.54x above
+# it), inside the test job's 120-minute budget. A kill names a hang (a
+# dead-waiting net or io probe), never a loaded run. No test rides a nextest
+# retry: the two flaky pins were fixed at their source (a freed fd number a
+# sibling test reclaimed, and a process-global panic flag two worker tests
+# toggled), so the profile sets no retry count. A renamed test must move its
+# bound with it: `crates/ds-cli/tests/nextest_profile.rs` reds on a filter name
+# no live test answers.
 
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+# The wide bound covers the recorded long members: the fuzz-exec repetition arm
+# answers 29.585s at its 300-program default (151.613s at the 1500-program
+# edge, so wall is linear), the TCO and dispatch-tail fixtures 9.1s..16.8s, and
+# the ds-cli comptime runaway 18.5s. The class wall is
+# 29.585s x 2.5 = 74.0s: the period is 120s (1.62x above it) and the 240s kill
+# 3.2x. The period also prices the fuzz member's campaign knob: the arm costs
+# 102ms/program here and 255ms/program on the class, so 100s of the 120s period
+# fits 392 programs, and `crates/ds-lower/tests/fuzz_exec_gen.rs` caps
+# `FUZZ_RUNS` at 390 and refuses a larger count.
 [[profile.default.overrides]]
 filter       = "test(mutual_even_odd_at_ten_million_runs_at_constant_stack) or test(mutual_even_odd_across_two_modules_at_ten_million_runs_at_constant_stack) or test(dispatch_tails_slide_through_the_frame_reuse_transfer) or test(a_cross_module_tail_transfer_runs_a_ten_million_hop_loop_over_a_linked_package) or test(a_runaway_comptime_loop_answers_the_step_budget_at_the_run) or binary(fuzz_exec_gen)"
 slow-timeout = { period = "120s", terminate-after = 2 }
 
-# the pin-bake cell runs nine whole-process Callgrind simulations: measured on a
-# quiet 32-core host, the kernels answer 9.4s..48.7s each (worst: string_temp's
-# claiming path), 218.4s for the serial sum, and the cell packs them one per core
-# (49.5s at nine in flight, 65.8s at four, 112.3s at two). The budget is that
-# worst kernel with a 2.5x margin for the CI runner class's slower, shared clock
-# (120s), and a two-core runner runs the nine kernels two at a time, so five
-# waves: 5 x 120s. A wider runner needs fewer waves (`PIN_BAKE_JOBS` bounds them
-# by hand), and the kill stays the fail-fast backstop.
+# The pin-bake cell runs nine whole-process Callgrind simulations: measured on a
+# quiet 32-core host, the kernels answer 9.4s..48.7s each (worst: the
+# claiming-loads path), 218.4s for the serial sum, and the cell packs them one
+# per core (49.5s at nine in flight, 65.8s at four, 112.3s at two). The
+# per-kernel budget is that worst kernel scaled by the class factor:
+# 48.7s x 2.5 = 121.75s, read as 120s. A two-core runner runs the nine kernels
+# two at a time, so the cell's period is five waves x 120s = 600s, and the kill
+# at 1200s (2 x 600s) stays inside the pin-bake job's 60-minute budget. A wider
+# runner needs fewer waves (`PIN_BAKE_JOBS` bounds them by hand).
 [[profile.default.overrides]]
 filter       = "test(bakes_the_gungraun_pins_against_the_committed_table)"
 slow-timeout = { period = "600s", terminate-after = 2 }
 
-# the miri lane runs whole-process interpreter passes that dwarf the native
-# ceiling: a two-core CI runner needs minutes, not the default slow bound,
-# while the kill stays the fail-fast backstop
+# The miri lane interprets whole passes, and ds-rt's arena stress pins dominate
+# it: measured under the default borrow model on the 32-core host, the three
+# heaviest answer 122.974s, 216.607s, and 286.191s (the deep-recursion pin),
+# with the tree-borrows model answering 114.251s, 172.286s, and 284.967s. The
+# class wall is 286.191s x 2.5 = 715.5s: the period is 720s (the class wall
+# rounded up to a whole minute) and the 1440s kill 2x above that wall, inside the miri
+# job's 60-minute budget. The package filter covers the native runs too, whose
+# slowest recorded test sits far under the default period, so the wide bound
+# only widens a native hang's kill.
 [[profile.default.overrides]]
 filter       = "package(ds-rt)"
-slow-timeout = { period = "300s", terminate-after = 2 }
+slow-timeout = { period = "720s", terminate-after = 2 }

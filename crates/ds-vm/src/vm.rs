@@ -8,7 +8,7 @@
 //! jump table on each word's raw opcode byte, extracting the operand fields
 //! inline per arm; a pre-decoded cache is deliberately rejected on the same
 //! terms: the encoded stream is the authoritative form (the dsmod loader
-//! mmaps it), tier transitions are in-place J-variant rewrites of
+//! copies it), tier transitions are in-place J-variant rewrites of
 //! the encoded words — execution must observe them — and a decode
 //! cache keyed per version would be extra state to invalidate across
 //! hot-reload swaps. Load decode-checks every word once, and

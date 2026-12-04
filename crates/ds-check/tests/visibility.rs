@@ -257,3 +257,26 @@ fn the_collected_tiers_answer_their_slot() {
         );
     }
 }
+
+/// A cross-file private type use answers its tier alone: the resolution
+/// still answered, so the typed walk over the refused use cascades no
+/// second refusal.
+#[test]
+fn a_private_type_use_still_checks() {
+    let mut files = Files::new();
+    let prelude = files.add_source("prelude.ds", "pub tag int\n");
+    let mut asts = vec![parse(&files, prelude).expect("the prelude parses")];
+    for (name, source) in [
+        ("lib.ds", "struct dot { v: int }\n"),
+        ("main.ds", "fn f(d: dot) -> int { d.v }\n"),
+    ] {
+        let file = files.add_source(name, source);
+        asts.push(parse(&files, file).expect("the probe parses"));
+    }
+    let diags = ds_check::type_check(&files, &asts).diags;
+    assert_eq!(
+        diags.iter().map(|diag| diag.code).collect::<Vec<_>>(),
+        [ErrorCode::PrivateUse],
+        "the refused use names no cascade: {diags:?}"
+    );
+}

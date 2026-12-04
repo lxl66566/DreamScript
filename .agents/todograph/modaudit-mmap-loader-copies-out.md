@@ -1,13 +1,14 @@
 ---
 id: modaudit-mmap-loader-copies-out
 description: read_mmap copies the whole module out of the mapping, so the retained MappedModule serves only an unused bytes() accessor
-status: open
+status: done
 priority: 2
 type: task
 tags: [ds-mod, performance]
-assignee: lane-modaudit
+assignee: lane-mmapdel
 created_at: 2026-12-04T07:31:30.71041873Z
-updated_at: 2026-12-04T14:43:18.366978478Z
+updated_at: 2026-12-04T15:44:53.522292745Z
+done_at: 2026-12-04T15:44:53.522292745Z
 ---
 Fresh audit of the mmap path (lane/modaudit), against M7's cold-start requirement.
 
@@ -30,4 +31,10 @@ Measurement (2026-12-04, lane/mmapmeasure): `sh benchmarks/startup.sh load -n 20
 
 Numbers (median, min..p95 over 200 runs): floor 3.980 ms (3.227..4.654), mmap whole run 4.856 (3.989..5.599), read whole run 4.882 (3.975..5.634); artifact-load stage alone mmap 0.181 (0.161..0.254), read 0.212 (0.177..0.285), so the stage is 3.7% of the cold start and it is the only stage either loader owns, with install + execute (whole run minus floor minus the load stage) 0.695 ms under mmap and 0.690 ms under read. Paired per-round differences (mmap minus read): whole run median +0.011 ms (min -1.928, p95 +0.990), load stage median -0.023 ms (min -0.271, p95 +0.062) - the mmap stage is a consistent ~20-30 us cheaper, while the run-level gap is an order of magnitude inside the run spread and unresolvable. Page faults, three `perf stat -e minor-faults,major-faults` probes per arm: mmap 660/659/663 minor, read 661/660/660, major 0 on every probe, so mapping versus copying lands within a page of itself on a warm page cache.
 
-Reading and recommendation: the unsafe file-stability contract, the mapping, and the `munmap` buy about 23 us on the artifact stage (roughly 0.5% of a 4.86 ms cold start) and nothing measurable at run level, because `read` still copies every section out; the ceiling a borrow pass (a) can win is that 0.18 ms stage's copy share, not the run. The evidence therefore favors (b) as the current loader API - safe `fs::read` + `read` is wall-equal to the mmap path within the paired spread, and the mmap-only costs are a contract no current caller can observe - while `read_mmap` stays in place for (a), re-measurable on this same cell through `DS_LOAD_PATH`. The default path is unchanged by this lane; the ruling stays with the author. The switch and the stage trace live in `crates/ds-cli/src/run_cache.rs` (`DS_LOAD_PATH`, load nanoseconds on `DS_RUN_CACHE_DEBUG`), the mode is documented in `benchmarks/README.md`, and the driver is `benchmarks/startup.sh load`.
+Reading and recommendation: the unsafe file-stability contract, the mapping, and the `munmap` buy about 23 us on the artifact stage (roughly 0.5% of a 4.86 ms cold start) and nothing measurable at run level, because `read` still copies every section out; the ceiling a borrow pass (a) can win is that 0.18 ms stage's copy share, not the run. The evidence therefore favors (b) as the current loader API - safe `fs::read` + `read` is wall-equal to the mmap path within the paired spread, and the mmap-only costs are a contract no current caller can observe - while `read_mmap` stays in place for (a), re-measurable on this same cell through `DS_LOAD_PATH`. The default path was unchanged by that lane, which left the ruling with the author. The stage trace is the artifact-load line `DS_RUN_CACHE_DEBUG` prints, the driver is `benchmarks/startup.sh load`, and the mode is documented in `benchmarks/README.md`.
+
+## Ruling (2026-12-04, lane mmapdel)
+
+Option (b), carried by the evidence above: `ds_mod::read_file` - `std::fs::read` plus the validating `read` over the copied bytes - is the one loader API. `read_mmap`, `MappedModule` (and its unused `bytes` accessor), `memmap2` (both manifests and the lock), and the `DS_LOAD_PATH` A/B switch are deleted; `read_artifact` in `crates/ds-cli/src/run_cache.rs` calls `read_file` and keeps printing the stage's wall time under `DS_RUN_CACHE_DEBUG`. Unchanged: the loader's refusal taxonomy (`LoadError::Io` / `LoadError::Format`, pinned by `crates/ds-mod/tests/load.rs`) and every corruption pin, which now run over the copied bytes. Cost accepted: about 23 us on the artifact-load stage (0.181 ms mmap against 0.212 ms read on the 48 KiB root artifact), unresolvable at run level, traded for a loader with no unsafe file-stability contract, no long-lived mapping, and no `munmap`; the single-arm stage measured 0.189 ms (5 runs, same host and cache discipline) after the landing. The load mode of the startup bench now times that one loader, with the floor, the whole run, the stage, and the page-fault bill on rows.
+
+The later borrow pass stays open and no longer needs a map: it would hand the code words out as borrows into the loaded buffer and drop the copy share of that 0.18-0.21 ms stage. The `FrameLayout::new` panic note above is unchanged and remains unreachable inside the codec's slot cap.

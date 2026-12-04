@@ -1,10 +1,10 @@
-//! The mmap load path over on-disk artifacts: fabricated headers,
-//! truncations, appends, and the mapping's lifetime.
+//! The file load path over on-disk artifacts: fabricated headers,
+//! truncations, and appends.
 
 use std::{io, path::Path};
 
 use ds_mod::{
-    FORMAT_VERSION, Hash128, LoadError, MAGIC, Module, ReadError, TargetClass, read_mmap, write,
+    FORMAT_VERSION, Hash128, LoadError, MAGIC, Module, ReadError, TargetClass, read_file, write,
 };
 
 fn fixture() -> Vec<u8> {
@@ -18,12 +18,10 @@ fn fixture() -> Vec<u8> {
 /// Writes `bytes` beside the temp dir and loads them through the loader: the
 /// one entry a run's cache hit takes, so every refusal below is the verdict
 /// that hit answers.
-fn load(dir: &Path, bytes: &[u8]) -> Result<ds_mod::MappedModule, LoadError> {
+fn load(dir: &Path, bytes: &[u8]) -> Result<Module, LoadError> {
     let path = dir.join("artifact.dsmod");
     std::fs::write(&path, bytes).expect("artifact write");
-    // SAFETY: the write above completed and the test holds no writer while
-    // the mapping lives.
-    unsafe { read_mmap(&path) }
+    read_file(&path)
 }
 
 fn format(error: LoadError) -> ReadError {
@@ -72,7 +70,7 @@ fn an_appended_artifact_refuses_at_the_first_trailing_byte() {
 }
 
 /// Every cut answers the reader's typed refusal, never a panic or a
-/// successful load: the mapping is exactly as long as the file it opened.
+/// successful load.
 #[test]
 fn every_truncation_on_disk_refuses_as_format() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -87,16 +85,13 @@ fn every_truncation_on_disk_refuses_as_format() {
     load(dir.path(), &bytes).expect("the whole artifact loads");
 }
 
-/// The parsed module owns every section: a mapping taken over by `into_module`
-/// leaves nothing borrowed, so the artifact may be removed before the module
-/// is used again.
+/// The parsed module owns every section, so the artifact may be removed
+/// before the module is used again.
 #[test]
-fn the_module_outlives_the_mapping() {
+fn the_module_outlives_the_file() {
     let dir = tempfile::tempdir().expect("temp dir");
     let bytes = fixture();
-    let module = load(dir.path(), &bytes)
-        .expect("the artifact loads")
-        .into_module();
+    let module = load(dir.path(), &bytes).expect("the artifact loads");
     std::fs::remove_dir_all(dir.path()).expect("the artifact's directory is removable");
     assert_eq!(write(&module), bytes);
 }
@@ -104,8 +99,7 @@ fn the_module_outlives_the_mapping() {
 #[test]
 fn a_missing_artifact_answers_the_io_class() {
     let dir = tempfile::tempdir().expect("temp dir");
-    // SAFETY: no file exists at the path, so no mapping is created.
-    let error = unsafe { read_mmap(&dir.path().join("absent.dsmod")) }.expect_err("missing");
+    let error = read_file(&dir.path().join("absent.dsmod")).expect_err("missing");
     let LoadError::Io(error) = error else {
         panic!("expected an io error, got {error:?}");
     };
