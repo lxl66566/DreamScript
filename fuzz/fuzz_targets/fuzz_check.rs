@@ -62,6 +62,7 @@ fuzz_target!(|data: &[u8]| {
             // real pipeline output, not just hand-built fixtures.
             for diag in &diags {
                 std::hint::black_box(render::human(diag, &files));
+                std::hint::black_box(render::to_json(diag, &files));
             }
             return;
         },
@@ -70,6 +71,7 @@ fuzz_target!(|data: &[u8]| {
     let (checked, linearity) = check(&files, &[ast]);
     for diag in &checked.diags {
         std::hint::black_box(render::human(diag, &files));
+        std::hint::black_box(render::to_json(diag, &files));
     }
     std::hint::black_box((
         checked.diags.len(),

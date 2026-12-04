@@ -85,6 +85,13 @@ name  = "fuzz_check_gen"
 path  = "fuzz_targets/fuzz_check_gen.rs"
 test  = false
 
+[[bin]]
+bench = false
+doc   = false
+name  = "fuzz_code_words"
+path  = "fuzz_targets/fuzz_code_words.rs"
+test  = false
+
 [dependencies]
 ds-abi        = { path = "../crates/ds-abi" }
 ds-check      = { path = "../crates/ds-check" }
