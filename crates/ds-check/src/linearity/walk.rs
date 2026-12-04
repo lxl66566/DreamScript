@@ -1638,9 +1638,14 @@ impl<'a> Lin<'a> {
     /// nominal head some receiver member names keeps it, and a nominal
     /// head no receiver member names never contains the receiver — the
     /// member candidates the selector served the call with take it
-    /// instead. The same coexistence the type walk decides; this pass
-    /// reads it without the solver, keeping the free reading wherever the
-    /// written head is not a bare nominal (the conservative direction).
+    /// instead. The head reads through the same alias table the solve
+    /// expands, so an alias-resolved head counts by its solved head; a
+    /// written application's concrete arguments must cover the
+    /// receiver's own application arguments, the containment the
+    /// selector solved. The same coexistence the type walk decides;
+    /// this pass reads the same tables without the solver, keeping the
+    /// free reading wherever the written head is not a bare nominal
+    /// (the conservative direction).
     fn free_serves_call(&self, func: DefId, recv: &Expr) -> bool {
         let Some(sig) = self.decls.fns.get(&func) else {
             return true;
@@ -1651,9 +1656,6 @@ impl<'a> Lin<'a> {
         let Some(ds_parse::Type::Path { path, args, .. }) = param.ty.as_ref() else {
             return true;
         };
-        if !args.is_empty() {
-            return true;
-        }
         let [only] = path.segments.as_slice() else {
             return true;
         };
@@ -1664,6 +1666,10 @@ impl<'a> Lin<'a> {
         let Some(val) = self.expr_types.get(&recv.span()) else {
             return true;
         };
+        let Some((head, args)) = self.solved_head(head, args) else {
+            return true;
+        };
+        let mut head_matched = false;
         for atom in self.decls.universe.members(val.ty) {
             let Ok(decl) = self.decls.universe.atom_decl(*atom) else {
                 return true;
@@ -1677,11 +1683,125 @@ impl<'a> Lin<'a> {
                 },
                 _ => decl.name.as_str(),
             };
-            if member_head == head {
+            if member_head != head {
+                continue;
+            }
+            head_matched = true;
+            if args.is_empty() {
+                return true;
+            }
+            let AtomKind::Apply(_, applied) = &decl.kind else {
+                continue;
+            };
+            if self.args_cover(args, applied, sig) {
                 return true;
             }
         }
-        false
+        if head_matched {
+            // The head names a receiver member, but the written
+            // application's concrete arguments cannot cover the
+            // receiver's own application arguments: the application
+            // contains no receiver member, so the selector's solved
+            // containment served the member tier.
+            return false;
+        }
+        // The solved head names no receiver member: re-route only when
+        // it names a declared nominal in the same table the solve
+        // resolves names in. An alias-resolved head whose target never
+        // lands on a nominal, an unknown name, or any other spelling
+        // keeps the free reading.
+        self.package
+            .lookup_type(head)
+            .or_else(|| self.decls.foreign_type(head))
+            .and_then(|def| self.decls.atoms.get(&def))
+            .is_none()
+    }
+
+    /// The written head solved through the alias table: the name itself,
+    /// or a bare alias body's head in its place — a generic alias's
+    /// body substitutes its own parameters (the solve's own work), so
+    /// this pass approximates only the bare bodies and keeps the free
+    /// reading for the rest. The hop bound backs the declaration's
+    /// cyclic-alias refusal.
+    fn solved_head<'src>(
+        &'src self,
+        head: &'src str,
+        args: &'src [ds_parse::Type],
+    ) -> Option<(&'src str, &'src [ds_parse::Type])> {
+        let mut head = head;
+        let mut args = args;
+        for _ in 0..8 {
+            let Some(def) = self.package.lookup_type(head) else {
+                return Some((head, args));
+            };
+            let Some((params, target)) = self.decls.aliases.get(&def) else {
+                return Some((head, args));
+            };
+            if !params.is_empty() {
+                return None;
+            }
+            let ds_parse::Type::Path {
+                path: body,
+                args: body_args,
+                ..
+            } = target
+            else {
+                return None;
+            };
+            let [only] = body.segments.as_slice() else {
+                return None;
+            };
+            head = only.name.as_str();
+            if args.is_empty() {
+                args = body_args.as_slice();
+            }
+        }
+        None
+    }
+
+    /// Whether the written application's arguments cover the receiver's
+    /// own application arguments: an argument naming the callee's own
+    /// generic covers whatever the solve binds it to, and a concrete
+    /// argument must name a head some member of one receiver argument
+    /// carries. A concrete argument this pass cannot name (an alias, an
+    /// unknown spelling, a non-path body) keeps the free reading — the
+    /// conservative direction the head takes.
+    fn args_cover(&self, written: &[ds_parse::Type], applied: &[Ty], sig: &FnSig) -> bool {
+        written.iter().all(|arg| {
+            let ds_parse::Type::Path { path, .. } = arg else {
+                return true;
+            };
+            let [only] = path.segments.as_slice() else {
+                return true;
+            };
+            let name = only.name.as_str();
+            if sig.generics.iter().any(|g| g.name.as_str() == name) {
+                return true;
+            }
+            applied.iter().any(|arg_ty| {
+                self.decls
+                    .universe
+                    .members(*arg_ty)
+                    .iter()
+                    .any(|atom| self.atom_head_is(*atom, name))
+            })
+        })
+    }
+
+    /// Whether one atom's own declared name — or its application
+    /// constructor's — is the given head.
+    fn atom_head_is(&self, atom: TypeId, name: &str) -> bool {
+        let Ok(decl) = self.decls.universe.atom_decl(atom) else {
+            return false;
+        };
+        match &decl.kind {
+            AtomKind::Apply(ctor, _) => self
+                .decls
+                .universe
+                .atom_decl(*ctor)
+                .is_ok_and(|ctor_decl| ctor_decl.name.as_str() == name),
+            _ => decl.name.as_str() == name,
+        }
     }
 
     /// One converged member's arguments walk per its own signature: a

@@ -325,8 +325,9 @@ fn struct_linear(decls: &Decls, def: DefId) -> bool {
 /// rides the value's words, so a consuming hand-off door spends the
 /// claim at exactly that use and a second use of one binding refuses.
 /// A nominal `~Copyable` declaration claims; a tuple claims through a
-/// claiming element; a generic application claims through a linear head
-/// or a claiming argument; the shared-word containers (the value
+/// claiming element; an unmarked declaration claims through a claiming
+/// field; a generic application claims through a linear head or a
+/// claiming argument; the shared-word containers (the value
 /// containers, the channel handle, the cell) borrow their heap object
 /// instead — the container's own drop owns the payload claims, so a
 /// `list[res]` argument stays a borrowing share. A type variable's
@@ -361,14 +362,15 @@ fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
         return true;
     }
     match &decl.kind {
-        // A copyable atom never claims; an unmarked declaration's
-        // field-embedded claims keep the borrowing share (the marker is
-        // the base-word claim).
-        AtomKind::Unit
-        | AtomKind::Reserved
-        | AtomKind::FnSig(..)
-        | AtomKind::Struct(_)
-        | AtomKind::Enum(_) => false,
+        // A copyable atom never claims; an unmarked declaration claims
+        // through its fields (the marker is the base-word claim): the
+        // staging's element walk reads the same fields and spends an
+        // embedded claim at the consuming door, so the word the door
+        // takes is spent exactly when a field carries one. A cyclic
+        // field graph is refused at the declaration; the `seen` walk
+        // above keeps the recursion finite regardless.
+        AtomKind::Unit | AtomKind::Reserved | AtomKind::FnSig(..) | AtomKind::Enum(_) => false,
+        AtomKind::Struct(fields) => fields.iter().any(|f| expr_claims(decls, &f.ty, seen)),
         AtomKind::Tuple(elements) => elements.iter().any(|e| atom_claims(decls, *e, seen)),
         AtomKind::Apply(ctor, args) if shared_word_object(decls, *ctor) => false,
         AtomKind::Apply(ctor, args) => {
@@ -376,6 +378,12 @@ fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
                 .defs_of_atoms
                 .get(ctor)
                 .is_some_and(|def| struct_linear(decls, *def))
+                // the application's solved fields: a generic head's
+                // embedded claiming field claims under any argument,
+                // the same instance rows the staging's field walk reads
+                || decls.apply_structs.get(&atom).is_some_and(|fields| {
+                    fields.iter().any(|f| ty_members_claim(decls, f.ty, seen))
+                })
                 || args.iter().any(|a| {
                     decls
                         .universe
@@ -385,6 +393,29 @@ fn atom_claims(decls: &Decls, atom: TypeId, seen: &mut Vec<TypeId>) -> bool {
                 })
         },
     }
+}
+
+/// [`atom_claims`] over one written field type: an atom its own walk, a
+/// union or tuple element-wise; any other spelling (a trait bound, a
+/// negation, an intersection) claims nothing on its own.
+fn expr_claims(decls: &Decls, expr: &TypeExpr, seen: &mut Vec<TypeId>) -> bool {
+    match expr {
+        TypeExpr::Atom(id) => atom_claims(decls, *id, seen),
+        TypeExpr::Union(left, right) => {
+            expr_claims(decls, left, seen) || expr_claims(decls, right, seen)
+        },
+        TypeExpr::Tuple(elements) => elements.iter().any(|e| expr_claims(decls, e, seen)),
+        _ => false,
+    }
+}
+
+/// [`atom_claims`] over one solved type's members.
+fn ty_members_claim(decls: &Decls, ty: Ty, seen: &mut Vec<TypeId>) -> bool {
+    decls
+        .universe
+        .members(ty)
+        .iter()
+        .any(|atom| atom_claims(decls, *atom, seen))
 }
 
 /// The shared-word heads: one Ref (or scalar) word naming a heap object

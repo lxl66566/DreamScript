@@ -2028,3 +2028,100 @@ fn a_borrowed_window_element_refuses_at_the_store_door() {
     let diag = expect_one(&lin);
     assert_eq!(diag.code.as_str(), "DS3005");
 }
+
+// ---- the solved heads and the embedded claims -----------------------------------
+//
+// The walk re-reads the tier decision the selector solved, without the
+// solver: a written head counts by the alias table's solved head, a
+// concrete-arg application covers only when the receiver's own application
+// args carry its args, and an unmarked struct's field-embedded claim
+// consumes at the store door exactly where the staging spends it. The
+// probes are the review's, red on the landed walk.
+
+const ALIASED: &str = concat!(
+    "pub type Meters = int\n",
+    "pub struct holder {\n",
+    "  a: int\n",
+    "}\n",
+    "impl holder {\n",
+    "  fn weigh (self, move e: elem) -> int { 999 }\n",
+    "}\n",
+    "pub fn weigh (m: Meters, gate: elem) -> int { gate.id }\n",
+);
+
+#[test]
+fn an_alias_resolved_head_keeps_the_free_tier() {
+    // `Meters` solves to int in the same table the selector reads, so the
+    // free `weigh` keeps the dot-call preference over the int receiver;
+    // the same-named member over `holder` never serves the call, and its
+    // `move` payload is no one's move.
+    let source = format!(
+        "{DOORS}{ALIASED}fn go() -> int {{\n  const m: Meters = 5\n  const e = elem {{ id: 1 \
+         }}\n  m.weigh(e)\n  drop_elem(e.id)\n  0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
+}
+
+const COEXIST: &str = concat!(
+    "pub struct plain {\n",
+    "  id: int\n",
+    "}\n",
+    "pub struct other: ~Copyable {\n",
+    "  id: int\n",
+    "  deinit { drop_other(self.id) }\n",
+    "}\n",
+    "pub extern fn drop_other (id: int) -> ()\n",
+    "pub struct pair[t] {\n",
+    "  v: t\n",
+    "}\n",
+    "impl[t] pair[t] {\n",
+    "  fn grab (self, g: t) -> int { 0 }\n",
+    "}\n",
+    "pub fn grab (p: pair[plain], move e: other) -> int { 0 }\n",
+);
+
+#[test]
+fn a_concrete_arg_application_leaves_the_free_tier() {
+    // `pair[plain]` contains no `pair[other]`: the selector serves the
+    // member `grab`, whose `g: t` parameter stays the receiver's own
+    // window — the free grab's `move e` payload is no one's move.
+    let source = format!(
+        "{DOORS}{COEXIST}fn go() -> int {{\n  const p: pair[other] = pair {{ v: other {{ id: 2 }} \
+         }}\n  const r = other {{ id: 3 }}\n  p.grab(r)\n  drop_other(r.id)\n  0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
+}
+
+#[test]
+fn an_unmarked_structs_embedded_claim_spends_at_the_push_door() {
+    // The staging collects the claim through the unmarked `wrap` (the
+    // element walk reads the fields), so the store door spends it at the
+    // first push and the second store reads the dead binding.
+    let source = format!(
+        "{DOORS}pub struct wrap {{\n  e: elem\n}}\nfn go() -> int {{\n  const w = wrap {{ e: elem \
+         {{ id: 1 }} }}\n  var xs: list[wrap] = list {{ head: 0 }}\n  xs.push(w)\n  xs.push(w)\n  \
+         0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `w` is no longer usable");
+}
+
+#[test]
+fn an_unmarked_struct_without_claims_keeps_its_window() {
+    // No embedded claim, no door spending: one binding stores twice and
+    // the container's own drop owns nothing.
+    let source = format!(
+        "{DOORS}pub struct plain_wrap {{\n  n: int\n}}\nfn go() -> int {{\n  const w = plain_wrap \
+         {{ n: 1 }}\n  var xs: list[plain_wrap] = list {{ head: 0 }}\n  xs.push(w)\n  \
+         xs.push(w)\n  0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
+}
