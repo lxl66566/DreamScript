@@ -286,11 +286,11 @@ impl Store {
     }
 
     /// The temp-plus-rename write both installs share: the bytes land in
-    /// a temp file beside the target and rename over it, so a reader
-    /// never sees a partial install and an interrupted install leaves no
-    /// file under the identity. Windows rename refuses to replace, so a
-    /// lost race (or a repair over corrupt bytes) removes the target and
-    /// retries once.
+    /// a temp file inside the target's own directory and rename over it,
+    /// so a reader never sees a partial install and an interrupted
+    /// install leaves no file under the identity. The rename replaces an
+    /// existing target, so a lost race and a repair over disagreeing
+    /// bytes both land the identical bytes.
     fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
         std::fs::create_dir_all(dir).map_err(|source| StoreError::Io {
             path: dir.to_owned(),
@@ -301,19 +301,9 @@ impl Store {
             tempfile::NamedTempFile::new_in(dir).map_err(|source| io(dir.to_owned(), source))?;
         temp.write_all(bytes)
             .map_err(|source| io(temp.path().to_owned(), source))?;
-        // temp-plus-rename in the target's own directory: concurrent
-        // writers race to byte-identical content and a reader never sees
-        // a partial file
-        if let Err(persist) = temp.persist(path) {
-            if persist.error.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(io(path.to_owned(), persist.error));
-            }
-            let temp = persist.file;
-            std::fs::remove_file(path).map_err(|source| io(path.to_owned(), source))?;
-            temp.persist(path)
-                .map_err(|persist| io(path.to_owned(), persist.error))?;
-        }
-        Ok(())
+        temp.persist(path)
+            .map(|_| ())
+            .map_err(|persist| io(path.to_owned(), persist.error))
     }
 
     /// Whether the file under `path` holds exactly `identity`: a cheap

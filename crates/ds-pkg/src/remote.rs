@@ -22,7 +22,7 @@ use tempfile::TempDir;
 
 use crate::{
     provider::Remote,
-    registry::{ArtifactFetch, Registry},
+    registry::{ArtifactFetch, INDEX_SEGMENT, Registry, checked_name},
     version::Version,
 };
 
@@ -51,18 +51,30 @@ impl GitRegistry {
 
     /// One fetch-hook demand: the snapshot clone serves the local
     /// index's fetch unchanged, so every verification and taxonomy the
-    /// index enforces holds over the remote's bytes too. A clone the
-    /// system git cannot land — the remote unreachable, the repository
-    /// missing, no git binary on the machine, a credential demand no
-    /// one can answer, a remote that answers nothing inside the
-    /// budget — refuses hard with git's own words, never a taxonomy
+    /// index enforces holds over the remote's bytes too. A name outside
+    /// the package name grammar refuses before the clone runs, the
+    /// grammar being local, and a clone carrying no index segment
+    /// refuses naming the remote rather than its temp snapshot. A clone
+    /// the system git cannot land — the remote unreachable, the
+    /// repository missing, no git binary on the machine, a credential
+    /// demand no one can answer, a remote that answers nothing inside
+    /// the budget — refuses hard with git's own words, never a taxonomy
     /// answer.
     #[must_use]
     pub fn fetch(&self, name: &str, version: &Version) -> Remote {
+        if let Err(reason) = checked_name(name) {
+            return Remote::Refused(reason);
+        }
         let snapshot = match self.ensure_snapshot() {
             Ok(snapshot) => snapshot,
             Err(message) => return Remote::Refused(message),
         };
+        if !snapshot.join(INDEX_SEGMENT).is_dir() {
+            return Remote::Refused(format!(
+                "the registry at `{}` carries no `{INDEX_SEGMENT}` segment",
+                self.url
+            ));
+        }
         Registry::open(&snapshot).fetch(name, version)
     }
 

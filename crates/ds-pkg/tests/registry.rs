@@ -615,3 +615,56 @@ fn artifacts_serve_by_content_hash_under_the_artifact_segment() {
     };
     assert!(message.contains("blake3:"), "{message}");
 }
+
+/// A root that is not a registry refuses at both doors, while an
+/// artifact-only root is one: the index segment is what makes a root a
+/// registry's offering, the artifact segment what makes its storage. A
+/// malformed demand name refuses ahead of both, the grammar being local.
+#[test]
+fn a_root_that_is_not_a_registry_refuses_at_both_doors() {
+    let scratch = tempfile::tempdir().expect("temp scratch root");
+    let version = Version::new(1, 0, 0);
+    // a directory carrying no index segment: every name would read as
+    // unknown, so the door refuses the root itself
+    let bare = scratch.path().join("uploads");
+    std::fs::create_dir_all(&bare).expect("the bare root creates");
+    let registry = Registry::open(&bare);
+    let Remote::Refused(message) = registry.fetch("lib", &version) else {
+        panic!("a root without an index segment refuses");
+    };
+    assert!(message.contains("index"), "{message}");
+    assert!(
+        message.contains("uploads"),
+        "the refusal names the root: {message}"
+    );
+    // a root that is not a directory refuses its artifact storage too,
+    // rather than answering the absent taxonomy
+    let missing = scratch.path().join("no-such-registry");
+    let registry = Registry::open(&missing);
+    assert!(matches!(
+        registry.fetch_artifact(Hash128::new([3; 16])),
+        ArtifactFetch::Refused(message) if message.contains("not a readable directory")
+    ));
+    // the artifact-only root stays a registry: its storage answers,
+    // while a name demand refuses the rows the root never carried
+    let artifact_only = scratch.path().join("artifact-only");
+    std::fs::create_dir_all(artifact_only.join("artifact")).expect("the artifact segment creates");
+    let registry = Registry::open(&artifact_only);
+    assert!(matches!(
+        registry.fetch_artifact(Hash128::new([3; 16])),
+        ArtifactFetch::Absent
+    ));
+    let Remote::Refused(message) = registry.fetch("lib", &version) else {
+        panic!("a root without an index segment refuses its name demands");
+    };
+    assert!(message.contains("carries no"), "{message}");
+    assert!(
+        message.contains("artifact-only"),
+        "the refusal names the root: {message}"
+    );
+    // a malformed name outranks the root: the grammar check needs no read
+    let Remote::Refused(message) = registry.fetch("../escape", &version) else {
+        panic!("a malformed name refuses ahead of the root");
+    };
+    assert!(message.contains("package name grammar"), "{message}");
+}

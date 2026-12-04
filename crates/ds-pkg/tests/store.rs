@@ -4,6 +4,8 @@
 //! the file, a refetch repairs disagreeing bytes, and the store's rows
 //! self-describe while drifted files serve nothing.
 
+use std::path::Path;
+
 use ds_diag::FileId;
 use ds_mod::Hash128;
 use ds_pkg::{
@@ -25,10 +27,10 @@ fn package_of(name: &str, version: &str, source: &str) -> Package {
     .expect("fixture package builds")
 }
 
-/// Every file name directly below the store's directory, lossily.
-fn entries(store: &Store) -> Vec<String> {
-    std::fs::read_dir(store.dir())
-        .expect("the store directory exists")
+/// Every file name directly below `dir`, lossily.
+fn entries_in(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .expect("the directory exists")
         .map(|entry| {
             entry
                 .expect("the directory lists")
@@ -37,6 +39,11 @@ fn entries(store: &Store) -> Vec<String> {
                 .into_owned()
         })
         .collect()
+}
+
+/// Every file name directly below the store's directory, lossily.
+fn entries(store: &Store) -> Vec<String> {
+    entries_in(store.dir())
 }
 
 #[test]
@@ -207,6 +214,36 @@ fn an_artifact_installs_content_addressed_under_its_own_segment() {
         ds_pkg::artifact_content_hash(&bundle),
         bundle_content_hash(&bundle)
     );
+}
+
+#[test]
+fn parallel_installers_of_one_artifact_converge_on_one_file() {
+    let root = tempfile::tempdir().expect("temp root");
+    let store = Store::open(root.path());
+    let (bytes, identity) = artifact_of(b"shared library bytes");
+    store
+        .install_artifact(identity, &bytes)
+        .expect("the first install lands");
+    // drifted bytes under the identity: every writer below lands as a
+    // repair, so the write path's replace carries the race
+    let file = store.artifact_path(identity);
+    std::fs::write(&file, b"drifted").expect("the drift lands");
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let store = &store;
+            let bytes = bytes.as_slice();
+            scope.spawn(move || {
+                store
+                    .install_artifact(identity, bytes)
+                    .expect("every writer lands");
+            });
+        }
+    });
+    // exactly the one content-addressed file stands and it serves
+    assert_eq!(entries_in(&store.artifact_dir()), [format!(
+        "{identity}.lib"
+    )]);
+    assert_eq!(store.load_artifact(identity).unwrap(), Some(bytes));
 }
 
 #[test]

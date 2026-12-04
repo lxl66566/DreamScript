@@ -11,8 +11,8 @@ use std::{fmt::Write as _, path::Path, process::Command};
 use ds_diag::FileId;
 use ds_mod::Hash128;
 use ds_pkg::{
-    Demand, Fetched, GitRegistry, INDEX_SEGMENT, Manifest, Package, RegistryClient, Remote,
-    Resolved, Store, StoreProvider, Version, resolve,
+    ArtifactFetch, Demand, Fetched, GitRegistry, INDEX_SEGMENT, Manifest, Package, RegistryClient,
+    Remote, Resolved, Store, StoreProvider, Version, resolve,
 };
 
 /// Whether the system git serves this suite: the fixtures build
@@ -112,9 +112,33 @@ fn registry(entries: &[(&str, &Package)]) -> (tempfile::TempDir, String) {
         )
         .expect("the bundle writes");
     }
-    git(&tree, &["init", "--quiet"]);
-    git(&tree, &["add", INDEX_SEGMENT, "pkg"]);
-    git(&tree, &[
+    let url = publish(work.path(), &tree);
+    (work, url)
+}
+
+/// One bare repository over an arbitrary file set: the files land in a
+/// work tree, one commit, and a bare clone answering the `file://` URL
+/// the client clones. The file set is what a registry's segments are, so
+/// a caller spells the artifact-only shape and the not-a-registry shape
+/// with the same helper.
+fn repository(files: &[(&str, &[u8])]) -> (tempfile::TempDir, String) {
+    let work = tempfile::tempdir().expect("temp scratch root");
+    let tree = work.path().join("tree");
+    for (path, bytes) in files {
+        let file = tree.join(path);
+        std::fs::create_dir_all(file.parent().expect("the fixture file has a parent"))
+            .expect("the fixture parent creates");
+        std::fs::write(&file, bytes).expect("the fixture file writes");
+    }
+    let url = publish(work.path(), &tree);
+    (work, url)
+}
+
+/// Commits `tree` and answers the `file://` URL of its bare clone.
+fn publish(work: &Path, tree: &Path) -> String {
+    git(tree, &["init", "--quiet"]);
+    git(tree, &["add", "."]);
+    git(tree, &[
         "-c",
         "user.name=ds",
         "-c",
@@ -124,12 +148,12 @@ fn registry(entries: &[(&str, &Package)]) -> (tempfile::TempDir, String) {
         "--message",
         "registry",
     ]);
-    let bare = work.path().join("registry.git");
+    let bare = work.join("registry.git");
     let output = Command::new("git")
         .arg("clone")
         .arg("--quiet")
         .arg("--bare")
-        .arg(&tree)
+        .arg(tree)
         .arg(&bare)
         .output()
         .expect("the bare clone runs");
@@ -138,7 +162,7 @@ fn registry(entries: &[(&str, &Package)]) -> (tempfile::TempDir, String) {
         "the bare clone failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    (work, file_url(&bare))
+    file_url(&bare)
 }
 
 /// Resolves one root over a cold store with the git registry filling
@@ -320,4 +344,112 @@ fn the_env_spelling_picks_the_client() {
         RegistryClient::parse("Z:/ds-registry"),
         RegistryClient::Index(_)
     ));
+}
+
+/// The artifact storage serves over the git remote by content hash: the
+/// snapshot clone answers the library's bytes under its identity, an
+/// unknown identity answers absent, and bytes sitting under a foreign
+/// identity refuse hard — the bundle door's verifying read, its root
+/// refusing nothing, over the artifact segment.
+#[test]
+fn the_artifact_storage_serves_over_the_git_remote() {
+    if !git_present() {
+        eprintln!("skipping: the system git is absent");
+        return;
+    }
+    let bytes = b"library bytes".to_vec();
+    let identity = ds_pkg::artifact_content_hash(&bytes);
+    // one file under its own identity, one library's bytes under a
+    // foreign identity's name
+    let foreign = Hash128::new([0x44; 16]);
+    let (work, url) = repository(&[
+        (&format!("artifact/{identity}.lib"), &bytes),
+        (&format!("artifact/{foreign}.lib"), &bytes),
+    ]);
+    let remote = GitRegistry::open(&url);
+    assert_eq!(
+        remote.fetch_artifact(identity),
+        ArtifactFetch::Found(bytes.clone()),
+        "the verified bytes answer the demand"
+    );
+    assert!(
+        matches!(
+            remote.fetch_artifact(Hash128::new([7; 16])),
+            ArtifactFetch::Absent
+        ),
+        "an identity nothing sits under is absent"
+    );
+    let ArtifactFetch::Refused(message) = remote.fetch_artifact(foreign) else {
+        panic!("bytes under a foreign identity refuse hard");
+    };
+    assert!(
+        message.contains(&format!("blake3:{identity}")),
+        "the refusal names the bytes' own hash: {message}"
+    );
+    // the same clone served every demand above, and it is a registry
+    // only for its storage: a name demand refuses the index segment it
+    // never carried
+    let Remote::Refused(message) = remote.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("an artifact-only repository refuses its name demands");
+    };
+    assert!(message.contains("carries no"), "{message}");
+    drop(work);
+}
+
+/// A remote that clones cleanly but carries no index segment is not a
+/// registry: a name demand refuses the root instead of reporting every
+/// name unknown, while its storage answers the absent taxonomy an empty
+/// artifact segment honestly is.
+#[test]
+fn a_cloneable_repository_that_is_not_a_registry_refuses_the_root() {
+    if !git_present() {
+        eprintln!("skipping: the system git is absent");
+        return;
+    }
+    let (work, url) = repository(&[("README.md", b"not a registry")]);
+    let remote = GitRegistry::open(&url);
+    let Remote::Refused(message) = remote.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("a repository without an index segment refuses");
+    };
+    assert!(message.contains("carries no"), "{message}");
+    assert!(
+        message.contains(&url),
+        "the refusal names the remote it cloned: {message}"
+    );
+    assert!(matches!(
+        remote.fetch_artifact(Hash128::new([7; 16])),
+        ArtifactFetch::Absent
+    ));
+    drop(work);
+}
+
+/// A demand name outside the package grammar refuses at the git door
+/// before the client clones: the malformed spelling is local, so the
+/// remote is never reached — a valid name against the same absent
+/// remote still pays the clone and refuses in git's own words.
+#[test]
+fn a_malformed_name_refuses_before_the_clone() {
+    if !git_present() {
+        eprintln!("skipping: the system git is absent");
+        return;
+    }
+    let work = tempfile::tempdir().expect("temp root");
+    let url = file_url(&work.path().join("no-such-registry.git"));
+    let remote = GitRegistry::open(&url);
+    let Remote::Refused(message) = remote.fetch("../escape", &Version::new(1, 0, 0)) else {
+        panic!("a traversal-shaped name refuses hard");
+    };
+    assert!(message.contains("package name grammar"), "{message}");
+    assert!(
+        !message.contains("cloning"),
+        "the malformed demand never reaches the remote: {message}"
+    );
+    let Remote::Refused(message) = remote.fetch("lib", &Version::new(1, 0, 0)) else {
+        panic!("a valid name against an absent remote refuses");
+    };
+    assert!(
+        message.contains("cloning the registry snapshot"),
+        "{message}"
+    );
+    drop(work);
 }

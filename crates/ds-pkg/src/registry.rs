@@ -88,6 +88,19 @@ impl RegistryClient {
     }
 }
 
+/// One demand name's grammar refusal: the row path joins the name below
+/// the index segment, so a name outside the grammar never reaches a
+/// filesystem join, and the git door answers the same refusal before it
+/// clones.
+pub(crate) fn checked_name(name: &str) -> Result<(), String> {
+    if valid_name(name) {
+        return Ok(());
+    }
+    Err(format!(
+        "the demanded name `{name}` sits outside the package name grammar"
+    ))
+}
+
 /// A registry's answer for one artifact identity demand: libraries are
 /// content-addressed, so the hash is the whole demand — found bytes,
 /// an absent identity, or a hard refusal naming what failed.
@@ -136,11 +149,7 @@ impl Registry {
     /// grammar (empty or `.` segments, separators, anything but
     /// lowercase ASCII letters, digits, `_`, and `-`).
     pub fn row_path(&self, name: &str) -> Result<PathBuf, String> {
-        if !valid_name(name) {
-            return Err(format!(
-                "the demanded name `{name}` sits outside the package name grammar"
-            ));
-        }
+        checked_name(name)?;
         Ok(self.root.join(INDEX_SEGMENT).join(name))
     }
 
@@ -162,9 +171,17 @@ impl Registry {
     /// One native-artifact demand: the storage serves the bytes under
     /// the demanded identity and the bytes must recompute to it — the
     /// store's own discipline, so the registry cannot serve content
-    /// under an identity its own bytes refute.
+    /// under an identity its own bytes refute. An unreadable root
+    /// refuses hard; a root without the artifact segment is a registry
+    /// whose storage holds nothing, so the identity is absent.
     #[must_use]
     pub fn fetch_artifact(&self, hash: Hash128) -> ArtifactFetch {
+        if !self.root.is_dir() {
+            return ArtifactFetch::Refused(format!(
+                "the registry index at {} is not a readable directory",
+                self.root.display()
+            ));
+        }
         let path = self.artifact_path(hash);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -194,19 +211,27 @@ impl Registry {
     /// recompute to the row's identity — a mismatch refusing hard with
     /// both hashes named — and the verified bytes must decode as the
     /// bundle they claim. A name outside the package name grammar
-    /// refuses hard before the row file is ever read.
+    /// refuses hard before the row file is ever read, and a root that
+    /// carries no [`INDEX_SEGMENT`] is not a registry at all: it refuses
+    /// instead of reporting every name unknown.
     #[must_use]
     pub fn fetch(&self, name: &str, version: &Version) -> Remote {
+        let row = match self.row_path(name) {
+            Ok(row) => row,
+            Err(reason) => return Remote::Refused(reason),
+        };
         if !self.root.is_dir() {
             return Remote::Refused(format!(
                 "the registry index at {} is not a readable directory",
                 self.root.display()
             ));
         }
-        let row = match self.row_path(name) {
-            Ok(row) => row,
-            Err(reason) => return Remote::Refused(reason),
-        };
+        if !self.root.join(INDEX_SEGMENT).is_dir() {
+            return Remote::Refused(format!(
+                "the registry index at {} carries no `{INDEX_SEGMENT}` segment",
+                self.root.display()
+            ));
+        }
         let text = match fs::read_to_string(&row) {
             Ok(text) => text,
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
