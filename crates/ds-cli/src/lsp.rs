@@ -194,13 +194,11 @@ fn dep_surface(keys: &crate::package::GraphKeys, link: &str) -> Option<ds_lsp::L
     let identity = *keys.identities.get(link)?;
     // a dep member compiles package-shaped (never a script session), so
     // the fold keys the package reading
-    let cache = crate::run_cache::RunCache::discover_linked(
-        true,
-        false,
-        &keys.identities,
-        &keys.artifact_pins,
-        false,
-    );
+    let cache = crate::run_cache::RunCache::discover_linked(true, &crate::run_cache::CacheKeys {
+        identities: &keys.identities,
+        artifacts: &keys.artifact_pins,
+        ambient: crate::run_cache::AmbientMode::Package,
+    });
     let artifact = cache.dep_dsi_path(link, identity)?;
     let bytes = std::fs::read(&artifact).ok()?;
     let decoded = ds_dsi::decode_prefix(&bytes, identity).ok()?;

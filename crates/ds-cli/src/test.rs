@@ -34,7 +34,10 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::Args;
 
-use crate::{package, run, run_cache::RunCache};
+use crate::{
+    package, run,
+    run_cache::{AmbientMode, CacheKeys, RunCache},
+};
 
 /// The per-test budget, the house nextest slow bound: one wedged test
 /// dies named instead of hanging the whole run behind it.
@@ -262,7 +265,11 @@ fn run_one(root: &Path, file: &Path, no_cache: bool) -> Result<ExitCode> {
         None => package::implicit_std_graph(),
     };
     let pins = graph.artifact_pins();
-    let cache = RunCache::discover_linked(!no_cache, false, graph.identities(), &pins, true);
+    let cache = RunCache::discover_linked(!no_cache, &CacheKeys {
+        identities: graph.identities(),
+        artifacts: &pins,
+        ambient: AmbientMode::Session,
+    });
     let members = package::test_members(root, file)?;
     if let Some((module, sidecar)) = cache.lookup_root(file, &members) {
         let verdicts = crate::verdict::decode(&sidecar, module.tags()).unwrap_or_default();

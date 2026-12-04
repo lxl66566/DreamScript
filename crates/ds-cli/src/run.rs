@@ -38,7 +38,7 @@ use ds_vm::{
 
 use crate::{
     ambient_dsmod, package,
-    run_cache::RunCache,
+    run_cache::{AmbientMode, CacheKeys, RunCache},
     scheduler::SchedulerArgs,
     shutdown::ShutdownWatch,
     source,
@@ -433,13 +433,12 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
 /// serves a new resolution.
 fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<PreparedRun> {
     let pins = graph.artifact_pins();
-    let cache = RunCache::discover_linked(
-        !args.no_cache,
-        args.no_ambient,
-        graph.identities(),
-        &pins,
-        script,
-    );
+    let keys = CacheKeys {
+        identities: graph.identities(),
+        artifacts: &pins,
+        ambient: AmbientMode::of(args.no_ambient, script),
+    };
+    let cache = RunCache::discover_linked(!args.no_cache, &keys);
     // the root's members enter the cache key the way the graph's dep
     // identities do: a manifest root composes every member of its
     // namespace, and the composed fold re-keys on a sibling edit
@@ -451,13 +450,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     // the same dep identities, artifact pins, and ambient shape key the
     // prefix tier: a prefix linked against a dep's old content never
     // serves a new resolution
-    let prefix = crate::dsi_cache::PrefixCache::discover_linked(
-        !args.no_cache,
-        args.no_ambient,
-        graph.identities(),
-        &pins,
-        script,
-    );
+    let prefix = crate::dsi_cache::PrefixCache::discover_linked(!args.no_cache, &keys);
     let compiled = package::compile_root(
         &args.file,
         &members,

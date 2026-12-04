@@ -15,7 +15,11 @@ use anyhow::{Context, Result};
 use clap::Args;
 use ds_mod::{Hash128, Module};
 
-use crate::{package, run_cache::RunCache, source};
+use crate::{
+    package,
+    run_cache::{AmbientMode, CacheKeys, RunCache},
+    source,
+};
 
 /// The `ds build` surface: one source file, one output module.
 #[derive(Debug, Args)]
@@ -82,13 +86,11 @@ fn build_root(
     script: bool,
 ) -> Result<source::CompiledSource> {
     let pins = graph.artifact_pins();
-    let linked = crate::dsi_cache::PrefixCache::discover_linked(
-        true,
-        no_ambient,
-        graph.identities(),
-        &pins,
-        script,
-    );
+    let linked = crate::dsi_cache::PrefixCache::discover_linked(true, &CacheKeys {
+        identities: graph.identities(),
+        artifacts: &pins,
+        ambient: AmbientMode::of(no_ambient, script),
+    });
     package::compile_root(
         file,
         &package::root_members(file)?,
@@ -108,7 +110,11 @@ fn build_root(
 /// artifacts would be dead files.
 fn fill_shared_dep_tier(graph: &package::Graph, no_ambient: bool) {
     let pins = graph.artifact_pins();
-    let cache = RunCache::discover_linked(true, no_ambient, graph.identities(), &pins, false);
+    let cache = RunCache::discover_linked(true, &CacheKeys {
+        identities: graph.identities(),
+        artifacts: &pins,
+        ambient: if no_ambient { AmbientMode::NoAmbient } else { AmbientMode::Package },
+    });
     for (name, identity, module) in graph.linked_modules() {
         cache.store_shared_dep(&name, identity, &module);
     }

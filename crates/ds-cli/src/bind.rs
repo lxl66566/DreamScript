@@ -20,13 +20,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use ds_pkg::{ArtifactBound, Store};
 
-/// The `ds bind` surface: one package-shaped target, optionally one
+/// The `ds bind` surface: one package-shaped root, optionally one
 /// named artifact of it.
 #[derive(Debug, Args)]
 pub struct BindArgs {
     /// Path of a .ds source with a ds.pkg beside it, or of the package
     /// root holding the ds.pkg
-    target: PathBuf,
+    root: PathBuf,
     /// Bind only the named `[artifacts]` entry (default: every artifact
     /// row the graph resolves for the host)
     #[arg(long)]
@@ -40,22 +40,22 @@ pub struct BindArgs {
     target_triple: Option<String>,
 }
 
-/// Binds the target's installed artifact libraries and reports each
+/// Binds the root's installed artifact libraries and reports each
 /// one's exported C symbols.
 ///
 /// # Errors
 ///
-/// No package beside the target, every resolution and install refusal
+/// No package beside the root, every resolution and install refusal
 /// the run path reports, an artifact the manifest does not name, a
 /// library the host loader refuses, and bytes whose export tables do
 /// not read.
 pub fn bind(args: &BindArgs) -> Result<()> {
     crate::package::apply_target_override(args.target_triple.as_deref());
-    let entry = entry_of(&args.target)?;
+    let entry = entry_of(&args.root)?;
     let Some(graph) = crate::package::open(&entry, false)? else {
         bail!(
             "{} declares no package: no ds.pkg sits beside it, so nothing declares an artifact",
-            args.target.display()
+            args.root.display()
         );
     };
     // the same store the install wrote into: the run path's open already
@@ -70,7 +70,7 @@ pub fn bind(args: &BindArgs) -> Result<()> {
             bail!(
                 "the resolved graph of {} declares no [artifacts] entry: no native library is \
                  pinned",
-                args.target.display()
+                args.root.display()
             );
         }
         for (name, model) in graph.all_artifacts() {
@@ -88,7 +88,7 @@ pub fn bind(args: &BindArgs) -> Result<()> {
     if artifacts.is_empty() {
         bail!(
             "the resolved graph of {} declares no [artifacts] entry: no native library is pinned",
-            args.target.display()
+            args.root.display()
         );
     }
     let selected = select(artifacts, args.artifact.as_deref())?;
@@ -98,26 +98,26 @@ pub fn bind(args: &BindArgs) -> Result<()> {
     Ok(())
 }
 
-/// The entry path whose parent holds the manifest: a file target stands
-/// as itself (the run/build rule); a directory target names the package
+/// The entry path whose parent holds the manifest: a file root stands
+/// as itself (the run/build rule); a directory root names the package
 /// root, the manifest inside it serving the same discovery.
 ///
 /// # Errors
 ///
-/// A missing target, and a directory holding no ds.pkg.
-fn entry_of(target: &Path) -> Result<PathBuf> {
-    anyhow::ensure!(target.exists(), "{} does not exist", target.display());
-    if target.is_dir() {
+/// A missing root, and a directory holding no ds.pkg.
+fn entry_of(root: &Path) -> Result<PathBuf> {
+    anyhow::ensure!(root.exists(), "{} does not exist", root.display());
+    if root.is_dir() {
         anyhow::ensure!(
-            target.join(crate::package::MANIFEST_FILE).is_file(),
+            root.join(crate::package::MANIFEST_FILE).is_file(),
             "{} holds no ds.pkg",
-            target.display()
+            root.display()
         );
         // the parent rule reads the manifest beside a file: any child
         // path of the root serves, and nothing reads the child itself
-        return Ok(target.join("_.ds"));
+        return Ok(root.join("_.ds"));
     }
-    Ok(target.to_path_buf())
+    Ok(root.to_path_buf())
 }
 
 /// The artifacts this bind reports: the whole graph's, or the one the

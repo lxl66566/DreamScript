@@ -24,6 +24,8 @@ use ds_diag::FileId;
 use ds_dsi::{ServedPrefix, artifact_bytes, decode_dsi};
 use ds_mod::Hash128;
 
+use crate::run_cache::{AmbientMode, CacheKeys};
+
 /// Set to any non-empty value for one lookup-decision line per run on
 /// stderr: `hit`, `miss`, or `off`.
 const DEBUG_ENV: &str = "DS_PREFIX_CACHE_DEBUG";
@@ -52,46 +54,32 @@ impl PrefixCache {
     /// Resolves the cache for one plain-script compile: no dep identity
     /// beyond the ambient, so the key folds the empty dep list.
     pub(crate) fn discover(enabled: bool, no_ambient: bool) -> Self {
-        Self::discover_linked(
-            enabled,
-            no_ambient,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            true,
-        )
+        let empty = BTreeMap::new();
+        Self::discover_linked(enabled, &CacheKeys {
+            identities: &empty,
+            artifacts: &empty,
+            ambient: AmbientMode::of(no_ambient, true),
+        })
     }
 
     /// Resolves the cache for one package-root compile. `enabled` is
-    /// the shared `--no-cache` off switch; `no_ambient` picks the
-    /// ambient identity the key folds — a compile without the ambient
-    /// composes its prefix over the no-ambient registration alone (the
-    /// user members by themselves, no host provision), so the key
-    /// folds a zero marker in the ambient's place and never agrees
-    /// with an ambient-shaped fold; `script` follows the session rule
-    /// the compile's ambient registration picks (an entry script session
-    /// composes the @std bodied members back even over a std-declaring
-    /// graph); `identities` are
-    /// the resolved graph's dep content identities, which the source
-    /// text alone does not determine — a linked package's surface feeds
-    /// the front end, so the key folds them and a dep whose resolved
-    /// content changed is another key; `artifacts` are the resolved
-    /// graph's native-artifact pins, which move the key the same way a
-    /// moved dep identity does.
-    #[allow(clippy::fn_params_excessive_bools)]
-    pub(crate) fn discover_linked(
-        enabled: bool,
-        no_ambient: bool,
-        identities: &BTreeMap<String, Hash128>,
-        artifacts: &BTreeMap<String, Hash128>,
-        script: bool,
-    ) -> Self {
+    /// the shared `--no-cache` off switch; `keys` are the linked
+    /// lookup's key inputs (see [`CacheKeys`]): the resolved graph's
+    /// dep content identities, which the source text alone does not
+    /// determine — a linked package's surface feeds the front end, so
+    /// the key folds them and a dep whose resolved content changed is
+    /// another key; the resolved graph's native-artifact pins, which
+    /// move the key the same way a moved dep identity does; and the
+    /// ambient composition the compile's ambient registration picks —
+    /// a compile without the ambient composes its prefix over the
+    /// no-ambient registration alone (the user members by themselves,
+    /// no host provision), so the key folds a zero marker in the
+    /// ambient's place and never agrees with an ambient-shaped fold.
+    pub(crate) fn discover_linked(enabled: bool, keys: &CacheKeys) -> Self {
         Self::discover_at_linked(
             enabled,
-            no_ambient,
             enabled.then(ds_pkg::store::cache_root).flatten(),
-            identities,
-            artifacts,
-            script,
+            keys,
         )
     }
 
@@ -101,34 +89,28 @@ impl PrefixCache {
     /// [`Self::discover_linked`](Self::discover_linked).
     #[cfg(test)]
     pub(crate) fn discover_at(enabled: bool, no_ambient: bool, root: Option<PathBuf>) -> Self {
-        Self::discover_at_linked(
-            enabled,
-            no_ambient,
-            root,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            true,
-        )
+        let empty = BTreeMap::new();
+        Self::discover_at_linked(enabled, root, &CacheKeys {
+            identities: &empty,
+            artifacts: &empty,
+            ambient: AmbientMode::of(no_ambient, true),
+        })
     }
 
     /// [`Self::discover_linked`](Self::discover_linked) over a
-    /// caller-named root, dep identities, and artifact pins: the
-    /// in-process gates' private temp directories.
-    #[allow(clippy::fn_params_excessive_bools)]
+    /// caller-named root: the in-process gates' private temp
+    /// directories.
     pub(crate) fn discover_at_linked(
         enabled: bool,
-        no_ambient: bool,
         root: Option<PathBuf>,
-        identities: &BTreeMap<String, Hash128>,
-        artifacts: &BTreeMap<String, Hash128>,
-        script: bool,
+        keys: &CacheKeys,
     ) -> Self {
         let debug = std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty());
         let cache = Self {
             root: enabled.then_some(root).flatten(),
-            ambient: (!no_ambient).then(|| crate::run_cache::ambient_identity(identities, script)),
-            deps: identities.clone(),
-            artifacts: artifacts.clone(),
+            ambient: keys.ambient.registered(keys.identities),
+            deps: keys.identities.clone(),
+            artifacts: keys.artifacts.clone(),
             debug,
         };
         if cache.debug && cache.root.is_none() {
@@ -310,6 +292,7 @@ mod tests {
     use ds_mod::Hash128;
 
     use super::PrefixCache;
+    use crate::run_cache::{AmbientMode, CacheKeys};
 
     /// The gate program the prefix serve must answer identically to the
     /// fresh compute: a derive (synthesized impls checked against the
@@ -764,14 +747,11 @@ mod tests {
         let source = H::compute(b"fn main() -> () { }");
         let plain = PrefixCache::discover(false, false);
         let at = |identity: &[u8]| {
-            PrefixCache::discover_at_linked(
-                false,
-                false,
-                None,
-                &BTreeMap::from([("@lib".to_owned(), H::compute(identity))]),
-                &BTreeMap::new(),
-                false,
-            )
+            PrefixCache::discover_at_linked(false, None, &CacheKeys {
+                identities: &BTreeMap::from([("@lib".to_owned(), H::compute(identity))]),
+                artifacts: &BTreeMap::new(),
+                ambient: AmbientMode::Package,
+            })
         };
         assert_ne!(
             at(b"one").key("app", source),
@@ -783,28 +763,22 @@ mod tests {
             at(b"one").key("app", source),
             "a resolved identity never serves a plain script's key"
         );
-        let named = PrefixCache::discover_at_linked(
-            false,
-            false,
-            None,
-            &BTreeMap::from([
+        let named = PrefixCache::discover_at_linked(false, None, &CacheKeys {
+            identities: &BTreeMap::from([
                 ("@a".to_owned(), H::compute(b"one")),
                 ("@b".to_owned(), H::compute(b"two")),
             ]),
-            &BTreeMap::new(),
-            false,
-        );
-        let swapped = PrefixCache::discover_at_linked(
-            false,
-            false,
-            None,
-            &BTreeMap::from([
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Package,
+        });
+        let swapped = PrefixCache::discover_at_linked(false, None, &CacheKeys {
+            identities: &BTreeMap::from([
                 ("@a".to_owned(), H::compute(b"two")),
                 ("@b".to_owned(), H::compute(b"one")),
             ]),
-            &BTreeMap::new(),
-            false,
-        );
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Package,
+        });
         assert_ne!(
             named.key("app", source),
             swapped.key("app", source),
@@ -825,14 +799,11 @@ mod tests {
         let source = H::compute(b"fn main() -> () { }");
         let plain = PrefixCache::discover(false, false);
         let pinned = |hash: &[u8]| {
-            PrefixCache::discover_at_linked(
-                false,
-                false,
-                None,
-                &BTreeMap::new(),
-                &BTreeMap::from([("math".to_owned(), H::compute(hash))]),
-                false,
-            )
+            PrefixCache::discover_at_linked(false, None, &CacheKeys {
+                identities: &BTreeMap::new(),
+                artifacts: &BTreeMap::from([("math".to_owned(), H::compute(hash))]),
+                ambient: AmbientMode::Package,
+            })
         };
         assert_ne!(
             pinned(b"one").key("app", source),

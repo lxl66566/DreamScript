@@ -80,7 +80,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 use clap::Args;
 use ds_diag::{Diagnostic, FileId, render};
 use ds_lower::lower_with_comptime;
@@ -680,107 +680,123 @@ impl DevSession {
     }
 }
 
-/// The watched bytes' first read: the target alone for a script, every
-/// member below the root plus the manifest for a package root — the
-/// poll gate compares the composed string, so any member edit or a
-/// manifest edit is one change.
-fn read_watched(path: &Path, manifest: Option<&Path>) -> Result<String> {
+/// One watched read's refusal: the watched path it happened at (a
+/// member walk names its root, a dep manifest its directory) beside the
+/// raw error — the first read frames it as a context chain, a poll as
+/// the still-watching note.
+enum WatchedMiss {
+    /// A member walk refused over its root.
+    Walk { root: PathBuf, error: anyhow::Error },
+    /// One watched file's read refused, the path the report names.
+    Read { path: PathBuf, error: anyhow::Error },
+}
+
+impl WatchedMiss {
+    /// A single watched read's refusal.
+    fn read(path: &Path, error: std::io::Error) -> Self {
+        Self::Read {
+            path: path.to_path_buf(),
+            error: anyhow::Error::new(error),
+        }
+    }
+
+    /// A member walk's refusal over its root.
+    fn walk(root: &Path, error: anyhow::Error) -> Self {
+        Self::Walk {
+            root: root.to_path_buf(),
+            error,
+        }
+    }
+
+    /// The path the refusal's report names: the walked root for a
+    /// member walk, the read file for a read.
+    fn path(&self) -> &Path {
+        match self {
+            Self::Walk { root, .. } => root,
+            Self::Read { path, .. } => path,
+        }
+    }
+
+    /// The raw refusal's own text (a read's OS message, a walk's own
+    /// report), the text both framings carry.
+    fn reason(&self) -> String {
+        match self {
+            Self::Walk { error, .. } | Self::Read { error, .. } => format!("{error}"),
+        }
+    }
+}
+
+/// The watched set's composed read, the one traversal both the first
+/// read and every poll ride: the script target's set is the file alone;
+/// a package root's is the tree's members then the manifest, then per
+/// resolved path dep directory its members then its manifest — the
+/// composed order the gate string fixes, so an edit anywhere in the set
+/// is one change. A refusal names the watched path it happened at and
+/// carries the raw error; the callers frame it their own way.
+fn collect_watched(
+    path: &Path,
+    manifest: Option<&Path>,
+    dirs: &[PathBuf],
+) -> Result<String, WatchedMiss> {
     let Some(manifest) = manifest else {
-        return std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()));
+        return std::fs::read_to_string(path).map_err(|error| WatchedMiss::read(path, error));
     };
+    let root = watch_root(manifest);
     let mut parts = Vec::new();
-    for member in package::walk_sources(&watch_root(manifest))? {
+    for member in package::walk_sources(&root).map_err(|error| WatchedMiss::walk(&root, error))? {
         parts.push(
-            std::fs::read_to_string(&member)
-                .with_context(|| format!("reading {}", member.display()))?,
+            std::fs::read_to_string(&member).map_err(|error| WatchedMiss::read(&member, error))?,
         );
     }
     parts.push(
-        std::fs::read_to_string(manifest)
-            .with_context(|| format!("reading {}", manifest.display()))?,
+        std::fs::read_to_string(manifest).map_err(|error| WatchedMiss::read(manifest, error))?,
     );
+    for dir in dirs {
+        for member in package::walk_sources(dir).map_err(|error| WatchedMiss::walk(dir, error))? {
+            parts.push(
+                std::fs::read_to_string(&member)
+                    .map_err(|error| WatchedMiss::read(&member, error))?,
+            );
+        }
+        // the dep directory's own manifest rides its members; its refusal
+        // names the directory, the root every note of this walk names
+        parts.push(
+            std::fs::read_to_string(dir.join(package::MANIFEST_FILE))
+                .map_err(|error| WatchedMiss::read(dir, error))?,
+        );
+    }
     Ok(parts.join("\0"))
 }
 
-/// One poll's read of the watched bytes: the package root's members and
-/// manifest plus, per resolved path dep directory, its members and
-/// manifest — the whole set the gate compares, so a dep source edit is
-/// one change exactly like an entry edit. An editor's atomic replace
-/// can leave a transient miss, so a read failure reports and answers
-/// `None` — the previous version keeps running and the next poll
-/// retries.
+/// The watched bytes' first read: the target alone for a script, every
+/// member below the root plus the manifest for a package root — the
+/// poll gate compares the composed string, so any member edit or a
+/// manifest edit is one change. A refusal is a context chain over the
+/// one read that failed (a member walk keeps its own report).
+fn read_watched(path: &Path, manifest: Option<&Path>) -> Result<String> {
+    collect_watched(path, manifest, &[]).map_err(|miss| match miss {
+        WatchedMiss::Walk { error, .. } => error,
+        WatchedMiss::Read { path, error } => error.context(format!("reading {}", path.display())),
+    })
+}
+
+/// One poll's read of the watched bytes: the same composed set the
+/// first read takes, the resolved path dep directories included. An
+/// editor's atomic replace can leave a transient miss, so a read
+/// failure reports and answers `None` — the previous version keeps
+/// running and the next poll retries.
 fn poll_watched(path: &Path, manifest: Option<&Path>, dirs: &[PathBuf]) -> Option<String> {
-    let Some(manifest) = manifest else {
-        return std::fs::read_to_string(path).ok();
-    };
-    let mut parts = Vec::new();
-    let members = match package::walk_sources(&watch_root(manifest)) {
-        Ok(members) => members,
-        Err(error) => {
+    match collect_watched(path, manifest, dirs) {
+        Ok(parts) => Some(parts),
+        Err(miss) => {
             eprintln!(
-                "dev: reading {} failed ({error}); still watching",
-                watch_root(manifest).display()
+                "dev: reading {} failed ({}); still watching",
+                miss.path().display(),
+                miss.reason()
             );
-            return None;
-        },
-    };
-    for member in members {
-        match std::fs::read_to_string(&member) {
-            Ok(text) => parts.push(text),
-            Err(error) => {
-                eprintln!(
-                    "dev: reading {} failed ({error}); still watching",
-                    member.display()
-                );
-                return None;
-            },
-        }
-    }
-    match std::fs::read_to_string(manifest) {
-        Ok(text) => parts.push(text),
-        Err(error) => {
-            eprintln!(
-                "dev: reading {} failed ({error}); still watching",
-                manifest.display()
-            );
-            return None;
+            None
         },
     }
-    for dir in dirs {
-        let members = match package::walk_sources(dir) {
-            Ok(members) => members,
-            Err(error) => {
-                eprintln!(
-                    "dev: reading {} failed ({error}); still watching",
-                    dir.display()
-                );
-                return None;
-            },
-        };
-        for member in members {
-            match std::fs::read_to_string(&member) {
-                Ok(text) => parts.push(text),
-                Err(error) => {
-                    eprintln!(
-                        "dev: reading {} failed ({error}); still watching",
-                        member.display()
-                    );
-                    return None;
-                },
-            }
-        }
-        match std::fs::read_to_string(dir.join(package::MANIFEST_FILE)) {
-            Ok(text) => parts.push(text),
-            Err(error) => {
-                eprintln!(
-                    "dev: reading {} failed ({error}); still watching",
-                    dir.display()
-                );
-                return None;
-            },
-        }
-    }
-    Some(parts.join("\0"))
 }
 
 /// The package root a manifest sits in: the manifest's own directory

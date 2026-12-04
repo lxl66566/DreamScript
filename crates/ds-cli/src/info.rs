@@ -112,13 +112,16 @@ fn cached_surface(target: &Path) -> Option<String> {
             true,
         ),
     };
-    let cache = crate::dsi_cache::PrefixCache::discover_linked(
-        true,
-        false,
-        &identities,
-        &artifacts,
-        script,
-    );
+    let cache =
+        crate::dsi_cache::PrefixCache::discover_linked(true, &crate::run_cache::CacheKeys {
+            identities: &identities,
+            artifacts: &artifacts,
+            ambient: if script {
+                crate::run_cache::AmbientMode::Session
+            } else {
+                crate::run_cache::AmbientMode::Package
+            },
+        });
     let mut files = Files::new();
     // the registration mirrors the run's session rule: a package
     // compile over a graph that resolved `@std` registers the shrunk

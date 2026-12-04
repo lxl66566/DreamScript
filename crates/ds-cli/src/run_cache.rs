@@ -116,6 +116,63 @@ pub(crate) fn ambient_identity(identities: &BTreeMap<String, Hash128>, script: b
     )
 }
 
+/// The ambient composition one cache key folds: the entry session
+/// picks the merged registration or the shrunk core, and
+/// `--no-ambient` folds the zero marker instead — the pair of flags
+/// (`no_ambient`, `script`) every caller used to hold is really this
+/// one mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AmbientMode {
+    /// `--no-ambient`: the key folds the zero marker, never agreeing
+    /// with an ambient-shaped fold over the same resolution.
+    NoAmbient,
+    /// An entry script session: the merged ambient registers (the
+    /// session composes `@std`'s bodied members back).
+    Session,
+    /// A package-shaped compile: the shrunk core registers.
+    Package,
+}
+
+impl AmbientMode {
+    /// The mode a caller's `(no_ambient, script)` flags pick — the one
+    /// place the two flags translate.
+    pub(crate) fn of(no_ambient: bool, script: bool) -> Self {
+        if no_ambient {
+            Self::NoAmbient
+        } else if script {
+            Self::Session
+        } else {
+            Self::Package
+        }
+    }
+
+    /// The ambient identity this mode registers over the graph's dep
+    /// identities; `None` is the zero marker the fold keys instead.
+    pub(crate) fn registered(self, identities: &BTreeMap<String, Hash128>) -> Option<Hash128> {
+        match self {
+            Self::NoAmbient => None,
+            Self::Session => Some(ambient_identity(identities, true)),
+            Self::Package => Some(ambient_identity(identities, false)),
+        }
+    }
+}
+
+/// One linked cache lookup's key inputs, the shape both folds share:
+/// the resolved graph's dep identities and native-artifact pins beside
+/// the ambient composition the entry session picks. Every
+/// `discover_linked` path takes one, so a new pipeline input widens
+/// this shape once instead of every caller's argument list.
+pub(crate) struct CacheKeys<'a> {
+    /// Each resolved dep's recorded identity (the empty list for a
+    /// plain script).
+    pub(crate) identities: &'a BTreeMap<String, Hash128>,
+    /// Each declared native artifact's content pin (the empty list for
+    /// a plain script).
+    pub(crate) artifacts: &'a BTreeMap<String, Hash128>,
+    /// The ambient composition the key folds.
+    pub(crate) ambient: AmbientMode,
+}
+
 /// One run's cache handle: the resolved root (absent when the run is
 /// uncached), the ambient identity the root key folds, the ambient
 /// identity the dep and shared folds key, the resolved graph's dep
@@ -135,13 +192,12 @@ impl RunCache {
     /// beyond the folded components — every name but the ambient
     /// records the zero marker — so the key folds the empty dep list.
     pub(crate) fn discover(enabled: bool, no_ambient: bool) -> Self {
-        Self::discover_linked(
-            enabled,
-            no_ambient,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            true,
-        )
+        let empty = BTreeMap::new();
+        Self::discover_linked(enabled, &CacheKeys {
+            identities: &empty,
+            artifacts: &empty,
+            ambient: AmbientMode::of(no_ambient, true),
+        })
     }
 
     /// Resolves the cache for one bare built artifact's walk: the
@@ -189,18 +245,25 @@ impl RunCache {
     /// the resolved graph's native-artifact pins, each artifact's name
     /// over the content hash of the library the resolution installed —
     /// a bound constant addresses an export by the installed library's
-    /// enumeration index, so a repinned library is another key and a
-    /// warm module never serves bytecode that addresses the old
-    /// library's exports.
-    #[allow(clippy::fn_params_excessive_bools)]
-    pub(crate) fn discover_linked(
-        enabled: bool,
-        no_ambient: bool,
-        identities: &BTreeMap<String, Hash128>,
-        artifacts: &BTreeMap<String, Hash128>,
-        script: bool,
-    ) -> Self {
-        let ambient = (!no_ambient).then(|| ambient_identity(identities, script));
+    /// Resolves the cache for one package run. `enabled` is the
+    /// `--no-cache` off switch; `keys` are the linked lookup's key
+    /// inputs — the resolved graph's dep identities (a non-`@std` dep's
+    /// transitive bundle identity, the reserved row's member identity),
+    /// which the source text alone does not determine, so the key folds
+    /// them and a dep whose resolved content, or any content below it,
+    /// changed is another key; the resolved graph's native-artifact
+    /// pins, each artifact's name over the content hash of the library
+    /// the resolution installed — a bound constant addresses an export
+    /// by the installed library's enumeration index, so a repinned
+    /// library is another key and a warm module never serves bytecode
+    /// that addresses the old library's exports; and the ambient
+    /// composition the entry session picks (the ambient's impl bodies
+    /// lower into the script module, so the ambient text is a bytecode
+    /// input — a package compile over a graph that resolved `@std`
+    /// lowers the shrunk core, an entry script session the session
+    /// composition).
+    pub(crate) fn discover_linked(enabled: bool, keys: &CacheKeys) -> Self {
+        let ambient = keys.ambient.registered(keys.identities);
         // the dep and shared folds key the compile that produces the
         // dep artifacts, and a linked member's compile is always
         // package-shaped (`Graph::compile` pins `script` false), so its
@@ -209,14 +272,19 @@ impl RunCache {
         // package run over one graph key — and so share — every linked
         // member's artifact, and the shared tier the run and the build
         // fill is the tier a bare artifact's walk derives.
-        let dep_ambient = (!no_ambient).then(|| ambient_identity(identities, false));
+        let dep_ambient = match keys.ambient {
+            AmbientMode::NoAmbient => None,
+            AmbientMode::Session | AmbientMode::Package => {
+                Some(ambient_identity(keys.identities, false))
+            },
+        };
         let debug = std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty());
         let cache = Self {
             root: enabled.then(ds_pkg::store::cache_root).flatten(),
             ambient,
             dep_ambient,
-            deps: identities.clone(),
-            artifacts: artifacts.clone(),
+            deps: keys.identities.clone(),
+            artifacts: keys.artifacts.clone(),
             debug,
         };
         if cache.debug && cache.root.is_none() {
@@ -763,7 +831,7 @@ mod tests {
 
     use ds_mod::Hash128;
 
-    use super::{BUILD_ID, RunCache};
+    use super::{AmbientMode, BUILD_ID, CacheKeys, RunCache};
 
     #[test]
     fn the_build_identity_is_present() {
@@ -779,13 +847,11 @@ mod tests {
         let source = Hash128::compute(b"fn main() -> () { }");
         let plain = RunCache::discover(false, false);
         let at = |identity: &[u8]| {
-            RunCache::discover_linked(
-                false,
-                false,
-                &BTreeMap::from([("@lib".to_owned(), Hash128::compute(identity))]),
-                &BTreeMap::new(),
-                false,
-            )
+            RunCache::discover_linked(false, &CacheKeys {
+                identities: &BTreeMap::from([("@lib".to_owned(), Hash128::compute(identity))]),
+                artifacts: &BTreeMap::new(),
+                ambient: AmbientMode::Package,
+            })
         };
         assert_ne!(
             at(b"one").key("app", source),
@@ -797,26 +863,22 @@ mod tests {
             at(b"one").key("app", source),
             "a resolved identity never serves a plain script's key"
         );
-        let named = RunCache::discover_linked(
-            false,
-            false,
-            &BTreeMap::from([
+        let named = RunCache::discover_linked(false, &CacheKeys {
+            identities: &BTreeMap::from([
                 ("@a".to_owned(), Hash128::compute(b"one")),
                 ("@b".to_owned(), Hash128::compute(b"two")),
             ]),
-            &BTreeMap::new(),
-            false,
-        );
-        let swapped = RunCache::discover_linked(
-            false,
-            false,
-            &BTreeMap::from([
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Package,
+        });
+        let swapped = RunCache::discover_linked(false, &CacheKeys {
+            identities: &BTreeMap::from([
                 ("@a".to_owned(), Hash128::compute(b"two")),
                 ("@b".to_owned(), Hash128::compute(b"one")),
             ]),
-            &BTreeMap::new(),
-            false,
-        );
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Package,
+        });
         assert_ne!(
             named.key("app", source),
             swapped.key("app", source),
@@ -834,8 +896,16 @@ mod tests {
     fn the_ambient_shape_rekeys_over_a_std_declaring_graph() {
         let source = Hash128::compute(b"fn main() -> () { }");
         let identities = BTreeMap::from([("@std".to_owned(), Hash128::compute(b"bundle"))]);
-        let session = RunCache::discover_linked(false, false, &identities, &BTreeMap::new(), true);
-        let package = RunCache::discover_linked(false, false, &identities, &BTreeMap::new(), false);
+        let session = RunCache::discover_linked(false, &CacheKeys {
+            identities: &identities,
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Session,
+        });
+        let package = RunCache::discover_linked(false, &CacheKeys {
+            identities: &identities,
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Package,
+        });
         assert_ne!(
             session.key("app", source),
             package.key("app", source),
@@ -853,8 +923,16 @@ mod tests {
         let source = Hash128::compute(b"fn main() -> () { }");
         let member = Hash128::compute(b"pub fn twice(n: int) -> int { 2 * n }");
         let deps = BTreeMap::from([("@lib".to_owned(), Hash128::compute(b"one"))]);
-        let ambient = RunCache::discover_linked(false, false, &deps, &BTreeMap::new(), false);
-        let bare = RunCache::discover_linked(false, true, &deps, &BTreeMap::new(), false);
+        let ambient = RunCache::discover_linked(false, &CacheKeys {
+            identities: &deps,
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Package,
+        });
+        let bare = RunCache::discover_linked(false, &CacheKeys {
+            identities: &deps,
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::NoAmbient,
+        });
         assert_ne!(
             ambient.key("app", source),
             bare.key("app", source),
@@ -877,13 +955,11 @@ mod tests {
     fn the_dep_member_fold_rekeys_and_stays_its_own_domain() {
         let member = Hash128::compute(b"pub fn twice(n: int) -> int { 2 * n }");
         let at = |identity: &[u8]| {
-            RunCache::discover_linked(
-                false,
-                false,
-                &BTreeMap::from([("@deep".to_owned(), Hash128::compute(identity))]),
-                &BTreeMap::new(),
-                false,
-            )
+            RunCache::discover_linked(false, &CacheKeys {
+                identities: &BTreeMap::from([("@deep".to_owned(), Hash128::compute(identity))]),
+                artifacts: &BTreeMap::new(),
+                ambient: AmbientMode::Package,
+            })
         };
         assert_ne!(
             at(b"one").dep_key("@lib", member),
@@ -940,16 +1016,14 @@ mod tests {
                 false,
             )),
         );
-        let graphed = RunCache::discover_linked(
-            false,
-            false,
-            &BTreeMap::from([
+        let graphed = RunCache::discover_linked(false, &CacheKeys {
+            identities: &BTreeMap::from([
                 ("@deep".to_owned(), Hash128::compute(b"one")),
                 ("@other".to_owned(), Hash128::compute(b"two")),
             ]),
-            &BTreeMap::from([("math".to_owned(), Hash128::compute(b"pin"))]),
-            false,
-        );
+            artifacts: &BTreeMap::from([("math".to_owned(), Hash128::compute(b"pin"))]),
+            ambient: AmbientMode::Package,
+        });
         assert_eq!(
             bare.shared_dep_key("@lib", member),
             graphed.shared_dep_key("@lib", member),
@@ -972,13 +1046,11 @@ mod tests {
         let source = Hash128::compute(b"fn main() -> () { }");
         let plain = RunCache::discover(false, false);
         let pinned = |hash: &[u8]| {
-            RunCache::discover_linked(
-                false,
-                false,
-                &BTreeMap::new(),
-                &BTreeMap::from([("math".to_owned(), Hash128::compute(hash))]),
-                false,
-            )
+            RunCache::discover_linked(false, &CacheKeys {
+                identities: &BTreeMap::new(),
+                artifacts: &BTreeMap::from([("math".to_owned(), Hash128::compute(hash))]),
+                ambient: AmbientMode::Package,
+            })
         };
         assert_ne!(
             pinned(b"one").key("app", source),
@@ -995,26 +1067,22 @@ mod tests {
             pinned(b"two").dep_key("@lib", source),
             "a moved pin re-keys the dep-member fold"
         );
-        let both = RunCache::discover_linked(
-            false,
-            false,
-            &BTreeMap::new(),
-            &BTreeMap::from([
+        let both = RunCache::discover_linked(false, &CacheKeys {
+            identities: &BTreeMap::new(),
+            artifacts: &BTreeMap::from([
                 ("aa".to_owned(), Hash128::compute(b"one")),
                 ("bb".to_owned(), Hash128::compute(b"two")),
             ]),
-            false,
-        );
-        let swapped = RunCache::discover_linked(
-            false,
-            false,
-            &BTreeMap::new(),
-            &BTreeMap::from([
+            ambient: AmbientMode::Package,
+        });
+        let swapped = RunCache::discover_linked(false, &CacheKeys {
+            identities: &BTreeMap::new(),
+            artifacts: &BTreeMap::from([
                 ("aa".to_owned(), Hash128::compute(b"two")),
                 ("bb".to_owned(), Hash128::compute(b"one")),
             ]),
-            false,
-        );
+            ambient: AmbientMode::Package,
+        });
         assert_ne!(
             both.key("app", source),
             swapped.key("app", source),
@@ -1109,8 +1177,16 @@ mod tests {
             ("@std".to_owned(), Hash128::compute(b"bundle")),
             ("@lib".to_owned(), Hash128::compute(b"one")),
         ]);
-        let session = RunCache::discover_linked(false, false, &identities, &BTreeMap::new(), true);
-        let package = RunCache::discover_linked(false, false, &identities, &BTreeMap::new(), false);
+        let session = RunCache::discover_linked(false, &CacheKeys {
+            identities: &identities,
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Session,
+        });
+        let package = RunCache::discover_linked(false, &CacheKeys {
+            identities: &identities,
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::Package,
+        });
         assert_ne!(
             session.key("app", source),
             package.key("app", source),
@@ -1141,8 +1217,11 @@ mod tests {
         );
         // the no-ambient marker keeps both dep folds apart from every
         // ambient-shaped fold
-        let no_ambient =
-            RunCache::discover_linked(false, true, &identities, &BTreeMap::new(), true);
+        let no_ambient = RunCache::discover_linked(false, &CacheKeys {
+            identities: &identities,
+            artifacts: &BTreeMap::new(),
+            ambient: AmbientMode::NoAmbient,
+        });
         assert_ne!(
             session.dep_key("@lib", member),
             no_ambient.dep_key("@lib", member),

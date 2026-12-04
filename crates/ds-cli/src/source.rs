@@ -586,17 +586,47 @@ pub fn compile(
         identity: Hash128::compute(source.as_bytes()),
         dep_content: &NO_DEPS,
     };
+    let options = CompileOptions {
+        script: true,
+        no_ambient,
+        allow_serve: true,
+        prefix_cache,
+        dep_dsi: None,
+        graph: None,
+    };
     compile_text(
         &inputs,
         &[(inputs.display.clone(), source)],
-        true,
-        no_ambient,
-        true,
-        prefix_cache,
-        None,
-        None,
+        &options,
         after,
     )
+}
+
+/// One compile's pipeline options beside its [`Inputs`] framing: the
+/// parse shape, the ambient switches, and the serve tiers' inputs (the
+/// prefix cache, the linked-member `.dsi` tier, the resolved graph).
+/// `allow_serve` switches the ambient dsmod splice off — the fresh
+/// lowering baseline the artifact gates compare against.
+struct CompileOptions<'a> {
+    /// The entry member parses as a script — its top-level statements
+    /// fold into the synthesized `main` (the manifest-free run path's
+    /// rule); `false` keeps the member grammar a package root or linked
+    /// member parses under.
+    script: bool,
+    /// The ambient member registers nothing: the key folds the
+    /// no-ambient registration and the declared rows stay empty (the
+    /// reserved `@std` compile excepted).
+    no_ambient: bool,
+    allow_serve: bool,
+    /// The composed-prefix tier: a compile the script-mode run path
+    /// drives persists its own checked prefix beside its dsmod.
+    prefix_cache: Option<&'a crate::dsi_cache::PrefixCache>,
+    /// The linked-member `.dsi` tier: a dep compile persists its own
+    /// checked prefix beside the dsmod the walk's caller caches.
+    dep_dsi: Option<&'a crate::run_cache::RunCache>,
+    /// The resolved graph whose linked packages validate and bind this
+    /// compile's own imports.
+    graph: Option<&'a crate::package::Graph>,
 }
 
 /// The dep identities a plain script supplies: none — every name but the
@@ -674,36 +704,23 @@ pub fn compile_linked(
         identity,
         dep_content,
     };
-    compile_text(
-        &inputs,
-        members,
+    let options = CompileOptions {
         script,
         no_ambient,
-        true,
+        allow_serve: true,
         prefix_cache,
         dep_dsi,
         graph,
-        after,
-    )
+    };
+    compile_text(&inputs, members, &options, after)
 }
 
-/// The compile pipeline over source text (`compile` after its read):
-/// `allow_serve` switches the ambient dsmod splice off, the fresh
-/// lowering baseline the artifact gates compare against.
-#[allow(
-    clippy::fn_params_excessive_bools,
-    clippy::too_many_arguments,
-    clippy::too_many_lines
-)]
+/// The compile pipeline over source text (`compile` after its read).
+#[allow(clippy::too_many_lines)]
 fn compile_text(
     inputs: &Inputs<'_>,
     sources: &[(String, String)],
-    script: bool,
-    no_ambient: bool,
-    allow_serve: bool,
-    prefix_cache: Option<&crate::dsi_cache::PrefixCache>,
-    dep_dsi: Option<&crate::run_cache::RunCache>,
-    graph: Option<&crate::package::Graph>,
+    options: &CompileOptions<'_>,
     after: BundleAfter,
 ) -> Result<CompiledSource> {
     let mut files = Files::new();
@@ -727,16 +744,18 @@ fn compile_text(
     // linked surface, so a selection's name stays free).
     let mut ids = Vec::new();
     let std_pkg = inputs.name == ds_stdlib::STD_PACKAGE_NAME;
-    let std_declared = graph.is_some_and(crate::package::Graph::declares_std);
+    let std_declared = options
+        .graph
+        .is_some_and(crate::package::Graph::declares_std);
     // The one shape pick: every registration and every ambient tier below
     // reads this value, so a tier cannot key on a text it was not handed.
-    let shape = if std_declared && !script {
+    let shape = if std_declared && !options.script {
         ds_stdlib::AmbientShape::Core
     } else {
         ds_stdlib::AmbientShape::Merged
     };
     let ambient_source = shape.source();
-    let ambient_files = usize::from(!no_ambient && !std_pkg);
+    let ambient_files = usize::from(!options.no_ambient && !std_pkg);
     // The die provision: an entry session carries
     // the host member as its last registered source — a plain member, so
     // the ambient band, the serve tiers' file counts, and the export
@@ -746,7 +765,7 @@ fn compile_text(
     // member), the ambient registers (the merged reading the provision
     // rides), and the package is not `@std` itself (its member is the
     // ambient verbatim).
-    let host_member = usize::from(inputs.main_required && !no_ambient && !std_pkg);
+    let host_member = usize::from(inputs.main_required && !options.no_ambient && !std_pkg);
     let mut tree_served = false;
     if ambient_files > 0 {
         let id = files.add_source(ds_stdlib::AMBIENT_FILE, ambient_source);
@@ -786,7 +805,7 @@ fn compile_text(
         // The first source is the entry: script mode folds its top-level
         // statements into a synthesized `main` (the ambient stays
         // pure-declaration, like every member file).
-        asts.push(std::sync::Arc::new(if script && at == 0 {
+        asts.push(std::sync::Arc::new(if options.script && at == 0 {
             match parse_script(&files, id) {
                 Ok(ast) => ast,
                 Err(diags) => return Err(reject(&files, &diags, "the source has syntax errors")),
@@ -799,89 +818,31 @@ fn compile_text(
         }));
         preexpanded.push(false);
     }
-    let name = inputs.name.clone();
     // The import surfaces: a resolved graph's linked packages
     // validate and bind this compile's own imports (the ambient's merged
     // member served as `@std` when it registers). A graph absent keeps
     // every import declarative. The builder registers the selected
     // linked members' texts after the sources, so the surfaces' spans
     // name this compile's own registry.
-    let imports = graph
-        .map(|graph| graph.surfaces(&mut files, &asts, ambient_files, shape, dep_dsi))
+    let imports = options
+        .graph
+        .map(|graph| graph.surfaces(&mut files, &asts, ambient_files, shape, options.dep_dsi))
         .transpose()?;
-    // Two serve tiers, each a pure cache with the fresh compute as the
-    // canonical fallback: the user cache's composed prefix first — the
-    // whole program's front-end half (the ambient member plus this
-    // member), one artifact per source under `$DS_CACHE` — then the
-    // ambient's own checked-in artifact — the ambient's half alone, the
-    // user file collecting, resolving, and declaring fresh. Every miss
-    // falls back to the tier below and finally to the fully fresh
-    // analyze.
-    let mut served = None;
-    let mut served_rows = None;
-    if let Some(cache) = prefix_cache {
-        // the identity — a single source's hash, a multi-member package's
-        // composed fold — keys the tier, so a sibling edit re-keys it
-        served = cache.lookup(&name, inputs.identity, &ids);
-    }
-    // The checked-in tier alone parks its affine walk: the prefix is one
-    // artifact shared by every compile of the process, so the first walk
-    // over it fills the park and later member compiles install it. A
-    // composed user prefix serves a different (per-source) file set and
-    // keeps the plain full walk. The family a compile serves follows its
-    // registration: the ambient's `.dsi` over an ambient registration
-    // (the merged shape — the checked-in artifact carries the merged
-    // composition's tables alone), the `@std` bundle's own over the
-    // reserved package's compile (the bundle members at ids `0..6`, the
-    // registration the artifact was generated under). Every miss falls
-    // to the fresh analyze.
-    let mut ambient_served = false;
-    if served.is_none() && ambient_files > 0 && shape == ds_stdlib::AmbientShape::Merged {
-        served = ds_stdlib::ambient_dsi(ids[0]).ok();
-        ambient_served = served.is_some();
-    } else if served.is_none() && std_pkg {
-        served = ds_stdlib::std_dsi(&ids).ok();
-        ambient_served = served.is_some();
-    }
-    // the park cells the serve fills: one pair per family, each cell
-    // owned by the serve whose prefix it holds
-    let (linearity_park, effect_names_park) = if std_pkg {
-        (ds_stdlib::std_linearity(), ds_stdlib::std_effect_names())
-    } else {
-        (
-            ds_stdlib::ambient_linearity(),
-            ds_stdlib::ambient_effect_names(),
-        )
-    };
-    let analyzed = match (served, &imports) {
-        (Some(prefix), imports) => {
-            let ServedPrefix {
-                package,
-                resolutions,
-                decls,
-                effect_defs,
-                effect_methods,
-                ..
-            } = prefix;
-            served_rows = Some((resolutions.len(), effect_defs, effect_methods));
-            match imports {
-                Some(imports) => ds_meta::analyze_served_linked(
-                    &files,
-                    asts,
-                    &preexpanded,
-                    package,
-                    resolutions,
-                    decls,
-                    imports,
-                ),
-                None => {
-                    ds_meta::analyze_served(&files, asts, &preexpanded, package, resolutions, decls)
-                },
-            }
-        },
-        (None, Some(imports)) => ds_meta::analyze_owned_linked(&files, asts, &preexpanded, imports),
-        (None, None) => ds_meta::analyze_owned(&files, asts, &preexpanded),
-    };
+    let ServedAnalyze {
+        analyzed,
+        served_rows,
+        ambient_served,
+        linearity_park,
+        effect_names_park,
+    } = analyze_via_serve(
+        &files,
+        asts,
+        &preexpanded,
+        &ids,
+        inputs,
+        options,
+        imports.as_ref(),
+    );
     let has_errors = analyzed
         .checked
         .diags
@@ -955,7 +916,7 @@ fn compile_text(
     // (they are name-keyed over exactly the externs it declares).
     let empty_rows = DeclaredRows::new();
     let empty_caps = ds_check::WorldCaps::new();
-    let (rows, caps): (&DeclaredRows, &ds_check::WorldCaps) = if no_ambient && !std_pkg {
+    let (rows, caps): (&DeclaredRows, &ds_check::WorldCaps) = if options.no_ambient && !std_pkg {
         (&empty_rows, &empty_caps)
     } else if host_member > 0 {
         (&SESSION_ROWS, ds_stdlib::world_caps())
@@ -1038,9 +999,10 @@ fn compile_text(
     // takes the ambient dsmod over an ambient registration. Every other
     // shape never splices — the fresh lowering is the canonical fallback
     // a shape-keyed splice artifact would later serve.
-    let served = if allow_serve && std_pkg {
+    let served = if options.allow_serve && std_pkg {
         crate::std_dsmod::serve()
-    } else if !no_ambient && allow_serve && shape == ds_stdlib::AmbientShape::Merged {
+    } else if !options.no_ambient && options.allow_serve && shape == ds_stdlib::AmbientShape::Merged
+    {
         crate::ambient_dsmod::serve()
     } else {
         None
@@ -1063,7 +1025,7 @@ fn compile_text(
     // A clean, fully lowered compile persists its own prefix for the
     // next run of the same source; every failure inside is silent (the
     // compile already succeeded, the next run falls back).
-    if let Some(cache) = prefix_cache {
+    if let Some(cache) = options.prefix_cache {
         cache.store(
             &name,
             inputs.identity,
@@ -1079,7 +1041,7 @@ fn compile_text(
     // dsmod the walk's caller caches — the surface `ds info` and the LSP
     // hover serve — over the same graph fold the dsmod key applies;
     // every failure inside is silent the same way.
-    if let (Some(cache), false) = (dep_dsi, inputs.main_required) {
+    if let (Some(cache), false) = (options.dep_dsi, inputs.main_required) {
         cache.store_dep_dsi(&name, source_hash, &analyzed, &effects, rows, caps);
     }
     if !inputs.main_required
@@ -1146,6 +1108,140 @@ fn compile_text(
         inherent,
         verdicts,
     })
+}
+
+/// The served prefix's effect rows beside its served file count, the
+/// splits the served affine and effect walks read at.
+type ServedRows = (
+    usize,
+    std::sync::Arc<[ds_check::DefEffects]>,
+    std::sync::Arc<[ds_check::ServedMethodRow]>,
+);
+
+/// The analyze the best serving tier answers beside the serve's own
+/// record: the user cache's composed prefix first — the whole
+/// program's front-end half (the ambient member plus this member), one
+/// artifact per source under `$DS_CACHE` keyed on the compile's
+/// identity — the ambient's own checked-in artifact next (the
+/// ambient's half alone, the user file collecting, resolving, and
+/// declaring fresh), and the fully fresh analyze last, every miss
+/// falling back to the tier below.
+struct ServedAnalyze {
+    analyzed: Analyzed,
+    served_rows: Option<ServedRows>,
+    /// An ambient-family serve landed (the ambient's or the bundle's
+    /// checked-in `.dsi`), the family the parks and the splice follow.
+    ambient_served: bool,
+    /// The park cells the serve fills: one pair per family, each cell
+    /// owned by the serve whose prefix it holds.
+    linearity_park: &'static ds_check::Park<ds_check::ServedLinearity>,
+    effect_names_park: &'static ds_check::Park<ds_check::ServedEffectNames>,
+}
+
+/// The serve-tier read over one registration. The caller derives the
+/// registration facts for its own tiers, so this re-derives the same
+/// one-liners off the same options (the composition shape among them —
+/// a pure function of the graph and the parse shape, so the caller's
+/// copy and this one can never disagree).
+fn analyze_via_serve(
+    files: &Files,
+    asts: Vec<std::sync::Arc<ds_parse::Ast>>,
+    preexpanded: &[bool],
+    ids: &[ds_diag::FileId],
+    inputs: &Inputs<'_>,
+    options: &CompileOptions<'_>,
+    imports: Option<&ds_check::ImportGraph>,
+) -> ServedAnalyze {
+    let std_pkg = inputs.name == ds_stdlib::STD_PACKAGE_NAME;
+    let ambient_files = usize::from(!options.no_ambient && !std_pkg);
+    let std_declared = options
+        .graph
+        .is_some_and(crate::package::Graph::declares_std);
+    let shape = if std_declared && !options.script {
+        ds_stdlib::AmbientShape::Core
+    } else {
+        ds_stdlib::AmbientShape::Merged
+    };
+    // Two serve tiers, each a pure cache with the fresh compute as the
+    // canonical fallback: the user cache's composed prefix first — the
+    // whole program's front-end half (the ambient member plus this
+    // member), one artifact per source under `$DS_CACHE` — then the
+    // ambient's own checked-in artifact — the ambient's half alone, the
+    // user file collecting, resolving, and declaring fresh. Every miss
+    // falls back to the tier below and finally to the fully fresh
+    // analyze.
+    let mut served = None;
+    let mut served_rows = None;
+    if let Some(cache) = options.prefix_cache {
+        // the identity — a single source's hash, a multi-member package's
+        // composed fold — keys the tier, so a sibling edit re-keys it
+        served = cache.lookup(&inputs.name, inputs.identity, ids);
+    }
+    // The checked-in tier alone parks its affine walk: the prefix is one
+    // artifact shared by every compile of the process, so the first walk
+    // over it fills the park and later member compiles install it. A
+    // composed user prefix serves a different (per-source) file set and
+    // keeps the plain full walk. The family a compile serves follows its
+    // registration: the ambient's `.dsi` over an ambient registration
+    // (the merged shape — the checked-in artifact carries the merged
+    // composition's tables alone), the `@std` bundle's own over the
+    // reserved package's compile (the bundle members at ids `0..6`, the
+    // registration the artifact was generated under). Every miss falls
+    // to the fresh analyze.
+    let mut ambient_served = false;
+    if served.is_none() && ambient_files > 0 && shape == ds_stdlib::AmbientShape::Merged {
+        served = ds_stdlib::ambient_dsi(ids[0]).ok();
+        ambient_served = served.is_some();
+    } else if served.is_none() && std_pkg {
+        served = ds_stdlib::std_dsi(ids).ok();
+        ambient_served = served.is_some();
+    }
+    // the park cells the serve fills: one pair per family, each cell
+    // owned by the serve whose prefix it holds
+    let (linearity_park, effect_names_park) = if std_pkg {
+        (ds_stdlib::std_linearity(), ds_stdlib::std_effect_names())
+    } else {
+        (
+            ds_stdlib::ambient_linearity(),
+            ds_stdlib::ambient_effect_names(),
+        )
+    };
+    let analyzed = match (served, imports) {
+        (Some(prefix), imports) => {
+            let ServedPrefix {
+                package,
+                resolutions,
+                decls,
+                effect_defs,
+                effect_methods,
+                ..
+            } = prefix;
+            served_rows = Some((resolutions.len(), effect_defs, effect_methods));
+            match imports {
+                Some(imports) => ds_meta::analyze_served_linked(
+                    files,
+                    asts,
+                    preexpanded,
+                    package,
+                    resolutions,
+                    decls,
+                    imports,
+                ),
+                None => {
+                    ds_meta::analyze_served(files, asts, preexpanded, package, resolutions, decls)
+                },
+            }
+        },
+        (None, Some(imports)) => ds_meta::analyze_owned_linked(files, asts, preexpanded, imports),
+        (None, None) => ds_meta::analyze_owned(files, asts, preexpanded),
+    };
+    ServedAnalyze {
+        analyzed,
+        served_rows,
+        ambient_served,
+        linearity_park,
+        effect_names_park,
+    }
 }
 
 /// The ambient member's tree and whether it arrived pre-expanded: the
@@ -1416,7 +1512,9 @@ mod tests {
 
     use ds_vm::abi::{ConstIdx, FrameLayout, SlotType, SlotType::I64, uop::Uop};
 
-    use super::{BundleAfter, CompiledSource, Inputs, NO_DEPS, compile_linked, compile_text};
+    use super::{
+        BundleAfter, CompileOptions, CompiledSource, Inputs, NO_DEPS, compile_linked, compile_text,
+    };
 
     /// The script-shaped test compile: one source, script parsing, no
     /// resolved graph.
@@ -1426,15 +1524,18 @@ mod tests {
         no_ambient: bool,
         allow_serve: bool,
     ) -> anyhow::Result<CompiledSource> {
+        let options = CompileOptions {
+            script: true,
+            no_ambient,
+            allow_serve,
+            prefix_cache: None,
+            dep_dsi: None,
+            graph: None,
+        };
         compile_text(
             inputs,
             &[(inputs.display.clone(), source.to_owned())],
-            true,
-            no_ambient,
-            allow_serve,
-            None,
-            None,
-            None,
+            &options,
             BundleAfter::Drop,
         )
     }
@@ -1580,18 +1681,16 @@ mod tests {
             identity: ds_stdlib::STD_MEMBER_IDENTITY,
             dep_content: &identities,
         };
-        let served = compile_text(
-            &inputs,
-            &members,
-            false,
-            false,
-            true,
-            None,
-            None,
-            None,
-            BundleAfter::Drop,
-        )
-        .expect("the bundle compiles");
+        let options = CompileOptions {
+            script: false,
+            no_ambient: false,
+            allow_serve: true,
+            prefix_cache: None,
+            dep_dsi: None,
+            graph: None,
+        };
+        let served = compile_text(&inputs, &members, &options, BundleAfter::Drop)
+            .expect("the bundle compiles");
         assert!(
             served.served.tree,
             "the bundle trees arrive pre-expanded from the checked-in blob"
@@ -1606,18 +1705,16 @@ mod tests {
             records.functions.len(),
             "the splice serves the artifact's whole record set, not a fallback"
         );
-        let fresh = compile_text(
-            &inputs,
-            &members,
-            false,
-            false,
-            false,
-            None,
-            None,
-            None,
-            BundleAfter::Drop,
-        )
-        .expect("the fresh bundle compiles");
+        let fresh_options = CompileOptions {
+            script: false,
+            no_ambient: false,
+            allow_serve: false,
+            prefix_cache: None,
+            dep_dsi: None,
+            graph: None,
+        };
+        let fresh = compile_text(&inputs, &members, &fresh_options, BundleAfter::Drop)
+            .expect("the fresh bundle compiles");
         assert_eq!(
             fresh.lowered.spliced(),
             0,
