@@ -28,6 +28,8 @@ const AMBIENT: &str = concat!(
     "extern fn list_join (parts: list[string], sep: char | string) -> string\n",
     "extern fn println (msg: string) -> ()\n",
     "extern fn read_file (path: string) -> string\n",
+    "pub enum never { }\n",
+    "extern fn panic (msg: string) -> never\n",
 );
 
 /// The ambient preamble plus one body.
@@ -108,6 +110,16 @@ fn evaluate_refused(name: &str, source: &str) -> String {
     let (asts, analyzed, hash) = checked(name, source);
     match evaluate(name, hash, &asts, &analyzed, &rows_of(&asts, &analyzed)) {
         Ok(_) => panic!("the evaluation refuses"),
+        Err(diags) => rendered(&diags),
+    }
+}
+
+/// The dep-side const evaluation's diagnostics rendered with their codes.
+fn const_refused(name: &str, source: &str) -> String {
+    let (asts, analyzed, hash) = checked(name, source);
+    match ds_comptime::evaluate_consts(name, hash, &asts, &analyzed, &rows_of(&asts, &analyzed), 0)
+    {
+        Ok(_) => panic!("the const evaluation refuses"),
         Err(diags) => rendered(&diags),
     }
 }
@@ -1211,4 +1223,127 @@ fn a_reflection_table_over_its_u8_cap_refuses_by_name() {
         !rendered.contains("has no reflection entry"),
         "the overflow never mislabels as a missing entry: {rendered}"
     );
+}
+
+/// A deliberate `panic` inside a comptime body is the body's own compile
+/// error: the refusal names the message the spelling staged, and the
+/// runaway classes name themselves beside it.
+#[test]
+fn a_comptime_panic_refuses_with_its_message() {
+    let rendered = evaluate_refused(
+        "comptime_panic",
+        &source(concat!(
+            "fn shape_of(comptime t: type) -> string {\n",
+            "  panic(\"a struct has no name here\")\n",
+            "}\n",
+            "struct point { x: int }\n",
+            "fn main() -> () {\n",
+            "  println(shape_of(point))\n",
+            "}\n",
+        )),
+    );
+    assert!(
+        rendered.contains("DS2034") && rendered.contains("a struct has no name here"),
+        "the refusal carries the panicking message: {rendered}"
+    );
+    assert!(
+        !rendered.contains("Die {"),
+        "the refusal is the panic's own text, never the trap's debug shape: {rendered}"
+    );
+}
+
+/// A recursion that never unwinds is bounded by the value stack: the fenced
+/// run answers its own class at the call site, in bounded wall time and
+/// never the host's own stack.
+#[test]
+fn a_non_terminating_comptime_recursion_refuses_at_the_stack_class() {
+    let rendered = evaluate_refused(
+        "spin_recursion",
+        &source(concat!(
+            "fn down(n: int) -> int {\n",
+            "  if n < 0 {\n",
+            "    0\n",
+            "  } else {\n",
+            "    1 + down(n + 1)\n",
+            "  }\n",
+            "}\n",
+            "fn spin(comptime n: int) -> int {\n",
+            "  down(n)\n",
+            "}\n",
+            "fn main() -> () {\n",
+            "  println(\"${spin(1)}\")\n",
+            "}\n",
+        )),
+    );
+    assert!(
+        rendered.contains("DS2034") && rendered.contains("value stack"),
+        "the runaway recursion answers the stack class: {rendered}"
+    );
+}
+
+/// A panicking exported const's initializer refuses the producer's artifact
+/// build by the const's own name, carrying the message the spelling staged.
+#[test]
+fn an_exported_const_whose_initializer_panics_refuses_by_name() {
+    let rendered = const_refused(
+        "const_panic",
+        &source("pub const seed: string = panic(\"no seed on this target\")"),
+    );
+    assert!(
+        rendered.contains("DS2043") && rendered.contains("no seed on this target"),
+        "the const's refusal carries the panicking message: {rendered}"
+    );
+    assert!(
+        !rendered.contains("Die {"),
+        "the refusal is the panic's own text, never the trap's debug shape: {rendered}"
+    );
+}
+
+/// A computed exported const answers its fact: the initializer's answer is
+/// the const's link fact, exactly as a plain literal's would be.
+#[test]
+fn an_exported_computed_const_answers_its_fact() {
+    let (asts, analyzed, hash) = checked("const_fact", &source("pub const computed = 6 * 7"));
+    let values = ds_comptime::evaluate_consts(
+        "const_fact",
+        hash,
+        &asts,
+        &analyzed,
+        &rows_of(&asts, &analyzed),
+        0,
+    )
+    .expect("the exported const evaluates");
+    let def = analyzed
+        .package
+        .lookup_value("computed")
+        .expect("the const declares");
+    assert_eq!(
+        values.get(&def),
+        Some(&ds_check::ConstFact::Int(42)),
+        "the initializer's answer is the const's fact"
+    );
+}
+
+/// A comptime call inside a deinit block is a runtime position like any
+/// other: its answer embeds there, so the block's body reads the literal a
+/// user would have written instead of refusing the lowering.
+#[test]
+fn a_comptime_call_inside_a_deinit_block_embeds_its_answer() {
+    let out = output_of(&source(concat!(
+        "fn twice(comptime n: int) -> int {\n",
+        "  n * 2\n",
+        "}\n",
+        "struct holder: ~Copyable {\n",
+        "  n: int\n",
+        "  deinit {\n",
+        "    const k = twice(2)\n",
+        "    println(\"dying ${self.n} ${k}\")\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> () {\n",
+        "  var h = holder { n: 1 }\n",
+        "  ()\n",
+        "}\n",
+    )));
+    assert_eq!(out, "dying 1 4\n");
 }

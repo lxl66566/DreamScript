@@ -255,7 +255,7 @@ where
                     diags.push(
                         Diagnostic::error(
                             ErrorCode::ComptimeEvalRefusal,
-                            format!("the comptime evaluation trapped: {trap:?}"),
+                            format!("the comptime evaluation {}", trap_text(&trap)),
                         )
                         .with_primary(site.span, "the comptime call"),
                     );
@@ -371,8 +371,9 @@ where
             Err(trap) => diags.push(site_refusal(
                 site,
                 &format!(
-                    "the initializer trapped: {trap:?} — the value a dependent would read does \
-                     not exist, so the artifact build refuses"
+                    "the initializer {} — the value a dependent would read does not exist, so the \
+                     artifact build refuses",
+                    trap_text(&trap)
                 ),
             )),
         }
@@ -499,6 +500,21 @@ fn site_refusal(site: &ConstSite, message: &str) -> Diagnostic {
     Diagnostic::error(ErrorCode::LinkedConstEvalRefusal, message.to_owned())
         .with_primary(site.span, "the const's initializer")
         .with_secondary(site.decl_span, "the exported const")
+}
+
+/// One fenced run's trap, as an evaluation refusal's clause: the deliberate
+/// abort carries the message its spelling staged, and the recursion class
+/// names the value stack it exhausted rather than the host's own bound, so
+/// one source answers one text on every build. Every other class rides the
+/// VM's own name; the step budget keeps each caller's own wording.
+fn trap_text(trap: &ds_vm::Trap) -> String {
+    match trap {
+        ds_vm::Trap::Die { message } => format!("called `panic(\"{message}\")`"),
+        ds_vm::Trap::StackOverflow { .. } => "overflowed the value stack: a recursion whose \
+                                              frames never unwind answers only by overflowing it"
+            .to_owned(),
+        other => format!("trapped: {other:?}"),
+    }
 }
 
 /// A slice an initializer does not lower into: the lowering's own span
@@ -1468,6 +1484,15 @@ fn walk_stmt(stmt: &Stmt, go: &mut dyn FnMut(&Expr, bool)) {
 fn walk_item(item: &Item, go: &mut dyn FnMut(&Expr, bool)) {
     match &item.kind {
         ItemKind::Local(local) => walk_expr_in(&local.init, go, false),
+        // a deinit block is an ordinary body at a runtime position: a
+        // comptime call inside it embeds its answer there like any other
+        ItemKind::Struct(decl) => {
+            for member in &decl.members {
+                if let ds_parse::StructMember::Deinit { body, .. } = member {
+                    walk_block(body, go);
+                }
+            }
+        },
         ItemKind::Impl(imp) => {
             for f in &imp.fns {
                 walk_fn(f, go);
