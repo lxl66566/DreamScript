@@ -715,13 +715,16 @@ impl[r] list[list[r]] {
 // the whole walk one linear scan (a fn-typed collection element holds
 // the closure Ref word, so capturing lambdas and wrapped named fns
 // both inhabit it; the child's CALLS dispatches the word's runtime
-// kind). The empty race parks the zero-bound answers channel with no
-// fiber left to serve it, the stall guard answering the honest
-// deadlock; the thunk's answer type rides the channel's element
-// stride, so a wider answer crosses whole. The bounded race's own
-// failure class sits beside the pair: a candidate's answer rides `t`
-// verbatim, so a thunk that honestly answers a failure member of its
-// own keeps it, apart from the race's expiry.
+// kind). The join-all boundary drains after every child completed, so
+// the answers channel's FIFO is the arrival order. The empty race parks
+// the zero-bound answers channel with no fiber left to serve it, the
+// stall guard answering the honest deadlock; the thunk's answer type
+// rides the channel's element stride, so a wider answer crosses whole,
+// while a deinit-carrying answer refuses at the send's staging (the
+// payload's hook has no claim inside the channel's edge retention). The
+// bounded race's own failure class sits beside the pair: a candidate's
+// answer rides `t` verbatim, so a thunk that honestly answers a failure
+// member of its own keeps it, apart from the race's expiry.
 /// The bounded race's own failure: no candidate settled before the
 /// deadline, so the race cut its losers at their parks. A candidate's
 /// own answer is no such failure — a thunk answering `io_err::timed_out`
@@ -852,7 +855,6 @@ impl[t] chan[t] {
   fn send (self, move x: t) -> ()
   /// Takes the head element, parking the receiver on empty.
   fn recv (self) -> t
-  /// Sends under a deadline: the deposited unit, or timed_out at
   /// Sends under a deadline: the deposited unit, or timed_out at
   /// the cut (the losing payload's death rides the same consuming
   /// hand-off).

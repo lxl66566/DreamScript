@@ -2,9 +2,9 @@
 //! 32-bit instruction words, decoded at a drawn pc. `ds_abi::uop::Inst`'s
 //! decoder is the canonicity authority its consumers read — the loader's
 //! body validation, the tier-1 dispatch, the claims pass, the REPL's last
-//! word, and both compiled tiers' lowering — and the contract is a
-//! bijection, not a filter: an accepted word re-encodes at its own pc to
-//! its own bytes, and a refusal is the only other outcome. A module-scaled
+//! word, and both compiled tiers' lowering — and a decode is a bijection,
+//! not a filter: an accepted word re-encodes at its own pc to its own
+//! bytes, and a refusal is the only other outcome. A module-scaled
 //! input cannot state that, since the framing, the hash and the directory
 //! gates answer before any word does, so this leg decodes words without a
 //! module around them. Included by the cargo-fuzz target `fuzz_code_words`

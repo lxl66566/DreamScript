@@ -93,7 +93,7 @@ Download the archive for your platform from [GitHub Releases](https://github.com
 
 ## Status
 
-The pipeline runs end to end through M7: front end and checker, Perceus memory, fiber nurseries, derives and comptime reflection, packages with a content-addressed store, script mode, REPL, LSP, hot reload. Open: the M7 loading remainder, the wider FFI surface, and the M8 JIT tiers. The exact lowered subset and each milestone's boundary are in [docs/en/status.md](docs/en/status.md).
+The pipeline runs end to end through M7: front end and checker, Perceus memory, fiber nurseries, derives and comptime reflection, packages with a content-addressed store, script mode, REPL, LSP, hot reload. Open: the M7 residuals (a registry-served dep's declaring facts among them), the wider FFI surface, and the remaining M8 tiers (tier 2's writer coverage and the tier-3 runner). The exact lowered subset and each milestone's boundary are in [docs/en/status.md](docs/en/status.md).
 
 ## The `ds` CLI
 

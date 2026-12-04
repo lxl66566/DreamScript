@@ -160,9 +160,8 @@ static WORLD_CAPS: LazyLock<WorldCaps> = LazyLock::new(|| {
 ///   ds-source `send`/`recv`/`close_conn` handlers over it), the server half (`net_listen`
 ///   answering the `net_listener` handle with the ds-source `accept`/`close_listener` handlers over
 ///   it), and `http_get`.
-/// * `time`: the clock pair (`time` the wall clock, `mono` the monotonic read), the parking `sleep`
 /// * `time`: the clock pair (`time` the wall clock, `mono` the monotonic read), the parking
-///   `sleep`,
+///   `sleep`, and the datetime face's local offset read (`utc_offset`).
 /// * `proc`: the CLI process surface — string argv, the environment read, process spawn (the piped
 ///   capture half answering the linear `proc_handle` over the idempotent `proc_close` seam), and
 ///   the deliberate-status `exit(code)` row.
@@ -575,6 +574,8 @@ static DECLARED_ROWS: LazyLock<DeclaredRows> = LazyLock::new(|| {
         .with("seek_raw", error | world)
         .with("close_raw", world)
         .with("time", world)
+        .with("mono", world)
+        .with("sleep", world)
         .with("utc_offset", world)
         .with("parse_json", error)
         .with("println", world)
@@ -776,7 +777,18 @@ mod tests {
             assert_eq!(rows.row(name).render(), "error | world");
         }
         assert_eq!(rows.row("close_raw").render(), "world");
-        assert_eq!(rows.row("time").render(), "world");
+        for name in ["time", "mono", "sleep", "utc_offset"] {
+            assert_eq!(
+                rows.row(name).render(),
+                "world",
+                "the time face's `{name}` touches the clock"
+            );
+            assert_eq!(
+                world_caps().bit(name),
+                world_caps().bit("time"),
+                "`{name}` is a time op, so its row and its attribution agree"
+            );
+        }
         assert_eq!(rows.row("println").render(), "world");
         assert_eq!(rows.row("eprintln").render(), "world");
         assert_eq!(rows.row("read_line").render(), "world");
@@ -824,6 +836,40 @@ mod tests {
             rows.row("absent").is_pure(),
             "absent names carry the pure row"
         );
+    }
+
+    /// A definition calling the clock face carries the `world` row and the `time` capability
+    /// bit the platform subset check reads: the rows are load-bearing, so a native left out of
+    /// the table would license under a platform that provides no clock.
+    #[test]
+    fn the_clock_faces_rows_flow_to_a_caller() {
+        let mut files = ds_diag::Files::new();
+        let ambient = files.add_source(AMBIENT_FILE, AMBIENT_SOURCE);
+        let probe = files.add_source(
+            "probe.ds",
+            concat!(
+                "fn clock () -> int { utc_offset(time()) }\n",
+                "fn tick () { sleep(mono()) }\n",
+            ),
+        );
+        let asts = [
+            ds_parse::parse(&files, ambient).expect("the ambient parses"),
+            ds_parse::parse(&files, probe).expect("the probe parses"),
+        ];
+        let effects = ds_check::effects_of(&asts, declared_rows(), world_caps());
+        for name in ["clock", "tick"] {
+            let def = effects
+                .defs()
+                .iter()
+                .find(|def| def.name == name)
+                .expect("the probe's definition carries a row");
+            assert_eq!(def.row.render(), "world", "`{name}` touches the clock face");
+            assert_eq!(
+                def.caps,
+                world_caps().bit("time"),
+                "`{name}` names the time capability, not an unattributed world touch"
+            );
+        }
     }
 
     /// The removed dead declarations stay removed at the honest boundary:
@@ -1643,7 +1689,7 @@ mod tests {
         }
         // the composition rule the const pins: the merged text is the
         // core, the json face, the members' file, the bodied file,
-        // then the codec face, then the error-box face
+        // then the codec, datetime, and error-box faces
         let merged_parts = [
             AMBIENT_CORE_SOURCE,
             JSON_SOURCE,
@@ -1657,7 +1703,7 @@ mod tests {
             AMBIENT_SOURCE,
             merged_parts.join("\n"),
             "the merged source is the core, the json file, the members' file, the bodied file, \
-             then the codec face, then the error-box face, one newline between neighbors"
+             then the codec, datetime, and error-box faces, one newline between neighbors"
         );
     }
 }

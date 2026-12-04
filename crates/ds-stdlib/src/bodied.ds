@@ -19,14 +19,7 @@
 // first read (which answers the union member over the variable) has no
 // bare word to stage, and that union binds only through the match's
 // remainder narrowing (the none arm removing the miss side, the
-// catchall binding the element). The slice pair guards its append by
-// the bool match, the one spelling an order comparison lowers (an `if`
-// guarding a type-variable-carrying write refuses at the branch
-// reconcile), and its guard settles by break — an empty fallthrough
-// arm after the append makes the reconcile re-copy the builder per
-// element. The slice pair clamps at the list's own bounds (a negative,
-// zero, or past-the-end n answering the empty or whole list the bounds
-// imply).
+// catchall binding the element).
 // flat_map does not exist: a fn-typed parameter whose return nests the
 // callee's variable in a type application (`fn(t) -> list[r]`) never
 // solves from a concrete fn or lambda argument (containment binds a
@@ -36,25 +29,6 @@
 // still waits — its fn-typed parameters' variables never solve from a
 // monomorphic fn value or lambda argument (the same containment seam
 // flat_map hit, not a word kind).
-//
-// The race combinators over the timer capability: the caller builds the
-// thunk list (a fn-typed collection element holds the closure Ref word,
-// so capturing lambdas and wrapped named fns both inhabit it), and one
-// spawned child per element captures the iteration binding and calls it
-// — the whole walk one linear scan: a fn-typed capture stages the
-// closure word (the construction acquiring its count inside the op,
-// the object's death releasing it), and the child's CALLS dispatches
-// the word's runtime kind. The child races its answer
-// into the bounded answers channel; the join-all boundary drains after every
-// child completed — the channel's FIFO is the arrival order.
-// `firstof` answers the first arrival; `interleave` collects in
-// arrival order. The empty race parks the zero-bound answers channel
-// with no fiber left to serve it, the stall guard answering the honest
-// deadlock. The thunk's answer type rides the channel's element stride,
-// so a wider answer crosses whole; a deinit-carrying answer refuses at
-// the send's staging (the payload's hook has no claim inside the
-// channel's edge retention). `sum` is the fold spelling over reduce's
-// hosted callable (the CALLG lambda seam).
 //
 // The fork-join engine seams: fork_map/fork_reduce are private
 // bodiless generic externs, the natives the engine routes by name (the
@@ -76,10 +50,6 @@
 // back to its logical bits — the mask a no-op when the shifted word
 // carries no sign. The int spellings of the mixer's unsigned constants
 // ride as negative literals (the i64 range the literals carry).
-// The fold/zip pair composes at the list's member tier over the
-// member's own generic clause, the race pair beside it over the
-// list[fn() -> t] receiver head binding its element variable through
-// the fn signature's return.
 /// The running fold: the accumulated value at every step.
 pub fn scan[t, r] (xs: list[t], init: r, f: fn(r, t) -> r) -> list[r] {
   var acc = init
