@@ -208,3 +208,46 @@ fn visibility_and_attrs() {
         "pub(pkg) fn g(x: int) -> int { x }\n"
     );
 }
+
+#[test]
+fn trailing_block_sugar_keeps_the_pair_where_the_bare_form_would_reparse() {
+    // `g { 42 }` cannot read as a struct literal, so the no-parens sugar
+    // holds for it.
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { g() { 42 }\n}\n"),
+        "fn f() {\n  g { 42 }\n}\n"
+    );
+    // An empty block or a single bare path reads as a struct literal's field
+    // list, so the parenthesis pair is load-bearing and stays.
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { g() { }\n}\n"),
+        "fn f() {\n  g() {}\n}\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { g() { body }\n}\n"),
+        "fn f() {\n  g() { body }\n}\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { g() { body }.len()\n}\n"),
+        "fn f() {\n  g() { body }.len()\n}\n"
+    );
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { g() { x.y }\n}\n"),
+        "fn f() {\n  g { x.y }\n}\n"
+    );
+    // The instance selection attaches to the paren call alone.
+    assert_eq!(
+        fmt_once("t.ds", "fn f() { x.show() as fast { 42 }\n}\n"),
+        "fn f() {\n  x.show() as fast { 42 }\n}\n"
+    );
+}
+
+#[test]
+fn zero_arg_case_type_refs_keep_their_parens() {
+    // A case-type reference's parens are load-bearing even with no argument:
+    // `badnumber` alone is the nominal path, a different parsed type.
+    assert_eq!(
+        fmt_once("t.ds", "type e = badnumber() | missing\n"),
+        "type e = badnumber() | missing\n"
+    );
+}

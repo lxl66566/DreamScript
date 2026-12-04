@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use ds_diag::FileId;
 use ds_query::{
-    BlockId, BlockIndex, CheckedPackage, Db, DefId, EffectsOf, LinearityCheck, PackageEffects,
-    PackageId, PlatformCheck, QueryError, QueryKey, TypeOf,
+    Analyzed, BlockId, BlockIndex, CheckedPackage, Db, DefId, EffectsOf, Expanded, LinearityCheck,
+    PackageEffects, PackageId, PackageLinearity, PlatformCheck, PooledCheck, QueryError, QueryKey,
+    Resolve, TypeOf,
 };
 
 /// A file with declarations and one consuming definition: the affine pass
@@ -204,4 +205,83 @@ fn an_edit_recomputes_each_package_pass_once() {
     // dependencies) and renews: the edited block declares the same
     // definition it did before, so nothing above it moves.
     assert_eq!(db.compute_count(&QueryKey::Resolve(PackageId::new(0))), 2);
+}
+
+/// One package holds every registered file, so a package-grain key naming
+/// another id must refuse: answering it would serve this package's value
+/// under the caller's key, and the value itself never says which package
+/// it came from.
+#[test]
+fn a_package_id_the_engine_does_not_hold_refuses() {
+    let mut db = Db::new();
+    let a = db.add_file("a.ds", A);
+    let _ = db.add_file("b.ds", B);
+    let _ = db.get::<BlockIndex>(a).unwrap();
+    let _ = db.get::<Expanded>(PackageId::new(0)).unwrap();
+    let _ = db.get::<Resolve>(PackageId::new(0)).unwrap();
+    let _ = db.get::<CheckedPackage>(PackageId::new(0)).unwrap();
+    let _ = db.get::<Analyzed>(PackageId::new(0)).unwrap();
+    let _ = db.get::<PackageLinearity>(PackageId::new(0)).unwrap();
+    let _ = db.get::<PackageEffects>(PackageId::new(0)).unwrap();
+    let _ = db.get::<PlatformCheck>(PackageId::new(0)).unwrap();
+    let _ = db.get::<PooledCheck>(PackageId::new(0)).unwrap();
+
+    let ghost = PackageId::new(1);
+    assert_eq!(
+        db.get::<Expanded>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    assert_eq!(
+        db.get::<Resolve>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    assert_eq!(
+        db.get::<CheckedPackage>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    assert_eq!(
+        db.get::<Analyzed>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    assert_eq!(
+        db.get::<PackageLinearity>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    assert_eq!(
+        db.get::<PackageEffects>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    assert_eq!(
+        db.get::<PlatformCheck>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    assert_eq!(
+        db.get::<PooledCheck>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+
+    // Errors are not memoized, and a refusal pays no pass: the held
+    // package's memos stand at their first compute however often a wrong
+    // grain asks.
+    assert_eq!(
+        db.get::<Resolve>(ghost).unwrap_err(),
+        QueryError::UnknownPackage(ghost)
+    );
+    for key in [
+        QueryKey::Expanded(PackageId::new(0)),
+        QueryKey::Resolve(PackageId::new(0)),
+        QueryKey::CheckedPackage(PackageId::new(0)),
+        QueryKey::Analyzed(PackageId::new(0)),
+        QueryKey::PackageLinearity(PackageId::new(0)),
+        QueryKey::PackageEffects(PackageId::new(0)),
+        QueryKey::PlatformCheck(PackageId::new(0)),
+        QueryKey::PooledCheck(PackageId::new(0)),
+    ] {
+        assert_eq!(db.compute_count(&key), 1, "{key:?}");
+    }
+
+    // The per-definition slices carry no package id, so they keep
+    // answering over the one package.
+    assert!(db.get::<TypeOf>(def(0, 1)).is_ok());
+    assert!(db.get::<Resolve>(PackageId::new(0)).is_ok());
 }

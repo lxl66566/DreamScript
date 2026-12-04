@@ -27,8 +27,11 @@
 //!   its script shape — the statements back at top level — never as a written `fn main`; the
 //!   written spelling cannot carry the entry's implicit failure-union return and script statement
 //!   rules, so emitting it would change what `ds check` and `ds run` do.
-//! - A call whose only argument is the trailing block renders without a parenthesis pair of its own
-//!   (`with_file(p, f) { ... }`); `else if` chains keep the `if`.
+//! - A call whose written argument list is empty renders its trailing block without a parenthesis
+//!   pair of its own (`g() { 42 }` becomes `g { 42 }`), except where the pair is load-bearing: the
+//!   braces would read as a struct literal (an empty block or one bare path, a punned field), or
+//!   the call carries an instance selection, which attaches to the paren call alone. `else if`
+//!   chains keep the `if`.
 //! - There is NO wrapping: long lines stay long. A braced container renders inline iff its span
 //!   lies on one source line; otherwise it opens up — the exceptions are struct literals and a
 //!   tag's struct payload, which fold to one line whatever the source spelled (their field lists
@@ -52,9 +55,10 @@
 //! the formatter recovers its `///` run from the item's deep trivia by the same rule and prints
 //! it above its case line. A tag's struct-payload field and a fn parameter carry no slot either,
 //! and their print folds the field/parameter list onto the declaration line: the recovered runs
-//! open that print so each stays above its own field or parameter. Hoisting a run above the
-//! declaration would make the nearest-run readers (`ds doc`, the LSP hover) read it as the
-//! declaration's own doc. The run above a
+//! open that print so each stays above its own field or parameter. A block-local `fn`'s and a
+//! lambda's parameter list recovers the same way from the enclosing element's deep trivia. Hoisting
+//! a run above the declaration would make the nearest-run readers (`ds doc`, the LSP hover) read it
+//! as the declaration's own doc. The run above a
 //! one-line member/field list attaches to every entry
 //! on the shared line, and a payload field sharing its case's line lets both the case recovery
 //! and the field slot claim the run — each doc line prints exactly once, at the first site that
@@ -69,10 +73,10 @@
 //! entry renders in its script shape with the separators between its statement
 //! groups, separator or not: the fold's written-`fn main` spelling is never
 //! emitted, because it would change what `ds check` and `ds run` do. Comments interior to a
-//! declaration that no member or field doc slot and no recovered case run owns (deep trivia) ride
-//! the declaration's own tail line — a v1 limit: the exact interior position is not preserved, but
-//! content never disappears and the declaration keeps its comments. Block comments print first
-//! there, then at most one line comment (it ends its line), so a block comment behind
+//! declaration that no member or field doc slot and no recovered case or parameter run owns (deep
+//! trivia) ride the declaration's own tail line — a v1 limit: the exact interior position is not
+//! preserved, but content never disappears and the declaration keeps its comments. Block comments
+//! print first there, then at most one line comment (it ends its line), so a block comment behind
 //! a line comment moves ahead of it; the line comments that cannot share the
 //! tail print directly above the declaration. A comment the parser sees inside
 //! an interpolation hole is already part of the literal's bytes and prints
@@ -425,19 +429,17 @@ fn render_item(
         push_comment(ctx, out, stream, 0, t);
     }
     // An attached member/field doc run prints at its member inside the
-    // rendered body, and an enum case recovers its doc run from the deep
-    // trivia at its case line, so the tail run skips those trivia. The body print and this filter
-    // share one recovery, so the two can never disagree about which trivia the body claims. What is
-    // left is the item's deep trivia and any same-line tail comment: both
-    // ride the item's last line, so the declaration keeps its comments.
+    // rendered body, an enum case recovers its doc run from the deep trivia at
+    // its case line, and a folded parameter list recovers its own: the tail
+    // run skips every line a site claimed, so the content never prints twice.
+    // What is left is the item's deep trivia and any same-line tail comment:
+    // both ride the item's last line, so the declaration keeps its comments.
     let case_docs = match &item.kind {
         ItemKind::Enum(e) => decl::enum_case_docs(ctx, e, &item.trailing_trivia),
         _ => Vec::new(),
     };
     let head_doc = decl::head_doc(ctx, item);
-    // Runs a folded print has no site for (tag payload fields, fn params)
-    // print above their declaration line; the tail skips exactly these.
-    let folded = decl::recovered_doc_spans(ctx, item, &item.trailing_trivia);
+    let pool = ctx.swap_doc_pool(&item.trailing_trivia);
     stream.begin(ctx, out, item.span.start);
     let at = out.len();
     decl::write_item(
@@ -453,12 +455,7 @@ fn render_item(
         ctx,
         item.trailing_trivia
             .iter()
-            .filter(|t| {
-                !decl::is_member_doc(&item.kind, t.span)
-                    && !case_docs.iter().flatten().any(|d| d.span == t.span)
-                    && !folded.contains(&t.span)
-                    && !head_doc.iter().any(|d| d.span == t.span)
-            })
+            .filter(|t| !ctx.doc_claimed(t.span))
             .chain(extra.iter().copied()),
     );
     for t in &tail.inline {
@@ -468,6 +465,7 @@ fn render_item(
     if !tail.above.is_empty() {
         splice_above(ctx, out, at, 0, &tail.above);
     }
+    ctx.restore_doc_pool(pool);
     let (.., end) = item_region(item);
     stream.end(extra.iter().fold(end, |end, t| end.max(t.span.end)));
 }

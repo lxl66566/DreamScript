@@ -49,6 +49,11 @@ impl DefId {
 /// Placeholder identifier of one package: the key grain of the `resolve`
 /// query and the package-grain invalidation input.
 /// Replaced by the real manifest identity when `ds.pkg` loading lands.
+///
+/// The engine holds one package — id 0, every registered file — so a
+/// package-grain compute refuses any other id
+/// ([`QueryError::UnknownPackage`](crate::QueryError::UnknownPackage))
+/// instead of answering this package's value under the caller's key.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct PackageId(u32);
 
@@ -115,8 +120,8 @@ pub enum QueryKey {
     /// over the [`QueryKey::Expanded`] value's derive-expanded trees, so
     /// a derive-synthesized member resolves like a hand-written one. The
     /// `PackageId` is the package grain: one package holds every registered
-    /// file, so the id is always 0 until package loading mints real package
-    /// identity.
+    /// file, so the only id the engine holds is 0 until package loading mints
+    /// real package identity.
     Resolve(PackageId),
     /// The type story of one definition: a slice of the package's
     /// [`QueryKey::CheckedPackage`] value into the definition's block — the

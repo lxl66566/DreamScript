@@ -470,6 +470,14 @@ impl Ctx<'_> {
             .unwrap_or(FileReading::Library)
     }
 
+    /// Whether a file with this id was ever registered. Registration-time
+    /// metadata like the display name (ids are never reused), so no
+    /// dependency is recorded: there is no later write to depend on.
+    #[must_use]
+    pub fn is_registered(&self, file: FileId) -> bool {
+        self.db.is_registered(file)
+    }
+
     /// The package members' file ids, in registration order — the package
     /// grain of the checker queries — recording the file-set dependency
     /// like every input read: registering another member invalidates the

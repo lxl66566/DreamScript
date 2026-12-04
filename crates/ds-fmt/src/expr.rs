@@ -13,13 +13,13 @@
 
 use ds_diag::Span;
 use ds_parse::{
-    AssignOp, BinaryOp, BlockExpr, Expr, Ident, Literal, LocalDecl, MatchArm, Param, Pattern, Stmt,
+    AssignOp, BinaryOp, BlockExpr, Expr, Ident, Literal, LocalDecl, MatchArm, Pattern, Stmt,
     Trivia, TriviaKind, UnaryOp,
 };
 
 use crate::{
     ctx::Ctx,
-    ty::{write_generics, write_params, write_path, write_ty},
+    ty::{write_generics, write_path, write_ty},
 };
 
 /// Two spaces per indent level.
@@ -176,12 +176,19 @@ pub(crate) fn write_stmt_elem(
     // The tail run is classified after the statement renders, so a comment
     // carried inside a literal's bytes (an interpolation hole's) is known to
     // be already printed; the above-run splices in ahead of the statement.
+    // A block-local `fn`'s or lambda's parameter doc run prints at its own
+    // parameter, so the tail skips every line a site claimed.
     let at = out.len();
     push_indent(out, indent);
+    let pool = ctx.swap_doc_pool(&stmt.trailing_trivia);
     write_stmt(ctx, out, indent, stmt);
+    ctx.restore_doc_pool(pool);
     let tail = tail_run(
         ctx,
-        stmt.trailing_trivia.iter().chain(extra.iter().copied()),
+        stmt.trailing_trivia
+            .iter()
+            .filter(|t| !ctx.doc_claimed(t.span))
+            .chain(extra.iter().copied()),
     );
     for t in &tail.inline {
         out.push(' ');
@@ -304,7 +311,13 @@ fn write_block_multi(ctx: &Ctx, out: &mut String, base: usize, b: &BlockExpr) {
 pub(crate) fn write_stmt(ctx: &Ctx, out: &mut String, base: usize, stmt: &Stmt) {
     match &stmt.kind {
         ds_parse::StmtKind::Local(l) => write_local(ctx, out, base, l),
-        ds_parse::StmtKind::Fn(f) => super::decl::write_fn(ctx, out, base, f, &[]),
+        ds_parse::StmtKind::Fn(f) => {
+            let docs = {
+                let pool = ctx.doc_pool();
+                super::decl::param_docs(ctx, &pool, &f.params, f.span.start)
+            };
+            super::decl::write_fn(ctx, out, base, f, &docs);
+        },
         ds_parse::StmtKind::Expr(e) => write_expr(ctx, out, base, e),
     }
 }
@@ -448,14 +461,7 @@ fn write_expr_inner(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
         Expr::Str { span, .. } | Expr::RawStr { span, .. } | Expr::Invalid(span) => {
             ctx.push_verbatim(out, *span);
         },
-        Expr::Lambda {
-            generics,
-            params,
-            ret,
-            arrow,
-            body,
-            ..
-        } => write_lambda(ctx, out, base, generics, params, ret.as_ref(), *arrow, body),
+        Expr::Lambda { .. } => write_lambda(ctx, out, base, e),
         Expr::Path { path, .. } => write_path(out, path),
         Expr::Struct { path, fields, .. } => {
             write_path(out, path);
@@ -503,13 +509,18 @@ fn write_expr_inner(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
             ..
         } => {
             write_expr_min(ctx, out, base, callee, 15);
-            // Trailing-block sugar: a call whose written argument list
-            // is empty renders no parenthesis pair — the canonical
-            // spelling of the no-parens source form `f { ... }`.
+            // Trailing-block sugar: a call whose written argument list is
+            // empty renders no parenthesis pair of its own, the canonical
+            // spelling of `f() { ... }`. The pair stays where the bare form
+            // would re-parse as another shape: the selection attaches to the
+            // paren call alone, and the braces read as a struct literal's
+            // field list for an empty body or a single bare path.
             let sugar = args.is_empty()
+                && selection.is_none()
                 && trailing
                     .as_deref()
-                    .is_some_and(|t| trailing_block(t).is_some());
+                    .and_then(trailing_block)
+                    .is_some_and(trailing_sugar);
             if !sugar {
                 out.push('(');
                 for (i, a) in args.iter().enumerate() {
@@ -701,6 +712,22 @@ fn write_expr_inner(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
     }
 }
 
+/// Whether a trailing-block call may drop its own parenthesis pair: `f { .. }`
+/// re-parses as the same call only when the braces cannot read as a struct
+/// literal's field list, and an empty body or a single-segment path reads as
+/// one (no field, a punned field). The grammar has no other overlap.
+fn trailing_sugar(b: &BlockExpr) -> bool {
+    if b.stmts.is_empty() {
+        return false;
+    }
+    if b.stmts.len() == 1
+        && let ds_parse::StmtKind::Expr(Expr::Path { path, .. }) = &b.stmts[0].kind
+    {
+        return path.segments.len() != 1;
+    }
+    true
+}
+
 /// The zero-param block-lambda shape the parser builds for a call's trailing
 /// block argument.
 fn trailing_block(e: &Expr) -> Option<&BlockExpr> {
@@ -724,24 +751,32 @@ fn trailing_block(e: &Expr) -> Option<&BlockExpr> {
     }
 }
 
-fn write_lambda(
-    ctx: &Ctx,
-    out: &mut String,
-    base: usize,
-    generics: &[ds_parse::TypeParam],
-    params: &[Param],
-    ret: Option<&ds_parse::Type>,
-    arrow: bool,
-    body: &Expr,
-) {
+fn write_lambda(ctx: &Ctx, out: &mut String, base: usize, e: &Expr) {
+    let Expr::Lambda {
+        span,
+        generics,
+        params,
+        ret,
+        arrow,
+        body,
+        ..
+    } = e
+    else {
+        return;
+    };
     // Canonical form: always parenthesized parameters (the bare-ident lambda
-    // the parser accepts is a spelling, not a shape).
+    // the parser accepts is a spelling, not a shape). A parameter's recovered
+    // doc run opens the list so it stays above its own parameter.
     write_generics(ctx, out, generics);
     if !generics.is_empty() {
         out.push(' ');
     }
-    write_params(ctx, out, params);
-    if arrow {
+    let docs = {
+        let pool = ctx.doc_pool();
+        super::decl::param_docs(ctx, &pool, params, span.start)
+    };
+    super::decl::write_signature_params(ctx, out, base, params, &docs);
+    if *arrow {
         out.push_str(" => ");
         write_expr(ctx, out, base, body);
         return;
@@ -751,7 +786,7 @@ fn write_lambda(
         write_ty(ctx, out, r);
         out.push(' ');
     }
-    match body {
+    match &**body {
         Expr::Block(b) => write_block(ctx, out, base, b),
         other => write_expr(ctx, out, base, other),
     }

@@ -89,6 +89,10 @@ pub const POSITIVE: &[&str] = &[
     "fn f() {\nfor (u in us) println(\"u ${u.n}\")\n}\n",
     "fn f() { with_file(p, f) { body(f) }\n}\n",
     "fn f() { g() { 42 }\n}\n",
+    // The trailing block's no-parens sugar keeps the parenthesis pair where
+    // the bare form would read as a struct literal or a selection would lose
+    // its paren call.
+    "fn f() {\ng() { }\ng() { body }\ng() { x.y }\ng() { body }.len()\nx.show() as fast { 42 }\n}\n",
     "fn with_file(p: string, body: fn(mut file) -> int) -> int { body }\n",
     // UFCS and paths
     "fn f() { ord::compare(a, b)\n}\n",
@@ -140,6 +144,7 @@ pub const POSITIVE: &[&str] = &[
      const n = list[list[fn() -> int]]()\n}\n",
     "fn main() -> () | io_error { 0 }\n",
     "type e = badnumber(string) | missingfield(string)\n",
+    "type e = badnumber() | missing\n",
     "enum color { red, green(int), blue { shade: int } }\n",
     "tag timeout\ntag missing\n",
     // declarations: traits, impls, generics, comptime, extern, imports
@@ -197,6 +202,9 @@ pub const POSITIVE: &[&str] = &[
     // a multi-line payload case's doc run (no field slot holds it: the
     // case recovers it at its own line, the field's slot prints inside)
     "enum shape {\n/// Center and radius.\npoint {\n/// x\nx: int,\ny: int\n}\nnone\n}\n",
+    // a block-local `fn`'s and a lambda's parameter doc runs (no parse-layer
+    // slot: the recovery reads the enclosing statement's deep trivia)
+    "fn f() {\nfn g(\n/// the x param\nx: int\n) -> int { x }\nconst h = (\n/// the a param\n      a: int\n) => a\n}\n",
 ];
 
 // ===== AST shape (the AST-preservation comparison) =====

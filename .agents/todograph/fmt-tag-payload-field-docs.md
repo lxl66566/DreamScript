@@ -7,7 +7,7 @@ type: task
 tags: [fmt, audit]
 assignee: ""
 created_at: 2026-12-03T09:48:00Z
-updated_at: 2026-12-03T18:45:00Z
+updated_at: 2026-12-04T07:56:54.011351511Z
 ---
 Found 2026-12-03 in the fmt audit lane. A `///` run above a tag's struct-payload field rides the tag's tail line instead of the field:
 
@@ -32,3 +32,5 @@ The sibling probe found the same defect on a fn parameter: `Param` carries no do
 Pins in `crates/ds-fmt/tests/trivia.rs`: `tag_payload_field_docs_open_the_payload` and `fn_parameter_docs_open_the_signature` (byte-exact opened forms, `common::check`, idempotence, loose/plain-comment migration, and the declaration-doc floor: an attributed one-line tag and a member's own doc beside a real parameter run), red on the parent commit and green after; three doc-carrying declarations joined the generated sweep. `cargo nextest -p ds-fmt` 71/71, clippy `-p ds-fmt --all-targets -D warnings` clean, `ds fmt --check` over examples/benchmarks/conformance exit 0 with all 129 checked-in sources unchanged (no golden or reference churn). `ds-fmt` is outside `BYTECODE_CRATES`, so the build identity and the ambient/std dsmod artifacts are untouched.
 
 Residue (recorded, not fixed): a block-local `fn` statement's and a lambda's parameter doc runs still ride the statement's tail line, since they sit in a statement's deep trivia rather than a declaration body; a `///` sharing a declaration's or field's own source line keeps the shared-line migration, and a tuple tag payload carries no field slot.
+
+Follow-up landed 2026-12-04 (lane fmtaudit2): the recorded residue is closed — a block-local `fn`'s and a lambda's parameter runs now open their own print. `write_stmt` recovers the statement's parameter docs from its deep trivia and `write_lambda` reads a per-element `Ctx` doc pool (the enclosing item's or statement's deep trivia, swapped and restored around each element), and the element tail run skips every doc line a site already claimed instead of a static recovered-span list. Pins in `crates/ds-fmt/tests/trivia.rs` (`block_local_fn_and_lambda_parameter_docs_open_the_signature`), a POSITIVE fixture and the generated sweep. Remaining residue: an opened lambda parameter list inside a struct literal indents from base 0 rather than the statement's indent (card `fmt-lambda-doc-literal-indent`).

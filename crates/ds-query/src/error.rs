@@ -3,7 +3,7 @@
 use ds_diag::FileId;
 use thiserror::Error;
 
-use crate::key::{BlockId, DefId, QueryKey};
+use crate::key::{BlockId, DefId, PackageId, QueryKey};
 
 /// Everything the engine can fail with. Query computes that fail for
 /// language reasons report `ds-diag` diagnostics through their values
@@ -42,6 +42,11 @@ pub enum QueryError {
     /// [`Db::set_compute`](crate::Db::set_compute).
     #[error("no compute registered for {0:?}")]
     Unavailable(QueryKey),
+    /// The engine holds no package with this id: every package-grain compute
+    /// walks the whole registered member set, so answering another id would
+    /// serve this package's value under the caller's key.
+    #[error("no package with id {}", .0.as_u32())]
+    UnknownPackage(PackageId),
     /// The id names no definition of the package, or the definition is a
     /// type-level declaration, which carries no effect row.
     #[error("no effect row for definition {}", .0.as_u32())]

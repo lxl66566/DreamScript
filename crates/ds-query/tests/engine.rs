@@ -69,6 +69,27 @@ fn type_of_block(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryEr
 }
 
 /// Downstream compute for the second file: DefId(i) reads block i's source.
+/// Marker for the real `LinearityCheck` key, overridden with a compute that
+/// reads the `TypeOf` marker: the three-level chain a compute swap must
+/// invalidate end to end.
+struct LinearityOf;
+
+impl Query for LinearityOf {
+    type Key = DefId;
+    type Value = Arc<str>;
+
+    fn make_key(key: DefId) -> QueryKey {
+        QueryKey::LinearityCheck(key)
+    }
+
+    fn extract(value: QueryValue) -> Option<Self::Value> {
+        match value {
+            QueryValue::BlockSource(text) => Some(text),
+            _ => None,
+        }
+    }
+}
+
 fn effects_of_block(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::EffectsOf(def) = key else {
         return Err(QueryError::KindMismatch(key));
@@ -77,6 +98,15 @@ fn effects_of_block(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Quer
         file: FileId::new(1),
         index: def.as_u32(),
     })?;
+    Ok(QueryValue::BlockSource(text))
+}
+
+/// Downstream of the `TypeOf` marker over the first file.
+fn linearity_of_def(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
+    let QueryKey::LinearityCheck(def) = key else {
+        return Err(QueryError::KindMismatch(key));
+    };
+    let text = ctx.get::<TypeOf>(def)?;
     Ok(QueryValue::BlockSource(text))
 }
 
@@ -626,4 +656,114 @@ fn key_and_value_enums_stay_extensible_for_consumers() {
         span: ds_diag::Span::new(FileId::new(0), 0, 1),
     };
     assert_eq!(info.span.end, 1);
+}
+
+/// The one-block source the parity swap's compute answers.
+const SWAPPED: &str = "const swapped = 1";
+
+#[test]
+fn a_compute_swap_invalidates_the_whole_derived_chain() {
+    // The embedder's slot swap (a host replacing a compute under a live memo
+    // table): the swapped kind's memo is dropped and every transitive
+    // dependent marked dirty, so no reader of the chain below serves the
+    // swapped-out answer.
+    let swapped: ComputeFn = |ctx, key| {
+        let QueryKey::ParseFile(file) = key else {
+            return Err(QueryError::KindMismatch(key));
+        };
+        // the swapped parse answers one block of its own text
+        Ok(QueryValue::ParseFile(ParseOutput {
+            ast: None,
+            diagnostics: Arc::from(Vec::<Diagnostic>::new()),
+            source: Arc::from("const swapped = 1\n"),
+            reading: ctx.file_reading(file),
+        }))
+    };
+
+    let mut db = db_with_downstream_queries();
+    db.set_compute(ds_query::QueryKind::LinearityCheck, linearity_of_def);
+    let file = db.add_file("main.ds", TWO_BLOCKS);
+
+    // Populate the four-deep chain: parse -> index -> source -> type ->
+    // linearity.
+    assert_eq!(&*db.get::<LinearityOf>(DefId::new(0)).unwrap(), BLOCK0);
+    let source_key = source_key(file, 0);
+    let type_key = QueryKey::TypeOf(DefId::new(0));
+    let linear_key = QueryKey::LinearityCheck(DefId::new(0));
+    for key in [
+        parse_key(file),
+        index_key(file),
+        source_key,
+        type_key,
+        linear_key,
+    ] {
+        assert_eq!(db.compute_count(&key), 1, "{key:?} computed once");
+    }
+
+    db.set_compute(ds_query::QueryKind::ParseFile, swapped);
+
+    // Every derived key re-derives from the swapped parse, from the nearest
+    // one out: the pre-swap block text never surfaces again.
+    assert_eq!(
+        &*db.get::<BlockSource>(BlockId { file, index: 0 }).unwrap(),
+        SWAPPED
+    );
+    assert_eq!(&*db.get::<TypeOf>(DefId::new(0)).unwrap(), SWAPPED);
+    assert_eq!(&*db.get::<LinearityOf>(DefId::new(0)).unwrap(), SWAPPED);
+    assert!(db.get::<ParseFile>(file).unwrap().ast.is_none());
+    for key in [
+        parse_key(file),
+        index_key(file),
+        source_key,
+        type_key,
+        linear_key,
+    ] {
+        assert_eq!(
+            db.compute_count(&key),
+            2,
+            "{key:?} re-derived after the swap"
+        );
+    }
+
+    // One swap, one re-derivation: the following reads answer the same
+    // chain from the memos.
+    let _ = db.get::<LinearityOf>(DefId::new(0)).unwrap();
+    for key in [
+        parse_key(file),
+        index_key(file),
+        source_key,
+        type_key,
+        linear_key,
+    ] {
+        assert_eq!(db.compute_count(&key), 2, "{key:?} re-derived twice");
+    }
+}
+
+#[test]
+fn a_registration_elsewhere_never_re_derives_an_unrelated_parse() {
+    // The parse value renews by source text plus reading, which is sound
+    // only while the compute reads nothing else: the file-set input moves on
+    // every registration, and a parse that read it would re-derive here.
+    let mut db = Db::new();
+    let first = db.add_file("a.ds", TWO_BLOCKS);
+    let _ = db.get::<ParseFile>(first).unwrap();
+
+    db.add_file("b.ds", "const b = 1\n");
+    assert_eq!(
+        db.revision().as_u64(),
+        2,
+        "the registration moved the input"
+    );
+
+    let _ = db.get::<ParseFile>(first).unwrap();
+    assert_eq!(
+        db.compute_count(&parse_key(first)),
+        1,
+        "the parse reads the file's own content alone"
+    );
+    assert_eq!(
+        db.compute_count(&index_key(first)),
+        0,
+        "nothing else re-derived"
+    );
 }

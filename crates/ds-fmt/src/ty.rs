@@ -57,15 +57,17 @@ fn write_ty_inner(ctx: &Ctx, out: &mut String, ty: &Type) {
             path, args, delim, ..
         } => {
             write_path(out, path);
-            if !args.is_empty() {
-                // Case-type refs (`bad_number(string)`) keep their parens;
-                // generic application renders square whatever the source
-                // spelled (bracket canonical, angle tolerated); the AST
-                // carries the delimiter, so no source bytes are read.
-                let (open, close) = match delim {
-                    Delim::Paren => ('(', ')'),
-                    Delim::Bracket => ('[', ']'),
-                };
+            // A generic application renders square whatever the source
+            // spelled (bracket canonical, angle tolerated); a case-type
+            // reference keeps its parenthesis pair even with no argument
+            // (`badnumber()`), where the bare path is a different type. The
+            // AST carries the delimiter, so no source bytes are read.
+            let pair = match delim {
+                Delim::Paren => Some(('(', ')')),
+                Delim::Bracket if args.is_empty() => None,
+                Delim::Bracket => Some(('[', ']')),
+            };
+            if let Some((open, close)) = pair {
                 out.push(open);
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {

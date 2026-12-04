@@ -19,8 +19,10 @@
 //!   tag payload field and a fn parameter also carry no parse-layer slot, and their print folds the
 //!   field/parameter list onto the declaration's own line: the formatter recovers those runs by the
 //!   same adjacency and opens the folded print so each run stays above its own field or parameter.
-//!   Hoisting a run above the declaration would hand it to the nearest-run readers as the
-//!   declaration's own doc. Every other interior comment keeps the item-trailing migration.
+//!   A block-local `fn` and a lambda recover their parameter runs the same way, from the enclosing
+//!   element's deep trivia. Hoisting a run above the declaration would hand it to the nearest-run
+//!   readers as the declaration's own doc. Every other interior comment keeps the item-trailing
+//!   migration.
 
 use ds_diag::Span;
 use ds_parse::{
@@ -290,7 +292,7 @@ pub(crate) fn write_fn(ctx: &Ctx, out: &mut String, base: usize, f: &FnDecl, doc
 /// with each recovered run above its own parameter when one does. The run
 /// documents the parameter it stood above, never the declaration above the
 /// parentheses.
-fn write_signature_params(
+pub(crate) fn write_signature_params(
     ctx: &Ctx,
     out: &mut String,
     base: usize,
@@ -456,56 +458,17 @@ fn tag_field_docs(ctx: &Ctx, t: &TagDecl, deep: &[Trivia]) -> Vec<Vec<Trivia>> {
 /// parameter order. A doc-carrying parameter list opens so each run prints
 /// above its own parameter; a docless list stays folded. The run must sit
 /// below the declaration's own line, or it is the declaration's doc.
-fn param_docs(ctx: &Ctx, deep: &[Trivia], params: &[Param], decl_start: u32) -> Vec<Vec<Trivia>> {
+pub(crate) fn param_docs(
+    ctx: &Ctx,
+    deep: &[Trivia],
+    params: &[Param],
+    decl_start: u32,
+) -> Vec<Vec<Trivia>> {
     let floor = ctx.line_of(decl_start);
     params
         .iter()
         .map(|p| doc_run_after(ctx, deep, p.span.start, floor))
         .collect()
-}
-
-/// The parameter list a declaration spells with a folded print: a written
-/// `fn` (the converted top-level binding, an extern, or a trait/impl
-/// member).
-fn folded_params(kind: &ItemKind) -> Option<&[Param]> {
-    match kind {
-        ItemKind::Local(l) => folded_fn(l).map(|f| f.params),
-        ItemKind::Fn(f) | ItemKind::ExternFn(f) => Some(&f.params),
-        _ => None,
-    }
-}
-
-/// Every recovered run's span: these runs print above their own field or
-/// parameter when the print opens, so the item's deep-trivia migration skips
-/// them.
-pub(crate) fn recovered_doc_spans(ctx: &Ctx, item: &Item, deep: &[Trivia]) -> Vec<Span> {
-    let mut spans = Vec::new();
-    let mut add = |runs: Vec<Vec<Trivia>>| {
-        for run in runs {
-            spans.extend(run.iter().map(|t| t.span));
-        }
-    };
-    match &item.kind {
-        ItemKind::Tag(t) => add(tag_field_docs(ctx, t, deep)),
-        ItemKind::Trait(t) => {
-            for m in &t.members {
-                if let TraitMember::Fn(f) = m {
-                    add(param_docs(ctx, deep, &f.params, f.span.start));
-                }
-            }
-        },
-        ItemKind::Impl(i) => {
-            for f in &i.fns {
-                add(param_docs(ctx, deep, &f.params, f.span.start));
-            }
-        },
-        _ => {
-            if let Some(params) = folded_params(&item.kind) {
-                add(param_docs(ctx, deep, params, decl_start(&item.kind)));
-            }
-        },
-    }
-    spans
 }
 
 fn write_struct_member(ctx: &Ctx, out: &mut String, base: usize, m: &StructMember) {

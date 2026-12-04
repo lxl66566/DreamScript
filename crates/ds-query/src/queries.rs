@@ -91,6 +91,17 @@ use crate::{
     },
 };
 
+/// The engine's one package: every package-grain compute walks the whole
+/// registered member set, so any other id would be answered this package's
+/// value under the caller's key — a wrong answer at the wrong grain, refused
+/// instead.
+fn single_package(package: PackageId) -> Result<(), QueryError> {
+    if package == PackageId::new(0) {
+        return Ok(());
+    }
+    Err(QueryError::UnknownPackage(package))
+}
+
 /// The parsed trees of every package member, in file order; a file
 /// whose parse failed contributes no tree (its declarations are absent).
 fn package_asts(ctx: &mut Ctx<'_>) -> Result<Vec<Arc<Ast>>, QueryError> {
@@ -113,9 +124,10 @@ fn package_asts(ctx: &mut Ctx<'_>) -> Result<Vec<Arc<Ast>>, QueryError> {
 /// move whose trees recomputed identically stands on the memo, and the
 /// resolve and check family below never recomputes with it.
 pub(crate) fn expanded(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
-    let QueryKey::Expanded(_) = key else {
+    let QueryKey::Expanded(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     let asts = package_asts(ctx)?;
     let (asts, diags) = ds_meta::expand_owned(asts, &[]);
     Ok(QueryValue::Expanded(ExpandedOutput {
@@ -142,6 +154,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Qu
     let QueryKey::Resolve(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let (package, resolutions, diags) = ds_check::resolve_package(&expanded.asts);
     let uses = Arc::new(ds_check::UseIndex::build(&resolutions));
@@ -165,11 +178,16 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Qu
 /// the dependency is the whole expansion plus the resolved package, so
 /// an edit anywhere re-derives this file's frames and renews them through
 /// frame equality when the walk repeats itself; a file whose parse failed
-/// contributes no tree and answers empty frames.
+/// contributes no tree and answers empty frames, and a file the registry
+/// never saw refuses like every other file-grain query — an empty frame
+/// list there would read as "no bindings in scope".
 pub(crate) fn scope_index(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, QueryError> {
     let QueryKey::ScopeIndex(file) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    if !ctx.is_registered(file) {
+        return Err(QueryError::UnknownFile(file));
+    }
     let expanded = ctx.get::<crate::query::Expanded>(PackageId::new(0))?;
     let resolved = ctx.get::<crate::query::Resolve>(PackageId::new(0))?;
     let frames = expanded
@@ -222,6 +240,7 @@ pub(crate) fn checked_package(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
     let QueryKey::CheckedPackage(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     let resolved = ctx.get::<crate::query::Resolve>(package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let bundle = ds_check::analyze_resolved(
@@ -252,6 +271,7 @@ pub(crate) fn analyzed(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValue, Q
     let QueryKey::Analyzed(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     // The expansion read is the identity anchor, not a data source: the
     // bundle below may renew against an unchanged identity while a
     // span-keyed fact moved, so the recompute keys on the expansion's
@@ -330,6 +350,7 @@ pub(crate) fn package_linearity(
     let QueryKey::PackageLinearity(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     // The expansion read is the identity anchor, not a data source: the
     // bundle below may renew against an unchanged identity while a
     // span-keyed fact moved, so the recompute keys on the expansion's
@@ -443,6 +464,7 @@ pub(crate) fn package_effects(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryV
     let QueryKey::PackageEffects(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     let resolved = ctx.get::<crate::query::Resolve>(package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
@@ -530,6 +552,7 @@ pub(crate) fn platform_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryVa
     let QueryKey::PlatformCheck(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     let effects = ctx.get::<crate::query::PackageEffects>(package)?;
     let expanded = ctx.get::<crate::query::Expanded>(package)?;
     let diags = ds_check::check_platform(&expanded.asts[..], &effects.effects);
@@ -552,6 +575,7 @@ pub(crate) fn pooled_check(ctx: &mut Ctx<'_>, key: QueryKey) -> Result<QueryValu
     let QueryKey::PooledCheck(package) = key else {
         return Err(QueryError::KindMismatch(key));
     };
+    single_package(package)?;
     let analyzed = ctx.get::<crate::query::Analyzed>(package)?;
     let diags = ds_check::check_pooled_bodies(&analyzed.analyzed, ctx.declared_rows());
     Ok(QueryValue::PooledCheck(PooledCheckOutput {

@@ -81,6 +81,56 @@ fn doc_comments_stay_byte_stable_attached_or_loose() {
 }
 
 #[test]
+fn block_local_fn_and_lambda_parameter_docs_open_the_signature() {
+    // A block-local `fn` and a lambda carry no parse-layer parameter slot
+    // either: the recovery reads the enclosing statement's deep trivia, so a
+    // run above a parameter opens the list instead of riding the statement's
+    // tail.
+    let src = concat!(
+        "fn f() {\n",
+        "  fn g(\n",
+        "    /// the x param\n",
+        "    x: int,\n",
+        "    /// the y param\n",
+        "    y: int\n",
+        "  ) -> int { x }\n",
+        "  const h = (\n",
+        "    /// the a param\n",
+        "    a: int\n",
+        "  ) => a\n",
+        "  g(1, 2)\n",
+        "}\n",
+    );
+    common::check("block_local_param_docs", src);
+    assert_eq!(fmt_once("t.ds", src), src);
+    // A docless block-local signature and lambda stay folded.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "fn f() {\nfn g(\na: int,\n) -> int { a }\nconst h = (\na: int,\n) => a\n  g(1)\n}\n"
+        ),
+        "fn f() {\n  fn g(a: int) -> int { a }\n  const h = (a: int) => a\n  g(1)\n}\n"
+    );
+    // A run above the declaration line belongs to the declaration: it cannot
+    // open the parameter list.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "fn f() {\n  /// g doc\n  fn g(x: int) -> int { x }\n  g(1)\n}\n"
+        ),
+        "fn f() {\n  /// g doc\n  fn g(x: int) -> int { x }\n  g(1)\n}\n"
+    );
+    // A plain statement comment keeps the tail migration.
+    assert_eq!(
+        fmt_once(
+            "t.ds",
+            "fn f() {\n  const h = (\n// note\na: int,\n) => a\n  h\n}\n"
+        ),
+        "fn f() {\n  const h = (a: int) => a // note\n  h\n}\n"
+    );
+}
+
+#[test]
 fn member_and_field_docs_print_where_they_stood() {
     // The member and field doc slots are the placement input at member
     // grain: an attached `///` run prints immediately above its member at

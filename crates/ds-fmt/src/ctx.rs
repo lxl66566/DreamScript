@@ -2,9 +2,10 @@
 //! (single-line spans, blank-line gaps) that drive the formatter's
 //! source-driven layout decisions.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 
 use ds_diag::Span;
+use ds_parse::Trivia;
 
 /// Rendering context over one file's source text.
 pub(crate) struct Ctx<'s> {
@@ -21,13 +22,18 @@ pub(crate) struct Ctx<'s> {
     /// container, which answers every comment after the last literal without
     /// walking the list.
     emitted_end: Cell<u32>,
-    /// Doc-run trivia already printed at a member, field, or case site,
-    /// kept sorted by source order. The run above a one-line member/field
-    /// list attaches to every entry on the shared line, and a payload
-    /// field sharing its case's line lets both the case recovery and the
-    /// field slot claim the run — the first claiming site prints the
-    /// line, later claims drop it.
+    /// Doc-run trivia already printed at a member, field, case or
+    /// parameter site, kept sorted by source order. The run above a one-line
+    /// member/field list attaches to every entry on the shared line, and a
+    /// payload field sharing its case's line lets both the case recovery and
+    /// the field slot claim the run — the first claiming site prints the
+    /// line, later claims drop it, and the element's tail run skips every
+    /// line a site claimed.
     doc_printed: RefCell<Vec<Span>>,
+    /// Deep trivia of the item or statement being rendered. A lambda's
+    /// parameter doc runs recover from it: the expression print has no
+    /// other handle on the pool.
+    doc_pool: RefCell<Vec<Trivia>>,
     /// The line starts of the source, built on the first [`Ctx::line_of`]
     /// probe: the recovery passes that count lines are the only readers.
     line_starts: OnceCell<Vec<u32>>,
@@ -41,6 +47,7 @@ impl<'s> Ctx<'s> {
             emitted: RefCell::new(Vec::new()),
             emitted_end: Cell::new(0),
             doc_printed: RefCell::new(Vec::new()),
+            doc_pool: RefCell::new(Vec::new()),
             line_starts: OnceCell::new(),
         }
     }
@@ -134,6 +141,33 @@ impl<'s> Ctx<'s> {
         }
         printed.insert(at, span);
         true
+    }
+
+    /// Whether a doc line was already printed at its own site: a tail run
+    /// skips every line a member, field, case, or parameter claimed, so a
+    /// recovered run never prints twice.
+    pub(crate) fn doc_claimed(&self, span: Span) -> bool {
+        self.doc_printed
+            .borrow()
+            .binary_search_by_key(&(span.start, span.end), |s| (s.start, s.end))
+            .is_ok()
+    }
+
+    /// Replaces the rendering's deep-trivia pool with one element's and
+    /// answers the previous pool, so a nested element restores its enclosing
+    /// context when it returns.
+    pub(crate) fn swap_doc_pool(&self, pool: &[Trivia]) -> Vec<Trivia> {
+        std::mem::replace(&mut *self.doc_pool.borrow_mut(), pool.to_vec())
+    }
+
+    /// Restores the pool a [`Ctx::swap_doc_pool`] displaced.
+    pub(crate) fn restore_doc_pool(&self, pool: Vec<Trivia>) {
+        *self.doc_pool.borrow_mut() = pool;
+    }
+
+    /// The deep trivia a lambda's parameter recovery reads.
+    pub(crate) fn doc_pool(&self) -> Ref<'_, Vec<Trivia>> {
+        self.doc_pool.borrow()
     }
 
     /// Whether a span lies entirely on one source line. Drives the

@@ -2,7 +2,7 @@
 //! derive-expanded tree, memoized per file — the substrate completion's
 //! position slice reads.
 
-use ds_query::{Db, ScopeIndex};
+use ds_query::{Db, QueryError, ScopeIndex};
 
 const SOURCE: &str = concat!(
     "fn add(n: int) -> int {\n",
@@ -24,9 +24,13 @@ fn the_index_answers_the_file_s_frames() {
         "the parameter and block scopes frame: {:?}",
         frames.frames
     );
-    // A file that never registered answers empty frames.
-    let missing = db.get::<ScopeIndex>(ds_diag::FileId::new(9)).unwrap();
-    assert!(missing.frames.is_empty());
+    // A file that never registered refuses like every file-grain query: an
+    // empty frame list would read as "no bindings in scope".
+    let missing = ds_diag::FileId::new(9);
+    assert_eq!(
+        db.get::<ScopeIndex>(missing).unwrap_err(),
+        QueryError::UnknownFile(missing)
+    );
 }
 
 #[test]

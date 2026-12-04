@@ -78,7 +78,9 @@
 //! Package-grain invalidation arrives with package loading: a
 //! `PackageConfig` input in [`InputKey`] plus package-keyed queries reading
 //! it. The revision and dependency machinery is already per-input; no
-//! engine change is needed beyond the new variant.
+//! engine change is needed beyond the new variant. Until then one package
+//! (id 0) holds every registered file, and a package-grain key naming any
+//! other id refuses rather than answering that package's value.
 //!
 //! # Example
 //!

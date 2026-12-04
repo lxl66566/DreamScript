@@ -44,6 +44,8 @@ const DECLS: &[&str] = &[
     "var n: int = 0",
     "const pair = (a,\n  b)",
     "type t = a | b & c",
+    // A zero-argument case-type reference keeps its own parenthesis pair.
+    "type e = badnumber() | missing",
     "type st[t] = list[t]",
     "struct point { x: int, y: int }",
     "struct spot {\n  x: int,\n  y: int\n}",
@@ -68,6 +70,10 @@ const DECLS: &[&str] = &[
     // through every gate.
     "tag t {\n/// the a field\na: int,\n/// the b field\nb: int\n}",
     "fn f(\n/// the a param\na: int,\n/// the b param\nb: int\n) -> int { a }",
+    // A block-local `fn`'s and a lambda's parameter doc runs recover from
+    // the enclosing statement's deep trivia.
+    "fn f() {\n  fn g(\n    /// the x param\n    x: int\n  ) -> int { x }\n  const h = (\n    /// \
+     the a param\n    a: int\n  ) => a\n  g(1)\n}",
     "trait animal {\n  fn speak(\n    /// the name\n    name: string\n  ) -> string\n}",
     "impl json_val for int {\n  fn to_json(self) -> string { \"\" }\n}",
     "impl[t: json_val] json_val for list<t> {\n  fn to_json(self) -> string { \"\" }\n}",
@@ -81,6 +87,11 @@ const DECLS: &[&str] = &[
     "fn f() {\n  match x {\n    a | b if g(x) => 1\n    _ => 2\n  }\n}",
     "fn f() {\n  for u in us {\n    g(u)\n  }\n  while n < 3 { n += 1 }\n}",
     "fn f() { s.trim().parse_int().unwrap()\n}",
+    // The trailing block's no-parens sugar keeps the parenthesis pair where
+    // the bare form would read as a struct literal or a selection would lose
+    // its paren call.
+    "fn f() {\n  g() { }\n  g() { body }\n  g() { x.y }\n  g() { body }.len()\n  x.show() as fast \
+     { 42 }\n}",
     "fn f() {\n  const lens = ws.map(w => w.len())\n    .collect()\n    .len()\n  lens\n}",
     "fn f() {\n  with_file(p, f) { body(f) }\n  defer { cleanup()\n  }\n}",
     "fn f() {\n  const g = (a: int = 0) => a\n  g\n}",
