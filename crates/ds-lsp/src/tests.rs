@@ -25,21 +25,27 @@ thread_local! {
     /// integration pins' (a bare file is the script entry). The root
     /// lands under the system tmp at a pid-suffixed name, the house
     /// temp style, its content never read back.
-    static LIBRARY_ROOT: PathBuf = {
-        static ROOTS: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "ds_lsp_lib-{}-{}",
-            std::process::id(),
-            ROOTS.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir_all(&dir).expect("the staged library root creates");
-        std::fs::write(
-            dir.join(ds_pkg::MANIFEST_FILE),
-            "name = \"lsp_lib\"\nversion = \"0.1.0\"\n",
-        )
-        .expect("the staged manifest writes");
-        dir
-    };
+    static LIBRARY_ROOT: PathBuf = staged_library_root();
+}
+
+/// One freshly staged library root under the system tmp at a pid- and
+/// counter-suffixed name, the house temp style, its content never read
+/// back; the multi-root pins stage the alternation's other folders
+/// through it.
+pub(crate) fn staged_library_root() -> PathBuf {
+    static ROOTS: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ds_lsp_lib-{}-{}",
+        std::process::id(),
+        ROOTS.fetch_add(1, Ordering::Relaxed),
+    ));
+    std::fs::create_dir_all(&dir).expect("the staged library root creates");
+    std::fs::write(
+        dir.join(ds_pkg::MANIFEST_FILE),
+        "name = \"lsp_lib\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("the staged manifest writes");
+    dir
 }
 
 /// The absolute path of one harness document, beside the staged

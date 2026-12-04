@@ -93,6 +93,28 @@ fn close_and_reopen_keeps_the_file_id() {
     assert_eq!(a, again);
 }
 
+/// Eviction retires a document like a close does: the table's rows
+/// leave and the content empties with them, so an evicted file stops
+/// contributing declarations and a later document may reuse its names.
+#[test]
+fn an_evicted_document_retires_its_declarations() {
+    let mut session = Session::new();
+    open(&mut session, "d0000.ds", "const zero = 0\n");
+    for i in 1..=DOCS_CAP {
+        open(&mut session, &format!("d{i:04}.ds"), "const one = 1\n");
+    }
+    assert!(
+        session.file(&doc_path("d0000.ds")).is_none(),
+        "the oldest registration left the table"
+    );
+    let fresh = open(&mut session, "fresh.ds", "const zero = 9\n");
+    let diags = session.diagnostics(fresh).expect("the pass runs");
+    assert!(
+        diags.is_empty(),
+        "the evicted file's declarations stay retired: {diags:?}"
+    );
+}
+
 /// One ranged change splices into the held document and a rangeless
 /// change replaces the whole text, so diagnostics track the edit.
 #[test]
@@ -302,4 +324,75 @@ fn world_import_session() -> Session {
         "fn take(v: file_handle) -> int\n",
         ds_check::EffectRow::PURE,
     )
+}
+
+/// Opens the `@lib`-importing document under one more staged library
+/// root, the multi-root pins' other folder.
+fn open_in_root(session: &mut Session, root: &Path, name: &str) -> FileId {
+    let uri = lsp::Url::parse("file:///tmp/ds_lsp_session.ds").expect("the test URI parses");
+    session
+        .open(&root.join(name), uri, "import @lib (take)\n")
+        .expect("the other root's document opens")
+}
+
+/// The linking cache holds the live roots, not one slot: a session
+/// alternating two folders answers each root from its held pass, so
+/// an unchanged root never re-links.
+#[test]
+fn alternating_roots_serve_held_linkings() {
+    let mut session = world_import_session();
+    let a = open(&mut session, "main.ds", "import @lib (take)\n");
+    let other = staged_library_root();
+    let b = open_in_root(&mut session, &other, "main.ds");
+    session.diagnostics(a).expect("the first root's pass runs");
+    assert_eq!(session.link_passes, 1, "the first root links once");
+    session.diagnostics(b).expect("the second root's pass runs");
+    assert_eq!(session.link_passes, 2, "the second root links once");
+    session
+        .diagnostics(a)
+        .expect("the first root answers again");
+    session
+        .diagnostics(b)
+        .expect("the second root answers again");
+    assert_eq!(
+        session.link_passes, 2,
+        "the held roots serve the alternation without re-linking"
+    );
+}
+
+/// The linking cache stays bounded: the least recently served root
+/// leaves when the live roots meet the cap, so its next request
+/// rebuilds it while the fresher ones stay held.
+#[test]
+fn the_linking_cache_stays_bounded() {
+    let mut session = world_import_session();
+    let mut files = vec![open(&mut session, "main.ds", "import @lib (take)\n")];
+    for _ in 1..=LINKING_ROOTS_CAP {
+        let root = staged_library_root();
+        files.push(open_in_root(&mut session, &root, "main.ds"));
+    }
+    for &file in &files {
+        session.diagnostics(file).expect("the pass runs");
+    }
+    assert_eq!(
+        session.link_passes,
+        files.len(),
+        "each live root links exactly once"
+    );
+    session
+        .diagnostics(files[0])
+        .expect("the evicted root's pass runs");
+    assert_eq!(
+        session.link_passes,
+        files.len() + 1,
+        "the root past the cap rebuilt"
+    );
+    session
+        .diagnostics(*files.last().unwrap())
+        .expect("the freshest root answers");
+    assert_eq!(
+        session.link_passes,
+        files.len() + 1,
+        "the fresher roots stay held"
+    );
 }

@@ -62,6 +62,12 @@ pub(super) struct Linking {
 /// promise runs only while the session holds it).
 pub(super) const DOCS_CAP: usize = 512;
 
+/// The package roots the linking cache holds at most, sized here
+/// alone: a session's live folders stay a handful, and the least
+/// recently served root rebuilds when they exceed it — the same
+/// bounded discipline the document table runs.
+pub(super) const LINKING_ROOTS_CAP: usize = 4;
+
 /// One open (or once-opened) document: its file id and the client's own
 /// URI spelling, which answers echo verbatim instead of re-synthesizing
 /// a URI from the decoded path (a path that is not valid UTF-8 cannot
@@ -104,6 +110,9 @@ pub(super) struct Session {
     /// How many times the token walk has actually run (test
     /// introspection; cache hits are invisible here by design).
     pub(super) token_walks: usize,
+    /// How many times the link pass has actually run (test
+    /// introspection; cache hits are invisible here by design).
+    pub(super) link_passes: usize,
     /// The embedder's linked-surface tier: the `.dsi` artifacts a run of
     /// the document's own package graph cached, consulted only after the
     /// session's own resolution tiers answer nothing (a signature line and
@@ -115,10 +124,21 @@ pub(super) struct Session {
     /// The embedder's link-name tier: the package names the document's
     /// graph resolves, the import row's stem candidates.
     pub(super) link_names: LinkNamesProvider,
-    /// The linked package and the revision it was built at: the session's
-    /// trees and surfaces are its inputs, so a real input change rebuilds
-    /// it and a request alone never does.
-    linking_key: Option<(Revision, Option<PathBuf>, Arc<Linking>)>,
+    /// The linked package per package root, stamped with the revision
+    /// every entry was built at: the session's trees and the
+    /// provider's memoized graph are the only inputs, so a real input
+    /// change clears every held root and a request alone never
+    /// rebuilds one. The live roots stay held — a session alternating
+    /// folders answers each root from its own pass — and the least
+    /// recently served root leaves when the roots meet
+    /// [`LINKING_ROOTS_CAP`].
+    linking_cache: FxHashMap<Option<PathBuf>, Arc<Linking>>,
+    /// The linking roots' recency order, most recently served last:
+    /// the eviction order when the held roots meet
+    /// [`LINKING_ROOTS_CAP`].
+    linking_order: VecDeque<Option<PathBuf>>,
+    /// The revision the held linking entries were built at.
+    linking_rev: Option<Revision>,
     /// The position encoding the handshake negotiated: the column unit
     /// every client position speaks, folded at the protocol boundary
     /// alone. The worker starts on the protocol's default (UTF-16) and
@@ -189,10 +209,13 @@ impl Session {
             by_file: FxHashMap::default(),
             token_cache: FxHashMap::default(),
             token_walks: 0,
+            link_passes: 0,
             linked: providers.surfaces,
             imports: providers.imports,
             link_names: providers.link_names,
-            linking_key: None,
+            linking_cache: FxHashMap::default(),
+            linking_order: VecDeque::default(),
+            linking_rev: None,
             encoding: convert::Encoding::default(),
         }
     }
@@ -251,10 +274,13 @@ impl Session {
             && let Some(evicted) = self.open_order.pop_front()
             && let Some(doc) = self.docs.remove(&evicted)
         {
-            // The oldest registration leaves, its file id's answers
-            // (the path and URI lookups, the token stream) with it.
+            // The oldest registration retires like a close does: the
+            // table's rows leave, and the content empties in place so
+            // the file stops contributing declarations as a package
+            // member (the file id stays registered for a later reopen).
             self.by_file.remove(&doc.file);
             self.token_cache.remove(&doc.file);
+            self.db.set_file_content(doc.file, "")?;
         }
         let name = path.to_string_lossy();
         let file = if reads_as_script(path) {
@@ -365,11 +391,13 @@ impl Session {
 
     /// The linked package every feature answer reads: the held documents'
     /// derive-expanded trees with the embedder's import surfaces bound
-    /// through the link pass, cached per revision and root — the session's
-    /// trees and the provider's memoized graph are the only inputs, so a
-    /// request alone never rebuilds it. A session over no import surfaces
-    /// (a bare server, a manifest-free document) answers the query values'
-    /// own package, never a second resolve.
+    /// through the link pass, cached per package root at the engine
+    /// revision — the session's trees and the provider's memoized graph
+    /// are the only inputs, so a request alone never rebuilds one, and
+    /// a session alternating folders answers each root from its held
+    /// pass. A session over no import surfaces (a bare server, a
+    /// manifest-free document) answers the query values' own package,
+    /// never a second resolve.
     // a linked package is a single-threaded collection; the Arc is the
     // session cache's shared-handle shape
     #[allow(clippy::arc_with_non_send_sync)]
@@ -378,10 +406,15 @@ impl Session {
             .path(file)
             .and_then(Path::parent)
             .map(Path::to_path_buf);
-        if let Some((held, held_root, linking)) = &self.linking_key
-            && *held == self.db.revision()
-            && *held_root == root
-        {
+        let revision = self.db.revision();
+        if self.linking_rev != Some(revision) {
+            self.linking_rev = Some(revision);
+            self.linking_cache.clear();
+            self.linking_order.clear();
+        }
+        if let Some(linking) = self.linking_cache.get(&root) {
+            self.linking_order.retain(|held| held != &root);
+            self.linking_order.push_back(root);
             return Ok(Arc::clone(linking));
         }
         let imports = self.import_graph(file)?;
@@ -418,8 +451,22 @@ impl Session {
         } else {
             self.link(imports)?
         });
-        let held = self.db.revision();
-        self.linking_key = Some((held, root, Arc::clone(&linking)));
+        // The import graph's provider may register display files
+        // mid-build — a real input change — so the fresh stamp absorbs
+        // it and every entry built before the change leaves.
+        let built = self.db.revision();
+        if self.linking_rev != Some(built) {
+            self.linking_rev = Some(built);
+            self.linking_cache.clear();
+            self.linking_order.clear();
+        }
+        if self.linking_cache.len() >= LINKING_ROOTS_CAP
+            && let Some(oldest) = self.linking_order.pop_front()
+        {
+            self.linking_cache.remove(&oldest);
+        }
+        self.linking_order.push_back(root.clone());
+        self.linking_cache.insert(root, Arc::clone(&linking));
         Ok(linking)
     }
 
@@ -429,6 +476,7 @@ impl Session {
     /// of the document's own graph takes.
     #[allow(clippy::arc_with_non_send_sync)]
     fn link(&mut self, imports: ds_check::ImportGraph) -> Result<Linking, QueryError> {
+        self.link_passes += 1;
         let expanded = self.db.get::<ds_query::Expanded>(PackageId::new(0))?;
         let (package, resolutions, diags) =
             ds_check::resolve_package_linked(&expanded.asts, &imports);
