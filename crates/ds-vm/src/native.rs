@@ -738,11 +738,11 @@ mod tests {
             );
         }
         // a gap keeps its position as a refused slot: the retired world
-        // rows, the string block's spare, the retired yield, the generic
-        // rows' monomorphic slots, and the retired `head`
+        // rows, the string block's spare, the retired yield, and the
+        // generic rows' monomorphic slots
         for index in [
             0u32, 1, 5, 6, 7, 8, 9, 10, 21, 22, 23, 24, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40,
-            46, 47, 48, 59, 83, 90,
+            46, 47, 48, 59, 83, 90, 115, 116, 124, 125,
         ] {
             assert_eq!(fns[index as usize].name, "reserved", "index {index}");
             assert!(

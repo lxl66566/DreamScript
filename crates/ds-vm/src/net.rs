@@ -775,9 +775,12 @@ pub(crate) fn net_connect_fn(
     let host = heaps.str_at(ref_arg(args, 0)?)?.to_owned();
     let port = i64_arg(args, 1)?;
     let Some(port) = u16::try_from(port).ok() else {
+        // an argument the vocabulary cannot spell names no net class:
+        // `refused` is a peer's connection refusal, so the guard folds
+        // into the floor (the process face's `max_bytes` guard alike)
         return Ok(net_err(
             heaps,
-            NetClass::Refused,
+            NetClass::Other,
             "net_connect",
             &format!("{host}:{port}"),
             "port out of range",
@@ -942,7 +945,7 @@ fn recv_impl(
     if max < 1 {
         return Ok(net_err(
             heaps,
-            NetClass::Refused,
+            NetClass::Other,
             op,
             &conn.to_string(),
             "max_bytes must be positive",
@@ -1054,7 +1057,7 @@ pub(crate) fn net_listen_fn(
     let Some(port) = u16::try_from(port).ok() else {
         return Ok(net_err(
             heaps,
-            NetClass::Refused,
+            NetClass::Other,
             "net_listen",
             &format!("{host}:{port}"),
             "port out of range",
@@ -1325,6 +1328,84 @@ mod tests {
         let err = conns.send(7, b"x").expect_err("handle 7 was never opened");
         assert_eq!(err.to_string(), "unknown connection 7");
         conns.close(7);
+    }
+
+    /// The argument guards answer the `net_other` floor: a port the
+    /// vocabulary cannot spell and a non-positive read bound name no net
+    /// class — `refused` is a peer's connection refusal, so a caller's
+    /// own argument answering it would mislabel a local bug as a remote
+    /// one. No case reaches a socket.
+    #[test]
+    fn argument_guards_floor_on_net_other() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<crate::fiber::Fiber> = Vec::new();
+        let mut claims: Vec<crate::claims::ClaimTable> = vec![crate::claims::ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let host = Value::Ref(RefId::new(
+            FIBER_ROOT,
+            heaps.current().intern("example.invalid"),
+        ));
+        for (op, answer) in [
+            (
+                "net_connect",
+                net_connect_fn(&mut heaps, &mut out, &[host, Value::I64(70_000)]),
+            ),
+            (
+                "net_listen",
+                net_listen_fn(&mut heaps, &mut out, &[host, Value::I64(-1)]),
+            ),
+            (
+                "net_recv",
+                net_recv_fn(&mut heaps, &mut out, &[Value::I64(0), Value::I64(0)]),
+            ),
+        ] {
+            let Ok(NativeResult::Tag {
+                tag,
+                payload: Value::Ref(message),
+            }) = answer
+            else {
+                panic!("{op}'s guard answers the failure span")
+            };
+            assert_eq!(tag, PLATFORM_NET_OTHER, "{op}'s guard floors");
+            let message = heaps.str_at(message).expect("the message reads");
+            assert!(
+                message.starts_with(&format!("{op} ")),
+                "{op}'s message names the op: {message}"
+            );
+        }
+    }
+
+    /// The read bound's guard agrees across the two faces: a
+    /// non-positive `max_bytes` answers the process face's io floor and
+    /// the net face's net floor, never a class naming a remote event.
+    #[test]
+    fn the_non_positive_read_bound_floors_on_both_faces() {
+        let mut objects = Objects::new(FIBER_ROOT);
+        let mut fibers: Vec<crate::fiber::Fiber> = Vec::new();
+        let mut claims: Vec<crate::claims::ClaimTable> = vec![crate::claims::ClaimTable::default()];
+        let mut heaps = Heaps::new(FIBER_ROOT, &mut objects, &mut fibers, &mut claims, true);
+        let mut out = OutputSink::captured();
+        let tag = |answer: Result<NativeResult, Trap>| match answer {
+            Ok(NativeResult::Tag { tag, .. }) => tag,
+            other => panic!("the guard answers the failure span: {other:?}"),
+        };
+        assert_eq!(
+            tag(net_recv_fn(&mut heaps, &mut out, &[
+                Value::I64(0),
+                Value::I64(-5)
+            ])),
+            PLATFORM_NET_OTHER,
+            "the net read bound floors on the net family"
+        );
+        assert_eq!(
+            tag(crate::proc::proc_read_fn(&mut heaps, &mut out, &[
+                Value::I64(0),
+                Value::I64(0)
+            ])),
+            crate::native::PLATFORM_IO_OTHER,
+            "the process read bound floors on the io family"
+        );
     }
 
     /// A wrong-typed argument names its own slot: the trap cites the
@@ -1687,8 +1768,8 @@ mod tests {
             };
         assert_eq!(
             listen_tag(&mut heaps, &mut out, 65536),
-            PLATFORM_NET_REFUSED,
-            "a port out of range names the refused class"
+            PLATFORM_NET_OTHER,
+            "a port out of range names the net floor"
         );
         assert_eq!(
             listen_tag(&mut heaps, &mut out, i64::from(port)),
