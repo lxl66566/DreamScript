@@ -429,16 +429,23 @@ void s_shr_i64(void) {
     goto *(void *)M(shr_i64, ALT);
 }
 
-// f64 to i64: NaN and the magnitudes at or past 2^63 trap; -2^63 itself
-// is exactly i64::MIN and converts. The bit pattern orders with the
-// value as a signed integer, so the magnitude bounds read off the bits
-// as immediates (no constant in memory), and the all-ones exponent
+// f64 to i64: NaN and the magnitudes at or past 2^63 trap; -2^63
+// itself is exactly i64::MIN and converts. The all-ones exponent
 // answers NaN and the infinities, which no magnitude compare would
-// exclude.
+// exclude. A pattern grows with the magnitude on either sign, but the
+// negative half sits above every positive one, so the bounds split on
+// the sign bit and compare over the 32-bit high words: a negative
+// magnitude past 2^63 reads hi past 0xc3e00000, or hi at the bound with
+// a nonzero low word (so -2^63 itself clears), and a positive one reads
+// hi at or past 0x43e00000. A full-width pattern compare would need a
+// raw imm64, and the extraction holds no hole for one.
 void s_f2i(void) {
-    int64_t b = (int64_t)slots[M(f2i, LHS)];
-    if ((b & 0x7ff0000000000000) == 0x7ff0000000000000 || b < (int64_t)0xc3e0000000000000
-        || b >= 0x43e0000000000000) {
+    uint64_t u = slots[M(f2i, LHS)];
+    uint32_t hi = (uint32_t)(u >> 32);
+    uint32_t lo = (uint32_t)u;
+    if ((hi & 0x7ff00000) == 0x7ff00000
+        || (hi & 0x80000000 ? hi > 0xc3e00000 || (hi == 0xc3e00000 && lo != 0)
+                            : hi >= 0x43e00000)) {
         slots[TRAP_KIND_SLOT] = TRAP_K_CVT_OUT_OF_RANGE;
         slots[TRAP_PC_SLOT] = M(f2i, PC);
         slots[TRAP_FN_SLOT] = M(f2i, FN);

@@ -1,12 +1,13 @@
 ---
 id: replswap-identity-rename
 description: The module swap keys a parked call site by the callee's name, so a dropped user fn row refuses the install and the session text dies with it
-status: open
+status: done
 priority: 2
 type: decision
 tags: [vm, repl, decision]
 created_at: 2026-12-04T10:43:30.504368252Z
-updated_at: 2026-12-04T10:43:30.504368252Z
+updated_at: 2026-12-04T17:24:20.33235191Z
+done_at: 2026-12-04T17:24:20.33235191Z
 ---
 ## Current state
 
@@ -31,3 +32,5 @@ It is a swap-identity ruling, not a REPL one: the arm decides what a module swap
 ## Pin
 
 Whichever lands, pin the case in `crates/ds-vm/tests/hot_swap_recheck.rs` beside the `$`-ordinal content rescue already there: a named fn called by a live version then dropped, and a second named fn whose body hashes equal to an unrelated one (the both-match refusal).
+
+Ruled (2026-12-05, the author in person): keep the refusal — option 2, permanent. A live frame referencing a deleted function should refuse the swap; a content-identity rescue for vanished names would dispatch into a relocated body and hide the deletion. The REPL is a second-class surface (AGENTS.md carries the standing constraint now): rulings weigh the CLI compile/interpret path first, :reset stays the answer, and the landed prose owns the constraint. Reopen only if a first-class hot-reload round (ds dev) demands name-independent identity, which the landed discipline — a dropped function refuses, only reorder-with-identical-content installs — already answers.

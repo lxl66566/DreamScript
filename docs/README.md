@@ -7,7 +7,7 @@ Every working doc lives under `docs/en/`. The repository's front door is `README
 | File | Purpose | Read it when |
 |---|---|---|
 | `design-decisions.md` | The authoritative record of every language decision (45 points, A1-H7, plus dated author rulings and author supplements). | You implement or design any part of the language, or need to know *why* a rule exists. |
-| `tutorial.md` | The entire v1 surface in one short tutorial, the explainability-budget proof. | You need the ruled surface syntax and semantics in reading order. |
+| `tutorial.md` | The entire surface in one short tutorial, the explainability-budget proof. | You need the ruled surface syntax and semantics in reading order. |
 | `implementation-plan.md` | Milestones M0-M9 with scope and acceptance criteria; workspace and crate layout; dependency policy; test and performance methodology; risks and recorded fallbacks; scope guards. | You plan a round or judge whether something is in scope. |
 | `status.md` | What runs today: per-milestone state and the exact lowered subset the tier-1 pipeline executes. | You need the current boundary before promising or probing behavior. |
 | `pitfalls.md` | Index over `pitfalls/`: invariants and lessons that prevent breakage, one board per area (coordination and gates, front end, language surface, lowering, runtime and memory, testing and perf). | You touch any of those areas, or a gate fails in a way that smells familiar. |

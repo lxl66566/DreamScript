@@ -228,6 +228,9 @@ pub enum Refused {
     ScratchOverflow,
     /// The page allocation or its read-execute seal refused.
     NoPage,
+    /// A jump targets the entry block: its landing would have to sit
+    /// before the page's first pasted byte, where only the entry lives.
+    JumpToEntry,
 }
 
 /// The call-site facts of one compiled function.
@@ -461,6 +464,68 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
     out
 }
 
+/// The call-site facts the page layout sizes from.
+#[cfg(ds_jit_stencil_target)]
+struct CallSites {
+    /// The widest plain callee's scratch region, the window the plain
+    /// calls share.
+    region_width: usize,
+    /// Whether any plain call site exists.
+    plain: bool,
+    /// The widest tail site's argument count: every tail site copies
+    /// its arguments down into the parameter slots, so it stages them
+    /// first through a window that wide, past every vreg word.
+    tail_args: usize,
+}
+
+/// Walks the call sites: a plain call demands a compiled callee and its
+/// scratch region, the window sizing to the widest one the sites share,
+/// one call completing before the next; a tail call stages into this
+/// page's own array, so it demands only an entry to jump into, and the
+/// self transfer already stands in this page.
+#[cfg(ds_jit_stencil_target)]
+fn call_sites(f: &SsaFunction, links: &[Option<Link>], func: u32) -> Result<CallSites, Refused> {
+    let mut sites = CallSites {
+        region_width: 0,
+        plain: false,
+        tail_args: 0,
+    };
+    for block in &f.blocks {
+        for ins in &block.insts {
+            let Ins::Call {
+                callee, tail, args, ..
+            } = ins
+            else {
+                continue;
+            };
+            match *callee {
+                Callee::Uop(at) => {
+                    if *tail {
+                        sites.tail_args = sites.tail_args.max(args.len());
+                        // the self transfer already stands in this page
+                        if at == func {
+                            continue;
+                        }
+                    }
+                    let Some(link) = links.get(at as usize).and_then(|l| l.as_ref()) else {
+                        return Err(Refused::Callee);
+                    };
+                    if !*tail {
+                        sites.plain = true;
+                        sites.region_width = sites.region_width.max(link.scratch);
+                    }
+                },
+                // a builtin row stays the interpreter's: it holds no
+                // page to enter
+                Callee::Native(_) | Callee::GenericNative(_) => {
+                    return Err(Refused::Instruction);
+                },
+            }
+        }
+    }
+    Ok(sites)
+}
+
 #[cfg(ds_jit_stencil_target)]
 fn compile_x64(
     f: &SsaFunction,
@@ -496,40 +561,11 @@ fn compile_x64(
         return Err(Refused::AnswerShape);
     };
 
-    // the call sites: a plain call demands a compiled callee and its
-    // scratch region, the window sizing to the widest one the sites
-    // share, one call completing before the next; a tail call stages into
-    // this page's own array, so it demands only an entry to jump into,
-    // and the self transfer already stands in this page
-    let mut region_width = 0;
-    let mut has_calls = false;
-    for block in &f.blocks {
-        for ins in &block.insts {
-            let Ins::Call { callee, tail, .. } = ins else {
-                continue;
-            };
-            match *callee {
-                Callee::Uop(at) => {
-                    // the self transfer already stands in this page
-                    if *tail && at == func {
-                        continue;
-                    }
-                    let Some(link) = links.get(at as usize).and_then(|l| l.as_ref()) else {
-                        return Err(Refused::Callee);
-                    };
-                    if !*tail {
-                        has_calls = true;
-                        region_width = region_width.max(link.scratch);
-                    }
-                },
-                // a builtin row stays the interpreter's: it holds no
-                // page to enter
-                Callee::Native(_) | Callee::GenericNative(_) => {
-                    return Err(Refused::Instruction);
-                },
-            }
-        }
-    }
+    // the call sites: the plain window sizes to the widest callee the
+    // sites share, one call completing before the next; a tail call
+    // stages into this page's own array, so it demands only an entry to
+    // jump into, and the self transfer already stands in this page
+    let sites = call_sites(f, links, func)?;
 
     // the scratch map: block parameters anchor at their slot position,
     // every other vreg takes a fresh word past the body span
@@ -547,14 +583,25 @@ fn compile_x64(
             scratch += 1;
         }
     }
+    // the tail sites' staging window, past every vreg word: a tail
+    // copy's destination words anchor the block parameters, so an
+    // argument source can sit at a destination word and the copy
+    // parks each argument there before moving it down
+    let staging_at = if sites.tail_args > 0 {
+        let at = scratch;
+        scratch += sites.tail_args;
+        at
+    } else {
+        0
+    };
     // the call window, past every vreg word: the answer word, its
     // neighbor spill (the paste reaches it through the answer word's
     // address, so it stands one slot past it), and the callee's region
-    let (answer_at, spill_at, region_at) = if has_calls {
+    let (answer_at, spill_at, region_at) = if sites.plain {
         let answer_at = scratch;
         let spill_at = scratch + 1;
         let region_at = scratch + 2;
-        scratch += 2 + region_width;
+        scratch += 2 + sites.region_width;
         (answer_at, spill_at, region_at)
     } else {
         (0, 0, 0)
@@ -572,6 +619,7 @@ fn compile_x64(
         answer: answer_at,
         spill: spill_at,
         region: region_at,
+        staging: staging_at,
         out: Vec::new(),
         values: Vec::new(),
         targets: Vec::new(),
@@ -597,6 +645,12 @@ fn compile_x64(
             },
             _ => {},
         }
+    }
+    // the entry block's landing would sit before the page's first pasted
+    // byte, where only the entry paste lives, so an edge into it keeps
+    // the whole function interpreted
+    if !edges[0].is_empty() {
+        return Err(Refused::JumpToEntry);
     }
     for (index, block) in f.blocks.iter().enumerate() {
         let block_id = u32::try_from(index).expect("a block table fits u32");
@@ -773,6 +827,8 @@ struct Emitter<'a> {
     answer: usize,
     spill: usize,
     region: usize,
+    /// The tail sites' staging window base, past every vreg word.
+    staging: usize,
     out: Vec<u8>,
     /// Value holes: `(byte offset, word)`.
     values: Vec<(usize, u64)>,
@@ -949,14 +1005,21 @@ impl Emitter<'_> {
             } => {
                 // the hop counts into the frame it reuses
                 self.paste_simple(TAIL_COUNT);
-                // stage the arguments into the callee's parameter slots,
-                // which are this page's own slot indices (both pages
-                // address the array base plus the index). They lie past
-                // every argument source, so the ascending copies never
-                // clobber one.
+                // the callee reads its parameters at the array's lowest
+                // words, this page's own slot indices (both pages address
+                // the array base plus the index). A source vreg can anchor
+                // at one of those words itself — the block parameters do
+                // — so the copy stages every argument into a window past
+                // every vreg first and only then moves them down
                 for (index, &arg) in args.iter().enumerate() {
                     let src = self.scratch_of[arg.0 as usize];
-                    self.paste_slots(MOVE, &[(Role::Dst, index), (Role::Lhs, src)]);
+                    self.paste_slots(MOVE, &[(Role::Dst, self.staging + index), (Role::Lhs, src)]);
+                }
+                for index in 0..args.len() {
+                    self.paste_slots(MOVE, &[
+                        (Role::Dst, index),
+                        (Role::Lhs, self.staging + index),
+                    ]);
                 }
                 // the transfer jumps into the callee's body past its
                 // entry stencil: the entry pair is this page's own (the

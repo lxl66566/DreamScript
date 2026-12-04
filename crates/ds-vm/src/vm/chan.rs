@@ -67,11 +67,7 @@ impl Vm {
                 // buffer never retaining it; with no receiver the
                 // sender parks, its staged span the rendezvous's other
                 // door
-                let room = match self.heaps().chan_room(chan) {
-                    Ok(room) => room,
-                    Err(trap) => return Err(self.refuse_chan_seam(trap, hook.as_ref(), &payload)),
-                };
-                if !room && !self.chan_live_receiver(chan)? {
+                if !self.chan_send_paired(chan, hook.as_ref(), &payload)? {
                     if let Err(trap) =
                         self.heaps()
                             .chan_park_sender(chan, here, &payload, hook.as_ref())
@@ -140,7 +136,7 @@ impl Vm {
                 let here = self.current;
                 let (payload, hook) =
                     self.chan_hook_stamp(payload, version, module, fp, caller, nargs)?;
-                if !self.heaps().chan_room(chan)? && !self.chan_live_receiver(chan)? {
+                if !self.chan_send_paired(chan, hook.as_ref(), &payload)? {
                     // the deadline bounds only the wait: a full channel
                     // beside a past deadline answers the failure span at once,
                     // no park — and the staged span never enters the
@@ -308,6 +304,28 @@ impl Vm {
                     self.heaps().chan_take_receiver(chan)?;
                 },
             }
+        }
+    }
+
+    /// Whether a send finds the buffer's room or a live parked receiver
+    /// (the rendezvous's other door): either lookup's refusal the staging's
+    /// own door, the minted fact queued count-free before the trap answers.
+    fn chan_send_paired(
+        &mut self,
+        chan: RefId,
+        hook: Option<&ChanHook>,
+        payload: &[Value],
+    ) -> Result<bool, Trap> {
+        let room = match self.heaps().chan_room(chan) {
+            Ok(room) => room,
+            Err(trap) => return Err(self.refuse_chan_seam(trap, hook, payload)),
+        };
+        if room {
+            return Ok(true);
+        }
+        match self.chan_live_receiver(chan) {
+            Ok(live) => Ok(live),
+            Err(trap) => Err(self.refuse_chan_seam(trap, hook, payload)),
         }
     }
 

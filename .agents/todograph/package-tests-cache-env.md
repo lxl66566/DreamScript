@@ -1,6 +1,6 @@
 ---
 id: package-tests-cache-env
-description: Two ds-cli package unit tests staged different process-global `$DS_CACHE` roots, so a parallel run resolved the light graph against the replay test's empty store
+description: "A shared-process run keeps the cache env and the staged path deterministic"
 status: done
 priority: 3
 type: task

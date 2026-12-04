@@ -6,7 +6,7 @@ priority: 1
 type: decision
 tags: [M5, timer, race, decision]
 created_at: 2026-12-04T08:39:01.223806143Z
-updated_at: 2026-12-04T11:44:51.53703059Z
+updated_at: 2026-12-04T17:24:14.249975038Z
 ---
 ## Current state (audited 2026-12-04, lane/fiberaudit)
 
@@ -28,3 +28,5 @@ A racer runs with `fiber.nursery` = the race nursery, so the plain and tail-loop
 (a) is the smallest correct change and keeps the poll's shape; (b) is cheap but leaves a hang reachable from the language surface, which the engine has treated as a bug class since the back-edge poll landed. The author's call.
 
 2026-12-05 (lane/timeaudit), scope evidence, not a ruling: a racer parked on a *race of its own* is cut correctly — `timeout(20ms, () => timeout(2s, thunk))` answers the outer `timed_out` in 20ms and both fibers die, because the inner race parks the outer racer itself (a WorldParked fiber with a resume point), which `expire_race`/`cut_race_racer` reach through the wheel's own door. So this card's hang is the *block-nursery child* shape alone: the descendant a racer's `nursery { spawn { .. } }` body introduces is what the owner-chain walk of option (a) must reach. Pinned as `crates/ds-vm/tests/timeout.rs::the_deadline_cuts_a_racer_parked_on_its_own_race`.
+
+Ruled (2026-12-05, the author in person): option (a) — poll_race_deadline inherits over the owner chain (nursery -> owner -> pool[owner].nursery up to the root), and a race found on the way applies the wheel's own marks so the running descendant's cancel_armed reads true at that same edge and the existing cut adjudication takes it. Implementation next: the owner-chain walk at the quanta cadence plus the run_with_budget fixture (the unfixed tree answering OutOfFuel, the fixed one the timed_out span), pinning the block-nursery child shape beside the parked-on-own-race pin.

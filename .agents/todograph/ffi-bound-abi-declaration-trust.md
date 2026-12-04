@@ -1,13 +1,14 @@
 ---
 id: ffi-bound-abi-declaration-trust
-description: "A hand-built dsmod picks any export index, return byte, and staged word classes; a prototype the callee lacks is UB and export tables carry no types"
-status: open
+description: A hand-built dsmod picks any export index, return byte, and staged word classes; a prototype the callee lacks is UB and export tables carry no types
+status: done
 priority: 2
 type: decision
 tags: [ffi, unsafe, soundness, dsmod]
 assignee: lane-unsafeaudit
 created_at: 2026-12-04T14:22:53.027137851Z
-updated_at: 2026-12-04T14:22:53.027137851Z
+updated_at: 2026-12-04T17:43:20.868591837Z
+done_at: 2026-12-04T17:43:20.868591837Z
 ---
 Unsafe-site audit (lane/unsafeaudit, base 8baa2c66), the bound-extern path.
 
@@ -26,3 +27,5 @@ Build a module whose pool carries `Constant::Bound { module, index, ret: BoundRe
 ## Options
 
 (1) Declare artifact bytes trusted input at this seam (the current in-tree stance: the content-addressed cache is writable by the same user who could load the library directly), and keep the contract paragraph as the record. (2) Verify each bound symbol's prototype against checked-in C headers or a manifest the artifact store resolves — a new binding-metadata surface, not a small edit. (3) Refuse `Constant::Bound` on a module whose `source_hash` is absent from the store's installed producer set. The decision belongs to the artifact-trust round; the contract text landed with this audit regardless.
+
+Ruled (2026-12-05, the author in person): option 1 — artifact bytes are trusted input at this seam, the declaration-is-contract stance (Rust extern-block parity: the person who can feed a hand-built dsmod can dlopen the library directly, so dsmod is a local cache, never a trust boundary). The landed contract text stands as the record. Reopen trigger, recorded: when dsmod/artifacts cross a trust boundary (registry distribution of prebuilt bytecode), the manifest-carried prototypes round — [artifacts] gaining a prototype field — is the natural answer. Option 3 rejected (a soft gate: a lying dsmod copies a valid source hash, and it taxes honest embedders); option 2 deferred to the trigger.

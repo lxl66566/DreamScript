@@ -6,7 +6,7 @@ priority: 2
 type: task
 tags: [audit, display, derive]
 created_at: 2026-12-04T11:24:27.853254925Z
-updated_at: 2026-12-04T11:28:54.472524665Z
+updated_at: 2026-12-04T17:24:20.358005042Z
 ---
 Container and indentation coverage, measured on the lane's base (2026-12-04):
 
@@ -16,3 +16,5 @@ Container and indentation coverage, measured on the lane's base (2026-12-04):
 - A recursive declaration's derived show refuses the same "unimplemented trait" way (the recursive part's own impl is invisible to the synthesis), and a hand-written recursive show refuses at the check ("unsatisfied bound"/"unimplemented trait"), so no show path reaches a cyclic or unbounded value today: `box` is a finite value and its show depth is the declared type depth. `==`'s content walk is iterative with a cycle memo, so a `cell`-made cycle is a compare question, never a show one (no show impl exists for `cell`).
 
 Next slice: decide whether list/map/tuple show impls land (spelling and indentation), report a missing part at the field/case span instead of the attribute (`crates/ds-meta/src/derive/show.rs`, `crates/ds-check`), and record the field-order guarantee beside `ord`'s.
+
+Ruled (2026-12-05, the author in person): land the show impls for list, map, tuple, and the optional/union tier in Rust-Debug style spellings (single-line compact). Fields and case payloads render in declaration order, recorded as a guarantee beside ord's. The missing-part diagnostic fires at the field's or case payload's own span, never at the attribute. The concrete spellings key on the showaudit-show-spelling ruling (string quoting, float form) and land after it.

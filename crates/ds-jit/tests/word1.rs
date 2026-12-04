@@ -373,6 +373,67 @@ fn a_reference_slot_refuses() {
     );
 }
 
+/// A jump into the entry block refuses the whole body: its landing stub
+/// would have to sit before the page's first pasted byte, where only the
+/// entry lives. The refusal answers by name instead of panicking at the
+/// install, so the body stays interpreted.
+#[test]
+fn a_jump_into_the_entry_block_refuses() {
+    if !stencils() {
+        return;
+    }
+    let record = || {
+        let loop_to_entry = Function::new(
+            "loop_to_entry",
+            FrameLayout::new(
+                vec![
+                    SlotType::I64,  // 0: x
+                    SlotType::I64,  // 1: one
+                    SlotType::Bool, // 2: t
+                    SlotType::I64,  // 3: tmp
+                ],
+                1,
+                0,
+            )
+            .expect("fixture layout"),
+            vec![Constant::I64(1)],
+            vec![
+                Uop::Funcf { frame_slots: 4 }, // 0
+                Uop::Kimm {
+                    dst: 1,
+                    kidx: ConstIdx(0),
+                }, // 1: one = 1
+                Uop::SubI64 {
+                    dst: 3,
+                    lhs: 0,
+                    rhs: 1,
+                }, // 2: tmp = x - 1
+                Uop::Mov { dst: 0, src: 3 },   // 3: x = tmp
+                Uop::EqI64 {
+                    dst: 2,
+                    lhs: 0,
+                    rhs: 1,
+                }, // 4: t = x == 1
+                Uop::JmpifNot { cond: 2, target: 7 }, // 5: loop while x != 1
+                Uop::Ret { src: 0 },           // 6
+                Uop::Jmp { target: 0 },        // 7: back into the entry block
+            ],
+        )
+        .expect("fixture function");
+        Module::new("w1entry", TargetClass::Bytecode, Hash128::ZERO).with_function(loop_to_entry)
+    };
+    let lowered = lower(&record()).expect("the fixture lowers");
+    assert_eq!(
+        word1::compile(&lowered.functions[0], 0).err(),
+        Some(word1::Refused::JumpToEntry),
+        "the jump into the entry block refuses by name"
+    );
+    assert!(
+        word1::compile_module(&lowered).iter().all(Option::is_none),
+        "the refusal flips nothing"
+    );
+}
+
 /// A two-function fixture: a covered leaf and a plain caller over it.
 /// `leaf(a, b) = a*b + 1`; `caller(x, y) = leaf(x, y) + x`.
 fn call_pair() -> Module {

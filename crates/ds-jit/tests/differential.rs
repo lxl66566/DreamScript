@@ -892,6 +892,33 @@ fn loop_carried_slots_agree() {
 
 #[test]
 fn plain_and_tail_calls_agree() {
+    // the compiled-tier drive: its raw overlay words keep it interpreted,
+    // so its call enters the compiled entry page, whose own pasted tail
+    // transfer carries the argument copy
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: r
+            SlotType::Raw, // 3: o0
+            SlotType::Raw, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("entry")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1: stage x
+            mov(4, 1),                     // 2: stage y
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3: the compiled entry page
+            mov(2, 3),                     // 4: r = the answer
+            ret(2),                        // 5
+        ],
+    );
     let defs = vec![
         fix("add", &[SlotType::I64; 3], 2, 1, vec![], vec![
             Uop::Funcf { frame_slots: 3 }, // 0
@@ -933,6 +960,7 @@ fn plain_and_tail_calls_agree() {
                 ret(2),                        // 6 (dead: the tail transfer ends the frame)
             ],
         ),
+        drive,
     ];
     // the tail call's answer is the entry's answer: mul(a+b, a) = (3+4)*3
     assert_same(
@@ -942,6 +970,145 @@ fn plain_and_tail_calls_agree() {
         &[Value::I64(3), Value::I64(4)],
         Some(&[NWord::I(21)]),
         false,
+    );
+    // the same shape through the compiled tier: the forwarded argument
+    // rebinds to the parameter's own vreg, anchored at a word the copy
+    // writes, so a clobbering order would answer mul(a+b, a+b)
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive",
+        &[Value::I64(3), Value::I64(4)],
+        Some(&[NWord::I(21)]),
+        &["add", "mul", "entry"],
+    );
+}
+
+/// A tail site copies its arguments down into the callee's parameter
+/// words, where this page's own block parameters anchor: a source vreg
+/// can sit at a destination word (a MOV rebinds to the source's vreg, so
+/// a forwarded argument is the parameter itself), and the copy stages
+/// through a window past every vreg first. Each drive's raw overlay
+/// words keep it interpreted, so its call enters the compiled caller,
+/// whose own pasted tail transfer carries the copy. The permuted pair
+/// answers sub(y, x), the forwarded pair mul(x-1, x) — a clobbered source
+/// would answer the doubled word instead.
+#[test]
+fn tail_arguments_survive_the_copy_down() {
+    let sub = fix("sub", &[SlotType::I64; 3], 2, 1, vec![], vec![
+        Uop::Funcf { frame_slots: 3 }, // 0
+        Uop::SubI64 {
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        }, // 1
+        ret(2),                        // 2
+    ]);
+    let mul = fix("mul", &[SlotType::I64; 3], 2, 1, vec![], vec![
+        Uop::Funcf { frame_slots: 3 }, // 0
+        Uop::MulI64 {
+            dst: 2,
+            lhs: 0,
+            rhs: 1,
+        }, // 1
+        ret(2),                        // 2
+    ]);
+    let swap = fix(
+        "swap",
+        &[SlotType::I64; 4],
+        2,
+        2,
+        vec![Pool::Callee("sub")],
+        vec![
+            Uop::Funcf { frame_slots: 4 }, // 0
+            mov(2, 1),                     // 1: o0 = y
+            mov(3, 0),                     // 2: o1 = x
+            Uop::Callt {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3: tail sub(y, x)
+            ret(2),                        // 4 (dead: the tail transfer ends the frame)
+        ],
+    );
+    let fwd = fix(
+        "fwd",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: one
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("mul"), Pool::Int(1)],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            kimm(2, 1),                    // 1: one = 1
+            mov(3, 0),                     // 2: o0 = x
+            Uop::SubI64 {
+                dst: 3,
+                lhs: 3,
+                rhs: 2,
+            }, // 3: o0 = x - 1
+            mov(4, 0),                     // 4: o1 = x
+            Uop::Callt {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 5: tail mul(x-1, x)
+            ret(3),                        // 6 (dead: the tail transfer ends the frame)
+        ],
+    );
+    let drive = |name: &'static str, callee: &'static str| {
+        fix(
+            name,
+            &[
+                SlotType::I64, // 0: x
+                SlotType::I64, // 1: y
+                SlotType::I64, // 2: r
+                SlotType::Raw, // 3: o0
+                SlotType::Raw, // 4: o1
+            ],
+            2,
+            2,
+            vec![Pool::Callee(callee)],
+            vec![
+                Uop::Funcf { frame_slots: 5 }, // 0
+                mov(3, 0),                     // 1: stage x
+                mov(4, 1),                     // 2: stage y
+                Uop::Call {
+                    callee: ConstIdx(0),
+                    nargs: 2,
+                }, // 3: the compiled caller page
+                mov(2, 3),                     // 4: r = the answer
+                ret(2),                        // 5
+            ],
+        )
+    };
+    let defs = vec![
+        sub,
+        mul,
+        swap,
+        fwd,
+        drive("drive_swap", "swap"),
+        drive("drive_fwd", "fwd"),
+    ];
+    let covered = &["sub", "mul", "swap", "fwd"];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive_swap",
+        &[Value::I64(3), Value::I64(4)],
+        Some(&[NWord::I(1)]),
+        covered,
+    );
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive_fwd",
+        &[Value::I64(5), Value::I64(9)],
+        Some(&[NWord::I(20)]),
+        covered,
     );
 }
 
@@ -3021,8 +3188,11 @@ fn tier_pair_shift_traps_identically() {
     ]);
 }
 
-/// The f64-to-i64 conversion's range edge: a NaN and a magnitude past
-/// 2^63 trap, and the in-range edges still answer.
+/// The f64-to-i64 conversion's range edge, read through a compiled
+/// callee: a NaN and a magnitude past 2^63 on either sign trap, and the
+/// in-range edges — -2^63 itself included — still answer. The drive's
+/// raw overlay word keeps it interpreted, so its call enters the compiled
+/// page.
 #[test]
 fn tier_pair_f2i_traps_identically() {
     let cvt = fix(
@@ -3040,31 +3210,78 @@ fn tier_pair_f2i_traps_identically() {
             ret(1),                         // 2
         ],
     );
-    let defs = vec![cvt];
-    assert_tier_trap_pair(MODULE, &defs, "cvt", &[Value::F64(f64::NAN)], &["cvt"]);
+    let drive = fix(
+        "drive",
+        &[
+            SlotType::F64, // 0: x
+            SlotType::I64, // 1: r
+            SlotType::Raw, // 2: the overlay head: stages x, answers cvt's word
+        ],
+        1,
+        1,
+        vec![Pool::Callee("cvt")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(2, 0),                     // 1: stage x
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2: the compiled cvt page
+            mov(1, 2),                     // 3: r = the answer
+            ret(1),                        // 4
+        ],
+    );
+    let defs = vec![cvt, drive];
+    assert_tier_trap_pair(MODULE, &defs, "drive", &[Value::F64(f64::NAN)], &["cvt"]);
     assert_tier_trap_pair(
         MODULE,
         &defs,
-        "cvt",
+        "drive",
         &[Value::F64(9_223_372_036_854_775_808.0)],
         &["cvt"],
     );
-    // -2^63 is exactly i64::MIN and converts on both tiers
-    let mut off = Vm::new(ModuleRegistry::new());
-    off.install_dsmod(record_module(MODULE, &defs))
-        .expect("the fixture installs");
-    let mut on = Vm::new(ModuleRegistry::new());
-    on.enable_tier2();
-    on.install_dsmod(record_module(MODULE, &defs))
-        .expect("the fixture installs behind the switch");
-    let edge = Value::F64(-9_223_372_036_854_775_808.0);
-    assert_eq!(
-        off.run(MODULE, "cvt", &[edge]),
-        Ok(FrameAnswer::one(Value::I64(i64::MIN)))
+    // a negative magnitude past 2^63, and the next double below -2^63
+    assert_tier_trap_pair(MODULE, &defs, "drive", &[Value::F64(-1e19)], &["cvt"]);
+    assert_tier_trap_pair(
+        MODULE,
+        &defs,
+        "drive",
+        &[Value::F64(f64::from_bits(0xc3e0_0000_0000_0001))],
+        &["cvt"],
     );
-    assert_eq!(
-        on.run(MODULE, "cvt", &[edge]),
-        Ok(FrameAnswer::one(Value::I64(i64::MIN)))
+    // the in-range negative half converts: -1.5 and -1.0 truncate toward
+    // zero, -2^62 exactly, and -2^63 is exactly i64::MIN
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive",
+        &[Value::F64(-1.5)],
+        Some(&[NWord::I(-1)]),
+        &["cvt"],
+    );
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive",
+        &[Value::F64(-1.0)],
+        Some(&[NWord::I(-1)]),
+        &["cvt"],
+    );
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive",
+        &[Value::F64(-4_611_686_018_427_387_904.0)],
+        Some(&[NWord::I(-4_611_686_018_427_387_904)]),
+        &["cvt"],
+    );
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "drive",
+        &[Value::F64(-9_223_372_036_854_775_808.0)],
+        Some(&[NWord::I(i64::MIN)]),
+        &["cvt"],
     );
 }
 

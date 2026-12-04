@@ -1742,6 +1742,41 @@ fn refuse_off_channel_send_def() -> FunctionDef {
     )
 }
 
+/// `refuse_off_channel_send_deadline() -> int`: the deadline twin's lookup
+/// refusal — a deinit-carrying two-word send whose receiver word names a
+/// string, the channel lookup refusing before the deadline is ever read.
+fn refuse_off_channel_send_deadline_def() -> FunctionDef {
+    refuse_def(
+        "refuse_off_channel_send_deadline",
+        &[I64, Ref, Raw, Raw, Raw, Raw, Raw, Raw],
+        1,
+        6,
+        &[
+            Uop::Funcf { frame_slots: 8 },
+            Uop::Kstr {
+                dst: 2,
+                kidx: k(11),
+            },
+            Uop::Kimm {
+                dst: 3,
+                kidx: k(10),
+            },
+            Uop::Kimm { dst: 4, kidx: k(7) },
+            Uop::Kimm { dst: 5, kidx: k(8) },
+            Uop::Kimm { dst: 6, kidx: k(9) },
+            Uop::TagNew {
+                dst: 7,
+                tag: HOOK_STAMP,
+            },
+            Uop::Call {
+                callee: k(6),
+                nargs: 6,
+            },
+            Uop::Ret { src: 2 },
+        ],
+    )
+}
+
 /// A VM over the refusal fixtures: the hook body at the module's first table
 /// index (the staged fact names it there), the console serving the hook's
 /// line, and the output captured.
@@ -1814,6 +1849,25 @@ fn a_refused_send_deadline_deposit_fires_its_staged_fact() {
 fn a_refused_off_channel_send_fires_its_staged_fact() {
     let mut vm = refuse_vm(vec![refuse_off_channel_send_def()]);
     let got = vm.run("ch", "refuse_off_channel_send", &[Value::I64(0)]);
+    let Err(trap) = got else {
+        panic!("a string names no channel: {got:?}")
+    };
+    assert!(
+        matches!(trap, Trap::UnknownObject { .. }),
+        "the refusal names the non-channel object: {trap:?}"
+    );
+    vm.release_interrupted(FIBER_ROOT);
+    assert_eq!(
+        vm.captured_output(),
+        b"fired\n",
+        "the refused payload's hook fired exactly once"
+    );
+}
+
+#[test]
+fn a_refused_off_channel_send_deadline_fires_its_staged_fact() {
+    let mut vm = refuse_vm(vec![refuse_off_channel_send_deadline_def()]);
+    let got = vm.run("ch", "refuse_off_channel_send_deadline", &[Value::I64(0)]);
     let Err(trap) = got else {
         panic!("a string names no channel: {got:?}")
     };

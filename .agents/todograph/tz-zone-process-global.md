@@ -1,6 +1,6 @@
 ---
 id: tz-zone-process-global
-description: The TZ override test mutated the process-global CRT zone, so the clamp pin's two edge reads straddled it and answered different zones in 3 of 20 plain `cargo test` runs
+description: "The zone override changes the process CRT zone beside the clamp pin"
 status: done
 priority: 3
 type: task

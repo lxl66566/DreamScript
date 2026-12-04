@@ -1,6 +1,6 @@
 ---
 id: dsi-cache-shared-source-path
-description: The ds-cli dsi_cache tests staged every fixture source at one pid-keyed path, so parallel compiles read a sibling's truncated write and answered "no lowerable `main` entry"
+description: "A staged source path is per call, so a shared one races the dsi cache"
 status: done
 priority: 3
 type: task
