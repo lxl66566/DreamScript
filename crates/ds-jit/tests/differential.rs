@@ -1865,3 +1865,518 @@ fn implicit_fallthrough_lowers_as_an_edge() {
     }
     assert_eq!(func.blocks[2].params.len(), func.body_len);
 }
+
+// ---- the tier pairs ----
+//
+// The word-1 writer's companion step: the writer-covered shapes run a
+// third leg through the real compiled page. The fixture module installs
+// behind the tier switch, every covered callee's descriptor flips at
+// load, the interpreter's call sites resolve through the compiled entry,
+// and the answers must agree with the switch-off run and the golden. A
+// target without a verified stencil build keeps every descriptor
+// interpreted behind the switch and answers the same: the degradation
+// itself is pinned, never skipped.
+
+use ds_vm::abi::Tier;
+
+/// Builds the fixture module in the ds-mod spelling the load path
+/// consumes (the same bodies the SSA leg lowers).
+fn record_module(module: &str, defs: &[FnFix]) -> Module {
+    let mut built = Module::new(module, TargetClass::Bytecode, Hash128::ZERO);
+    for f in defs {
+        let record = ds_mod::Function::new(
+            f.name,
+            FrameLayout::new(f.slots.clone(), f.params, f.args).expect("fixture layout"),
+            mod_pool(defs, &f.pool),
+            f.body.iter().copied(),
+        )
+        .expect("fixture record builds");
+        built = built.with_function(record);
+    }
+    built
+}
+
+/// Runs one fixture entry through both tier states and demands identical
+/// answers: the switch-off drive interprets everything, the switch-on
+/// drive flips every covered callee's descriptor and enters the compiled
+/// page from the interpreted call sites. `covered` names the functions
+/// the writer must compile; the rest (the caller bodies) stay
+/// interpreted, their calls the seam's callers. A target without
+/// stencils keeps every descriptor interpreted and answers the same.
+fn assert_tier_pair(
+    module: &str,
+    defs: &[FnFix],
+    entry: &str,
+    args: &[Value],
+    expected: Option<&[NWord]>,
+    covered: &[&str],
+) {
+    let mut off = Vm::new(ModuleRegistry::new());
+    off.install_dsmod(record_module(module, defs))
+        .expect("the fixture installs");
+    let off_answer = off.run(module, entry, args).expect("the off drive answers");
+
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on
+        .install_dsmod(record_module(module, defs))
+        .expect("the fixture installs behind the switch");
+    let version = on.registry().version(row).expect("the row is live");
+    let compiled = ds_jit::word1::available();
+    for def in defs {
+        let flipped = version
+            .functions()
+            .iter()
+            .find(|f| f.name == def.name)
+            .expect("the fixture function is in the table")
+            .entry
+            .tier();
+        let want = compiled && covered.contains(&def.name);
+        assert_eq!(
+            flipped,
+            if want { Tier::Compiled } else { Tier::Interpreted },
+            "{module}.{}: the descriptor's flip disagrees with the writer's coverage",
+            def.name
+        );
+    }
+    let on_answer = on.run(module, entry, args).expect("the on drive answers");
+    assert_eq!(
+        vm_words(&off_answer),
+        vm_words(&on_answer),
+        "{module}.{entry}: the tier states disagree on the answer"
+    );
+    if let Some(expected) = expected {
+        assert_eq!(
+            vm_words(&off_answer),
+            expected.to_vec(),
+            "{module}.{entry}: the golden drifted"
+        );
+    }
+}
+
+/// The wrap-arith leaf's diamond: the SSA leg agrees with tier 1 that the
+/// taken arm's increment and the join's shared subtract both run.
+#[test]
+fn wrap_leaf_diamond_agrees() {
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1
+            mov(4, 1),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3
+            mov(2, 3),                     // 4
+            ret(2),                        // 5
+        ],
+    );
+    let defs = vec![wrap_leaf(), entry];
+    assert_same(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(-2), Value::I64(9)],
+        Some(&[NWord::I(91)]),
+        false,
+    );
+    assert_same(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(3), Value::I64(5)],
+        Some(&[NWord::I(125)]),
+        false,
+    );
+}
+
+/// The wrap-arith leaf the pair fixtures share: the covered body the
+/// writer compiles (constants, wrapping arithmetic, a comparison branch,
+/// the one-word return). `r = ((a*b + 100) ^ b) + 1` when `r < 100`,
+/// `+ 7` otherwise.
+fn wrap_leaf() -> FnFix {
+    fix(
+        "leaf",
+        &[
+            SlotType::I64,  // 0: a
+            SlotType::I64,  // 1: b
+            SlotType::I64,  // 2: r
+            SlotType::I64,  // 3: k
+            SlotType::Bool, // 4: t
+            SlotType::I64,  // 5: big
+            SlotType::I64,  // 6: o0
+            SlotType::I64,  // 7: o1
+        ],
+        2,
+        2,
+        vec![Pool::Int(100), Pool::Int(1), Pool::Int(-7)],
+        vec![
+            Uop::Funcf { frame_slots: 8 }, // 0
+            kimm(3, 0),                    // 1: k = 100
+            Uop::WrapMulI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 2: r = a*b
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 3,
+            }, // 3: r += k
+            Uop::BitXorI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 1,
+            }, // 4: r ^= b
+            Uop::LtI64 {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            }, // 5: t = r < k
+            Uop::JmpifNot {
+                cond: 4,
+                target: 10,
+            }, // 6
+            kimm(5, 1),                    // 7: big = 1
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            }, // 8: r += big
+            Uop::Jmp { target: 11 },       // 9
+            kimm(5, 2),                    // 10: big = -7
+            Uop::WrapSubI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            }, // 11: r -= big
+            ret(2),                        // 12
+        ],
+    )
+}
+
+/// A plain call pair: the interpreted entry CALLs the covered leaf and
+/// the compiled page answers over the overlay.
+#[test]
+fn tier_pair_wrap_leaf_answers_identically() {
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1: stage x
+            mov(4, 1),                     // 2: stage y
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3
+            mov(2, 3),                     // 4: r = the answer
+            ret(2),                        // 5
+        ],
+    );
+    let defs = vec![wrap_leaf(), entry];
+    // a=3, b=5: (15+100)^5 = 118, and 118 < 100 is false, so r = 118+7 = 125
+    // a=-2, b=9: (-18+100)^9 = 91, and 91 < 100 is true, so r = 91+1 = 92
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(3), Value::I64(5)],
+        Some(&[NWord::I(125)]),
+        &["leaf"],
+    );
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(-2), Value::I64(9)],
+        Some(&[NWord::I(91)]),
+        &["leaf"],
+    );
+}
+
+/// A tail call pair: the interpreted entry CALLTs the covered leaf, the
+/// compiled page answers the frame's own value, and the drive's outcome
+/// mirrors RET's.
+#[test]
+fn tier_pair_tail_call_answers_identically() {
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::I64, // 2: r
+            SlotType::I64, // 3: o0
+            SlotType::I64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1
+            mov(4, 1),                     // 2
+            Uop::Callt {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3
+            ret(3),                        // 4 (dead: the tail transfer ends the frame)
+        ],
+    );
+    let defs = vec![wrap_leaf(), entry];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(3), Value::I64(5)],
+        Some(&[NWord::I(125)]),
+        &["leaf"],
+    );
+}
+
+/// A callable-word pair: the entry mints the leaf's scalar fn word and
+/// CALLS through it, the word-1 seam resolving the compiled entry from
+/// the word's target.
+#[test]
+fn tier_pair_callable_word_answers_identically() {
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: x
+            SlotType::I64, // 1: y
+            SlotType::Fn,  // 2: f
+            SlotType::I64, // 3: r
+            SlotType::I64, // 4: o0
+            SlotType::I64, // 5: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 6 }, // 0
+            kconst(2, 0),                  // 1: f = fn leaf
+            mov(4, 0),                     // 2: stage x
+            mov(5, 1),                     // 3: stage y
+            Uop::Calls {
+                callee_slot: 2,
+                nargs: 2,
+            }, // 4
+            mov(3, 4),                     // 5: r = the answer
+            ret(3),                        // 6
+        ],
+    );
+    let defs = vec![wrap_leaf(), entry];
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::I64(-2), Value::I64(9)],
+        Some(&[NWord::I(91)]),
+        &["leaf"],
+    );
+}
+
+/// A loop pair: the covered leaf carries two slots across the back edge,
+/// so the compiled page rides the pasted branches and the edge moves
+/// both ways.
+#[test]
+fn tier_pair_loop_leaf_answers_identically() {
+    let leaf = fix(
+        "leaf",
+        &[
+            SlotType::I64,  // 0: n
+            SlotType::I64,  // 1: i
+            SlotType::I64,  // 2: acc
+            SlotType::I64,  // 3: one
+            SlotType::Bool, // 4: t
+            SlotType::I64,  // 5: tmp
+            SlotType::I64,  // 6: o0
+        ],
+        1,
+        1,
+        vec![Pool::Int(0), Pool::Int(1)],
+        vec![
+            Uop::Funcf { frame_slots: 7 }, // 0
+            kimm(1, 0),                    // 1: i = 0
+            kimm(2, 0),                    // 2: acc = 0
+            kimm(3, 1),                    // 3: one = 1
+            Uop::LeI64 {
+                dst: 4,
+                lhs: 1,
+                rhs: 0,
+            }, // 4: head: t = i <= n
+            Uop::JmpifNot { cond: 4, target: 9 }, // 5
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 1,
+            }, // 6: acc += i
+            Uop::WrapAddI64 {
+                dst: 1,
+                lhs: 1,
+                rhs: 3,
+            }, // 7: i += one
+            Uop::Jmp { target: 4 },        // 8: back edge
+            mov(5, 2),                     // 9: tmp = acc
+            ret(5),                        // 10
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::I64, // 0: n
+            SlotType::I64, // 1: r
+            SlotType::I64, // 2: o0
+        ],
+        1,
+        1,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 3 }, // 0
+            mov(2, 0),                     // 1: stage n
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 1,
+            }, // 2
+            mov(1, 2),                     // 3
+            ret(1),                        // 4
+        ],
+    );
+    let defs = vec![leaf, entry];
+    for n in [0i64, 1, 10, 100] {
+        assert_tier_pair(
+            MODULE,
+            &defs,
+            "entry",
+            &[Value::I64(n)],
+            Some(&[NWord::I(n * (n + 1) / 2)]),
+            &["leaf"],
+        );
+    }
+}
+
+/// An f64 pair: the covered leaf speaks the float stencils — arithmetic,
+/// the i64-to-f64 conversion, the bit-structural equality, the partial
+/// order, and branches over them.
+#[test]
+fn tier_pair_float_leaf_answers_identically() {
+    let leaf = fix(
+        "leaf",
+        &[
+            SlotType::F64,  // 0: a
+            SlotType::F64,  // 1: b
+            SlotType::F64,  // 2: g
+            SlotType::I64,  // 3: i
+            SlotType::F64,  // 4: h
+            SlotType::Bool, // 5: t
+            SlotType::F64,  // 6: nan
+            SlotType::F64,  // 7: o0
+            SlotType::F64,  // 8: o1
+        ],
+        2,
+        2,
+        vec![Pool::Float(f64::NAN), Pool::Int(2)],
+        vec![
+            Uop::Funcf { frame_slots: 9 }, // 0
+            kconst(6, 0),                  // 1: nan
+            kimm(3, 1),                    // 2: i = 2
+            Uop::AddF64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            }, // 3: g = a+b
+            Uop::DivF64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 2,
+            }, // 4: g = g/g (= 1.0)
+            Uop::EqF64 {
+                dst: 5,
+                lhs: 2,
+                rhs: 2,
+            }, // 5: bit-structural true
+            Uop::JmpifNot {
+                cond: 5,
+                target: 10,
+            }, // 6
+            Uop::MulF64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 1,
+            }, // 7: g = g*b
+            Uop::CvtI2F { dst: 4, src: 3 }, // 8: h = (f64) i (2.0)
+            Uop::Jmp { target: 11 },       // 9
+            Uop::MulF64 {
+                dst: 2,
+                lhs: 1,
+                rhs: 6,
+            }, // 10: g = b*nan (unreached: t holds)
+            Uop::LtF64 {
+                dst: 5,
+                lhs: 2,
+                rhs: 6,
+            }, // 11: g < nan -> false
+            Uop::JmpifNot {
+                cond: 5,
+                target: 14,
+            }, // 12
+            ret(2),                        // 13: only if < held (never)
+            kconst(2, 0),                  // 14: g = nan
+            ret(2),                        // 15
+        ],
+    );
+    let entry = fix(
+        "entry",
+        &[
+            SlotType::F64, // 0: x
+            SlotType::F64, // 1: y
+            SlotType::F64, // 2: r
+            SlotType::F64, // 3: o0
+            SlotType::F64, // 4: o1
+        ],
+        2,
+        2,
+        vec![Pool::Callee("leaf")],
+        vec![
+            Uop::Funcf { frame_slots: 5 }, // 0
+            mov(3, 0),                     // 1
+            mov(4, 1),                     // 2
+            Uop::Call {
+                callee: ConstIdx(0),
+                nargs: 2,
+            }, // 3
+            mov(2, 3),                     // 4
+            ret(2),                        // 5
+        ],
+    );
+    let defs = vec![leaf, entry];
+    // g = ((x+y)/(x+y)) * y = y; y < nan is false, so g becomes nan
+    assert_tier_pair(
+        MODULE,
+        &defs,
+        "entry",
+        &[Value::F64(3.5), Value::F64(1.25)],
+        Some(&[NWord::F(f64::NAN.to_bits())]),
+        &["leaf"],
+    );
+}

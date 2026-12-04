@@ -1,9 +1,10 @@
-//! The tier switch's pins: the load path builds the ds-jit SSA only
-//! behind the switch, stores it on the installed version for the later
-//! word-1 writer, and answers tier-1 identically in both switch states —
-//! a module the lowering refuses stores no lowering and never refuses
-//! the load, and every entry descriptor stays interpreted (the word-1
-//! flip has no writer yet).
+//! The tier switch's pins: the load path builds the ds-jit SSA and the
+//! word-1 writer's compiled entries only behind the switch, flips each
+//! covered function's entry descriptor at install, and answers tier-1
+//! identically in both switch states — a module the lowering or the
+//! writer refuses stores nothing and never refuses the load, its
+//! descriptors stay interpreted, and the switch-off install compiles
+//! nothing at all.
 
 use ds_mod::{Constant, FuncRefKey, Function, Hash128, Module, TargetClass};
 use ds_vm::{
@@ -213,6 +214,187 @@ fn a_refused_body_stores_no_lowering_and_answers_tier1() {
     let answer = Ok(FrameAnswer::one(Value::I64(42)));
     assert_eq!(off.run("refused", "main", &[]), answer);
     assert_eq!(on.run("refused", "main", &[]), answer);
+}
+
+/// The word-1 covered shape: an entry function that CALLs a leaf the
+/// writer covers (constants, wrapping arithmetic, a comparison branch),
+/// and the same leaf tail-feeding a plain return path.
+fn covered_pair() -> Module {
+    let leaf = Function::new(
+        "leaf",
+        layout(&[I64, I64, I64, I64, Bool, I64, I64, I64], 2, 2),
+        vec![Constant::I64(100), Constant::I64(1), Constant::I64(-7)],
+        vec![
+            Uop::Funcf { frame_slots: 8 },
+            Uop::Kimm { dst: 3, kidx: k(0) },
+            Uop::WrapMulI64 {
+                dst: 2,
+                lhs: 0,
+                rhs: 1,
+            },
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 3,
+            },
+            Uop::BitXorI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 1,
+            },
+            Uop::LtI64 {
+                dst: 4,
+                lhs: 2,
+                rhs: 3,
+            },
+            Uop::JmpifNot {
+                cond: 4,
+                target: 10,
+            },
+            Uop::Kimm { dst: 5, kidx: k(1) },
+            Uop::WrapAddI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            },
+            Uop::Jmp { target: 11 },
+            Uop::Kimm { dst: 5, kidx: k(2) },
+            Uop::WrapSubI64 {
+                dst: 2,
+                lhs: 2,
+                rhs: 5,
+            },
+            Uop::Ret { src: 2 },
+        ],
+    )
+    .expect("valid function");
+    let entry = Function::new(
+        "entry",
+        layout(&[I64, I64, I64, I64, I64], 2, 2),
+        vec![Constant::FuncRef {
+            key: FuncRefKey::Dep(0),
+            func: 0,
+        }],
+        vec![
+            Uop::Funcf { frame_slots: 5 },
+            Uop::Mov { dst: 3, src: 0 },
+            Uop::Mov { dst: 4, src: 1 },
+            Uop::Call {
+                callee: k(0),
+                nargs: 2,
+            },
+            Uop::Mov { dst: 2, src: 3 },
+            Uop::Ret { src: 2 },
+        ],
+    )
+    .expect("valid function");
+    Module::new(
+        "covered",
+        TargetClass::Bytecode,
+        Hash128::compute(b"covered"),
+    )
+    .with_function(leaf)
+    .with_function(entry)
+}
+
+/// The word-1 flip: behind the switch the covered leaf's descriptor
+/// flips at install, one way, while the calling entry stays interpreted;
+/// the drive resolves the entry's call through the compiled word 1 and
+/// answers exactly the tier-1 answer.
+#[test]
+fn the_word1_flip_lands_once_and_answers_tier1() {
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(covered_pair()).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    let leaf = &version.functions()[0];
+    if ds_jit::word1::available() {
+        assert_eq!(leaf.entry.tier(), Tier::Compiled, "the covered leaf flips");
+        assert_eq!(
+            leaf.entry.resolve(),
+            leaf.entry.tier2_code(),
+            "resolution routes through word 1"
+        );
+        // the flip is one way: a second attempt on the flipped
+        // descriptor refuses with a nonzero pointer, and the
+        // descriptor keeps its own word
+        let again = leaf.entry.try_compile(1);
+        assert_eq!(
+            again,
+            Err(ds_vm::abi::TierFlipError::AlreadyCompiled),
+            "the flip never repeats"
+        );
+        let facts = version.word1(0).expect("the facts row rode the flip");
+        assert_eq!(facts.answer, I64);
+        assert!(facts.scratch <= ds_jit::word1::SCRATCH_SLOTS);
+    } else {
+        assert_eq!(leaf.entry.tier(), Tier::Interpreted, "no stencils, no flip");
+    }
+    let entry = &version.functions()[1];
+    assert_eq!(
+        entry.entry.tier(),
+        Tier::Interpreted,
+        "a calling body keeps word 0: calls stay the interpreter's"
+    );
+    assert!(version.word1(1).is_none(), "no row without a flip");
+    // ((3*5 + 100) ^ 5) - (-7) = 125; the taken arm's +1 and the join's
+    // -1 cancel, so ((-2*9 + 100) ^ 9) answers 91
+    assert_eq!(
+        on.run("covered", "entry", &[Value::I64(3), Value::I64(5)]),
+        Ok(FrameAnswer::one(Value::I64(125)))
+    );
+    assert_eq!(
+        on.run("covered", "entry", &[Value::I64(-2), Value::I64(9)]),
+        Ok(FrameAnswer::one(Value::I64(91)))
+    );
+}
+
+/// The switch-off install compiles nothing: the same covered shape
+/// keeps every descriptor interpreted and answers the same.
+#[test]
+fn the_switch_off_install_never_flips() {
+    let mut off = Vm::new(ModuleRegistry::new());
+    let row = off.install_dsmod(covered_pair()).expect("module installs");
+    let version = off.registry().version(row).expect("the row is live");
+    for f in version.functions() {
+        assert_eq!(f.entry.tier(), Tier::Interpreted, "no switch, no flip");
+        assert!(
+            version
+                .word1(u32::try_from(f.entry.tier1_prologue()).expect("index"))
+                .is_none()
+        );
+    }
+    assert_eq!(
+        off.run("covered", "entry", &[Value::I64(3), Value::I64(5)]),
+        Ok(FrameAnswer::one(Value::I64(125)))
+    );
+}
+
+/// A body the lowering accepts but the writer refuses (a tail-calling
+/// chain) stores the lowering, compiles nothing, and flips nothing.
+#[test]
+fn a_writer_refusal_stores_nothing_and_answers_tier1() {
+    let mut on = Vm::new(ModuleRegistry::new());
+    on.enable_tier2();
+    let row = on.install_dsmod(parity(4)).expect("module installs");
+    let version = on.registry().version(row).expect("the row is live");
+    assert!(
+        version.lowering().is_some(),
+        "the mutual tail-call chain lowers"
+    );
+    for f in version.functions() {
+        assert_eq!(
+            f.entry.tier(),
+            Tier::Interpreted,
+            "a call is outside the writer"
+        );
+        let idx = u32::try_from(f.entry.tier1_prologue()).expect("index");
+        assert!(version.word1(idx).is_none(), "no row without a flip");
+    }
+    assert_eq!(
+        on.run("mut", "even", &[Value::I64(5)]),
+        Ok(FrameAnswer::one(Value::Bool(false)))
+    );
 }
 
 /// Switch on, deps walk: the root and every installed dependency carry

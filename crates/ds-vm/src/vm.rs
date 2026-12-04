@@ -114,6 +114,7 @@ mod teardown;
 mod trap;
 mod value;
 mod wait;
+mod word1;
 
 use call::*;
 pub use debug::{

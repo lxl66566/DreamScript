@@ -1,0 +1,594 @@
+//! The stencil build: compiles the C stencil source, extracts each
+//! function's machine code, verifies the compiled shape against the paste
+//! contract, and emits the stencil table the word-1 writer pastes from.
+//!
+//! A target the step cannot verify ships the empty table: the writer then
+//! refuses every function and execution stays interpreted. The stencil
+//! build is verified for x86-64 Linux; every other target configuration
+//! takes the empty-table degradation rather than failing the build.
+
+use std::{env, fmt::Write as _, fs, path::Path};
+
+use object::read::{Object, ObjectSection, ObjectSymbol};
+
+/// One stencil's extraction contract. `ops` lists the operand roles the C
+/// body references, in declaration order; the generated ids and magic
+/// constants derive from the same manifest, so the C source and this table
+/// cannot drift apart.
+struct StencilSpec {
+    name: &'static str,
+    /// How the compiled function ends, deciding what the paste cuts.
+    end: End,
+    /// Operand roles, each occupying one hole.
+    ops: &'static [&'static str],
+}
+
+/// The trailing control flow the paste contract accepts.
+enum End {
+    /// The function ends in `ret`; the paste cuts it (execution falls into
+    /// the next stencil).
+    CutRet,
+    /// The function ends in an indirect jump whose target is a hole.
+    Goto,
+    /// The function ends in `ret`; the paste keeps it (the exit).
+    KeepRet,
+}
+
+fn op_code(role: &str) -> u64 {
+    match role {
+        "DST" => 0,
+        "LHS" => 1,
+        "RHS" => 2,
+        "COND" => 3,
+        "TGT" => 4,
+        "ALT" => 5,
+        "IMM" => 6,
+        other => panic!("unknown stencil operand role {other}"),
+    }
+}
+
+/// The hole immediate a magic occupies: distinct high bits per stencil so
+/// no address-difference folding applies inside one function.
+const fn magic(stencil: u64, op: u64) -> u64 {
+    0x6a00_0000_0000_0000 | (stencil << 48) | (op << 40) | 0x51
+}
+
+const STENCILS: &[StencilSpec] = &[
+    StencilSpec {
+        name: "entry",
+        end: End::CutRet,
+        ops: &[],
+    },
+    StencilSpec {
+        name: "move",
+        end: End::CutRet,
+        ops: &["DST", "LHS"],
+    },
+    StencilSpec {
+        name: "load_i64",
+        end: End::CutRet,
+        ops: &["DST", "IMM"],
+    },
+    StencilSpec {
+        name: "load_f64",
+        end: End::CutRet,
+        ops: &["DST", "IMM"],
+    },
+    StencilSpec {
+        name: "load_bool",
+        end: End::CutRet,
+        ops: &["DST", "IMM"],
+    },
+    StencilSpec {
+        name: "load_zero",
+        end: End::CutRet,
+        ops: &["DST", "IMM"],
+    },
+    StencilSpec {
+        name: "wrap_add",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "wrap_sub",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "wrap_mul",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "bit_and",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "bit_xor",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "bit_or",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "fadd",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "fsub",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "fmul",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "fdiv",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "eq_i64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "neq_i64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "lt_i64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "le_i64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "gt_i64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "ge_i64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "eq_f64_bits",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "neq_f64_bits",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "lt_f64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "le_f64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "gt_f64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "ge_f64",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "eq_bool",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "neq_bool",
+        end: End::CutRet,
+        ops: &["DST", "LHS", "RHS"],
+    },
+    StencilSpec {
+        name: "i2f",
+        end: End::CutRet,
+        ops: &["DST", "LHS"],
+    },
+    StencilSpec {
+        name: "jmp",
+        end: End::Goto,
+        ops: &["TGT"],
+    },
+    StencilSpec {
+        name: "jmpif",
+        end: End::Goto,
+        ops: &["COND", "TGT", "ALT"],
+    },
+    StencilSpec {
+        name: "ret_one",
+        end: End::KeepRet,
+        ops: &["LHS"],
+    },
+];
+
+fn main() {
+    println!("cargo:rerun-if-changed=stencil/x86_64.c");
+    println!("cargo:rerun-if-changed=build.rs");
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let attempt = arch == "x86_64" && os == "linux";
+    let extracted = match attempt.then(extract) {
+        Some(Ok(stencils)) => Some(stencils),
+        Some(Err(reason)) => {
+            println!(
+                "cargo:warning=the stencil build failed: {reason}; this target ships the empty \
+                 table and execution stays interpreted"
+            );
+            None
+        },
+        None => None,
+    };
+    let out = emit_table(extracted);
+    let path = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("word1_stencils.rs");
+    fs::write(path, out).expect("the build writes its generated table");
+}
+
+/// Compiles and verifies the stencils, answering the generated Rust table.
+/// Any failure degrades to the empty table: the writer refuses every
+/// function and no compiled code exists to mistrust.
+fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
+    let Some(extracted) = extracted else {
+        return "pub(super) const AVAILABLE: bool = false;\npub(super) static TABLE: &[Stencil] = \
+                &[];\n"
+            .to_owned();
+    };
+    let mut out = String::from(
+        "pub(super) const AVAILABLE: bool = true;\npub(super) static TABLE: &[Stencil] = &[\n",
+    );
+    for (id, stencil) in extracted.iter().enumerate() {
+        let name = STENCILS[id].name;
+        let _ = writeln!(out, "    // {name}");
+        let _ = write!(out, "    Stencil {{ len: {}, bytes: &[", stencil.len);
+        for byte in &stencil.bytes[..stencil.len] {
+            let _ = write!(out, "{byte},");
+        }
+        out.push_str("], holes: &[");
+        for hole in &stencil.holes {
+            let kind = match hole.kind {
+                HoleKind::Slot { scaled } => format!("HoleKind::Slot {{ scaled: {scaled} }}"),
+                HoleKind::Imm => "HoleKind::Imm".to_owned(),
+                HoleKind::Tgt => "HoleKind::Tgt".to_owned(),
+                HoleKind::Alt => "HoleKind::Alt".to_owned(),
+            };
+            let _ = write!(out, "Hole {{ at: {}, kind: {kind} }},", hole.at);
+        }
+        out.push_str("] },\n");
+    }
+    out.push_str("];\n");
+    // the table index of every stencil, generated beside the bytes so the
+    // writer's references cannot drift from the emitted order
+    for (id, spec) in STENCILS.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "pub(super) const {}: usize = {};",
+            spec.name.to_uppercase(),
+            id
+        );
+    }
+    out
+}
+
+/// One extracted hole: the byte offset of its immediate inside the pasted
+/// bytes, and how the patch computes the value.
+#[derive(Debug)]
+struct ExtractedHole {
+    at: usize,
+    kind: HoleKind,
+    /// The operand this hole patches: the emitted table orders holes by
+    /// role, so the paste fills positionally.
+    role: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HoleKind {
+    /// A scratch slot index; `scaled` records that the immediate holds the
+    /// address `8 * index` and the addressing mode carries no scale.
+    Slot { scaled: bool },
+    /// A raw immediate word.
+    Imm,
+    /// An absolute paste address: the taken arm.
+    Tgt,
+    /// An absolute paste address: the not-taken arm.
+    Alt,
+}
+
+struct ExtractedStencil {
+    /// The pasted byte count, after any trailing cut.
+    len: usize,
+    /// The compiled function's bytes, at least `len` long.
+    bytes: Vec<u8>,
+    holes: Vec<ExtractedHole>,
+}
+
+fn extract() -> Result<Vec<ExtractedStencil>, String> {
+    let out_dir = Path::new(&env::var("OUT_DIR").map_err(|_| "OUT_DIR")?).to_path_buf();
+    write_ids_header(&out_dir.join("stencil_ids.h"))?;
+    let mut build = cc::Build::new();
+    build
+        .file("stencil/x86_64.c")
+        .include(&out_dir)
+        .flag("-O2")
+        // signed overflow wraps: the wrapping arithmetic stencils must not
+        // ride undefined behavior
+        .flag("-fwrapv")
+        // the double-punning stencils read f64 words out of the u64 array
+        .flag("-fno-strict-aliasing")
+        .flag("-fomit-frame-pointer")
+        .flag("-fno-pic")
+        // a computed-goto stencil must stay in one section: hot/cold
+        // partitioning splits it across a fallthrough neither the paste
+        // nor the extraction can honor
+        .flag("-fno-reorder-blocks-and-partition")
+        // adjacency-based vectorization reads word pairs past the array
+        .flag("-fno-tree-slp-vectorize")
+        .flag("-fno-stack-protector")
+        .flag("-fno-asynchronous-unwind-tables")
+        .flag("-fcf-protection=none")
+        .flag("-ffunction-sections")
+        .debug(false)
+        .opt_level(2);
+    let obj = build
+        .compile_intermediates()
+        .first()
+        .cloned()
+        .ok_or("the stencil compiled to no object")?;
+    let data = fs::read(&obj).map_err(|e| e.to_string())?;
+    verify(&data)
+}
+
+/// Writes the id/magic header the stencil C includes. The magic arithmetic
+/// here and in the extraction is one spelling.
+fn write_ids_header(path: &Path) -> Result<(), String> {
+    let mut text = String::from(
+        "#pragma once\n#define MAGIC(id, op) (0x6a00000000000000ULL | ((unsigned long long)(id) \
+         << 48) | ((unsigned long long)(op) << 40) | 0x51ULL)\n",
+    );
+    for op in ["DST", "LHS", "RHS", "COND", "TGT", "ALT", "IMM"] {
+        let _ = writeln!(text, "#define OP_{op} {}", op_code(op));
+    }
+    text.push_str("#define M(name, op) MAGIC(S_##name##_ID, OP_##op)\n");
+    for (id, spec) in STENCILS.iter().enumerate() {
+        let _ = writeln!(text, "#define S_{}_ID {}", spec.name, id);
+    }
+    fs::write(path, text).map_err(|e| e.to_string())
+}
+
+/// Extracts and verifies every stencil from the compiled object.
+fn verify(data: &[u8]) -> Result<Vec<ExtractedStencil>, String> {
+    let file = object::File::parse(data).map_err(|e| e.to_string())?;
+    let mut stencils = Vec::with_capacity(STENCILS.len());
+    for (id, spec) in STENCILS.iter().enumerate() {
+        stencils.push(extract_one(&file, id, spec)?);
+    }
+    Ok(stencils)
+}
+
+fn extract_one(
+    file: &object::File,
+    id: usize,
+    spec: &StencilSpec,
+) -> Result<ExtractedStencil, String> {
+    let symbol_name = format!("s_{}", spec.name);
+    let mut found = None;
+    for symbol in file.symbols() {
+        let Ok(name) = symbol.name() else { continue };
+        if name == symbol_name {
+            found = Some(symbol);
+            break;
+        }
+    }
+    let symbol = found.ok_or_else(|| format!("the stencil symbol {symbol_name} is missing"))?;
+    let section_index = symbol
+        .section_index()
+        .ok_or("a stencil lives in a section")?;
+    let section = file
+        .section_by_index(section_index)
+        .map_err(|e| e.to_string())?;
+    let data = section.data().map_err(|e| e.to_string())?;
+    let start = usize::try_from(symbol.address()).map_err(|_| "a stencil address fits")?;
+    let size = usize::try_from(symbol.size()).map_err(|_| "a stencil size fits")?;
+    let bytes = data
+        .get(start..start + size)
+        .ok_or("the stencil's section bytes are missing")?;
+    if section.relocations().next().is_some() {
+        return Err(format!(
+            "{}: the stencil's own bytes must be relocation-free",
+            spec.name
+        ));
+    }
+    verify_shape(bytes, id, spec)
+}
+
+/// Verifies one compiled stencil against the paste contract and answers
+/// its holes. The checks are whole-failure: any surprise refuses the build
+/// (the caller then ships the empty table), so a compiler version that
+/// lays a stencil out differently degrades rather than pasting bytes the
+/// contract cannot reason about.
+fn verify_shape(bytes: &[u8], id: usize, spec: &StencilSpec) -> Result<ExtractedStencil, String> {
+    use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+
+    let mut expected: Vec<Option<u64>> = spec
+        .ops
+        .iter()
+        .map(|role| Some(magic(id as u64, op_code(role))))
+        .collect();
+    let mut holes: Vec<ExtractedHole> = Vec::new();
+    let mut decoder = Decoder::new(64, bytes, DecoderOptions::NONE);
+    let mut last: Option<Instruction> = None;
+    let mut pos = 0usize;
+    let mut indirect = 0usize;
+    let mut conditional = 0usize;
+    while decoder.can_decode() {
+        let ins = decoder.decode();
+        let offset = pos;
+        pos += ins.len();
+        let len = ins.len();
+        let at_end = offset + len >= bytes.len();
+        // the persistent registers and the stack are the paste's state: no
+        // stencil may clobber either side (the entry is the one setter of
+        // the persistent pair, the answer return its one reader)
+        if ins.memory_base() == Register::RSP || ins.memory_base() == Register::RBP {
+            return Err(format!("{}: a stencil touches the stack", spec.name));
+        }
+        if spec.name != "entry"
+            && ins.op0_kind() == OpKind::Register
+            && matches!(ins.op0_register(), Register::R10 | Register::R11)
+            && !matches!(ins.mnemonic(), Mnemonic::Cmp | Mnemonic::Test)
+        {
+            return Err(format!(
+                "{}: a stencil clobbers a persistent register",
+                spec.name
+            ));
+        }
+        match ins.mnemonic() {
+            Mnemonic::Push
+            | Mnemonic::Pop
+            | Mnemonic::Call
+            | Mnemonic::Leave
+            | Mnemonic::Int
+            | Mnemonic::Int3
+            | Mnemonic::Ud0
+            | Mnemonic::Endbr64 => return Err("a stencil holds a forbidden instruction".into()),
+            other => {
+                if other == Mnemonic::Mov
+                    && ins.op0_kind() == OpKind::Register
+                    && ins.op1_kind() == OpKind::Immediate64
+                {
+                    // the one hole carrier: a mov r64, imm64 whose
+                    // immediate is the magic, the last 8 bytes of the
+                    // instruction
+                    let imm = u64::from_le_bytes(
+                        bytes[offset + len - 8..offset + len]
+                            .try_into()
+                            .expect("8 bytes stand"),
+                    );
+                    let role = expected
+                        .iter()
+                        .position(|want| want.is_some_and(|value| value == imm))
+                        .or_else(|| {
+                            expected.iter().position(|want| {
+                                want.is_some_and(|value| value.wrapping_mul(8) == imm)
+                            })
+                        })
+                        .ok_or_else(|| format!("an unknown hole immediate in {}", spec.name))?;
+                    let scaled = expected[role].is_some_and(|value| value.wrapping_mul(8) == imm);
+                    expected[role] = None;
+                    holes.push(ExtractedHole {
+                        at: offset + len - 8,
+                        role,
+                        kind: match spec.ops[role] {
+                            "DST" | "LHS" | "RHS" | "COND" => HoleKind::Slot { scaled },
+                            "IMM" => HoleKind::Imm,
+                            "TGT" => HoleKind::Tgt,
+                            "ALT" => HoleKind::Alt,
+                            other => panic!("unknown operand role {other}"),
+                        },
+                    });
+                }
+            },
+        }
+        match ins.flow_control() {
+            FlowControl::Next => {},
+            FlowControl::ConditionalBranch => {
+                let target = ins.near_branch_target();
+                if target >= bytes.len() as u64 {
+                    return Err(format!(
+                        "{}: a stencil's internal branch escapes its bytes",
+                        spec.name
+                    ));
+                }
+                conditional += 1;
+            },
+            FlowControl::IndirectBranch => indirect += 1,
+            FlowControl::Return => {
+                if !at_end {
+                    return Err(format!("{}: a stencil returns before its end", spec.name));
+                }
+            },
+            _ => return Err("an unexpected control flow kind in a stencil".into()),
+        }
+        last = Some(ins);
+    }
+    let last = last.ok_or("the stencil compiled to nothing")?;
+    if expected.iter().any(Option::is_some) {
+        return Err(format!(
+            "{}: a stencil lost a hole to constant folding",
+            spec.name
+        ));
+    }
+    if holes.len() != spec.ops.len() {
+        return Err(format!(
+            "{}: a stencil's holes disagree with its operands",
+            spec.name
+        ));
+    }
+    // the trailing control flow: what the paste cuts or keeps
+    let (len, want_indirect) = match spec.end {
+        End::CutRet | End::KeepRet => {
+            if last.mnemonic() != Mnemonic::Ret || pos != bytes.len() {
+                return Err(format!(
+                    "{}: a straight-line stencil must end in ret",
+                    spec.name
+                ));
+            }
+            let len = match spec.end {
+                End::CutRet => pos - last.len(),
+                End::KeepRet | End::Goto => bytes.len(),
+            };
+            (len, 0)
+        },
+        End::Goto => {
+            if last.flow_control() != FlowControl::IndirectBranch || pos != bytes.len() {
+                return Err(format!(
+                    "{}: a goto stencil must end in an indirect jump",
+                    spec.name
+                ));
+            }
+            (bytes.len(), if spec.name == "jmpif" { 2 } else { 1 })
+        },
+    };
+    if indirect != want_indirect {
+        return Err(format!(
+            "{}: a stencil's indirect jumps disagree with its contract",
+            spec.name
+        ));
+    }
+    let want_conditional = usize::from(spec.name == "jmpif");
+    if conditional != want_conditional {
+        return Err(format!(
+            "{}: only the conditional stencil holds an internal branch",
+            spec.name
+        ));
+    }
+    holes.sort_unstable_by_key(|hole| hole.role);
+    Ok(ExtractedStencil {
+        len,
+        bytes: bytes.to_vec(),
+        holes,
+    })
+}

@@ -79,12 +79,14 @@
 //!
 //! # Scope
 //!
-//! The type core (nominal atoms and anonymous tuples), traits environment,
-//! and package-level name resolution over the parsed surface ([`resolve`]).
-//! Bidirectional checking and refinement are later work; the type
-//! core models declarations as data and exposes the algebra as a library
-//! with no I/O. Container types of the corpus (`list[json]`,
-//! `map[string, json]`) are not tuples and stay unmodeled.
+//! The type core (nominal atoms and anonymous tuples), traits
+//! environment, and package-level name resolution over the parsed
+//! surface ([`resolve`]), beside the bidirectional checking walk
+//! ([`type_of`], with flow refinement) and the affine pass
+//! ([`linearity`]). The type core models declarations as data and
+//! exposes the algebra as a library with no I/O. Container types of
+//! the corpus (`list[json]`, `map[string, json]`) are applied atoms
+//! keyed by constructor and arguments, not anonymous tuples.
 //!
 //! # Example
 //!

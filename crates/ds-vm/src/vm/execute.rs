@@ -274,6 +274,38 @@ impl Vm {
                         }
                     };
                 }
+                // the compiled-callee tail answer: a flipped descriptor's
+                // word-1 leaf answers the frame's own value, so the tail
+                // call's caller-side effect is exactly the return path's —
+                // the frame pops and the drive's outcome mirrors RET's
+                macro_rules! word1_tail_return {
+                    ($value:expr) => {{
+                        let value = $value;
+                        let mut st = stack_state!();
+                        match st.ret(value, fp, boundary).map_err(|e| (e, pc))? {
+                            RetOutcome::Root(v) => match self.complete_current(v) {
+                                Some((a, at)) => {
+                                    active = a;
+                                    pc = at;
+                                    continue 'transfer;
+                                },
+                                None => return Ok(DriveOutcome::Died(FrameAnswer::one(v))),
+                            },
+                            RetOutcome::Boundary(v) => {
+                                return Ok(DriveOutcome::Frame(FrameAnswer::one(v)))
+                            },
+                            RetOutcome::Resume {
+                                version,
+                                func,
+                                pc: at,
+                            } => {
+                                active = Active { version, func };
+                                pc = at;
+                                continue 'transfer;
+                            },
+                        }
+                    }};
+                }
                 // the inline canonicity doors every fast arm shares: each
                 // names the same error the decoder would, without the
                 // cross-crate call per instruction
@@ -1557,6 +1589,25 @@ impl Vm {
                             ..
                         }) = site
                         {
+                            // a compiled callee answers without a push: the
+                            // descriptor's word 1 names its entry, and the
+                            // answer overlays the caller's argument slot 0
+                            // exactly where a pushed frame's return would
+                            if self.tier2
+                                && let Some(value) = word1::call(
+                                    &self.registry,
+                                    &self.stack,
+                                    *version,
+                                    *func,
+                                    &f.layout,
+                                    fp,
+                                )
+                                .map_err(|e| (e, pc))?
+                            {
+                                self.stack[fp + 2 + body_len] = Word::Slot(value);
+                                pc.0 += 1;
+                                continue;
+                            }
                             // a past-limit frame falls to the general path,
                             // which raises the same StackOverflow
                             let mut st = stack_state!();
@@ -1602,6 +1653,21 @@ impl Vm {
                                 func,
                                 facts,
                             } => {
+                                if self.tier2
+                                    && let Some(value) = word1::call(
+                                        &self.registry,
+                                        &self.stack,
+                                        version,
+                                        func,
+                                        &f.layout,
+                                        fp,
+                                    )
+                                    .map_err(|e| (e, pc))?
+                                {
+                                    self.stack[fp + 2 + body_len] = Word::Slot(value);
+                                    pc.0 += 1;
+                                    continue;
+                                }
                                 let mut st = stack_state!();
                                 let t = st
                                     .call(version, func, &facts, &f.layout, fp, pc.0 + 1)
@@ -1796,6 +1862,22 @@ impl Vm {
                         if let Some((version, func)) = cached {
                             tail_transfer_observation!();
                             self.arena_frame_close(fp);
+                            // a compiled callee answers the frame's own value
+                            // without reusing it: the tail contract's
+                            // caller-side effect is the return path alone
+                            if self.tier2
+                                && let Some(value) = word1::call(
+                                    &self.registry,
+                                    &self.stack,
+                                    version,
+                                    func,
+                                    &f.layout,
+                                    fp,
+                                )
+                                .map_err(|e| (e, pc))?
+                            {
+                                word1_tail_return!(value);
+                            }
                             // the observation either transfers away or
                             // returns with the probed entry untouched (nothing
                             // inside a drive installs), so the entry's own
@@ -1842,6 +1924,19 @@ impl Vm {
                             } => {
                                 tail_transfer_observation!();
                                 self.arena_frame_close(fp);
+                                if self.tier2
+                                    && let Some(value) = word1::call(
+                                        &self.registry,
+                                        &self.stack,
+                                        version,
+                                        func,
+                                        &f.layout,
+                                        fp,
+                                    )
+                                    .map_err(|e| (e, pc))?
+                                {
+                                    word1_tail_return!(value);
+                                }
                                 let mut st = stack_state!();
                                 let t = st
                                     .tail_call(version, func, &facts, &f.layout, fp)
@@ -2210,6 +2305,26 @@ impl Vm {
                             nargs,
                         )
                         .map_err(|e| (e, pc))?;
+                        // a plain scalar word's callee may hold a compiled
+                        // entry, which answers without a push; a closure
+                        // word rides the ordinary path whatever the callee,
+                        // its capture block landing in the frame
+                        if self.tier2
+                            && captures.is_none()
+                            && let Some(value) = word1::call(
+                                &self.registry,
+                                &self.stack,
+                                version,
+                                func_id,
+                                &f.layout,
+                                fp,
+                            )
+                            .map_err(|e| (e, pc))?
+                        {
+                            self.stack[fp + 2 + body_len] = Word::Slot(value);
+                            pc.0 += 1;
+                            continue;
+                        }
                         let target = &self.registry.pinned(version).functions()[func_id as usize];
                         // a closure's capture block lands in the callee's frame
                         // starting at the first local slot (after the params),

@@ -35,8 +35,10 @@
 
 pub mod lower;
 pub mod ssa;
+pub mod word1;
 
 pub use lower::{LowerError, LoweredModule, PoolKind};
 pub use ssa::{
     AnswerShape, Bin, Block, BlockId, Callee, Cvt, Ins, PoolConst, SsaFunction, Term, Vreg,
 };
+pub use word1::{Facts as Word1Facts, compile as compile_word1};

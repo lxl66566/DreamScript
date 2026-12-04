@@ -17,5 +17,15 @@ ds-mod = { workspace = true }
 [dev-dependencies]
 ds-vm = { path = "../ds-vm" }
 
+[build-dependencies]
+cc       = "1"
+iced-x86 = "1"
+object   = "0.39"
+
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux"))'.dependencies]
+# the executable page the word-1 writer patches; the verified stencil build
+# is x86-64 Linux, so every other target compiles the writer but refuses
+libc = "0.2"
+
 [lints]
 workspace = true

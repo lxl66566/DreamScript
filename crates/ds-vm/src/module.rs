@@ -94,7 +94,7 @@ pub enum ModuleBuildError {
 }
 
 /// A loaded function: definition plus its two-word entry descriptor.
-/// The tier-2 word is null until the JIT exists, so
+/// Word 1 stays null until the JIT writer compiles this function, so
 /// [`EntryDescriptor::resolve`] answers with word 0: this function's index
 /// in the module version's function table.
 #[derive(Debug)]
@@ -231,11 +231,20 @@ pub struct ModuleVersion {
     spans: Option<ds_mod::SpanTable>,
     /// The tier-2 SSA lowering the load path built behind the tier
     /// switch: a read-only pass over the module's own records, stored
-    /// whole for the later word-1 writer and consumed by nothing in
+    /// whole for the word-1 writer and consumed by nothing in
     /// tier 1. `None` for a switch-off load, a direct host build, or a
     /// module the lowering refused — the tier-2 map simply lacks the
     /// entry, and no tier-1 behavior reads the absence.
     lowering: Option<ds_jit::LoweredModule>,
+    /// The compiled-entry facts of each function, written at load behind
+    /// the tier switch exactly when the function's descriptor flipped:
+    /// the scratch width the call seam stages and the answer word's kind.
+    /// `None` stays `None` — a refused function never flips.
+    word1: Vec<Option<ds_jit::word1::Facts>>,
+    /// The compiled bodies this version owns: the pages the flipped
+    /// descriptors name. Keeping them here pins each page's lifetime to
+    /// the version's own, and a dying version's pages die with it.
+    word1_bodies: Vec<ds_jit::word1::CompiledBody>,
 }
 
 impl ModuleVersion {
@@ -271,6 +280,8 @@ impl ModuleVersion {
             content_hash: None,
             spans: None,
             lowering: None,
+            word1: Vec::new(),
+            word1_bodies: Vec::new(),
         })
     }
 
@@ -302,6 +313,8 @@ impl ModuleVersion {
             content_hash: None,
             spans: None,
             lowering: None,
+            word1: Vec::new(),
+            word1_bodies: Vec::new(),
         }
     }
 
@@ -365,6 +378,45 @@ impl ModuleVersion {
     pub(crate) fn with_lowering(mut self, lowering: Option<ds_jit::LoweredModule>) -> Self {
         self.lowering = lowering;
         self
+    }
+
+    /// Attaches the compiled entries the word-1 writer built at load and
+    /// flips each named function's descriptor, the one-way compare-and-
+    /// swap. The version is not yet published, so the rows and the pages
+    /// land before the descriptors do, and a fresh version's descriptors
+    /// are always null: the flip cannot race a caller and cannot repeat.
+    pub(crate) fn with_word1(
+        mut self,
+        entries: Vec<(u32, ds_jit::word1::CompiledBody, ds_jit::word1::Facts)>,
+    ) -> Self {
+        debug_assert!(
+            self.word1.is_empty(),
+            "the writer attaches once per version"
+        );
+        self.word1 = vec![None; self.functions.len()];
+        self.word1_bodies = Vec::with_capacity(entries.len());
+        for (func, body, facts) in entries {
+            let code = body.code_ptr();
+            self.word1_bodies.push(body);
+            self.word1[func as usize] = Some(facts);
+            self.functions[func as usize]
+                .entry
+                .try_compile(code)
+                .expect("a fresh version's descriptor is null");
+        }
+        self
+    }
+
+    /// The compiled-entry facts of one function, present exactly when its
+    /// descriptor flipped at load: the scratch width the call seam stages
+    /// and the answer word's kind. A refused or switch-off function has
+    /// no compiled entry and answers `None`, whatever the tier state.
+    #[must_use]
+    pub fn word1(&self, func: u32) -> Option<ds_jit::word1::Facts> {
+        if self.functions[func as usize].entry.tier2_code() == 0 {
+            return None;
+        }
+        self.word1.get(func as usize).copied().flatten()
     }
 
     /// The version's tier-2 SSA lowering, when the load built one: the
