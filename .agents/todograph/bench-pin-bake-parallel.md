@@ -1,19 +1,23 @@
 ---
 id: bench-pin-bake-parallel
 description: The pin-bake harness spawns all nine Callgrind children at once and its 300s bound is unmeasured on the CI runner class
-status: open
+status: done
 priority: 3
 type: task
 tags: [M9, performance]
+assignee: lane-benchpar
 created_at: 2026-12-04T10:02:49.629829346Z
-updated_at: 2026-12-04T10:17:55.409246678Z
+updated_at: 2026-12-04T14:30:00.986741462Z
+done_at: 2026-12-04T14:30:00.986741462Z
 ---
-`crates/ds-pins/tests/pin_bake.rs` spawns one Callgrind child per kernel with all nine in flight at once ("wall time is bounded by the heaviest kernel"), which holds only on a host with nine free cores. On the CI pin-bake leg's two-core runner the children serialize on the simulator while contending, so the cell's wall is roughly the sum of the nine simulations plus a contention tax.
+`crates/ds-pins/tests/pin_bake.rs` spawned one Callgrind child per kernel with all nine in flight ("wall time is bounded by the heaviest kernel"), which holds only on a host with nine free cores. On the CI pin-bake leg's two-core runner the children serialize on the simulator while contending, so the cell's wall is roughly the sum of the nine simulations plus a contention tax, and neither the test's nextest bound (300s, killed after two periods) nor the CI job's 60-minute timeout was measured.
 
-None of this is measured: the test's nextest bound is 300s (killed after two periods), and the CI job's own timeout is 60 minutes, both picked from reasoning rather than a recorded duration. The harness also has no cap knob (`PIN_BAKE_JOBS`-style) to trade the wall for a quiet machine.
+## Landed 2026-12-04 (lane benchpar)
 
-What the round needs: one recorded per-kernel and whole-cell duration on the CI class of runner (the leg's own log times the test), then a bound derived from it and, if the contention tax dominates, a job cap.
+The harness now runs a bounded pool: one worker per core (`available_parallelism`, `PIN_BAKE_JOBS` overrides, clamped to the nine kernels), each worker taking the next unclaimed kernel, and the results are sorted back into kernel order, so the table is deterministic whatever order the children finish in. The `nextest.toml` pin-bake entry states the bound as a per-kernel budget: 5 waves x 120s for the two-core class, split out of the entry that had it sharing ds-rt's miri bound.
 
-## Partial finding 2026-12-04 (lane docsresidual)
+Measured on this host (32 cores, quiet under the exclusive lock, valgrind 3.27.1, `--cargo-profile bench`), per-kernel wall: scalar_dispatch 11.2s, serving_cats 18.9s, claiming_cats 38.5s, borrowing_loads 9.4s, claiming_loads 48.7s, reset_held 10.9s, reset_released 24.8s, rebuild_held 28.3s, rebuild_released 27.6s — worst 48.7s, serial sum 218.4s. Whole cell: 49.5s at nine in flight, 65.8s at four, 112.3s at two (the sum/2 shape the two-core class pays, no contention tax once the pool is bounded). The bound's arithmetic: worst kernel 48.7s with a 2.5x margin for the runner class's slower shared clock is 120s per kernel, and two jobs over nine kernels is five waves. The 49s cell this host answers matches the 2026-12-02 re-bake record (`ci-green-restoration`, "PASS, 49s").
 
-The missing ingredient is one recorded duration, and only the `pin-bake` CI leg can produce it on the runner class that matters: its own log times `cargo nextest run --cargo-profile bench -p ds-pins --test pin_bake` (nextest prints `PASS [ N s]` per test, and `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 --message-format libtest-json` streams an `exec_time`). Neither the harness (a `crates/ds-pins/tests/` edit) nor the runner measurement is in this lane's scope, so both stay open. The bound this lane did land, the new `bench-smoke` leg, deliberately leaves the gungraun kernels out: `pin-bake` is already the leg that executes them, and this card is about the cost of that execution.
+## Residual
+
+The per-kernel and whole-cell wall on the CI runner class itself is still unrecorded, and the 2.5x clock margin is a stated assumption, not a measurement. Only the `pin-bake` leg produces it: its own log times `cargo nextest run --cargo-profile bench -p ds-pins --test pin_bake`, nextest prints `PASS [ N s]` per test and `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 --message-format libtest-json` streams an `exec_time`, but the cell is one test, so the log gives the whole-cell wall alone; a per-kernel split needs `PIN_BAKE_RECORD=1` under a `PIN_BAKE_JOBS=1` run on that runner. Carried by `bench-pin-bake-runner-wall`.

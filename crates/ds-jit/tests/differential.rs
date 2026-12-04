@@ -3313,6 +3313,11 @@ fn tier_pair_self_tail_trap_counts_the_hops() {
 /// callee's push outright.
 #[test]
 fn the_report_degrades_to_the_caller_when_the_limit_refuses_it() {
+    // a target without a stencil build runs the interpreted drive, which
+    // the switch-off assertions below already pin
+    if !ds_jit::word1::available() {
+        return;
+    }
     let defs = trap_chain(false, false);
     // the entry frame alone fills the whole limit, so the first report
     // frame can never be pushed

@@ -105,10 +105,9 @@
 //! need the other's page before either exists. A tail chain of distinct
 //! functions still answers interpreted, where tier 1's reuse bounds it.
 
-use crate::{
-    lower::LoweredModule,
-    ssa::{Bin, Callee, Cvt, Ins, SsaFunction, Term},
-};
+#[cfg(ds_jit_stencil_target)]
+use crate::ssa::{Bin, Callee, Cvt, Ins, Term};
+use crate::{lower::LoweredModule, ssa::SsaFunction};
 
 /// The scratch word budget one compiled leaf may demand: the trap record's
 /// words at the array's base plus sixty-four the page's own. The call seam
@@ -117,10 +116,10 @@ use crate::{
 /// on top and a wider record never narrows the page's own span.
 pub const SCRATCH_SLOTS: usize = TRAP_WORDS + 64;
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 mod page;
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 mod stencil {
     //! The build-generated stencil table: compiler-produced bytes plus the
     //! hole offsets the paste patches.
@@ -169,9 +168,39 @@ mod trap {
     include!(concat!(env!("OUT_DIR"), "/word1_trap.rs"));
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+/// The build script's target gate, generated beside the stencil table. The
+/// emitted cfg that compiles the writer's modules and this constant derive
+/// from one expression in the build script.
+mod gate {
+    include!(concat!(env!("OUT_DIR"), "/word1_gate.rs"));
+}
+
+// the emitted cfg and the generated constant name one target class: a cfg
+// the build script did not derive from its own gate fails here instead of
+// compiling a writer whose table was never attempted
+#[cfg(ds_jit_stencil_target)]
+const _: () = assert!(gate::STENCIL_TARGET);
+#[cfg(not(ds_jit_stencil_target))]
+const _: () = assert!(!gate::STENCIL_TARGET);
+
+#[cfg(test)]
+mod gate_pin {
+    use super::gate;
+
+    /// The one target class the stencil build verifies. A new target lands
+    /// with the stencil source it verifies and this row together.
+    #[test]
+    fn the_gate_names_exactly_the_verified_target() {
+        assert_eq!(
+            gate::STENCIL_TARGET,
+            cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")
+        );
+    }
+}
+
+#[cfg(ds_jit_stencil_target)]
 use page::Page;
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 use stencil::{HoleKind, Role};
 pub use trap::{
     TRAP_CALLER_FN_SLOT, TRAP_CALLER_PC_SLOT, TRAP_FN_SLOT, TRAP_KIND_SLOT, TRAP_LINK_SLOT,
@@ -197,7 +226,7 @@ pub enum Refused {
     SlotKind,
     /// The function needs more scratch words than the budget.
     ScratchOverflow,
-    /// The page allocation refused.
+    /// The page allocation or its read-execute seal refused.
     NoPage,
 }
 
@@ -214,7 +243,7 @@ pub struct Facts {
 /// The owning module version keeps the body alive exactly as long as the
 /// descriptors that name it; dropping it unmaps the page.
 pub struct CompiledBody {
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(ds_jit_stencil_target)]
     page: Page,
 }
 
@@ -228,9 +257,18 @@ impl std::fmt::Debug for CompiledBody {
 
 impl CompiledBody {
     /// The entry pointer, the value the descriptor's second word holds.
+    /// `0` names no page: no stencil build exists off the verified
+    /// target, so no body is ever built there.
     #[must_use]
     pub fn code_ptr(&self) -> usize {
-        self.page.as_usize()
+        #[cfg(ds_jit_stencil_target)]
+        {
+            self.page.as_usize()
+        }
+        #[cfg(not(ds_jit_stencil_target))]
+        {
+            unreachable!("a body exists only where the gate compiled the page")
+        }
     }
 }
 
@@ -239,11 +277,11 @@ impl CompiledBody {
 /// interpreted, which the degradation pins assert either way.
 #[must_use]
 pub fn available() -> bool {
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(ds_jit_stencil_target)]
     {
         stencil::AVAILABLE
     }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    #[cfg(not(ds_jit_stencil_target))]
     {
         false
     }
@@ -264,11 +302,11 @@ pub fn available() -> bool {
 /// [`Refused`] names the fact that kept the function interpreted; the
 /// refusal changes no observable state.
 pub fn compile(f: &SsaFunction, func: u32) -> Result<(CompiledBody, Facts), Refused> {
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(ds_jit_stencil_target)]
     {
         compile_x64(f, &[], func)
     }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    #[cfg(not(ds_jit_stencil_target))]
     {
         let _ = (f, func);
         Err(Refused::NoStencils)
@@ -292,11 +330,11 @@ pub fn compile(f: &SsaFunction, func: u32) -> Result<(CompiledBody, Facts), Refu
 /// compiles the same set whatever the load order.
 #[must_use]
 pub fn compile_module(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(ds_jit_stencil_target)]
     {
         compile_module_x64(m)
     }
-    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    #[cfg(not(ds_jit_stencil_target))]
     {
         m.functions.iter().map(|_| None).collect()
     }
@@ -304,14 +342,14 @@ pub fn compile_module(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
 
 /// The link one call site needs from its callee: the page entry and the
 /// scratch window the caller stages for it.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 #[derive(Clone, Copy)]
 struct Link {
     code: usize,
     scratch: usize,
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
     use stencil::AVAILABLE;
 
@@ -423,7 +461,7 @@ fn compile_module_x64(m: &LoweredModule) -> Vec<Option<(CompiledBody, Facts)>> {
     out
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 fn compile_x64(
     f: &SsaFunction,
     links: &[Option<Link>],
@@ -713,7 +751,7 @@ fn compile_x64(
         let value = base + *next as u64;
         out[*at..*at + 8].copy_from_slice(&value.to_le_bytes());
     }
-    page.copy(&out);
+    page.copy(&out).map_err(|()| Refused::NoPage)?;
     Ok((CompiledBody { page }, Facts {
         scratch: TRAP_WORDS + scratch,
         answer,
@@ -722,7 +760,7 @@ fn compile_x64(
 
 /// One paste: where each emitted stencil sits, which holes take values
 /// now, and which take block addresses after the layout.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 struct Emitter<'a> {
     scratch_of: &'a [usize],
     /// The function's table index, the identity a trap report names.
@@ -760,7 +798,7 @@ struct Emitter<'a> {
     body_at: Vec<usize>,
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 impl Emitter<'_> {
     /// The holes of one pasted stencil, keyed by operand role.
     fn paste_slots(&mut self, id: usize, slots: &[(Role, usize)]) {
@@ -1022,7 +1060,7 @@ impl Emitter<'_> {
 
 /// One hole's operand, looked up by role: the paste names its operands,
 /// so the manifest's declaration order carries no meaning at patch time.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 fn operand<T: Copy>(values: &[(Role, T)], role: Role, id: usize) -> T {
     values
         .iter()
@@ -1034,14 +1072,14 @@ fn operand<T: Copy>(values: &[(Role, T)], role: Role, id: usize) -> T {
 /// scale when the stencil's immediate already holds `8 * index`. Every
 /// index shifts past the trap record words at the array's base, the one
 /// place the shift lives.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 fn slot_word(slot: usize, scaled: bool) -> u64 {
     let at = (slot + TRAP_WORDS) as u64;
     if scaled { at * 8 } else { at }
 }
 
 /// The covered operation set, one stencil each; every other form refuses.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(ds_jit_stencil_target)]
 fn stencil_of(op: Bin) -> Result<usize, Refused> {
     use stencil::*;
     Ok(match op {
@@ -1083,7 +1121,7 @@ fn stencil_of(op: Bin) -> Result<usize, Refused> {
 /// The manifest and the writer agree on every row, a pin over the
 /// build-generated table: the build refuses a row it would misread, and
 /// these refuse a row the writer would never paste or patch out of bounds.
-#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(test, ds_jit_stencil_target))]
 mod pins {
     use super::*;
 

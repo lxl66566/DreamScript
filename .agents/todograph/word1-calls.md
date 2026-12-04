@@ -5,7 +5,7 @@ status: open
 priority: 1
 type: task
 created_at: 2026-12-04T05:24:14.959241583Z
-updated_at: 2026-12-04T14:05:38.725250Z
+updated_at: 2026-12-04T14:26:02.000000000Z
 ---
 # Word-1 calls: the writer's covered subset over plain intra-module calls
 
@@ -67,14 +67,18 @@ The H1.5 landing order's third step (the first x86-64 word-1 writer, 996d3dfa) r
 
 Hardening landed, emitted semantics unchanged: the build validates its own manifest before compiling anything (unique names, known and unique operand roles per row, one target role per goto row, `EXIT` and `ALT` on a checked row, the trap record's slot indices and width, distinct nonzero kind codes), answers the operand roles from one table (`OPS`) that feeds the C header, the magic codes, and the hole encoding, refuses an internal branch that lands mid-instruction or past the pasted bytes, and refuses a hole whose 8-byte immediate escapes the pasted region (the writer patches the same offsets, so a hole past `len` would overwrite the next pasted stencil). The writer's trap choice now reads the manifest's own `CHECKED` row instead of a second hand list of trapping operations. Two pins hold the agreement: every manifest row is reached by the writer's structural pastes or its operation table, and every hole sits inside its pasted bytes.
 
-Remainders, in headroom order:
-- The paste's operand order is positional: `fill` and `paste_trap` consume slots and immediates in the manifest's `ops` declaration order within each kind class, so swapping two roles of the same kind (`CALLER_FN`/`CALLER_PC`, `DST`/`LHS`) patches the wrong values with no build failure and no pin covering it. A table carrying each hole's role name, and a paste that looks up by role, retires the coupling; it rewrites `Hole`, `fill`, `paste_trap`, and every call site.
-- `build.rs`'s target gate (`CARGO_CFG_TARGET_ARCH`/`_OS`) and the crate's `cfg(all(target_arch = "x86_64", target_os = "linux"))` attributes are two spellings of one fact: adding an arch to the writer without the build (or the reverse) answers `available()` false and silently falls back to tier 1.
-- The trap kind codes are single-sourced between the stencil C and the generated Rust module, and the VM seam maps them by name behind a wildcard arm (`_ => unreachable!`). A fifth kind code added to the manifest is a runtime panic on the trap edge, not a compile error; a generated enum with an exhaustive conversion would make the seam's map total at compile time.
+Remainder:
 - The extraction trusts three semantic facts no byte check can see: the callee page leaves the entry pair standing, the record's kind codes agree with the seam's mapping, and the `checked` flag's op set agrees with the tier-1 dispatch's trap set (the writer now derives its trap paste from that flag, so a wrong flag changes semantics rather than shapes).
 
 ## Landed 2026-12-04 (the audit remainders' role table and trap kind enum)
 
 - The hole role table: `build.rs` emits a `Role` enum from the one `OPS` table and stamps each hole with its role, and `fill`/`paste_trap` look each value up by role instead of consuming slots and immediates in declaration order; a missing or unused role panics at splice time. The pasted bytes are unchanged: all 49 stencils' `len` and `bytes` compare equal before and after, and the ds-jit differential (44 legs) and writer (13 legs) pins stay green.
 - The trap kind enum: the `TRAP_KINDS` rows generate a `TrapKind` enum plus `from_code`, the C header's `TRAP_K_*` defines derive from the variant names, and the VM seam maps every variant to its `Trap`, so a fifth kind fails the seam's build (probed: a `FifthProbe` row answered `E0004: non-exhaustive patterns: TrapKind::FifthProbe not covered`).
-- The audit remainders' other two items stand: the build's target gate and the crate's `cfg` attributes are still two spellings of the x86-64 Linux fact, and the extraction still trusts the entry-pair, kind-agreement, and checked-set semantics a byte check cannot see.
+- The audit remainders' role table and trap kind enum landed above; the target gate closed in the note below; the extraction still trusts the entry-pair, kind-agreement, and checked-set semantics a byte check cannot see.
+
+## Landed 2026-12-04 (the audit's target gate, single-sourced)
+
+- One expression names the target: `build.rs` derives `attempt` from `CARGO_CFG_TARGET_ARCH`/`_OS`, emits `cargo:rustc-cfg=ds_jit_stencil_target` from it, and runs the extraction only when it holds, so the cfg that compiles `word1`'s page, table module, paste, and pins and the decision that ships the table are one fact. The crate reads the emitted cfg alone (no `target_arch`/`target_os` pair in its attributes), and `libc` moved to an unconditional dependency so `Cargo.toml` carries no third spelling of the target class.
+- The disagreement is a compile error: `build.rs` also writes `word1_gate.rs` holding `STENCIL_TARGET` from the same `attempt`, and `word1.rs` asserts the cfg it compiled under against that constant (probed: an unconditionally emitted cfg over `attempt = false` answered `E0080: assertion failed: gate::STENCIL_TARGET`). The unit pin `the_gate_names_exactly_the_verified_target` holds the supported set to exactly x86-64 Linux (probed: `attempt = false` reds it), so widening the gate is a deliberate edit of the gate, the stencil source it verifies, and the pin together.
+- The refused-target path keeps the H1.5 degradation and now compiles: `CompiledBody::code_ptr` and the `ssa` imports follow the emitted cfg, so a target the gate refuses builds the crate and refuses every function with `NoStencils`, and `the_report_degrades_to_the_caller_when_the_limit_refuses_it` returns early on `!available()` like the rest of the suite. Probed with `attempt = false`: the tables ship empty, `word1::available()` answers false, the writer (13 legs) and differential (44 legs) suites stay green, and the gate pin reds as designed. A rejected extraction still ships `AVAILABLE = false` behind the one warning the card word1-stencil-degrade holds open.
+- Verified on the real gate: forced `touch crates/ds-jit/build.rs`, read `AVAILABLE = true`, `STENCIL_TARGET = true`, 49 table rows and no stencil-build warning; ds-jit's suites and ds-vm's `tier_switch` (7 legs) green; clippy `-D warnings` clean. `emit_table` emits the role rows byte-identically through `writeln!`, which also clears the current toolchain's `format_push_string`/`write_with_newline` pair on the build script.

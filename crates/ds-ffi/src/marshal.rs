@@ -288,6 +288,18 @@ impl Symbol {
     /// and synchronous: it pins the calling fiber for its whole
     /// duration, and a foreign abort kills the process.
     ///
+    /// # The ABI contract
+    ///
+    /// The signature must be the callee's true C prototype. Both dispatch
+    /// tiers transmute the symbol's address into the function-pointer type
+    /// the signature spells, so a parameter count or register class the
+    /// callee does not take calls it through a mismatched type — undefined
+    /// behavior no check can catch, because a PE or ELF export table
+    /// carries names alone. The producer's `extern` declaration is the
+    /// claim and its lowering checks the staged words against that
+    /// declaration; a hand-built dsmod reaches this call with a signature
+    /// of its own choosing.
+    ///
     /// # Errors
     ///
     /// [`MarshalError::Kind`] when an argument's shape disagrees with

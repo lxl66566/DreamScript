@@ -100,7 +100,9 @@ impl Cursor<'_> {
 /// placement mask (bit i set when word i is FP), and the return type,
 /// transmutes the symbol's address into the matching `unsafe extern "C"`
 /// function-pointer type, and calls it. Each arm is a monomorphized call
-/// site; the staged mask chooses among them.
+/// site; the staged mask chooses among them. The transmute checks
+/// nothing, so the signature must be the callee's true C prototype
+/// (see [`Symbol::call`]'s ABI contract).
 macro_rules! dispatch {
     ($sym:expr, $words:expr, $mask:expr, $ret:ty) => {{
         let mut cursor = crate::word::Cursor {

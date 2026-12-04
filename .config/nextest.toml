@@ -16,9 +16,21 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter       = "test(mutual_even_odd_at_ten_million_runs_at_constant_stack) or test(mutual_even_odd_across_two_modules_at_ten_million_runs_at_constant_stack) or test(dispatch_tails_slide_through_the_frame_reuse_transfer) or test(a_cross_module_tail_transfer_runs_a_ten_million_hop_loop_over_a_linked_package) or test(a_runaway_comptime_loop_answers_the_step_budget_at_the_run) or binary(fuzz_exec_gen)"
 slow-timeout = { period = "120s", terminate-after = 2 }
 
-# the pin-bake and miri lanes run whole-process Callgrind / interpreter passes
-# that dwarf the native ceiling: a two-core CI runner needs minutes, not the
-# default slow bound, while the kill stays the fail-fast backstop
+# the pin-bake cell runs nine whole-process Callgrind simulations: measured on a
+# quiet 32-core host, the kernels answer 9.4s..48.7s each (worst: string_temp's
+# claiming path), 218.4s for the serial sum, and the cell packs them one per core
+# (49.5s at nine in flight, 65.8s at four, 112.3s at two). The budget is that
+# worst kernel with a 2.5x margin for the CI runner class's slower, shared clock
+# (120s), and a two-core runner runs the nine kernels two at a time, so five
+# waves: 5 x 120s. A wider runner needs fewer waves (`PIN_BAKE_JOBS` bounds them
+# by hand), and the kill stays the fail-fast backstop.
 [[profile.default.overrides]]
-filter       = "test(bakes_the_gungraun_pins_against_the_committed_table) or package(ds-rt)"
+filter       = "test(bakes_the_gungraun_pins_against_the_committed_table)"
+slow-timeout = { period = "600s", terminate-after = 2 }
+
+# the miri lane runs whole-process interpreter passes that dwarf the native
+# ceiling: a two-core CI runner needs minutes, not the default slow bound,
+# while the kill stays the fail-fast backstop
+[[profile.default.overrides]]
+filter       = "package(ds-rt)"
 slow-timeout = { period = "300s", terminate-after = 2 }

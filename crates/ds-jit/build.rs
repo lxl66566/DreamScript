@@ -5,7 +5,9 @@
 //! A target the step cannot verify ships the empty table: the writer then
 //! refuses every function and execution stays interpreted. The stencil
 //! build is verified for x86-64 Linux; every other target configuration
-//! takes the empty-table degradation rather than failing the build.
+//! takes the empty-table degradation rather than failing the build. The
+//! gate below is also the cfg the writer's modules compile under, so one
+//! expression names the verified target for both sides.
 
 use std::{env, fmt::Write as _, fs, path::Path};
 
@@ -579,9 +581,16 @@ fn main() {
     if let Err(problem) = validate_manifest() {
         panic!("the stencil manifest is malformed: {problem}");
     }
+    // The target gate: this expression decides whether the stencil build
+    // runs and whether the cfg below compiles the writer's modules, so the
+    // table and the modules that paste it name one target class.
+    println!("cargo:rustc-check-cfg=cfg(ds_jit_stencil_target)");
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let attempt = arch == "x86_64" && os == "linux";
+    if attempt {
+        println!("cargo:rustc-cfg=ds_jit_stencil_target");
+    }
     let extracted = match attempt.then(extract) {
         Some(Ok(stencils)) => Some(stencils),
         Some(Err(reason)) => {
@@ -598,6 +607,14 @@ fn main() {
     fs::write(path, out).expect("the build writes its generated table");
     let trap = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("word1_trap.rs");
     fs::write(trap, emit_trap()).expect("the build writes its generated trap facts");
+    let gate = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("word1_gate.rs");
+    fs::write(gate, emit_gate(attempt)).expect("the build writes its target gate");
+}
+
+/// The target gate as a constant: the crate asserts the cfg it compiled
+/// under against the decision that ran the stencil build.
+fn emit_gate(verified: bool) -> String {
+    format!("pub(super) const STENCIL_TARGET: bool = {verified};\n")
 }
 
 /// The trap facts the whole crate shares: record slot positions, one `pub`
@@ -638,7 +655,7 @@ fn emit_table(extracted: Option<Vec<ExtractedStencil>>) -> String {
     let mut out =
         String::from("#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub(super) enum Role {\n");
     for (code, (role, _)) in OPS.iter().enumerate() {
-        out.push_str(&format!("    {} = {code},\n", role_ident(role)));
+        let _ = writeln!(out, "    {} = {code},", role_ident(role));
     }
     out.push_str("}\n");
     out.push_str(match extracted {

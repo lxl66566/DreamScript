@@ -18,7 +18,10 @@
 //! drifts the pins exist to catch (an enum widening flipping an
 //! inlining decision, a dispatch arm re-lowering its neighbors) move
 //! whole percents — the 0.1% band sits an order below the smallest
-//! real signal and orders above the noise floor.
+//! real signal and orders above the noise floor. The children run one
+//! per core at most ([`JOBS_ENV`] overrides), so a two-core runner
+//! pays the kernels in waves instead of nine simulated processes
+//! contending for its cores.
 //!
 //! The counts are only meaningful under an optimized profile (debug
 //! codegen measures a different program): the gate runs
@@ -62,7 +65,17 @@ mod strcat_temp_bench;
 #[allow(dead_code)]
 mod string_temp_bench;
 
-use std::{hint::black_box, process::Command, thread};
+use std::{
+    hint::black_box,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+};
 
 use ds_vm::Value;
 
@@ -81,6 +94,11 @@ const RECORD_ENV: &str = "PIN_BAKE_RECORD";
 /// answering green — on that leg a skip means the job's own setup
 /// broke, so its green would claim counts it never measured.
 const REQUIRE_ENV: &str = "PIN_BAKE_REQUIRE";
+
+/// The concurrency knob: at most this many Callgrind children are in
+/// flight, so a runner packs the nine simulations into waves instead of
+/// nine processes contending for its cores. Unset means one per core.
+const JOBS_ENV: &str = "PIN_BAKE_JOBS";
 
 /// The pin tolerance as a fraction of the recorded count.
 const TOLERANCE: f64 = 0.001;
@@ -178,8 +196,42 @@ fn run_child(name: &str) -> ! {
     std::process::exit(0);
 }
 
+/// The concurrency bound over an explicit knob and core count: a set
+/// [`JOBS_ENV`] wins over the cores, and a bound clamps to the kernel count
+/// so no worker is spawned with nothing to run.
+fn jobs_bound(knob: Option<&str>, cores: usize) -> usize {
+    let requested = match knob {
+        Some(value) => value
+            .parse::<usize>()
+            .unwrap_or_else(|err| panic!("pin_bake: {JOBS_ENV} did not parse ({value}): {err}")),
+        None => cores,
+    };
+    requested.clamp(1, KERNELS.len())
+}
+
+/// The number of Callgrind children in flight: [`JOBS_ENV`] when set,
+/// else the host's core count. Callgrind simulates on one thread, so one
+/// child per core keeps the cell's wall a sum of per-kernel walls rather
+/// than a contention tax.
+fn jobs() -> usize {
+    let knob = match std::env::var(JOBS_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            panic!("pin_bake: {JOBS_ENV} is not unicode")
+        },
+    };
+    let cores = thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    jobs_bound(knob.as_deref(), cores)
+}
+
+/// One kernel's Callgrind report path under the measurement dir.
+fn report_path(tmp: &Path, name: &str) -> PathBuf {
+    tmp.join(format!("{}.out", name.rsplit("::").next().unwrap_or(name)))
+}
+
 /// One measured kernel: Callgrind's summary Ir of the child run.
-fn measure(name: &str, out_file: &std::path::Path) -> Result<u64, String> {
+fn measure(name: &str, out_file: &Path) -> Result<u64, String> {
     let exe = std::env::current_exe().expect("the test binary knows its own path");
     let output = Command::new("valgrind")
         .arg("--tool=callgrind")
@@ -237,6 +289,24 @@ fn the_pin_table_names_every_kernel_exactly_once() {
     );
 }
 
+/// The concurrency knob answers the host's cores when unset, its own value
+/// when set, and never a bound the kernel list cannot fill.
+#[test]
+fn the_job_bound_reads_its_knob_and_clamps_to_the_kernel_count() {
+    assert_eq!(jobs_bound(None, 2), 2);
+    assert_eq!(jobs_bound(None, 64), KERNELS.len());
+    assert_eq!(jobs_bound(Some("3"), 64), 3);
+    assert_eq!(jobs_bound(Some("0"), 4), 1);
+    assert_eq!(jobs_bound(Some("99"), 4), KERNELS.len());
+}
+
+/// A knob that is not a count refuses instead of silently measuring serially.
+#[test]
+#[should_panic(expected = "did not parse")]
+fn the_job_bound_refuses_a_knob_that_is_not_a_count() {
+    jobs_bound(Some("two"), 4);
+}
+
 #[test]
 fn bakes_the_gungraun_pins_against_the_committed_table() {
     if let Some(name) = std::env::var_os(CHILD_ENV) {
@@ -263,32 +333,50 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
     let record = std::env::var_os(RECORD_ENV).is_some();
     let tmp = std::env::temp_dir().join(format!("pin_bake-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("the measurement dir creates");
-    // one child per kernel, all in flight: each stream is a simulation,
-    // wall time is bounded by the heaviest kernel
-    let handles: Vec<_> = KERNELS
-        .iter()
-        .map(|kernel| {
-            let name = kernel.name;
-            let out_file = tmp.join(format!(
-                "{}.out",
-                name.rsplit("::").next().unwrap_or(name).replace(' ', "_")
-            ));
+    let jobs = jobs();
+    // one child per job, each taking the next unclaimed kernel: the runner's
+    // cores bound the simulations in flight instead of nine contending for
+    // them, and the answers are read back in kernel order whatever order
+    // the children finish in
+    let next = Arc::new(AtomicUsize::new(0));
+    let (tx, rx) = mpsc::channel();
+    let mut workers = Vec::with_capacity(jobs);
+    for _ in 0..jobs {
+        let next = Arc::clone(&next);
+        let tx = tx.clone();
+        let tmp = tmp.clone();
+        workers.push(
             thread::Builder::new()
                 .stack_size(1 << 20)
-                .spawn(move || (name, measure(name, &out_file)))
-                .expect("the measurement thread spawns")
-        })
-        .collect();
-    let mut results = Vec::with_capacity(KERNELS.len());
-    for handle in handles {
-        results.push(handle.join().expect("the measurement thread joins"));
+                .spawn(move || {
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(kernel) = KERNELS.get(index) else {
+                            break;
+                        };
+                        let name = kernel.name;
+                        let count = measure(name, &report_path(&tmp, name));
+                        tx.send((index, name, count))
+                            .expect("the result channel stays open");
+                    }
+                })
+                .expect("the measurement thread spawns"),
+        );
     }
-    for (name, _) in &results {
-        let out_file = tmp.join(format!(
-            "{}.out",
-            name.rsplit("::").next().unwrap_or(name).replace(' ', "_")
-        ));
-        let _ = std::fs::remove_file(&out_file);
+    drop(tx);
+    let mut results = rx.iter().collect::<Vec<_>>();
+    for worker in workers {
+        worker.join().expect("the measurement thread joins");
+    }
+    results.sort_by_key(|(index, ..)| *index);
+    assert!(
+        results.len() == KERNELS.len(),
+        "pin_bake: {} of {} kernels answered",
+        results.len(),
+        KERNELS.len()
+    );
+    for (_, name, _) in &results {
+        let _ = std::fs::remove_file(report_path(&tmp, name));
     }
     let _ = std::fs::remove_dir(&tmp);
     if record {
@@ -298,14 +386,14 @@ fn bakes_the_gungraun_pins_against_the_committed_table() {
             PINS.len()
         );
         eprintln!("pin_bake: the tree-verified pin table:");
-        for (name, count) in &results {
+        for (_, name, count) in &results {
             let count = count.as_ref().unwrap_or_else(|e| panic!("{name}: {e}"));
             eprintln!("    (\"{name}\", {count}),");
         }
         return;
     }
     let mut failures = Vec::new();
-    for (name, count) in &results {
+    for (_, name, count) in &results {
         let count = count.as_ref().unwrap_or_else(|e| panic!("{name}: {e}"));
         let recorded = PINS
             .iter()

@@ -37,13 +37,20 @@ impl Page {
         Ok(Self { at: at.cast(), len })
     }
 
-    /// Writes the patched bytes and seals the page read-execute.
-    pub(super) fn copy(&self, bytes: &[u8]) {
-        debug_assert!(bytes.len() <= self.len);
+    /// Writes the patched bytes and seals the page read-execute, answering
+    /// `Err` for a write past the mapping or a refused seal: a page still
+    /// writable after this call is never handed out as an entry.
+    pub(super) fn copy(&self, bytes: &[u8]) -> Result<(), ()> {
+        if bytes.len() > self.len {
+            return Err(());
+        }
         unsafe {
             ptr::copy_nonoverlapping(bytes.as_ptr(), self.at, bytes.len());
-            libc::mprotect(self.at.cast(), self.len, libc::PROT_READ | libc::PROT_EXEC);
+            if libc::mprotect(self.at.cast(), self.len, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+                return Err(());
+            }
         }
+        Ok(())
     }
 
     /// The entry pointer: the page's first byte.
@@ -68,7 +75,7 @@ mod tests {
     #[test]
     fn a_page_round_trips() {
         let page = Page::alloc(128).expect("the host maps an anonymous page");
-        page.copy(&[0u8; 64]);
+        page.copy(&[0u8; 64]).expect("the page writes and seals");
         assert_ne!(page.as_usize(), 0);
         drop(page);
     }
