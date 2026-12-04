@@ -288,6 +288,138 @@ fn member_probe() -> (Analyzed, Span, Span) {
     )
 }
 
+/// The probe whose own `limit` a linked member exports too: the pair two
+/// declarations cannot share, which the link tier mints beside one.
+const LINKED_COLLISION: &str = concat!(
+    "tag int\n",
+    "\n",
+    "import @lib (limit)\n",
+    "\n",
+    "fn limit (x: int) -> int {\n",
+    "  x\n",
+    "}\n",
+    "\n",
+    "fn wrap[t] (x: t) -> int {\n",
+    "  limit(1)\n",
+    "}\n",
+    "\n",
+    "fn main () -> int {\n",
+    "  wrap(2)\n",
+    "}\n",
+);
+
+/// The collision probe's analyzed compile: the linked member's surface
+/// over a source that declares the same callable itself.
+fn linked_collision() -> (Analyzed, Span) {
+    use ds_check::{ForeignEntry, ForeignKind, ImportGraph, ImportSurface, MemberSurface, Vis};
+
+    let mut files = Files::new();
+    let id = files.add_source("records_collision_probe.ds", LINKED_COLLISION);
+    let ast = parse(&files, id).expect("the probe parses");
+    let at = Span::new(id, 1, 1);
+    let surface = MemberSurface {
+        templates: Vec::new(),
+        tags: Vec::new(),
+        impls: Vec::new(),
+        inherent: Vec::new(),
+        entries: vec![ForeignEntry {
+            name: "limit".to_owned(),
+            vis: Vis::Pub,
+            kind: ForeignKind::Fn,
+            generic: false,
+            defaulted: false,
+            decl_span: at,
+            sig: None,
+            row: ds_check::EffectRow::default(),
+            caps: 0,
+            value: None,
+            ty: None,
+            link: 0,
+            origin: None,
+            func: Some(0),
+            std: false,
+        }],
+    };
+    let mut imports = ImportGraph::new();
+    for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+        if let ItemKind::Import(import) = &item.kind {
+            imports.add(import.span, ImportSurface::Linked(surface.clone()));
+        }
+    }
+    let (package, resolutions, resolve_diags) = ds_check::resolve_package_linked(&[&ast], &imports);
+    assert!(
+        resolve_diags.is_empty(),
+        "the checker sees no redeclaration in the pair: {resolve_diags:?}"
+    );
+    let mut span = None;
+    for block in &ast.blocks {
+        for item in &block.items {
+            let ItemKind::Local(local) = &item.kind else {
+                continue;
+            };
+            let Pattern::Binding { name, .. } = &local.pat else {
+                continue;
+            };
+            if name.name == "wrap" {
+                span = Some(local.init.span());
+            }
+        }
+    }
+    let analyzed = ds_check::type_of::analyze_resolved(
+        &files,
+        vec![std::sync::Arc::new(ast)].into(),
+        package.into(),
+        resolutions.into(),
+        Vec::new(),
+        std::sync::Arc::default(),
+    );
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the probe checks clean: {:?}",
+        analyzed.checked.diags
+    );
+    (analyzed, span.expect("the probe declares `wrap`"))
+}
+
+/// A local declaration and a linked member's row of one name both answer
+/// the value tier, and the redeclaration refusal never sees the pair: the
+/// link tier mints its row outside the namespace. A bundle naming that
+/// name therefore refuses instead of picking a side, which is what the
+/// namespace's own lookup cannot report.
+#[test]
+fn a_link_minted_row_beside_a_declaration_refuses_the_bundle() {
+    let (analyzed, span) = linked_collision();
+    let rows: Vec<ds_check::DefKind> = analyzed
+        .package
+        .defs()
+        .filter(|def| def.name == "limit")
+        .map(|def| def.kind)
+        .collect();
+    assert_eq!(
+        rows.len(),
+        2,
+        "the declaration and the link tier's row both stand: {rows:?}"
+    );
+    let bytes = encode_records(&analyzed, span);
+    let mut universe = analyzed.decls.universe.clone();
+    let error = decode_records(
+        &bytes,
+        &mut universe,
+        &analyzed.package,
+        &analyzed.decls.instances,
+        None,
+    )
+    .expect_err("two value rows answer the name");
+    assert_eq!(
+        error,
+        ds_dsi::RecordsError::Ambiguous {
+            kind: "definition",
+            name: "limit".to_owned(),
+        },
+        "the refusal names the ambiguous definition"
+    );
+}
+
 /// The checked-records bundle filters every table to the encoded body's
 /// own span, so a free body's bytes carry no member-scope row: a member
 /// body's rows sit inside its impl item, outside every free body. The

@@ -136,11 +136,17 @@ fn resolve_sets(ctx: &mut Ctx, rows: &[Vec<u32>]) -> Result<Vec<Ty>, RecordsErro
     Ok(out)
 }
 
+/// The value-namespace definition one use or callee resolved to: the
+/// package's own declaration of the name, or a link-minted row beside
+/// it. The namespace keeps one declaration per name (a second is the
+/// redeclaration the checker refuses), so its own lookup is exact; a
+/// linked member's minted rows live outside the namespace, and a name
+/// both tiers answer is the ambiguity the refusal names.
 fn resolve_def(ctx: &Ctx, index: u32) -> Result<DefId, RecordsError> {
     let name = ctx.name(index)?;
-    let mut found = None;
-    for (at, def) in ctx.package.defs().enumerate() {
-        if def.name != name || !crate::encode::value_namespaced(def.kind) {
+    let mut found = ctx.package.lookup_value(name);
+    for (def, entry) in ctx.package.foreign() {
+        if entry.name != name || !crate::encode::value_namespaced(ctx.package.def(*def).kind) {
             continue;
         }
         if found.is_some() {
@@ -149,9 +155,7 @@ fn resolve_def(ctx: &Ctx, index: u32) -> Result<DefId, RecordsError> {
                 name: name.to_owned(),
             });
         }
-        found = Some(DefId::from_raw(
-            u32::try_from(at).expect("def count fits u32"),
-        ));
+        found = Some(*def);
     }
     found.ok_or_else(|| RecordsError::Unresolved {
         kind: "definition",
