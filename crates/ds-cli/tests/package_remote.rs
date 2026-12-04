@@ -80,7 +80,10 @@ fn bundle(manifest: &str, sources: &[(&str, &str)]) -> (Vec<u8>, Hash128) {
             .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec())),
     )
     .expect("fixture bundle builds");
-    (package.to_bytes(), package.content_hash())
+    (
+        package.to_bytes().expect("the fixture frames"),
+        package.content_hash().expect("the fixture hashes"),
+    )
 }
 
 /// Writes one package tree: the manifest plus its sources.

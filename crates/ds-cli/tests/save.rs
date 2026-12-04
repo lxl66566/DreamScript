@@ -76,7 +76,7 @@ fn bundle_identity(sources: &[(&str, &str)]) -> Hash128 {
             .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec())),
     )
     .expect("fixture bundle builds");
-    bundle.content_hash()
+    bundle.content_hash().expect("the fixture hashes")
 }
 
 /// The identity a successful `ds save` reports, as its `blake3:` token.

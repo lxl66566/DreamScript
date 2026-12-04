@@ -70,6 +70,14 @@ pub enum StoreError {
         /// The decode refusal.
         error: BundleError,
     },
+    /// The bundle refused its own canonical framing: a member count or
+    /// member length the framing's u32 words cannot express, so nothing
+    /// installs under any identity.
+    #[error("the bundle does not frame: {error}")]
+    Framing {
+        /// The framing refusal.
+        error: BundleError,
+    },
     /// The platform refused a read or write.
     #[error("{}: {source}", path.display())]
     Io {
@@ -121,7 +129,11 @@ impl Store {
         }
     }
 
-    /// The store's directory below the cache root.
+    /// The store's directory below the cache root. Production reads go
+    /// through [`Store::path_of`] and never need this; it stays public
+    /// as the deliberate test-inspection seam — the integration tests'
+    /// window over the installed files, and the root-side layout the
+    /// remote registry's scratch space sits beside.
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -182,7 +194,9 @@ impl Store {
     ///
     /// [`StoreError::Io`] when the write cannot land.
     pub fn install(&self, package: &Package) -> Result<Hash128, StoreError> {
-        let bytes = package.to_bytes();
+        let bytes = package
+            .to_bytes()
+            .map_err(|error| StoreError::Framing { error })?;
         let identity = bundle_content_hash(&bytes);
         // a file that validates by its own bytes already is this content
         if Self::file_validates(&self.path_of(identity), identity, bundle_content_hash) {

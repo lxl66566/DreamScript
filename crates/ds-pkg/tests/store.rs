@@ -45,7 +45,10 @@ fn an_install_lands_atomically_under_its_own_identity() {
     let store = Store::open(root.path());
     let package = package_of("app", "1.0.0", "fn main() {}");
     let identity = store.install(&package).expect("the install lands");
-    assert_eq!(identity, package.content_hash());
+    assert_eq!(
+        identity,
+        package.content_hash().expect("the fixture hashes")
+    );
     // the file sits at its identity below the cache root's pkg segment
     let file = store.path_of(identity);
     assert_eq!(
@@ -125,8 +128,11 @@ fn rows_self_describe_while_drifted_files_serve_nothing() {
     // three drifted files: corrupt bytes under a real identity, a valid
     // bundle sitting at another identity's path, and a non-pkg stray
     std::fs::write(store.path_of(app_identity), b"corrupt bytes").expect("the corruption lands");
-    std::fs::write(store.path_of(Hash128::new([9; 16])), lib.to_bytes())
-        .expect("the misplacement lands");
+    std::fs::write(
+        store.path_of(Hash128::new([9; 16])),
+        lib.to_bytes().expect("the fixture frames"),
+    )
+    .expect("the misplacement lands");
     std::fs::write(store.dir().join("README"), b"stray").expect("the stray lands");
     // only lib's intact file self-describes a row
     let rows: Vec<(String, Hash128)> = store
@@ -196,7 +202,7 @@ fn an_artifact_installs_content_addressed_under_its_own_segment() {
     // the artifact and bundle identity spaces stay separate: a bundle's
     // bytes do not answer an artifact demand
     let package = package_of("app", "1.0.0", "fn main() {}");
-    let bundle = package.to_bytes();
+    let bundle = package.to_bytes().expect("the fixture frames");
     assert_ne!(
         ds_pkg::artifact_content_hash(&bundle),
         bundle_content_hash(&bundle)

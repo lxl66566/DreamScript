@@ -983,8 +983,8 @@ mod tests {
             "the error-box face rides under its own file name"
         );
         assert_eq!(
-            std_package().to_bytes(),
-            package.to_bytes(),
+            std_package().to_bytes().expect("the fixture frames"),
+            package.to_bytes().expect("the fixture frames"),
             "two calls build byte-identical bundles"
         );
     }

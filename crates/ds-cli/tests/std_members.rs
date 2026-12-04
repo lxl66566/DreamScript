@@ -180,7 +180,7 @@ fn the_dev_script_round_answers_the_bare_spellings() {
 /// content hash and toolchain version.
 fn std_manifest() -> String {
     let package = ds_stdlib::std_package();
-    let identity = package.content_hash();
+    let identity = package.content_hash().expect("the fixture hashes");
     let version = package
         .manifest(ds_diag::FileId::new(0))
         .expect("the default bundle's manifest parses")

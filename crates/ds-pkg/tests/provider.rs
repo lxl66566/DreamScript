@@ -65,7 +65,7 @@ impl RemoteRegistry {
             let manifest = package.manifest(FileId::new(0)).expect("fixture parses");
             std::fs::write(
                 dir.join(format!("{}-{}.pkg", manifest.name, manifest.version)),
-                package.to_bytes(),
+                package.to_bytes().expect("the fixture frames"),
             )
             .expect("the registry row writes");
         }
@@ -117,7 +117,7 @@ fn fixture() -> Fixture {
         &manifest_of("lib", "1.0.0", &[]),
         b"fn inc(x: int) { x + 37 }",
     );
-    let lib_hash = lib.content_hash();
+    let lib_hash = lib.content_hash().expect("the fixture hashes");
     let root = manifest_of("app", "1.0.0", &[("lib", "1.0.0", lib_hash)]);
     let app = package_of(&root, b"fn main() { lib(5).inc() }");
     Fixture {
@@ -150,13 +150,16 @@ fn a_valid_bundle_is_fetched_once_and_never_again() {
     // the remote served the one demand, the store installed the bundle
     assert_eq!(remote.fetches, [("lib".to_owned(), Version::new(1, 0, 0))]);
     assert_eq!(
-        fixture.store.load(fixture.lib.content_hash()).unwrap(),
+        fixture
+            .store
+            .load(fixture.lib.content_hash().expect("the fixture hashes"))
+            .unwrap(),
         Some(fixture.lib.clone())
     );
     // the resolution validated the winning pin against the served content
     assert_eq!(
         resolved.deps()["lib"].content_hash,
-        fixture.lib.content_hash()
+        fixture.lib.content_hash().expect("the fixture hashes")
     );
     // a second resolution over the same store never touches the remote:
     // the registry serves nothing at all
@@ -197,7 +200,11 @@ fn the_seam_carries_each_dep_s_member_identity() {
         ("a.ds".to_owned(), b"one".to_vec()),
     ])
     .expect("fixture bundle builds");
-    let root = manifest_of("app", "1.0.0", &[("multi", "1.0.0", multi.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "multi",
+        "1.0.0",
+        multi.content_hash().expect("the fixture hashes"),
+    )]);
     let mut remote = RemoteRegistry::new(remote_dir(&fixture.store), std::slice::from_ref(&multi));
     let mut provider =
         StoreProvider::with_remote(&fixture.store, |name, version| remote.fetch(name, version));
@@ -225,7 +232,7 @@ fn a_fetched_bundle_without_a_servable_member_set_refuses() {
     let root = manifest_of("app", "1.0.0", &[(
         "lib",
         "1.0.0",
-        unservable.content_hash(),
+        unservable.content_hash().expect("the fixture hashes"),
     )]);
     let refused = unservable.clone();
     let mut provider =
@@ -241,7 +248,13 @@ fn a_fetched_bundle_without_a_servable_member_set_refuses() {
          `lib.ds` is not UTF-8 text"
     );
     // the refused bundle never installed
-    assert_eq!(fixture.store.load(unservable.content_hash()).unwrap(), None);
+    assert_eq!(
+        fixture
+            .store
+            .load(unservable.content_hash().expect("the fixture hashes"))
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -252,7 +265,9 @@ fn a_corrupt_cached_bundle_refetches_and_repairs() {
     // corrupt the installed bytes: the file's own hash does not answer
     // its identity's claim
     std::fs::write(
-        fixture.store.path_of(fixture.lib.content_hash()),
+        fixture
+            .store
+            .path_of(fixture.lib.content_hash().expect("the fixture hashes")),
         b"corrupt bytes",
     )
     .expect("the corruption lands");
@@ -260,7 +275,10 @@ fn a_corrupt_cached_bundle_refetches_and_repairs() {
     let (_, remote) = resolve_with(&fixture, std::slice::from_ref(&fixture.lib));
     assert_eq!(remote.fetches.len(), 1);
     assert_eq!(
-        fixture.store.load(fixture.lib.content_hash()).unwrap(),
+        fixture
+            .store
+            .load(fixture.lib.content_hash().expect("the fixture hashes"))
+            .unwrap(),
         Some(fixture.lib)
     );
 }
@@ -270,7 +288,9 @@ fn a_corrupt_cached_bundle_without_a_remote_refuses() {
     let fixture = fixture();
     let _ = resolve_with(&fixture, std::slice::from_ref(&fixture.lib));
     std::fs::write(
-        fixture.store.path_of(fixture.lib.content_hash()),
+        fixture
+            .store
+            .path_of(fixture.lib.content_hash().expect("the fixture hashes")),
         b"corrupt bytes",
     )
     .expect("the corruption lands");
@@ -347,7 +367,7 @@ fn a_pin_the_store_does_not_hold_names_the_installed_identity() {
             "`lib` at 1.0.0: the store holds `lib` at 1.0.0 under blake3:{}, but the demand pins \
              blake3:{wrong}; repin the entry to the installed content, or install the pinned \
              content",
-            fixture.lib.content_hash()
+            fixture.lib.content_hash().expect("the fixture hashes")
         )
     );
 }
@@ -387,7 +407,11 @@ fn the_remote_taxonomy_and_content_pass_through_the_seam() {
     let other = package_of(&manifest_of("other", "1.0.0", &[]), b"fn f() {}");
     let mut provider =
         StoreProvider::with_remote(&fixture.store, |_, _| Remote::Found(other.clone()));
-    let swap = manifest_of("app", "1.0.0", &[("lib", "1.0.0", other.content_hash())]);
+    let swap = manifest_of("app", "1.0.0", &[(
+        "lib",
+        "1.0.0",
+        other.content_hash().expect("the fixture hashes"),
+    )]);
     let error = resolve(&swap, Path::new("."), |name, demand| match demand {
         Demand::Registry { ver, pin } => provider.fetch(name, ver, pin),
         Demand::Path { .. } => Fetched::Refused("the fixture serves no path".to_owned()),
@@ -422,7 +446,9 @@ fn a_demand_serves_from_its_pin_among_many_installed_bundles() {
     // corrupt one unrelated row: bytes under the identity that hash
     // elsewhere serve nothing, and the demand never reads them anyway
     std::fs::write(
-        fixture.store.path_of(fillers[3].content_hash()),
+        fixture
+            .store
+            .path_of(fillers[3].content_hash().expect("the fixture hashes")),
         b"corrupt bytes",
     )
     .expect("the corruption lands");
@@ -434,7 +460,7 @@ fn a_demand_serves_from_its_pin_among_many_installed_bundles() {
     .expect("the pinned demand resolves");
     assert_eq!(
         resolved.deps()["lib"].content_hash,
-        fixture.lib.content_hash()
+        fixture.lib.content_hash().expect("the fixture hashes")
     );
     assert_eq!(
         resolved.deps()["lib"].member_identity,
@@ -471,7 +497,7 @@ fn an_install_after_the_first_demand_serves_the_same_provider() {
     .expect("the same provider serves the landed install");
     assert_eq!(
         resolved.deps()["lib"].content_hash,
-        fixture.lib.content_hash()
+        fixture.lib.content_hash().expect("the fixture hashes")
     );
 }
 
@@ -486,14 +512,21 @@ fn two_identities_under_one_pair_serve_the_demand_s_own_pin() {
     let two = package_of(&manifest_of("lib", "1.0.0", &[]), b"fn two() { 2 }");
     fixture.store.install(&one).expect("the first installs");
     fixture.store.install(&two).expect("the second installs");
-    let root = manifest_of("app", "1.0.0", &[("lib", "1.0.0", two.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "lib",
+        "1.0.0",
+        two.content_hash().expect("the fixture hashes"),
+    )]);
     let mut provider = StoreProvider::cached(&fixture.store);
     let resolved = resolve(&root, Path::new("."), |name, demand| match demand {
         Demand::Registry { ver, pin } => provider.fetch(name, ver, pin),
         Demand::Path { .. } => Fetched::Refused("the fixture serves no path".to_owned()),
     })
     .expect("the pinned identity serves");
-    assert_eq!(resolved.deps()["lib"].content_hash, two.content_hash());
+    assert_eq!(
+        resolved.deps()["lib"].content_hash,
+        two.content_hash().expect("the fixture hashes")
+    );
     assert_eq!(
         resolved.deps()["lib"].member_identity,
         two.member_identity().expect("the fixture folds")

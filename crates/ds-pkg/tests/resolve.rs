@@ -70,7 +70,7 @@ impl Registry {
                 manifest.version,
                 ProvidedPackage {
                     manifest,
-                    content_hash: package.content_hash(),
+                    content_hash: package.content_hash().expect("the fixture hashes"),
                     member_identity: package
                         .member_identity()
                         .expect("fixture bundle folds its members"),
@@ -106,7 +106,7 @@ impl Registry {
                     .manifest(FileId::new(0))
                     .is_ok_and(|manifest| manifest.name == name)
             })
-            .map(Package::content_hash)
+            .map(|package| package.content_hash().expect("the fixture frames"))
             .expect("fixture package exists")
     }
 }
@@ -138,12 +138,12 @@ fn diamond_picks_the_max_of_declared_minima() {
     let left = package_of(&manifest_of("left", "1.0.0", &[(
         "base",
         "1.2.0",
-        base_12.content_hash(),
+        base_12.content_hash().expect("the fixture hashes"),
     )]));
     let right = package_of(&manifest_of("right", "1.0.0", &[(
         "base",
         "1.1.0",
-        base_11.content_hash(),
+        base_11.content_hash().expect("the fixture hashes"),
     )]));
     let fixtures = graph(vec![base_12, base_11, left, right], vec![
         ("left", "1.0.0"),
@@ -168,7 +168,7 @@ fn diamond_picks_the_max_of_declared_minima() {
                     .is_ok_and(|manifest| manifest.version == Version::new(1, 2, 0))
             })
             .unwrap();
-        base.content_hash()
+        base.content_hash().expect("the fixture hashes")
     });
     assert_eq!(registry.fetches, vec![
         ("left".to_owned(), Version::new(1, 0, 0)),
@@ -208,7 +208,7 @@ fn a_risen_demand_refetches_the_name_once_per_version() {
     let z = package_of(&manifest_of("z", "1.0.0", &[(
         "b",
         "1.1.0",
-        b_11.content_hash(),
+        b_11.content_hash().expect("the fixture hashes"),
     )]));
     let fixtures = graph(vec![b_10, b_11, z], vec![("b", "1.0.0"), ("z", "1.0.0")]);
     let mut registry = Registry::new(&fixtures.packages);
@@ -291,7 +291,11 @@ fn the_taxonomy_refuses() {
 
     // two declarers pinning one (name, ver) at two hashes
     let shared = package_of(&manifest_of("shared", "1.0.0", &[]));
-    let first = manifest_of("x1", "1.0.0", &[("shared", "1.0.0", shared.content_hash())]);
+    let first = manifest_of("x1", "1.0.0", &[(
+        "shared",
+        "1.0.0",
+        shared.content_hash().expect("the fixture hashes"),
+    )]);
     let second = manifest_of("x2", "1.0.0", &[(
         "shared",
         "1.0.0",
@@ -300,8 +304,16 @@ fn the_taxonomy_refuses() {
     let x1 = package_of(&first);
     let x2 = package_of(&second);
     let root = manifest_of("app", "1.0.0", &[
-        ("x1", "1.0.0", x1.content_hash()),
-        ("x2", "1.0.0", x2.content_hash()),
+        (
+            "x1",
+            "1.0.0",
+            x1.content_hash().expect("the fixture hashes"),
+        ),
+        (
+            "x2",
+            "1.0.0",
+            x2.content_hash().expect("the fixture hashes"),
+        ),
     ]);
     let mut registry = Registry::new(&[shared, x1, x2]);
     let error = resolve(
@@ -350,7 +362,11 @@ fn the_taxonomy_refuses() {
     // a dep naming the root package itself: a cycle, never a fetch
     let dep = package_of(&manifest_of("selfdep", "1.0.0", &[]));
     let self_root = manifest_of("app", "1.0.0", &[
-        ("selfdep", "1.0.0", dep.content_hash()),
+        (
+            "selfdep",
+            "1.0.0",
+            dep.content_hash().expect("the fixture hashes"),
+        ),
         ("app", "1.0.0", Hash128::ZERO),
     ]);
     let mut registry = Registry::new(&[dep]);
@@ -379,14 +395,18 @@ fn a_served_mismatch_is_the_demand_unserved() {
         let mut versions = BTreeMap::new();
         versions.insert(Version::new(1, 0, 0), ProvidedPackage {
             manifest: other.manifest(FileId::new(0)).unwrap(),
-            content_hash: other.content_hash(),
+            content_hash: other.content_hash().expect("the fixture hashes"),
             member_identity: other.member_identity().unwrap(),
             bundle: other.clone(),
         });
         rows.insert("swap".to_owned(), versions);
         rows
     };
-    let root = manifest_of("app", "1.0.0", &[("swap", "1.0.0", other.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "swap",
+        "1.0.0",
+        other.content_hash().expect("the fixture hashes"),
+    )]);
     let mut fetches = Vec::new();
     let error = resolve(&root, Path::new("."), |name, demand| match demand {
         Demand::Registry { ver, .. } => {
@@ -419,12 +439,12 @@ fn two_raises_before_the_fetch_read_one_demand() {
     let a = package_of(&manifest_of("a", "1.0.0", &[(
         "b",
         "1.0.0",
-        b_10.content_hash(),
+        b_10.content_hash().expect("the fixture hashes"),
     )]));
     let x = package_of(&manifest_of("x", "1.0.0", &[(
         "b",
         "1.1.0",
-        b_11.content_hash(),
+        b_11.content_hash().expect("the fixture hashes"),
     )]));
     let fixtures = graph(vec![b_10, b_11, a, x], vec![("a", "1.0.0"), ("x", "1.0.0")]);
     let mut registry = Registry::new(&fixtures.packages);
@@ -447,7 +467,7 @@ fn agreeing_pins_at_one_version_resolve() {
     // two declarers pin the same (name, ver) at the same content: no
     // disagreement, one resolution
     let shared = package_of(&manifest_of("shared", "1.0.0", &[]));
-    let shared_hash = shared.content_hash();
+    let shared_hash = shared.content_hash().expect("the fixture hashes");
     let left = package_of(&manifest_of("left", "1.0.0", &[(
         "shared",
         "1.0.0",
@@ -486,11 +506,15 @@ fn content_under_another_name_is_the_demand_unserved() {
     let other = package_of(&manifest_of("other", "1.0.0", &[]));
     let row = ProvidedPackage {
         manifest: other.manifest(FileId::new(0)).unwrap(),
-        content_hash: other.content_hash(),
+        content_hash: other.content_hash().expect("the fixture hashes"),
         member_identity: other.member_identity().unwrap(),
         bundle: other.clone(),
     };
-    let root = manifest_of("app", "1.0.0", &[("swap", "1.0.0", other.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "swap",
+        "1.0.0",
+        other.content_hash().expect("the fixture hashes"),
+    )]);
     let error = resolve(&root, Path::new("."), |name, demand| match demand {
         Demand::Registry { .. } => match name {
             "swap" => Fetched::Found(row.clone()),
@@ -515,7 +539,11 @@ fn a_resolved_dep_on_the_root_closes_a_cycle() {
         "1.0.0",
         Hash128::ZERO,
     )]));
-    let root = manifest_of("app", "1.0.0", &[("back", "1.0.0", back.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "back",
+        "1.0.0",
+        back.content_hash().expect("the fixture hashes"),
+    )]);
     let mut registry = Registry::new(&[back]);
     let error = resolve(
         &root,
@@ -534,12 +562,12 @@ fn two_resolutions_produce_byte_identical_locks() {
     let left = package_of(&manifest_of("left", "1.1.0", &[(
         "base",
         "1.2.0",
-        base.content_hash(),
+        base.content_hash().expect("the fixture hashes"),
     )]));
     let right = package_of(&manifest_of("right", "2.0.0", &[(
         "base",
         "1.3.0",
-        base.content_hash(),
+        base.content_hash().expect("the fixture hashes"),
     )]));
     let fixtures = graph(vec![base, left, right], vec![
         ("left", "1.1.0"),
@@ -640,7 +668,11 @@ fn artifacts_fold_from_the_root_and_deps_under_one_name() {
     let root = manifest_with_artifact(
         "app",
         "1.0.0",
-        &[("lib", "1.0.0", lib.content_hash())],
+        &[(
+            "lib",
+            "1.0.0",
+            lib.content_hash().expect("the fixture hashes"),
+        )],
         "mymath",
         "1.2.0",
         "x86_64-pc-windows-msvc",
@@ -688,7 +720,11 @@ fn a_second_artifact_identity_under_one_name_refuses() {
     let root = manifest_with_artifact(
         "app",
         "1.0.0",
-        &[("lib", "1.0.0", lib.content_hash())],
+        &[(
+            "lib",
+            "1.0.0",
+            lib.content_hash().expect("the fixture hashes"),
+        )],
         "mymath",
         "2.0.0",
         "aarch64-unknown-linux-gnu",
@@ -763,11 +799,15 @@ fn a_lifted_dep_retires_its_superseded_artifact_pin() {
     let d = package_of(&manifest_of("d", "1.0.0", &[(
         "c",
         "2.0.0",
-        c_20.content_hash(),
+        c_20.content_hash().expect("the fixture hashes"),
     )]));
     let root = manifest_of("app", "1.0.0", &[
-        ("c", "1.0.0", c_10.content_hash()),
-        ("d", "1.0.0", d.content_hash()),
+        (
+            "c",
+            "1.0.0",
+            c_10.content_hash().expect("the fixture hashes"),
+        ),
+        ("d", "1.0.0", d.content_hash().expect("the fixture hashes")),
     ]);
     let mut registry = Registry::new(&[c_10, c_20, d]);
     let resolved = resolve(
@@ -801,11 +841,19 @@ fn a_superseded_version_demands_no_dep_edges() {
     let zz = package_of(&manifest_of("zz", "1.0.0", &[(
         "multi",
         "2.0.0",
-        multi_20.content_hash(),
+        multi_20.content_hash().expect("the fixture hashes"),
     )]));
     let root = manifest_of("app", "1.0.0", &[
-        ("multi", "1.0.0", multi_10.content_hash()),
-        ("zz", "1.0.0", zz.content_hash()),
+        (
+            "multi",
+            "1.0.0",
+            multi_10.content_hash().expect("the fixture hashes"),
+        ),
+        (
+            "zz",
+            "1.0.0",
+            zz.content_hash().expect("the fixture hashes"),
+        ),
     ]);
     let mut registry = Registry::new(&[multi_10, multi_20, zz]);
     let resolved = resolve(
@@ -834,7 +882,7 @@ fn a_lifted_version_clears_its_replaced_dep_pins() {
     // one; zz lifts multi, so only 2.0's pin remains: a version outside
     // the selection never fabricates a disagreement.
     let shared = package_of(&manifest_of("shared", "1.0.0", &[]));
-    let served = shared.content_hash();
+    let served = shared.content_hash().expect("the fixture hashes");
     let multi_10 = package_of(&manifest_of("multi", "1.0.0", &[(
         "shared",
         "1.0.0",
@@ -846,11 +894,19 @@ fn a_lifted_version_clears_its_replaced_dep_pins() {
     let zz = package_of(&manifest_of("zz", "1.0.0", &[(
         "multi",
         "2.0.0",
-        multi_20.content_hash(),
+        multi_20.content_hash().expect("the fixture hashes"),
     )]));
     let root = manifest_of("app", "1.0.0", &[
-        ("multi", "1.0.0", multi_10.content_hash()),
-        ("zz", "1.0.0", zz.content_hash()),
+        (
+            "multi",
+            "1.0.0",
+            multi_10.content_hash().expect("the fixture hashes"),
+        ),
+        (
+            "zz",
+            "1.0.0",
+            zz.content_hash().expect("the fixture hashes"),
+        ),
     ]);
     let mut registry = Registry::new(&[shared, multi_10, multi_20, zz]);
     let resolved = resolve(
@@ -876,11 +932,19 @@ fn a_served_gap_refuses_naming_its_settled_declarer() {
     let zz = package_of(&manifest_of("zz", "1.0.0", &[(
         "multi",
         "2.0.0",
-        multi_20.content_hash(),
+        multi_20.content_hash().expect("the fixture hashes"),
     )]));
     let root = manifest_of("app", "1.0.0", &[
-        ("multi", "1.0.0", multi_10.content_hash()),
-        ("zz", "1.0.0", zz.content_hash()),
+        (
+            "multi",
+            "1.0.0",
+            multi_10.content_hash().expect("the fixture hashes"),
+        ),
+        (
+            "zz",
+            "1.0.0",
+            zz.content_hash().expect("the fixture hashes"),
+        ),
     ]);
     let mut registry = Registry::new(&[multi_10, multi_20, zz]);
     let error = resolve(
@@ -908,12 +972,12 @@ fn a_cycle_on_a_transient_edge_refuses_its_stale_selection() {
     let x = package_of(&manifest_of("x", "1.0.0", &[(
         "p",
         "2.0.0",
-        p_20.content_hash(),
+        p_20.content_hash().expect("the fixture hashes"),
     )]));
     let p_10 = package_of(&manifest_of("p", "1.0.0", &[(
         "x",
         "1.0.0",
-        x.content_hash(),
+        x.content_hash().expect("the fixture hashes"),
     )]));
     let fixtures = graph(vec![p_10, p_20, x], vec![("p", "1.0.0")]);
     let mut registry = Registry::new(&fixtures.packages);
@@ -948,7 +1012,7 @@ fn a_stale_failure_never_names_outside_the_settled_graph() {
     let p_10 = package_of(&manifest_of("p", "1.0.0", &[(
         "x",
         "1.0.0",
-        x.content_hash(),
+        x.content_hash().expect("the fixture hashes"),
     )]));
     let fixtures = graph(vec![p_10, x], vec![("p", "1.0.0")]);
     let mut registry = Registry::new(&fixtures.packages);
@@ -1013,7 +1077,11 @@ fn mixed_spellings_agree_when_the_models_match() {
     let root_flat = manifest_with_artifact(
         "app",
         "1.0.0",
-        &[("lib", "1.0.0", lib.content_hash())],
+        &[(
+            "lib",
+            "1.0.0",
+            lib.content_hash().expect("the fixture hashes"),
+        )],
         "mymath",
         "1.2.0",
         "a-b",
@@ -1039,7 +1107,11 @@ fn mixed_spellings_agree_when_the_models_match() {
     let root_table = manifest_with_table(
         "app",
         "1.0.0",
-        &[("lib", "1.0.0", lib.content_hash())],
+        &[(
+            "lib",
+            "1.0.0",
+            lib.content_hash().expect("the fixture hashes"),
+        )],
         "mymath",
         "1.2.0",
         &[("a-b", one), ("c-d-e-f", two)],
@@ -1082,7 +1154,11 @@ fn the_host_selection_picks_the_declared_row() {
         "1.2.0",
         &[("fake-one", other_row), ("fake-two-c-d", host_row)],
     ));
-    let root = manifest_of("app", "1.0.0", &[("lib", "1.0.0", lib.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "lib",
+        "1.0.0",
+        lib.content_hash().expect("the fixture hashes"),
+    )]);
     // the env is the test process's own: the runner gives each test its
     // own process, so no sibling reads the staged value
     let prior = std::env::var("DS_TARGET").ok();
@@ -1183,7 +1259,10 @@ fn a_path_dep_resolves_from_source_through_the_store_keys() {
         )],
     )
     .unwrap();
-    assert_eq!(package.content_hash, twin.content_hash());
+    assert_eq!(
+        package.content_hash,
+        twin.content_hash().expect("the fixture hashes")
+    );
     assert_eq!(
         package.member_identity,
         twin.member_identity().expect("the twin folds")

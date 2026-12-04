@@ -116,7 +116,10 @@ fn bundle_identity(manifest: &Manifest, sources: &[(&str, &str)]) -> String {
             .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec())),
     )
     .expect("fixture bundle builds");
-    format!("blake3:{}", bundle.content_hash())
+    format!(
+        "blake3:{}",
+        bundle.content_hash().expect("the fixture hashes")
+    )
 }
 
 /// Parses manifest text, refusing the test on drift.
@@ -453,7 +456,9 @@ fn the_generated_manifest_pins_the_std_dep_the_members_import() {
             .and_then(|name| name.to_str())
             .expect("temp path is UTF-8"),
         ds_stdlib::STD_PACKAGE_VERSION,
-        ds_stdlib::std_package().content_hash(),
+        ds_stdlib::std_package()
+            .content_hash()
+            .expect("the fixture hashes"),
     );
     let text = fs::read_to_string(pkg.join("ds.pkg")).expect("the manifest generates");
     assert_eq!(

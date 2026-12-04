@@ -455,7 +455,7 @@ fn path_dep_hash(dir: &Path) -> Option<Hash128> {
         }
     }
     let package = ds_pkg::dir_package(dir).ok()?;
-    let hash = package.content_hash();
+    let hash = package.content_hash().ok()?;
     if let Ok(mut memo) = DIR_HASHES.lock() {
         memo.insert(dir.to_path_buf(), DirHash { stats, hash });
     }

@@ -840,7 +840,7 @@ fn a_package_root_dev_session_hot_swaps_on_a_member_edit() {
             LIB_MEMBER.as_bytes().to_vec(),
         )])
         .expect("fixture bundle builds");
-        bundle.content_hash()
+        bundle.content_hash().expect("the fixture hashes")
     };
     let mut save = ds();
     save.env("DS_CACHE", &cache).env_remove("DS_REGISTRY");
@@ -1003,7 +1003,7 @@ fn save_lib(
         member.as_bytes().to_vec(),
     )])
     .expect("fixture bundle builds");
-    let identity = bundle.content_hash();
+    let identity = bundle.content_hash().expect("the fixture hashes");
     let mut save = ds();
     save.env("DS_CACHE", cache).env_remove("DS_REGISTRY");
     let save = save.arg("save").arg(dir).output().expect("ds save runs");

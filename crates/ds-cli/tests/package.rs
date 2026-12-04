@@ -92,7 +92,7 @@ fn bundle_identity(manifest: &str, sources: &[(&str, &str)]) -> Hash128 {
             .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec())),
     )
     .expect("fixture bundle builds");
-    bundle.content_hash()
+    bundle.content_hash().expect("the fixture hashes")
 }
 
 /// Installs one fixture bundle straight into the shared test store, in
@@ -1122,6 +1122,7 @@ fn bundle_bytes(manifest: &str, sources: &[(&str, &str)]) -> Vec<u8> {
     )
     .expect("fixture bundle builds")
     .to_bytes()
+    .expect("the fixture frames")
 }
 
 /// A cold store plus a registry index: the misses fetch from the index's
@@ -6413,7 +6414,7 @@ fn an_artifact_declaring_package_installs_and_runs() {
 /// version the default install offers.
 fn std_package_facts() -> (Package, Hash128, String) {
     let package = ds_stdlib::std_package();
-    let identity = package.content_hash();
+    let identity = package.content_hash().expect("the fixture hashes");
     let version = package
         .manifest(FileId::new(0))
         .expect("the default bundle's manifest parses")

@@ -450,6 +450,10 @@ impl Resolved {
     /// framed deterministically — u32-LE entry count, then per entry in
     /// ascending name order the u32-LE-framed name and canonical manifest
     /// text. Two resolutions of one graph produce identical bytes.
+    ///
+    /// The deliberate future-lockfile seam: the manifest is the lock
+    /// today and no lockfile format exists, so ds-pkg's own tests are
+    /// the only callers until the lockfile lands on this serializer.
     #[must_use]
     pub fn lock_bytes(&self) -> Vec<u8> {
         let entries: BTreeMap<&str, &Manifest> = self

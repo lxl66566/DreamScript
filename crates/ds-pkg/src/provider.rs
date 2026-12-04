@@ -200,7 +200,14 @@ where
                 ));
             },
         };
-        let identity = package.content_hash();
+        let identity = match package.content_hash() {
+            Ok(identity) => identity,
+            Err(error) => {
+                return Fetched::Refused(format!(
+                    "the fetched bundle for `{name}` does not frame: {error}"
+                ));
+            },
+        };
         // an install failure degrades to serving without caching: the
         // next demand refetches rather than a wrong answer serving
         let _ = self.store.install(&package);
@@ -241,7 +248,15 @@ pub fn fetch_path(store: &Store, dir: &Path) -> Fetched {
             dir.display()
         ));
     };
-    let identity = package.content_hash();
+    let identity = match package.content_hash() {
+        Ok(identity) => identity,
+        Err(error) => {
+            return Fetched::Refused(format!(
+                "the package at {} does not frame a content identity: {error}",
+                dir.display()
+            ));
+        },
+    };
     // the cache fill: a failure degrades to serving without caching,
     // the next resolution re-reading the source either way
     let _ = store.install(&package);

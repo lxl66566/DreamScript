@@ -67,7 +67,7 @@ fn write_root(tag: &str, manifest: &str, members: &[(&str, &str)]) -> PathBuf {
 /// own content-identity.
 fn std_manifest() -> String {
     let package = ds_stdlib::std_package();
-    let identity = package.content_hash();
+    let identity = package.content_hash().expect("the fixture hashes");
     let version = package
         .manifest(ds_diag::FileId::new(0))
         .expect("the default bundle's manifest parses")

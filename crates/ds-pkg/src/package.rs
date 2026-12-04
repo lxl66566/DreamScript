@@ -97,8 +97,17 @@ impl Package {
 
     /// The canonical bundle bytes: magic, version, member count, then per
     /// member (ascending path order) the framed path and content.
-    #[must_use]
-    pub fn to_bytes(&self) -> Vec<u8> {
+    ///
+    /// # Errors
+    ///
+    /// [`BundleError::TooManyMembers`] when the member count exceeds the
+    /// framing's u32 count word, and [`BundleError::MemberTooLarge`] for
+    /// a member whose path or content exceeds the u32 length words (a
+    /// member over 4 GiB cannot be framed).
+    pub fn to_bytes(&self) -> Result<Vec<u8>, BundleError> {
+        let count = u32::try_from(self.members.len()).map_err(|_| BundleError::TooManyMembers {
+            count: self.members.len(),
+        })?;
         let size = 4
             + 1
             + 4
@@ -110,18 +119,14 @@ impl Package {
         let mut out = Vec::with_capacity(size);
         out.extend_from_slice(&MAGIC);
         out.push(FORMAT_VERSION);
-        out.extend_from_slice(
-            &u32::try_from(self.members.len())
-                .expect("member count fits u32")
-                .to_le_bytes(),
-        );
+        out.extend_from_slice(&count.to_le_bytes());
         for (path, bytes) in &self.members {
-            out.extend_from_slice(&length(path.len(), out.len()));
+            out.extend_from_slice(&framed_length(path.len(), path)?);
             out.extend_from_slice(path.as_bytes());
-            out.extend_from_slice(&length(bytes.len(), out.len()));
+            out.extend_from_slice(&framed_length(bytes.len(), path)?);
             out.extend_from_slice(bytes);
         }
-        out
+        Ok(out)
     }
 
     /// Decodes a bundle, refusing every drift from the canonical framing:
@@ -186,9 +191,13 @@ impl Package {
 
     /// The content identity: blake3-128 over the domain tag and the
     /// canonical bundle bytes.
-    #[must_use]
-    pub fn content_hash(&self) -> Hash128 {
-        bundle_content_hash(&self.to_bytes())
+    ///
+    /// # Errors
+    ///
+    /// The refusals [`Package::to_bytes`] reports: a member set the
+    /// framing cannot express has no content identity.
+    pub fn content_hash(&self) -> Result<Hash128, BundleError> {
+        self.to_bytes().map(|bytes| bundle_content_hash(&bytes))
     }
 
     /// The member identity over this bundle's source members (the
@@ -286,11 +295,15 @@ pub fn valid_member_path(path: &str) -> bool {
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
-/// One length word, refusing a length that runs past the bytes.
-fn length(len: usize, at: usize) -> [u8; 4] {
+/// One length word, refusing a length the u32 word cannot express; the
+/// caller names the member so the refusal points at the offender.
+fn framed_length(len: usize, path: &str) -> Result<[u8; 4], BundleError> {
     u32::try_from(len)
-        .unwrap_or_else(|_| panic!("bundle member at byte {at} exceeds the u32 length words"))
-        .to_le_bytes()
+        .map(u32::to_le_bytes)
+        .map_err(|_| BundleError::MemberTooLarge {
+            path: path.to_owned(),
+            len,
+        })
 }
 
 fn read_length(bytes: &[u8], at: &mut usize) -> Result<usize, BundleError> {
@@ -357,6 +370,21 @@ pub enum BundleError {
         /// The offending member's path.
         path: String,
     },
+    /// A member whose path or content exceeds the framing's u32 length
+    /// words (a member over 4 GiB cannot be framed).
+    #[error("member `{path}` is {len} bytes, past the u32 length words")]
+    MemberTooLarge {
+        /// The offending member's path.
+        path: String,
+        /// The length that does not fit.
+        len: usize,
+    },
+    /// A member count the framing's u32 count word cannot express.
+    #[error("{count} members exceed the u32 count word")]
+    TooManyMembers {
+        /// The member count that does not fit.
+        count: usize,
+    },
 }
 
 impl BundleError {
@@ -410,7 +438,10 @@ mod tests {
             one.member_identity().unwrap(),
             bumped.member_identity().unwrap()
         );
-        assert_ne!(one.content_hash(), bumped.content_hash());
+        assert_ne!(
+            one.content_hash().expect("the fixture hashes"),
+            bumped.content_hash().expect("the fixture hashes")
+        );
         // several members compose the ascending-path fold whatever
         // order they arrived in
         let sources = vec![
@@ -452,10 +483,16 @@ mod tests {
     #[test]
     fn bytes_round_trip_exactly() {
         let package = package("app", "fn main() {}");
-        let bytes = package.to_bytes();
+        let bytes = package.to_bytes().expect("the fixture frames");
         assert_eq!(Package::from_bytes(&bytes).unwrap(), package);
         // and the second serialization is byte-identical
-        assert_eq!(Package::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+        assert_eq!(
+            Package::from_bytes(&bytes)
+                .unwrap()
+                .to_bytes()
+                .expect("the fixture frames"),
+            bytes
+        );
     }
 
     #[test]
@@ -463,8 +500,14 @@ mod tests {
         let base = package("app", "fn main() {}");
         let other_source = package("app", "fn main() { }");
         let other_name = package("app2", "fn main() {}");
-        assert_ne!(base.content_hash(), other_source.content_hash());
-        assert_ne!(base.content_hash(), other_name.content_hash());
+        assert_ne!(
+            base.content_hash().expect("the fixture hashes"),
+            other_source.content_hash().expect("the fixture hashes")
+        );
+        assert_ne!(
+            base.content_hash().expect("the fixture hashes"),
+            other_name.content_hash().expect("the fixture hashes")
+        );
         // dep hashes ride inside the manifest member, so a dep change moves
         // the package identity
         let with_dep = Manifest::parse(
@@ -480,7 +523,10 @@ mod tests {
         .unwrap();
         let with_dep =
             Package::new(&with_dep, [("app.ds".to_owned(), b"fn main() {}".to_vec())]).unwrap();
-        assert_ne!(base.content_hash(), with_dep.content_hash());
+        assert_ne!(
+            base.content_hash().expect("the fixture hashes"),
+            with_dep.content_hash().expect("the fixture hashes")
+        );
     }
 
     #[test]
@@ -521,7 +567,9 @@ mod tests {
                 reason: "not a package bundle (bad magic)"
             }
         );
-        let mut bytes = package("app", "src").to_bytes();
+        let mut bytes = package("app", "src")
+            .to_bytes()
+            .expect("the fixture frames");
         bytes[4] = 9;
         assert_eq!(
             Package::from_bytes(&bytes).unwrap_err(),
@@ -531,13 +579,17 @@ mod tests {
             }
         );
         // truncation inside the member list
-        let bytes = package("app", "src").to_bytes();
+        let bytes = package("app", "src")
+            .to_bytes()
+            .expect("the fixture frames");
         assert!(matches!(
             Package::from_bytes(&bytes[..bytes.len() - 1]),
             Err(BundleError::Malformed { .. })
         ));
         // trailing bytes
-        let mut bytes = package("app", "src").to_bytes();
+        let mut bytes = package("app", "src")
+            .to_bytes()
+            .expect("the fixture frames");
         bytes.push(0);
         assert_eq!(
             Package::from_bytes(&bytes).unwrap_err(),
@@ -559,7 +611,7 @@ mod tests {
             .collect(),
         };
         assert_eq!(
-            Package::from_bytes(&stripped.to_bytes()).unwrap_err(),
+            Package::from_bytes(&stripped.to_bytes().expect("the fixture frames")).unwrap_err(),
             BundleError::MissingManifest
         );
     }
@@ -637,5 +689,25 @@ mod tests {
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].code, ds_diag::ErrorCode::PackageManifestMalformed);
         assert_eq!(diags[0].message, "the reserved ds.pkg member is missing");
+    }
+
+    #[test]
+    fn a_member_past_the_length_words_refuses_the_frame() {
+        // the u32 length words cap a member at 4 GiB; the refusal names
+        // the offending member instead of aborting (a real over-cap
+        // member would need the 4 GiB allocation, so the framing word is
+        // the tested seam)
+        let over = (u32::MAX as usize) + 1;
+        assert_eq!(
+            framed_length(over, "big.ds"),
+            Err(BundleError::MemberTooLarge {
+                path: "big.ds".to_owned(),
+                len: over,
+            })
+        );
+        assert_eq!(
+            framed_length(u32::MAX as usize, "big.ds").expect("u32::MAX frames"),
+            u32::MAX.to_le_bytes()
+        );
     }
 }

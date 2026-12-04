@@ -69,7 +69,7 @@ fn bundle_identity(manifest: &str, sources: &[(&str, &str)]) -> Hash128 {
             .map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec())),
     )
     .expect("fixture bundle builds");
-    bundle.content_hash()
+    bundle.content_hash().expect("the fixture hashes")
 }
 
 /// Writes one package tree: the manifest plus its sources.

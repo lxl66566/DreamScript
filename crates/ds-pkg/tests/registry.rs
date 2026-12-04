@@ -67,7 +67,11 @@ fn fixture() -> Fixture {
         &manifest_of("lib", "1.0.0", &[]),
         b"fn inc(x: int) { x + 37 }",
     );
-    let root = manifest_of("app", "1.0.0", &[("lib", "1.0.0", lib.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "lib",
+        "1.0.0",
+        lib.content_hash().expect("the fixture hashes"),
+    )]);
     Fixture {
         _scratch: scratch,
         _cache: cache,
@@ -92,14 +96,17 @@ fn index_row(index: &Path, package: &Package) {
         rows,
         "{} blake3:{}",
         manifest.version,
-        package.content_hash()
+        package.content_hash().expect("the fixture hashes")
     );
     std::fs::write(&row, rows).expect("the index row writes");
     let bundle = index.join("pkg");
     std::fs::create_dir_all(&bundle).expect("the index storage creates");
     std::fs::write(
-        bundle.join(format!("{}.pkg", package.content_hash())),
-        package.to_bytes(),
+        bundle.join(format!(
+            "{}.pkg",
+            package.content_hash().expect("the fixture hashes")
+        )),
+        package.to_bytes().expect("the fixture frames"),
     )
     .expect("the index bundle writes");
 }
@@ -133,13 +140,16 @@ fn a_store_miss_fetches_verifies_and_installs() {
     let resolved = resolved.expect("the fixture resolves over the index");
     assert_eq!(fetches, 1);
     assert_eq!(
-        fixture.store.load(fixture.lib.content_hash()).unwrap(),
+        fixture
+            .store
+            .load(fixture.lib.content_hash().expect("the fixture hashes"))
+            .unwrap(),
         Some(fixture.lib.clone()),
         "the verified bundle installs through the store's atomic path"
     );
     assert_eq!(
         resolved.deps()["lib"].content_hash,
-        fixture.lib.content_hash()
+        fixture.lib.content_hash().expect("the fixture hashes")
     );
     // a second resolution over a second, empty index never fetches: the
     // store's installed row answers, and the lock bytes stay stable
@@ -172,24 +182,31 @@ fn a_row_hash_mismatch_refuses_hard_naming_both_hashes() {
     // bytes under that name: the fetched bytes must recompute to the pin
     index_row(&fixture.index, &fixture.lib);
     std::fs::write(
-        Registry::open(&fixture.index).bundle_path(fixture.lib.content_hash()),
-        other.to_bytes(),
+        Registry::open(&fixture.index)
+            .bundle_path(fixture.lib.content_hash().expect("the fixture hashes")),
+        other.to_bytes().expect("the fixture frames"),
     )
     .expect("the drifted bundle writes");
     let (outcome, _) = resolve_over(&fixture.root, &fixture.store, &fixture.index);
     let message = outcome.expect_err("the mismatch refuses").to_string();
     assert!(
-        message.contains(&format!("blake3:{}", fixture.lib.content_hash())),
+        message.contains(&format!(
+            "blake3:{}",
+            fixture.lib.content_hash().expect("the fixture hashes")
+        )),
         "the refusal names the row's pin: {message}"
     );
     assert!(
-        message.contains(&format!("blake3:{}", other.content_hash())),
+        message.contains(&format!(
+            "blake3:{}",
+            other.content_hash().expect("the fixture hashes")
+        )),
         "the refusal names the fetched bytes' own hash: {message}"
     );
     assert!(
         fixture
             .store
-            .load(fixture.lib.content_hash())
+            .load(fixture.lib.content_hash().expect("the fixture hashes"))
             .unwrap()
             .is_none(),
         "unverified content never installs"
@@ -289,14 +306,20 @@ fn a_row_without_a_stored_bundle_refuses_hard() {
         .expect("the index segment creates");
     std::fs::write(
         &row,
-        format!("1.0.0 blake3:{}\n", fixture.lib.content_hash()),
+        format!(
+            "1.0.0 blake3:{}\n",
+            fixture.lib.content_hash().expect("the fixture hashes")
+        ),
     )
     .expect("the row writes");
     let Remote::Refused(message) = registry.fetch("lib", &Version::new(1, 0, 0)) else {
         panic!("an unstored bundle refuses");
     };
     assert!(
-        message.contains(&format!("blake3:{}", fixture.lib.content_hash())),
+        message.contains(&format!(
+            "blake3:{}",
+            fixture.lib.content_hash().expect("the fixture hashes")
+        )),
         "the refusal names the identity nothing serves: {message}"
     );
 }
@@ -360,14 +383,18 @@ fn a_crlf_row_file_serves_its_lf_twin_s_offer() {
     let row = registry.row_path("lib");
     std::fs::create_dir_all(row.parent().expect("the index segment exists"))
         .expect("the index segment creates");
-    let lf = format!("1.0.0 blake3:{}\n", fixture.lib.content_hash());
+    let lf = format!(
+        "1.0.0 blake3:{}\n",
+        fixture.lib.content_hash().expect("the fixture hashes")
+    );
     let crlf = lf.replace('\n', "\r\n");
 
     // the bundle lands in the storage the row names
-    let bundle = registry.bundle_path(fixture.lib.content_hash());
+    let bundle = registry.bundle_path(fixture.lib.content_hash().expect("the fixture hashes"));
     std::fs::create_dir_all(bundle.parent().expect("the storage has a parent"))
         .expect("the storage creates");
-    std::fs::write(&bundle, fixture.lib.to_bytes()).expect("the bundle writes");
+    std::fs::write(&bundle, fixture.lib.to_bytes().expect("the fixture frames"))
+        .expect("the bundle writes");
 
     // the CRLF twin serves the same package identity the LF row pins
     std::fs::write(&row, &crlf).expect("the CRLF row writes");
@@ -375,8 +402,8 @@ fn a_crlf_row_file_serves_its_lf_twin_s_offer() {
         panic!("the CRLF row serves its offer");
     };
     assert_eq!(
-        served.content_hash(),
-        fixture.lib.content_hash(),
+        served.content_hash().expect("the fixture hashes"),
+        fixture.lib.content_hash().expect("the fixture hashes"),
         "the CRLF row hashes to its LF twin's identity"
     );
 
@@ -385,13 +412,22 @@ fn a_crlf_row_file_serves_its_lf_twin_s_offer() {
     let Remote::Found(twin) = registry.fetch("lib", &Version::new(1, 0, 0)) else {
         panic!("the LF twin serves");
     };
-    assert_eq!(served.content_hash(), twin.content_hash());
+    assert_eq!(
+        served.content_hash().expect("the fixture hashes"),
+        twin.content_hash().expect("the fixture hashes")
+    );
 
     // a genuinely drifted hash refuses with the hash spelling the row
     // carries, CRLF or not
     std::fs::write(
         &row,
-        crlf.replace(&format!("{}", fixture.lib.content_hash()), "0"),
+        crlf.replace(
+            &format!(
+                "{}",
+                fixture.lib.content_hash().expect("the fixture hashes")
+            ),
+            "0",
+        ),
     )
     .expect("the drifted CRLF row writes");
     let Remote::Refused(message) = registry.fetch("lib", &Version::new(1, 0, 0)) else {
@@ -415,7 +451,7 @@ fn a_slashed_name_nests_as_its_own_segments() {
     let root = manifest_of("app", "1.0.0", &[(
         "acme/pipeline",
         "1.0.0",
-        nested.content_hash(),
+        nested.content_hash().expect("the fixture hashes"),
     )]);
     let registry = Registry::open(&fixture.index);
     let mut provider = StoreProvider::with_remote(&fixture.store, |name, version| {
@@ -428,7 +464,7 @@ fn a_slashed_name_nests_as_its_own_segments() {
     .expect("the slashed name resolves");
     assert_eq!(
         resolved.deps()["acme/pipeline"].content_hash,
-        nested.content_hash()
+        nested.content_hash().expect("the fixture hashes")
     );
 }
 
@@ -441,7 +477,11 @@ fn a_multi_version_row_file_serves_the_demanded_version() {
     let two = package_of(&manifest_of("lib", "1.2.0", &[]), b"fn b() { 2 }");
     index_row(&fixture.index, &one);
     index_row(&fixture.index, &two);
-    let root = manifest_of("app", "1.0.0", &[("lib", "1.2.0", two.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "lib",
+        "1.2.0",
+        two.content_hash().expect("the fixture hashes"),
+    )]);
     let registry = Registry::open(&fixture.index);
     let mut provider = StoreProvider::with_remote(&fixture.store, |name, version| {
         registry.fetch(name, version)
@@ -452,7 +492,10 @@ fn a_multi_version_row_file_serves_the_demanded_version() {
     })
     .expect("the demanded version resolves");
     assert_eq!(resolved.deps()["lib"].version, Version::new(1, 2, 0));
-    assert_eq!(resolved.deps()["lib"].content_hash, two.content_hash());
+    assert_eq!(
+        resolved.deps()["lib"].content_hash,
+        two.content_hash().expect("the fixture hashes")
+    );
     // the other offering is never fetched: one demand, one fetch
     let mut fetches: BTreeMap<String, Version> = BTreeMap::new();
     let fresh = tempfile::tempdir().expect("fresh cache root");

@@ -77,7 +77,10 @@ pub fn save(args: &SaveArgs) -> Result<()> {
     // (a spoofed ambient-trait declaration among the check refusals)
     // names the producer's own error here, and nothing installs over a
     // broken artifact.
-    package::compile_for_save(&args.dir, &manifest.name, &texts, bundle.content_hash())
+    let hash = bundle
+        .content_hash()
+        .map_err(|error| anyhow!("the bundle does not frame: {error}"))?;
+    package::compile_for_save(&args.dir, &manifest.name, &texts, hash)
         .context("ds save refuses to install a package a consumer's link compile would refuse")?;
     let store = Store::open(&root);
     let identity = store.install(&bundle).map_err(|error| anyhow!("{error}"))?;
@@ -170,7 +173,9 @@ fn generate_manifest(dir: &Path, manifest_path: &Path) -> Result<()> {
         deps.insert(ds_stdlib::STD_PACKAGE_NAME.to_owned(), DepBound::Pin {
             ver: Version::parse(ds_stdlib::STD_PACKAGE_VERSION)
                 .expect("the toolchain's own @std version parses"),
-            hash: ds_stdlib::std_package().content_hash(),
+            hash: ds_stdlib::std_package()
+                .content_hash()
+                .map_err(|error| anyhow!("{error}"))?,
         });
     }
     manifest.deps = deps;

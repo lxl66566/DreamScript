@@ -97,12 +97,18 @@ fn registry(entries: &[(&str, &Package)]) -> (tempfile::TempDir, String) {
         let manifest = package.manifest(FileId::new(0)).expect("fixture parses");
         let row = tree.join(INDEX_SEGMENT).join(name);
         let rows = std::fs::read_to_string(&row).unwrap_or_default()
-            + &format!("{} blake3:{}\n", manifest.version, package.content_hash());
+            + &format!(
+                "{} blake3:{}\n",
+                manifest.version,
+                package.content_hash().expect("the fixture hashes")
+            );
         std::fs::write(&row, rows).expect("the row writes");
         std::fs::write(
-            tree.join("pkg")
-                .join(format!("{}.pkg", package.content_hash())),
-            package.to_bytes(),
+            tree.join("pkg").join(format!(
+                "{}.pkg",
+                package.content_hash().expect("the fixture hashes")
+            )),
+            package.to_bytes().expect("the fixture frames"),
         )
         .expect("the bundle writes");
     }
@@ -169,15 +175,24 @@ fn a_cold_store_fetches_verifies_and_installs_over_the_git_remote() {
         return;
     }
     let lib = package_of("lib", "1.2.0");
-    let root = manifest_of("app", "1.0.0", &[("lib", "1.2.0", lib.content_hash())]);
+    let root = manifest_of("app", "1.0.0", &[(
+        "lib",
+        "1.2.0",
+        lib.content_hash().expect("the fixture hashes"),
+    )]);
     let (work, url) = registry(&[("lib", &lib)]);
     let first = tempfile::tempdir().expect("first cache root");
     let (outcome, fetches) = resolve_over(&root, &url, first.path());
     assert_eq!(fetches, 1, "the miss reaches the remote once");
     let resolved = outcome.expect("the remote resolves the fixture");
-    assert_eq!(resolved.deps()["lib"].content_hash, lib.content_hash());
     assert_eq!(
-        Store::open(first.path()).load(lib.content_hash()).unwrap(),
+        resolved.deps()["lib"].content_hash,
+        lib.content_hash().expect("the fixture hashes")
+    );
+    assert_eq!(
+        Store::open(first.path())
+            .load(lib.content_hash().expect("the fixture hashes"))
+            .unwrap(),
         Some(lib.clone()),
         "the verified bundle installs through the store's atomic path"
     );
@@ -260,19 +275,29 @@ fn pre_release_and_build_metadata_ride_the_remote() {
     let root = manifest_of("app", "1.0.0", &[(
         "lib",
         "1.2.0-rc.1+build.7",
-        rc.content_hash(),
+        rc.content_hash().expect("the fixture hashes"),
     )]);
     let cache = tempfile::tempdir().expect("temp cache root");
     let (outcome, _) = resolve_over(&root, &url, cache.path());
     let resolved = outcome.expect("the pre-release offering resolves");
     assert_eq!(resolved.deps()["lib"].version, demanded);
-    assert_eq!(resolved.deps()["lib"].content_hash, rc.content_hash());
-    let root = manifest_of("app", "1.0.0", &[("lib", "1.2.0", release.content_hash())]);
+    assert_eq!(
+        resolved.deps()["lib"].content_hash,
+        rc.content_hash().expect("the fixture hashes")
+    );
+    let root = manifest_of("app", "1.0.0", &[(
+        "lib",
+        "1.2.0",
+        release.content_hash().expect("the fixture hashes"),
+    )]);
     let cache = tempfile::tempdir().expect("second cache root");
     let (outcome, _) = resolve_over(&root, &url, cache.path());
     let resolved = outcome.expect("the release offering resolves");
     assert_eq!(resolved.deps()["lib"].version, Version::new(1, 2, 0));
-    assert_eq!(resolved.deps()["lib"].content_hash, release.content_hash());
+    assert_eq!(
+        resolved.deps()["lib"].content_hash,
+        release.content_hash().expect("the fixture hashes")
+    );
 }
 
 /// The `$DS_REGISTRY` spelling rule: a `scheme://` value opens the git
