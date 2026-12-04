@@ -649,3 +649,53 @@ impl Objects {
         Ok((words, 1 + data.vstride))
     }
 }
+
+/// A map's payload: the keys, the flattened value words at a per-map
+/// value stride, and the row index over the per-row filter hashes. The
+/// stride is the list element stride's exact sibling — the per-map
+/// constant taken from `map[k, v]`'s compile-time value shape, fixed by
+/// the first store and repeated by every later one — because a map value
+/// spans as many words as its type's inline span (a two-word union value
+/// rides two words per row). Keys stay one word: the probe resolution and
+/// the row index hash whole words, and no faced key type spans words yet.
+/// An empty map carries stride 0 (the invariant: stride 0 iff empty), so
+/// an empty map is stride-polymorphic until its first store.
+#[derive(Debug, Default)]
+pub(super) struct MapData {
+    /// The filter hash of each row, parallel to `keys`.
+    pub(super) hashes: Vec<u32>,
+    /// The row index: one row number per slot, [`ROW_NONE`] when free,
+    /// probed linearly from the hash. Its length is a power of two and at
+    /// least twice the row count, so a probe always meets a free slot; it
+    /// is empty until the map holds a row.
+    pub(super) slots: Vec<u32>,
+    /// The key words, in entry order.
+    pub(super) keys: Vec<Value>,
+    /// The value words, flattened: row `i`'s value at
+    /// `i * vstride .. (i + 1) * vstride`.
+    pub(super) values: Vec<Value>,
+    /// How many consecutive words one row's value spans; 0 iff the map is
+    /// empty.
+    pub(super) vstride: usize,
+    /// The deinit-carrying values' hook facts, one row per entry in entry
+    /// order, in lockstep with `keys` (`None` where no fact rides; rows
+    /// exist only from the first fact-carrying store, padded back to the
+    /// row count at that store). Empty for maps whose values never carried
+    /// a claim — the scalar hot path pays nothing. The fact is code
+    /// identity beside the edge counts: no count, no ledger row, no
+    /// stride word. It fires at whichever door ends the value's life in a
+    /// loss — the removed row, the replaced store, the map's own death
+    /// cascade — and a claim-carrying map refuses every deep-copy door
+    /// (one row, one fire, one owner).
+    pub(super) hooks: Vec<Option<ChanHook>>,
+    /// The deinit-carrying keys' hook facts, the value row's exact
+    /// sibling: one row per entry in entry order, in lockstep with `keys`,
+    /// empty until the first fact-carrying store. A key is one machine
+    /// word, so its row fires at the same three doors with the key word
+    /// held back from the plain dec.
+    pub(super) key_hooks: Vec<Option<ChanHook>>,
+}
+
+/// The free-slot marker of a map's row index: `u32::MAX` is past every
+/// index's capacity, so it names no row.
+pub(super) const ROW_NONE: u32 = u32::MAX;

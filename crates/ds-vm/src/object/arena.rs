@@ -315,3 +315,47 @@ impl Objects {
         }
     }
 }
+
+/// The arena's slot payload (the read-side aliasing container): one
+/// element's whole word span per live slot, a per-slot generation counter that
+/// retires the handles of removed elements, and the retired slots'
+/// free list. The slot array grows by amortized doubling; a removed
+/// slot tombstones (its word leaves first) and its generation bumps at
+/// reuse, so a stale handle — a copy taken before the removal — names
+/// the slot's old generation and never the reused element.
+#[derive(Debug, Default)]
+pub(crate) struct ArenaData {
+    /// The identity mint this arena object was allocated under: the store's
+    /// counter hands out a fresh one per allocation, so a reference minted
+    /// against a freed arena keeps naming that object even after a later
+    /// arena takes its id.
+    pub(crate) mint: u32,
+    /// One slot per allocated index: the generation plus the element's
+    /// word span (`None` on a retired slot awaiting reuse).
+    pub(crate) slots: Vec<ArenaSlot>,
+    /// The retired slots' free list, last-retired-first-reused.
+    pub(crate) free: Vec<u32>,
+    /// The live element count.
+    pub(crate) live: usize,
+}
+
+/// One arena slot: the generation counter plus the stored element's
+/// whole word span.
+#[derive(Debug)]
+pub(crate) struct ArenaSlot {
+    /// The generation this slot's current occupant inserted under; the
+    /// removal bumps it ahead of the tombstone, so every stale copy
+    /// fails the check at once and the next reuse answers handles
+    /// under the bumped one.
+    pub(crate) generation: u32,
+    /// The stored element's word span; `None` while the slot sits
+    /// retired.
+    pub(crate) words: Option<Vec<Value>>,
+    /// The deinit-carrying element's hook fact (`None` where no fact
+    /// rides, so the scalar hot path pays nothing): code identity beside
+    /// the edge counts, no count, no ledger row, no stride word. It
+    /// fires at whichever door ends the element's life in a loss — the
+    /// removal, the arena's own death cascade — and a claimed slot
+    /// refuses the copy-out doors (one fact, one fire, one owner).
+    pub(crate) hook: Option<ChanHook>,
+}

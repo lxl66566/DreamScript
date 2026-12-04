@@ -148,3 +148,31 @@ impl Objects {
         }
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct ChanData {
+    /// The bound (`chan_new`'s capacity; zero is the rendezvous bound —
+    /// the buffer holds nothing and every hand-off is a direct pairing
+    /// of a parked sender's staged span with a receiving fiber).
+    pub(crate) cap: usize,
+    /// The buffered payload words, FIFO — `stride` consecutive words per
+    /// buffered element.
+    pub(crate) elems: VecDeque<Value>,
+    /// How many consecutive words one payload element spans; 0 until
+    /// the first deposit fixes it, sticky across drains (the buffer
+    /// empties while the payload type's width stays the channel's own
+    /// fact, so a drained channel keeps trapping a disagreeing width).
+    /// The list element stride's exact sibling.
+    pub(crate) stride: usize,
+    /// The buffered elements' hook facts, one row per buffered element
+    /// in FIFO lockstep with `elems` (`None` where no fact rides; rows
+    /// exist only from the first fact-carrying deposit, padded back to
+    /// the element count at that deposit). Empty for channels whose
+    /// payload never carried a claim — the scalar hot path pays nothing.
+    pub(crate) hooks: VecDeque<Option<ChanHook>>,
+    /// The parked senders in park order, each with its staged payload
+    /// span (the frame keeps the counts; the entry is a borrow).
+    pub(crate) senders: VecDeque<ChanSender>,
+    /// The parked receivers in park order.
+    pub(crate) receivers: VecDeque<FiberId>,
+}

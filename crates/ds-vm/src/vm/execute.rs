@@ -114,6 +114,59 @@ impl Vm {
                         return Ok(DriveOutcome::Yielded(Value::Tag(PLATFORM_NONE)));
                     }
                 }
+                // The quanta cadence doors: one sequence behind both
+                // observation points (the jump's taken back edge and the
+                // tail transfer). The countdown tick, the doors riding it
+                // (deadline poll, shutdown door, batch pump stop door), and
+                // the cancel adjudication live here once; a new door lands
+                // here, never at the call points. `$quanta_gate` gates the
+                // tick (the jump's backward test, always true at the tail
+                // transfer), `$cancel_gate` the cancel check (the same test
+                // ANDed with the cancel flag at the jump, the bare flag at
+                // the tail transfer).
+                macro_rules! quanta_doors {
+                    ($quanta_gate:expr, $cancel_gate:expr) => {
+                        if $quanta_gate {
+                            self.fuel_tick = self.fuel_tick.wrapping_sub(1);
+                            if self.fuel_tick == 0 {
+                                self.fuel_tick = FUEL_QUANTA;
+                                self.poll_race_deadline();
+                                // the shutdown door rides the same cadence:
+                                // the observation point's one shutdown check
+                                self.observe_shutdown_door();
+                                // the batch pump's stop door rides the same
+                                // cadence: the raise parks the fiber Preempted
+                                // and ends the ride, the stop bound one quanta
+                                if self.cargo_door_fired() {
+                                    return Ok(self.park_preempted(&active, pc));
+                                }
+                            }
+                        }
+                        if $cancel_gate {
+                            if self.teardown_drive {
+                                return Err((
+                                    Trap::ReentrancyRefused {
+                                        door: ReentrancyDoor::TeardownCancel,
+                                    },
+                                    pc,
+                                ));
+                            }
+                            match self.cancel_current() {
+                                Some((a, at)) => {
+                                    active = a;
+                                    pc = at;
+                                    continue 'transfer;
+                                },
+                                None => {
+                                    return Ok(DriveOutcome::Died(FrameAnswer::one(Value::Tag(
+                                        PLATFORM_CANCELLED,
+                                    ))))
+                                },
+                            }
+                        }
+                    };
+                }
+
                 macro_rules! jump {
                     ($target:expr) => {{
                         let t = $target;
@@ -146,46 +199,7 @@ impl Vm {
                                     .or_insert(0) += 1;
                             }
                         }
-                        if t <= pc.0 {
-                            self.fuel_tick = self.fuel_tick.wrapping_sub(1);
-                            if self.fuel_tick == 0 {
-                                self.fuel_tick = FUEL_QUANTA;
-                                self.poll_race_deadline();
-                                // the shutdown door rides the same
-                                // cadence: a pure compute loop's one
-                                // observation point
-                                self.observe_shutdown_door();
-                                // the batch pump's stop door rides the
-                                // same cadence: the raise parks the
-                                // instruction Preempted and ends the
-                                // ride, the stop bound one quanta
-                                if self.cargo_door_fired() {
-                                    return Ok(self.park_preempted(&active, pc));
-                                }
-                            }
-                        }
-                        if t <= pc.0 && self.cancel_requested() {
-                            if self.teardown_drive {
-                                return Err((
-                                    Trap::ReentrancyRefused {
-                                        door: ReentrancyDoor::TeardownCancel,
-                                    },
-                                    pc,
-                                ));
-                            }
-                            match self.cancel_current() {
-                                Some((a, at)) => {
-                                    active = a;
-                                    pc = at;
-                                    continue 'transfer;
-                                },
-                                None => {
-                                    return Ok(DriveOutcome::Died(FrameAnswer::one(Value::Tag(
-                                        PLATFORM_CANCELLED,
-                                    ))))
-                                },
-                            }
-                        }
+                        quanta_doors!(t <= pc.0, t <= pc.0 && self.cancel_requested());
                         // the host's suspension request [the dev host's
                         // capability face]: the requested fiber parks at the
                         // same observation point a cancel uses, and the drive
@@ -235,44 +249,7 @@ impl Vm {
                 // frame-reuse close.
                 macro_rules! tail_transfer_observation {
                     () => {
-                        self.fuel_tick = self.fuel_tick.wrapping_sub(1);
-                        if self.fuel_tick == 0 {
-                            self.fuel_tick = FUEL_QUANTA;
-                            self.poll_race_deadline();
-                            // the shutdown door rides the same
-                            // cadence: a self-recursive loop's one
-                            // observation point
-                            self.observe_shutdown_door();
-                            // the batch pump's stop door rides the
-                            // same cadence: the raise parks the
-                            // transfer Preempted and ends the ride,
-                            // the stop bound one quanta
-                            if self.cargo_door_fired() {
-                                return Ok(self.park_preempted(&active, pc));
-                            }
-                        }
-                        if self.cancel_requested() {
-                            if self.teardown_drive {
-                                return Err((
-                                    Trap::ReentrancyRefused {
-                                        door: ReentrancyDoor::TeardownCancel,
-                                    },
-                                    pc,
-                                ));
-                            }
-                            match self.cancel_current() {
-                                Some((a, at)) => {
-                                    active = a;
-                                    pc = at;
-                                    continue 'transfer;
-                                },
-                                None => {
-                                    return Ok(DriveOutcome::Died(FrameAnswer::one(Value::Tag(
-                                        PLATFORM_CANCELLED,
-                                    ))))
-                                },
-                            }
-                        }
+                        quanta_doors!(true, self.cancel_requested());
                     };
                 }
                 macro_rules! stack_state {

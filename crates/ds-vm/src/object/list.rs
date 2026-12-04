@@ -550,3 +550,33 @@ impl Objects {
         Ok(self.list_parts(obj)?.1)
     }
 }
+
+/// A list's payload: the element words inline plus the per-list element
+/// stride — how many consecutive words one element spans. The stride is
+/// a per-list constant taken from `list[t]`'s compile-time shape: the
+/// first append onto an empty list fixes it, later appends must repeat
+/// it, and every reader (len, the checked read) divides or slices by it.
+/// An empty list carries stride 0 (the invariant: stride 0 iff empty),
+/// so an empty list is stride-polymorphic until its first element.
+#[derive(Debug)]
+pub(super) struct ListData {
+    pub(super) elems: Vec<Value>,
+    pub(super) stride: usize,
+    /// Whether `elems` holds at least one `Ref` word: the fact a copy or a
+    /// death reads instead of re-deriving it per word. Only ever set — a
+    /// birth that scans, a copy that inherits it from its source, a store
+    /// that ORs the incoming span in — so a wrong `false` is impossible:
+    /// removals and takes leave it standing, over-reporting at worst.
+    pub(super) holds_ref: bool,
+    /// The deinit-carrying elements' hook facts, one row per element in
+    /// element order, in lockstep with the element count (`None` where no
+    /// fact rides; rows exist only from the first fact-carrying store,
+    /// padded back to the element count at that store). Empty for lists
+    /// whose elements never carried a claim — the scalar hot path pays
+    /// nothing. The fact is code identity beside the edge counts: no
+    /// count, no ledger row, no stride word. It fires at whichever door
+    /// ends the element's life in a loss — the removal doors, the replaced
+    /// store, the list's own death cascade — and a claim-carrying list
+    /// refuses every deep-copy door (one row, one fire, one owner).
+    pub(super) hooks: Vec<Option<ChanHook>>,
+}
