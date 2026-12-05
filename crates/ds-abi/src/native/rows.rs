@@ -31,6 +31,15 @@ pub const NATIVES: &[Native] = &[
         variadic: false,
         shape: NativeShape::Total(SlotType::Ref),
     },
+    Native {
+        name: "str_show",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_STR_SHOW,
+        params: &[SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::Ref),
+    },
     // the ok/none span re-spans into the call's own `string | none` union, the payload the
     // in-range slice's Ref (an out-of-range request answers the none member)
     Native {
@@ -1617,5 +1626,66 @@ pub const NATIVES: &[Native] = &[
         params: &[SlotType::Ref, SlotType::Ref],
         variadic: false,
         shape: NativeShape::Total(SlotType::Bool),
+    },
+    // The construction push's static door: an installed-only row the name lookup never
+    // resolves, so no declared extern can reach the no-count answer — the list literal's
+    // construction push synthesizes the pool FuncRef against its reserved index alone.
+    Native {
+        name: "list_push_unique",
+        routing: NativeRouting::Installed,
+        module: NativeModule::Builtin,
+        index: BUILTIN_LIST_PUSH_UNIQUE,
+        params: &[SlotType::Ref, SlotType::Raw],
+        variadic: true,
+        shape: NativeShape::Total(SlotType::Ref),
+    },
+    // The additive string face: both operands borrow, so the byte-prefix facts compare without a
+    // copy; the empty operand answers true on either side.
+    Native {
+        name: "str_starts_with",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_STR_STARTS_WITH,
+        params: &[SlotType::Ref, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::Bool),
+    },
+    Native {
+        name: "str_ends_with",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_STR_ENDS_WITH,
+        params: &[SlotType::Ref, SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::Bool),
+    },
+    Native {
+        name: "str_byte_len",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_STR_BYTE_LEN,
+        params: &[SlotType::Ref],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::I64),
+    },
+    Native {
+        name: "char_utf8_len",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_CHAR_UTF8_LEN,
+        params: &[SlotType::I64],
+        variadic: false,
+        shape: NativeShape::Total(SlotType::I64),
+    },
+    // The for-walk's one step: the char word and the next byte offset, no discriminant (the loop
+    // checks the frozen byte length at its head, so the step always stands inside the text).
+    Native {
+        name: "str_char_step",
+        routing: NativeRouting::Lowered,
+        module: NativeModule::Builtin,
+        index: BUILTIN_STR_CHAR_STEP,
+        params: &[SlotType::Ref, SlotType::I64],
+        variadic: false,
+        shape: NativeShape::TaglessTotal,
     },
 ];

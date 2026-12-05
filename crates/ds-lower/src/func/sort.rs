@@ -56,7 +56,7 @@ impl FnLower<'_, '_, '_> {
                 "the checker recorded no ord answer for the element type; report the construct",
             ));
         };
-        let &[(_, bound, served, solved)] = record.as_slice() else {
+        let &[(_, bound, ref served, solved)] = record.as_slice() else {
             return Err(mismatch("a sort call's bound record"));
         };
         let Some(ord) = self.universe().trait_by_name("ord") else {
@@ -66,8 +66,21 @@ impl FnLower<'_, '_, '_> {
             return Err(mismatch("a sort call's ord bound"));
         }
         let instance = match served {
-            Some(instance) => instance,
-            None => self.seam_instance_or_refuse(solved, span, "a sort call")?,
+            ds_check::instance_solve::BoundAnswer::One(instance) => *instance,
+            ds_check::instance_solve::BoundAnswer::Frame => {
+                self.seam_instance_or_refuse(solved, span, "a sort call")?
+            },
+            // the member-keyed cover answers no one compare body; the
+            // sort seam stages one callable word, so a covered union
+            // element refuses here rather than sorting wrongly
+            ds_check::instance_solve::BoundAnswer::Members(_) => {
+                return Err(LowerError::unsupported(
+                    span,
+                    "a sort call over a member-keyed element bound",
+                    "the element's ord instances cover member-wise from distinct written heads, \
+                     and the sort seam stages one compare word; report the construct",
+                ));
+            },
         };
         self.sort_stage(xs, instance, ty, span)
     }
@@ -97,20 +110,32 @@ impl FnLower<'_, '_, '_> {
                 "the checker recorded no ord answer for the element type; report the construct",
             ));
         };
-        let Some(&(_, _, served)) = record.iter().find(|(_, bound, _)| *bound == ord) else {
+        let Some((_, _, served)) = record.iter().find(|(_, bound, _)| *bound == ord) else {
             return Err(mismatch("a sort call's bound record"));
         };
-        let instance = if let Some(instance) = served {
-            instance
-        } else {
-            // the bound row carries the bound variable's atom; the
-            // receiver's lens-read type peels the same element the
-            // plan's key substituted
-            let recv_ty = self.val(recv.span())?.ty;
-            let Some(element) = self.shapes.list_element(recv_ty) else {
-                return Err(mismatch("a sort receiver's element type"));
-            };
-            self.seam_instance_or_refuse(element, span, "a sort call")?
+        let instance = match served {
+            ds_check::instance_solve::BoundAnswer::One(instance) => *instance,
+            ds_check::instance_solve::BoundAnswer::Frame => {
+                // the bound row carries the bound variable's atom; the
+                // receiver's lens-read type peels the same element the
+                // plan's key substituted
+                let recv_ty = self.val(recv.span())?.ty;
+                let Some(element) = self.shapes.list_element(recv_ty) else {
+                    return Err(mismatch("a sort receiver's element type"));
+                };
+                self.seam_instance_or_refuse(element, span, "a sort call")?
+            },
+            // the member-keyed cover answers no one compare body: the
+            // sort seam's one callable word refuses it, exactly like the
+            // free spelling
+            ds_check::instance_solve::BoundAnswer::Members(_) => {
+                return Err(LowerError::unsupported(
+                    span,
+                    "a sort call over a member-keyed element bound",
+                    "the element's ord instances cover member-wise from distinct written heads, \
+                     and the sort seam stages one compare word; report the construct",
+                ));
+            },
         };
         self.sort_stage(recv, instance, ty, span)
     }
@@ -144,7 +169,7 @@ impl FnLower<'_, '_, '_> {
                 "the checker recorded no ord answer for the operand type; report the construct",
             ));
         };
-        let &[(_, bound, served, solved)] = record.as_slice() else {
+        let &[(_, bound, ref served, solved)] = record.as_slice() else {
             return Err(mismatch("an ord-routed pick's bound record"));
         };
         let Some(ord) = self.universe().trait_by_name("ord") else {
@@ -154,8 +179,21 @@ impl FnLower<'_, '_, '_> {
             return Err(mismatch("an ord-routed pick's ord bound"));
         }
         let instance = match served {
-            Some(instance) => instance,
-            None => self.seam_instance_or_refuse(solved, span, "an ord-routed pick")?,
+            ds_check::instance_solve::BoundAnswer::One(instance) => *instance,
+            ds_check::instance_solve::BoundAnswer::Frame => {
+                self.seam_instance_or_refuse(solved, span, "an ord-routed pick")?
+            },
+            // the member-keyed cover answers no one compare body; the
+            // pick seam stages one primitive or comparator word, so a
+            // covered union element refuses here
+            ds_check::instance_solve::BoundAnswer::Members(_) => {
+                return Err(LowerError::unsupported(
+                    span,
+                    "an ord-routed pick over a member-keyed element bound",
+                    "the element's ord instances cover member-wise from distinct written heads, \
+                     and the pick seam stages one compare word; report the construct",
+                ));
+            },
         };
         self.ord_pick_stage(kind, a, b, instance, ty, span)
     }

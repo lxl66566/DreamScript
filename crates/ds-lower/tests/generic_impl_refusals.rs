@@ -12,9 +12,10 @@
 //! words (the member parameter over the impl's variable lands in every
 //! mode).
 //! A receiver unioning the
-//! variable (or concrete members) across match branches refuses earlier,
-//! at checking, through the surface's uniform coherence rule — no single
-//! instance serves a union — while the just-inside shapes (the
+//! variable across match branches refuses earlier, at checking, through
+//! the surface's uniform coherence rule — no single instance serves a
+//! union — while a concrete-members join records its member-keyed table
+//! and keeps the lowering tier's one-word belt; the just-inside shapes (the
 //! same-variable join, the concrete checked read inside the body, a mut
 //! parameter over the impl head's application) land and run. The
 //! transitive shapes the evidence-chain objects lift (a chain of any
@@ -319,12 +320,14 @@ fn a_receiver_unioning_the_variable_across_branches_refuses_at_checking() {
     );
 }
 
-/// The same rule at a concrete site: a match joining two concrete
-/// members refuses identically, so the union-receiver refusal is the
-/// surface's uniform coherence rule, not a generic-body quirk.
+/// The same rule at a concrete site, one tier down: the checker records
+/// the member-keyed table (each member has its own impl item) and the
+/// lowering keeps the one-word belt — `int | string` spans the tag word
+/// plus a payload word, so the dispatch's single receiver word cannot
+/// carry it. The guard is the runtime seats' own, not a coherence rule.
 #[test]
-fn a_union_of_concrete_members_refuses_the_same_way() {
-    checker_refuses_with(
+fn a_union_of_concrete_members_keeps_the_belt_floor() {
+    refuses_with(
         concat!(
             "tag int\n",
             "tag string\n",
@@ -348,7 +351,7 @@ fn a_union_of_concrete_members_refuses_the_same_way() {
             "  0\n",
             "}\n",
         ),
-        "no instance of `shows` for",
+        "spans more than one word",
     );
 }
 

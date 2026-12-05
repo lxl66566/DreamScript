@@ -85,14 +85,21 @@ impl TailChain {
     ///
     /// Recording is per-fiber and off by default; when enabled, the VM
     /// appends one [`ElisionRecord`] per elision to the frame's side chain.
-    /// Frames elided while recording was off are not recoverable — a
-    /// debugger renders `elided - records.len()` additional unnamed elided
+    /// Frames elided while recording was off are not recoverable: a debugger
+    /// renders `elided - <frames answered here>` additional unnamed elided
     /// frames, and the count alone (no records at all) is always available.
+    ///
+    /// A side chain holding more records than the counter names is refused
+    /// whole: this answers no frames for the frame rather than guessing which
+    /// end its surplus sits at, so the caller's remainder never goes negative
+    /// and the count alone stays usable. The refusal is profile-independent,
+    /// so the release door a gate never exercises answers what debug does.
     pub fn materialize<'a>(
         &self,
         records: &'a [ElisionRecord],
     ) -> impl Iterator<Item = (FuncId, CodePc)> + 'a {
-        debug_assert!(u64::from(self.elided) >= records.len() as u64);
+        let records: &[ElisionRecord] =
+            if records.len() as u64 > u64::from(self.elided) { &[] } else { records };
         records.iter().map(|r| (r.caller, r.call_pc))
     }
 }
@@ -194,35 +201,66 @@ mod tests {
         assert_eq!(m.frame_size, widest.frame_size());
     }
 
-    #[test]
-    fn materialize_replays_recorded_frames_oldest_first() {
-        let (f0, f1, f2) = (FuncId(0), FuncId(1), FuncId(2));
-        let records = [
+    /// Three recorded elisions: functions 0..2 at distinct call sites.
+    fn three_records() -> [ElisionRecord; 3] {
+        [
             ElisionRecord {
-                caller: f0,
+                caller: FuncId(0),
                 call_pc: CodePc(3),
             },
             ElisionRecord {
-                caller: f1,
+                caller: FuncId(1),
                 call_pc: CodePc(4),
             },
             ElisionRecord {
-                caller: f2,
+                caller: FuncId(2),
                 call_pc: CodePc(5),
             },
-        ];
+        ]
+    }
+
+    #[test]
+    fn materialize_replays_recorded_frames_oldest_first() {
+        let records = three_records();
         let mut tail = TailChain::default();
         for _ in &records {
             tail.record_tail_call();
         }
         let frames: Vec<_> = tail.materialize(&records).collect();
         assert_eq!(frames, vec![
-            (f0, CodePc(3)),
-            (f1, CodePc(4)),
-            (f2, CodePc(5))
+            (FuncId(0), CodePc(3)),
+            (FuncId(1), CodePc(4)),
+            (FuncId(2), CodePc(5))
         ]);
-        // frames elided before recording was enabled stay unrecorded
+        // frames elided before recording was enabled stay unrecorded:
+        // the remainder reports them unnamed
         let older = TailChain { elided: 5 };
-        assert_eq!(older.materialize(&records).count(), 3);
+        let named = u32::try_from(older.materialize(&records).count()).expect("three frames");
+        assert_eq!(named, 3);
+        assert_eq!(older.elided - named, 2);
+    }
+
+    /// Every record at the exact boundary: a side chain holding exactly the
+    /// elided count names every frame and leaves no unnamed remainder.
+    #[test]
+    fn materialize_names_every_record_at_the_exact_boundary() {
+        let records = three_records();
+        let tail = TailChain {
+            elided: u32::try_from(records.len()).expect("three records"),
+        };
+        let named = u32::try_from(tail.materialize(&records).count()).expect("three frames");
+        assert_eq!(named, 3);
+        assert_eq!(tail.elided.checked_sub(named), Some(0));
+    }
+
+    /// Over-input names no frame: the frame refuses the whole side chain, so
+    /// the caller's remainder keeps the count alone instead of underflowing.
+    #[test]
+    fn materialize_refuses_more_records_than_the_counter_names() {
+        let records = three_records();
+        let tail = TailChain { elided: 2 };
+        let named = u32::try_from(tail.materialize(&records).count()).expect("three records");
+        assert_eq!(named, 0);
+        assert_eq!(tail.elided.checked_sub(named), Some(2));
     }
 }

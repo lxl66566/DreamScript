@@ -540,14 +540,21 @@ impl FnLower<'_, '_, '_> {
         else {
             return Err(mismatch("a for loop"));
         };
-        match peel_parens(iter) {
-            Expr::Range {
-                inclusive,
-                start,
-                end,
-                ..
-            } => self.for_range_value(pat, start, end, *inclusive, body, *span),
-            _ => self.for_list_value(pat, iter, body, *span),
+        if let Expr::Range {
+            inclusive,
+            start,
+            end,
+            ..
+        } = peel_parens(iter)
+        {
+            self.for_range_value(pat, start, end, *inclusive, body, *span)
+        } else {
+            let ty = self.val(iter.span())?.ty;
+            if self.shapes.builtin_instance(ty) == Some(BuiltinInstance::Str) {
+                self.for_string_value(pat, iter, body, *span)
+            } else {
+                self.for_list_value(pat, iter, body, *span)
+            }
         }
     }
 
@@ -864,6 +871,179 @@ impl FnLower<'_, '_, '_> {
         // an anonymous iterable (a literal, a call result) has no scope
         // of its own: its consumed count dies here, once per evaluation
         self.rc.drop_unnamed(&mut self.code, &[list_w.slot]);
+        self.loops.pop();
+        Ok(self.unit_value(span)?.place)
+    }
+
+    /// A `for c in s` over one string: the blessed walk yields one
+    /// `char` per code point over the stored UTF-8 bytes. The iterable
+    /// evaluates once and its byte length freezes at loop entry (one
+    /// O(1) length read), then a byte-offset induction word steps
+    /// through the text: `str_char_step` answers the char starting at
+    /// the offset and the offset just past its UTF-8 bytes, so no
+    /// char-indexed position read or boundary map is built. The offset
+    /// check runs before each step, so a hand-assembled tail never
+    /// reaches the native.
+    pub(super) fn for_string_value(
+        &mut self,
+        pat: &Pattern,
+        iter: &Expr,
+        body: &Expr,
+        span: Span,
+    ) -> Result<Place, LowerError> {
+        let iter_tp = self.value(iter)?;
+        let str_w = single(&self.word_addrs(&iter_tp.place, iter_tp.ty)?, iter.span())?;
+        if str_w.slot_ty != SlotType::Ref {
+            return Err(LowerError::unsupported(
+                span,
+                "a for over a non-string iterable",
+                "the string walk reads the iterable's one reference word",
+            ));
+        }
+        let step = crate::native::lookup("str_char_step")
+            .ok_or_else(|| mismatch("the string walk's step native"))?;
+        let entry = self.rc.save();
+        self.rc.loop_enter();
+        // the frozen byte length bounds the loop: a head read of the
+        // stored length is O(1), and no step ever runs past it
+        let byte_len = self.temp_word(SlotType::I64)?;
+        let len_native = crate::native::lookup("str_byte_len")
+            .ok_or_else(|| mismatch("the string walk's byte-length native"))?;
+        self.guard_staged_count(1)?;
+        self.overlay_site(&[SlotType::Ref], &[SlotType::I64]);
+        self.rc.native_open();
+        self.rc.native_reads([str_w.slot]);
+        self.emit(Op::Mov {
+            dst: Slot::overlay(0),
+            src: Slot::body(str_w.slot),
+        });
+        self.rc.staged_native(str_w.slot, false);
+        let len_callee = self.pool(self.funcref_const(Callee::Builtin(len_native)));
+        self.emit(Op::Call {
+            callee: len_callee,
+            nargs: 1,
+        });
+        self.rc.native_done(&mut self.code);
+        self.emit(Op::Mov {
+            dst: Slot::body(byte_len),
+            src: Slot::overlay(0),
+        });
+        let ind = self.temp_word(SlotType::I64)?;
+        let zero = self.pool(Constant::I64(0));
+        self.emit(Op::Kimm {
+            dst: Slot::body(ind),
+            kidx: zero,
+        });
+        let head = self.label();
+        let exit = self.label();
+        let back = self.label();
+        self.loops.push(LoopCtx {
+            exit,
+            cont: back,
+            body_depth: self.scopes.len(),
+        });
+        self.loop_spans.push(LoopSpan {
+            head: self.code.len(),
+            back: usize::MAX,
+        });
+        self.bind_label(head);
+        let bound = self.temp_word(SlotType::Bool)?;
+        self.emit(Op::Data {
+            op: DataOp::LtI64,
+            dst: Slot::body(bound),
+            lhs: Slot::body(ind),
+            rhs: Slot::body(byte_len),
+        });
+        self.emit(Op::JmpifNot {
+            cond: Slot::body(bound),
+            target: exit,
+        });
+        // one step: the char word and the next byte offset answer
+        // tag-less on the overlay, the string word staged as the
+        // native's transient borrow window
+        self.guard_staged_count(2)?;
+        self.overlay_site(&[SlotType::Ref, SlotType::I64], &[
+            SlotType::I64,
+            SlotType::I64,
+        ]);
+        self.rc.native_open();
+        self.rc.native_reads([str_w.slot]);
+        self.emit(Op::Mov {
+            dst: Slot::overlay(0),
+            src: Slot::body(str_w.slot),
+        });
+        self.rc.staged_native(str_w.slot, false);
+        self.emit(Op::Mov {
+            dst: Slot::overlay(1),
+            src: Slot::body(ind),
+        });
+        let callee = self.pool(self.funcref_const(Callee::Builtin(step)));
+        self.emit(Op::Call { callee, nargs: 2 });
+        self.rc.native_done(&mut self.code);
+        let char_word = self.temp_word(SlotType::I64)?;
+        self.emit(Op::Mov {
+            dst: Slot::body(char_word),
+            src: Slot::overlay(0),
+        });
+        let next = self.temp_word(SlotType::I64)?;
+        self.emit(Op::Mov {
+            dst: Slot::body(next),
+            src: Slot::overlay(1),
+        });
+        let char_place = Place {
+            base: char_word,
+            shape: PlaceShape::Word(SlotType::I64),
+        };
+        self.scope_push();
+        match pat {
+            Pattern::Binding {
+                span: bind_span,
+                name,
+            } => {
+                let declared = self
+                    .binder_fact(*bind_span)?
+                    .ok_or_else(|| self.missing_binder(*bind_span))?
+                    .ty;
+                self.binders.insert(*bind_span, char_place.clone());
+                self.rc_bind(*bind_span, &char_place, declared)?;
+                self.scope_insert(&name.name, *bind_span);
+            },
+            Pattern::Wildcard(_) => {},
+            _ => {
+                return Err(LowerError::unsupported(
+                    span,
+                    "a destructuring for pattern",
+                    "a string walk yields one scalar; a plain name or `_` binds it",
+                ))
+            },
+        }
+        match body {
+            Expr::Block(block) => {
+                for stmt in &block.stmts {
+                    self.stmt(stmt)?;
+                }
+            },
+            other => {
+                let tp = self.value(other)?;
+                let words = self.discard_words(&tp.place, tp.ty, other.span())?;
+                self.rc.discard(&mut self.code, &words);
+            },
+        }
+        self.scope_pop();
+        self.rc.loop_exit();
+        let body_end = self.rc.take();
+        self.rc.join(&[entry, body_end]);
+        self.bind_label(back);
+        self.emit(Op::Mov {
+            dst: Slot::body(ind),
+            src: Slot::body(next),
+        });
+        self.loop_back_edge();
+        self.emit(Op::Jmp { target: head });
+        self.bind_label(exit);
+        // an anonymous iterable (a literal, a call result) has no scope
+        // of its own: its consumed count dies here, once per evaluation
+        self.rc.drop_unnamed(&mut self.code, &[str_w.slot]);
         self.loops.pop();
         Ok(self.unit_value(span)?.place)
     }

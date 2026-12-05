@@ -106,6 +106,28 @@ fn a_struct_payloads_fields_read() {
     assert_eq!(run_main(source), Ok(FrameAnswer::one(Value::I64(41))));
 }
 
+/// A struct-pattern arm binds the applied case's payload fields through
+/// the same member dispatch the field-access arm reads: the arm heads
+/// the application-minted atom, and its puns bind the solved slots.
+#[test]
+fn a_struct_pattern_arm_binds_the_payload_fields() {
+    let source = concat!(
+        "tag other\n",
+        "enum outer[t] { spot { x: t, y: int }, off }\n",
+        "fn f(x: outer[int] | other) -> int {\n",
+        "  match x {\n",
+        "    spot { x, y } => x + y,\n",
+        "    off => 0,\n",
+        "    other => 0,\n",
+        "  }\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  f(spot(40, 1)) + f(off) + f(other)\n",
+        "}\n",
+    );
+    assert_eq!(run_main(source), Ok(FrameAnswer::one(Value::I64(41))));
+}
+
 /// A tuple payload reads whole out of the arm, and destructures at the
 /// caller.
 #[test]

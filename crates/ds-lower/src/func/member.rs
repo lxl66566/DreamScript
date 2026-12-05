@@ -180,14 +180,38 @@ pub(super) fn enter_member_site(
         call_span,
     );
     let replayed = ctx.replay;
-    let (generic, recv, site) = if let Some(tc) = copy_record
+    let trait_call = copy_record
         .and_then(|rec| rec.trait_call.clone())
         .or_else(|| {
             replayed
                 .and_then(|replay| replay.records.trait_calls.get(&call_span))
                 .cloned()
         })
-        .or_else(|| analyzed.checked.trait_calls.get(&call_span).cloned())
+        .or_else(|| analyzed.checked.trait_calls.get(&call_span).cloned());
+    // The member-keyed covered dispatch stages its keyed chain at the
+    // call site, and every chain entry names the member's ONE body, so
+    // those bodies plan here beside the site (a no-op for a monomorphic
+    // member, whose declared row already holds).
+    if let Some(tc) = &trait_call
+        && let Some(table) = &tc.member_table
+    {
+        let member = analyzed.package.method(tc.method).name.clone();
+        for instance in table {
+            let Some(&impl_site) = analyzed.decls.instance_impls.get(instance) else {
+                continue;
+            };
+            let Some(generic) = plan.generic_member(impl_site, &member) else {
+                continue;
+            };
+            let (index, planned) = plan.member_one_body(analyzed, &generic);
+            plan.note_one_body_seed(index, call_span);
+            if planned {
+                instance::walk_seeded_body(plan, found, index, call_span)?;
+            }
+        }
+        return Ok(());
+    }
+    let (generic, recv, site) = if let Some(tc) = trait_call
         && let Some(impl_site) = tc.impl_site
     {
         let member = analyzed.package.method(tc.method).name.clone();

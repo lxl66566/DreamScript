@@ -9,7 +9,6 @@
 //! slots — that callers read or widen into their own spans.
 
 use std::{
-    borrow::Cow,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -19,8 +18,8 @@ use ds_abi::{
 };
 use ds_check::{
     Analyzed, AtomKind, BinderFact, ConstFact, DefId, DotRes, Extraction, GenericCallBounds,
-    InherentCallBounds, InstanceId, MethodId, MethodOwner, PlaceStep, PlaceStore, Res, Resolutions,
-    StoreIndex, TraitCall, TraitId, Ty, TypeExpr, TypeId, Val,
+    IdTable, InherentCallBounds, InstanceId, MethodId, MethodOwner, PlaceStep, PlaceStore, Res,
+    Resolutions, StoreIndex, TraitCall, TraitId, Ty, TypeExpr, TypeId, Val,
 };
 use ds_diag::{FileId, Span};
 use ds_mod::{Constant, FuncRefKey};
@@ -512,8 +511,11 @@ pub(crate) enum ComptimeRun<'a> {
     /// The runtime module: the evaluator's recorded answers, keyed by
     /// each call's span.
     Runtime(&'a crate::ComptimeValues),
-    /// The comptime slice the evaluator compiles for its fenced run.
-    Slice,
+    /// The comptime slice the evaluator compiles for its fenced run. The
+    /// const facts are the values the evaluator already solved — local
+    /// plain literals and every earlier dependency level's sites — so a
+    /// read of one substitutes its fact instead of a runtime read.
+    Slice(&'a IdTable<DefId, ConstFact>),
 }
 
 /// A call target: a module-local function or a contract builtin.

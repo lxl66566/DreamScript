@@ -19,7 +19,7 @@ impl FnLower<'_, '_, '_> {
                 // planning skips those bodies, their call sites embedding
                 // the evaluator's answers), so a comptime parameter here
                 // is that split's own breach, never a source construct.
-                ParamMode::Comptime(_) if matches!(self.comptime, ComptimeRun::Slice) => {},
+                ParamMode::Comptime(_) if matches!(self.comptime, ComptimeRun::Slice(_)) => {},
                 ParamMode::Comptime(_) => {
                     return Err(LowerError::internal(
                         "a comptime parameter reached the runtime module's binder; the plan split \

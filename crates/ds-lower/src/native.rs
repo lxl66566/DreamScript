@@ -116,6 +116,10 @@ const AMBIENT_MEMBER_SEAMS: &[AmbientMemberSeam] = &[
     AmbientMemberSeam { target: "string", member: "contains", native: "str_contains", window: false, element_first: false },
     AmbientMemberSeam { target: "string", member: "index_of", native: "str_index_of", window: false, element_first: false },
     AmbientMemberSeam { target: "string", member: "replace", native: "str_replace", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "starts_with", native: "str_starts_with", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "ends_with", native: "str_ends_with", window: false, element_first: false },
+    AmbientMemberSeam { target: "string", member: "byte_len", native: "str_byte_len", window: false, element_first: false },
+    AmbientMemberSeam { target: "char", member: "utf8_len", native: "char_utf8_len", window: false, element_first: false },
     AmbientMemberSeam { target: "int", member: "hex", native: "int_hex", window: false, element_first: false },
     AmbientMemberSeam { target: "string", member: "pad_left", native: "str_pad_left", window: false, element_first: false },
     AmbientMemberSeam { target: "string", member: "pad_right", native: "str_pad_right", window: false, element_first: false },
@@ -126,6 +130,15 @@ const AMBIENT_MEMBER_SEAMS: &[AmbientMemberSeam] = &[
     AmbientMemberSeam { target: "string_view", member: "eq", native: "view_eq", window: false, element_first: false },
     AmbientMemberSeam { target: "string_view", member: "text", native: "view_text", window: false, element_first: false },
 ];
+
+/// The construction push's unique door: the installed-only row the name
+/// lookup never resolves, so no source spelling can reach the no-count
+/// answer — the list literal's construction push addresses its reserved
+/// index directly.
+pub(crate) fn unique_push_row() -> Option<&'static Native> {
+    ds_abi::native::rows(NativeModule::Builtin)
+        .find(|row| row.index == ds_abi::native::BUILTIN_LIST_PUSH_UNIQUE)
+}
 
 /// The routing row of one ambient collection member, with the
 /// staging marks its call's lowering reads.

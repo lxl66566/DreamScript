@@ -177,6 +177,14 @@ impl FnLower<'_, '_, '_> {
             ));
         };
         let member = self.analyzed.package.method(tc.method).name.clone();
+        // A member-keyed cover names no one impl item: the site bakes
+        // the checker's per-member table and lets the VM pick the serving
+        // body by the receiver's live tag. The check runs before the
+        // linked and impl-site tiers, both of which would otherwise read
+        // the representative row as a callee.
+        if tc.member_table.is_some() {
+            return Ok(TraitDispatch::Covered { call: tc });
+        }
         // a linked impl owns no impl item in this compile: the solved
         // instance's member links address the linked module directly,
         // the same transfer a linked free fn's call takes. An impl
@@ -185,7 +193,7 @@ impl FnLower<'_, '_, '_> {
         if let Some(link) = self.analyzed.decls.linked_impls.get(&tc.instance)
             && let Some(func) = link.member(&member)
         {
-            if matches!(self.comptime, ComptimeRun::Slice) {
+            if matches!(self.comptime, ComptimeRun::Slice(_)) {
                 return Err(Self::comptime_member_refusal(what));
             }
             return Ok(TraitDispatch::Foreign {
@@ -241,7 +249,7 @@ impl FnLower<'_, '_, '_> {
             && let Some(link) = self.analyzed.decls.linked_trait_defaults.get(&def)
             && let Some(func) = link.member(&member)
         {
-            if matches!(self.comptime, ComptimeRun::Slice) {
+            if matches!(self.comptime, ComptimeRun::Slice(_)) {
                 return Err(Self::comptime_member_refusal(what));
             }
             return Ok(TraitDispatch::Foreign {
@@ -339,7 +347,7 @@ impl FnLower<'_, '_, '_> {
         // names the dep position and the table index, the same transfer
         // a linked free fn's call takes
         if let Some(link) = self.analyzed.decls.linked_inherent.get(&method) {
-            if matches!(self.comptime, ComptimeRun::Slice) {
+            if matches!(self.comptime, ComptimeRun::Slice(_)) {
                 return Err(Self::comptime_member_refusal(what));
             }
             return Ok(TraitDispatch::InherentForeign {
@@ -549,6 +557,7 @@ impl FnLower<'_, '_, '_> {
         self.plan.chains.push(ds_mod::EvidenceChain {
             func,
             next: Vec::new(),
+            keyed: Vec::new(),
         });
         self.plan.chain_memo.insert(key, index);
         let pairs = self.plan.functions()[func as usize].evidence.clone();
@@ -803,7 +812,6 @@ impl FnLower<'_, '_, '_> {
         } = site;
         let trait_id = self.pair_trait_id(pair, what, span)?;
         let universe = self.universe();
-        let env = &self.analyzed.decls.instances;
         // the recorded bounds key by the declaration's own minted variable;
         // the written parameter name bridges the two mintings
         let entry = bounds.iter().find(|(var, bound, _)| {
@@ -834,53 +842,196 @@ impl FnLower<'_, '_, '_> {
                  bound",
             ));
         };
-        let Some(instance) = served else {
+        let Some(recv) = written_recv else {
+            return Err(LowerError::unsupported(
+                span,
+                what,
+                "the site's receiver type is missing; report the construct",
+            ));
+        };
+        match served {
             // the runtime form: this site's substitution is its own frame's
-            let Some(recv) = written_recv else {
+            ds_check::instance_solve::BoundAnswer::Frame => {
+                self.slot_evidence(recv, pair, what, span)
+            },
+            ds_check::instance_solve::BoundAnswer::One(instance) => {
+                let start =
+                    self.demand_start(pair, trait_id, recv, entered, inherent_site, span)?;
+                Ok(vec![EvidenceSrc::Const(self.chain_for(
+                    pair.method,
+                    *instance,
+                    Some(&start),
+                    what,
+                    span,
+                )?)])
+            },
+            ds_check::instance_solve::BoundAnswer::Members(table) => {
+                let members =
+                    self.demand_start(pair, trait_id, recv, entered, inherent_site, span)?;
+                // the belt floor first: the keyed word is sound only
+                // while the union's span is one Tag word, so a wider
+                // target refuses here exactly where a one-instance
+                // demand's chain would
+                self.guard_one_word_instantiation(&members, what, span)?;
+                let index = self.member_chain_for(pair.method, table, &members, what, span)?;
+                Ok(vec![EvidenceSrc::Const(index)])
+            },
+        }
+    }
+
+    /// The substituted target member set one demand's chain start reads:
+    /// the entered instance's own bound on the pair's variable,
+    /// substituted with the receiver this site entered the body with. The
+    /// member-keyed form reads the same set for its per-member pairing,
+    /// so the two answers cannot disagree about the members.
+    fn demand_start(
+        &self,
+        pair: &RuntimePair,
+        trait_id: TraitId,
+        recv: Ty,
+        entered: Option<InstanceId>,
+        inherent_site: Option<Span>,
+        span: Span,
+    ) -> Result<Vec<TypeId>, LowerError> {
+        let universe = self.universe();
+        let env = &self.analyzed.decls.instances;
+        let start = match (entered, inherent_site) {
+            (Some(entered), _) => {
+                Self::chain_start(universe, env, entered, recv, &pair.var, trait_id)
+            },
+            (None, Some(site)) => self
+                .analyzed
+                .decls
+                .inherent_impl_bounds
+                .get(&site)
+                .and_then(|record| {
+                    ds_check::instance_solve::inherent_evidence_step(
+                        universe,
+                        env,
+                        record.head,
+                        &record.conditions,
+                        universe.members(recv),
+                        Some(pair.var.as_str()),
+                        trait_id,
+                    )
+                })
+                .map(|(target, _)| target),
+            (None, None) => None,
+        };
+        start.ok_or_else(|| {
+            LowerError::unsupported(
+                span,
+                "a demand's substituted target",
+                "the site's receiver names no substituted type for the pair's variable; report \
+                 the construct",
+            )
+        })
+    }
+
+    /// The member-keyed chain table one covered-union demand stages: per
+    /// member, the serving instance's own chain (the same baked route a
+    /// one-instance demand stages), keyed by the member atom's
+    /// module-wide tag id — the runtime dispatch reads the receiver's
+    /// live tag word and continues at the picked entry's chain. The
+    /// caller guards the one-word boundary first, so every member's
+    /// receiver is the one Tag word the entering site staged.
+    fn member_chain_for(
+        &mut self,
+        method: MethodId,
+        table: &[InstanceId],
+        members: &[TypeId],
+        what: &'static str,
+        span: Span,
+    ) -> Result<u32, LowerError> {
+        if table.len() != members.len() {
+            return Err(LowerError::unsupported(
+                span,
+                what,
+                "the member-keyed bound answer names a different member count than the \
+                 substituted target; report the construct",
+            ));
+        }
+        let mut keyed = Vec::with_capacity(members.len());
+        for (instance, member) in table.iter().zip(members.iter()) {
+            let chain = self.chain_for(method, *instance, Some(&[*member]), what, span)?;
+            let tag = self.shapes.tag_id(*member)?;
+            keyed.push((tag, chain));
+        }
+        let index = u32::try_from(self.plan.chains.len()).expect("chain table fits u32");
+        self.plan.chains.push(ds_mod::EvidenceChain {
+            func: 0,
+            next: Vec::new(),
+            keyed,
+        });
+        Ok(index)
+    }
+
+    /// The sentinel callee of one member-keyed covered dispatch at a
+    /// static site: the checker's per-member table baked into a keyed
+    /// chain object after the one-word boundary guard, with the chain
+    /// index stored in a caller word the VM dispatch reads. The receiver
+    /// the dispatch keys on is the call's first staged argument, so the
+    /// site itself stages no evidence word past the chain's riders.
+    pub(in crate::func) fn covered_dispatch_target(
+        &mut self,
+        call: &TraitCall,
+        span: Span,
+    ) -> Result<Callee, LowerError> {
+        let members = self.members(call.recv).to_vec();
+        self.guard_one_word_instantiation(&members, "a member-keyed union dispatch", span)?;
+        let Some(table) = call.member_table.as_deref() else {
+            return Err(LowerError::internal(
+                "the covered dispatch carries no member table; the record and the resolver \
+                 disagree",
+            ));
+        };
+        let chain = self.member_chain_for(
+            call.method,
+            table,
+            &members,
+            "a member-keyed union dispatch",
+            span,
+        )?;
+        let word = self.temp_word(SlotType::I64)?;
+        let kidx = self.pool(Constant::I64(i64::from(chain)));
+        self.emit(Op::Kimm {
+            dst: Slot::body(word),
+            kidx,
+        });
+        Ok(Callee::Evidence(word))
+    }
+
+    /// A member-keyed cover's staged parameter types: the checker's
+    /// per-row record, whose rows must agree on every parameter's word
+    /// layout — one static argument set feeds whichever row serves the
+    /// value at runtime, so no single staged span covers two rows that
+    /// disagree. The representative row's types drive the site's union
+    /// re-span.
+    pub(in crate::func) fn covered_member_params(
+        &mut self,
+        span: Span,
+    ) -> Result<Option<Vec<Ty>>, LowerError> {
+        let Some(rows) = self.member_call_param_rows(span)? else {
+            return Ok(None);
+        };
+        let Some((representative, further)) = rows.split_first() else {
+            return Ok(None);
+        };
+        for row in further {
+            for (agreed, staged) in representative.iter().zip(row.iter()) {
+                if self.shapes.words(*agreed)? == self.shapes.words(*staged)? {
+                    continue;
+                }
                 return Err(LowerError::unsupported(
                     span,
-                    what,
-                    "the site's receiver type is missing; report the construct",
+                    "a member-keyed dispatch's argument",
+                    "one static argument feeds whichever covering row serves the value at \
+                     runtime, so every row stages the parameter into the same words; the rows \
+                     disagree, and no single staged span satisfies both",
                 ));
-            };
-            return self.slot_evidence(recv, pair, what, span);
-        };
-        let instance = *instance;
-        // the chain start: the entered instance's own bound on this
-        // pair's variable, substituted with the receiver this site
-        // entered the body with
-        let start = match (entered, inherent_site) {
-            (Some(entered), _) => recv.and_then(|recv| {
-                Self::chain_start(universe, env, entered, recv, &pair.var, trait_id)
-            }),
-            (None, Some(site)) => recv.and_then(|recv| {
-                self.analyzed
-                    .decls
-                    .inherent_impl_bounds
-                    .get(&site)
-                    .and_then(|record| {
-                        ds_check::instance_solve::inherent_evidence_step(
-                            universe,
-                            env,
-                            record.head,
-                            &record.conditions,
-                            universe.members(recv),
-                            Some(pair.var.as_str()),
-                            trait_id,
-                        )
-                    })
-                    .map(|(target, _)| target)
-            }),
-            (None, None) => None,
+            }
         }
-        .map(Cow::Owned);
-        Ok(vec![EvidenceSrc::Const(self.chain_for(
-            pair.method,
-            instance,
-            start.as_deref(),
-            what,
-            span,
-        )?)])
+        Ok(Some(representative.clone()))
     }
 
     /// The staged evidence words a call into a generic impl member's
@@ -943,27 +1094,48 @@ impl FnLower<'_, '_, '_> {
                 "the call site recorded no bound answer for the parameter; report the construct",
             ));
         };
-        let Some(instance) = served else {
-            return self.slot_evidence(*solved, pair, what, span);
-        };
-        let instance = *instance;
-        // the chain start is the solved type itself under this frame's
-        // substitution (a concrete site's solved type names nothing to
-        // substitute): the demand's variable takes it at this site, and
-        // the first tail chain serves the body the serving instance's
-        // own head re-substitutes it into
-        let solved = self
-            .shapes
-            .subst(*solved)
-            .map_err(|err| err.respanned(span))?;
-        let start = Some(Cow::Borrowed(self.members(solved)));
-        Ok(vec![EvidenceSrc::Const(self.chain_for(
-            pair.method,
-            instance,
-            start.as_deref(),
-            what,
-            span,
-        )?)])
+        match served {
+            // the runtime form: this site's substitution is its own
+            // frame's, and the demand keys by the WRITTEN variable the
+            // record names — never the lens-substituted type, which
+            // would erase the variable an instantiated body still keys
+            // by
+            ds_check::instance_solve::BoundAnswer::Frame => {
+                self.slot_evidence(*solved, pair, what, span)
+            },
+            // the chain start is the solved type itself under this frame's
+            // substitution (a concrete site's solved type names nothing to
+            // substitute): the demand's variable takes it at this site, and
+            // the first tail chain serves the body the serving instance's
+            // own head re-substitutes it into
+            ds_check::instance_solve::BoundAnswer::One(instance) => {
+                let solved = self
+                    .shapes
+                    .subst(*solved)
+                    .map_err(|err| err.respanned(span))?;
+                let start = self.members(solved).to_vec();
+                Ok(vec![EvidenceSrc::Const(self.chain_for(
+                    pair.method,
+                    *instance,
+                    Some(&start),
+                    what,
+                    span,
+                )?)])
+            },
+            ds_check::instance_solve::BoundAnswer::Members(table) => {
+                let solved = self
+                    .shapes
+                    .subst(*solved)
+                    .map_err(|err| err.respanned(span))?;
+                let members = self.members(solved).to_vec();
+                // the belt floor first, exactly like the instance form's
+                // staging: the keyed word covers the one-Tag-word tier
+                // alone
+                self.guard_one_word_instantiation(&members, what, span)?;
+                let index = self.member_chain_for(pair.method, table, &members, what, span)?;
+                Ok(vec![EvidenceSrc::Const(index)])
+            },
+        }
     }
 
     /// The one-hop chain-start substitution: the instance's declared
@@ -1111,7 +1283,7 @@ impl FnLower<'_, '_, '_> {
         // into the package's runtime half refuses here, naming the seam —
         // a linked package's body included, the slice planning nothing
         // outside its own module
-        if matches!(self.comptime, ComptimeRun::Slice) {
+        if matches!(self.comptime, ComptimeRun::Slice(_)) {
             return Err(LowerError::unsupported(
                 span,
                 "a call from a comptime function",

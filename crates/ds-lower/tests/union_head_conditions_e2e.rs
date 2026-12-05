@@ -213,9 +213,11 @@ fn the_conditioned_branch_stages_its_list_member_and_runs_the_body() {
     let [(_, _, served)] = site.bounds.as_slice() else {
         panic!("the branch's own bound is recorded under its substitution");
     };
-    let served = served.expect("the string instance serves the element");
+    let ds_check::instance_solve::BoundAnswer::One(served) = served else {
+        panic!("the string instance serves the element: {served:?}");
+    };
     assert_eq!(
-        universe.render(analyzed.decls.instances.head(served).unwrap()),
+        universe.render(analyzed.decls.instances.head(*served).unwrap()),
         "string",
         "the staged evidence is the element's showable instance"
     );
@@ -367,9 +369,11 @@ fn string_element_tuple_sites_stage_their_counts_and_drain() {
     let [(_, _, served)] = site.bounds.as_slice() else {
         panic!("the tuple branch's own bound is recorded under its substitution");
     };
-    let served = served.expect("the string instance serves the element");
+    let ds_check::instance_solve::BoundAnswer::One(served) = served else {
+        panic!("the string instance serves the element: {served:?}");
+    };
     assert_eq!(
-        universe.render(analyzed.decls.instances.head(served).unwrap()),
+        universe.render(analyzed.decls.instances.head(*served).unwrap()),
         "string",
         "the staged evidence is the element's showable instance"
     );

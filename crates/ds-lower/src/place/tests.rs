@@ -313,6 +313,46 @@ fn a_hand_off_fires_the_covering_claim_and_decs_the_rest() {
     );
 }
 
+/// A fire on an entry missing its band (or its hook) fires nothing
+/// and restores the entry whole: a claim always registers its band
+/// beside its hook, so a half-registered entry is no claim, and the
+/// fire must not strand a half-taken entry the exit still walks.
+#[test]
+fn a_fire_on_a_half_registered_claim_restores_the_entry() {
+    let mut rc = placement();
+    let mut code = Vec::new();
+    rc.owned.insert(5, Owned {
+        hook: Some(hook(42, 1, &[0])),
+        band: None,
+        band_live: true,
+        count: false,
+        pinned: true,
+        depth: 0,
+    });
+    rc.fire_claim(&mut code, 5, &[]);
+    assert!(code.is_empty(), "no hook stages without the band");
+    assert!(rc.has_claim(5), "the hook restores");
+    let owned = rc.owned.get(&5).expect("the entry stays");
+    assert!(owned.hook.is_some() && owned.band.is_none());
+    assert!(owned.band_live && owned.pinned, "the entry keeps its shape");
+    // the symmetric half: a band without a hook restores too
+    let mut rc = placement();
+    let mut code = Vec::new();
+    rc.owned.insert(6, Owned {
+        hook: None,
+        band: Some(7),
+        band_live: false,
+        count: true,
+        pinned: false,
+        depth: 0,
+    });
+    rc.fire_claim(&mut code, 6, &[]);
+    assert!(code.is_empty(), "no hook stages without the hook");
+    let owned = rc.owned.get(&6).expect("the entry stays");
+    assert!(owned.hook.is_none() && owned.band == Some(7));
+    assert!(!owned.band_live && owned.count, "the entry keeps its shape");
+}
+
 /// The establishment band's lifecycle: one band word per site, set
 /// once at registration (a re-registration at the binder writes
 /// nothing), spent by a consuming staging, and a plain word's claim

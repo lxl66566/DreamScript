@@ -60,7 +60,7 @@ fn the_rounds_rows_answer_and_the_heap_drains() {
     );
     assert_eq!(
         vm.captured_output(),
-        b"sqrt 2 floor 2 ceil 3 round 3 trunc 2\n",
+        b"sqrt 2.0 floor 2.0 ceil 3.0 round 3.0 trunc 2.0\n",
         "the interpolated float conversions of the family's answers"
     );
     assert!(

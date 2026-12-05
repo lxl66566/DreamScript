@@ -395,6 +395,12 @@ impl FnLower<'_, '_, '_> {
                     .members
                     .get(method)
                     .map(|sig| sig.params.iter().map(|param| param.mode).collect()),
+                Some(TraitDispatch::Covered { call }) => self
+                    .analyzed
+                    .decls
+                    .members
+                    .get(&call.method)
+                    .map(|sig| sig.params.iter().map(|param| param.mode).collect()),
                 Some(TraitDispatch::Foreign {
                     call: TraitCall { method, .. },
                     ..

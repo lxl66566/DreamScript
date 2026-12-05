@@ -141,6 +141,20 @@ impl FnLower<'_, '_, '_> {
                     })
                     .collect())
             },
+            // a one-tag-word union (every member payload-free) over a
+            // tag-classified word place: the word is the union's whole
+            // span, the tag carrying the live member — the container
+            // element tier's binder and a member body's own receiver
+            // both read this shape
+            (Shape::Union(u), PlaceShape::Word(classified))
+                if u.words.as_slice() == [SlotType::Tag] =>
+            {
+                Ok(vec![WordAddr {
+                    name: None,
+                    slot: place.base,
+                    slot_ty: *classified,
+                }])
+            },
             _ => Err(mismatch("this value's representation")),
         }
     }

@@ -341,7 +341,7 @@ impl PairWalk<'_> {
             };
             let solved = match &id {
                 BodyId::Free(_) => {
-                    let Some((_, _, served, solved)) = free_record().and_then(|record| {
+                    let Some((served, solved)) = free_record().and_then(|record| {
                         record
                             .iter()
                             .find(|(var, bound, ..)| {
@@ -349,17 +349,17 @@ impl PairWalk<'_> {
                                     == Some(pair.var.as_str())
                                     && *bound == trait_id
                             })
-                            .copied()
+                            .map(|row| (row.2.clone(), row.3))
                     }) else {
                         continue;
                     };
-                    if served.is_some() {
+                    if !matches!(served, ds_check::instance_solve::BoundAnswer::Frame) {
                         continue;
                     }
                     solved
                 },
                 BodyId::Member { .. } => {
-                    let Some((_, _, served)) = member_record().and_then(|record| {
+                    let Some(()) = member_record().and_then(|record| {
                         record
                             .iter()
                             .find(|(var, bound, _)| {
@@ -367,13 +367,10 @@ impl PairWalk<'_> {
                                     == Some(pair.var.as_str())
                                     && *bound == trait_id
                             })
-                            .copied()
+                            .map(|_| ())
                     }) else {
                         continue;
                     };
-                    if served.is_some() {
-                        continue;
-                    }
                     let Some(recv) = recv else {
                         continue;
                     };

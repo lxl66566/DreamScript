@@ -98,6 +98,11 @@ pub const BUILTIN_STR_INT: u32 = 2;
 pub const BUILTIN_STR_FLOAT: u32 = 3;
 /// `str_bool(x: bool) -> string`.
 pub const BUILTIN_STR_BOOL: u32 = 4;
+/// `str_show(s: string) -> string` — the string's quoted, escaped text
+/// face: Rust's Debug spelling, so the specials and the control
+/// characters read back as their escape words. The `show` trait's seat
+/// over the string; `str` and the interpolation keep the raw face.
+pub const BUILTIN_STR_SHOW: u32 = 5;
 /// The generic `len[t] (xs: t) -> int`; CALLG-addressed with one evidence word.
 pub const BUILTIN_LEN: u32 = 10;
 /// `substring(s: string, start, end: int) -> string | none`: the checked char-indexed slice, every
@@ -245,9 +250,10 @@ pub const BUILTIN_CHAR_HASH: u32 = 55;
 /// body, so the table row exists for the splice's pool reference and the dispatcher's interception.
 pub const BUILTIN_REPL_PARK: u32 = 56;
 /// `str_fixed(x: float, digits: int) -> string` — the fixed-point float formatter: exactly `digits`
-/// fraction digits, half-to-even rounding at the cut, `digits` riding 0..=767 (the widest exact f64
-/// fraction; a negative width clamps to 0, a wider one clamps to 767). NaN and the infinities
-/// answer `str_float`'s own spellings.
+/// fraction digits, half-to-even rounding at the cut, `digits` riding 0..=1074 (the smallest
+/// subnormal, `2^-1074`, expands to the 1074th fraction place, the widest any f64 reaches; a
+/// negative width clamps to 0, a wider one clamps to 1074). NaN and the infinities answer
+/// `str_float`'s own spellings.
 pub const BUILTIN_STR_FIXED: u32 = 57;
 /// `char_of(code: int) -> char | none` — the codepoint→char reader: the one native seam the @std
 /// json parser's `\u` decoding needs.
@@ -506,8 +512,30 @@ pub const BUILTIN_MAP_COUNT: u32 = 125;
 /// read. The `==`/`!=` chain over cell operands dispatches here — the equality decision's
 /// identity carve-out (a mutable cell compares by identity, never by its held value).
 pub const BUILTIN_CELL_EQ: u32 = 126;
+/// `list_push_unique(xs: list, x: value) -> list` — the construction append's static door: the
+/// receiver is the newborn list the constructing frame uniquely owns, so the append lands in
+/// place and the answer is the receiver's own word with no count move — the call site's own
+/// claim persisting. No ambient spelling declares it, so no source call resolves it by name;
+/// the list literal's construction push synthesizes the pool FuncRef.
+pub const BUILTIN_LIST_PUSH_UNIQUE: u32 = 127;
+/// `starts_with(haystack, prefix: string) -> bool` — the byte-prefix fact: whether the text
+/// opens with the prefix, the empty prefix always.
+pub const BUILTIN_STR_STARTS_WITH: u32 = 128;
+/// `ends_with(haystack, suffix: string) -> bool` — the byte-suffix fact: whether the text closes
+/// with the suffix, the empty suffix always.
+pub const BUILTIN_STR_ENDS_WITH: u32 = 129;
+/// `byte_len(s: string) -> int` — the stored byte count, O(1) off the object's length word (the
+/// char-count read's byte-tier twin).
+pub const BUILTIN_STR_BYTE_LEN: u32 = 130;
+/// `char_utf8_len(c: char) -> int` — the scalar's UTF-8 width in bytes, 1..4.
+pub const BUILTIN_CHAR_UTF8_LEN: u32 = 131;
+/// The string walk's one step: `str_char_step(s, offset: int) -> (char, int)` — the char starting
+/// at the byte offset and the offset just past it. The blessed for-walk's staging reads the
+/// stored UTF-8 bytes directly, never a char-indexed position; the offset an internal lowering
+/// fact, so no ambient declaration spells it.
+pub const BUILTIN_STR_CHAR_STEP: u32 = 132;
 /// The builtin table's length: one entry past the highest reserved index.
-pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_CELL_EQ + 1;
+pub const BUILTIN_TABLE_LEN: u32 = BUILTIN_STR_CHAR_STEP + 1;
 
 // The comptime reflection module's rows.
 

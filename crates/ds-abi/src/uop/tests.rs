@@ -1250,6 +1250,11 @@ fn effect_lists_report_expected_slots() {
     };
     assert_eq!(cs.reads().as_slice(), &[5]);
     assert!(cs.writes().is_empty());
+    // HALT answers the run result from its slot operand: the arm reads it
+    // like RET reads its word, and writes none
+    let halt = Halt { slot: 6 };
+    assert_eq!(halt.reads().as_slice(), &[6]);
+    assert!(halt.writes().is_empty());
 }
 
 #[test]

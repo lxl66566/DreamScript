@@ -111,9 +111,10 @@ impl FnLower<'_, '_, '_> {
     /// Registers a borrowing binder (a parameter, a handler's member
     /// alias, a pattern field): its Ref words only. A borrow never owns
     /// the value's deinit — the owning frame's drop site fires the
-    /// hook — so the base word joins the borrowed set and a later
-    /// binder aliasing it (a const alias, a match binder) never
-    /// re-establishes one.
+    /// hook — so the value's base word and every claim anchor its span
+    /// carries join the borrowed set, or a later binder aliasing one of
+    /// them (a const alias, a discard) re-establishes a claim beside
+    /// the owner's and fires the hook twice.
     pub(super) fn rc_bind_borrowed(
         &mut self,
         binder: Span,
@@ -121,6 +122,15 @@ impl FnLower<'_, '_, '_> {
         ty: Ty,
     ) -> Result<(), LowerError> {
         let words = self.count_words(base, ty)?;
+        // a word inside a claim this frame owns is that value's interior
+        // (a local union's member binder is also its claim's anchor), so
+        // it stays anchorable for a later store's re-registration
+        for claim in self.deinit_claims(ty, no_span())? {
+            let anchor = base + claim.offset;
+            if self.rc.claim_base_of(anchor).is_none() {
+                self.rc.borrowed_answer(anchor);
+            }
+        }
         self.rc.bound_borrowed(binder, base, &words);
         Ok(())
     }
@@ -163,10 +173,25 @@ impl FnLower<'_, '_, '_> {
     /// tuple atom's claims distribute over its elements at their
     /// positional word offsets, a struct's over its tuple-typed fields'
     /// elements; any other atom claims through the same site walk the
-    /// whole value uses. A two-slot scalar (the checked reference) lays
+    /// whole value uses. A generic enum application walks its case atoms
+    /// (or a single-case application's sole case shape) the same way, so
+    /// a payloaded case's claim anchors where the application's span
+    /// lays the case out. A two-slot scalar (the checked reference) lays
     /// out as a tuple shape without a tuple atom behind it, so it
     /// carries none.
     fn element_claims(&mut self, atom: TypeId, span: Span) -> Result<Vec<DeinitClaim>, LowerError> {
+        // a generic enum application's value is its case union (or the
+        // sole case's own shape): a payloaded case's claim anchors at
+        // the case's payload word the application's span lays out, so
+        // the walk follows the cases exactly as it follows a union's
+        // members.
+        if let Some(sole) = self.shapes.sole_case_atom(atom) {
+            return self.element_claims(sole, span);
+        }
+        if self.shapes.is_enum_application(atom) {
+            let cases = self.shapes.enum_case_atoms(atom)?;
+            return self.union_claims(&cases, 0, span);
+        }
         let shape = self.shapes.atom_shape(atom)?;
         match &*shape {
             Shape::Tuple(s) => {

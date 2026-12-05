@@ -162,6 +162,10 @@ impl<'a> FnLower<'a, '_, '_> {
         self.copy_record(span)?.member_params.clone()
     }
 
+    pub(super) fn copy_member_param_rows(&self, span: Span) -> Option<Vec<Vec<Ty>>> {
+        self.copy_record(span)?.member_param_rows.clone()
+    }
+
     pub(super) fn copy_member_clause(&self, span: Span) -> Option<Vec<Ty>> {
         self.copy_record(span)?.member_clause.clone()
     }
@@ -509,6 +513,35 @@ impl<'a> FnLower<'a, '_, '_> {
             .map(|ty| self.shapes.subst(*ty).map_err(|err| err.respanned(span)))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(params))
+    }
+
+    /// The covering rows' solved parameter types a member-keyed cover
+    /// site stages for, read through the lens, the representative row
+    /// first. A decoded bundle carries no member table (a linked body's
+    /// cover refuses before any row read), so the copy records and the
+    /// analyzed tables are the only sources.
+    pub(super) fn member_call_param_rows(
+        &self,
+        span: Span,
+    ) -> Result<Option<Vec<Vec<Ty>>>, LowerError> {
+        let Some(rows) = self.copy_member_param_rows(span).or_else(|| {
+            self.analyzed
+                .checked
+                .member_call_param_rows
+                .get(&span)
+                .cloned()
+        }) else {
+            return Ok(None);
+        };
+        let mut substituted = Vec::with_capacity(rows.len());
+        for row in rows {
+            let row = row
+                .iter()
+                .map(|ty| self.shapes.subst(*ty).map_err(|err| err.respanned(span)))
+                .collect::<Result<Vec<_>, _>>()?;
+            substituted.push(row);
+        }
+        Ok(Some(substituted))
     }
 
     /// The solved clause types one member call's own generic parameters

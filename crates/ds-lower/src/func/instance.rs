@@ -1387,58 +1387,93 @@ fn copy_bound_keys(
     for (_, at, generic, rec) in rows {
         if generic {
             let bounds = rec.generic_bounds.as_ref().expect("the row filter ran");
-            for &(var, bound, served, solved) in bounds {
+            for &(var, bound, ref served, solved) in bounds {
                 if Some(bound) == ord {
-                    if let Some(instance) = served {
-                        baked.push(instance.index());
-                    } else {
-                        let Some(ord) = ord else { continue };
-                        // the expansion's solved type is concrete; the
-                        // substitution is the identity over it, the
-                        // same resolve the site's own seam runs
-                        ord_seam_instance(found, subst, universe, ord, solved, at, &mut baked)?;
+                    match served {
+                        ds_check::instance_solve::BoundAnswer::One(instance) => {
+                            baked.push(instance.index());
+                        },
+                        ds_check::instance_solve::BoundAnswer::Members(table) => {
+                            for instance in table {
+                                baked.push(instance.index());
+                            }
+                        },
+                        ds_check::instance_solve::BoundAnswer::Frame => {
+                            let Some(ord) = ord else { continue };
+                            // the expansion's solved type is concrete; the
+                            // substitution is the identity over it, the
+                            // same resolve the site's own seam runs
+                            ord_seam_instance(found, subst, universe, ord, solved, at, &mut baked)?;
+                        },
                     }
-                } else if let Some(instance) = served
-                    && let Some(callee) = call_callee_at(tree, at)
-                    && let Some(def) = free_callee_def(
-                        found,
-                        &found.analyzed.resolutions[within.file.as_u32() as usize],
-                        None,
-                        callee,
-                        at,
-                    )
-                    && let Some(generic) = plan.generic_fn(def)
-                    && generic
-                        .pairs
-                        .iter()
-                        .any(|pair| pair_binds(found, pair, universe, var, bound))
-                {
-                    chains.push(ShapeKey::DispatchInstance(instance.index()));
+                } else {
+                    let servers: &[InstanceId] = match served {
+                        ds_check::instance_solve::BoundAnswer::One(instance) => {
+                            std::slice::from_ref(instance)
+                        },
+                        ds_check::instance_solve::BoundAnswer::Members(table) => table,
+                        ds_check::instance_solve::BoundAnswer::Frame => &[],
+                    };
+                    if let Some(callee) = call_callee_at(tree, at)
+                        && let Some(def) = free_callee_def(
+                            found,
+                            &found.analyzed.resolutions[within.file.as_u32() as usize],
+                            None,
+                            callee,
+                            at,
+                        )
+                        && let Some(generic) = plan.generic_fn(def)
+                        && generic
+                            .pairs
+                            .iter()
+                            .any(|pair| pair_binds(found, pair, universe, var, bound))
+                    {
+                        for instance in servers {
+                            chains.push(ShapeKey::DispatchInstance(instance.index()));
+                        }
+                    }
                 }
             }
         } else {
             let bounds = rec.inherent_bounds.as_ref().expect("the row filter ran");
-            for &(var, bound, served) in bounds {
+            for &(var, bound, ref served) in bounds {
                 if Some(bound) == ord {
-                    if let Some(instance) = served {
+                    let servers: &[InstanceId] = match served {
                         // a concrete expansion target resolves the
                         // instance the site's own seam bakes; an
                         // unserved row belongs to a body the walk
                         // refused already (an ambiguous or unserved
                         // concrete target fires at the check)
+                        ds_check::instance_solve::BoundAnswer::One(instance) => {
+                            std::slice::from_ref(instance)
+                        },
+                        ds_check::instance_solve::BoundAnswer::Members(table) => table,
+                        ds_check::instance_solve::BoundAnswer::Frame => &[],
+                    };
+                    for instance in servers {
                         baked.push(instance.index());
                     }
-                } else if let Some(instance) = served
-                    && let Some(&method) = rec.inherent_call.as_ref()
-                    && let Some(&impl_site) = found.analyzed.decls.inherent_impls.get(&method)
-                    && let Some(member) =
-                        plan.generic_member(impl_site, &found.analyzed.package.method(method).name)
-                    && member
-                        .pairs
-                        .iter()
-                        .any(|pair| pair_binds(found, pair, universe, var, bound))
-                {
-                    chains.push(ShapeKey::DispatchInstance(instance.index()));
+                } else {
+                    let servers: &[InstanceId] = match served {
+                        ds_check::instance_solve::BoundAnswer::One(instance) => {
+                            std::slice::from_ref(instance)
+                        },
+                        ds_check::instance_solve::BoundAnswer::Members(table) => table,
+                        ds_check::instance_solve::BoundAnswer::Frame => &[],
+                    };
+                    if let Some(&method) = rec.inherent_call.as_ref()
+                        && let Some(&impl_site) = found.analyzed.decls.inherent_impls.get(&method)
+                        && let Some(member) = plan
+                            .generic_member(impl_site, &found.analyzed.package.method(method).name)
+                        && member
+                            .pairs
+                            .iter()
+                            .any(|pair| pair_binds(found, pair, universe, var, bound))
+                    {
+                        for instance in servers {
+                            chains.push(ShapeKey::DispatchInstance(instance.index()));
+                        }
+                    }
                 }
             }
         }
@@ -1497,8 +1532,8 @@ fn ord_seam_keys(
         if !inside(*at) {
             continue;
         }
-        for &(_, bound, served, solved) in rows {
-            if served.is_none() && bound == ord {
+        for &(_, bound, ref served, solved) in rows {
+            if matches!(served, ds_check::instance_solve::BoundAnswer::Frame) && bound == ord {
                 ord_seam_instance(found, subst, universe, ord, solved, *at, &mut baked)?;
             }
         }
@@ -1507,8 +1542,8 @@ fn ord_seam_keys(
         if !inside(*at) {
             continue;
         }
-        for &(var, bound, served) in rows {
-            if served.is_none() && bound == ord {
+        for &(var, bound, ref served) in rows {
+            if matches!(served, ds_check::instance_solve::BoundAnswer::Frame) && bound == ord {
                 // the bound row carries the serving impl's own
                 // variable atom; the walked body's written parameter
                 // name bridges it to the substitution's binding

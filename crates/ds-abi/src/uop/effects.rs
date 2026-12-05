@@ -216,14 +216,15 @@ impl Uop {
             | Call { .. }
             | Callg { .. }
             | Callt { .. }
-            | Calltg { .. }
-            | Halt { .. } => SlotList::none(),
+            | Calltg { .. } => SlotList::none(),
             Jmpif { cond, .. } | JmpifNot { cond, .. } => SlotList::new(*cond, &[]),
             Calls { callee_slot, .. } => SlotList::new(*callee_slot, &[]),
             // the capture span reads overlay positions 0..n, a
             // layout-relative effect documented in the module docs
             ClosureNew { func, .. } => SlotList::new(*func, &[]),
             CaptureStore { src, obj, .. } => SlotList::new(*src, &[*obj]),
+            // the run result's word: the arm reads slots[slot] into the answer
+            Halt { slot } => SlotList::new(*slot, &[]),
             CvtI2F { src, .. }
             | CvtF2I { src, .. }
             | ArenaRestore { src }

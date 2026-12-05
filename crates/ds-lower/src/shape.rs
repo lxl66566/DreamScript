@@ -549,7 +549,7 @@ impl<'a> Shapes<'a> {
     /// answers the application whose derivation refused: a payload
     /// that never solved, or a body naming a variable where the
     /// checker recorded none.
-    fn enum_case_atoms(&self, atom: TypeId) -> Result<Vec<TypeId>, LowerError> {
+    pub(crate) fn enum_case_atoms(&self, atom: TypeId) -> Result<Vec<TypeId>, LowerError> {
         let Some(cases) = self.apply_cases_of(atom) else {
             return Err(unsupported(
                 "an enum application value",
@@ -680,15 +680,11 @@ impl<'a> Shapes<'a> {
     }
 
     /// Whether one atom's value carries a deinit claim: the atom declares
-    /// one, a tuple atom holds an element that does, or a struct field's
-    /// (or application's solved field's) tuple holds one — the per-span
-    /// positions the claim walk enumerates at their own words.
-    /// Deliberately narrower than the lowering's claim walk: an atom
-    /// claiming only through a union field is not reserved, because the
-    /// union's member walk refuses every value of such a member before
-    /// any word is laid — lifting that refusal must grow this predicate
-    /// in step, or another member's field would share a word with the
-    /// unreserved claim's span.
+    /// one, a tuple atom holds an element that does, a struct field's
+    /// span does, or an enum application's case payload does — exactly
+    /// the positions the claim walk anchors at their own words, so the
+    /// union layout reserves a member's payload precisely when the claim
+    /// walk places a claim inside it.
     ///
     /// `depth` bounds the recursion over the field graph — the same
     /// budget the field-span walks take. A cyclic field type the check
@@ -730,6 +726,19 @@ impl<'a> Shapes<'a> {
                 Ok(false)
             },
             Ok(ds_check::AtomKind::Apply(..)) => {
+                // a generic enum application's value is its case union:
+                // the payloaded cases' own fields carry the claims, and
+                // the case atoms mint per application, so the walk
+                // follows the application's cases (a direct self-payload
+                // pays the same depth budget the span walks take).
+                if self.is_enum_application(atom) {
+                    for case in self.enum_case_atoms(atom)? {
+                        if self.atom_carries_claim(case, depth + 1)? {
+                            return Ok(true);
+                        }
+                    }
+                    return Ok(false);
+                }
                 let Some(fields) = self.apply_fields_of(atom) else {
                     return Ok(false);
                 };

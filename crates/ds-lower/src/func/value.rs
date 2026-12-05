@@ -298,10 +298,10 @@ impl FnLower<'_, '_, '_> {
 
     /// One linked list-const's elements onto a fresh list word: the same
     /// construction a local list literal lowers through — `list_new`,
-    /// then each element's literal embed staged through `list_push`'s
-    /// overlay — so the RC discipline (the frame-owned list borrowing
-    /// itself per push, each Ref element staged for the native's own
-    /// count) is the local spelling's.
+    /// then each element's literal embed staged through the construction
+    /// push's unique door — so the RC discipline (the frame-owned list
+    /// borrowing itself per push, each Ref element staged for the
+    /// native's own count) is the local spelling's.
     pub(super) fn embed_list_fact(
         &mut self,
         items: Vec<ConstFact>,

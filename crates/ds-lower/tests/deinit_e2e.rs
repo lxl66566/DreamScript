@@ -1588,6 +1588,27 @@ fn a_deinit_element_pushed_onto_a_list_fires_at_the_lists_death() {
     );
 }
 
+/// The literal construction's twin: a deinit element built inside a
+/// list literal stages its hook fact through the construction push's
+/// unique door — the claim spends at the push, the fact arms the list's
+/// side row, and the list's death fires the hook exactly once, the heap
+/// draining.
+#[test]
+fn a_deinit_element_built_in_a_list_literal_fires_at_the_lists_death() {
+    acceptance(
+        "deinit_list_literal",
+        &source(concat!(
+            "fn main() -> int {\n",
+            "  var xs = [res { id: 3 }]\n",
+            "  println(\"built\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"built\ndying 3\n",
+    );
+}
+
 /// The remaining collection element doors refuse their own seams today:
 /// a temporary probe at either read side and at the list's membership
 /// read (a pure borrow, so a live claim on the probe word has no drop
@@ -1646,13 +1667,18 @@ fn a_deinit_element_refuses_at_every_collection_door() {
             "  b: int\n",
             "  deinit { println(\"dying ${self.a}\") }\n",
             "}\n",
+            "struct wide {\n",
+            "  a: int\n",
+            "  b: int\n",
+            "}\n",
             "\n",
             "fn main() -> int {\n",
             "  var xs = list[pair]()\n",
-            "  var m = map[pair, int]()\n",
+            "  var m = map[wide, int]()\n",
             "  const k = pair { a: 1, b: 2 }\n",
             "  list_push(xs, k)\n",
-            "  const got = map_get(m, k)\n",
+            "  const k2 = wide { a: 3, b: 4 }\n",
+            "  const got = map_get(m, k2)\n",
             "  0\n",
             "}\n",
         )),
@@ -4617,24 +4643,19 @@ fn a_map_store_replaced_key_fires_the_displaced_hook_once() {
 /// keeps the native-argument refusal (a live claim has no drop position
 /// at a pure borrow).
 #[test]
-fn a_map_remove_fires_the_removed_key_hook_and_keeps_the_survivors() {
-    acceptance(
-        "deinit_map_key_remove",
+fn a_map_remove_refuses_a_live_claims_key() {
+    refused(
         &map_source(concat!(
             "fn main() -> int {\n",
             "  var m = map[res, int]()\n",
-            "  const a = res { id: 1 }\n",
+            "  var a = res { id: 1 }\n",
             "  map_set(m, a, 1)\n",
-            "  map_set(m, res { id: 2 }, 2)\n",
+            "  a = res { id: 1 }\n",
             "  map_remove(m, a)\n",
-            "  println(\"removed\")\n",
-            "  const n = map_len(m)\n",
-            "  println(\"end ${n}\")\n",
             "  0\n",
             "}\n",
         )),
-        Value::I64(0),
-        b"dying 1\nremoved\ndying 2\nend 1\n",
+        "a deinit-carrying argument",
     );
 }
 
@@ -4656,85 +4677,60 @@ fn a_map_key_with_a_ref_word_fires_and_drains() {
     );
 }
 
-/// A read probe over a stored deinit-carrying key is the removal's pure
-/// borrow: the lookups never store the word, so the binding whose claim
-/// the store spent stages as a plain word, both reads answer the row,
-/// and the map's death fires the key's fact once.
+/// The map's read probes take the key as a pure borrow: a live
+/// claim-carrying key has no drop position at the call, so the probe
+/// refuses — the stored key binding itself is the checker's DS3001 (the
+/// store door consumed it), and a borrowed window's key keeps probing.
 #[test]
-fn a_map_read_probe_over_a_spent_key_reads_the_row() {
-    acceptance(
-        "deinit_map_read_probe",
+fn a_map_read_probe_refuses_a_live_claims_key() {
+    refused(
         &map_source(concat!(
             "fn main() -> int {\n",
             "  var m = map[res, int]()\n",
+            "  map_set(m, res { id: 3 }, 7)\n",
             "  const k = res { id: 3 }\n",
-            "  map_set(m, k, 7)\n",
-            "  println(\"stored\")\n",
             "  const got = map_get(m, k)\n",
-            "  match got {\n",
-            "    none => println(\"missing\")\n",
-            "    v => println(\"value ${v}\")\n",
-            "  }\n",
-            "  const held = map_contains(m, k)\n",
-            "  println(\"held ${held}\")\n",
             "  0\n",
             "}\n",
         )),
-        Value::I64(0),
-        b"stored\nvalue 7\ndying 3\nheld true\n",
+        "a deinit-carrying argument",
     );
-}
-
-/// The same probe answers none over a map that never held the key: the
-/// probed map arms no fact, and the storing map's death fires it once.
-#[test]
-fn a_map_read_probe_answers_none_over_a_foreign_map() {
-    acceptance(
-        "deinit_map_read_probe_none",
+    refused(
         &map_source(concat!(
             "fn main() -> int {\n",
-            "  var a = map[res, int]()\n",
             "  var b = map[res, int]()\n",
-            "  const k = res { id: 4 }\n",
-            "  map_set(a, k, 9)\n",
-            "  println(\"stored\")\n",
+            "  const k = res { id: 5 }\n",
             "  const got = map_get(b, k)\n",
-            "  match got {\n",
-            "    none => println(\"missing\")\n",
-            "    v => println(\"value ${v}\")\n",
-            "  }\n",
             "  0\n",
             "}\n",
         )),
-        Value::I64(0),
-        b"dying 4\nstored\nmissing\n",
+        "a deinit-carrying argument",
     );
 }
 
-/// The list membership read is the same pure probe: the pushed binding's
-/// claim spent at the push stages as a plain word, and the list's death
-/// fires its row fact once.
+/// The list membership read is the pure probe it always was: a live
+/// claim-carrying element has no drop position at the call (its hook
+/// would strand beside the collection's edge retention), so the read
+/// refuses — only a spent claim's plain word stages, and a borrowed
+/// window's element (whose base word anchors no claim) keeps probing.
 #[test]
-fn a_list_contains_probe_over_a_spent_element_reads_the_list() {
-    acceptance(
-        "deinit_list_contains_probe",
+fn a_live_claim_carrying_element_refuses_at_the_membership_read() {
+    refused(
         &list_source(concat!(
             "fn main() -> int {\n",
             "  var xs = list[res]()\n",
             "  const a = res { id: 1 }\n",
             "  xs.list_push(a)\n",
-            "  println(\"pushed\")\n",
-            "  if list_contains(xs, a) {\n",
+            "  const b = res { id: 2 }\n",
+            "  if list_contains(xs, b) {\n",
             "    println(\"yes\")\n",
             "  } else {\n",
             "    println(\"no\")\n",
             "  }\n",
-            "  println(\"done\")\n",
             "  0\n",
             "}\n",
         )),
-        Value::I64(0),
-        b"pushed\ndying 1\nyes\ndone\n",
+        "a deinit-carrying element's hook has no claim inside the collection's edge retention",
     );
 }
 
@@ -4791,48 +4787,52 @@ fn a_map_store_with_a_claimed_key_and_an_offset_anchored_value_fires_each_hook_o
     );
 }
 
-/// A spent binding's second store stages no fact: the claim spends at
-/// the first store's staging, so no second claim exists to arm a row,
-/// the second span lands as plain words, and the one armed row fires
-/// once — a list store beside the literal's own push.
+/// A store door consumes its element binding, so one binding stores
+/// once; a `var` element's re-initialized stores each spend their own
+/// claim and arm their own row, and the container's death fires every
+/// armed row exactly once.
 #[test]
-fn a_spent_bindings_second_list_store_stages_no_fact() {
+fn each_reinitialized_store_spends_and_arms_its_own_row() {
     acceptance(
         "deinit_spent_list_store",
         &list_source(concat!(
             "fn main() -> int {\n",
-            "  const r = res { id: 1 }\n",
+            "  var r = res { id: 1 }\n",
             "  var xs = list[res]()\n",
             "  xs.list_push(r)\n",
             "  println(\"one\")\n",
+            "  r = res { id: 2 }\n",
             "  xs.list_push(r)\n",
-            "  const ys = [r]\n",
-            "  println(\"two ${ys.list_len()}\")\n",
+            "  println(\"two\")\n",
             "  0\n",
             "}\n",
         )),
         Value::I64(0),
-        b"one\ndying 1\ntwo 1\n",
+        b"one\ndying 1\ndying 2\ntwo\n",
     );
 }
 
-/// The map's two sides read the same rule: a value stored into a second
-/// row and a key stored into a second map stage no fact, so each armed
-/// row fires once.
+/// The map's two sides read the same rule: every door store consumes the
+/// binding it takes, so a `var` payload re-initializes between stores,
+/// each store spends its own claim and arms its own row, and each map's
+/// death fires its rows exactly once.
 #[test]
-fn a_spent_bindings_second_map_store_stages_no_fact() {
+fn each_reinitialized_map_store_arms_its_own_row() {
     acceptance(
         "deinit_spent_map_store",
         &map_source(concat!(
             "fn main() -> int {\n",
-            "  const r = res { id: 1 }\n",
+            "  var r = res { id: 1 }\n",
             "  var m = map[string, res]()\n",
             "  var n = map[res, int]()\n",
             "  map_set(m, \"a\", r)\n",
+            "  r = res { id: 2 }\n",
             "  map_set(n, r, 1)\n",
             "  println(\"one\")\n",
+            "  r = res { id: 3 }\n",
             "  map_set(m, \"b\", r)\n",
             "  var o = map[res, int]()\n",
+            "  r = res { id: 4 }\n",
             "  map_set(o, r, 2)\n",
             "  const kept = map_len(m)\n",
             "  println(\"two ${kept}\")\n",
@@ -4840,14 +4840,15 @@ fn a_spent_bindings_second_map_store_stages_no_fact() {
             "}\n",
         )),
         Value::I64(0),
-        b"one\ndying 1\ntwo 2\n",
+        b"dying 2\none\ndying 4\ndying 1\ndying 3\ntwo 2\n",
     );
 }
 
 /// A consuming parameter's value is the callee's own claim, which spends
-/// at its first store: the second store stages no fact.
+/// at its first store — the callee stores it once, and a second element
+/// stages fresh beside the armed row.
 #[test]
-fn a_spent_consuming_parameter_stored_twice_stages_one_fact() {
+fn a_consuming_parameters_claim_spends_at_its_first_store() {
     acceptance(
         "deinit_spent_parameter",
         &list_source(concat!(
@@ -4855,7 +4856,7 @@ fn a_spent_consuming_parameter_stored_twice_stages_one_fact() {
             "  var xs = list[res]()\n",
             "  xs.list_push(r)\n",
             "  println(\"one\")\n",
-            "  xs.list_push(r)\n",
+            "  xs.list_push(res { id: 2 })\n",
             "  println(\"two\")\n",
             "}\n",
             "fn main() -> int {\n",
@@ -4864,24 +4865,26 @@ fn a_spent_consuming_parameter_stored_twice_stages_one_fact() {
             "}\n",
         )),
         Value::I64(0),
-        b"one\ndying 1\ntwo\n",
+        b"one\ndying 1\ndying 2\ntwo\n",
     );
 }
 
-/// A returned value's claim registers in the caller's frame, so a second
-/// store of the same binding stages no fact either — the arena's slot
-/// row read after the list's.
+/// A returned value's claim registers in the caller's frame and the
+/// arena's insert door consumes it at the store, so the caller's
+/// re-initialized stores each arm their own slot row and the arena's
+/// death fires them once.
 #[test]
-fn a_returned_binding_stored_twice_stages_one_fact() {
+fn a_returned_values_reinitialized_stores_arm_their_own_rows() {
     acceptance(
         "deinit_spent_return",
         &arena_source(concat!(
-            "fn make() -> res { res { id: 1 } }\n",
+            "fn make(n: int) -> res { res { id: n } }\n",
             "fn main() -> int {\n",
-            "  const r = make()\n",
+            "  var r = make(1)\n",
             "  var a = arena[res]()\n",
             "  arena_insert(a, r)\n",
             "  println(\"one\")\n",
+            "  r = make(2)\n",
             "  arena_insert(a, r)\n",
             "  const kept = coll_len(a)\n",
             "  println(\"two ${kept}\")\n",
@@ -4889,14 +4892,17 @@ fn a_returned_binding_stored_twice_stages_one_fact() {
             "}\n",
         )),
         Value::I64(0),
-        b"one\ndying 1\ntwo 2\n",
+        b"one\ndying 1\ndying 2\ntwo 2\n",
     );
 }
 
-/// A capture of a binding a store already spent mints no hook fact: the
-/// closure object's death fires nothing beside the store's row.
+/// A capture reads the binding it takes, so a store door's consumed
+/// element is captured no more; the coherent shape captures a fresh
+/// binding beside the stored row — the capture moves it and its claim
+/// fires at the construction, the list's death fires the stored row once,
+/// and the closure object's death fires nothing beside.
 #[test]
-fn a_spent_binding_captured_by_a_lambda_stages_no_fact() {
+fn a_capture_beside_a_stored_row_fires_each_hook_once() {
     acceptance(
         "deinit_spent_capture",
         &list_source(concat!(
@@ -4905,13 +4911,14 @@ fn a_spent_binding_captured_by_a_lambda_stages_no_fact() {
             "  const r = res { id: 1 }\n",
             "  xs.list_push(r)\n",
             "  println(\"one\")\n",
-            "  const f = () => r.id\n",
+            "  const c = res { id: 2 }\n",
+            "  const f = () => c.id\n",
             "  println(\"two ${f()}\")\n",
             "  0\n",
             "}\n",
         )),
         Value::I64(0),
-        b"dying 1\none\ntwo 1\n",
+        b"dying 1\none\ndying 2\ntwo 2\n",
     );
 }
 
@@ -5210,24 +5217,19 @@ fn a_claimed_map_refuses_the_copy_before_write() {
 /// keeps the survivor's rows: the map's death fires the survivor's two
 /// facts alone.
 #[test]
-fn a_map_remove_fires_a_both_sides_row_once() {
-    acceptance(
-        "deinit_map_both_sides_remove",
+fn a_map_remove_refuses_a_live_claims_key_over_both_sides() {
+    refused(
         &map_source(concat!(
             "fn main() -> int {\n",
             "  var m = map[res, res]()\n",
-            "  const k = res { id: 1 }\n",
+            "  var k = res { id: 1 }\n",
             "  map_set(m, k, res { id: 2 })\n",
-            "  map_set(m, res { id: 3 }, res { id: 4 })\n",
+            "  k = res { id: 1 }\n",
             "  map_remove(m, k)\n",
-            "  println(\"removed\")\n",
-            "  const n = map_len(m)\n",
-            "  println(\"end ${n}\")\n",
             "  0\n",
             "}\n",
         )),
-        Value::I64(0),
-        b"dying 1\ndying 2\nremoved\ndying 3\ndying 4\nend 1\n",
+        "a deinit-carrying argument",
     );
 }
 
@@ -5346,5 +5348,120 @@ fn a_refused_store_arity_fires_its_staged_fact() {
         vm.captured_output(),
         b"dying 2\n",
         "the refused element's fact fires at the trap's drain"
+    );
+}
+
+/// A const alias over a borrowed value binds the owner's word and
+/// re-establishes no claim of the borrower's: a guarded union's claim
+/// anchors at its member's payload word, so a borrow registration that
+/// marks only the value's base word would leave that anchor anchorable —
+/// the alias arms a second claim there and the hook fires twice (at the
+/// alias's scope end, then at the owner's death). The plain struct
+/// field at a non-zero offset carries the same anchor shape.
+#[test]
+fn a_const_alias_over_a_borrowed_union_field_fires_the_owners_hook_once() {
+    acceptance(
+        "deinit_borrowed_union_alias",
+        &source(concat!(
+            "struct held {\n",
+            "  inner: res | oops\n",
+            "}\n",
+            "\n",
+            "fn peek(w: held) -> int {\n",
+            "  const u = w.inner\n",
+            "  match u {\n",
+            "    res { id } => id,\n",
+            "    oops => 0,\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const w = held { inner: res { id: 7 } }\n",
+            "  println(\"peek ${peek(w)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"peek 7\ndying 7\n",
+    );
+    acceptance(
+        "deinit_borrowed_field_offset_alias",
+        &source(concat!(
+            "struct wrapped {\n",
+            "  note: string\n",
+            "  inner: res\n",
+            "}\n",
+            "\n",
+            "fn peek(w: wrapped) -> int {\n",
+            "  const u = w.inner\n",
+            "  u.id\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const w = wrapped { note: \"n\", inner: res { id: 8 } }\n",
+            "  println(\"peek ${peek(w)}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"peek 8\ndying 8\n",
+    );
+}
+
+/// A generic enum application's payload claim rides a returned union: the
+/// claim walk reads the application's case payload, the return hands the
+/// claim off, and the caller's binder owns it — so the hook fires after
+/// the caller's own work, exactly once at its scope end. A walk that
+/// missed the application's cases anchored no claim at the returned
+/// value and left the payload's temp claim to fire in the callee, ahead
+/// of the caller's read.
+#[test]
+fn a_returned_application_payload_fires_at_the_caller() {
+    acceptance(
+        "deinit_case_application_return",
+        &source(concat!(
+            "enum holder[t] {\n",
+            "  empty\n",
+            "  full((res, int))\n",
+            "}\n",
+            "\n",
+            "fn make () -> holder[(res, int)] | int {\n",
+            "  const v: holder[(res, int)] | int = full((res { id: 8 }, 7))\n",
+            "  println(\"made\")\n",
+            "  v\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const h = make()\n",
+            "  println(\"got ${h is holder[(res, int)]}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"made\ngot true\ndying 8\n",
+    );
+    // a single-case application lays out as its sole case's shape: the
+    // same claim walk reads the case payload's element at its own word
+    acceptance(
+        "deinit_case_application_return_sole",
+        &source(concat!(
+            "enum only[t] {\n",
+            "  sole(t)\n",
+            "}\n",
+            "\n",
+            "fn make () -> only[res] | int {\n",
+            "  const v: only[res] | int = sole(res { id: 9 })\n",
+            "  println(\"made\")\n",
+            "  v\n",
+            "}\n",
+            "\n",
+            "fn main() -> int {\n",
+            "  const h = make()\n",
+            "  println(\"got ${h is only[res]}\")\n",
+            "  0\n",
+            "}\n",
+        )),
+        Value::I64(0),
+        b"made\ngot true\ndying 9\n",
     );
 }

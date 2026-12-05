@@ -51,6 +51,14 @@ pub(crate) enum TraitDispatch {
     /// names rides along so omitted defaulted parameters stage the
     /// trait's declared defaults (the call-site contract).
     Runtime { slot: u8, method: MethodId },
+    /// A member-keyed covered-union dispatch at a static site: no one
+    /// impl item serves the receiver, so the site bakes the per-member
+    /// chain table and the VM picks the serving body by the value's live
+    /// tag word. The call stages like the runtime seat's sentinel
+    /// dispatch — the chain object's riders reserved past the real
+    /// arguments — but reads the chain index from a caller word the site
+    /// stores rather than from the frame's evidence area.
+    Covered { call: TraitCall },
     /// A solved inherent-method call site: the impl body's
     /// function-table index plus the checker-recorded bounds when the
     /// body is a generic impl's (empty for a monomorphic impl's), the

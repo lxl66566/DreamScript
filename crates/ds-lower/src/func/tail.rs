@@ -99,6 +99,7 @@ impl FnLower<'_, '_, '_> {
                             Ok(TraitDispatch::Inherent { .. }
                                 | TraitDispatch::Static { .. }
                                 | TraitDispatch::Runtime { .. }
+                                | TraitDispatch::Covered { .. }
                                 | TraitDispatch::Foreign { .. }
                                 | TraitDispatch::InherentForeign { .. })
                         ),

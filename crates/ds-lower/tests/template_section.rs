@@ -182,7 +182,13 @@ fn the_ambient_generic_bodies_records_are_a_fixpoint() {
         .map(|row| row.name.as_str())
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["scan", "select_race", "twice"]);
+    assert_eq!(names, [
+        "par_map",
+        "par_reduce",
+        "scan",
+        "select_race",
+        "twice"
+    ]);
     let mut universe = analyzed.decls.universe.clone();
     for row in lowered.module().templates() {
         assert!(

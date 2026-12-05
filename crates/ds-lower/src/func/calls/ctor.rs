@@ -361,11 +361,12 @@ impl<'a> FnLower<'a, '_, '_> {
     }
 
     /// One list literal `[a, b, c]`: the empty `list_new` call, then one
-    /// `list_push` per element — the list word staged first, the
+    /// `list_push_unique` per element — the list word staged first, the
     /// element's words after it (an element expression may itself
     /// call). The list is a freshly created Ref its frame uniquely
-    /// owns, so the in-place appends carry no window discipline.
-    /// The staged element borrows or transfers by its own death: `list_push`
+    /// owns, so the in-place appends carry no window discipline and no
+    /// count read.
+    /// The staged element borrows or transfers by its own death: the push
     /// acquires its own count when storing, so a dying element's post-call
     /// drop hands the count to the list (the push window's flush); a live
     /// element
@@ -431,10 +432,11 @@ impl<'a> FnLower<'a, '_, '_> {
     }
 
     /// One element's push onto a list under construction: the guarded
-    /// element staged through the `list_push` native's overlay. The
-    /// literal construction and the embedded comptime answer share the
-    /// spelling; the caller owns the borrow window and the element's own
-    /// lowering.
+    /// element staged through the `list_push_unique` native's overlay —
+    /// the construction's static door, the receiver the frame's newborn
+    /// list word whose count is one by proof. The literal construction
+    /// and the embedded comptime answer share the spelling; the caller
+    /// owns the borrow window and the element's own lowering.
     pub(in crate::func) fn list_push_word(
         &mut self,
         list: u8,
@@ -488,8 +490,8 @@ impl<'a> FnLower<'a, '_, '_> {
                  producer's hook index cannot ride it; per-span deinit claims own the seam",
             ));
         }
-        let push = crate::native::lookup("list_push")
-            .expect("the list surface is covered by the native table");
+        let push = crate::native::unique_push_row()
+            .expect("the construction push's unique door is covered by the native table");
         let mut staged = vec![SlotType::Ref];
         let mut moves = vec![(0usize, list)];
         for addr in self.word_addrs(&staged_val.place, staged_val.ty)? {
@@ -555,15 +557,10 @@ impl<'a> FnLower<'a, '_, '_> {
             nargs: u8::try_from(staged.len()).expect("argument count fits u8"),
         });
         self.rc.native_done(&mut self.code);
-        // the push answers the list's post-mutation word under one
-        // count: the constructing frame's list is unique, so the answer
-        // is the list's own word and the slot adopts its claim — the
-        // replaced word's count dies as the value the list already was
-        self.rc.store_over(&mut self.code, &[list]);
-        self.emit(Op::Mov {
-            dst: Slot::body(list),
-            src: Slot::overlay(0),
-        });
+        // the unique door's answer is the receiver's own word: the
+        // native mutated the object in place and moved no count, so the
+        // slot's own claim persists with no re-store — the re-production
+        // keeps the entry's placement facts current
         self.rc.produced(list);
         Ok(())
     }
@@ -1398,6 +1395,12 @@ impl<'a> FnLower<'a, '_, '_> {
                     arg.span,
                 )?;
                 continue;
+            }
+            // a claim-carrying payload keeps every claim it carries: the
+            // whole-span store moves them onto the slot's own words,
+            // exactly the non-generic case door's rule
+            if !self.deinit_claims(v.ty, arg.value.span())?.is_empty() {
+                self.transfer_claims(target.base + field.word, v.place.base, v.ty)?;
             }
             // a fn-typed payload slot holds the closure Ref word: the
             // struct literal's own store rule

@@ -141,6 +141,17 @@ impl<'a> FnLower<'a, '_, '_> {
                         })
                     },
                     _ => {
+                        // A const fact already solved inside the slice:
+                        // the evaluation sites an earlier dependency
+                        // level answered and the local plain literals. The
+                        // read embeds the fact the same way the consumer's
+                        // linked read does — never a call through the
+                        // site's own body, never a runtime read.
+                        if let ComptimeRun::Slice(facts) = self.comptime
+                            && let Some(fact) = facts.get(&def).cloned()
+                        {
+                            return self.embed_const_fact(fact, ty, span);
+                        }
                         // A linked const's value fact: the literal is
                         // the whole fact, so the use embeds it exactly as
                         // the literal a user would have written — the same

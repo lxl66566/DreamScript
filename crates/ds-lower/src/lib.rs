@@ -400,7 +400,7 @@ fn lower_module<T>(
 where
     T: std::borrow::Borrow<Ast>,
 {
-    let slice = matches!(comptime, func::ComptimeRun::Slice);
+    let slice = matches!(comptime, func::ComptimeRun::Slice(_));
     // a warning reports and the package lowers: the link layering's
     // shadowing warnings ride the diagnostic list beside errors, and
     // only an error leaves the tables unlowerable
@@ -776,7 +776,12 @@ where
 /// into runtime functions the set does not name refuse (the slice's
 /// table never holds them). The exported consts whose defs `consts`
 /// names (the dep-side evaluation's sites) plan as zero-parameter
-/// bodies answering their initializers' values. The `members` pairs —
+/// bodies answering their initializers' values; `const_facts` carries
+/// the value facts already solved (a local plain literal and every
+/// earlier dependency level's site), and a body's read of one embeds its
+/// fact exactly like the literal a user would have written — never a
+/// call through the site's own body and never a runtime read. The
+/// `members` pairs —
 /// (impl item span, member name) the evaluator's member door admitted —
 /// plan those impl member bodies the same way, so a member call inside
 /// an admitted body dispatches to a slice-local table entry; a member
@@ -797,6 +802,7 @@ pub fn lower_comptime_slice<T>(
     analyzed: &Analyzed,
     admitted: &[ds_check::DefId],
     consts: &[ds_check::DefId],
+    const_facts: &ds_check::IdTable<ds_check::DefId, ds_check::ConstFact>,
     members: &[(Span, String)],
 ) -> Result<Lowered, LowerError>
 where
@@ -813,7 +819,7 @@ where
         consts,
         members,
         None,
-        func::ComptimeRun::Slice,
+        func::ComptimeRun::Slice(const_facts),
         LowerMode::Program,
     )
 }

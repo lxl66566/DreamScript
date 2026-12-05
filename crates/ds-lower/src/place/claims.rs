@@ -179,12 +179,23 @@ impl Placement {
     /// count whose word escapes rides the hand-off untouched — the
     /// claim is spent, the count is the returned value's.
     pub(crate) fn fire_claim(&mut self, code: &mut Vec<Op>, word: u8, escaping: &[u8]) {
-        let Some((hook, band)) = self
-            .owned
-            .get_mut(&word)
-            .and_then(|owned| owned.hook.take().zip(owned.band.take()))
-        else {
-            return;
+        let taken = match self.owned.get_mut(&word) {
+            Some(owned) => (owned.hook.take(), owned.band.take()),
+            None => return,
+        };
+        // a claim always registers its band beside its hook: an entry
+        // missing either side is no claim, so the takes restore and the
+        // entry stays whole (a half-taken entry would strand the span's
+        // decs behind a hook the exit never names)
+        let (hook, band) = match taken {
+            (Some(hook), Some(band)) => (hook, band),
+            (hook, band) => {
+                if let Some(owned) = self.owned.get_mut(&word) {
+                    owned.hook = hook;
+                    owned.band = band;
+                }
+                return;
+            },
         };
         for (guard, back) in hook.guards.iter() {
             Self::emit_guard(code, word - *back, *guard, GuardJump::NotEqual);

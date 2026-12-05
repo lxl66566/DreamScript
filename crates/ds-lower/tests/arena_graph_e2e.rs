@@ -155,7 +155,7 @@ const ATOMS: &str = concat!(
 /// hop's counted `string` field reaches the output line, so the drained
 /// heap is the count witness for the slot's own edge.
 #[test]
-fn a_graph_built_through_the_mut_windows_walks_its_deref_chains() {
+fn a_graph_built_through_the_plain_self_inserts_walks_its_deref_chains() {
     let out = runs(
         &with_ambient(concat!(
             "fn main() -> int {\n",

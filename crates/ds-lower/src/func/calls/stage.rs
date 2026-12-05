@@ -83,6 +83,22 @@ impl FnLower<'_, '_, '_> {
                     _ => None,
                 }
             },
+            // A generic enum case's bracketed constructor
+            // `slot::filled[int](x)`: the case path sits under the
+            // application's bracket argument, so the label's def is the
+            // call's construction door.
+            Expr::Index { recv, .. } => match recv.as_ref() {
+                Expr::Path { path, .. } => {
+                    let label = path.segments.last().map(|segment| segment.span);
+                    match label.and_then(|span| self.res().get(span)) {
+                        Some(Res::Def(def)) if self.analyzed.decls.cases.contains_key(def) => {
+                            Some(*def)
+                        },
+                        _ => None,
+                    }
+                },
+                _ => None,
+            },
             _ => None,
         };
         for arg in args {
@@ -105,6 +121,11 @@ impl FnLower<'_, '_, '_> {
         if let Expr::Index { recv, .. } = &**callee
             && !callee_fn_typed
         {
+            // a generic enum case's bracketed constructor constructs
+            // through the case door over the call's checked type
+            if let Some(case_def) = case_ctor {
+                return self.case_value_for(args, ty, case_def, *span);
+            }
             return self.ctor_call(recv, args, *span);
         }
         // The map constructor `map[k, v]()`: the two-argument
@@ -486,6 +507,9 @@ impl FnLower<'_, '_, '_> {
                 func: *func,
             },
             Some(TraitDispatch::Runtime { slot, .. }) => Callee::Evidence(*slot),
+            Some(TraitDispatch::Covered { call }) => {
+                self.covered_dispatch_target(call, callee_span)?
+            },
             None => self.resolve_callee(
                 def.expect("a named callee resolves to a def"),
                 callee_span,
@@ -500,7 +524,14 @@ impl FnLower<'_, '_, '_> {
         let member_defaults: Vec<Expr>;
         let arg_exprs = match (def, &trait_dispatch) {
             (Some(def), _) => self.defaulted_args(def, target, arg_exprs),
-            (_, Some(TraitDispatch::Static { call, .. } | TraitDispatch::Foreign { call, .. })) => {
+            (
+                _,
+                Some(
+                    TraitDispatch::Static { call, .. }
+                    | TraitDispatch::Foreign { call, .. }
+                    | TraitDispatch::Covered { call },
+                ),
+            ) => {
                 member_defaults = self.trait_default_exprs(call.method, arg_exprs.len());
                 let mut staged = arg_exprs;
                 staged.extend(member_defaults.iter());
@@ -633,6 +664,15 @@ impl FnLower<'_, '_, '_> {
                 .and_then(|fn_ty| fn_sig_of(self.universe(), fn_ty))
                 .map(|(params, _)| params.to_vec()),
             Callee::Foreign { def: None, .. } => member_params.map(<[Ty]>::to_vec),
+            // a member-keyed cover stages one argument set for whichever
+            // row serves the value at runtime: the representative row's
+            // types drive the site's union re-span, and a row that stages
+            // a parameter into different words refuses here
+            Callee::Evidence(_)
+                if matches!(trait_dispatch, Some(TraitDispatch::Covered { .. })) =>
+            {
+                self.covered_member_params(call_span)?
+            },
             // a builtin call reads the checker's per-site solved
             // parameter types: a union parameter (the string-separator
             // pair) re-spans every argument into its whole region, so
@@ -1803,7 +1843,8 @@ impl FnLower<'_, '_, '_> {
         // count is bounded by the widest planned body's, and the
         // dispatch writes exactly what its chain object carries
         let mut runtime_riders = 0usize;
-        if let Some(TraitDispatch::Runtime { .. }) = &trait_dispatch {
+        if let Some(TraitDispatch::Runtime { .. } | TraitDispatch::Covered { .. }) = &trait_dispatch
+        {
             runtime_riders = self.plan.max_evidence_pairs();
             self.guard_staged_count(staged.len() + runtime_riders)?;
             for _ in 0..runtime_riders {
@@ -1844,6 +1885,7 @@ impl FnLower<'_, '_, '_> {
                 Some(
                     TraitDispatch::Static { .. }
                         | TraitDispatch::Runtime { .. }
+                        | TraitDispatch::Covered { .. }
                         | TraitDispatch::Foreign { .. }
                 )
             );
@@ -1929,12 +1971,16 @@ impl FnLower<'_, '_, '_> {
                 callee: kidx,
                 nargs: u8::try_from(real_args).expect("argument count fits u8"),
             });
-        } else if matches!(trait_dispatch, Some(TraitDispatch::Runtime { .. })) {
-            // a nested runtime-resolved site: the sentinel FuncRef names
-            // the frame's evidence slot and dispatches from it; the
-            // chain's tail words trail the real arguments for the
-            // serving body the slot may name, staged by the dispatch
-            // itself from the chain object
+        } else if matches!(
+            trait_dispatch,
+            Some(TraitDispatch::Runtime { .. } | TraitDispatch::Covered { .. })
+        ) {
+            // a runtime-resolved site: the sentinel FuncRef names the
+            // frame's evidence slot and dispatches from it; the chain's
+            // tail words trail the real arguments for the serving body
+            // the slot may name, staged by the dispatch itself from the
+            // chain object. The member-keyed covered site reads the same
+            // shape from a caller word it stored its chain index in
             let real_args = staged.len() - runtime_riders;
             self.emit(Op::Callg {
                 callee: kidx,

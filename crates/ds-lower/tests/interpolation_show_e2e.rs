@@ -18,10 +18,17 @@ use ds_vm::{FrameAnswer, ModuleRegistry, Platform, Value, Vm, loader, native};
 /// trait itself; every case derives or implements against these.
 const PRELUDE: &str = concat!(
     "tag int\n",
+    "tag float\n",
     "tag string\n",
     "extern fn println (s: string) -> ()\n",
     "trait show {\n",
     "  fn show(self) -> string\n",
+    "}\n",
+    // the ambient's own string face: the derived show's string part
+    // dispatches through it (the quoted spelling over the str_show row)
+    "extern fn str_show (s: string) -> string\n",
+    "impl show for string {\n",
+    "  fn show(self) -> string { str_show(self) }\n",
     "}\n",
 );
 
@@ -77,17 +84,21 @@ fn derived_struct_and_payloaded_enum_holes() {
         "enum mark { miss, hit(int), span { from: int, to: int } }\n",
         "#[derive(show)]\n",
         "struct named { label: string, n: int }\n",
+        "#[derive(show)]\n",
+        "struct mixed { name: string, ratio: float }\n",
         "fn main() -> int {\n",
         "  const p = point { x: 1, y: 2 }\n",
         "  const m = hit(3)\n",
         "  const s = span(from: 2, to: 9)\n",
         "  const w = named { label: \"wd\", n: 4 }\n",
+        "  const r = mixed { name: \"mix\", ratio: 2.0 }\n",
         "  const n = 7\n",
         "  println(\"p is $p\")\n",
         "  println(\"${p} again\")\n",
         "  println(\"m=$m miss=${miss}\")\n",
         "  println(\"s=$s\")\n",
         "  println(\"w=$w\")\n",
+        "  println(\"r=$r\")\n",
         "  println(\"n=$n p=$p end\")\n",
         "  0\n",
         "}\n",
@@ -99,7 +110,8 @@ fn derived_struct_and_payloaded_enum_holes() {
             "point { x: 1, y: 2 } again\n",
             "m=hit(3) miss=miss\n",
             "s=span { from: 2, to: 9 }\n",
-            "w=named { label: wd, n: 4 }\n",
+            "w=named { label: \"wd\", n: 4 }\n",
+            "r=mixed { name: \"mix\", ratio: 2.0 }\n",
             "n=7 p=point { x: 1, y: 2 } end\n",
         )
     );

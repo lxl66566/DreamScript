@@ -744,12 +744,12 @@ fn a_deinit_carrying_case_payload_refuses() {
     );
 }
 
-/// The brace spellings on a generic payloaded case keep their refusals:
-/// the construction names its call form, and the brace pattern
-/// resolves no struct — while the same case lands through the call
-/// spellings, as the landing probes above show.
+/// The brace spellings on a generic payloaded case split: the
+/// construction keeps its refusal naming the call form, while the brace
+/// pattern lands reading the application-minted atom's own solved
+/// slots, exactly as the call-pattern spellings always did.
 #[test]
-fn the_brace_spellings_on_a_generic_payloaded_case_refuse() {
+fn the_brace_spellings_on_a_generic_payloaded_case() {
     check_refuses(
         "enum_brace_construct",
         concat!(
@@ -765,23 +765,26 @@ fn the_brace_spellings_on_a_generic_payloaded_case_refuse() {
         ),
         "construct it by call form",
     );
-    check_refuses(
-        "enum_brace_pattern",
-        concat!(
-            "tag int\n",
-            "enum named[t] {\n",
-            "  some { v: t }\n",
-            "  nada\n",
-            "}\n",
-            "fn main() -> int {\n",
-            "  const o: named[int] = some(v: 5)\n",
-            "  match o {\n",
-            "    some { v: n } => n\n",
-            "    nada => 0\n",
-            "  }\n",
-            "}\n",
-        ),
-        "does not destructure a struct",
+    let source = concat!(
+        "tag int\n",
+        "enum named[t] {\n",
+        "  some { v: t }\n",
+        "  nada\n",
+        "}\n",
+        "fn main() -> int {\n",
+        "  const o: named[int] = some(v: 5)\n",
+        "  match o {\n",
+        "    some { v: n } => n\n",
+        "    nada => 0\n",
+        "  }\n",
+        "}\n",
+    );
+    let lowered = lower_clean("enum_brace_pattern", source);
+    let mut vm = run_of(&lowered);
+    assert_eq!(
+        vm.run("enum_brace_pattern", "main", &[]),
+        Ok(FrameAnswer::one(Value::I64(5))),
+        "the brace pattern reads the application's own mint"
     );
 }
 
