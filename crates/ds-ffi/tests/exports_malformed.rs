@@ -241,13 +241,18 @@ fn elf32_class_bytes_and_mach_o_magics_refuse_their_rounds() {
         "the ELF class byte 0 and data byte 1 name no little-endian ELF64 library"
     );
 
-    // the fat container and the big-endian 64-bit magic
-    for magic in [[0xfe, 0xed, 0xfa, 0xcf], [0xca, 0xfe, 0xba, 0xbe]] {
+    // the fat container, the big-endian 64-bit magic, and the 32-bit pair
+    for magic in [
+        [0xfe, 0xed, 0xfa, 0xcf],
+        [0xca, 0xfe, 0xba, 0xbe],
+        [0xce, 0xfa, 0xed, 0xfe],
+        [0xfe, 0xed, 0xfa, 0xce],
+    ] {
         let mut bytes = magic.to_vec();
         bytes.resize(16, 0);
         assert!(
-            matches!(enumerate(&bytes), Err(ExportError::MachO)),
-            "the magic {magic:02x?} names the Mach-O round"
+            matches!(enumerate(&bytes), Err(ExportError::MachOUnsupported { .. })),
+            "the magic {magic:02x?} names its Mach-O shape"
         );
     }
 }

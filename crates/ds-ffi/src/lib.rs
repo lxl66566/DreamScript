@@ -190,9 +190,16 @@ mod tests {
             enumerate(&[0x7f, b'E', b'L', b'F']),
             Err(ExportError::Malformed { .. })
         ));
+        // a 64-bit little-endian Mach-O header whose command count runs
+        // past the image refuses inside its own leg
         assert!(matches!(
-            enumerate(&[0xcf, 0xfa, 0xed, 0xfe, 0, 0]),
-            Err(ExportError::MachO)
+            enumerate(&[0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]),
+            Err(ExportError::Malformed { .. })
+        ));
+        // the big-endian and 32-bit magics keep a named refusal
+        assert!(matches!(
+            enumerate(&[0xfe, 0xed, 0xfa, 0xce, 0, 0]),
+            Err(ExportError::MachOUnsupported { .. })
         ));
     }
 }

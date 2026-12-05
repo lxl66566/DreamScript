@@ -62,9 +62,11 @@ const HASH_SEED: &str = "3750763034362895579";
 
 const HASH_MIX: &str = "1099511628211";
 
-/// The written type names the interpolation context prints itself;
-/// every other part derives through a `show` dispatch.
-const PRINTABLE: &[&str] = &["int", "float", "bool", "char", "string"];
+/// The written type names the interpolation context prints itself over
+/// the raw face's own words; every other part derives through a `show`
+/// dispatch, the string included — its `show` is the quoted, escaped
+/// face, so a derived record's text parts render the construction form.
+const PRINTABLE: &[&str] = &["int", "float", "bool", "char"];
 
 /// Expands every derive attribute in the package: fully spent attributes
 /// are stripped and their impls appended beside the attributed item, an
@@ -335,7 +337,9 @@ fn eq_refused(span: Span) -> Diagnostic {
     )
     .with_primary(span, "remove `==` from the derive list")
     .with_note(
-        "equality compares structurally over all data already; hash stays consistent with it",
+        "equality stays bit-structural; hash is bucket behavior over it: equal values hash equal, \
+         unequal values may collide, the float fold's `-0.0`/NaN canonicalization a legal \
+         collision",
     )
 }
 

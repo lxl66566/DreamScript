@@ -13,7 +13,9 @@
 //! field's type spelling the annotated union answers the member's
 //! construction, a union over one enum's cases member-wise; no
 //! annotation keeps the ambiguity refusal, a second annotated member
-//! refusing as a duplicate.
+//! refusing as a duplicate, and a construction nesting back into its
+//! own union refusing as a cycle (the expansion must terminate before
+//! the checker's cyclic-field refusal runs).
 
 use super::{mint::*, *};
 
@@ -352,7 +354,15 @@ pub(super) fn default_impl(
                 )?;
             }
             let params: Vec<String> = decl.generics.iter().map(|p| p.name.name.clone()).collect();
-            let body = match struct_default_body(&decl.name, &fields, mint, unions, &params) {
+            let mut visiting = Vec::new();
+            let body = match struct_default_body(
+                &decl.name,
+                &fields,
+                mint,
+                unions,
+                &params,
+                &mut visiting,
+            ) {
                 Ok(body) => body,
                 Err(refused) => {
                     // A `None` because-clause rides the duplicate the
@@ -414,7 +424,16 @@ pub(super) fn default_impl(
                     }
                     let params: Vec<String> =
                         decl.generics.iter().map(|p| p.name.name.clone()).collect();
-                    match case_default(&case.name.name, &case.payload, unions, mint, &params) {
+                    let mut visiting = Vec::new();
+                    match case_default(
+                        &decl.name.name,
+                        &case.name.name,
+                        &case.payload,
+                        unions,
+                        mint,
+                        &params,
+                        &mut visiting,
+                    ) {
                         Ok(body) => body,
                         Err(why) => {
                             if let Some(because) = why.refusal() {
@@ -493,9 +512,10 @@ fn default_value(
     mint: &mut Mint,
     unions: &UnionDefaults,
     params: &[String],
+    visiting: &mut Vec<String>,
 ) -> Result<Expr, NoDefault> {
     match ty {
-        Type::Paren { inner, .. } => default_value(inner, mint, unions, params),
+        Type::Paren { inner, .. } => default_value(inner, mint, unions, params, visiting),
         Type::Path { path, args, .. } => {
             let [only] = path.segments.as_slice() else {
                 return Err(NoDefault::Unkeyed);
@@ -508,7 +528,15 @@ fn default_value(
                     // dispatch.
                     Err(_) => Err(NoDefault::AlreadyRefused),
                     Ok(None) => Ok(type_keyed_call(&only.name, "default", mint)),
-                    Ok(Some(case)) => case_default(&case.name, &case.payload, unions, mint, params),
+                    Ok(Some(case)) => case_default(
+                        &only.name,
+                        &case.name,
+                        &case.payload,
+                        unions,
+                        mint,
+                        params,
+                        visiting,
+                    ),
                 },
                 [arg] if only.name == "list" => {
                     let index = bracket_arg(arg, mint)?;
@@ -564,7 +592,7 @@ fn default_value(
             let span = mint.span();
             let elements = items
                 .iter()
-                .map(|item| default_value(item, mint, unions, params))
+                .map(|item| default_value(item, mint, unions, params, visiting))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Expr::Tuple {
                 span,
@@ -589,9 +617,15 @@ fn default_value(
                 // The annotated member must sit among the field's own
                 // members: a choice outside the spelled union names no
                 // canonical member of it.
-                Ok(Some(case)) if members.contains(&case.name) => {
-                    case_default(&case.name, &case.payload, unions, mint, params)
-                },
+                Ok(Some(case)) if members.contains(&case.name) => case_default(
+                    &unions.enums[owner].name,
+                    &case.name,
+                    &case.payload,
+                    unions,
+                    mint,
+                    params,
+                    visiting,
+                ),
                 Ok(None | Some(_)) => Err(NoDefault::Union),
             }
         },
@@ -605,11 +639,34 @@ fn default_value(
 /// every part keyed by the family's ordinary per-part rules, a part
 /// spelling no construction refusing through them.
 fn case_default(
+    union: &str,
     name: &str,
     payload: &EnumPayload,
     unions: &UnionDefaults,
     mint: &mut Mint,
     params: &[String],
+    visiting: &mut Vec<String>,
+) -> Result<Expr, NoDefault> {
+    // A construction already expanding this union would nest forever:
+    // the annotated member's payload mentions the union that names it.
+    if visiting.iter().any(|seen| seen == union) {
+        return Err(NoDefault::Cycle);
+    }
+    visiting.push(union.to_owned());
+    let answer = case_default_parts(name, payload, unions, mint, params, visiting);
+    visiting.pop();
+    answer
+}
+
+/// The annotated member's construction proper; [`case_default`] owns the
+/// cycle guard around it.
+fn case_default_parts(
+    name: &str,
+    payload: &EnumPayload,
+    unions: &UnionDefaults,
+    mint: &mut Mint,
+    params: &[String],
+    visiting: &mut Vec<String>,
 ) -> Result<Expr, NoDefault> {
     // One minted span shared by the construction's path and its
     // identifier: resolution records the case's name use at the
@@ -628,7 +685,7 @@ fn case_default(
             let args = items
                 .iter()
                 .map(|ty| {
-                    let value = default_value(ty, mint, unions, params)?;
+                    let value = default_value(ty, mint, unions, params, visiting)?;
                     Ok(CallArg {
                         span: mint.span(),
                         name: None,
@@ -652,7 +709,7 @@ fn case_default(
                         span: mint.span(),
                         name: field.name.name.clone(),
                     };
-                    let value = default_value(&field.ty, mint, unions, params)?;
+                    let value = default_value(&field.ty, mint, unions, params, visiting)?;
                     Ok(CallArg {
                         span: mint.span(),
                         name: Some(name),
@@ -681,6 +738,7 @@ fn struct_default_body(
     mint: &mut Mint,
     unions: &UnionDefaults,
     params: &[String],
+    visiting: &mut Vec<String>,
 ) -> Result<Expr, RefusedField> {
     let path_span = mint.span();
     let path = Path {
@@ -698,10 +756,12 @@ fn struct_default_body(
                 name: field.name.name.clone(),
             };
             let value =
-                default_value(&field.ty, mint, unions, params).map_err(|why| RefusedField {
-                    span: field.span,
-                    name: field.name.name.clone(),
-                    because: why.refusal(),
+                default_value(&field.ty, mint, unions, params, visiting).map_err(|why| {
+                    RefusedField {
+                        span: field.span,
+                        name: field.name.name.clone(),
+                        because: why.refusal(),
+                    }
                 })?;
             Ok((field_name, Some(value)))
         })

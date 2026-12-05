@@ -114,7 +114,9 @@ fn clone_member(mint: &mut Mint) -> Member {
 /// struct's construction carries no field, so the duplicate is the
 /// fresh value over the receiver's reserved unit word alone. Every
 /// name the literal carries mints its own span (the struct path, each
-/// field name), because resolution records name uses by span.
+/// field name), because resolution records name uses by span; a part's
+/// dispatch presents inside the field's own written extent, so a
+/// missing impl names the field.
 fn struct_clone_body(name: &Ident, fields: &[&FieldDecl], mint: &mut Mint) -> Expr {
     let path_span = mint.span();
     let path = Path {
@@ -132,7 +134,8 @@ fn struct_clone_body(name: &Ident, fields: &[&FieldDecl], mint: &mut Mint) -> Ex
                 name: field.name.name.clone(),
             };
             let part = field_read("self", &field.name, mint);
-            (field_name, Some(trait_call(part, "clone", mint)))
+            let present = presenting_span(field.span, field.span, mint);
+            (field_name, Some(trait_call(part, "clone", present, mint)))
         })
         .collect();
     Expr::Struct {
@@ -175,10 +178,13 @@ fn enum_clone_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
                     let args = binders
                         .iter()
                         .zip(items.iter())
-                        .map(|(binder, _)| CallArg {
-                            span: mint.span(),
-                            name: None,
-                            value: trait_call(binder_use(binder, mint), "clone", mint),
+                        .map(|(binder, item)| {
+                            let present = presenting_span(item.span(), item.span(), mint);
+                            CallArg {
+                                span: mint.span(),
+                                name: None,
+                                value: trait_call(binder_use(binder, mint), "clone", present, mint),
+                            }
                         })
                         .collect();
                     Expr::Call {
@@ -193,13 +199,16 @@ fn enum_clone_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
                     let args = binders
                         .iter()
                         .zip(fields.iter())
-                        .map(|(binder, field)| CallArg {
-                            span: mint.span(),
-                            name: Some(Ident {
+                        .map(|(binder, field)| {
+                            let present = presenting_span(field.span, field.span, mint);
+                            CallArg {
                                 span: mint.span(),
-                                name: field.name.name.clone(),
-                            }),
-                            value: trait_call(binder_use(binder, mint), "clone", mint),
+                                name: Some(Ident {
+                                    span: mint.span(),
+                                    name: field.name.name.clone(),
+                                }),
+                                value: trait_call(binder_use(binder, mint), "clone", present, mint),
+                            }
                         })
                         .collect();
                     Expr::Call {

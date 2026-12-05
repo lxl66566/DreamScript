@@ -119,9 +119,11 @@ fn struct_compare_body(fields: &[&FieldDecl], mint: &mut Mint) -> Vec<Stmt> {
     let pairs = fields
         .iter()
         .map(|field| {
+            let present = presenting_span(field.span, field.span, mint);
             (
                 field_read("self", &field.name, mint),
                 field_read("other", &field.name, mint),
+                present,
             )
         })
         .collect();
@@ -143,10 +145,15 @@ fn enum_compare_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
         for (other_index, other_case) in decl.cases.iter().enumerate() {
             let (other_pat, other_parts) = case_pattern(other_case, "o", mint);
             let body = if index == other_index {
+                let parts = payload_parts(&case.payload, &case.name.name);
                 let pairs = self_parts
                     .iter()
                     .zip(other_parts.iter())
-                    .map(|(one, other)| (binder_use(one, mint), binder_use(other, mint)))
+                    .zip(parts.iter())
+                    .map(|((one, other), (_, _, extent))| {
+                        let present = presenting_span(*extent, *extent, mint);
+                        (binder_use(one, mint), binder_use(other, mint), present)
+                    })
                     .collect();
                 Expr::Block(BlockExpr {
                     span: case.span,
@@ -188,14 +195,14 @@ fn enum_compare_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
 /// `const` per pair (a `compare` dispatch over the pair), then an
 /// if-chain answering the first non-zero result, the last pair's result
 /// the tail.
-fn compare_fold(pairs: Vec<(Expr, Expr)>, mint: &mut Mint) -> Vec<Stmt> {
+fn compare_fold(pairs: Vec<(Expr, Expr, Span)>, mint: &mut Mint) -> Vec<Stmt> {
     if pairs.is_empty() {
         return vec![expr_stmt(zero_expr(mint))];
     }
     let mut stmts = Vec::with_capacity(pairs.len() + 1);
     let mut binders = Vec::with_capacity(pairs.len());
-    for (index, (lhs, rhs)) in pairs.into_iter().enumerate() {
-        let init = pair_compare(lhs, rhs, mint);
+    for (index, (lhs, rhs, present)) in pairs.into_iter().enumerate() {
+        let init = pair_compare(lhs, rhs, present, mint);
         let binder = Ident {
             span: mint.span(),
             name: format!("c{index}"),
@@ -242,8 +249,10 @@ fn compare_fold(pairs: Vec<(Expr, Expr)>, mint: &mut Mint) -> Vec<Stmt> {
     stmts
 }
 
-/// One part pair's compare: `lhs.compare(rhs)`, the uniform dispatch.
-fn pair_compare(lhs: Expr, rhs: Expr, mint: &mut Mint) -> Expr {
+/// One part pair's compare: `lhs.compare(rhs)`, the uniform dispatch
+/// presenting at `present` (a byte inside the part's own written
+/// extent), so a missing impl names the part.
+fn pair_compare(lhs: Expr, rhs: Expr, present: Span, mint: &mut Mint) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(lhs),
@@ -253,7 +262,7 @@ fn pair_compare(lhs: Expr, rhs: Expr, mint: &mut Mint) -> Expr {
         },
     };
     Expr::Call {
-        span: mint.span(),
+        span: present,
         callee: Box::new(callee),
         args: vec![CallArg {
             span: rhs.span(),

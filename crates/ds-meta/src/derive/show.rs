@@ -1,4 +1,9 @@
-//! `show` answers the construction spelling of the data.
+//! `show` answers the construction spelling of the data. A struct's
+//! fields and an enum's case payloads render in declaration order —
+//! the same walk `ord` documents — and every part renders through a
+//! `show` dispatch whose synthesized call carries the part's own
+//! written span, so a part without an impl fails at its field or case
+//! payload, never at the attribute.
 
 use super::{mint::*, *};
 
@@ -101,7 +106,8 @@ fn show_impl_item(
 }
 
 /// The member body of a struct derive: `"{ x: ${self.x}, y: ${self.y} }"`
-/// over the printable parts, a `.show()` dispatch over the rest. Every
+/// over the printable parts, a `.show()` dispatch over the rest, the
+/// fields rendering in declaration order. Every
 /// part mints its own span: the separators spell structure, and the
 /// written field spans stay the declaration's uses.
 fn struct_body(name: &str, fields: &[&FieldDecl], mint: &mut Mint) -> Expr {
@@ -114,14 +120,15 @@ fn struct_body(name: &str, fields: &[&FieldDecl], mint: &mut Mint) -> Expr {
             parts.push(text(mint.span(), ", "));
         }
         parts.push(text(mint.span(), &format!("{}: ", field.name.name)));
-        parts.push(field_hole(&field.name, &field.ty, mint));
+        parts.push(field_hole(field, mint));
     }
     parts.push(text(mint.span(), " }"));
     str_expr(mint.span(), parts)
 }
 
 /// The member body of an enum derive: one arm per case printing the
-/// construction spelling of its payload.
+/// construction spelling of its payload, the cases walking in
+/// declaration order and a payload's parts in their own order.
 fn enum_body(decl: &EnumDecl, mint: &mut Mint) -> Expr {
     if decl.cases.is_empty() {
         return name_body(&decl.name.name, mint);
@@ -175,7 +182,8 @@ fn arm(case: &EnumCase, mint: &mut Mint) -> MatchArm {
                     span: binder.span,
                     name: binder.clone(),
                 });
-                parts.push(binder_hole(&binder, item, mint));
+                let present = presenting_span(item.span(), case.span, mint);
+                parts.push(binder_hole(&binder, item, mint, present));
             }
             parts.push(text(mint.span(), ")"));
             Pattern::Call {
@@ -193,7 +201,8 @@ fn arm(case: &EnumCase, mint: &mut Mint) -> MatchArm {
                 }
                 parts.push(text(mint.span(), &format!("{}: ", field.name.name)));
                 pat_fields.push((field.name.clone(), None));
-                parts.push(binder_hole(&field.name, &field.ty, mint));
+                let present = presenting_span(field.span, case.span, mint);
+                parts.push(binder_hole(&field.name, &field.ty, mint, present));
             }
             parts.push(text(mint.span(), " }"));
             Pattern::Struct {
@@ -220,16 +229,19 @@ fn name_body(name: &str, mint: &mut Mint) -> Expr {
 /// One interpolation hole over a part whose value expression is already
 /// assembled (a field read in a struct body, a bound binder in an enum
 /// arm): a printable primitive converts through the string context
-/// itself; every other type dispatches through `show`, so a part
-/// without an impl fails at its own span. Every name the hole carries
+/// itself (the int, float, bool, and char words, the float's own face
+/// already literal-preserving); every other type dispatches through
+/// `show` — the string's quoted face included — so a part without an
+/// impl fails at its own span (`present`, a byte inside the part's
+/// written extent). Every name the hole carries
 /// gets its own minted span, because resolution records name uses by
 /// span.
-fn part_hole(part: Expr, ty: &Type, mint: &mut Mint) -> StrPart {
+fn part_hole(part: Expr, ty: &Type, mint: &mut Mint, present: Span) -> StrPart {
     let expr = if printable(ty) {
         part
     } else {
         Expr::Call {
-            span: mint.span(),
+            span: present,
             callee: Box::new(Expr::Field {
                 span: mint.span(),
                 recv: Box::new(part),
@@ -249,24 +261,27 @@ fn part_hole(part: Expr, ty: &Type, mint: &mut Mint) -> StrPart {
     }
 }
 
-/// The struct-body hole: the part is a field of the receiver.
-fn field_hole(field: &Ident, ty: &Type, mint: &mut Mint) -> StrPart {
+/// The struct-body hole: the part is a field of the receiver, the
+/// dispatch presenting inside the field node's own bytes.
+fn field_hole(field: &FieldDecl, mint: &mut Mint) -> StrPart {
     let part = Expr::Field {
         span: mint.span(),
         recv: Box::new(self_expr(mint)),
         name: Ident {
             span: mint.span(),
-            name: field.name.clone(),
+            name: field.name.name.clone(),
         },
     };
-    part_hole(part, ty, mint)
+    let present = presenting_span(field.span, field.span, mint);
+    part_hole(part, &field.ty, mint, present)
 }
 
 /// The enum-arm hole: the part is the arm's bound binder, one minted
-/// span shared by the path expression and its identifier.
-fn binder_hole(binder: &Ident, ty: &Type, mint: &mut Mint) -> StrPart {
+/// span shared by the path expression and its identifier, the dispatch
+/// presenting at `present`.
+fn binder_hole(binder: &Ident, ty: &Type, mint: &mut Mint, present: Span) -> StrPart {
     let part = path_expr(&binder.name, mint.span());
-    part_hole(part, ty, mint)
+    part_hole(part, ty, mint, present)
 }
 
 /// Whether the written type is one of the interpolation primitives.

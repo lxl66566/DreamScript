@@ -307,3 +307,74 @@ fn the_show_receiver_keeps_its_attributes_span() {
         );
     }
 }
+
+/// The part dispatch's presenting span: the synthesized `.show()` call
+/// over a non-printable part carries the part's written extent's first
+/// byte, so a missing-impl diagnostic over it names the field's own
+/// source instead of a minted slice of the attribute. The span stays
+/// outside the written uses and joins the mint's skip list, so no other
+/// node — this family's or a sibling family's — allocates it again.
+#[test]
+fn the_part_dispatch_presents_at_the_parts_own_extent() {
+    let mut files = Files::new();
+    let id = files.add_source(
+        "m.ds",
+        "tag string\n#[derive(show)] struct rec { s: string }\n",
+    );
+    let ast = parse(&files, id).unwrap_or_else(|diags| panic!("parses: {diags:?}"));
+    let (mut trees, diags) = expand_derives(std::slice::from_ref(&ast));
+    assert!(diags.is_empty(), "the source derives cleanly: {diags:?}");
+    let tree = trees.remove(0).as_ref().clone();
+    let impl_item = items(&tree)
+        .into_iter()
+        .find(|item| item.synthesized && family(item) == "show")
+        .unwrap_or_else(|| panic!("`show` expands"));
+    let body = member_fn(impl_item)
+        .body
+        .as_ref()
+        .unwrap_or_else(|| panic!("the synthesized member spells a body"));
+    let mut part_calls: Vec<Span> = Vec::new();
+    for stmt in &body.stmts {
+        if let ds_parse::StmtKind::Expr(Expr::Str { parts, .. }) = &stmt.kind {
+            for part in parts {
+                if let StrPart::Expr { expr, .. } = part
+                    && let Expr::Call { span, .. } = expr.as_ref()
+                {
+                    part_calls.push(*span);
+                }
+            }
+        }
+    }
+    let [call_span] = part_calls.as_slice() else {
+        panic!("one part dispatch in the body, found {}", part_calls.len());
+    };
+    let decl = items(&tree)
+        .into_iter()
+        .find(|item| matches!(&item.kind, ItemKind::Struct(d) if d.name.name == "rec"))
+        .unwrap_or_else(|| panic!("`rec` answers"));
+    let ItemKind::Struct(written) = &decl.kind else {
+        panic!("`rec` is a struct");
+    };
+    let field = written
+        .members
+        .iter()
+        .find_map(|m| match m {
+            StructMember::Field(f) => Some(f),
+            StructMember::Deinit { .. } => None,
+        })
+        .unwrap_or_else(|| panic!("`rec` spells a field"));
+    // the one-character name's own span is a written use the scan may
+    // not claim, so the presenting byte lands on the field's separator
+    assert!(
+        field.span.start <= call_span.start && call_span.end <= field.span.end,
+        "the dispatch sits inside the field's own bytes"
+    );
+    assert_ne!(
+        *call_span, field.name.span,
+        "the written use stays unclaimed"
+    );
+    assert!(
+        !written_use_spans(decl).contains(call_span),
+        "the dispatch is no written use"
+    );
+}

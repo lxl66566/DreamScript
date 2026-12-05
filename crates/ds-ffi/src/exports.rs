@@ -18,10 +18,13 @@ pub enum ExportError {
     /// The bytes are neither a PE image nor an ELF shared object.
     #[error("the library is neither a PE image nor an ELF shared object")]
     UnknownFormat,
-    /// A Mach-O library, whose export table this reader does not read
-    /// (the matrix carries the PE and ELF legs).
-    #[error("a Mach-O library's export table is outside this round: the matrix carries PE and ELF")]
-    MachO,
+    /// A Mach-O library this reader does not serve: a 32-bit class, a
+    /// big-endian image, or a universal (fat) container, naming which.
+    #[error("an unsupported Mach-O shape: {detail}")]
+    MachOUnsupported {
+        /// Which shape refused.
+        detail: String,
+    },
     /// A 32-bit ELF library: the reader parses ELF64 alone.
     #[error("a 32-bit ELF library refuses: this round reads ELF64 alone")]
     Elf32,
@@ -64,18 +67,39 @@ pub fn enumerate(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
     if bytes.starts_with(&[0x7f, b'E', b'L', b'F']) {
         return elf(bytes);
     }
-    // Mach-O magics, both endiannesses and both classes, plus the fat
-    // container: named ahead of the unknown-format refusal so the report
-    // says which round is missing
-    for magic in [
-        [0xcf, 0xfa, 0xed, 0xfe],
-        [0xce, 0xfa, 0xed, 0xfe],
-        [0xfe, 0xed, 0xfa, 0xcf],
-        [0xfe, 0xed, 0xfa, 0xce],
-        [0xca, 0xfe, 0xba, 0xbe],
+    if bytes.starts_with(&MH_MAGIC_64) {
+        return macho(bytes);
+    }
+    // every other Mach-O shape names itself instead of reading as an
+    // unknown format: a 32-bit header, a big-endian image, or a fat
+    // container carrying several architectures
+    for (magic, detail) in [
+        (
+            MH_MAGIC_32,
+            "a 32-bit Mach-O image refuses: this round reads the 64-bit class",
+        ),
+        (
+            MH_CIGAM_64,
+            "a big-endian Mach-O image refuses: this round reads little-endian",
+        ),
+        (
+            MH_CIGAM_32,
+            "a big-endian 32-bit Mach-O image refuses: this round reads the 64-bit little-endian \
+             class",
+        ),
+        (
+            FAT_MAGIC,
+            "a universal (fat) Mach-O container refuses: this round reads one thin image",
+        ),
+        (
+            FAT_CIGAM,
+            "a universal (fat) Mach-O container refuses: this round reads one thin image",
+        ),
     ] {
         if bytes.starts_with(&magic) {
-            return Err(ExportError::MachO);
+            return Err(ExportError::MachOUnsupported {
+                detail: detail.to_owned(),
+            });
         }
     }
     Err(ExportError::UnknownFormat)
@@ -98,6 +122,19 @@ const DT_STRSZ: i64 = 10;
 const DT_GNU_HASH: i64 = 0x6fff_fef5;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
+
+// the Mach-O magics as their on-disk bytes, and the load commands the
+// reader names
+const MH_MAGIC_64: [u8; 4] = [0xcf, 0xfa, 0xed, 0xfe];
+const MH_MAGIC_32: [u8; 4] = [0xce, 0xfa, 0xed, 0xfe];
+const MH_CIGAM_64: [u8; 4] = [0xfe, 0xed, 0xfa, 0xcf];
+const MH_CIGAM_32: [u8; 4] = [0xfe, 0xed, 0xfa, 0xce];
+const FAT_MAGIC: [u8; 4] = [0xca, 0xfe, 0xba, 0xbe];
+const FAT_CIGAM: [u8; 4] = [0xbe, 0xba, 0xfe, 0xca];
+const LC_DYLD_INFO_ONLY: u32 = 0x8000_0022;
+const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
+/// The 64-bit header through its command count and command bytes.
+const MACHO_HEADER: usize = 32;
 
 /// A library's own address-sized field narrowed to usize: a value wider
 /// than the host's address space refuses the read instead of panicking,
@@ -416,4 +453,136 @@ fn elf(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
     out.sort();
     out.dedup();
     Ok(out)
+}
+
+/// The Mach-O 64-bit little-endian export names.
+///
+/// The export table is a trie the dynamic loader walks: a node carries a
+/// terminal size (zero for an interior node), then its child count, then
+/// one edge label and child-node offset per child. An exported symbol's
+/// name is the concatenation of the edge labels from the root, so the
+/// walk answers every node whose terminal size is nonzero. `LC_DYLD_EXPORTS_TRIE`
+/// is the modern carrier; an image that predates it keeps the same trie
+/// in `LC_DYLD_INFO_ONLY`, which this leg reads as the fallback.
+fn macho(bytes: &[u8]) -> Result<Vec<String>, ExportError> {
+    let read = Reader { bytes };
+    let malformed = |detail: String| ExportError::Malformed {
+        format: "Mach-O",
+        detail,
+    };
+    let commands = usize::try_from(read.u32_at(16).map_err(malformed)?).expect("u32 fits usize");
+    let mut trie = None;
+    let mut fallback = None;
+    let mut at = MACHO_HEADER;
+    for _ in 0..commands {
+        let command = read.u32_at(at).map_err(malformed)?;
+        let size = usize::try_from(read.u32_at(at + 4).map_err(malformed)?).expect("u32 fits");
+        if size < 8 {
+            return Err(malformed(format!(
+                "the load command at {at} declares {size} bytes, short of its header"
+            )));
+        }
+        match command {
+            LC_DYLD_EXPORTS_TRIE => trie = Some((at + 8, size)),
+            // the ten u32 fields the command carries: the export trie's
+            // position and size are the last pair
+            LC_DYLD_INFO_ONLY => fallback = Some((at + 8 + 32, size)),
+            _ => {},
+        }
+        at = at.checked_add(size).ok_or_else(|| {
+            malformed("the load-command table overflows the address space".to_owned())
+        })?;
+    }
+    let Some((fields, _)) = trie.or(fallback) else {
+        // an image exporting nothing carries no trie at all
+        return Ok(Vec::new());
+    };
+    let data = usize::try_from(read.u32_at(fields).map_err(malformed)?).expect("u32 fits usize");
+    let size =
+        usize::try_from(read.u32_at(fields + 4).map_err(malformed)?).expect("u32 fits usize");
+    let end = data
+        .checked_add(size)
+        .filter(|end| *end <= bytes.len())
+        .ok_or_else(|| malformed("the export trie runs past the image".to_owned()))?;
+    if size == 0 {
+        // a present command with a zero size carries an empty table: the
+        // image exports nothing
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(0usize, Vec::<u8>::new())];
+    // a node's children name offsets relative to the trie's own start, so
+    // tracking visited positions keeps a self-referential trie from
+    // looping instead of reading a bounded walk
+    let mut seen = std::collections::HashSet::new();
+    while let Some((node, prefix)) = stack.pop() {
+        let node = data
+            .checked_add(node)
+            .filter(|at| *at < end)
+            .ok_or_else(|| malformed("a trie node sits past the export table".to_owned()))?;
+        if !seen.insert(node) {
+            return Err(malformed(format!("the trie revisits the node at {node}")));
+        }
+        let (terminal, used) = uleb(&read, node, end).map_err(malformed)?;
+        let mut at = node + used;
+        if terminal > 0 {
+            let terminal = usize::try_from(terminal).map_err(|_| {
+                malformed("a trie terminal size exceeds the address space".to_owned())
+            })?;
+            at = at
+                .checked_add(terminal)
+                .filter(|at| *at <= end)
+                .ok_or_else(|| {
+                    malformed("a trie terminal runs past the export table".to_owned())
+                })?;
+            // the Mach-O symbol convention prefixes every C name with an
+            // underscore the loader adds back itself, so the answered
+            // spelling stays the `dlsym` one every other leg carries
+            let text = name_text(&prefix, "Mach-O")?;
+            out.push(text.strip_prefix('_').map_or(text.clone(), str::to_owned));
+        }
+        let children = *bytes
+            .get(at)
+            .filter(|_| at < end)
+            .ok_or_else(|| malformed(format!("a trie node at {node} runs past the table")))?;
+        at += 1;
+        for _ in 0..children {
+            let label = read.cstr_at(at, end).map_err(malformed)?;
+            at = at
+                .checked_add(label.len() + 1)
+                .ok_or_else(|| malformed("a trie edge overflows the address space".to_owned()))?;
+            let (child, used) = uleb(&read, at, end).map_err(malformed)?;
+            at = at
+                .checked_add(used)
+                .ok_or_else(|| malformed("a trie edge overflows the address space".to_owned()))?;
+            let child = usize::try_from(child).map_err(|_| {
+                malformed("a trie child offset exceeds the address space".to_owned())
+            })?;
+            let mut name = prefix.clone();
+            name.extend_from_slice(label);
+            stack.push((child, name));
+        }
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// The unsigned LEB128 value at `at`, bounded by `end`: the trie spells
+/// its terminal sizes and child offsets this way.
+fn uleb(read: &Reader<'_>, mut at: usize, end: usize) -> Result<(u64, usize), String> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *read
+            .bytes
+            .get(at)
+            .filter(|_| at < end)
+            .ok_or_else(|| format!("a uleb128 at {at} runs past its bound"))?;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok((value, 1 + shift / 7));
+        }
+        at += 1;
+    }
+    Err(format!("a uleb128 at {at} does not fit 64 bits"))
 }

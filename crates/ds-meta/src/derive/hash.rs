@@ -108,12 +108,15 @@ fn hash_member(mint: &mut Mint) -> Member {
 }
 
 /// The hash member's struct body: the seed binding, then every field's
-/// fold step, then the accumulator's answer.
+/// fold step, then the accumulator's answer. A part's dispatch presents
+/// inside the field's own written extent, so a missing impl names the
+/// field.
 fn struct_hash_body(fields: &[&FieldDecl], mint: &mut Mint) -> Vec<Stmt> {
     let mut stmts = vec![seed_local(mint)];
     for field in fields {
         let part = field_read("self", &field.name, mint);
-        stmts.push(mix_stmt(part, mint));
+        let present = presenting_span(field.span, field.span, mint);
+        stmts.push(mix_stmt(part, present, mint));
     }
     stmts.push(expr_stmt(h_use(mint)));
     stmts
@@ -133,9 +136,22 @@ fn enum_hash_body(decl: &EnumDecl, mint: &mut Mint) -> Vec<Stmt> {
         .enumerate()
         .map(|(index, case)| {
             let (pat, binders) = case_pattern(case, "p", mint);
-            let mut fold = vec![mix_stmt(int_answer(mint, &index.to_string()), mint)];
-            for binder in &binders {
-                fold.push(mix_stmt(binder_use(binder, mint), mint));
+            let mut fold = vec![mix_stmt(
+                int_answer(mint, &index.to_string()),
+                mint.span(),
+                mint,
+            )];
+            let parts = payload_parts(&case.payload, &case.name.name);
+            // both lists derive from the same payload, so a count
+            // divergence is a derive bug and fails loudly in tests
+            debug_assert_eq!(
+                binders.len(),
+                parts.len(),
+                "the pattern's binders and the payload's parts disagree"
+            );
+            for (binder, (_, _, extent)) in binders.iter().zip(parts) {
+                let present = presenting_span(extent, extent, mint);
+                fold.push(mix_stmt(binder_use(binder, mint), present, mint));
             }
             // every arm answers the accumulator's word, so the discarded
             // match joins over one int shape
@@ -206,8 +222,9 @@ fn h_use(mint: &mut Mint) -> Expr {
 }
 
 /// One part's fold step: `h = h *% <mix> +% part.hash()`, both operators
-/// wrapping, the part through the uniform `hash` dispatch.
-fn mix_stmt(part: Expr, mint: &mut Mint) -> Stmt {
+/// wrapping, the part through the uniform `hash` dispatch presenting at
+/// `present`.
+fn mix_stmt(part: Expr, present: Span, mint: &mut Mint) -> Stmt {
     let value = Expr::Binary {
         span: mint.span(),
         op: BinaryOp::WrapAdd,
@@ -217,7 +234,7 @@ fn mix_stmt(part: Expr, mint: &mut Mint) -> Stmt {
             left: Box::new(h_use(mint)),
             right: Box::new(int_answer(mint, HASH_MIX)),
         }),
-        right: Box::new(trait_call(part, "hash", mint)),
+        right: Box::new(trait_call(part, "hash", present, mint)),
     };
     let span = mint.span();
     Stmt {

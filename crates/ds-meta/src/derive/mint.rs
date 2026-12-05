@@ -72,6 +72,11 @@ impl Mint {
             let span = Span::new(self.file, self.next, self.next + self.len);
             self.next += 1;
             if !self.forbidden.contains(&span) {
+                // A presentation span takes the first byte its part's extent
+                // holds outside this set, so a minted span must reserve
+                // itself: the increment keeps minted spans distinct among
+                // themselves, not from a later family's presentation.
+                self.forbidden.insert(span);
                 return span;
             }
         }
@@ -780,9 +785,35 @@ pub(super) fn int_answer(mint: &mut Mint, text: &str) -> Expr {
     }
 }
 
+/// The presenting span of one derived part: a one-byte slice inside the
+/// part's own written extent (a field node, a case payload's type), so
+/// a missing-impl diagnostic over the synthesized dispatch names the
+/// part's written source instead of a minted slice of the attribute.
+/// The scan takes the first byte of the extent no forbidden span
+/// already claims (a one-character name's own span is forbidden, so a
+/// two-byte field keeps its name's first byte while a one-byte one
+/// presents at its separator), falls back to the wider extent, and
+/// finally to a plain minted span; the answer joins the mint's skip
+/// list, so no later allocation — this family's or a sibling family's,
+/// the mint being one per attributed item — hands the same slice out
+/// again.
+pub(super) fn presenting_span(extent: Span, fallback: Span, mint: &mut Mint) -> Span {
+    for at in [extent, fallback] {
+        for offset in at.start..at.end {
+            let span = Span::new(at.file, offset, offset + 1);
+            if !mint.forbidden.contains(&span) {
+                mint.forbidden.insert(span);
+                return span;
+            }
+        }
+    }
+    mint.span()
+}
+
 /// One part's trait-member dispatch: `part.<member>()`, the uniform call
-/// every part takes, so a missing impl names the part's own span.
-pub(super) fn trait_call(part: Expr, member: &str, mint: &mut Mint) -> Expr {
+/// every part takes, presenting at `present` (a byte inside the part's
+/// own written extent), so a missing impl names the part's own span.
+pub(super) fn trait_call(part: Expr, member: &str, present: Span, mint: &mut Mint) -> Expr {
     let callee = Expr::Field {
         span: mint.span(),
         recv: Box::new(part),
@@ -792,7 +823,7 @@ pub(super) fn trait_call(part: Expr, member: &str, mint: &mut Mint) -> Expr {
         },
     };
     Expr::Call {
-        span: mint.span(),
+        span: present,
         callee: Box::new(callee),
         args: Vec::new(),
         trailing: None,
@@ -820,6 +851,10 @@ pub(super) enum NoDefault {
     /// default value of a variable exists (the type-keyed surface
     /// dispatches no bound), so the key refuses naming the part.
     Variable,
+    /// The annotated member's construction nests back into the union it
+    /// declares: the construction has no finite value, so the key
+    /// refuses rather than recursing forever.
+    Cycle,
     /// A duplicate member annotation the collection already refused:
     /// the reading site refuses over it with no second diagnostic.
     AlreadyRefused,
@@ -846,6 +881,9 @@ impl NoDefault {
             },
             Self::Arg => "the constructor brackets spell no key for this type argument".to_owned(),
             Self::Variable => "a type variable carries no default value".to_owned(),
+            Self::Cycle => "the annotated member's construction nests back into its own union, so \
+                            it has no finite value"
+                .to_owned(),
             // The collection reported the duplicate; the because-clause
             // never renders.
             Self::AlreadyRefused => "a duplicate `#[default]` member annotation".to_owned(),
@@ -1119,7 +1157,7 @@ mod tests {
     use ds_diag::{FileId, Files};
     use ds_parse::parse;
 
-    use super::{Mint, Span};
+    use super::{Mint, Span, presenting_span};
 
     /// A length-1 item span is fully forbidden (the whole-span row
     /// `Mint::new` inserts), so the candidate space holds nothing: the
@@ -1163,6 +1201,32 @@ mod tests {
                 attr.span
             );
         }
+    }
+
+    /// A minted span joins the skip list: a presentation scans the part's
+    /// own extent for the first byte the set leaves free, so an unrecorded
+    /// mint would let a later family's dispatch present over it and two
+    /// nodes would key one checker table row.
+    #[test]
+    fn a_minted_span_is_reserved_for_a_presentation() {
+        let file = FileId::new(0);
+        let extent = Span::new(file, 3, 6);
+        let mut mint = Mint {
+            file,
+            start: 3,
+            next: 3,
+            end: 9,
+            len: 1,
+            forbidden: std::collections::HashSet::new(),
+        };
+        let minted = mint.span();
+        assert_eq!(minted, Span::new(file, 3, 4));
+        assert!(
+            mint.forbidden.contains(&minted),
+            "the mint reserves the span it spends"
+        );
+        let presented = presenting_span(extent, extent, &mut mint);
+        assert_ne!(presented, minted, "the presentation skips the minted byte");
     }
 
     /// The ordinary mint walks the item's bytes in order, skipping the
