@@ -287,6 +287,12 @@ fn the_corpus_checks_clean_under_the_stdlib_ambient() {
     // zero noise — the arena items and the checked reference's field,
     // copy, equality, and deref positions check under the ambient
     assert_corpus_clean("arena_surface.ds", 0);
+    // zero noise — the code-point walk's width fold beside the stored
+    // byte length, the prefix and suffix marker facts, and the
+    // member-keyed covered union at a direct binding and through a list
+    // element check under the ambient (the whole-file run golden sits
+    // beside)
+    assert_corpus_clean("string_walk_report.ds", 0);
 }
 
 /// The two-file visibility package: `pub(pkg)` and `pub` names answer a
@@ -631,52 +637,54 @@ fn a_same_named_alias_over_an_ambient_trait_refuses_its_declaration() {
     );
 }
 
-/// A file past the DefId block budget reports a spanned diagnostic per
-/// overflowing block instead of aborting: blocks 0..=255 still check (an
-/// early block's real error prints beside the packing diagnostics, never
-/// swallowed by a bare engine escape), and block 256 would silently alias
-/// the next file's block 0, so the overflow stays fatal.
+/// A file past the old 8-bit block field checks clean and runs: 257 and
+/// 300 blocks each key their own typed story, so the legal source exits
+/// SUCCESS instead of the former skip report gating the check.
 #[test]
-fn a_file_past_the_block_budget_reports_each_block_and_keeps_checking() {
-    let mut source = String::from("const dup = 0\n##\nconst dup = 1\n");
-    for i in 0..=256_u32 {
-        source.push_str("##\n");
-        // writing into a String cannot fail
-        let _ = writeln!(source, "const b{i} = {i}");
+fn a_file_past_the_old_block_field_checks_clean_and_runs() {
+    for blocks in [257_u32, 300] {
+        let mut source = String::from("tag int\nfn main() -> int { 0 }\n");
+        for i in 1..blocks {
+            source.push_str("##\n");
+            // writing into a String cannot fail
+            let _ = writeln!(source, "const b{i}: int = {i}");
+        }
+        // The manifest stages the library reading: a bare file is the
+        // script entry, whose fold would pull every top-level binding into
+        // `main` and retype the diagnostics.
+        let dir = support::guarded_dir("ds-cli-check-many-blocks-");
+        fs::write(
+            dir.join("ds.pkg"),
+            "name = \"many_blocks\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("the manifest writes");
+        let path = dir.join("many_blocks.ds");
+        fs::write(&path, source).expect("the temp source writes");
+        let path = path.to_str().expect("temp path is UTF-8");
+        let out = ds_check(&["check", "--no-ambient", path]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{blocks} blocks check clean: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, [] as [u8; 0], "{blocks} blocks");
+        assert_eq!(
+            out.stderr,
+            [] as [u8; 0],
+            "{blocks} blocks report no skip diagnostic"
+        );
+
+        let out = ds_check(&["run", "--no-ambient", "--print-result", path]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{blocks} blocks run: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.stdout, b"0\n", "{blocks} blocks run their main");
+        let _ = fs::remove_dir_all(&dir);
     }
-    // The manifest stages the library reading: the budget gate pins the
-    // package declaration view (a bare file is the script entry, whose
-    // fold would pull every top-level binding into `main` and retype the
-    // diagnostics), the reading this many-block file was written for.
-    let dir = support::guarded_dir("ds-cli-check-blocks-");
-    fs::write(
-        dir.join("ds.pkg"),
-        "name = \"block_budget\"\nversion = \"0.1.0\"\n",
-    )
-    .expect("the manifest writes");
-    let path = dir.join("many_blocks.ds");
-    fs::write(&path, source).expect("the temp source writes");
-    let out = ds_check(&[
-        "check",
-        "--no-ambient",
-        path.to_str().expect("temp path is UTF-8"),
-    ]);
-    let _ = fs::remove_dir_all(&dir);
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8(out.stderr).expect("utf-8 stderr");
-    assert!(
-        stderr.contains("`dup` is already defined"),
-        "the early blocks' own diagnostics still print: {stderr}"
-    );
-    assert_eq!(
-        stderr.matches("error[DS4023]").count(),
-        3,
-        "blocks 256..=258 each report their own span: {stderr}"
-    );
-    assert!(
-        stderr.contains("block 256 of file 0 does not fit the DefId packing"),
-        "stderr: {stderr}"
-    );
 }
 
 /// Any number of same-trait generic impls over distinct constructors

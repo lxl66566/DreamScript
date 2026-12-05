@@ -323,7 +323,7 @@ fn run_one(
     }
     let compiled = package::compile_test(file, &members, &graph)?;
     let sidecar = crate::verdict::encode(&compiled.verdicts);
-    cache.store(compiled.lowered.module(), &sidecar);
+    cache.store(file, compiled.lowered.module(), &sidecar);
     let verdicts = compiled.verdicts;
     run::run_test_entry(
         compiled.lowered.into_module(),
@@ -376,8 +376,10 @@ fn discover(root: &Path) -> Result<Vec<TestCase>> {
 /// Collects the `.ds` entries below one `tests/` directory, the walk
 /// policy above: a real subdirectory recurses, and a link never expands
 /// (a `.ds` link joins only when it resolves to a file inside the tree,
-/// and any other link is a non-source entry). A directory holding no
-/// entry refuses — an author's misplaced tree is never a silent skip.
+/// and any other link is a non-source entry). A dot-prefixed name is the
+/// author's tooling debris at every depth, so it is no entry at all. A
+/// directory holding no entry refuses — an author's misplaced tree is
+/// never a silent skip.
 fn walk_tests(dir: &Path, inside: &Path, paths: &mut Vec<PathBuf>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .with_context(|| format!("reading {}", dir.display()))?
@@ -392,6 +394,16 @@ fn walk_tests(dir: &Path, inside: &Path, paths: &mut Vec<PathBuf>) -> Result<()>
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path();
+        // A dot-prefixed name is the author's tooling debris (a browser's
+        // `.DS_Store`, an editor swap), not a test tree mistake: the
+        // package member walk skips it at every depth, so this walk
+        // admits the same entries.
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+        {
+            continue;
+        }
         let file_type = entry
             .file_type()
             .with_context(|| format!("reading {}", path.display()))?;

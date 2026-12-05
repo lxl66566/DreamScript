@@ -67,7 +67,7 @@ fn the_box_face_builds_walks_and_dies() {
             "eqlist true true\n",
             "eqwrap true\n",
             "show box(3) box(box(7))\n",
-            "derived wrap { n: 1, b: box(x) }\n",
+            "derived wrap { n: 1, b: box(\"x\") }\n",
             "tracked 4 dies\n",
         ),
         "the box tree's golden stdout drifted"

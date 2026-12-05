@@ -14,19 +14,26 @@
 //! among them.
 //! None of the caches ever fails a run: a root that cannot resolve, an artifact that cannot be read
 //! or validated, and a write that cannot land all silently fall back to the in-process
-//! source pipeline.
+//! source pipeline. The disk tiers share one byte budget (`DS_CACHE_LIMIT`) and evict their
+//! oldest entries when a write crosses it.
 
 use std::{
     collections::BTreeMap,
+    ffi::{OsStr, OsString},
     io::Write,
     path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime},
 };
 
-use ds_mod::{FORMAT_VERSION, Hash128, LoadError, Module, cache_path, read_file};
+use ds_mod::{
+    FORMAT_VERSION, Hash128, LoadError, Module, TargetClass, cache_path, read_file_expecting,
+};
 
 /// The segment below `$DS_CACHE/ir` holding script artifacts. The source
 /// pipeline emits portable bytecode-class modules, so the segment names
-/// the class; a tier that emits target-specific code takes its own
+/// the class, and the tier's load door reads every artifact here expecting
+/// that class; a tier that emits target-specific code takes its own
 /// triple segment without disturbing this one.
 const TARGET_SEGMENT: &str = "bytecode";
 
@@ -34,13 +41,201 @@ const TARGET_SEGMENT: &str = "bytecode";
 /// stderr: `hit`, `miss`, `bypassed`, or `off`.
 const DEBUG_ENV: &str = "DS_RUN_CACHE_DEBUG";
 
-/// Loads one cache artifact through [`read_file`], the
-/// safe `fs::read` plus validating reader over the copied bytes; a debug run
-/// prints the load stage's wall time on stderr so the bench can split it from
-/// the install.
+/// The default byte budget over the cache's own entry files. `DS_CACHE_LIMIT`
+/// overrides it (a byte count, or `<n>M`/`<n>G` naming MiB/GiB).
+const CACHE_BUDGET: u64 = 512 * 1024 * 1024;
+
+/// `DS_CACHE_LIMIT`: the total byte budget the write path enforces. An
+/// absent, empty, or malformed value keeps [`CACHE_BUDGET`].
+const CACHE_LIMIT_ENV: &str = "DS_CACHE_LIMIT";
+
+/// Files written this recently stay: another process may still be holding
+/// one. Two seconds covers a writer's temp-plus-rename window without
+/// pinning a store over budget for a run's lifetime.
+const CACHE_GRACE: Duration = Duration::from_secs(2);
+
+/// The root-relative segments the cache owns. The package store's `pkg`
+/// segment sits under the same root and is never counted or removed.
+const CACHE_SEGMENTS: [&str; 2] = ["ir", "dsi"];
+
+/// The file kinds one entry is: a compiled module, its verdict sidecar,
+/// and a checked prefix beside it (or the prefix tier's lone `.dsi`).
+const ENTRY_EXTENSIONS: [&str; 3] = ["dsmod", "dsi", "verdict"];
+
+/// The process's running byte tally per cache root, so a write decides
+/// whether the store crossed the budget without walking it every time.
+/// The first write to a root seeds the tally with one walk; a sweep reseeds
+/// it with what remains.
+static CACHE_BYTES: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// Bounds the cache after one write: the tiers' write paths call this once
+/// per entry they land. A tally under the budget returns without a walk; the
+/// first write to a root and any crossing sweep the owned segments
+/// oldest-first down to the budget. `just_written` names the entry the
+/// caller just landed, which the sweep never removes.
+pub(crate) fn note_store_write(root: &Path, just_written: &Path) {
+    let budget = cache_budget();
+    let written = std::fs::metadata(just_written).map_or(0, |meta| meta.len());
+    let Ok(mut tally) = CACHE_BYTES.lock() else {
+        return;
+    };
+    match tally.get(root).copied() {
+        Some(used) if used.saturating_add(written) <= budget => {
+            tally.insert(root.to_path_buf(), used.saturating_add(written));
+        },
+        _ => {
+            let used = sweep_store(root, Some(just_written), budget, CACHE_GRACE);
+            tally.insert(root.to_path_buf(), used);
+        },
+    }
+}
+
+/// One cached artifact entry: every file sharing a directory and a key stem
+/// (a dsmod, its verdict sidecar, and the `.dsi` beside it), so an eviction
+/// never leaves half an entry behind.
+struct CacheEntry {
+    key: (PathBuf, OsString),
+    files: Vec<(PathBuf, u64)>,
+    bytes: u64,
+    modified: SystemTime,
+    /// A file this young may belong to another process's write or read.
+    fresh: bool,
+}
+
+/// Sweeps the owned segments down to `budget`, oldest entry first, and
+/// answers the bytes left. Entries outside the owned segments and files
+/// inside them that are not cached artifacts are never touched; a fresh
+/// entry or the one being written is skipped.
+fn sweep_store(root: &Path, just_written: Option<&Path>, budget: u64, grace: Duration) -> u64 {
+    let now = SystemTime::now();
+    let mut entries = collect_entries(root, now, grace);
+    let mut used = entries.iter().map(|entry| entry.bytes).sum::<u64>();
+    if used <= budget {
+        return used;
+    }
+    let skip = just_written.and_then(entry_key);
+    entries.sort_by_key(|entry| entry.modified);
+    for entry in entries {
+        if used <= budget {
+            break;
+        }
+        if entry.fresh || skip.as_ref().is_some_and(|key| key == &entry.key) {
+            continue;
+        }
+        let mut removed = 0;
+        for (file, bytes) in &entry.files {
+            if std::fs::remove_file(file).is_ok() {
+                removed += bytes;
+            }
+        }
+        used = used.saturating_sub(removed);
+    }
+    used
+}
+
+/// Collects every cache entry under the owned segments, grouped by
+/// directory and key stem. Symlinked directories are not followed, so a
+/// sweep cannot leave the cache root.
+fn collect_entries(root: &Path, now: SystemTime, grace: Duration) -> Vec<CacheEntry> {
+    let mut entries: BTreeMap<(PathBuf, OsString), CacheEntry> = BTreeMap::new();
+    let mut dirs: Vec<PathBuf> = CACHE_SEGMENTS
+        .iter()
+        .map(|segment| root.join(segment))
+        .filter(|dir| std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_dir()))
+        .collect();
+    while let Some(dir) = dirs.pop() {
+        let Ok(rows) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            let path = row.path();
+            let Ok(kind) = row.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if !kind.is_file()
+                || !ENTRY_EXTENSIONS
+                    .iter()
+                    .any(|ext| path.extension().is_some_and(|found| found == *ext))
+            {
+                continue;
+            }
+            let Some(key) = entry_key(&path) else {
+                continue;
+            };
+            let Ok(meta) = row.metadata() else {
+                continue;
+            };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let fresh = now.duration_since(modified).map_or(true, |age| age < grace);
+            let entry = entries.entry(key.clone()).or_insert_with(|| CacheEntry {
+                key,
+                files: Vec::new(),
+                bytes: 0,
+                modified,
+                fresh: false,
+            });
+            entry.files.push((path, meta.len()));
+            entry.bytes = entry.bytes.saturating_add(meta.len());
+            entry.modified = entry.modified.max(modified);
+            entry.fresh |= fresh;
+        }
+    }
+    entries.into_values().collect()
+}
+
+/// One artifact's entry key: its directory and its extension-free stem.
+fn entry_key(path: &Path) -> Option<(PathBuf, OsString)> {
+    let stem = path.file_stem()?.to_os_string();
+    if stem.is_empty() {
+        return None;
+    }
+    Some((path.parent()?.to_path_buf(), stem))
+}
+
+/// The byte budget the write path enforces.
+fn cache_budget() -> u64 {
+    let value = std::env::var_os(CACHE_LIMIT_ENV);
+    cache_budget_from(value.as_deref())
+}
+
+/// [`cache_budget`] over a caller-supplied value, so the parser and the
+/// default are testable without writing the process environment.
+fn cache_budget_from(value: Option<&OsStr>) -> u64 {
+    value
+        .and_then(OsStr::to_str)
+        .and_then(parse_cache_limit)
+        .unwrap_or(CACHE_BUDGET)
+}
+
+/// Parses one `DS_CACHE_LIMIT` spelling: a byte count, or a count with an
+/// `M`/`G` suffix naming MiB/GiB. `None` for an empty, malformed, or
+/// overflowing value.
+fn parse_cache_limit(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let (number, factor) = match text.as_bytes().last().copied() {
+        Some(b'M' | b'm') => (&text[..text.len() - 1], 1024 * 1024),
+        Some(b'G' | b'g') => (&text[..text.len() - 1], 1024 * 1024 * 1024),
+        _ => (text, 1),
+    };
+    if number.is_empty() {
+        return None;
+    }
+    number.parse::<u64>().ok()?.checked_mul(factor)
+}
+
+/// Loads one cache artifact through [`read_file_expecting`], the
+/// safe `fs::read` plus validating reader over the copied bytes, expecting
+/// the [`TargetClass::Bytecode`] class this tier's `bytecode` segment names:
+/// a foreign-class artifact under the segment is a refused read, so a miss
+/// like any other, never a serve. A debug run prints the load stage's wall
+/// time on stderr so the bench can split it from the install.
 fn read_artifact(path: &Path) -> Result<Module, LoadError> {
     let started = std::time::Instant::now();
-    let module = read_file(path)?;
+    let module = read_file_expecting(path, &TargetClass::Bytecode)?;
     if std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty()) {
         eprintln!(
             "ds artifact load: {} ns {}",
@@ -53,11 +248,14 @@ fn read_artifact(path: &Path) -> Result<Module, LoadError> {
 
 /// The fold's domain tag, bumped when the folded component set changes:
 /// old artifacts must never answer a new fold. Bumped to v3 when the
-/// folded dep identity became the transitive bundle identity, and to v4
+/// folded dep identity became the transitive bundle identity, to v4
 /// when the host target words joined the fold — two hosts whose
 /// conditional imports differ compose different bytecode, so every
-/// entry an earlier fold keyed answers no lookup.
-const KEY_DOMAIN: &[u8] = b"ds-run-cache-v4";
+/// entry an earlier fold keyed answers no lookup — and to v5 when the
+/// entry's recorded display path joined the fold: the artifact's span
+/// records carry the invocation spelling, so an entry an earlier fold
+/// keyed served one directory's file name in another's backtrace.
+const KEY_DOMAIN: &[u8] = b"ds-run-cache-v5";
 
 /// The dep-member fold's domain tag: a linked package's compiled module
 /// is its own artifact family, never the root's — the root compile and
@@ -124,14 +322,18 @@ pub(crate) fn ambient_identity(identities: &BTreeMap<String, Hash128>, script: b
 
 /// The ambient composition one cache key folds: the entry session
 /// picks the merged registration or the shrunk core, and
-/// `--no-ambient` folds the zero marker instead — the pair of flags
-/// (`no_ambient`, `script`) every caller used to hold is really this
-/// one mode.
+/// `--no-ambient` folds the reading's zero marker instead — the pair of
+/// flags (`no_ambient`, `script`) every caller used to hold is really
+/// this one mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AmbientMode {
     /// `--no-ambient`: the key folds the zero marker, never agreeing
-    /// with an ambient-shaped fold over the same resolution.
-    NoAmbient,
+    /// with an ambient-shaped fold over the same resolution. `script`
+    /// names the entry's reading: its top-level statements fold into a
+    /// synthesized `main`, while a package root keeps the member
+    /// grammar and its `main` contract, and the two readings lower
+    /// different bytecode over one source text.
+    NoAmbient { script: bool },
     /// An entry script session: the merged ambient registers (the
     /// session composes `@std`'s bodied members back).
     Session,
@@ -144,7 +346,7 @@ impl AmbientMode {
     /// place the two flags translate.
     pub(crate) fn of(no_ambient: bool, script: bool) -> Self {
         if no_ambient {
-            Self::NoAmbient
+            Self::NoAmbient { script }
         } else if script {
             Self::Session
         } else {
@@ -152,13 +354,58 @@ impl AmbientMode {
         }
     }
 
-    /// The ambient identity this mode registers over the graph's dep
-    /// identities; `None` is the zero marker the fold keys instead.
-    pub(crate) fn registered(self, identities: &BTreeMap<String, Hash128>) -> Option<Hash128> {
+    /// The ambient component this mode's compile folds into its key.
+    pub(crate) fn folded(self, identities: &BTreeMap<String, Hash128>) -> AmbientFold {
         match self {
-            Self::NoAmbient => None,
-            Self::Session => Some(ambient_identity(identities, true)),
-            Self::Package => Some(ambient_identity(identities, false)),
+            Self::NoAmbient { script: true } => AmbientFold::NoAmbientScript,
+            Self::NoAmbient { script: false } => AmbientFold::NoAmbientPackage,
+            Self::Session => AmbientFold::Registered(ambient_identity(identities, true)),
+            Self::Package => AmbientFold::Registered(ambient_identity(identities, false)),
+        }
+    }
+}
+
+/// The marker bytes an ambient component writes: a compile that
+/// registers no ambient folds the script reading's zero marker — the
+/// byte every ambient-free artifact was already keyed on — and a marker
+/// of its own for the package reading.
+const AMBIENT_NO_AMBIENT_SCRIPT: u8 = 0;
+const AMBIENT_REGISTERED: u8 = 1;
+const AMBIENT_NO_AMBIENT_PACKAGE: u8 = 2;
+
+/// The ambient component one key fold writes: the composition's identity
+/// when the compile registers one, and otherwise the `--no-ambient`
+/// marker its reading picks. A linked member's compile is package-shaped
+/// under every session shape, so it folds [`Self::NoAmbientPackage`]
+/// rather than the entry's own reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AmbientFold {
+    /// The script reading: the zero marker, the one an ambient-free
+    /// script artifact has always keyed, so a warm script entry still
+    /// serves.
+    NoAmbientScript,
+    /// The package reading — the member grammar and its `main`
+    /// contract: a package root, anything a linked member compiled.
+    NoAmbientPackage,
+    /// A registered composition's identity.
+    Registered(Hash128),
+}
+
+impl AmbientFold {
+    /// Writes the component's bytes: the marker, then the composition's
+    /// identity when one registered.
+    pub(crate) fn fold(self, hasher: &mut blake3::Hasher) {
+        match self {
+            Self::Registered(identity) => {
+                hasher.update(&[AMBIENT_REGISTERED]);
+                hasher.update(identity.as_bytes());
+            },
+            Self::NoAmbientScript => {
+                hasher.update(&[AMBIENT_NO_AMBIENT_SCRIPT]);
+            },
+            Self::NoAmbientPackage => {
+                hasher.update(&[AMBIENT_NO_AMBIENT_PACKAGE]);
+            },
         }
     }
 }
@@ -175,19 +422,20 @@ pub(crate) struct CacheKeys<'a> {
     /// Each declared native artifact's content pin (the empty list for
     /// a plain script).
     pub(crate) artifacts: &'a BTreeMap<String, Hash128>,
-    /// The ambient composition the key folds.
+    /// The ambient composition the key folds, beside the reading the
+    /// entry compiled.
     pub(crate) ambient: AmbientMode,
 }
 
 /// One run's cache handle: the resolved root (absent when the run is
-/// uncached), the ambient identity the root key folds, the ambient
-/// identity the dep and shared folds key, the resolved graph's dep
+/// uncached), the ambient component the root key folds, the ambient
+/// component the dep and shared folds key, the resolved graph's dep
 /// identities (the empty list for a plain script), and its native
 /// artifact pins (the empty list for a plain script).
 pub(crate) struct RunCache {
     root: Option<PathBuf>,
-    ambient: Option<Hash128>,
-    dep_ambient: Option<Hash128>,
+    ambient: AmbientFold,
+    dep_ambient: AmbientFold,
     deps: BTreeMap<String, Hash128>,
     artifacts: BTreeMap<String, Hash128>,
     debug: bool,
@@ -214,11 +462,17 @@ impl RunCache {
     /// walk's dep demands fold nothing but what the dep modules' own
     /// bytes commit to, so any package run's or build's fill serves.
     pub(crate) fn discover_shared(enabled: bool, ambient: Option<Hash128>) -> Self {
+        // an artifact recording no ambient row is the ambient-free
+        // build, whose members compiled package-shaped
+        let dep_ambient = match ambient {
+            Some(identity) => AmbientFold::Registered(identity),
+            None => AmbientFold::NoAmbientPackage,
+        };
         let debug = std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty());
         let cache = Self {
             root: enabled.then(ds_pkg::store::cache_root).flatten(),
-            ambient,
-            dep_ambient: ambient,
+            ambient: dep_ambient,
+            dep_ambient,
             deps: BTreeMap::new(),
             artifacts: BTreeMap::new(),
             debug,
@@ -254,19 +508,19 @@ impl RunCache {
     /// lowers the shrunk core, an entry script session the session
     /// composition).
     pub(crate) fn discover_linked(enabled: bool, keys: &CacheKeys) -> Self {
-        let ambient = keys.ambient.registered(keys.identities);
+        let ambient = keys.ambient.folded(keys.identities);
         // the dep and shared folds key the compile that produces the
         // dep artifacts, and a linked member's compile is always
         // package-shaped (`Graph::compile` pins `script` false), so its
-        // ambient composition follows the package rule no matter which
-        // session shape the entry picked: a `ds test` session and a
-        // package run over one graph key — and so share — every linked
-        // member's artifact, and the shared tier the run and the build
-        // fill is the tier a bare artifact's walk derives.
+        // ambient component follows the package reading no matter which
+        // reading or session shape the entry picked: a `ds test`
+        // session and a package run over one graph key — and so share —
+        // every linked member's artifact, and the shared tier the run
+        // and the build fill is the tier a bare artifact's walk derives.
         let dep_ambient = match keys.ambient {
-            AmbientMode::NoAmbient => None,
+            AmbientMode::NoAmbient { .. } => AmbientFold::NoAmbientPackage,
             AmbientMode::Session | AmbientMode::Package => {
-                Some(ambient_identity(keys.identities, false))
+                AmbientFold::Registered(ambient_identity(keys.identities, false))
             },
         };
         let debug = std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty());
@@ -294,7 +548,12 @@ impl RunCache {
         // a source that cannot be read is a miss; the compile path reports it
         let source = std::fs::read_to_string(file).ok()?;
         let name = module_stem(file)?;
-        self.lookup_at(root, &name, Hash128::compute(source.as_bytes()))
+        self.lookup_at(
+            root,
+            &name,
+            &entry_display(file),
+            Hash128::compute(source.as_bytes()),
+        )
     }
 
     /// The cached artifact for one package root's composed member set:
@@ -313,16 +572,22 @@ impl RunCache {
         let root = self.root.as_ref()?;
         let name = module_stem(file)?;
         let identity = crate::package::member_identity(members);
-        self.lookup_at(root, &name, identity)
+        self.lookup_at(root, &name, &entry_display(file), identity)
     }
 
-    /// One cached artifact's keyed read for `(name, identity)` beside its
-    /// verdict sidecar: the fold already keys on both, so the header
-    /// check pins the artifact honestly against the demand, and the
-    /// sidecar's bytes are as pinned as the artifact's (the fold's
+    /// One cached artifact's keyed read for `(name, display, identity)`
+    /// beside its verdict sidecar: the fold already keys on all three, so
+    /// the header check pins the artifact honestly against the demand, and
+    /// the sidecar's bytes are as pinned as the artifact's (the fold's
     /// inputs determine them both).
-    fn lookup_at(&self, root: &Path, name: &str, identity: Hash128) -> Option<(Module, Vec<u8>)> {
-        let artifact = cache_path(root, TARGET_SEGMENT, self.key(name, identity));
+    fn lookup_at(
+        &self,
+        root: &Path,
+        name: &str,
+        display: &str,
+        identity: Hash128,
+    ) -> Option<(Module, Vec<u8>)> {
+        let artifact = cache_path(root, TARGET_SEGMENT, self.key(name, display, identity));
         let Ok(module) = read_artifact(&artifact) else {
             return self.miss(Family::Run, &artifact);
         };
@@ -336,16 +601,21 @@ impl RunCache {
         Some((module, verdicts))
     }
 
-    /// Writes one successfully compiled module under its key, its verdict
-    /// sidecar beside it. Every failure is silent — the run already
-    /// succeeded.
-    pub(crate) fn store(&self, module: &Module, verdicts: &[u8]) {
+    /// Writes one successfully compiled module under the key its own
+    /// compile read, its verdict sidecar beside it: `file` is the entry
+    /// whose display path the module's span records carry. Every failure is
+    /// silent — the run already succeeded.
+    pub(crate) fn store(&self, file: &Path, module: &Module, verdicts: &[u8]) {
         let Some(root) = &self.root else {
             return;
         };
         let name = module.name();
         let hash = module.source_hash();
-        let artifact = cache_path(root, TARGET_SEGMENT, self.key(name, hash));
+        let artifact = cache_path(
+            root,
+            TARGET_SEGMENT,
+            self.key(name, &entry_display(file), hash),
+        );
         if artifact_validates(&artifact, name, hash)
             && read_verdict_sidecar(&artifact).is_some_and(|bytes| bytes == verdicts)
         {
@@ -353,6 +623,7 @@ impl RunCache {
         }
         write_atomic(&artifact, &ds_mod::write(module));
         write_atomic(&verdict_path(&artifact), verdicts);
+        note_store_write(root, &artifact);
     }
 
     /// The cached compiled module for one linked dep member, when the
@@ -400,6 +671,7 @@ impl RunCache {
             return;
         }
         write_atomic(&artifact, &ds_mod::write(module));
+        note_store_write(root, &artifact);
     }
 
     /// The compiled module one linked dep member's graph-free tier holds
@@ -440,6 +712,7 @@ impl RunCache {
             return;
         }
         write_atomic(&artifact, &ds_mod::write(module));
+        note_store_write(root, &artifact);
     }
 
     /// The cached `.dsi` beside one linked dep member's dsmod: the same
@@ -495,9 +768,9 @@ impl RunCache {
         declared: &ds_check::DeclaredRows,
         world: &ds_check::WorldCaps,
     ) {
-        if self.root.is_none() {
+        let Some(root) = self.root.as_ref() else {
             return;
-        }
+        };
         if self.deps.get(name) != Some(&identity) {
             return;
         }
@@ -533,6 +806,7 @@ impl RunCache {
         );
         let payload = ds_dsi::extract(&snapshot, analyzed, effects, &method_rows);
         write_atomic(&artifact, &ds_dsi::artifact_bytes(identity, &payload));
+        note_store_write(root, &artifact);
     }
 
     /// The blake3-128 fold over every input that changes the produced
@@ -542,8 +816,11 @@ impl RunCache {
     /// - the module name: the file stem lands in the artifact header;
     /// - the compile's content identity: a plain script's or one-member root's source hash, a
     ///   multi-member root's composed member fold, so a sibling edit is another key;
-    /// - the ambient identity: the stdlib ambient's text hash when its impl bodies lower into the
-    ///   module, a marker byte when `--no-ambient` compiles without it;
+    /// - the ambient component (see [`AmbientFold`]): the registered composition's identity when
+    ///   the compile lowers one, otherwise the marker its reading picks — the script reading folds
+    ///   the entry's top-level statements into a synthesized `main` and the package reading keeps
+    ///   the member grammar and demands the root's own `main`, so the two readings never share a
+    ///   key;
     /// - each resolved dep's link name and recorded identity in ascending name order: a non-`@std`
     ///   dep's transitive bundle identity (its own manifest's dep pins included) and the reserved
     ///   row's member identity. The source text alone does not determine them, so a dep whose
@@ -556,6 +833,9 @@ impl RunCache {
     ///   enumeration index, so a repinned library (a moved `[artifacts]` hash under one name) is
     ///   another key and a warm module never serves bytecode that addresses the old library's
     ///   exports;
+    /// - the entry's display path: the compile records it in the artifact's span records — a trap's
+    ///   backtrace and every rendered span name it — so two same-stem sources of one text in
+    ///   different directories never serve each other's file names;
     /// - the dsmod format version: the reader refuses foreign versions anyway, and folding it
     ///   re-keys instead of paying the refused read;
     /// - the build identity: a build-time digest of the compiler crates' source trees (the package
@@ -564,8 +844,14 @@ impl RunCache {
     /// - the host target's os and arch words: the compiler's own target, the same words the
     ///   conditional imports answer, so a host whose import set differs composes different bytecode
     ///   and never serves or answers another host's artifact.
-    fn key(&self, module_name: &str, source_hash: Hash128) -> Hash128 {
-        self.fold(KEY_DOMAIN, module_name, source_hash, self.ambient)
+    fn key(&self, module_name: &str, display: &str, source_hash: Hash128) -> Hash128 {
+        self.fold(
+            KEY_DOMAIN,
+            module_name,
+            Some(display),
+            source_hash,
+            self.ambient,
+        )
     }
 
     /// The dep-member fold: the same component set over its own domain
@@ -579,9 +865,12 @@ impl RunCache {
     /// imports linked at, so any dep's moved identity is another key for
     /// every member, and a moved artifact pin re-keys the member the same
     /// way — an artifact linked against a transitive dep's old content
-    /// never serves a new resolution.
+    /// never serves a new resolution. The fold carries no display path:
+    /// a linked member's compile records its bundle-relative member
+    /// paths, and a dep's identity is the content hash over its bundle,
+    /// those paths included.
     fn dep_key(&self, name: &str, identity: Hash128) -> Hash128 {
-        self.fold(DEP_KEY_DOMAIN, name, identity, self.dep_ambient)
+        self.fold(DEP_KEY_DOMAIN, name, None, identity, self.dep_ambient)
     }
 
     /// The shared dep-member fold: the member's link name and transitive
@@ -600,6 +889,7 @@ impl RunCache {
         fold_components(
             SHARED_DEP_KEY_DOMAIN,
             name,
+            None,
             identity,
             self.dep_ambient,
             &BTreeMap::new(),
@@ -610,19 +900,21 @@ impl RunCache {
     }
 
     /// One domain-tagged blake3-128 fold over the shared component set
-    /// (see `key`'s component list), the caller picking the ambient the
-    /// tier keys: the entry session's for the root fold, the dep
-    /// compile's own composition for the dep fold.
+    /// (see `key`'s component list), the caller picking the ambient
+    /// component the tier keys: the entry's for the root fold, the dep
+    /// compile's own for the dep fold.
     fn fold(
         &self,
         domain: &[u8],
         module_name: &str,
+        display: Option<&str>,
         source_hash: Hash128,
-        ambient: Option<Hash128>,
+        ambient: AmbientFold,
     ) -> Hash128 {
         fold_components(
             domain,
             module_name,
+            display,
             source_hash,
             ambient,
             &self.deps,
@@ -693,19 +985,25 @@ pub(crate) fn fold_host(hasher: &mut blake3::Hasher, os: &str, arch: &str) {
 }
 
 /// One domain-tagged blake3-128 fold over every input that changes the
-/// produced bytecode for one source text: the module name, the content
-/// identity, the ambient identity (the marker byte when none), the
-/// caller's dep identities and artifact pins (the graph fold's extra
-/// components; the shared dep fold passes both maps empty), the dsmod
-/// format version, the build identity, and the host target words. The
-/// host words ride as inputs so a fold's divergence across triples is
-/// testable where the fold is defined; every production caller passes
-/// the compiler's own target.
+/// produced bytecode for one source text: the module name, the entry's
+/// display path where the artifact records one (the root and prefix tiers;
+/// a dep member's compile records bundle-relative paths its identity
+/// already folds), the content identity, the ambient component (the
+/// registered composition's identity or the reading's marker), the
+/// caller's dep identities and artifact pins (the
+/// graph fold's extra components; the shared dep fold passes both maps
+/// empty), the dsmod format version, the build identity, and the host target
+/// words. The host words ride as inputs so a fold's divergence across
+/// triples is testable where the fold is defined; every production caller
+/// passes the compiler's own target.
+// One parameter per key component, so every fold reads its own input's name.
+#[allow(clippy::too_many_arguments)]
 fn fold_components(
     domain: &[u8],
     module_name: &str,
+    display: Option<&str>,
     source_hash: Hash128,
-    ambient: Option<Hash128>,
+    ambient: AmbientFold,
     deps: &BTreeMap<String, Hash128>,
     artifacts: &BTreeMap<String, Hash128>,
     host_os: &str,
@@ -714,16 +1012,11 @@ fn fold_components(
     let mut hasher = blake3::Hasher::new();
     hasher.update(domain);
     fold_str(&mut hasher, module_name);
-    hasher.update(source_hash.as_bytes());
-    match ambient {
-        Some(ambient) => {
-            hasher.update(&[1]);
-            hasher.update(ambient.as_bytes());
-        },
-        None => {
-            hasher.update(&[0]);
-        },
+    if let Some(display) = display {
+        fold_str(&mut hasher, display);
     }
+    hasher.update(source_hash.as_bytes());
+    ambient.fold(&mut hasher);
     // the dep identities the resolved graph pinned, each name framed
     // around its hash so no two pairs splice; a plain script folds the
     // empty list (see `key`'s doc)
@@ -804,13 +1097,71 @@ fn module_stem(path: &Path) -> Option<String> {
         .filter(|stem| !stem.is_empty())
 }
 
+/// The entry's display path: the string the compile registers the entry
+/// source under, so the artifact's span records carry exactly this spelling
+/// and the key folds it. `Path::display` is the compile path's own
+/// rendering, so the two can never disagree.
+pub(crate) fn entry_display(path: &Path) -> String {
+    path.display().to_string()
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::{
+        collections::BTreeMap,
+        ffi::OsStr,
+        fs,
+        path::{Path, PathBuf},
+        time::{Duration, SystemTime},
+    };
 
     use ds_mod::Hash128;
 
-    use super::{AmbientMode, BUILD_ID, CacheKeys, RunCache};
+    use super::{
+        AmbientFold, AmbientMode, BUILD_ID, CACHE_BUDGET, CacheKeys, RunCache, cache_budget_from,
+        parse_cache_limit, sweep_store,
+    };
+
+    /// One written cache file under a synthetic store, stamped with the
+    /// mtime the eviction order reads.
+    fn write_cache_file(
+        root: &Path,
+        relative: &str,
+        bytes: usize,
+        modified: SystemTime,
+    ) -> PathBuf {
+        let path = root.join(relative);
+        fs::create_dir_all(path.parent().expect("a cache file has a parent"))
+            .expect("the cache segment creates");
+        fs::write(&path, vec![0u8; bytes]).expect("the cache file writes");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("the cache file opens");
+        file.set_times(fs::FileTimes::new().set_modified(modified))
+            .expect("the cache file mtime stamps");
+        path
+    }
+
+    /// Every file under `root` with the given extension.
+    fn cache_artifacts(root: &Path, extension: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            let Ok(rows) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for row in rows.flatten() {
+                let path = row.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == extension) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
 
     #[test]
     fn the_build_identity_is_present() {
@@ -833,13 +1184,13 @@ mod tests {
             })
         };
         assert_ne!(
-            at(b"one").key("app", source),
-            at(b"two").key("app", source),
+            at(b"one").key("app", "app.ds", source),
+            at(b"two").key("app", "app.ds", source),
             "a dep's changed content is another key"
         );
         assert_ne!(
-            plain.key("app", source),
-            at(b"one").key("app", source),
+            plain.key("app", "app.ds", source),
+            at(b"one").key("app", "app.ds", source),
             "a resolved identity never serves a plain script's key"
         );
         let named = RunCache::discover_linked(false, &CacheKeys {
@@ -859,8 +1210,8 @@ mod tests {
             ambient: AmbientMode::Package,
         });
         assert_ne!(
-            named.key("app", source),
-            swapped.key("app", source),
+            named.key("app", "app.ds", source),
+            swapped.key("app", "app.ds", source),
             "the link name frames its hash"
         );
     }
@@ -886,15 +1237,15 @@ mod tests {
             ambient: AmbientMode::Package,
         });
         assert_ne!(
-            session.key("app", source),
-            package.key("app", source),
+            session.key("app", "app.ds", source),
+            package.key("app", "app.ds", source),
             "the ambient composition is a bytecode input the key folds"
         );
     }
 
     /// The no-ambient marker re-keys both folds: a `--no-ambient`
-    /// graph's root and dep-member keys (the dsmod and the `.dsi` beside
-    /// it) never agree with the ambient-shaped fold over the same
+    /// package root's and dep-member keys (the dsmod and the `.dsi`
+    /// beside it) never agree with the ambient-shaped fold over the same
     /// resolution, so a warm artifact of one shape never serves the
     /// other's compile.
     #[test]
@@ -910,17 +1261,85 @@ mod tests {
         let bare = RunCache::discover_linked(false, &CacheKeys {
             identities: &deps,
             artifacts: &BTreeMap::new(),
-            ambient: AmbientMode::NoAmbient,
+            ambient: AmbientMode::NoAmbient { script: false },
         });
         assert_ne!(
-            ambient.key("app", source),
-            bare.key("app", source),
+            ambient.key("app", "app.ds", source),
+            bare.key("app", "app.ds", source),
             "the root fold re-keys on the ambient's absence"
         );
         assert_ne!(
             ambient.dep_key("@lib", member),
             bare.dep_key("@lib", member),
             "the dep fold re-keys on the ambient's absence"
+        );
+    }
+
+    /// The reading re-keys the root fold without the ambient: the script
+    /// reading folds the file's top-level statements into a synthesized
+    /// `main`, the package reading keeps the member grammar and demands
+    /// the root's own `main`, so one source text compiles to two modules
+    /// and the two readings never share a key. A linked member compiles
+    /// package-shaped under either reading.
+    #[test]
+    fn the_no_ambient_reading_rekeys_the_root_fold() {
+        let source = Hash128::compute(b"const k = 1");
+        let member = Hash128::compute(b"pub fn twice(n: int) -> int { 2 * n }");
+        let at = |script: bool| {
+            RunCache::discover_linked(false, &CacheKeys {
+                identities: &BTreeMap::new(),
+                artifacts: &BTreeMap::new(),
+                ambient: AmbientMode::NoAmbient { script },
+            })
+        };
+        assert_ne!(
+            at(true).key("app", "app.ds", source),
+            at(false).key("app", "app.ds", source),
+            "the reading is a bytecode input the key folds"
+        );
+        assert_eq!(
+            at(true).dep_key("@lib", member),
+            at(false).dep_key("@lib", member),
+            "a linked member compiles package-shaped under either reading"
+        );
+        // the ambient-free plain-script handle keys the script reading
+        assert_eq!(
+            RunCache::discover(false, true).key("app", "app.ds", source),
+            at(true).key("app", "app.ds", source),
+            "the ambient-free script path keys the script reading"
+        );
+    }
+
+    /// The ambient component's bytes decide which artifacts a warm run
+    /// serves, so each shape keeps its own: the script reading folds the
+    /// zero marker byte alone — the byte ambient-free script artifacts
+    /// were already keyed on — and a registered composition folds its
+    /// marker then the identity.
+    #[test]
+    fn the_ambient_component_bytes_stay_the_warm_cache() {
+        let bytes = |component: AmbientFold| {
+            let mut hasher = blake3::Hasher::new();
+            component.fold(&mut hasher);
+            *hasher.finalize().as_bytes()
+        };
+        assert_eq!(
+            bytes(AmbientFold::NoAmbientScript),
+            *blake3::hash(&[0u8]).as_bytes(),
+            "the script reading keeps the zero marker"
+        );
+        let identity = Hash128::compute(b"ambient");
+        let mut expected = blake3::Hasher::new();
+        expected.update(&[1]);
+        expected.update(identity.as_bytes());
+        assert_eq!(
+            bytes(AmbientFold::Registered(identity)),
+            *expected.finalize().as_bytes(),
+            "a registered composition keeps the marker then its identity"
+        );
+        assert_ne!(
+            bytes(AmbientFold::NoAmbientPackage),
+            bytes(AmbientFold::NoAmbientScript),
+            "the package reading takes a marker of its own"
         );
     }
 
@@ -953,7 +1372,7 @@ mod tests {
         );
         assert_ne!(
             at(b"one").dep_key("@lib", member),
-            at(b"one").key("@lib", member),
+            at(b"one").key("@lib", "lib.ds", member),
             "the dep fold never answers the root fold's domain"
         );
     }
@@ -1032,13 +1451,13 @@ mod tests {
             })
         };
         assert_ne!(
-            pinned(b"one").key("app", source),
-            pinned(b"two").key("app", source),
+            pinned(b"one").key("app", "app.ds", source),
+            pinned(b"two").key("app", "app.ds", source),
             "a moved pin is another key"
         );
         assert_ne!(
-            plain.key("app", source),
-            pinned(b"one").key("app", source),
+            plain.key("app", "app.ds", source),
+            pinned(b"one").key("app", "app.ds", source),
             "a pinned graph never serves a plain script's key"
         );
         assert_ne!(
@@ -1063,8 +1482,8 @@ mod tests {
             ambient: AmbientMode::Package,
         });
         assert_ne!(
-            both.key("app", source),
-            swapped.key("app", source),
+            both.key("app", "app.ds", source),
+            swapped.key("app", "app.ds", source),
             "the pin's name frames its hash"
         );
     }
@@ -1079,11 +1498,12 @@ mod tests {
     fn the_host_target_words_rekey_every_fold() {
         let source = Hash128::compute(b"fn main() -> () { }");
         let member = Hash128::compute(b"pub fn twice(n: int) -> int { 2 * n }");
-        let ambient = Some(Hash128::compute(b"ambient"));
+        let ambient = AmbientFold::Registered(Hash128::compute(b"ambient"));
         let at = |os: &'static str, arch: &'static str| {
             super::fold_components(
                 super::KEY_DOMAIN,
                 "app",
+                Some("app.ds"),
                 source,
                 ambient,
                 &BTreeMap::new(),
@@ -1107,6 +1527,7 @@ mod tests {
             super::fold_components(
                 super::DEP_KEY_DOMAIN,
                 "@lib",
+                None,
                 member,
                 ambient,
                 &deps,
@@ -1124,6 +1545,7 @@ mod tests {
             super::fold_components(
                 super::SHARED_DEP_KEY_DOMAIN,
                 "@lib",
+                None,
                 member,
                 ambient,
                 &BTreeMap::new(),
@@ -1136,6 +1558,29 @@ mod tests {
             shared("windows", "x86_64"),
             shared("linux", "x86_64"),
             "the host words re-key the shared dep fold"
+        );
+    }
+
+    /// The entry's recorded display path re-keys the root fold: the compile
+    /// registers the entry source under its invocation spelling and the
+    /// artifact's span records carry that string, so two byte-identical
+    /// sources of one stem in different directories are different modules and
+    /// never serve each other's file names. The dep and shared folds carry no
+    /// display: a linked member's compile records its bundle-relative paths,
+    /// which a dep identity already folds.
+    #[test]
+    fn the_entry_display_rekeys_the_root_fold() {
+        let source = Hash128::compute(b"fn main() -> () { }");
+        let cache = RunCache::discover(false, false);
+        assert_ne!(
+            cache.key("app", "/one/app.ds", source),
+            cache.key("app", "/two/app.ds", source),
+            "the recorded entry path is an artifact input the key folds"
+        );
+        assert_eq!(
+            cache.key("app", "/one/app.ds", source),
+            cache.key("app", "/one/app.ds", source),
+            "one spelling keys one entry"
         );
     }
 
@@ -1167,8 +1612,8 @@ mod tests {
             ambient: AmbientMode::Package,
         });
         assert_ne!(
-            session.key("app", source),
-            package.key("app", source),
+            session.key("app", "app.ds", source),
+            package.key("app", "app.ds", source),
             "the root fold keeps the entry session's own ambient shape"
         );
         assert_eq!(
@@ -1199,7 +1644,7 @@ mod tests {
         let no_ambient = RunCache::discover_linked(false, &CacheKeys {
             identities: &identities,
             artifacts: &BTreeMap::new(),
-            ambient: AmbientMode::NoAmbient,
+            ambient: AmbientMode::NoAmbient { script: false },
         });
         assert_ne!(
             session.dep_key("@lib", member),
@@ -1210,6 +1655,156 @@ mod tests {
             session.shared_dep_key("@lib", member),
             no_ambient.shared_dep_key("@lib", member),
             "the no-ambient marker re-keys the shared fold"
+        );
+    }
+
+    /// The budget evicts oldest-first until the owned entry bytes fit, an
+    /// entry's sidecar leaves with its module, and neither the package
+    /// store nor a stray root file is ever counted or touched.
+    #[test]
+    fn the_store_evicts_oldest_entries_down_to_the_budget() {
+        let store = tempfile::tempdir().expect("the synthetic store creates");
+        let root = store.path();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        let first = write_cache_file(root, "ir/bytecode/aaaa.dsmod", 100, old);
+        let first_sidecar = write_cache_file(root, "ir/bytecode/aaaa.verdict", 40, old);
+        let second = write_cache_file(
+            root,
+            "ir/bytecode/bbbb.dsmod",
+            100,
+            old + Duration::from_secs(1),
+        );
+        let third = write_cache_file(
+            root,
+            "ir/bytecode/cccc.dsmod",
+            100,
+            old + Duration::from_secs(2),
+        );
+        let prefix = write_cache_file(root, "dsi/dddd.dsi", 100, old + Duration::from_secs(3));
+        let package = write_cache_file(root, "pkg/keep.pkg", 500, old);
+        let stray = write_cache_file(root, "stray.bin", 500, old);
+
+        let left = sweep_store(root, Some(&third), 250, Duration::ZERO);
+        assert_eq!(left, 200, "the store lands at the budget");
+        assert!(!first.exists(), "the oldest module evicts");
+        assert!(
+            !first_sidecar.exists(),
+            "an evicted entry takes its sidecar"
+        );
+        assert!(!second.exists(), "the next-oldest module evicts");
+        assert!(third.exists(), "the newer module stays");
+        assert!(
+            prefix.exists(),
+            "the prefix tier counts toward the same budget"
+        );
+        assert!(package.exists(), "the package store is never swept");
+        assert!(
+            stray.exists(),
+            "a file outside the owned segments is never touched"
+        );
+    }
+
+    /// The grace window protects an entry whose mtime is recent, and the
+    /// entry being written is skipped even with an old mtime.
+    #[test]
+    fn the_grace_window_protects_a_just_written_entry() {
+        let store = tempfile::tempdir().expect("the synthetic store creates");
+        let root = store.path();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        let stale = write_cache_file(root, "ir/bytecode/aaaa.dsmod", 100, old);
+        let fresh = write_cache_file(root, "ir/bytecode/bbbb.dsmod", 100, SystemTime::now());
+        let writing = write_cache_file(
+            root,
+            "ir/bytecode/cccc.dsmod",
+            100,
+            old + Duration::from_secs(1),
+        );
+
+        let left = sweep_store(root, Some(&writing), 0, Duration::from_secs(60));
+        assert_eq!(left, 200, "the fresh and the written entry stay");
+        assert!(!stale.exists(), "the old entry still evicts");
+        assert!(fresh.exists(), "the grace window keeps a fresh entry");
+        assert!(writing.exists(), "the entry being written is never evicted");
+    }
+
+    /// `DS_CACHE_LIMIT` parses as bytes or MiB/GiB and falls back to the
+    /// default on an absent, empty, or malformed value.
+    #[test]
+    fn the_limit_override_parses_and_applies() {
+        assert_eq!(cache_budget_from(None), CACHE_BUDGET);
+        assert_eq!(cache_budget_from(Some(OsStr::new("4096"))), 4096);
+        assert_eq!(cache_budget_from(Some(OsStr::new(" 2M "))), 2 * 1024 * 1024);
+        assert_eq!(
+            cache_budget_from(Some(OsStr::new("3g"))),
+            3 * 1024 * 1024 * 1024
+        );
+        assert_eq!(cache_budget_from(Some(OsStr::new("0"))), 0);
+        assert_eq!(cache_budget_from(Some(OsStr::new(""))), CACHE_BUDGET);
+        assert_eq!(cache_budget_from(Some(OsStr::new("nope"))), CACHE_BUDGET);
+        assert_eq!(parse_cache_limit("1.5M"), None);
+        assert_eq!(parse_cache_limit("M"), None);
+        assert_eq!(parse_cache_limit(&u64::MAX.to_string()), Some(u64::MAX));
+        assert_eq!(parse_cache_limit(&format!("{}G", u64::MAX)), None);
+    }
+
+    /// A cache handle the off switch resolves owns no root, so its write
+    /// paths cannot sweep a store at all.
+    #[test]
+    fn the_no_cache_path_leaves_the_store_untouched() {
+        let cache = RunCache::discover(false, false);
+        assert!(!cache.enabled());
+        assert!(cache.root.is_none());
+    }
+
+    /// A hit survives an eviction pass: the newest prefix stays, the
+    /// unrelated oldest entry evicts, and the same compile still serves
+    /// its persisted bytes.
+    #[test]
+    fn a_warm_hit_survives_an_eviction_pass() {
+        const SOURCE: &str = "fn main() -> () {\n  println(\"warm as toast\")\n}\n";
+        let store = tempfile::tempdir().expect("the synthetic store creates");
+        let root = store.path();
+        let sources = tempfile::tempdir().expect("the source directory creates");
+        let path = sources.path().join("warm.ds");
+        fs::write(&path, SOURCE).expect("the source writes");
+        let cache =
+            crate::dsi_cache::PrefixCache::discover_at(true, false, Some(root.to_path_buf()));
+        let cold = crate::source::compile(
+            &path,
+            false,
+            Some(&cache),
+            crate::report::ErrorFormat::Human,
+            crate::source::BundleAfter::Drop,
+        )
+        .expect("the cold compile succeeds");
+        let prefixes = cache_artifacts(root, "dsi");
+        assert_eq!(prefixes.len(), 1, "the cold compile persists one prefix");
+        let warm_artifact = prefixes[0].clone();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        let stale = write_cache_file(root, "dsi/old.dsi", 200, old);
+        let total = fs::metadata(&warm_artifact)
+            .expect("the warm artifact stats")
+            .len()
+            + fs::metadata(&stale)
+                .expect("the stale artifact stats")
+                .len();
+        let left = sweep_store(root, None, total - 1, Duration::ZERO);
+        assert!(!stale.exists(), "the unrelated oldest entry evicts");
+        assert!(warm_artifact.exists(), "the newest prefix stays");
+        assert!(left < total, "the sweep lands under the budget");
+
+        let warm = crate::source::compile(
+            &path,
+            false,
+            Some(&cache),
+            crate::report::ErrorFormat::Human,
+            crate::source::BundleAfter::Drop,
+        )
+        .expect("the warm compile succeeds");
+        assert_eq!(
+            ds_mod::write(warm.lowered.module()),
+            ds_mod::write(cold.lowered.module()),
+            "the warm compile still serves the persisted prefix"
         );
     }
 }

@@ -128,7 +128,11 @@ fn fill_shared_dep_tier(graph: &package::Graph, no_ambient: bool) {
     let cache = RunCache::discover_linked(true, &CacheKeys {
         identities: graph.identities(),
         artifacts: &pins,
-        ambient: if no_ambient { AmbientMode::NoAmbient } else { AmbientMode::Package },
+        ambient: if no_ambient {
+            AmbientMode::NoAmbient { script: false }
+        } else {
+            AmbientMode::Package
+        },
     });
     for (name, identity, module) in graph.linked_modules() {
         cache.store_shared_dep(&name, identity, &module);

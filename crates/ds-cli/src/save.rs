@@ -6,7 +6,10 @@
 //! consumer's link walk runs over the saved package — so a producer
 //! whose members refuse names its own error at the save boundary
 //! instead of a consumer's failed link. The install stays the verb's
-//! only store write.
+//! only store write. A manifest carrying a path dep refuses: the
+//! installed bundle keeps the row, and a store-served package declaring
+//! a path dep is one no consumer's resolution links — the row-to-pin
+//! conversion belongs to the publish verb.
 //!
 //! A root with no manifest generates one instead of demanding it (the
 //! script-mode freeze): the members' imports name the deps the package
@@ -52,9 +55,10 @@ pub struct SaveArgs {
 /// # Errors
 ///
 /// An unreadable or drifting manifest (or one the generation cannot
-/// honestly write), a root with no .ds source, a bundle the framing
-/// refuses, a package the save-time compile or its own resolution
-/// refuses, and a store the platform will not write.
+/// honestly write), a manifest carrying a path dep row, a root with no
+/// .ds source, a bundle the framing refuses, a package the save-time
+/// compile or its own resolution refuses, and a store the platform will
+/// not write.
 pub fn save(args: &SaveArgs) -> Result<()> {
     // The root resolves once: a lexically spelled `.` or `..` names no
     // directory, and a generated manifest takes the directory's own name.
@@ -64,6 +68,22 @@ pub fn save(args: &SaveArgs) -> Result<()> {
         generate_manifest(&dir, &manifest_path, args.format.error_format)?;
     }
     let manifest = package::read_manifest(&manifest_path, args.format.error_format)?;
+    // A path-dep row installs a bundle no consumer can link: resolution
+    // refuses a store-served package declaring a path dep, because the
+    // fetched bundle carries no directory to resolve against. The
+    // refusal precedes every tree read; the row-to-pin conversion is
+    // the publish verb's work.
+    for (name, bound) in &manifest.deps {
+        let DepBound::Path { path } = bound else {
+            continue;
+        };
+        bail!(
+            "the manifest declares the path dep `{name}` (path = \"{path}\"); a saved bundle \
+             carries no directory to resolve a path against — pin the row in ds.pkg instead (save \
+             the dep and copy the identity its install prints); publishing converts path deps to \
+             pins"
+        );
+    }
     if manifest.name == ds_stdlib::STD_PACKAGE_NAME {
         bail!(
             "`{}` is the reserved standard-library package name; the toolchain's default install \

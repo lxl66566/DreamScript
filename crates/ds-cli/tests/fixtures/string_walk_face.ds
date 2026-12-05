@@ -1,0 +1,33 @@
+// The additive string face's walk pins: `for c in s` yields one char
+// per code point over multi-byte text, the char widths sum to the
+// stored byte length, the byte-prefix facts answer over CJK and empty
+// operands, and the scalar-indexed slice still cuts only at code
+// point boundaries.
+
+fn main() -> () {
+  const text = "aé世😀"
+  var rebuilt = ""
+  var width = 0
+  for c in text {
+    rebuilt = "${rebuilt}${c}"
+    width += c.utf8_len()
+  }
+  println("rebuilt ${rebuilt} ${rebuilt == text}")
+  println("width ${width} bytes ${text.byte_len()}")
+  println("cjks ${text.starts_with("aé")} ${text.ends_with("世😀")}")
+  println("empty ${text.starts_with("")} ${text.ends_with("")}")
+  println("miss ${text.starts_with("é")} ${text.ends_with("a")}")
+  const family = "👨‍👩‍👧"
+  var scalars = 0
+  for c in family {
+    scalars += 1
+  }
+  println("scalars ${scalars} bytes ${family.byte_len()}")
+  const none = ""
+  var spins = 0
+  for c in none {
+    spins += 1
+  }
+  println("none ${spins} ${none.byte_len()}")
+  println("slice ${"héllo".substring(1, 3).unwrap_or("?")} char ${"héllo".char_at(1).unwrap_or('?')}")
+}

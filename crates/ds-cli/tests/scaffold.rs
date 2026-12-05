@@ -269,11 +269,13 @@ fn new_refuses_the_reserved_std_name() {
 }
 
 /// `ds link` writes the linked package's row into the current
-/// manifest — canonical bytes, the row printed — and the graph picks
-/// the row up: the save resolves the path dep from its directory,
-/// compiles the import against it, and installs.
+/// manifest — canonical bytes, the row printed — and the save refuses
+/// the path-dep row naming the publish verb as the conversion point:
+/// an installed bundle keeps the row, and a store-served package
+/// declaring a path dep is one no consumer's resolution links. The
+/// refused save rewrites nothing.
 #[test]
-fn link_writes_the_row_and_the_graph_picks_it_up() {
+fn link_writes_the_row_and_save_refuses_the_path_dep() {
     let work = temp_dir("link");
     let dep = work.join("dep");
     write_pkg(&dep, Some("name = \"@mydep\"\nversion = \"0.1.0\"\n"), &[(
@@ -302,16 +304,16 @@ fn link_writes_the_row_and_the_graph_picks_it_up() {
         "the bytes round-trip"
     );
 
-    let (ok, out, err) = ds(&["save", app.to_str().expect("temp path is UTF-8")]);
+    let (ok, _, err) = ds(&["save", app.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the save refuses the path-dep row (stderr: {err})");
     assert!(
-        ok,
-        "the save compiles over the linked path dep (stderr: {err})"
+        err.contains("`@mydep`") && err.contains("publishing converts"),
+        "the refusal names the dep and the publish conversion (stderr: {err})"
     );
-    let manifest = parse_manifest(&text);
     assert_eq!(
-        saved_hash(&out),
-        bundle_identity(&manifest, &[("a.ds", APP_MEMBER)]),
-        "the install frames the manifest's own row"
+        fs::read_to_string(app.join("ds.pkg")).expect("the manifest reads"),
+        text,
+        "the refused save rewrites nothing"
     );
 }
 

@@ -2726,7 +2726,7 @@ fn the_derived_ambient_trait_impls_cross_and_run() {
     // type-keyed seam
     assert_eq!(
         out,
-        "marked { n: 3, label: hi }\n3\n{\"n\":3,\"label\":\"hi\"}\n"
+        "marked { n: 3, label: \"hi\" }\n3\n{\"n\":3,\"label\":\"hi\"}\n"
     );
     let (warm_ok, warm_out, warm_err) = ds_debug(&cache, &["run", "--print-result", entry]);
     assert!(warm_ok, "the warm run exits 0 (stderr: {warm_err})");

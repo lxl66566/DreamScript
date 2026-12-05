@@ -29,8 +29,8 @@ use ds_diag::{Files, human};
 use ds_mod::{Hash128, Module, ReadError, read};
 use ds_vm::{
     ArenaMisuse, ArenaPackError, ConstKind, FIBER_ROOT, FramePc, LoadError as VmLoadError,
-    ModuleBuildError, ModuleRegistry, ReentrancyDoor, ReplEntry, StagedSite, StaleReferenceCause,
-    Trap, Value, Vm,
+    MissedRange, ModuleBuildError, ModuleRegistry, ReentrancyDoor, ReplEntry, StagedSite,
+    StaleReferenceCause, Trap, Value, Vm,
     abi::{DecodeError, InstDecodeError, RcDecodeError, SlideError, SlotType},
     native::{PLATFORM_NONE, PLATFORM_PARSE_ERR, PLATFORM_UTF8_ERR, is_io_class, is_net_class},
     platform::Platform,
@@ -423,7 +423,7 @@ fn run_source(args: &RunArgs) -> Result<PreparedRun> {
         source::BundleAfter::Keep,
     )?;
     let sidecar = crate::verdict::encode(&compiled.verdicts);
-    cache.store(compiled.lowered.module(), &sidecar);
+    cache.store(&args.file, compiled.lowered.module(), &sidecar);
     compile_source(compiled)
 }
 
@@ -474,7 +474,7 @@ fn run_package(args: &RunArgs, graph: &package::Graph, script: bool) -> Result<P
     let name = compiled.name.clone();
     let function_count = compiled.lowered.functions().len();
     let sidecar = crate::verdict::encode(&compiled.verdicts);
-    cache.store(compiled.lowered.module(), &sidecar);
+    cache.store(&args.file, compiled.lowered.module(), &sidecar);
     let vm = install_package_root(
         compiled.lowered.into_module(),
         graph,
@@ -1143,6 +1143,10 @@ fn describe_build_error(error: &ModuleBuildError) -> String {
         } => {
             format!("RETSPAN at slot {src} spans {span} words, past `{func}`'s {slots} slots")
         },
+        ModuleBuildError::ArenaRestoreWithoutMark { func, pc, slot } => format!(
+            "ARENA_RESTORE at pc {pc} in `{func}` reads slot {slot}, which holds no mark this \
+             body wrote"
+        ),
     }
 }
 
@@ -1230,6 +1234,9 @@ pub(crate) fn trap_error(vm: &Vm, trap: &Trap) -> Error {
     anyhow!(message)
 }
 
+// One arm per Trap variant is the point of the rendering; splitting arms into
+// helpers would fragment it.
+#[allow(clippy::too_many_lines)]
 fn describe_trap(trap: &Trap) -> String {
     match trap {
         Trap::StackOverflow { needed, limit } => {
@@ -1272,6 +1279,10 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::BoundMarshaling { symbol, reason } => {
             format!("the bound extern `{symbol}` refuses at the C-ABI marshaling seam: {reason}")
         },
+        Trap::MissingBoundSymbol { artifact, symbol } => format!(
+            "the bound extern `{symbol}` addresses an export of artifact `{artifact}` that the \
+             platform loader resolves no address for"
+        ),
         Trap::UnknownModule { module } => {
             format!("callable word names module id {module}, which is not installed")
         },
@@ -1288,6 +1299,22 @@ fn describe_trap(trap: &Trap) -> String {
                 slot_words(*actual),
                 slot_words(*expected)
             )
+        },
+        Trap::OutOfRange { slot, given, range } => match range {
+            MissedRange::CodePoint => format!(
+                "slot {slot} holds {given}, which spells no char: a code point lives in the \
+                 Unicode scalar range"
+            ),
+            MissedRange::Byte => {
+                format!("slot {slot} holds {given}, which is outside a byte's range (0..=255)")
+            },
+            MissedRange::TextBytes { len } => format!(
+                "slot {slot} holds offset {given}, which names no byte of the {len}-byte text"
+            ),
+            MissedRange::InsideCodePoint => format!(
+                "slot {slot} holds offset {given}, which lands inside a multi-byte code point: \
+                 only a code point's first byte begins a char"
+            ),
         },
         Trap::SlotOutOfRange { slot, frame_slots } => {
             format!("uop addresses slot {slot} outside the {frame_slots}-slot frame")
@@ -1391,6 +1418,9 @@ fn describe_trap(trap: &Trap) -> String {
             ArenaMisuse::Range => {
                 "an arena handle or rewind target names memory a restore already freed".to_owned()
             },
+            ArenaMisuse::BelowFrame => "a rewind target sits below the current frame's entry: the \
+                                        enclosing frames' temporaries are live"
+                .to_owned(),
         },
         Trap::Utf8Content => "string content reached a text operation as invalid UTF-8".to_owned(),
         Trap::OutputWrite { kind } => format!("output write failed: {kind}"),
@@ -1454,6 +1484,9 @@ fn describe_trap(trap: &Trap) -> String {
         Trap::Shutdown => "the host's shutdown event cut the drive (the engine decides nothing; \
                            the host owns the status)"
             .to_owned(),
+        Trap::Interrupt => "the host's interrupt event cut the drive (the engine decides nothing; \
+                            the host owns the answer)"
+            .to_owned(),
         Trap::ChanCapacity { cap } => {
             format!("chan_new refuses a negative bound: {cap}")
         },
@@ -1480,6 +1513,11 @@ fn describe_trap(trap: &Trap) -> String {
                  which the slot retired (it stands at generation {current})"
             ),
         },
+        Trap::ArenaMintExhausted => "the arena identity space is exhausted: this fiber minted \
+                                     every arena identity the store hands out; a further arena \
+                                     construction would reuse a live arena's identity, so it \
+                                     refuses"
+            .to_owned(),
         Trap::SchedulerDeadlock => "the IO scheduler found nothing runnable and nothing able to \
                                     wake (every fiber parked on a wait no reactor interest, no \
                                     deadline, and no live fiber answers — a channel every fiber \
@@ -1491,7 +1529,7 @@ fn describe_trap(trap: &Trap) -> String {
 #[cfg(test)]
 mod tests {
     use ds_vm::{
-        ReentrancyDoor, ReplEntry, StaleReferenceCause, Trap,
+        MissedRange, ReentrancyDoor, ReplEntry, StaleReferenceCause, Trap,
         abi::{SlideError, SlotType},
     };
 
@@ -1690,6 +1728,47 @@ mod tests {
                 dst_len: 4
             })),
             "the call-site slide moves 3 word(s) into a 4-word range"
+        );
+    }
+
+    /// A word outside an operation's range renders the range it missed
+    /// and the word itself, never one kind required where the same kind
+    /// stands.
+    #[test]
+    fn out_of_range_refusals_render_the_range_and_the_word() {
+        assert_eq!(
+            describe_trap(&Trap::OutOfRange {
+                slot: 1,
+                given: 2,
+                range: MissedRange::InsideCodePoint,
+            }),
+            "slot 1 holds offset 2, which lands inside a multi-byte code point: only a code \
+             point's first byte begins a char"
+        );
+        assert_eq!(
+            describe_trap(&Trap::OutOfRange {
+                slot: 1,
+                given: 10,
+                range: MissedRange::TextBytes { len: 10 },
+            }),
+            "slot 1 holds offset 10, which names no byte of the 10-byte text"
+        );
+        assert_eq!(
+            describe_trap(&Trap::OutOfRange {
+                slot: 0,
+                given: 0x0011_0000,
+                range: MissedRange::CodePoint,
+            }),
+            "slot 0 holds 1114112, which spells no char: a code point lives in the Unicode scalar \
+             range"
+        );
+        assert_eq!(
+            describe_trap(&Trap::OutOfRange {
+                slot: 0,
+                given: 256,
+                range: MissedRange::Byte,
+            }),
+            "slot 0 holds 256, which is outside a byte's range (0..=255)"
         );
     }
 }

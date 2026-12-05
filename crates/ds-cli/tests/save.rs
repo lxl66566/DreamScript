@@ -216,8 +216,10 @@ fn a_directory_link_never_moves_the_member_set() {
 }
 
 /// A .ds link bundles only inside the root: a link naming the tree's
-/// own member joins under the link's path, a link escaping the root
-/// stays out of the bundle.
+/// own member joins under the link's path, and a link escaping the root
+/// refuses the tree naming the link — the walk's admission every face
+/// rides — never a silent drop that would answer an unresolved name far
+/// from the cause.
 #[test]
 fn a_ds_link_bundles_only_inside_the_root() {
     let work = temp_dir("file-link");
@@ -240,19 +242,114 @@ fn a_ds_link_bundles_only_inside_the_root() {
         "the platform that linked one file links two"
     );
 
+    let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the escaping link refuses the save (stderr: {err})");
+    assert!(
+        err.contains("escape.ds") && err.contains("does not resolve to a file inside"),
+        "the refusal names the link (stderr: {err})"
+    );
+
+    // the escaping link gone, the inside link bundles under its own path
+    remove_link(&escaped);
     let (ok, out, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
-    assert!(ok, "the linked save exits 0 (stderr: {err})");
+    assert!(ok, "the inside-linked save exits 0 (stderr: {err})");
     assert_eq!(
         saved_hash(&out),
         format!(
             "blake3:{}",
             bundle_identity(&[("a.ds", MEMBER), ("alias.ds", ALIASED)])
         ),
-        "the inside link bundles, the escaping link stays out"
+        "the inside link bundles under its own path"
     );
 
-    remove_link(&escaped);
     remove_link(&aliased);
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// The walk's admission moves every face together: one case-folded
+/// member collision refuses the save, the info surface, the doc dump,
+/// the run compile, and the test compose with the same answer — the one
+/// member walk is the seam — and the same tree without the collision
+/// answers each face.
+#[test]
+fn the_faces_answer_the_walk_s_admission_together() {
+    let work = temp_dir("faces");
+    let pkg = work.join("pkg");
+    write_pkg(&pkg, Some(MANIFEST), &[(
+        "entry.ds",
+        "fn main() -> int {\n0\n}\n",
+    )]);
+    fs::create_dir_all(pkg.join("sub")).expect("the sub dir creates");
+    fs::write(
+        pkg.join("sub").join("A.ds"),
+        "pub fn big() -> int {\n1\n}\n",
+    )
+    .expect("the member writes");
+    // a case-insensitive filesystem holds one of the two names, so the
+    // tree cannot even stage the collision there
+    if pkg.join("sub").join("a.ds").exists() {
+        eprintln!("skipping: the filesystem folds case");
+        return;
+    }
+    fs::write(
+        pkg.join("sub").join("a.ds"),
+        "pub fn small() -> int {\n2\n}\n",
+    )
+    .expect("the colliding twin writes");
+
+    let message = "fold to one member on a case-insensitive filesystem";
+    let spelled = pkg.to_str().expect("temp path is UTF-8");
+    let (ok, _, err) = ds(&["save", spelled]);
+    assert!(!ok, "the colliding tree refuses the save");
+    assert!(
+        err.contains(message),
+        "the save names the collision (stderr: {err})"
+    );
+    let (ok, _, err) = ds(&["info", spelled]);
+    assert!(!ok, "the colliding tree refuses the info surface");
+    assert!(
+        err.contains(message),
+        "info names the collision (stderr: {err})"
+    );
+    let (ok, _, err) = ds(&["doc", spelled]);
+    assert!(!ok, "the colliding tree refuses the doc dump");
+    assert!(
+        err.contains(message),
+        "doc names the collision (stderr: {err})"
+    );
+    let entry = pkg.join("entry.ds");
+    let (ok, _, err) = ds(&["run", entry.to_str().expect("temp path is UTF-8")]);
+    assert!(!ok, "the colliding tree refuses the run compile");
+    assert!(
+        err.contains(message),
+        "the run names the collision (stderr: {err})"
+    );
+    let case = pkg.join("tests");
+    fs::create_dir_all(&case).expect("the tests dir creates");
+    let case_file = case.join("case.ds");
+    fs::write(&case_file, "fn main() -> int {\n0\n}\n").expect("the test entry writes");
+    // the driver prints the captured child streams on stdout
+    let (ok, out, err) = ds(&["test", spelled]);
+    assert!(!ok, "the colliding tree refuses the test compose");
+    assert!(
+        out.contains(message) || err.contains(message),
+        "the test names the collision (stdout: {out}, stderr: {err})"
+    );
+
+    // the same tree without the collision answers every face: the
+    // refusal is the walk's admission, not the tree's shape
+    fs::remove_file(pkg.join("sub").join("a.ds")).expect("the colliding twin removes");
+    let (ok, _, err) = ds(&["save", spelled]);
+    assert!(ok, "the clean tree saves (stderr: {err})");
+    let (ok, out, err) = ds(&["info", spelled]);
+    assert!(ok, "the clean tree renders its surface (stderr: {err})");
+    assert!(
+        out.contains("pub fn big() -> int"),
+        "the clean surface renders (stdout: {out})"
+    );
+    let (ok, _, err) = ds(&["run", entry.to_str().expect("temp path is UTF-8")]);
+    assert!(ok, "the clean tree runs (stderr: {err})");
+
     fs::remove_dir_all(&work).expect("the temp tree removes");
 }
 
@@ -402,6 +499,40 @@ fn an_unresolved_dep_refuses_at_save() {
     assert!(
         err.contains("`@ghost`") && err.contains("does not serve"),
         "the refusal names the demand (stderr: {err})"
+    );
+
+    fs::remove_dir_all(&work).expect("the temp tree removes");
+}
+
+/// A manifest carrying a path dep refuses at save: the installed
+/// bundle keeps the row, and a store-served package declaring a path
+/// dep is one no consumer's resolution links. The refusal names the
+/// publish verb, the conversion point from path rows to pins.
+#[test]
+fn a_path_dep_refuses_at_save() {
+    let work = temp_dir("path-dep");
+    let dep = work.join("dep");
+    write_pkg(&dep, Some("name = \"@dep\"\nversion = \"1.0.0\"\n"), &[(
+        "d.ds",
+        "pub fn f() -> int {\n7\n}\n",
+    )]);
+    let pkg = work.join("pkg");
+    let manifest = "name = \"@walk\"\nversion = \"1.0.0\"\n\n[deps.@dep]\npath = \"../dep\"\n";
+    write_pkg(&pkg, Some(manifest), &[("a.ds", MEMBER)]);
+
+    let (ok, _, err) = ds(&["save", pkg.to_str().expect("temp path is UTF-8")]);
+    assert!(
+        !ok,
+        "the path-dep manifest refuses the save (stderr: {err})"
+    );
+    assert!(
+        err.contains("`@dep`") && err.contains("publishing converts"),
+        "the refusal names the dep and the publish conversion (stderr: {err})"
+    );
+    assert_eq!(
+        fs::read_to_string(pkg.join("ds.pkg")).expect("the manifest reads"),
+        manifest,
+        "the refused save rewrites nothing"
     );
 
     fs::remove_dir_all(&work).expect("the temp tree removes");

@@ -167,8 +167,13 @@ fn select<'a>(
 /// vanished from the store, and export tables that do not read.
 fn bind_one(store: &Store, name: &str, artifact: &ArtifactBound) -> Result<()> {
     let path = store.artifact_path(artifact.hash);
-    // the loader taking the file is the bind; the handle stays live
-    // through the report and releases after it
+    // the bytes validate by their own hash before the host loader maps
+    // them; the loader taking the file is the bind, the handle stays
+    // live through the report and releases after it
+    let bytes = store
+        .load_artifact(artifact.hash)
+        .with_context(|| format!("artifact `{name}` reads back from the store"))?
+        .with_context(|| format!("artifact `{name}` {} is not installed", artifact.ver))?;
     let _bound = ds_ffi::Library::open(&path).map_err(|error| {
         anyhow!(
             "{error}; the artifact declares the target `{}`, and a library built for another \
@@ -177,10 +182,6 @@ fn bind_one(store: &Store, name: &str, artifact: &ArtifactBound) -> Result<()> {
             ds_pkg::cfg_host_triple()
         )
     })?;
-    let bytes = store
-        .load_artifact(artifact.hash)
-        .with_context(|| format!("artifact `{name}` reads back from the store"))?
-        .with_context(|| format!("artifact `{name}` {} is not installed", artifact.ver))?;
     let symbols = ds_ffi::enumerate(&bytes)
         .with_context(|| format!("artifact `{name}`'s export tables refuse to read"))?;
     println!(

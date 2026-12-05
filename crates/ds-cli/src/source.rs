@@ -1072,6 +1072,7 @@ fn compile_text(
     if let Some(cache) = options.prefix_cache {
         cache.store(
             &name,
+            &inputs.display,
             inputs.identity,
             &ids,
             &analyzed,
@@ -1220,7 +1221,7 @@ fn analyze_via_serve(
     if let Some(cache) = options.prefix_cache {
         // the identity — a single source's hash, a multi-member package's
         // composed fold — keys the tier, so a sibling edit re-keys it
-        served = cache.lookup(&inputs.name, inputs.identity, ids);
+        served = cache.lookup(&inputs.name, &inputs.display, inputs.identity, ids);
     }
     // The checked-in tier alone parks its affine walk: the prefix is one
     // artifact shared by every compile of the process, so the first walk

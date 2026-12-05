@@ -405,6 +405,60 @@ fn a_fixture_preserves_a_member_runs_paragraph_break() {
     );
 }
 
+/// The file target's contract is any .ds file: a script member with
+/// top-level statements docs cleanly — the statements fold into the
+/// synthesized `main`, the gate skips the fold by its empty-span
+/// identity, and the dump renders the file's written declarations with
+/// no synthesized entry surfacing.
+#[test]
+fn a_statement_file_docs_without_the_synthesized_main_surfacing() {
+    let dir = support::guarded_dir("ds-cli-doc-script-");
+    let path = dir.join("script.ds");
+    fs::write(
+        &path,
+        concat!(
+            "/// The greeter's own run.\n",
+            "pub fn greet() -> string {\n  \"hi\"\n}\n",
+            "\n",
+            "const n = 2\n",
+            "println(\"${n}\")\n",
+        ),
+    )
+    .expect("the fixture writes");
+
+    let dumped = ds_doc(&[path.to_str().expect("the path is UTF-8")]);
+    assert!(
+        dumped.contains("pub fn greet() -> string"),
+        "the written declaration renders (stdout: {dumped})"
+    );
+    assert!(
+        !dumped.contains("main"),
+        "the synthesized fold stays out of the surface (stdout: {dumped})"
+    );
+    assert!(
+        dumped.contains("The greeter's own run."),
+        "the declaration's doc run renders (stdout: {dumped})"
+    );
+
+    // `ds info` stays unchanged: its `.dsi` gate keeps the library
+    // grammar, so the statement file refuses there as ever
+    let output = Command::new(env!("CARGO_BIN_EXE_ds"))
+        .arg("info")
+        .arg(&path)
+        .env("DS_CACHE", support::guarded_dir("ds-cli-doc-cache-"))
+        .output()
+        .expect("the ds binary builds with the test");
+    assert!(
+        !output.status.success(),
+        "the info surface keeps its library gate"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("DS1014"),
+        "the refusal is the library grammar's (stderr: {})",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// A fixture file pins the dump's shape: the fixed family order over
 /// source order, entries sorted inside a family, the `///` doc run
 /// attached to the entry, and the private declarations out.

@@ -190,6 +190,27 @@ const ROOT_SOURCE: &str = concat!(
     "}\n",
 );
 
+/// Rewrites one export name in the cdylib's bytes in place: both the
+/// dynamic string table and the symbol table spell the same bytes, so
+/// the enumeration reports the new name while the host loader resolves
+/// no address for it — a PE forwarder into a missing DLL, an ELF name
+/// exported at a non-default version, in miniature.
+fn rename_export(blob: &mut [u8], from: &str, to: &str) {
+    assert_eq!(
+        from.len(),
+        to.len(),
+        "the rewrite keeps every table offset in place"
+    );
+    let mut renamed = 0;
+    for at in 0..blob.len() - from.len() {
+        if &blob[at..at + from.len()] == from.as_bytes() {
+            blob[at..at + from.len()].copy_from_slice(to.as_bytes());
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0, "the fixture's bytes spell `{from}`");
+}
+
 /// Rewrites the cdylib's machine field — ELF's `e_machine`, PE's COFF
 /// `Machine` — to a foreign architecture: the file stays well-formed
 /// enough to install and hash, the host loader alone refuses it.
@@ -342,8 +363,18 @@ fn fixture(tag: &str, keep_artifact: bool) -> (PathBuf, PathBuf, Hash128) {
 /// the save, so the installed bundle's identity covers the exact bytes
 /// the run compiles.
 fn fixture_source(tag: &str, keep_artifact: bool, source: &str) -> (PathBuf, PathBuf, Hash128) {
+    fixture_over(tag, keep_artifact, source, build_fixture)
+}
+
+/// The same fixture over bytes a caller rewrites ahead of the install.
+fn fixture_over(
+    tag: &str,
+    keep_artifact: bool,
+    source: &str,
+    build: impl FnOnce(&Path) -> Vec<u8>,
+) -> (PathBuf, PathBuf, Hash128) {
     let work = temp_dir(tag);
-    let dylib = build_fixture(&work);
+    let dylib = build(&work);
     let identity = ds_pkg::artifact_content_hash(&dylib);
     let root = work.join("root");
     fs::create_dir_all(&root).expect("the root dir creates");
@@ -516,6 +547,57 @@ fn a_missing_artifact_refuses_the_bind() {
     );
 }
 
+/// `ds bind --all` binds every declared target row, including rows the
+/// host's install validation never selected: a row whose bytes are
+/// missing from the store answers the not-installed refusal before any
+/// loader maps anything — the bytes validate by their own hash ahead
+/// of every open.
+#[test]
+fn an_all_row_missing_from_the_store_refuses_before_the_loader() {
+    let work = temp_dir("bind-all-missing");
+    let dylib = build_fixture(&work);
+    let identity = ds_pkg::artifact_content_hash(&dylib);
+    let foreign = if host_triple().contains("windows") {
+        "aarch64-unknown-linux-gnu"
+    } else {
+        "aarch64-pc-windows-msvc"
+    };
+    let missing = Hash128::new([7; 16]);
+    let root = work.join("root");
+    fs::create_dir_all(&root).expect("the root dir creates");
+    // the target rows spell in ascending triple order, the grammar's rule
+    let mut rows = [
+        (host_triple().to_owned(), identity),
+        (foreign.to_owned(), missing),
+    ];
+    rows.sort();
+    let mut targets = String::new();
+    for (triple, hash) in &rows {
+        let _ = writeln!(targets, "{triple} = \"blake3:{hash}\"");
+    }
+    let manifest = format!(
+        "name = \"app\"\nversion = \"0.1.0\"\n\n[artifacts.math]\nver = \
+         \"1.0.0\"\n\n[artifacts.math.targets]\n{targets}"
+    );
+    fs::write(root.join("ds.pkg"), &manifest).expect("the manifest writes");
+    fs::write(root.join("app.ds"), ROOT_SOURCE).expect("the source writes");
+    let cache = test_cache();
+    Store::open(&cache)
+        .install_artifact(identity, &dylib)
+        .expect("the fixture library installs into the store");
+    let (ok, out, err) = ds(&cache, &[
+        "bind",
+        root.to_str().expect("the path is UTF-8"),
+        "--all",
+    ]);
+    assert!(!ok, "a row missing from the store refuses the all-bind");
+    assert!(
+        err.contains("artifact `math` 1.0.0") && err.contains("is not installed"),
+        "the missing row answers the not-installed refusal, not the loader's error (stdout: \
+         {out}, stderr: {err})"
+    );
+}
+
 /// The externs' consumption seam is live: a scalar-signature bound
 /// extern runs the installed artifact's C symbol through the run's bound
 /// install, the answers pinning every register-class shape the slice
@@ -641,6 +723,42 @@ fn the_marshaled_pair_and_unit_shapes_answer_over_the_installed_artifact() {
     assert_eq!(
         lines[3], "300",
         "the unit calls' effects read back: 3 recorded, then cleared to 0 (stdout: {out})"
+    );
+}
+
+/// One export name the host loader resolves nothing for, beside one it
+/// resolves: the export reader still enumerates both names, so the
+/// compile's fold accepts a source declaring either and the artifact
+/// binds. The resolvable call answers and only the unresolvable export's
+/// own call site refuses, naming the artifact and the symbol.
+#[test]
+fn an_unresolvable_export_refuses_its_own_call_site_alone() {
+    let source = concat!(
+        "extern \"math\" fn ds_add (left: int, right: int) -> int\n",
+        "extern \"math\" fn ds_alias () -> int\n",
+        "\n",
+        "fn main () -> int {\n",
+        "println(ds_add(20, 22).show())\n",
+        "ds_alias()\n",
+        "}\n",
+    );
+    let (root, cache, _) = fixture_over("unresolvable", true, source, |work| {
+        let mut dylib = build_fixture(work);
+        rename_export(&mut dylib, "ds_scale", "ds_alias");
+        dylib
+    });
+    let entry = root.join("app.ds");
+    let (ok, out, err) = ds(&cache, &["run", entry.to_str().expect("the path is UTF-8")]);
+    assert!(!ok, "the unresolvable export refuses the run");
+    assert_eq!(
+        out, "42\n",
+        "the resolvable export's call runs (stdout: {out}, stderr: {err})"
+    );
+    assert!(
+        err.contains("the bound extern `ds_alias`")
+            && err.contains("artifact `math`")
+            && err.contains("resolves no address"),
+        "the refusal names the symbol and the artifact (stdout: {out}, stderr: {err})"
     );
 }
 

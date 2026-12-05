@@ -161,14 +161,15 @@ fn a_package_root_run_carries_the_provision() {
 
 /// The repl reports a die line through the trap report and rolls the
 /// poisoned submission back: the session accepts the next line exactly
-/// as before and exits clean.
+/// as before, the die reports in the session's status, and the trap
+/// report rides stderr.
 #[test]
 fn a_die_line_reports_and_rolls_back_in_the_repl() {
     let mut child = ds()
         .arg("repl")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("the binary spawns");
     child
@@ -178,9 +179,21 @@ fn a_die_line_reports_and_rolls_back_in_the_repl() {
         .write_all(b"die(\"repl boom\")\n40 + 2\n")
         .expect("the input writes");
     let out = child.wait_with_output().expect("the session drains");
-    let stdout = text(&out.stdout);
-    assert!(out.status.success(), "the session exits cleanly: {stdout}");
-    in_order(&stdout, &["trap: die: repl boom", "42"]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the die line reports in the session's status"
+    );
+    assert!(
+        text(&out.stderr).contains("trap: die: repl boom"),
+        "the trap report rides stderr: {}",
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stdout).contains("42"),
+        "the next line answers on stdout: {}",
+        text(&out.stdout)
+    );
 }
 
 /// The ambient `panic` rides the same trap row as the host's `die`:

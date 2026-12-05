@@ -998,6 +998,173 @@ fn a_package_root_dev_session_hot_swaps_on_a_member_edit() {
     dev.kill();
 }
 
+/// Whether the system git serves the registry fixtures.
+fn registry_git_present() -> bool {
+    Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// One `git -C dir` invocation, refusing with git's own stderr.
+fn registry_git(dir: &std::path::Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The `file://` spelling of one local path (three slashes on both
+/// platforms).
+fn registry_file_url(path: &std::path::Path) -> String {
+    #[cfg(unix)]
+    {
+        format!("file://{}", path.display())
+    }
+    #[cfg(windows)]
+    {
+        format!("file:///{}", path.display().to_string().replace('\\', "/"))
+    }
+}
+
+/// The dep members the session's registry offers, one per version: the
+/// v2 helper answers thrice, so the output after the repin discriminates
+/// the served version.
+const REGISTRY_MEMBER_V1: &str = "pub fn twice(n: int) -> int {\n  return n * 2\n}\n";
+const REGISTRY_MEMBER_V2: &str = "pub fn twice(n: int) -> int {\n  return n * 3\n}\n";
+
+/// One bare registry repository offering `@lib` at 1.0.0 and 1.1.0
+/// (rows ascending, the row file's rule), answering the `file://` URL
+/// the client clones. The temp root outlives the caller's use of the
+/// URL; the bundles land content-addressed, each version's identity
+/// answered beside it.
+fn registry_with_two_versions(work: &std::path::Path) -> (String, Hash128, Hash128) {
+    let tree = work.join("tree");
+    std::fs::create_dir_all(tree.join("index")).expect("the index segment creates");
+    std::fs::create_dir_all(tree.join("pkg")).expect("the storage creates");
+    let mut ids = Vec::new();
+    for (version, member) in [("1.0.0", REGISTRY_MEMBER_V1), ("1.1.0", REGISTRY_MEMBER_V2)] {
+        let manifest_text = format!("name = \"@lib\"\nversion = \"{version}\"\n");
+        let manifest =
+            Manifest::parse(&manifest_text, FileId::new(0)).expect("fixture manifest parses");
+        let bundle = Package::new(&manifest, [(
+            "helper.ds".to_owned(),
+            member.as_bytes().to_vec(),
+        )])
+        .expect("fixture bundle builds");
+        let id = bundle.content_hash().expect("the fixture hashes");
+        let row = tree.join("index").join("@lib");
+        let rows =
+            std::fs::read_to_string(&row).unwrap_or_default() + &format!("{version} blake3:{id}\n");
+        std::fs::write(&row, rows).expect("the row writes");
+        std::fs::write(
+            tree.join("pkg").join(format!("{id}.pkg")),
+            bundle.to_bytes().expect("the fixture frames"),
+        )
+        .expect("the bundle writes");
+        ids.push(id);
+    }
+    registry_git(&tree, &["init", "--quiet"]);
+    registry_git(&tree, &["add", "."]);
+    registry_git(&tree, &[
+        "-c",
+        "user.name=ds",
+        "-c",
+        "user.email=ds@localhost",
+        "commit",
+        "--quiet",
+        "--message",
+        "registry",
+    ]);
+    let bare = work.join("registry.git");
+    let output = Command::new("git")
+        .arg("clone")
+        .arg("--quiet")
+        .arg("--bare")
+        .arg(&tree)
+        .arg(&bare)
+        .output()
+        .expect("the bare clone runs");
+    assert!(
+        output.status.success(),
+        "the bare clone failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (registry_file_url(&bare), ids[0], ids[1])
+}
+
+/// The dev session holds one registry client for its lifetime: the
+/// first round clones the remote once, and a reload round that demands
+/// a version the store never held still serves through the session's
+/// snapshot after the remote itself is gone — a per-round client would
+/// re-clone and refuse. The repinned dep's bytes re-verify by their own
+/// hash, so the moved version installs honestly.
+#[test]
+fn a_dev_reload_serves_through_the_session_s_registry_client() {
+    if !registry_git_present() {
+        eprintln!("skipping: the system git is absent");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let cache = dir.path().join("store");
+    let (url, id_v1, id_v2) = registry_with_two_versions(dir.path());
+
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(&root).expect("the root dir creates");
+    let root_manifest = |id: Hash128, ver: &str| {
+        format!(
+            "name = \"app\"\nversion = \"0.1.0\"\n\n[deps]\n@lib = {{ ver = \"{ver}\", hash = \
+             \"blake3:{id}\" }}\n"
+        )
+    };
+    let entry = root.join("app.ds");
+    let program = "import @lib/helper (twice)\n\nfn main() -> int {\n  \
+                   println(\"${twice(21)}\")\n  return 0\n}\n";
+    swap_source(root.join("ds.pkg"), root_manifest(id_v1, "1.0.0")).expect("the manifest writes");
+    swap_source(&entry, program).expect("the source writes");
+
+    let mut command = ds();
+    command
+        .env("DS_CACHE", &cache)
+        .env("DS_REGISTRY", &url)
+        .arg("dev")
+        .arg(&entry);
+    let mut dev = Dev::launch(command, 500);
+    assert_eq!(
+        dev.line(),
+        "42",
+        "the first round fetches @lib 1.0.0 over the registry and runs it"
+    );
+
+    // the remote itself disappears: only the session's snapshot can
+    // serve a version the store does not hold
+    std::fs::remove_dir_all(dir.path().join("registry.git"))
+        .expect("the remote repository removes");
+
+    // a repin to 1.1.0 re-resolves the graph: the store misses the
+    // version, and the session's client answers from its snapshot
+    swap_source(root.join("ds.pkg"), root_manifest(id_v2, "1.1.0")).expect("the repin writes");
+    let mut served = String::new();
+    for _ in 0..4 {
+        served = dev.line();
+        if served == "63" {
+            break;
+        }
+    }
+    assert_eq!(
+        served, "63",
+        "the reload round serves the repinned version through the session's client"
+    );
+    dev.kill();
+}
+
 /// The package-root watch sees a sibling member's edit: the watched
 /// bytes compose every member below the root, so an edit to a helper
 /// member (a `pub` member the entry calls across files) reloads

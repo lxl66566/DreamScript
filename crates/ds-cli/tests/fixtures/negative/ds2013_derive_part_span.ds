@@ -1,0 +1,18 @@
+// purpose: the derived show's missing-part diagnostic presents at the
+// part's own span (the ruled contract): each part's synthesized `show`
+// dispatch names its field, never the attribute. A part whose type
+// carries no show instance — here the optional tier, which stays
+// refused until the covered-union dispatch lands — refuses at its
+// field with the standard missing-impl diagnostic.
+tag int
+tag string
+tag list_of
+trait show {
+  fn show(self) -> string
+}
+
+#[derive(show)]
+struct hold {
+  xs: list_of
+  opt: int | string
+}

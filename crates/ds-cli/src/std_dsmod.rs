@@ -15,9 +15,10 @@
 //! repeatedly pays the validating decode once. The checks mirror the
 //! ambient artifact's identity story —
 //!
-//! * the 16-byte header must fold this build's identity
-//!   ([`run_cache::BUILD_ID`](crate::run_cache::BUILD_ID), the same digest the cache keys carry),
-//!   so a lowerer or bundle edit the artifact predates never serves;
+//! * the 16-byte header must fold the std-owned artifact identity
+//!   ([`ds_stdlib::artifact_identity`]: the ambient source, the bundle's member identity, the dsmod
+//!   format version — never build-scoped state), so a std edit the artifact predates never serves
+//!   while landings touching no std input keep the bytes verifying in every worktree;
 //! * the payload must pass `ds_mod::read`'s validating decode (magic, format version, section
 //!   framing, payload versions, per-word body canonicity);
 //! * the module must name the reserved package's link name and carry the bundle's member identity
@@ -39,7 +40,7 @@ use crate::ambient_dsmod::{AMBIENT_MODULE_NAME, HEADER};
 
 /// The artifact's resident module, decoded and validated once per
 /// process behind one shared handle: every input the validation reads
-/// is process-constant (the embedded bytes, the compile-time build
+/// is process-constant (the embedded bytes, the std-owned artifact
 /// identity, the embedded member identity), so the checks answer once
 /// with the same verdict each serve would reach, and a miss stays
 /// cached with it — a drifted artifact answers every caller with the
@@ -51,7 +52,7 @@ use crate::ambient_dsmod::{AMBIENT_MODULE_NAME, HEADER};
 /// compiles share a mutable module.
 pub(crate) fn resident() -> Option<Arc<Module>> {
     RESIDENT
-        .get_or_init(|| decode(ds_stdlib::STD_DSMOD, &build_identity()).map(Arc::new))
+        .get_or_init(|| decode(ds_stdlib::STD_DSMOD, &ds_stdlib::artifact_identity()).map(Arc::new))
         .clone()
 }
 
@@ -59,8 +60,8 @@ pub(crate) fn resident() -> Option<Arc<Module>> {
 static RESIDENT: OnceLock<Option<Arc<Module>>> = OnceLock::new();
 
 /// The served `@std` splice for this build, when the embedded artifact
-/// verifies: the function records the `@std` compile splices in front
-/// of its own table — the table's whole prefix, the compile unit being
+/// verifies: the function records the `@std` compile splices in front of
+/// its own table — the table's whole prefix, the compile unit being
 /// the artifact's own source — plus the tag rows those bodies minted.
 /// `None` is the miss every caller falls back from.
 pub(crate) fn serve() -> Option<ds_lower::Served> {
@@ -70,13 +71,6 @@ pub(crate) fn serve() -> Option<ds_lower::Served> {
         functions: module.functions().to_vec(),
         spans: module.pc_spans().cloned(),
     })
-}
-
-/// This build's artifact identity: the same build digest the script
-/// cache keys fold, through the same Hash128 fold the cache applies to
-/// its key components.
-fn build_identity() -> Hash128 {
-    crate::ambient_dsmod::build_identity()
 }
 
 /// The validating decode over artifact bytes: the miss matrix in one
@@ -140,8 +134,8 @@ pub(crate) fn generate_module() -> Module {
     module.clone()
 }
 
-/// The artifact's bytes for one generated module: the build identity's
-/// fold ahead of the module's own bytes.
+/// The artifact's bytes for one generated module: the artifact
+/// identity's fold ahead of the module's own bytes.
 #[cfg(test)]
 pub(crate) fn artifact_bytes(module: &Module, identity: Hash128) -> Vec<u8> {
     let mut bytes = identity.as_bytes().to_vec();
@@ -173,7 +167,7 @@ mod tests {
     /// gen-std-dsmod` regenerates it.
     #[test]
     fn the_artifact_matches_a_fresh_generation() {
-        let fresh = artifact_bytes(&generate_module(), build_identity());
+        let fresh = artifact_bytes(&generate_module(), ds_stdlib::artifact_identity());
         assert_eq!(
             ds_stdlib::STD_DSMOD,
             fresh.as_slice(),
@@ -208,11 +202,22 @@ mod tests {
     /// module carrying a chain table the splice does not install.
     #[test]
     fn every_miss_refuses_the_serve() {
-        let identity = build_identity();
+        let identity = ds_stdlib::artifact_identity();
         let good = artifact_bytes(&generate_module(), identity);
 
-        // a stale build identity
+        // a stale artifact identity
         assert!(serve_bytes(&good, &Hash128::new([9; 16])).is_none());
+
+        // a build-scoped header: the script cache's own digest, the
+        // stamp the pre-narrowing fold baked — never this artifact's
+        // identity, so bytes a build-digest tree generated refuse
+        assert!(
+            serve_bytes(
+                &good,
+                &Hash128::compute(crate::run_cache::BUILD_ID.as_bytes())
+            )
+            .is_none()
+        );
 
         // a truncated artifact
         assert!(serve_bytes(&good[..good.len() - 1], &identity).is_none());
@@ -240,6 +245,7 @@ mod tests {
         let chained = module.clone().with_chain(ds_mod::EvidenceChain {
             func: 0,
             next: Vec::new(),
+            keyed: Vec::new(),
         });
         assert!(serve_bytes(&artifact_bytes(&chained, identity), &identity).is_none());
 

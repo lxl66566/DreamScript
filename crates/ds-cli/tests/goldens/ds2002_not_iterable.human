@@ -1,4 +1,4 @@
-error[DS2002]: iteration needs one collection type, `a | b` given; lists and ranges iterate, a string walks its `char_at` positions, and a union refines through `is` or a match before the loop
+error[DS2002]: iteration needs one collection type, `a | b` given; lists, ranges, and strings iterate, and a union refines through `is` or a match before the loop
  --> tests/fixtures/negative/ds2002_not_iterable.ds:8:5
   |
 8 |     for v in (if true { a { x: 1 } } else { b { y: 2 } }) {

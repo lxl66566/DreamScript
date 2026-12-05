@@ -185,8 +185,8 @@ fn the_tutorial_surface_interpolates_and_defaults_end_to_end() {
     // fields
     run_golden(
         "tutorial_surface.ds",
-        "derived shape { label: nut, weight: 3 } / shape { label: nut, weight: 3 }\nunion loud { \
-         volume: 7 }\ninherent gauge 4\ndefault 0 0 0\ncase true\n",
+        "derived shape { label: \"nut\", weight: 3 } / shape { label: \"nut\", weight: 3 }\nunion \
+         loud { volume: 7 }\ninherent gauge 4\ndefault 0 0 0\ncase true\n",
     );
 }
 
@@ -236,7 +236,7 @@ fn the_bytes_surface_renders_orders_and_crosses_the_bridges() {
         concat!(
             "bytes[1, 2, 195]\n",
             "bytes[]\n",
-            "chunk { label: lead, data: bytes[97, 98] }\n",
+            "chunk { label: \"lead\", data: bytes[97, 98] }\n",
             "-1 1 0\n",
             "true false\n",
             "6\n",
@@ -244,6 +244,40 @@ fn the_bytes_surface_renders_orders_and_crosses_the_bridges() {
             "utf8_err\n",
             "true false\n",
             "true false\n",
+            "",
+        ),
+    );
+}
+
+#[test]
+fn the_container_show_face_renders_the_construction_spelling() {
+    // the ambient's list, map, tuple, and none show impls: the
+    // single-line compact construction spelling through the parts' own
+    // instances (strings quoted and escaped, floats dotted), nesting
+    // composing, empty containers and the absence sentinel spelling
+    // their own shapes, a derived record's fields and an enum's payload
+    // rendering in declaration order, and str plus the interpolation
+    // answering the same face over a container (no raw container face
+    // exists); the second list line re-shows the rendered spelling as
+    // the literal it parses back from, the round-trip sanity over the
+    // spellings a list literal admits
+    run_golden(
+        "container_show.ds",
+        concat!(
+            "rec { name: \"ada\", xs: [1, 2, 3] }\n",
+            "rec { name: \"ada\", xs: [1, 2, 3] }\n",
+            "rec { name: \"ada\", xs: [1, 2, 3] }\n",
+            "[[1, 2], [3], []]\n",
+            "[[1, 2], [3], []]\n",
+            "{\"k\": 5, \"a\": 1}\n",
+            "{}\n",
+            "{\"row\": [\"x\", \"y\"]}\n",
+            "[]\n",
+            "(7, \"hi\", 2.5)\n",
+            "none\n",
+            "line { pts: [1, 2] }\n",
+            "dot\n",
+            "[\"x\", \"y\"]\n",
             "",
         ),
     );
@@ -270,10 +304,11 @@ fn the_collection_value_semantics_copy_at_each_shared_alias() {
     // alias's push stays invisible at the other name, the aliased
     // for-loop mutation leaves the iterated collection intact, a map
     // value's mutation lands on the read copy, and the box's store
-    // copies at its alias
+    // copies at its alias — while the arena's shared handle shows the
+    // insert at the alias and takes the const receiver's own insert
     run_golden(
         "collection_value_semantics.ds",
-        "alias 2 3\nloop 2 2 4\nmapval 0 1\nbox 6 5\n",
+        "alias 2 3\nloop 2 2 4\nmapval 0 1\nbox 6 5\narena 1 1\narena const 1\n",
     );
 }
 
@@ -344,6 +379,58 @@ fn the_string_view_surface_holds_cursors_into_a_shared_base() {
     run_golden("string_view_surface.ds", "roundtrip dream\nrefused 3\n");
 }
 
+/// The string walk and the direct covered-union seat in one program: the
+/// code-point walk's scalar count folds each scalar's UTF-8 width beside
+/// the O(1) byte length (the two agreeing over multi-byte text), the
+/// prefix and suffix facts classify each line's marker, and a
+/// member-keyed covered union renders each note's callout per runtime
+/// member on a direct binding and through a one-Tag-word list element.
+#[test]
+fn the_string_walk_report_renders_each_union_member() {
+    run_golden(
+        "string_walk_report.ds",
+        r"heading scalars 16 bytes 17 widths 17 ! Déployer l'API
+quote scalars 10 bytes 14 widths 14 > 世界 watch
+question scalars 12 bytes 12 widths 12 plain twist?
+plain scalars 13 bytes 16 widths 16 plain twist 𐌰
+lines 4 scalars 51 bytes 59 line-widths 59
+byte_len 62 widths 62 stable true
+note scalars 54 wide 4 ascii 50
+head true tail true headings 1 questions 1
+callout loud margin
+styles [loud, margin]
+style loud
+style margin
+",
+    );
+}
+
+/// The multi-word union receiver keeps the one-word belt: the ambient
+/// container face over `list[int | none]` and the `show` derived over an
+/// optional field both check clean and refuse at the lowering door
+/// (DS4009), exit 1, stdout empty. Both seats answer the one belt
+/// sentence, so the assertion holds whichever lowering reports first.
+#[test]
+fn the_multi_word_union_receivers_refuse_at_the_belt() {
+    let out = ds()
+        .arg("run")
+        .arg(corpus("union_belt_refusal.ds"))
+        .output()
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(1), "the refusal exits 1");
+    assert_eq!(out.stdout, [] as [u8; 0], "the refusal keeps stdout empty");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("error[DS4009]")
+            && stderr.contains("outside the M3 lowering contract")
+            && stderr.contains(
+                "the substituted type spans more than one word, while the one generic body lowers \
+                 the variable's value to a single Raw word"
+            ),
+        "the refusal names the belt: {stderr}"
+    );
+}
+
 #[test]
 fn the_tagless_application_crosses_every_position_and_compares() {
     // a single-case generic enum application's tagless span read off a
@@ -378,7 +465,10 @@ fn the_member_clause_stages_its_bound_at_every_site() {
     // a member's own generic clause instantiates per solved shape: the
     // inherent member and the trait impl's member each answer the int
     // and string clause sites through the bound's own serving instance
-    run_golden("member_clause_surface.ds", "inherent 7 x\ntrait 8 y\n");
+    run_golden(
+        "member_clause_surface.ds",
+        "inherent 7 \"x\"\ntrait 8 \"y\"\n",
+    );
 }
 
 #[test]
@@ -614,7 +704,7 @@ fn the_box_surface_moves_stores_and_walks_the_recursive_chain() {
     run_golden(
         "box_surface.ds",
         "held 3\ncopied 3 3\nset 41\nsplit 82\ntotal 6\nboxed negative input\nunbox 11\nkept 5 \
-         still 5\neq true true\nshow box(s) wrapshow { n: 3, b: box(4) }\nres 1 \
+         still 5\neq true true\nshow box(\"s\") wrapshow { n: 3, b: box(4) }\nres 1 \
          gone\nreplaced\nres 2 gone\nclaim 0\ntaken 3\nres 3 gone\ntake 0\nguarded\nres 4 \
          gone\nguard 0\nchain 7 dies\n",
     );
@@ -1380,10 +1470,38 @@ fn the_native_binding_program_runs_over_the_installed_artifact() {
          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': c AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA ds \
          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA match\nmix (1, 2, 3): c 68 ds 68 match\nmix (0, 0, 0): \
          c 0 ds 0 match\nmix (17, 31, 45): c 1099 ds 1099 match\nmix (-5, 9, 2): c 0 ds 0 \
-         match\nweight 'Hello, binding!': c 2680 ds 2680 match\nweight 'DreamScript': c 2236 ds \
-         2236 match\nweight '': c 0 ds 0 match\nweight 'native-library round': c 4066 ds 4066 \
-         match\nweight 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': c 6208 ds 6208 match\nsummary: 19 of \
-         19 checks match\n",
+         match\nweight 'Hello, binding!': c 2680.0 ds 2680.0 match\nweight 'DreamScript': c \
+         2236.0 ds 2236.0 match\nweight '': c 0.0 ds 0.0 match\nweight 'native-library round': c \
+         4066.0 ds 4066.0 match\nweight 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa': c 6208.0 ds 6208.0 \
+         match\nsummary: 19 of 19 checks match\n",
         "the native report: every C answer beside the pure-ds reference's own"
+    );
+}
+
+#[test]
+fn the_is_narrow_rebases_the_multi_case_application_member() {
+    // the is narrow onto a multi-case generic application held beside a
+    // foreign member re-bases the binder at the member's region word:
+    // the narrowed match reads the payload per case, the wrong-case arm
+    // slides to the matching one, the foreign member answers the else
+    // branch, and the single-case narrow keeps its tagless layout
+    run_golden(
+        "applied_union_narrow.ds",
+        "scalar 1 0 7\nstruct 23 9\nslide 5 5 7\nsingle 4 3\n",
+    );
+}
+
+#[test]
+fn the_error_box_routes_the_boxed_member_out_and_extracts_the_payload() {
+    // the explicit conversion entering from parse_json's and
+    // utf8_decode's own taxonomy members beside the of spelling minting
+    // a boxed answer, ? carrying the boxed member out through the
+    // boundary's return union across frames, and the boundary
+    // extracting the payload through the is narrow's field reads and
+    // the member arms
+    run_golden(
+        "error_box_surface.ds",
+        "ok\nbytes (name not utf-8)\npair name not utf-8\n41\ntext at 2 (cfg malformed)\ntext at \
+         0 (port not an int)\nboxed cfg malformed\npayload parse_err\nclean 41\n",
     );
 }

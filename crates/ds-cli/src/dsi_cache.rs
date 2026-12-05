@@ -2,20 +2,18 @@
 //! a user package's own `.dsi`-shaped prefix persisted into `$DS_CACHE`
 //! (the one cache-root authority the script-mode dsmod cache and the
 //! package store share), keyed like that cache — the module name, the
-//! compile's content identity (a single source's hash, a multi-member
-//! package's composed member fold), the ambient identity, the resolved
-//! graph's dep
-//! identities and native-artifact pins, and the build identity, each
-//! component framed — so two
-//! builds whose front-end output can differ
-//! never share an artifact. The artifact carries the whole program's
-//! front-end half (the ambient member's and the user member's resolve,
-//! declaration, and effect tables), so a hit serves both and the cold
-//! compile checks only bodies; a miss falls back to the ambient's own
-//! checked-in artifact plus the fresh compute exactly as before. The
-//! cache never fails a run: a root that cannot resolve, an artifact
-//! that cannot be read or validated, and a write that cannot land are
-//! all silent falls back.
+//! entry's recorded display path, the compile's content identity (a single
+//! source's hash, a multi-member package's composed member fold), the
+//! ambient identity, the resolved graph's dep identities and native-artifact
+//! pins, and the build identity, each component framed — so two builds whose
+//! front-end output can differ never share an artifact. The artifact carries
+//! the whole program's front-end half (the ambient member's and the user
+//! member's resolve, declaration, and effect tables), so a hit serves both
+//! and the cold compile checks only bodies; a miss falls back to the
+//! ambient's own checked-in artifact plus the fresh compute exactly as
+//! before. The cache never fails a run: a root that cannot resolve, an
+//! artifact that cannot be read or validated, and a write that cannot land
+//! are all silent falls back.
 
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -24,7 +22,7 @@ use ds_diag::FileId;
 use ds_dsi::{ServedPrefix, artifact_bytes, decode_dsi};
 use ds_mod::Hash128;
 
-use crate::run_cache::{AmbientMode, CacheKeys};
+use crate::run_cache::{AmbientFold, AmbientMode, CacheKeys};
 
 /// Set to any non-empty value for one lookup-decision line per run on
 /// stderr: `hit`, `miss`, or `off`.
@@ -34,17 +32,20 @@ const DEBUG_ENV: &str = "DS_PREFIX_CACHE_DEBUG";
 /// changes: old artifacts must never answer a new fold. Bumped to v4
 /// when the host target words joined the fold — the conditional
 /// imports a compile answers move the front-end tables with the host,
-/// so one host's prefix never serves another host's compile.
-const KEY_DOMAIN: &[u8] = b"ds-prefix-dsi-v4";
+/// so one host's prefix never serves another host's compile — and to v5
+/// when the entry's recorded display path joined the fold: the
+/// artifact's file records carry the invocation spelling its served
+/// spans render.
+const KEY_DOMAIN: &[u8] = b"ds-prefix-dsi-v5";
 
 /// One compile's prefix-cache handle: the resolved root (absent when
-/// the compile is uncached), the ambient identity the key folds, and
+/// the compile is uncached), the ambient component the key folds, and
 /// the resolved graph's dep identities (the empty list for a plain
 /// script) and native-artifact pins (the empty list for a plain
 /// script).
 pub(crate) struct PrefixCache {
     root: Option<PathBuf>,
-    ambient: Option<Hash128>,
+    ambient: AmbientFold,
     deps: BTreeMap<String, Hash128>,
     artifacts: BTreeMap<String, Hash128>,
     debug: bool,
@@ -73,8 +74,8 @@ impl PrefixCache {
     /// ambient composition the compile's ambient registration picks —
     /// a compile without the ambient composes its prefix over the
     /// no-ambient registration alone (the user members by themselves,
-    /// no host provision), so the key folds a zero marker in the
-    /// ambient's place and never agrees with an ambient-shaped fold.
+    /// no host provision), so the key folds its reading's zero marker in
+    /// the ambient's place and never agrees with an ambient-shaped fold.
     pub(crate) fn discover_linked(enabled: bool, keys: &CacheKeys) -> Self {
         Self::discover_at_linked(
             enabled,
@@ -108,7 +109,7 @@ impl PrefixCache {
         let debug = std::env::var_os(DEBUG_ENV).is_some_and(|value| !value.is_empty());
         let cache = Self {
             root: enabled.then_some(root).flatten(),
-            ambient: keys.ambient.registered(keys.identities),
+            ambient: keys.ambient.folded(keys.identities),
             deps: keys.identities.clone(),
             artifacts: keys.artifacts.clone(),
             debug,
@@ -124,16 +125,18 @@ impl PrefixCache {
     /// miss every caller falls back from. `source_hash` is the compile's
     /// content identity — a single source's text hash, a
     /// multi-member package's composed fold — so a member edit is
-    /// another key. An unreadable, stale, or corrupt artifact is a miss
-    /// — never an error.
+    /// another key, and `display` is the entry's registered spelling,
+    /// the string the artifact's file records carry. An unreadable,
+    /// stale, or corrupt artifact is a miss — never an error.
     pub(crate) fn lookup(
         &self,
         module_name: &str,
+        display: &str,
         source_hash: Hash128,
         files: &[FileId],
     ) -> Option<ServedPrefix> {
         self.root.as_ref()?;
-        let artifact = self.path(module_name, source_hash);
+        let artifact = self.path(module_name, display, source_hash);
         let Ok(bytes) = std::fs::read(&artifact) else {
             return self.miss(&artifact);
         };
@@ -155,9 +158,12 @@ impl PrefixCache {
     /// same way, its prefix composing over its own registration under
     /// the zero marker. Every failure is silent — the compile
     /// already succeeded.
+    // One parameter per key component, so the call sites name each input.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn store(
         &self,
         module_name: &str,
+        display: &str,
         source_hash: Hash128,
         files: &[FileId],
         analyzed: &Analyzed,
@@ -165,10 +171,10 @@ impl PrefixCache {
         declared: &DeclaredRows,
         world: &WorldCaps,
     ) {
-        if self.root.is_none() {
+        let Some(root) = self.root.as_ref() else {
             return;
-        }
-        let artifact = self.path(module_name, source_hash);
+        };
+        let artifact = self.path(module_name, display, source_hash);
         // content addressing makes an artifact that already validates
         // against this key the exact bytes this write would produce, so
         // an existing one is the write
@@ -195,16 +201,20 @@ impl PrefixCache {
         let payload = ds_dsi::extract(&snapshot, analyzed, effects, &method_rows);
         let bytes = artifact_bytes(source_hash, &payload);
         crate::run_cache::write_atomic(&artifact, &bytes);
+        crate::run_cache::note_store_write(root, &artifact);
     }
 
     /// The artifact's path below the cache root: one flat file per key
     /// under the `.dsi` segment.
-    fn path(&self, module_name: &str, source_hash: Hash128) -> PathBuf {
+    fn path(&self, module_name: &str, display: &str, source_hash: Hash128) -> PathBuf {
         self.root
             .as_ref()
             .expect("the root resolves on every path call")
             .join("dsi")
-            .join(format!("{}.dsi", self.key(module_name, source_hash)))
+            .join(format!(
+                "{}.dsi",
+                self.key(module_name, display, source_hash)
+            ))
     }
 
     /// The blake3-128 fold over every input that changes the produced
@@ -213,11 +223,15 @@ impl PrefixCache {
     /// - the domain tag above;
     /// - the module name: the artifact's spans and id spaces continue the registration a name
     ///   re-keys;
+    /// - the entry's display path: the artifact's file records carry the spelling its served spans
+    ///   render, so two same-stem sources of one text in different directories never serve each
+    ///   other's file names;
     /// - the source hash: the artifact's header pins it;
-    /// - the ambient identity: the user member's ids continue the ambient's served spaces, so a
-    ///   drifted ambient text is a different prefix; a `--no-ambient` compile folds a zero marker
-    ///   in the ambient's place (its prefix composes over the no-ambient registration alone), so
-    ///   neither shape's key ever answers the other's artifact;
+    /// - the ambient component (see [`AmbientFold`]): the user member's ids continue the ambient's
+    ///   served spaces, so a drifted ambient text is a different prefix; a `--no-ambient` compile
+    ///   folds its reading's zero marker instead (its prefix composes over the no-ambient
+    ///   registration alone), so neither shape's nor reading's key ever answers the other's
+    ///   artifact;
     /// - each resolved dep's link name and content hash in ascending name order: the identities
     ///   package resolution pinned, which the source text alone does not determine — a linked
     ///   package's surface feeds the front end, so a dep whose resolved content changed is another
@@ -232,20 +246,13 @@ impl PrefixCache {
     /// - the host target's os and arch words: the compiler's own target, the same words the
     ///   conditional imports answer, so a host whose import set differs composes different
     ///   front-end tables and never serves or answers another host's prefix.
-    fn key(&self, module_name: &str, source_hash: Hash128) -> Hash128 {
+    fn key(&self, module_name: &str, display: &str, source_hash: Hash128) -> Hash128 {
         let mut hasher = blake3::Hasher::new();
         hasher.update(KEY_DOMAIN);
         crate::run_cache::fold_str(&mut hasher, module_name);
+        crate::run_cache::fold_str(&mut hasher, display);
         hasher.update(source_hash.as_bytes());
-        match self.ambient {
-            Some(ambient) => {
-                hasher.update(&[1]);
-                hasher.update(ambient.as_bytes());
-            },
-            None => {
-                hasher.update(&[0]);
-            },
-        }
+        self.ambient.fold(&mut hasher);
         // the dep identities the resolved graph pinned, each name
         // framed around its hash so no two pairs splice, the same fold
         // the script-mode dsmod cache key applies
@@ -288,6 +295,7 @@ impl PrefixCache {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::BTreeMap,
         path::{Path, PathBuf},
         sync::atomic::{AtomicU32, Ordering},
     };
@@ -519,9 +527,12 @@ mod tests {
 
         let [ambient, user, host] = registered_ids();
         let served = cache
-            .lookup("gate", Hash128::compute(GATE.as_bytes()), &[
-                ambient, user, host,
-            ])
+            .lookup(
+                "gate",
+                &path.display().to_string(),
+                Hash128::compute(GATE.as_bytes()),
+                &[ambient, user, host],
+            )
             .expect("the persisted prefix serves");
         let mut files = ds_diag::Files::new();
         let ambient = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
@@ -714,9 +725,12 @@ mod tests {
         .expect("compiles");
         assert!(
             cache
-                .lookup("bare", Hash128::compute(BARE.as_bytes()), &[
-                    ds_diag::FileId::new(0)
-                ])
+                .lookup(
+                    "bare",
+                    &path.display().to_string(),
+                    Hash128::compute(BARE.as_bytes()),
+                    &[ds_diag::FileId::new(0)]
+                )
                 .is_some(),
             "the cold no-ambient compile persists a prefix over its own registration"
         );
@@ -745,9 +759,45 @@ mod tests {
         let ambient = PrefixCache::discover_at(false, false, None);
         let bare = PrefixCache::discover_at(false, true, None);
         assert_ne!(
-            ambient.key("bare", source),
-            bare.key("bare", source),
+            ambient.key("bare", "bare.ds", source),
+            bare.key("bare", "bare.ds", source),
             "the ambient and no-ambient shapes never share a key"
+        );
+    }
+
+    /// The ambient-free readings key apart: a script entry's prefix
+    /// composes the declared items alone and a package root's the same,
+    /// but the two compiles read one source text with different grammars,
+    /// so a prefix persisted for one reading never serves the other.
+    #[test]
+    fn the_no_ambient_readings_key_apart() {
+        let source = Hash128::compute(BARE.as_bytes());
+        let at = |script: bool| {
+            PrefixCache::discover_at_linked(false, None, &CacheKeys {
+                identities: &BTreeMap::new(),
+                artifacts: &BTreeMap::new(),
+                ambient: AmbientMode::NoAmbient { script },
+            })
+        };
+        assert_ne!(
+            at(true).key("bare", "bare.ds", source),
+            at(false).key("bare", "bare.ds", source),
+            "the entry's reading is a front-end input the key folds"
+        );
+    }
+
+    /// The entry's recorded display path re-keys the prefix fold: the artifact
+    /// records each member file's registered path and its served spans render
+    /// that spelling, so two byte-identical sources of one stem in different
+    /// directories never serve each other's file names.
+    #[test]
+    fn the_entry_display_rekeys_the_prefix_fold() {
+        let source = Hash128::compute(GATE.as_bytes());
+        let cache = PrefixCache::discover_at(false, false, None);
+        assert_ne!(
+            cache.key("gate", "/one/gate.ds", source),
+            cache.key("gate", "/two/gate.ds", source),
+            "the recorded entry path is an artifact input the key folds"
         );
     }
 
@@ -773,9 +823,12 @@ mod tests {
         // an edited source is another key
         assert!(
             cache
-                .lookup("gate", Hash128::compute(b"fn main() -> () { }\n"), &[
-                    ambient, user, host
-                ])
+                .lookup(
+                    "gate",
+                    &path.display().to_string(),
+                    Hash128::compute(b"fn main() -> () { }\n"),
+                    &[ambient, user, host]
+                )
                 .is_none(),
             "an edited source misses"
         );
@@ -787,7 +840,12 @@ mod tests {
         let _ = files.add_source("gate.ds", GATE);
         assert!(
             cache
-                .lookup("gate", Hash128::compute(GATE.as_bytes()), &[foreign])
+                .lookup(
+                    "gate",
+                    &path.display().to_string(),
+                    Hash128::compute(GATE.as_bytes()),
+                    &[foreign]
+                )
                 .is_none(),
             "a foreign registration misses"
         );
@@ -798,9 +856,12 @@ mod tests {
         std::fs::write(&artifact, &corrupt).expect("the corrupt bytes write");
         assert!(
             cache
-                .lookup("gate", Hash128::compute(GATE.as_bytes()), &[
-                    ambient, user, host
-                ])
+                .lookup(
+                    "gate",
+                    &path.display().to_string(),
+                    Hash128::compute(GATE.as_bytes()),
+                    &[ambient, user, host]
+                )
                 .is_none(),
             "corrupt bytes miss"
         );
@@ -813,8 +874,6 @@ mod tests {
     /// resolution.
     #[test]
     fn the_dep_identity_fold_rekeys() {
-        use std::collections::BTreeMap;
-
         use ds_mod::Hash128 as H;
 
         let source = H::compute(b"fn main() -> () { }");
@@ -827,13 +886,13 @@ mod tests {
             })
         };
         assert_ne!(
-            at(b"one").key("app", source),
-            at(b"two").key("app", source),
+            at(b"one").key("app", "app.ds", source),
+            at(b"two").key("app", "app.ds", source),
             "a dep's changed content is another key"
         );
         assert_ne!(
-            plain.key("app", source),
-            at(b"one").key("app", source),
+            plain.key("app", "app.ds", source),
+            at(b"one").key("app", "app.ds", source),
             "a resolved identity never serves a plain script's key"
         );
         let named = PrefixCache::discover_at_linked(false, None, &CacheKeys {
@@ -853,8 +912,8 @@ mod tests {
             ambient: AmbientMode::Package,
         });
         assert_ne!(
-            named.key("app", source),
-            swapped.key("app", source),
+            named.key("app", "app.ds", source),
+            swapped.key("app", "app.ds", source),
             "the link name frames its hash"
         );
     }
@@ -879,13 +938,13 @@ mod tests {
             })
         };
         assert_ne!(
-            pinned(b"one").key("app", source),
-            pinned(b"two").key("app", source),
+            pinned(b"one").key("app", "app.ds", source),
+            pinned(b"two").key("app", "app.ds", source),
             "a moved pin is another key"
         );
         assert_ne!(
-            plain.key("app", source),
-            pinned(b"one").key("app", source),
+            plain.key("app", "app.ds", source),
+            pinned(b"one").key("app", "app.ds", source),
             "a pinned graph never serves a plain script's key"
         );
     }

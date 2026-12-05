@@ -307,7 +307,7 @@ fn the_repl_takes_the_flag() {
         .arg("--multithread-executor")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("the binary spawns");
     child
@@ -318,10 +318,14 @@ fn the_repl_takes_the_flag() {
         .expect("the input writes");
     let out = child.wait_with_output().expect("the session drains");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(out.status.success(), "the session exits cleanly: {stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
-        stdout.contains("DreamScript repl"),
-        "the banner prints: {stdout}"
+        out.status.success(),
+        "the session exits cleanly: {stdout}{stderr}"
+    );
+    assert!(
+        stderr.contains("DreamScript repl"),
+        "the banner rides stderr: {stderr}"
     );
     assert!(stdout.contains("2\n: int"), "the line answers: {stdout}");
 }

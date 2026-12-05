@@ -19,7 +19,9 @@ use std::{
 use anyhow::{Context, Result};
 use clap::Args;
 use ds_diag::{ErrorClass, ErrorCode, Files};
-use ds_parse::{Ast, EnumPayload, Expr, ItemKind, Pattern, StructMember, TraitMember, Trivia, Vis};
+use ds_parse::{
+    Ast, EnumPayload, Expr, Item, ItemKind, Pattern, StructMember, TraitMember, Trivia, Vis,
+};
 
 use crate::report::CompileArgs;
 
@@ -152,6 +154,7 @@ fn toolchain_reference(format: crate::report::ErrorFormat) -> Result<String> {
         ds_stdlib::AMBIENT_FILE,
         ds_stdlib::AMBIENT_CORE_SOURCE,
         format,
+        false,
     )?;
     for (file, source) in [
         (ds_stdlib::JSON_FILE, ds_stdlib::JSON_SOURCE),
@@ -161,7 +164,7 @@ fn toolchain_reference(format: crate::report::ErrorFormat) -> Result<String> {
         (ds_stdlib::ERROR_FILE, ds_stdlib::ERROR_SOURCE),
         (ds_stdlib::STD_MEMBERS_FILE, ds_stdlib::STD_MEMBERS_SOURCE),
     ] {
-        collect_source(&mut std, None, file, source, format)?;
+        collect_source(&mut std, None, file, source, format, false)?;
     }
     sort_entries(&mut language);
     sort_entries(&mut std);
@@ -191,6 +194,7 @@ fn target_reference(target: &Path, format: crate::report::ErrorFormat) -> Result
             &path.display().to_string(),
             &source,
             format,
+            root.is_none(),
         )?;
     }
     sort_entries(&mut entries);
@@ -259,20 +263,43 @@ const fn class_heading(class: ErrorClass) -> &'static str {
 
 /// Parses one member and appends its entries, each tagged with the
 /// member's bundle-relative file when the caller has one. A parse failure
-/// bails with the diagnostics rendered as the run path renders them.
+/// bails with the diagnostics rendered as the run path renders them. A
+/// script member parses the script grammar — the file target's own
+/// contract is any .ds file, so its top-level statements fold into the
+/// synthesized `main` the gate skips — while package members and the
+/// toolchain's own sources parse the library grammar as ever.
 fn collect_source(
     out: &mut Vec<Entry>,
     file: Option<&str>,
     name: &str,
     source: &str,
     format: crate::report::ErrorFormat,
+    script: bool,
 ) -> Result<()> {
     let mut files = Files::new();
     let id = files.add_source(name.to_owned(), source);
-    let ast = ds_parse::parse(&files, id)
+    let ast = if script { ds_parse::parse_script(&files, id) } else { ds_parse::parse(&files, id) }
         .map_err(|diags| crate::package::rendered_refusal(&diags, &files, format))?;
     collect(out, file, source, &ds_diag::line_starts_of(source), &ast);
     Ok(())
+}
+
+/// Whether one item is the script fold's synthesized `main`: the fold
+/// appends the entry file's top-level statements as one `main` binding
+/// whose binder pattern and lambda keep the fold's own empty spans — a
+/// pair no written node owns — so the gate skips exactly the fold and
+/// the dump's surface stays the file's written declarations.
+fn is_folded_main(item: &Item) -> bool {
+    let ItemKind::Local(local) = &item.kind else {
+        return false;
+    };
+    let Pattern::Binding { span, name } = &local.pat else {
+        return false;
+    };
+    let Expr::Lambda { span: lambda, .. } = &local.init else {
+        return false;
+    };
+    name.name == "main" && span.is_empty() && lambda.is_empty()
 }
 
 /// Every pub face (and every impl) of one parse tree, appended in source
@@ -282,6 +309,9 @@ fn collect_source(
 /// member's own line table, the doc-run recovery's adjacency unit.
 fn collect(out: &mut Vec<Entry>, file: Option<&str>, src: &str, line_starts: &[u32], ast: &Ast) {
     for item in ast.blocks.iter().flat_map(|block| block.items.iter()) {
+        if is_folded_main(item) {
+            continue;
+        }
         let doc = doc_lines(src, &item.doc);
         let mut face = String::new();
         match &item.kind {

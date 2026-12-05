@@ -110,8 +110,8 @@ pub fn link(args: &LinkArgs) -> Result<()> {
     if !valid_dep_path(&path) {
         bail!(
             "`{path}` is not a relative directory path (`/`-separated segments, `..` allowed, no \
-             leading or trailing separator); ds link records the linked package relative to this \
-             one"
+             leading or trailing separator, no `:` in any segment); ds link records the linked \
+             package relative to this one"
         );
     }
     let target = dir.join(&path);

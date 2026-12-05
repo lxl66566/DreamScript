@@ -1,0 +1,10 @@
+error[DS2013]: no instance of `show` for `list_of`
+ --> tests/fixtures/negative/ds2013_derive_part_span.ds:16:3
+   |
+16 |   xs: list_of
+   |   ^ unimplemented trait
+error[DS2013]: no instance of `show` for `int | string`
+ --> tests/fixtures/negative/ds2013_derive_part_span.ds:17:3
+   |
+17 |   opt: int | string
+   |   ^ unimplemented trait

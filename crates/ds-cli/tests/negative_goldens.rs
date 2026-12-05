@@ -152,6 +152,15 @@ const CASES: &[Case] = &[
         json: include_str!("goldens/ds2013_unsatisfied_constraint.json"),
     },
     Case {
+        // The derived show's missing-part diagnostic presents at each
+        // part's own span — the field name's first byte — never at the
+        // attribute: the synthesized dispatch carries the part's
+        // written extent.
+        stem: "ds2013_derive_part_span",
+        human: include_str!("goldens/ds2013_derive_part_span.human"),
+        json: include_str!("goldens/ds2013_derive_part_span.json"),
+    },
+    Case {
         stem: "ds2014_ambiguous_call",
         human: include_str!("goldens/ds2014_ambiguous_call.human"),
         json: include_str!("goldens/ds2014_ambiguous_call.json"),

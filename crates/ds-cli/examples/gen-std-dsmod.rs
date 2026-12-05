@@ -2,27 +2,20 @@
 //! bundle's six members through the pipeline (parse, the fresh analyze,
 //! the declaration-only lowering whose `main` waiver the artifact's
 //! generation needs) and writes `../ds-stdlib/src/std.dsmod` — the
-//! 16-byte build-identity header followed by the module bytes the run
-//! path's serving seam embeds. The module carries the reserved package's
-//! link name and the bundle's member identity; the header folds the
-//! same build digest the script-cache key folds (`run_cache.rs`'s
-//! `BUILD_ID`), through the same fold. The drift gate in
+//! 16-byte artifact-identity header followed by the module bytes the
+//! run path's serving seam embeds. The module carries the reserved
+//! package's link name and the bundle's member identity; the header
+//! folds the std-owned inputs alone (`ds_stdlib::artifact_identity`:
+//! the ambient source, the member identity, the dsmod format version),
+//! never build-scoped state, so a landing touching no std input never
+//! re-keys the checked-in bytes and they verify in every worktree. Run
+//! it after `gen-std-identity` when the bundle members change — the
+//! header folds the member identity the identity example regenerates,
+//! and the payload lowers the member texts — and after any change to
+//! the checker, the lowerer, or the dsmod format. The drift gate in
 //! `src/std_dsmod.rs` pins the two spellings equal by comparing this
-//! file's output against its own fresh generation. Run it after any
-//! change to a bundle member, the checker, the lowerer, or the dsmod
-//! format; the drift gates fail until this runs, and it runs LAST in
-//! the regeneration order — its build identity folds every other
-//! artifact's bytes, so the blob and `.dsi` generators (the ambient
-//! trio's and the bundle family's) must all run first. The bundle must
+//! file's output against its own fresh generation, and the bundle must
 //! check and lower clean on its own for the artifact to write.
-
-use ds_mod::Hash128;
-
-/// The build identity, the `run_cache` fold's own chain: the build-time
-/// digest when the sibling sources are present, the package version in
-/// packaged builds.
-const BUILD_ID: &str =
-    if env!("DS_BUILD_ID").is_empty() { env!("CARGO_PKG_VERSION") } else { env!("DS_BUILD_ID") };
 
 fn main() {
     let members = ds_stdlib::std_member_texts();
@@ -54,7 +47,7 @@ fn main() {
         "the bundle's lowering mints a chain table: the splice installs function records and tag \
          rows only, so the serving seam needs widening first"
     );
-    let mut bytes = Hash128::compute(BUILD_ID.as_bytes()).as_bytes().to_vec();
+    let mut bytes = ds_stdlib::artifact_identity().as_bytes().to_vec();
     bytes.extend_from_slice(&ds_mod::write(module));
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")

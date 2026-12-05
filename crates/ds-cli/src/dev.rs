@@ -188,6 +188,14 @@ struct DevSession {
     /// Whether the last drive ended trapped or on an unhandled world
     /// failure — the single-shot mode's exit code.
     failed: bool,
+    /// The registry client every package round resolves through: born
+    /// once at the session's birth, so a git registry's snapshot clone
+    /// lands once for the session's lifetime instead of once per reload
+    /// round. A registry row that moved after the clone reaches the
+    /// session only as `ds save` plus a repin — and a pin still
+    /// re-verifies by its own hash whatever client serves it, so no
+    /// wrong content can serve.
+    registry: Option<ds_pkg::RegistryClient>,
 }
 
 impl DevSession {
@@ -247,6 +255,7 @@ impl DevSession {
             dir_epoch: 0,
             clean: false,
             failed: false,
+            registry: ds_pkg::RegistryClient::from_env(),
         }
     }
 
@@ -323,7 +332,12 @@ impl DevSession {
                 Self::reload_script(db, *file, watched, &self.name, &mut self.vm)
             },
             Watch::Package => {
-                match Self::reload_package(&self.path, self.no_ambient, &mut self.vm) {
+                match Self::reload_package(
+                    &self.path,
+                    self.no_ambient,
+                    &mut self.vm,
+                    self.registry.as_ref(),
+                ) {
                     Some(dirs) => {
                         if dirs != self.path_dirs {
                             self.path_dirs = dirs;
@@ -420,8 +434,18 @@ impl DevSession {
     /// Answers `Some` with the graph's resolved path dep directories
     /// (empty for a pin-only graph) when the round installs, and `None`
     /// when it refuses — reported, the installed version untouched.
-    fn reload_package(path: &Path, no_ambient: bool, vm: &mut Vm) -> Option<Vec<PathBuf>> {
-        let graph = match package::open(path, no_ambient, crate::report::ErrorFormat::Human) {
+    fn reload_package(
+        path: &Path,
+        no_ambient: bool,
+        vm: &mut Vm,
+        registry: Option<&ds_pkg::RegistryClient>,
+    ) -> Option<Vec<PathBuf>> {
+        let graph = match package::open_with_registry(
+            path,
+            no_ambient,
+            crate::report::ErrorFormat::Human,
+            registry,
+        ) {
             Ok(Some(graph)) => graph,
             Ok(None) => {
                 eprintln!(

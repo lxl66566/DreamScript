@@ -549,22 +549,22 @@ fn the_count_free_spelling_names_the_member_form() {
     fs::remove_dir_all(&user).expect("the temp tree removes");
 }
 
-/// The retired pooled spellings answer the unknown-dot refusal
-/// through the surface: the pair waits on the fork-join admission
-/// round, the seams staying private to the @std bodied file.
+/// The pooled pair's dot spelling answers through the ambient
+/// surface: the plain host runs the sequential interlock, the map
+/// resolving and returning clean.
 #[test]
-fn the_retired_pooled_spellings_answer_the_unknown_dot() {
+fn the_pooled_pair_answers_through_the_dot_spelling() {
     let file = script(
-        "pooled-retired",
+        "pooled-surface",
         "fn main() -> list[int] {\n  const xs = [1, 2]\n  xs.par_map((x: int) => x * 2)\n}\n",
     );
     let entry = file.to_str().expect("temp path is UTF-8");
     let out = run(&["run", entry]);
-    assert_eq!(out.status.code(), Some(1), "the retired spelling refuses");
-    let err = text(&out.stderr);
-    assert!(
-        err.contains("DS2004") && err.contains("`par_map`"),
-        "the refusal is the unknown dot: {err}"
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "the pooled dot spelling answers: {}",
+        text(&out.stderr)
     );
     fs::remove_dir_all(file.parent().expect("the temp dir")).expect("the temp tree removes");
 }

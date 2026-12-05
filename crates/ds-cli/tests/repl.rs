@@ -23,7 +23,17 @@
 //! inside an open submission; the drop sessions pin the dead text's
 //! re-spelling (a dropped binding stops blocking the constructor it
 //! named, while a function's row still refuses and says why) and each
-//! drop's own deinit.
+//! drop's own deinit; the transcript sessions pin the stream split
+//! (answers and replies on stdout, the banner and every failure report
+//! on stderr) and the failed rounds' exit status, and every ordering pin
+//! reads one merged capture of both streams — the split put the two
+//! sides on different pipes, and only a single stream compares an
+//! ordering across them. The unix interrupt sessions pin the process's
+//! Ctrl-C route by sending the signal itself: a raise inside a
+//! submission's compute window abandons that round alone (rolled back a
+//! trap's way, answered as no failure), and a raise with nothing
+//! computing terminates the process through the signal's default
+//! disposition, the way an unhandled Ctrl-C always did.
 
 use std::{env, process::Command};
 
@@ -35,13 +45,42 @@ fn ds() -> Command {
     command
 }
 
-/// Runs one piped session and returns stdout plus the exit status.
+/// Runs one piped session and returns the merged transcript plus the
+/// exit status. Both streams land in one append-mode file, so every
+/// write joins at the shared end in the child's own write order — the
+/// single-stream snapshot the ordering pins read, since the transcript
+/// split puts diagnostics on stderr and the answers on stdout and two
+/// separate captures cannot compare an ordering across them.
 fn session(input: &str) -> (String, bool) {
-    let (out, _, ok) = session_streams(input);
-    (out, ok)
+    use std::io::Write as _;
+    let dir = support::guarded_dir("ds-repl-session-");
+    let path = dir.join("transcript.log");
+    let stdout = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(&path)
+        .expect("the transcript file opens");
+    let stderr = stdout.try_clone().expect("the transcript handle clones");
+    let mut child = ds()
+        .arg("repl")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::from(stdout))
+        .stderr(std::process::Stdio::from(stderr))
+        .spawn()
+        .expect("the binary spawns");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin pipes")
+        .write_all(input.as_bytes())
+        .expect("the input writes");
+    let status = child.wait().expect("the session drains");
+    let out = std::fs::read_to_string(&path).expect("the transcript reads");
+    (out, status.success())
 }
 
-/// Runs one piped session and returns both streams plus the exit status.
+/// Runs one piped session and returns both streams plus the exit status
+/// (the stream-membership assertions' runner).
 fn session_streams(input: &str) -> (String, String, bool) {
     use std::io::Write;
     let mut child = ds()
@@ -89,6 +128,64 @@ fn a_piped_session_renders_no_prompt() {
         "no continuation prompt reaches the pipe: {out}"
     );
     in_order(&out, &["2\n: int", "2\n: int"]);
+}
+
+/// The transcript splits: stdout carries the session's own output (the
+/// answers, the program's prints, the `:`-command replies); stderr the
+/// banner and every failure report — a piped consumer reads the answer
+/// stream alone, the way `ds check` and `ds run` render theirs.
+#[test]
+fn the_transcript_splits_answers_from_diagnostics() {
+    let (out, err, ok) = session_streams("1 + 1\nnope + 1\n2 + 2\n");
+    assert!(!ok, "the rejected line reports in the status: {out}");
+    assert!(
+        out.contains("2\n: int"),
+        "the answer stays on stdout: {out}"
+    );
+    assert!(
+        out.contains("4\n: int"),
+        "the next answer stays on stdout: {out}"
+    );
+    assert!(
+        !out.contains("error["),
+        "no diagnostic reaches stdout: {out}"
+    );
+    assert!(
+        !out.contains("DreamScript repl"),
+        "no banner reaches stdout: {out}"
+    );
+    assert!(
+        err.contains("DreamScript repl"),
+        "the banner rides stderr: {err}"
+    );
+    assert!(
+        err.contains("error[DS2004]: unknown name `nope`"),
+        "the diagnostic rides stderr: {err}"
+    );
+    assert!(!err.contains(": int"), "no answer reaches stderr: {err}");
+}
+
+/// A piped session reports its rounds' failures in the exit status (the
+/// `ds check` rule): a clean session exits 0; a rejected line, a trap, a
+/// refused drop, and an unknown command each exit 1.
+#[test]
+fn a_piped_session_reports_failed_rounds_in_its_status() {
+    let (_, ok) = session("1 + 1\n2 + 2\n");
+    assert!(ok, "a clean session exits cleanly");
+    let (_, ok) = session("1 + 1\nnope + 1\n");
+    assert!(!ok, "a rejected line reports in the status");
+    let (out, ok) = session("1 / 0\n");
+    assert!(!ok, "a trap reports in the status: {out}");
+    assert!(
+        out.contains("trap: division by zero"),
+        "the trap report: {out}"
+    );
+    let (out, ok) = session("const a = 1\n:drop a\n:drop a\n");
+    assert!(!ok, "a refused drop reports in the status: {out}");
+    in_order(&out, &["dropped a", "no binding a in the session"]);
+    let (out, ok) = session("1 + 1\n:wat\n");
+    assert!(!ok, "an unknown command reports in the status: {out}");
+    in_order(&out, &["2\n: int", "unknown command :wat"]);
 }
 
 /// A submission stays open while a literal is: a raw string spells across
@@ -181,7 +278,7 @@ fn session_binds_drops_and_resets_a_linear_resource() {
         "struct res: ~Copyable {\n  id: int\n  deinit { println(\"dying ${self.id}\") }\n}\nconst \
          r = res { id: 7 }\n:drop r\nr\n:reset\n1 + 1\n",
     );
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "DreamScript repl",
         "res declared",
@@ -266,7 +363,7 @@ fn a_trap_leaves_the_live_frame_consistent() {
     // prior binding still reads, the trapped line is gone from the
     // session, and the corrected resubmission runs.
     let (out, ok) = session(concat!("const x = 10\n", "1 / 0\n", "x + 5\n", "6 / 2\n",));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "x: int",
         "trap: division by zero",
@@ -291,7 +388,7 @@ fn a_trapped_lines_own_deinits_fire_once_at_the_rollback() {
         "inner()\n",
         "r.id\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "r: res",
         "trap: division by zero",
@@ -330,7 +427,7 @@ fn a_parked_binding_moved_into_a_trapped_call_survives() {
         "boom(r)\n",
         "r.id\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "boom: fn(res) -> int",
         "r: res",
@@ -363,7 +460,7 @@ fn a_trapped_lines_abandoned_nursery_tears_down_at_the_rollback() {
         "nursery {\nspawn { println(\"ran\") }\n}\n",
         "r.id\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "r: res",
         "trap: division by zero",
@@ -408,7 +505,7 @@ fn a_referenced_declaration_refuses_its_drop_and_the_session_continues() {
         ":drop twice\n",
         "1 + 1\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "twice: fn(int) -> int",
         "a: int",
@@ -428,7 +525,7 @@ fn a_referenced_declaration_refuses_its_drop_and_the_session_continues() {
         "f(1)\n",
         "1 + 1\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "f: fn() -> int",
         "dropped f",
@@ -450,7 +547,7 @@ fn a_referenced_binding_refuses_its_drop_and_the_session_continues() {
         ":drop b\n",
         "a + 1\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "a: int",
         "b: int",
@@ -475,7 +572,7 @@ fn a_dropped_binding_stops_blocking_the_declaration_it_named() {
         "res { id: 1 }\n",
         "1 + 1\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "res declared",
         "r: res",
@@ -503,7 +600,7 @@ fn a_dropped_functions_row_keeps_the_session_answerable() {
         ":drop twice\n",
         "1 + 1\n",
     ));
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "a: int",
         "dropped a",
@@ -594,7 +691,7 @@ fn errors_reject_the_line_and_the_session_recovers() {
     // and `:drop` misspellings refuse with a usage line.
     let (out, ok) =
         session("let broken = 5\n1 + 1\nnope + 1\n2 + 2\n1 / 0\n3 + 3\n:wat\n:drop ghost\n:drop\n");
-    assert!(ok, "the session exits cleanly: {out}");
+    assert!(!ok, "the session reports its failed rounds: {out}");
     in_order(&out, &[
         "error[DS1001]",
         "2\n: int",
@@ -886,17 +983,12 @@ fn a_parked_sleep_submission_wakes_at_the_next_reads_pump() {
         .write_all(b"{\nprintln(\"before\")\nsleep(200000000)\nprintln(\"after\")\n}\n")
         .expect("the submission writes");
     stdin.flush().expect("the submission flushes");
-    let banner = next_line("banner");
-    assert!(banner.contains("DreamScript repl"), "the banner: {banner}");
-    // the banner's second line names the effect-row markers
-    let effect_row_note = next_line("effect-row note");
+    // the banner rides stderr (nulled here): stdout opens with the
+    // submission's own print
+    let before = next_line("before");
     assert!(
-        effect_row_note.contains("its effect row"),
-        "{effect_row_note}"
-    );
-    assert!(
-        next_line("before").contains("before"),
-        "the submission prints before the park"
+        before.contains("before"),
+        "the submission prints before the park: {before}"
     );
     // the sleep's 200ms deadline fires while the host blocks on stdin:
     // no pump runs, so the parked submission's tail cannot print
@@ -938,5 +1030,137 @@ fn a_parked_sleep_submission_wakes_at_the_next_reads_pump() {
         seen.iter().filter(|line| line.contains("after")).count(),
         1,
         "the parked submission's tail prints exactly once: {seen:?}"
+    );
+}
+
+/// A spawned session whose drop kills it: a pin that panics mid-compute
+/// must not leave a `ds repl` computing behind.
+#[cfg(unix)]
+struct SessionChild(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for SessionChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Spawns one piped session writing both streams into `path`: the merged
+/// transcript the ordering pins read.
+#[cfg(unix)]
+fn spawn_session(path: &std::path::Path) -> (SessionChild, std::process::ChildStdin) {
+    let stdout = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .expect("the transcript file opens");
+    let stderr = stdout.try_clone().expect("the transcript handle clones");
+    let mut child = ds()
+        .arg("repl")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::from(stdout))
+        .stderr(std::process::Stdio::from(stderr))
+        .spawn()
+        .expect("the binary spawns");
+    let stdin = child.stdin.take().expect("stdin pipes");
+    (SessionChild(child), stdin)
+}
+
+/// Waits until `needle` reaches the transcript, or panics with the text
+/// read so far: the pin's synchronisation with the child's own output.
+#[cfg(unix)]
+fn await_transcript(path: &std::path::Path, needle: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        if text.contains(needle) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "`{needle}` never reached the transcript: {text}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Sends one Ctrl-C to the session, the way a terminal would.
+#[cfg(unix)]
+fn interrupt(child: &SessionChild) {
+    let status = Command::new("kill")
+        .arg("-INT")
+        .arg(child.0.id().to_string())
+        .status()
+        .expect("kill runs");
+    assert!(status.success(), "the signal delivers");
+}
+
+/// A piped session has no terminal to render a prompt, and its Ctrl-C
+/// route is the process's own: a raise while a submission computes
+/// abandons exactly that submission (the drive's quanta door reads the
+/// handler's flag as `Trap::Interrupt`, the round rolls back a trap's
+/// way), the session survives and answers the next submission, and the
+/// raise is no failure — the process exits clean. The pin drives the
+/// signal itself, so no real terminal is involved.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_abandons_a_computing_submission() {
+    use std::io::Write as _;
+    let dir = support::guarded_dir("ds-repl-interrupt-");
+    let path = dir.join("transcript.log");
+    let (mut child, mut stdin) = spawn_session(&path);
+    // the print lands inside the same submission's compute window the
+    // loop never leaves: the child's own write order is the
+    // synchronisation, so no sleep guesses when to raise
+    stdin
+        .write_all(b"println(\"spinning\")\nwhile true {\n}\n2 + 2\n")
+        .expect("the submission writes");
+    stdin.flush().expect("the submission flushes");
+    await_transcript(&path, "spinning");
+    interrupt(&child);
+    // the queued line remains: the interrupted round rolls back, and the
+    // next submission answers
+    drop(stdin);
+    let exit = child.0.wait().expect("the session drains");
+    let out = std::fs::read_to_string(&path).expect("the transcript reads");
+    assert!(
+        exit.success(),
+        "an interrupted round is not a failure: {out}"
+    );
+    in_order(&out, &[
+        "spinning",
+        "^C the submission was interrupted",
+        "4\n: int",
+    ]);
+}
+
+/// Ctrl-C with nothing computing takes the signal's default effect: the
+/// window is closed, so the handler resets the disposition and
+/// re-raises, and the blocked pipe read dies with the process — a piped
+/// session stays ^C-killable at its prompt and during `:` commands, the
+/// state before the route ever installed.
+#[cfg(unix)]
+#[test]
+fn an_interrupt_at_the_prompt_terminates_the_piped_session() {
+    let dir = support::guarded_dir("ds-repl-prompt-interrupt-");
+    let path = dir.join("transcript.log");
+    let (mut child, stdin) = spawn_session(&path);
+    // the banner follows the route's install, so the raise reaches the
+    // handler instead of a process still booting
+    await_transcript(&path, "DreamScript repl");
+    interrupt(&child);
+    drop(stdin);
+    let exit = child.0.wait().expect("the session drains");
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&exit),
+        Some(2),
+        "the default disposition ends the process: {exit}"
+    );
+    let out = std::fs::read_to_string(&path).expect("the transcript reads");
+    assert!(!out.contains("^C"), "no round was interrupted: {out}");
+    assert!(
+        !out.contains("2\n: int"),
+        "no submission answers past the raise: {out}"
     );
 }

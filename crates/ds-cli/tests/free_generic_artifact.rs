@@ -66,7 +66,13 @@ fn the_built_module_carries_the_generic_body_template() {
         .map(|row| row.name.as_str())
         .collect();
     named.sort_unstable();
-    assert_eq!(named, ["scan", "select_race", "twice"]);
+    assert_eq!(named, [
+        "par_map",
+        "par_reduce",
+        "scan",
+        "select_race",
+        "twice"
+    ]);
     let row = module
         .templates()
         .iter()

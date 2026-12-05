@@ -141,11 +141,15 @@ fn cached_surface(target: &Path, error_format: crate::report::ErrorFormat) -> Op
     } else {
         ds_stdlib::AMBIENT_SOURCE
     };
+    // the entry's registered spelling, the string the prefix artifact's
+    // file records carry and its key folds: the same helper the run
+    // path registers the member under
+    let display = crate::run_cache::entry_display(target);
     let ambient = files.add_source(ds_stdlib::AMBIENT_FILE, ambient_source);
-    let member = files.add_source(target.display().to_string(), &source);
+    let member = files.add_source(display.as_str(), &source);
     let host = files.add_source(crate::source::HOST_FILE, crate::source::HOST_SOURCE);
     let name = crate::source::script_module_name(target).ok()?;
-    let prefix = cache.lookup(&name, Hash128::compute(source.as_bytes()), &[
+    let prefix = cache.lookup(&name, &display, Hash128::compute(source.as_bytes()), &[
         ambient, member, host,
     ])?;
     let band = ds_dsi::surface::SurfaceBand {

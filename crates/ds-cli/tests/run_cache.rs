@@ -5,9 +5,10 @@
 //! nothing, an unusable cache root still runs, the off switch forces
 //! the cold path, an `args()`-reading program answers the verbatim
 //! process arguments identically warm and cold, an entry flag onto a
-//! zero-parameter lambda or a synthesized member serves warm, and both
-//! artifact writers record the dep list a deps-first load walk resolves
-//! over the cached artifact. Every spawn points `DS_CACHE` at
+//! zero-parameter lambda or a synthesized member serves warm, a trapped
+//! run names the entry path of its own directory, and both artifact
+//! writers record the dep list a deps-first load walk resolves over the
+//! cached artifact. Every spawn points `DS_CACHE` at
 //! a private temp directory with the debug observable on, so the tests
 //! prove which path a run took without timing it.
 
@@ -208,6 +209,63 @@ fn editing_the_source_rekeys() {
     assert!(
         err.contains("cache: hit"),
         "the first artifact still serves: {err}"
+    );
+    let _ = fs::remove_dir_all(&cache);
+}
+
+/// A manifest beside a running script re-keys the entry, ambient-free
+/// included: the script reading folds the file's top-level statements
+/// into a synthesized `main`, the package reading keeps the member
+/// grammar and demands the root's own `main`, so the same bytes beside
+/// the same path never serve each other's artifact.
+#[test]
+fn a_manifest_beside_a_running_script_rekeys_the_entry() {
+    // no `fn main`: the script reading synthesizes one, the package
+    // reading refuses the root
+    const SOURCE: &str = "struct marker {}\n\nimpl marker {\n  fn note(self) -> () {\n    ()\n  \
+                          }\n}\n\nconst k = marker {}\n";
+    let cache = cache_dir("parseshape");
+    let source = source_file("parseshape", SOURCE);
+
+    let (ok, _, cold_err) = ds_run(&cache, &["run", "--no-ambient", &run_path(&source)]);
+    assert!(ok, "the script entry runs (stderr: {cold_err})");
+    assert!(
+        cold_err.contains("cache: miss"),
+        "the script entry misses first: {cold_err}"
+    );
+    assert_eq!(artifacts(&cache).len(), 1, "the script entry writes one");
+
+    // the manifest's absence is no part of the script key: the same file
+    // serves its own artifact warm
+    let (ok, _, warm_err) = ds_run(&cache, &["run", "--no-ambient", &run_path(&source)]);
+    assert!(ok, "the warm script entry runs (stderr: {warm_err})");
+    assert!(
+        warm_err.contains("cache: hit"),
+        "the ambient-free script entry serves warm: {warm_err}"
+    );
+
+    // the manifest makes the same file a package root: the member
+    // grammar refuses a root without a `main`, so no artifact may serve
+    fs::write(
+        source
+            .parent()
+            .expect("the source has a dir")
+            .join("ds.pkg"),
+        "name = \"app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("the manifest writes");
+    let (ok, _, root_err) = ds_run(&cache, &["run", "--no-ambient", &run_path(&source)]);
+    assert!(
+        !ok,
+        "the package root refuses the entryless reading (stderr: {root_err})"
+    );
+    assert!(
+        root_err.contains("cache: miss"),
+        "the package reading is another key: {root_err}"
+    );
+    assert!(
+        root_err.contains("no lowerable `main` entry in the package"),
+        "the refusal is the package contract's: {root_err}"
     );
     let _ = fs::remove_dir_all(&cache);
 }
@@ -588,6 +646,71 @@ fn both_writers_record_the_dep_list_a_walk_resolves() {
         "the merged artifact refuses the bundle identity naming both hashes"
     );
 
+    let _ = fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn a_trap_names_the_entry_path_of_its_own_directory() {
+    // The artifact's span records carry the entry's invocation spelling, so
+    // the key folds it: two byte-identical sources of one stem in different
+    // directories are two entries, and each run's backtrace names its own
+    // file. The stem-and-text fold alone served the first run's path in the
+    // second run's backtrace, and no rebuild could clear it.
+    const TRAP: &str =
+        "fn main() -> () {\n  const z = 0\n  const q = 7 / z\n  println(\"${q}\")\n}\n";
+    let cache = cache_dir("entrypath");
+    let first = source_file("entrypath", TRAP);
+    let second = source_file("entrypath", TRAP);
+    assert_ne!(
+        first.parent(),
+        second.parent(),
+        "the two staged sources sit in different directories"
+    );
+    let name = |path: &Path| path.display().to_string();
+
+    let (ok, _, err) = ds_run(&cache, &["run", &run_path(&first)]);
+    assert!(!ok, "the first run traps (stderr: {err})");
+    assert!(
+        err.contains(&name(&first)),
+        "the cold run names its own entry: {err}"
+    );
+    assert_eq!(artifacts(&cache).len(), 1, "the cold run writes one entry");
+
+    let (ok, _, err) = ds_run(&cache, &["run", &run_path(&second)]);
+    assert!(!ok, "the second run traps (stderr: {err})");
+    assert!(
+        err.contains("cache: miss"),
+        "another directory is another key: {err}"
+    );
+    assert!(
+        !err.contains(&name(&first)),
+        "the second run never names the first directory's file: {err}"
+    );
+    assert!(
+        err.contains(&name(&second)),
+        "the second run names its own entry: {err}"
+    );
+    assert_eq!(
+        artifacts(&cache).len(),
+        2,
+        "each directory keeps its own entry"
+    );
+
+    // the alternation is two stable hits, never a rewrite race between the
+    // two entries
+    for (path, other) in [(&first, &second), (&second, &first)] {
+        let (ok, _, err) = ds_run(&cache, &["run", &run_path(path)]);
+        assert!(!ok, "the warm run traps (stderr: {err})");
+        assert!(
+            err.contains("cache: hit"),
+            "each spelling serves warm: {err}"
+        );
+        assert!(
+            err.contains(&name(path)) && !err.contains(&name(other)),
+            "the warm run names its own entry alone: {err}"
+        );
+    }
+    assert_eq!(artifacts(&cache).len(), 2, "the hits write nothing");
     let _ = fs::remove_dir_all(&cache);
 }
 

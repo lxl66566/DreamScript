@@ -2,23 +2,20 @@
 //! member alone through the pipeline (parse, the fresh analyze, the
 //! declaration-only lowering whose `main` waiver the artifact's
 //! generation needs) and writes `../ds-stdlib/src/ambient.dsmod` — the
-//! 16-byte build-identity header followed by the module bytes the run
-//! path's serving seam embeds. The identity is the same build digest
-//! the script-cache key folds (`run_cache.rs`'s `BUILD_ID`), through
-//! the same fold; the drift gate in `src/ambient_dsmod.rs` pins the two
-//! spellings equal by comparing this file's output against its own
-//! fresh generation. Run it after any change to `ambient.ds`, the
-//! checker, the lowerer, or the dsmod format; the drift gates fail
-//! until this runs, and the ambient must check and lower clean on its
-//! own for the artifact to write.
+//! 16-byte artifact-identity header followed by the module bytes the
+//! run path's serving seam embeds. The header folds the std-owned
+//! inputs alone (`ds_stdlib::artifact_identity`: the ambient source,
+//! the bundle's member identity, the dsmod format version), never
+//! build-scoped state, so a landing touching no std input never re-keys
+//! the checked-in bytes and they verify in every worktree. The drift
+//! gate in `src/ambient_dsmod.rs` pins the two spellings equal by
+//! comparing this file's output against its own fresh generation. Run
+//! it after any change to `ambient.ds`, the checker, the lowerer, or
+//! the dsmod format; the drift gates fail until this runs, and the
+//! ambient must check and lower clean on its own for the artifact to
+//! write.
 
 use ds_mod::Hash128;
-
-/// The build identity, the `run_cache` fold's own chain: the build-time
-/// digest when the sibling sources are present, the package version in
-/// packaged builds.
-const BUILD_ID: &str =
-    if env!("DS_BUILD_ID").is_empty() { env!("CARGO_PKG_VERSION") } else { env!("DS_BUILD_ID") };
 
 fn main() {
     let mut files = ds_diag::Files::new();
@@ -43,7 +40,7 @@ fn main() {
         "the ambient's lowering mints a chain table: the splice installs function records and tag \
          rows only, so the serving seam needs widening first"
     );
-    let mut bytes = Hash128::compute(BUILD_ID.as_bytes()).as_bytes().to_vec();
+    let mut bytes = ds_stdlib::artifact_identity().as_bytes().to_vec();
     bytes.extend_from_slice(&ds_mod::write(module));
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")

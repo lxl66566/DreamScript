@@ -252,10 +252,15 @@ fn a_std_member_selector_naming_nothing_refuses_on_every_entry_session() {
         );
     }
     let out = repl("import @std/io (no_such_fn)\n");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
-        stdout.contains("DS4019") && stdout.contains("`no_such_fn`"),
-        "the repl refusal names the selection: {stdout}"
+        err.contains("DS4019") && err.contains("`no_such_fn`"),
+        "the repl refusal names the selection: {err}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the refused selection reports in the session's status"
     );
 }
 
@@ -281,10 +286,15 @@ fn an_unknown_std_module_refuses_on_every_entry_session() {
         );
     }
     let out = repl("import @std/csv\n");
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
-        stdout.contains("DS4019") && stdout.contains("`csv`"),
-        "the repl refusal names the module: {stdout}"
+        err.contains("DS4019") && err.contains("`csv`"),
+        "the repl refusal names the module: {err}"
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the refused module reports in the session's status"
     );
     // the whole-package spelling binds the merged names beside it
     let path = scratch.write(

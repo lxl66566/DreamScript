@@ -11,7 +11,7 @@ use clap::Args;
 use ds_vm::Vm;
 
 /// The scheduler flags the entry commands share (`#[command(flatten)]`).
-/// The defaults are both asks unarmed: default off is the semantics.
+/// The defaults are all asks unarmed: default off is the semantics.
 #[derive(Debug, Clone, Default, Args)]
 pub struct SchedulerArgs {
     /// On a host with no readiness driver, serve the completion-shaped
@@ -24,15 +24,25 @@ pub struct SchedulerArgs {
     /// executor drives every fiber
     #[arg(long)]
     pub multithread_executor: bool,
+    /// Pool the fork-join combinator drives on worker threads (the fork
+    /// pool): a `par_map` frame whose children pass the admission gate
+    /// drives on the pool's workers, everything the gate refuses
+    /// keeping the sequential interlock byte-identically; without it
+    /// the sequential drive runs every fork frame
+    #[arg(long)]
+    pub par: bool,
 }
 
 impl SchedulerArgs {
-    /// Installs both asks over a fresh host VM in the doors' one order:
-    /// the executor opt-in arms the nursery drives, then the io
-    /// scheduler door takes its own precedence (the readiness driver
-    /// where one answers, the bridge where the ask stands on a
+    /// Installs the asks over a fresh host VM in the doors' one order:
+    /// the fork-pool and executor opt-ins arm the nursery drives, then
+    /// the io scheduler door takes its own precedence (the readiness
+    /// driver where one answers, the bridge where the ask stands on a
     /// driverless host, the blocking natives the floor).
     pub(crate) fn install(&self, vm: &mut Vm) {
+        if self.par {
+            vm.enable_fork_pool();
+        }
         if self.multithread_executor {
             vm.enable_multithread_executor();
         }

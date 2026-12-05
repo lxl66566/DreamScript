@@ -212,13 +212,15 @@ fn dep_dirs(resolved: &ds_pkg::Resolved) -> impl Iterator<Item = (&str, Option<&
 /// installed rows) — everything the two entries answer before they
 /// part, the run paths continuing into the artifact installs, the
 /// member retention, and the graph's compile machinery.
-struct Front {
+struct Front<'a> {
     /// The store the resolution served and the artifact installs land
     /// in.
     store: Store,
     /// The registry behind `$DS_REGISTRY`, filling the store's misses;
-    /// `None` resolves the installed rows alone.
-    registry: Option<ds_pkg::RegistryClient>,
+    /// `None` resolves the installed rows alone. The client is the
+    /// caller's: a command resolution births its own, the dev loop's
+    /// session rides the one client every round.
+    registry: Option<&'a ds_pkg::RegistryClient>,
     /// The resolved graph.
     resolved: ds_pkg::Resolved,
 }
@@ -243,7 +245,11 @@ pub(crate) fn apply_target_override(target: Option<&str>) {
 ///
 /// An unreadable or drifting manifest, an unresolvable cache root, and
 /// every resolution refusal the store's own knowledge reports.
-fn resolve_front(entry: &Path, error_format: ErrorFormat) -> Result<Option<Front>> {
+fn resolve_front<'a>(
+    entry: &Path,
+    error_format: ErrorFormat,
+    registry: Option<&'a ds_pkg::RegistryClient>,
+) -> Result<Option<Front<'a>>> {
     let Some(manifest_path) = manifest_beside(entry) else {
         return Ok(None);
     };
@@ -268,7 +274,6 @@ fn resolve_front(entry: &Path, error_format: ErrorFormat) -> Result<Option<Front
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    let registry = ds_pkg::RegistryClient::from_env();
     // the registry client fills the store's misses — a local index or
     // a git remote's snapshot clone, its verified bundles installing
     // before they serve; no registry means the installed rows answer,
@@ -380,7 +385,8 @@ pub(crate) fn resolve_identities(
     entry: &Path,
     error_format: ErrorFormat,
 ) -> Result<Option<GraphKeys>> {
-    let Some(front) = resolve_front(entry, error_format)? else {
+    let registry = ds_pkg::RegistryClient::from_env();
+    let Some(front) = resolve_front(entry, error_format, registry.as_ref())? else {
         return Ok(None);
     };
     let identities = identities_of(&front.resolved);
@@ -536,7 +542,25 @@ pub(crate) fn open(
     no_ambient: bool,
     error_format: ErrorFormat,
 ) -> Result<Option<Graph>> {
-    let Some(front) = resolve_front(entry, error_format)? else {
+    let registry = ds_pkg::RegistryClient::from_env();
+    open_with_registry(entry, no_ambient, error_format, registry.as_ref())
+}
+
+/// [`open`] over one caller-held registry client: the dev loop's seam,
+/// the session's client riding every reload round instead of one client
+/// per round (one snapshot clone per session, not one per round — pins
+/// still re-verify by their own hash whatever client serves them).
+///
+/// # Errors
+///
+/// Every refusal [`open`] reports.
+pub(crate) fn open_with_registry(
+    entry: &Path,
+    no_ambient: bool,
+    error_format: ErrorFormat,
+    registry: Option<&ds_pkg::RegistryClient>,
+) -> Result<Option<Graph>> {
+    let Some(front) = resolve_front(entry, error_format, registry)? else {
         return Ok(None);
     };
     // the graph's native artifacts install before the walk serves: each
@@ -557,7 +581,7 @@ pub(crate) fn open(
                 ds_pkg::host_triple()
             );
         };
-        ensure_artifact(&front.store, front.registry.as_ref(), name, artifact)?;
+        ensure_artifact(&front.store, front.registry, name, artifact)?;
     }
     let members = dep_members(&front.resolved)?;
     let identities = identities_of(&front.resolved);
@@ -658,7 +682,9 @@ pub(crate) fn compile_for_save(
     identity: Hash128,
     error_format: ErrorFormat,
 ) -> Result<()> {
-    let Some(front) = resolve_front(&root.join(MANIFEST_FILE), error_format)? else {
+    let registry = ds_pkg::RegistryClient::from_env();
+    let Some(front) = resolve_front(&root.join(MANIFEST_FILE), error_format, registry.as_ref())?
+    else {
         return Ok(());
     };
     let graph = Graph {
@@ -1149,6 +1175,15 @@ impl Graph {
         for (name, artifact) in &self.artifacts {
             let path = self.store.artifact_path(artifact.hash);
             let bound = (|| {
+                // the bytes validate by their own hash before the host
+                // loader maps them
+                let bytes = self
+                    .store
+                    .load_artifact(artifact.hash)
+                    .map_err(|error| anyhow!("{error}"))?
+                    .with_context(|| {
+                        format!("artifact `{name}` {} is not installed", artifact.ver)
+                    })?;
                 let library = ds_ffi::Library::open(&path).map_err(|error| {
                     anyhow!(
                         "{error}; the artifact declares the target `{}`, and a library built for \
@@ -1157,13 +1192,6 @@ impl Graph {
                         ds_pkg::cfg_host_triple()
                     )
                 })?;
-                let bytes = self
-                    .store
-                    .load_artifact(artifact.hash)
-                    .map_err(|error| anyhow!("{error}"))?
-                    .with_context(|| {
-                        format!("artifact `{name}` {} is not installed", artifact.ver)
-                    })?;
                 ds_vm::BoundModule::bind(library, &bytes)
                     .with_context(|| format!("artifact `{name}` does not bind"))
             })();

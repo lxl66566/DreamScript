@@ -167,7 +167,7 @@ pub fn check(args: &CheckArgs) -> Result<ExitCode> {
             let Ok(def) = DefId::from_block(block.id) else {
                 reports.push(Report {
                     diag: block_key_overflow(block),
-                    fatal: true,
+                    fatal: false,
                 });
                 continue;
             };

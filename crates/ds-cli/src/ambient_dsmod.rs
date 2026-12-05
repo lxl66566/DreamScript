@@ -13,9 +13,10 @@
 //! that compiles many members over one ambient pays the validating
 //! decode once. The checks mirror the script cache's identity story —
 //!
-//! * the 16-byte header must fold this build's identity
-//!   ([`run_cache::BUILD_ID`](crate::run_cache::BUILD_ID), the same digest the cache key carries),
-//!   so a lowerer or ambient edit the artifact predates never serves;
+//! * the 16-byte header must fold the std-owned artifact identity
+//!   ([`ds_stdlib::artifact_identity`]: the ambient source, the bundle's member identity, the dsmod
+//!   format version — never build-scoped state), so a std edit the artifact predates never serves
+//!   while landings touching no std input keep the bytes verifying in every worktree;
 //! * the payload must pass `ds_mod::read`'s validating decode (magic, format version, section
 //!   framing, payload versions, per-word body canonicity);
 //! * the module must name the ambient's artifact label and carry the ambient source's hash;
@@ -38,26 +39,19 @@ use ds_mod::{Hash128, Module, read};
 /// the identity the serving seam pins the embedded bytes against.
 pub(crate) const AMBIENT_MODULE_NAME: &str = "@std";
 
-/// The artifact header's size in bytes: the build identity's fold.
+/// The artifact header's size in bytes: the artifact identity's fold.
 pub(crate) const HEADER: usize = 16;
 
-/// The artifact's bytes for one generated module: the build identity's
-/// fold ahead of the module's own bytes, the `.ast`/`.dsi` header
-/// discipline over the dsmod payload (which itself carries the source
-/// hash, so the header carries the one identity the payload cannot).
+/// The artifact's bytes for one generated module: the artifact
+/// identity's fold ahead of the module's own bytes, the `.ast`/`.dsi`
+/// header discipline over the dsmod payload (which itself carries the
+/// source hash, so the header carries the one identity the payload
+/// cannot).
 #[cfg(test)]
 pub(crate) fn artifact_bytes(module: &Module, identity: Hash128) -> Vec<u8> {
     let mut bytes = identity.as_bytes().to_vec();
     bytes.extend_from_slice(&ds_mod::write(module));
     bytes
-}
-
-/// This build's artifact identity: the same build digest the script
-/// cache keys fold, through the same Hash128 fold the cache applies to
-/// its key components — one identity, two consumers, so any change that
-/// re-keys the script cache invalidates the ambient artifact with it.
-pub(crate) fn build_identity() -> Hash128 {
-    Hash128::compute(crate::run_cache::BUILD_ID.as_bytes())
 }
 
 /// The ambient member's lowered module, generated from the current
@@ -95,7 +89,7 @@ pub(crate) fn generate_module() -> Module {
 
 /// The artifact's resident module, decoded and validated once per
 /// process behind one shared handle: every input the validation reads
-/// is process-constant (the embedded bytes, the compile-time build
+/// is process-constant (the embedded bytes, the std-owned artifact
 /// identity, the embedded ambient source), so the checks answer once
 /// with the same verdict each serve would reach, and a miss stays
 /// cached with it — a drifted artifact answers every caller with the
@@ -107,7 +101,9 @@ pub(crate) fn generate_module() -> Module {
 /// itself: no two compiles share a mutable module.
 pub(crate) fn resident() -> Option<Arc<Module>> {
     RESIDENT
-        .get_or_init(|| decode(ds_stdlib::AMBIENT_DSMOD, &build_identity()).map(Arc::new))
+        .get_or_init(|| {
+            decode(ds_stdlib::AMBIENT_DSMOD, &ds_stdlib::artifact_identity()).map(Arc::new)
+        })
         .clone()
 }
 
@@ -172,7 +168,7 @@ mod tests {
     /// gen-ambient-dsmod` regenerates it.
     #[test]
     fn the_artifact_matches_a_fresh_generation() {
-        let fresh = artifact_bytes(&generate_module(), build_identity());
+        let fresh = artifact_bytes(&generate_module(), ds_stdlib::artifact_identity());
         assert_eq!(
             ds_stdlib::AMBIENT_DSMOD,
             fresh.as_slice(),
@@ -227,7 +223,7 @@ mod tests {
             .map(|row| row.name.as_str())
             .collect();
         named.sort_unstable();
-        assert_eq!(named, ["scan", "select_race"]);
+        assert_eq!(named, ["par_map", "par_reduce", "scan", "select_race"]);
         for row in module.templates() {
             assert_eq!(row.file, ds_stdlib::AMBIENT_FILE);
             assert!(
@@ -255,11 +251,22 @@ mod tests {
     /// artifact's identity and the equivalence gates).
     #[test]
     fn every_miss_refuses_the_serve() {
-        let identity = build_identity();
+        let identity = ds_stdlib::artifact_identity();
         let good = artifact_bytes(&generate_module(), identity);
 
-        // a stale build identity
+        // a stale artifact identity
         assert!(serve_bytes(&good, &Hash128::new([9; 16])).is_none());
+
+        // a build-scoped header: the script cache's own digest, the
+        // stamp the pre-narrowing fold baked — never this artifact's
+        // identity, so bytes a build-digest tree generated refuse
+        assert!(
+            serve_bytes(
+                &good,
+                &Hash128::compute(crate::run_cache::BUILD_ID.as_bytes())
+            )
+            .is_none()
+        );
 
         // a truncated artifact
         assert!(serve_bytes(&good[..good.len() - 1], &identity).is_none());
@@ -296,6 +303,7 @@ mod tests {
         let chained = module.clone().with_chain(ds_mod::EvidenceChain {
             func: 0,
             next: Vec::new(),
+            keyed: Vec::new(),
         });
         assert!(serve_bytes(&artifact_bytes(&chained, identity), &identity).is_none());
 

@@ -221,6 +221,52 @@ fn a_nested_test_runs_named_by_its_path_below_tests() {
     );
 }
 
+/// A dot-prefixed entry below `tests/` is tooling debris, never a tree
+/// mistake: the member walk skips such names at every depth, so the
+/// discovery admits the same entries and a browser's `.DS_Store` never
+/// refuses a green run.
+#[test]
+fn a_dot_prefixed_tests_entry_is_tooling_debris() {
+    let base = support::guarded_dir("ds-cli-test-cmd-dotdebris-");
+    let root = base.join("app");
+    fs::create_dir_all(root.join("tests").join(".hidden")).expect("the tree creates");
+    fs::write(
+        root.join("ds.pkg"),
+        "name = \"dot_app\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("the manifest writes");
+    fs::write(root.join("lib.ds"), "pub fn val() -> int {\n  7\n}\n").expect("the member writes");
+    fs::write(
+        root.join("tests").join("pass.ds"),
+        "fn main() -> () {\n  if val() != 7 {\n    die(\"drifted\")\n    \
+         println(\"unreached\")\n  }\n}\n",
+    )
+    .expect("the test writes");
+    // the debris a file browser leaves, and a hidden directory's script
+    fs::write(root.join("tests").join(".DS_Store"), "junk").expect("the debris writes");
+    fs::write(
+        root.join("tests").join(".hidden").join("swap.ds"),
+        "fn main() -> () {\n}\n",
+    )
+    .expect("the hidden entry writes");
+
+    let listed = out(ds().arg("test").arg(&root).arg("--list"));
+    assert_eq!(listed, "pass.ds\n", "the debris is never discovered");
+
+    let mut command = ds();
+    command.arg("test").arg(&root);
+    let produced = command.output().expect("the binary runs");
+    assert!(
+        produced.status.success(),
+        "the debris never refuses the run: {produced:?}"
+    );
+    let stdout = String::from_utf8_lossy(&produced.stdout).into_owned();
+    assert!(
+        stdout.contains("test result: ok. 1 passed; 0 failed; 1 total"),
+        "{stdout}"
+    );
+}
+
 /// `--filter` drives a subset of the discovered relative names: the
 /// listing and the run select exactly the matching cases.
 #[test]

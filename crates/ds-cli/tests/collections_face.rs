@@ -99,8 +99,10 @@ fn the_mutation_and_membership_members_run_over_the_ambient() {
 /// on the read copy (the stored row never receiving anything through
 /// the read, so no reference the map reaches can enter its own row — the
 /// self-referential spelling itself refusing at the check), the box's
-/// store copying at its alias — while the channel and the mutable-capture
-/// closure stay shared objects.
+/// store copying at its alias — while the channel, the mutable-capture
+/// closure, and the arena stay shared objects: the arena's members take
+/// plain `self` and write the one slot table in place, so an alias at
+/// any binding kind observes the write.
 #[test]
 fn the_value_semantics_legs_run_over_the_ambient() {
     let out = run(ds().arg("run").arg(fixture("value_semantics.ds")));
@@ -114,6 +116,8 @@ fn the_value_semantics_legs_run_over_the_ambient() {
             "box 6 5\n",
             "chan 7\n",
             "closure 1 2 3 4\n",
+            "arena 1 1\n",
+            "arena const 1\n",
             "",
         )
     );

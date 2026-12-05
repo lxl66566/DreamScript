@@ -1113,23 +1113,14 @@ fn toml_path_text(path: list[string]) -> string {
   out
 }
 
-// A float's readable spelling: a finite one keeps a float spelling
-// (appending ".0" to a form the grammar would read back as an
-// integer), the non-finite ones their TOML words — the display forms
-// of `inf` and `-inf` spell the words themselves, and both `nan`
-// signs answer the one word, so the non-finite round trip keeps its
-// value through the reader.
+// A float's readable spelling: the face's own words land on the TOML
+// grammar directly — the fraction dot always present (a finite float
+// never reads back as an integer), the exponent past the band, and the
+// non-finite words `inf`/`-inf`/`nan` spelled as the grammar takes
+// them, both nan signs answering the one word — so the round trip
+// keeps its value through the reader.
 fn toml_float_text(v: float) -> string {
-  const s = str(v)
-  if s == "NaN" {
-    "nan"
-  } else if s == "inf" || s == "-inf" {
-    s
-  } else if toml_has_dot_exp(s) {
-    s
-  } else {
-    s + ".0"
-  }
+  str(v)
 }
 
 // One value's inline rendering (an array element, a key-value row's

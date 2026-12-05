@@ -5,11 +5,14 @@
 // a map value landing on the read copy (the stored row never receiving
 // anything through the read, so no reference the map reaches can enter
 // its own row — the self-referential spelling itself refusing at the
-// check), the box's store copying at its alias — while the channel and
-// the mutable-capture closure stay shared objects. The alias legs use
-// `var` binders: a var claims a counted share of the object, while a
-// `const` binding borrows the initializer's live slots and never
-// shares the count.
+// check), the box's store copying at its alias — while the channel, the
+// mutable-capture closure, and the arena stay shared objects: the
+// arena's word is a shared handle, so an alias at any binding kind
+// observes the write in place (`var b = a; a.insert(x)` is visible at
+// `b.len()`, and the const receiver's own insert lands with no window).
+// The value alias legs use `var` binders: a var claims a counted share
+// of the object, while a `const` binding borrows the initializer's live
+// slots and never shares the count.
 
 fn main() -> () {
   var xs = [1, 2]
@@ -50,4 +53,13 @@ fn main() -> () {
   const first = bump()
   const second = again()
   println("closure ${first} ${second} ${bump()} ${again()}")
+
+  var ar = arena[int]()
+  var al = ar
+  ar.insert(41)
+  println("arena ${al.len()} ${ar.len()}")
+
+  const ac = arena[int]()
+  ac.insert(42)
+  println("arena const ${ac.len()}")
 }

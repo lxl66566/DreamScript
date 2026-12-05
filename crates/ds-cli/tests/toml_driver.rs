@@ -522,7 +522,7 @@ const EXT_GOLDEN: &str = concat!(
     "q:a\"\n",
     "n:31:493:10\n",
     "f:-inf:inf:inf\n",
-    "g:NaN:NaN\n",
+    "g:nan:nan\n",
     "empty = []\n",
     "plain = [1, 2]\n",
     "ml_basic = \"first \\\"line\\\"\\nsecond line\"\n",

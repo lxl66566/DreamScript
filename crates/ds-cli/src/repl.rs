@@ -69,13 +69,27 @@
 //!
 //! # Reading
 //!
-//! An interactive terminal reads through a line editor (in-memory
-//! history: up/down recall prior submissions; Ctrl-C answers as an event,
-//! so the line in progress is discarded and the prompt re-issues while
-//! the session survives); a piped stdin reads plain lines and writes no
-//! prompt — no editing exists over a pipe, and a pipe's stdout carries the
-//! session's own output alone. Ctrl-C while a submission computes still kills the
-//! process: the VM has no step budget to observe an interrupt at.
+//! An interactive terminal reads through a line editor (history
+//! persisted at the resolvable cache root, so up/down recall crosses an
+//! exit — a session whose root resolves none keeps the session-local
+//! store; Ctrl-C answers as an event, so the line in progress is
+//! discarded and the prompt re-issues while the session survives); a
+//! piped stdin reads plain lines and writes no prompt — no editing
+//! exists over a pipe, and a pipe's stdout carries the session's own
+//! output alone. Ctrl-C while a submission computes abandons that
+//! submission: the session's signal route raises the flag the VM's
+//! quanta door consumes, the round rolls back exactly a trap's, and the
+//! prompt re-issues. A raise with nothing computing belongs to the read
+//! layer's own interrupt event and leaves the session untouched.
+//!
+//! The transcript splits: stdout carries the session's own output (the
+//! answers, the program's prints, the `:`-command replies); stderr
+//! carries the banner and every failure report (a rendered diagnostic,
+//! a lowering, splice, or install refusal, a trap report, a refused
+//! drop or command). A piped session's status reports its rounds'
+//! failures — any rejected submission, refused command, or trap exits
+//! non-zero, the `ds check` rule — while an interactive session's
+//! failures were answered in the transcript and its status stays clean.
 //!
 //! A submission stays open while an expression bracket, a literal, a
 //! block comment, or a trailing operator is: the reader keeps asking
@@ -99,7 +113,9 @@
 
 use std::{
     collections::HashMap,
+    fs,
     io::{self, BufRead, IsTerminal},
+    path::PathBuf,
     process::ExitCode,
     time::Duration,
 };
@@ -117,11 +133,13 @@ use ds_query::{
     Resolve, TypeOf,
 };
 use ds_vm::{
-    FrameAnswer, LoadError, ModuleRegistry, Platform, ReplOutcome, SpliceError, Value, Vm,
+    FrameAnswer, LoadError, ModuleRegistry, Platform, ReplOutcome, SpliceError, Trap, Value, Vm,
     abi::CodePc, native, splice_park,
 };
 
 use crate::{run, scheduler::SchedulerArgs, source};
+
+mod interrupt;
 
 /// The session module's name (the reserved stems `builtin`/`std` are not
 /// taken).
@@ -156,25 +174,34 @@ pub struct ReplArgs {
 /// Query-engine failures only (the engine's self-describing errors);
 /// language-level errors print as diagnostics and never end the session.
 pub fn repl(args: &ReplArgs) -> Result<ExitCode> {
+    // the process's Ctrl-C route exists before any submission runs, so a
+    // raise lands in the pulse the drive's quanta door reads
+    interrupt::install();
     let mut session = Session::new(args.scheduler.clone());
-    println!(
+    eprintln!(
         "DreamScript repl {} (:quit, :drop <name>, :reset)",
         env!("CARGO_PKG_VERSION")
     );
-    println!(
+    eprintln!(
         "each answer ends with its effect row: `~ pure` ran only pure code, `~ trap` may halt on \
          failed arithmetic or an out-of-range index, `~ world` touched the outside"
     );
     if io::stdin().is_terminal() {
         let mut reader = EditorInput::new()?;
-        drive(&mut session, &mut reader)
+        drive(&mut session, &mut reader)?;
+        // an interactive session's failures were answered in the
+        // transcript; its status stays clean
+        Ok(ExitCode::SUCCESS)
     } else {
         let stdin = io::stdin();
         let mut locked = stdin.lock();
         let mut reader = PipedInput {
             input: &mut locked as &mut dyn BufRead,
         };
-        drive(&mut session, &mut reader)
+        // a piped session is a script run: a failed round reports in the
+        // status, the `ds check` rule
+        let failed = drive(&mut session, &mut reader)?;
+        Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
     }
 }
 
@@ -186,21 +213,23 @@ pub fn repl(args: &ReplArgs) -> Result<ExitCode> {
 /// world op wakes between the host's reads — what already stands ready
 /// or expired, never blocking the prompt — and its landing reports
 /// ahead of the line the read just answered.
-fn drive(session: &mut Session, reader: &mut dyn ReadsLines) -> Result<ExitCode> {
+fn drive(session: &mut Session, reader: &mut dyn ReadsLines) -> Result<bool> {
+    let mut failed = false;
     loop {
         match read_submission(reader) {
             ReadOutcome::Eof => {
                 session.vm.repl_teardown();
-                return Ok(ExitCode::SUCCESS);
+                reader.persist();
+                return Ok(failed);
             },
             // Ctrl-C at the prompt: the submission in progress is already
             // discarded; a newline closes the aborted line and the prompt
             // re-issues. The session survives.
-            ReadOutcome::Interrupted => println!(),
+            ReadOutcome::Interrupted => eprintln!(),
             ReadOutcome::Text(line) => {
                 // the read blocked for the host's whole wait: take the
                 // wake that landed under it before the line is judged
-                session.pump()?;
+                failed |= !session.pump()?;
                 // nothing but comments and spacing carries no statement:
                 // committing it would put the line count out of step with
                 // the lowered body's statements, and the next submission
@@ -209,14 +238,28 @@ fn drive(session: &mut Session, reader: &mut dyn ReadsLines) -> Result<ExitCode>
                     continue;
                 }
                 if let Some(command) = line.trim().strip_prefix(':') {
-                    if !session.command(command)? {
-                        session.vm.repl_teardown();
-                        return Ok(ExitCode::SUCCESS);
+                    match session.command(command)? {
+                        CommandEnd::Answered => {},
+                        CommandEnd::Refused => failed = true,
+                        CommandEnd::Quit => {
+                            session.vm.repl_teardown();
+                            reader.persist();
+                            return Ok(failed);
+                        },
                     }
                 } else if session.in_flight.is_some() {
-                    println!("the previous submission still waits; :reset discards the session");
+                    eprintln!("the previous submission still waits; :reset discards the session");
+                    failed = true;
                 } else {
-                    session.submit(&line)?;
+                    // the submission's compute window: a Ctrl-C lands in
+                    // the drive's flag here alone, and a raise that no
+                    // drive consumes dies with the window
+                    interrupt::arm();
+                    let round = session.submit(&line);
+                    interrupt::disarm();
+                    if matches!(round?, RoundEnd::Failed) {
+                        failed = true;
+                    }
                 }
             },
         }
@@ -314,6 +357,14 @@ impl Session {
         text
     }
 
+    /// The session's VM: every build reads the process's Ctrl-C pulse,
+    /// so a frame the session rebuilds stays abandonable.
+    fn fresh(scheduler: &SchedulerArgs) -> Vm {
+        let mut vm = fresh_vm(scheduler);
+        vm.set_interrupt_flag(interrupt::flag());
+        vm
+    }
+
     fn new(scheduler: SchedulerArgs) -> Self {
         let mut db = Db::with_declared_rows(source::session_rows().clone())
             .with_world_caps(ds_stdlib::world_caps().clone());
@@ -329,7 +380,7 @@ impl Session {
             file,
             decls: Vec::new(),
             stmts: Vec::new(),
-            vm: fresh_vm(&scheduler),
+            vm: Self::fresh(&scheduler),
             scheduler,
             binders: HashMap::new(),
             drops: 0,
@@ -346,9 +397,9 @@ impl Session {
     /// Handles one language submission: trial-append the line, run the
     /// memoized query pass over the whole session text, and on a clean
     /// pass drive the resumed frame. A submission with diagnostics, a
-    /// lowering refusal, or a trap is not committed — a poisoned line
-    /// would re-fail (or re-trap) every later round.
-    fn submit(&mut self, line: &str) -> Result<()> {
+    /// lowering refusal, a trap, or an interrupt is not committed — a
+    /// poisoned line would re-fail (or re-trap) every later round.
+    fn submit(&mut self, line: &str) -> Result<RoundEnd> {
         let before = (self.decls.clone(), self.stmts.clone());
         let zone = declaration_zone(line);
         match &zone {
@@ -358,10 +409,11 @@ impl Session {
         let trial = self.committed();
         self.db.set_file_content(self.file, &trial)?;
         if !self.check_clean()? {
-            return self.rollback(&before);
+            self.rollback(&before)?;
+            return Ok(RoundEnd::Failed);
         }
         match self.execute(&trial, zone.clone()) {
-            Ok(SubmitEnd::Landed) => Ok(()),
+            Ok(SubmitEnd::Landed) => Ok(RoundEnd::Committed),
             // the submission parked on a world op: its text stays
             // committed and the host pumps between its reads until the
             // drive lands
@@ -372,10 +424,19 @@ impl Session {
                     zone,
                     binders,
                 });
-                Ok(())
+                Ok(RoundEnd::Committed)
             },
             Err(Failure::Engine(error)) => Err(error),
-            Err(_) => self.rollback(&before),
+            // the host's pulse: the round rolls back like a trap, but an
+            // interrupt is never the program's failure
+            Err(Failure::Interrupted) => {
+                self.rollback(&before)?;
+                Ok(RoundEnd::Interrupted)
+            },
+            Err(_) => {
+                self.rollback(&before)?;
+                Ok(RoundEnd::Failed)
+            },
         }
     }
 
@@ -385,9 +446,9 @@ impl Session {
     /// a pump-time trap rolls the frame and the text back exactly a
     /// drive-time trap would. The zero budget takes only what already
     /// stands ready or expired, never blocking the prompt.
-    fn pump(&mut self) -> Result<()> {
+    fn pump(&mut self) -> Result<bool> {
         let Some(flight) = self.in_flight.take() else {
-            return Ok(());
+            return Ok(true);
         };
         match self.vm.repl_continue(Some(Duration::ZERO)) {
             Ok(ReplOutcome::Parked(answer)) => {
@@ -399,12 +460,13 @@ impl Session {
                 self.binders = placement(session_ast, &flight.binders);
                 let analyzed =
                     query(self.db.get::<Analyzed>(PackageId::new(0)), "analyzed")?.analyzed;
-                self.report(session_ast, &analyzed, &answer, flight.zone)
+                self.report(session_ast, &analyzed, &answer, flight.zone)?;
+                Ok(true)
             },
             Ok(ReplOutcome::WorldParked) => {
                 // the wait still stands: the next pass pumps again
                 self.in_flight = Some(flight);
-                Ok(())
+                Ok(true)
             },
             Ok(ReplOutcome::Died(_)) => {
                 // the spliced body has no live exit path, so a completion
@@ -412,21 +474,21 @@ impl Session {
                 // snapshot restores, and the session rebuilds from the
                 // next submission's fresh start
                 self.vm.repl_teardown();
-                self.vm = fresh_vm(&self.scheduler);
+                self.vm = Self::fresh(&self.scheduler);
                 self.rollback(&flight.before)?;
-                println!("the entry frame completed instead of parking; the session rebuilt");
-                Ok(())
+                eprintln!("the entry frame completed instead of parking; the session rebuilt");
+                Ok(false)
             },
             Err(trap) => {
                 // the report reads the interrupted fiber's kept frames
-                print!("{}", run::trap_error(&self.vm, &trap));
+                eprintln!("{}", run::trap_error(&self.vm, &trap));
                 if let Err(rebuild) = self.vm.repl_rollback(MODULE, "main", CodePc(flight.at)) {
                     self.vm.repl_teardown();
-                    self.vm = fresh_vm(&self.scheduler);
-                    print!("{}", run::trap_error(&self.vm, &rebuild));
+                    self.vm = Self::fresh(&self.scheduler);
+                    eprintln!("{}", run::trap_error(&self.vm, &rebuild));
                 }
                 self.rollback(&flight.before)?;
-                Ok(())
+                Ok(false)
             },
         }
     }
@@ -501,7 +563,7 @@ impl Session {
         }
         reports.sort_by_key(focus);
         for diag in &reports {
-            print!("{}", render::human(diag, self.db.files()));
+            eprint!("{}", render::human(diag, self.db.files()));
         }
         Ok(false)
     }
@@ -598,20 +660,28 @@ impl Session {
                 // is a should-not-happen: the frame is gone, and the
                 // session rebuilds from the next submission's fresh start
                 self.vm.repl_teardown();
-                self.vm = fresh_vm(&self.scheduler);
-                println!("the entry frame completed instead of parking; the session rebuilt");
+                self.vm = Self::fresh(&self.scheduler);
+                eprintln!("the entry frame completed instead of parking; the session rebuilt");
                 Err(Failure::Frame)
             },
             Err(trap) => {
-                // the report reads the interrupted fiber's kept frames
-                print!("{}", run::trap_error(&self.vm, &trap));
+                let interrupted = matches!(trap, Trap::Interrupt);
+                if interrupted {
+                    // the host's pulse, not a program failure: the report
+                    // names the event alone and the pass's status stays
+                    // clean
+                    eprintln!("^C the submission was interrupted");
+                } else {
+                    // the report reads the interrupted fiber's kept frames
+                    eprintln!("{}", run::trap_error(&self.vm, &trap));
+                }
                 if let Err(rebuild) = self.vm.repl_rollback(MODULE, "main", CodePc(at)) {
                     self.vm.repl_teardown();
-                    self.vm = fresh_vm(&self.scheduler);
-                    print!("{}", run::trap_error(&self.vm, &rebuild));
+                    self.vm = Self::fresh(&self.scheduler);
+                    eprintln!("{}", run::trap_error(&self.vm, &rebuild));
                     return Err(Failure::Frame);
                 }
-                Err(Failure::Trap)
+                Err(if interrupted { Failure::Interrupted } else { Failure::Trap })
             },
         }
     }
@@ -719,24 +789,26 @@ impl Session {
         Ok(())
     }
 
-    /// Handles one `:` command; `:quit` answers false and ends the loop
-    /// (the scope exit runs the surviving deinits first).
-    fn command(&mut self, command: &str) -> Result<bool> {
+    /// Handles one `:` command; `:quit` answers [`CommandEnd::Quit`] and
+    /// ends the loop (the scope exit runs the surviving deinits first).
+    fn command(&mut self, command: &str) -> Result<CommandEnd> {
         let mut words = command.split_whitespace();
         match words.next() {
-            Some("quit") => Ok(false),
+            Some("quit") => Ok(CommandEnd::Quit),
             Some("drop") => {
                 if self.in_flight.is_some() {
                     // a world-parked submission holds the frame mid-drive;
                     // the drop's hook drive needs the frame parked at the
                     // seam
-                    println!("the previous submission still waits; :drop needs the frame parked");
+                    eprintln!("the previous submission still waits; :drop needs the frame parked");
+                    Ok(CommandEnd::Refused)
                 } else if let Some(name) = words.next() {
-                    self.drop_binding(name);
+                    let dropped = self.drop_binding(name);
+                    Ok(if dropped { CommandEnd::Answered } else { CommandEnd::Refused })
                 } else {
-                    println!("usage: :drop <name>");
+                    eprintln!("usage: :drop <name>");
+                    Ok(CommandEnd::Refused)
                 }
-                Ok(true)
             },
             Some("reset") => {
                 self.in_flight = None;
@@ -746,17 +818,17 @@ impl Session {
                 self.binders.clear();
                 let empty = Self::text(&[], &[]);
                 self.db.set_file_content(self.file, &empty)?;
-                self.vm = fresh_vm(&self.scheduler);
+                self.vm = Self::fresh(&self.scheduler);
                 println!("session reset");
-                Ok(true)
+                Ok(CommandEnd::Answered)
             },
             Some(other) => {
-                println!("unknown command :{other} (commands: :quit, :drop <name>, :reset)");
-                Ok(true)
+                eprintln!("unknown command :{other} (commands: :quit, :drop <name>, :reset)");
+                Ok(CommandEnd::Refused)
             },
             None => {
                 println!("commands: :quit, :drop <name>, :reset");
-                Ok(true)
+                Ok(CommandEnd::Answered)
             },
         }
     }
@@ -765,31 +837,36 @@ impl Session {
     /// exactly once (when its type carries one), its counts release, its
     /// words neuter — and its line is renamed so later submissions cannot
     /// resolve the name.
-    fn drop_binding(&mut self, name: &str) {
+    fn drop_binding(&mut self, name: &str) -> bool {
         if let Some(at) = self.stmts.iter().position(|s| binds_name(s, name)) {
-            self.drop_statement(at, name);
+            self.drop_statement(at, name)
         } else if let Some(at) = self.decls.iter().position(|d| declares_name(d, name)) {
-            self.drop_declaration(at, name);
+            self.drop_declaration(at, name)
         } else {
-            println!("no binding {name} in the session");
+            eprintln!("no binding {name} in the session");
+            false
         }
     }
 
     /// The statement half of `:drop`: the frame's own words die at the
     /// drop, and the line keeps its placement under a fresh spelling.
-    fn drop_statement(&mut self, at: usize, name: &str) {
+    /// Answers whether the drop released cleanly; a refused or trapped
+    /// drop answers false — the piped session's exit status reads it.
+    fn drop_statement(&mut self, at: usize, name: &str) -> bool {
         if let Some(line) = self.live_reference(name, Site::Statement(at)) {
-            println!("cannot drop {name}: `{line}` still references it");
-            return;
+            eprintln!("cannot drop {name}: `{line}` still references it");
+            return false;
         }
         // the binder's words, when the registration owns them (an
         // alias's death is its owner's)
+        let mut released = true;
         match self.binders.get(&(at, name.to_owned())).cloned() {
             // an empty registration is a scalar alias (no words, no
             // counts): the rename is the whole death
             Some(words) if !words.is_empty() => {
                 if let Err(trap) = self.vm.repl_drop_binding(MODULE, "main", &words) {
-                    println!("{}", run::trap_error(&self.vm, &trap));
+                    eprintln!("{}", run::trap_error(&self.vm, &trap));
+                    released = false;
                 }
             },
             _ => println!("{name} holds no live words of its own (a constant or an alias)"),
@@ -802,6 +879,7 @@ impl Session {
         // names one at all
         self.respell_dead(name, &fresh, Some(at));
         self.commit_drop(name);
+        released
     }
 
     /// The declaration half of `:drop`: a block nothing spells leaves the
@@ -810,19 +888,19 @@ impl Session {
     /// spellings follow it — renaming a line moves no slot, where
     /// removing it would shift every later binder past the parked
     /// frame's words.
-    fn drop_declaration(&mut self, at: usize, name: &str) {
+    fn drop_declaration(&mut self, at: usize, name: &str) -> bool {
         if let Some(line) = self.live_reference(name, Site::Declaration(at)) {
-            println!("cannot drop {name}: `{line}` still references it");
-            return;
+            eprintln!("cannot drop {name}: `{line}` still references it");
+            return false;
         }
         if let Some(line) = self.dead_reference(name) {
             if !renamable(&self.decls[at]) {
-                println!(
+                eprintln!(
                     "cannot drop {name}: `{line}` still spells it, and a function whose call site \
                      the parked frame holds cannot leave the module (the swap would misroute it); \
                      :reset clears the session"
                 );
-                return;
+                return false;
             }
             self.drops += 1;
             let fresh = dropped_declaration(self.drops);
@@ -834,6 +912,7 @@ impl Session {
             self.decls.remove(at);
         }
         self.commit_drop(name);
+        true
     }
 
     /// Publishes the text a drop edited and reports it.
@@ -1017,6 +1096,31 @@ enum SubmitEnd {
     },
 }
 
+/// How one language submission ended: the piped session's exit status
+/// reads it, so an interrupt (the host's own event) is not a failure.
+enum RoundEnd {
+    /// The submission committed (landed, or in flight awaiting its
+    /// landing).
+    Committed,
+    /// The submission was rejected or trapped: the round failed.
+    Failed,
+    /// The host interrupted the round: it rolled back, and the session's
+    /// status stays clean.
+    Interrupted,
+}
+
+/// How one `:` command ended: the loop continues, or `:quit` ends the
+/// session (the scope exit runs the surviving deinits first). A refusal
+/// marks the round failed for the session's exit status.
+enum CommandEnd {
+    /// The command answered as asked.
+    Answered,
+    /// The command refused: the round counts as failed.
+    Refused,
+    /// The session ends.
+    Quit,
+}
+
 /// Why a clean-checked submission still did not run: every arm but
 /// [`Failure::Engine`] prints at its own site and leaves the session
 /// usable (the caller rolls the text back).
@@ -1032,6 +1136,9 @@ enum Failure {
     Splice,
     /// A runtime trap: reported and rolled back at its own site.
     Trap,
+    /// The host's interrupt pulse: reported as its own line, rolled back
+    /// exactly a trap's, and not counted against the round.
+    Interrupted,
     /// The frame rebuilt at its own site (a completion or a rollback
     /// refusal).
     Frame,
@@ -1043,10 +1150,10 @@ impl Failure {
     /// the package-level errors stay one line (the `ds run` rule).
     fn lower(error: &ds_lower::LowerError, files: &Files) -> Self {
         if let Some(diagnostic) = source::lower_diagnostic(error) {
-            print!("{}", render::human(&diagnostic, files));
-            println!("the line does not lower under the M3 contract");
+            eprint!("{}", render::human(&diagnostic, files));
+            eprintln!("the line does not lower under the M3 contract");
         } else {
-            println!("{error}");
+            eprintln!("{error}");
         }
         Self::Lower
     }
@@ -1054,7 +1161,7 @@ impl Failure {
     /// A park splice refusal; a clean check makes this a
     /// should-not-happen, so one self-describing line is enough.
     fn splice(error: SpliceError) -> Self {
-        println!("splicing the session park failed: {error}");
+        eprintln!("splicing the session park failed: {error}");
         Self::Splice
     }
 
@@ -1063,7 +1170,7 @@ impl Failure {
     /// renderer, whose prose names the refused identity, never the
     /// internal Debug payload.
     fn install(error: &LoadError, function_count: usize) -> Self {
-        println!(
+        eprintln!(
             "installing the session module failed: {}",
             run::install_error(MODULE, function_count, error)
         );
@@ -1131,6 +1238,9 @@ trait ReadsLines {
     fn read_line(&mut self, prompt: &str) -> Result<LineEvent>;
     /// Records one completed submission for recall.
     fn record(&mut self, submission: &str);
+    /// Persists the recorded submissions at the session end
+    /// (best-effort; the default keeps nothing).
+    fn persist(&mut self) {}
 }
 
 /// The piped read layer over any buffered input.
@@ -1150,7 +1260,7 @@ impl ReadsLines for PipedInput<'_> {
             // partial line; the loop re-issues the prompt.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(LineEvent::Interrupted),
             Err(error) => {
-                println!("cannot read input: {error}");
+                eprintln!("cannot read input: {error}");
                 Ok(LineEvent::Eof)
             },
         }
@@ -1159,19 +1269,35 @@ impl ReadsLines for PipedInput<'_> {
     fn record(&mut self, _submission: &str) {}
 }
 
-/// The interactive read layer: a line editor with one in-memory history
-/// (rustyline over the terminal's raw keys on Unix, the console's key
-/// events on Windows), so up/down recall prior submissions and Ctrl-C
-/// answers `Interrupted` instead of killing the process.
+/// The persisted history's file under the resolvable cache root: the
+/// store the session loads at its construction and appends at its end.
+const HISTORY_FILE: &str = "repl_history";
+
+/// The interactive read layer: a line editor whose history persists at
+/// the resolvable cache root (rustyline over the terminal's raw keys on
+/// Unix, the console's key events on Windows), so up/down recall crosses
+/// an exit and Ctrl-C answers `Interrupted` instead of killing the
+/// process. A session whose root resolves none keeps the in-memory
+/// store.
 struct EditorInput {
     editor: rustyline::DefaultEditor,
+    /// The history file; `None` when no cache root resolves.
+    history: Option<PathBuf>,
 }
 
 impl EditorInput {
     fn new() -> Result<Self> {
-        Ok(Self {
-            editor: rustyline::DefaultEditor::new().context("the line editor starts")?,
-        })
+        Self::with_history(ds_pkg::store::cache_root().map(|root| root.join(HISTORY_FILE)))
+    }
+
+    fn with_history(history: Option<PathBuf>) -> Result<Self> {
+        let mut editor = rustyline::DefaultEditor::new().context("the line editor starts")?;
+        // a missing or unreadable store starts this session's recall
+        // empty: the persistence is best-effort, never a session failure
+        if let Some(path) = &history {
+            let _ = editor.load_history(path);
+        }
+        Ok(Self { editor, history })
     }
 }
 
@@ -1189,6 +1315,18 @@ impl ReadsLines for EditorInput {
         // Recall is best-effort: a history store refusing one more entry
         // never fails the session.
         let _ = self.editor.add_history_entry(submission);
+    }
+
+    fn persist(&mut self) {
+        let Some(path) = &self.history else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        // append writes only the entries this session added (the load at
+        // the construction fixed the file's tail), best-effort
+        let _ = self.editor.append_history(path);
     }
 }
 
@@ -1213,7 +1351,7 @@ fn read_submission(reader: &mut dyn ReadsLines) -> ReadOutcome {
             },
             Ok(LineEvent::Interrupted) => return ReadOutcome::Interrupted,
             Err(error) => {
-                println!("{error:#}");
+                eprintln!("{error:#}");
                 return ReadOutcome::Eof;
             },
         };
@@ -1725,8 +1863,8 @@ pub(crate) fn touches(diag: &Diagnostic, file: FileId) -> bool {
     diag.labels.iter().any(|label| label.span.file == file)
 }
 
-/// The spanned diagnostic for a block past the DefId block-key budget: a
-/// block whose index does not fit the 8-bit packing cannot be keyed for
+/// The spanned diagnostic for a block past the DefId block-key field: a
+/// block whose index does not fit the 32-bit packing cannot be keyed for
 /// its typed and linearity slices, so the block skips with its own span
 /// and the pass continues — never a bare engine escape that would swallow
 /// every diagnostic already collected.
@@ -1741,7 +1879,7 @@ pub(crate) fn block_key_overflow(block: &BlockInfo) -> Diagnostic {
     )
     .with_primary(
         block.span,
-        "this block is past the 256-block per-file budget; its checks are skipped",
+        "this block is past the 32-bit block-key field; its checks are skipped",
     )
 }
 
@@ -1879,8 +2017,8 @@ mod read_tests {
             LineEvent::Eof,
         ]);
         let mut session = Session::new(SchedulerArgs::default());
-        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
-        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(!failed, "the clean session reports no failed round");
         assert!(
             session.stmts.is_empty(),
             "the abandoned partial never submits"
@@ -1895,15 +2033,15 @@ mod read_tests {
             LineEvent::Eof,
         ]);
         let mut session = Session::new(SchedulerArgs::default());
-        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
-        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(!failed, "the clean session reports no failed round");
         assert_eq!(session.stmts, ["1 + 1"], "the next submission committed");
 
         // indentation never makes a command a language line
         let mut reader = scripted(vec![LineEvent::Line("  :quit".into()), LineEvent::Eof]);
         let mut session = Session::new(SchedulerArgs::default());
-        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
-        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(!failed, "the clean session reports no failed round");
         assert!(session.stmts.is_empty(), "the indented command answered");
     }
 
@@ -1995,8 +2133,8 @@ mod read_tests {
             LineEvent::Eof,
         ]);
         let mut session = Session::new(SchedulerArgs::default());
-        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
-        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(!failed, "the clean session reports no failed round");
         assert_eq!(
             session.stmts,
             ["1 + 1", "2 + 2"],
@@ -2079,8 +2217,8 @@ mod read_tests {
             LineEvent::Eof,
         ]);
         let mut session = Session::new(SchedulerArgs::default());
-        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
-        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(!failed, "the clean session reports no failed round");
         assert_eq!(
             session.stmts,
             ["1 + 1"],
@@ -2093,9 +2231,48 @@ mod read_tests {
     /// history store (the up/down recall itself is the editor's).
     #[test]
     fn the_editor_records_history_entries() {
-        let mut editor = EditorInput::new().expect("the editor starts without a terminal");
+        // the store-less construction keeps the unit test hermetic: a
+        // live cache root's history would leak into the count
+        let mut editor =
+            EditorInput::with_history(None).expect("the editor starts without a terminal");
         editor.record("1 + 1");
         assert_eq!(editor.editor.history_mut().len(), 1);
+    }
+
+    /// The history persists across editor constructions: the load at the
+    /// construction reads the file the last session's end appended (the
+    /// resolvable cache root's store), so up/down recall crosses an exit.
+    /// A session whose root resolves none keeps the in-memory store and
+    /// persists nothing.
+    #[test]
+    fn history_persists_across_editor_constructions() {
+        let path = std::env::temp_dir().join(format!(
+            "ds-repl-history-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut reader =
+                EditorInput::with_history(Some(path.clone())).expect("the editor starts");
+            reader.record("1 + 1");
+            reader.record("2 + 2");
+            reader.persist();
+        }
+        let again = EditorInput::with_history(Some(path.clone())).expect("the editor restarts");
+        let history = again.editor.history();
+        assert_eq!(history.len(), 2, "the last session's submissions recall");
+        let second = history
+            .get(1, rustyline::history::SearchDirection::Forward)
+            .expect("the history reads")
+            .expect("the second entry recalls");
+        assert_eq!(second.entry, "2 + 2");
+
+        let mut memory_only = EditorInput::with_history(None).expect("the editor starts");
+        memory_only.record("3 + 3");
+        memory_only.persist();
+
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -2304,8 +2481,8 @@ mod query_riding_tests {
         events.push(LineEvent::Eof);
         let mut reader = Lines(events);
         let mut session = Session::new(SchedulerArgs::default());
-        let code = drive(&mut session, &mut reader).expect("the session ends cleanly");
-        assert_eq!(code, std::process::ExitCode::SUCCESS);
+        let failed = drive(&mut session, &mut reader).expect("the session ends cleanly");
+        assert!(!failed, "the clean session reports no failed round");
         let db = &session.db;
         // file ids: the ambient (0), the host provision (1), the session (2)
         let session_file = FileId::new(2);
@@ -2442,5 +2619,31 @@ mod test_support {
         let _host = db.add_file(crate::source::HOST_FILE, crate::source::HOST_SOURCE);
         let file = db.add_file(SESSION_FILE, text);
         (db, file)
+    }
+}
+
+#[cfg(test)]
+mod block_key_tests {
+    use ds_diag::{FileId, Span};
+    use ds_query::BlockId;
+
+    use super::{BlockInfo, block_key_overflow};
+
+    /// The skip diagnostic names the widened field's bound at the block's
+    /// own span: a parsed source cannot reach the 32-bit bound, so the pin
+    /// drives the report directly.
+    #[test]
+    fn a_block_past_the_key_field_reports_its_skip() {
+        let block = BlockInfo {
+            id: BlockId {
+                file: FileId::new(0),
+                index: u32::MAX,
+            },
+            span: Span::new(FileId::new(0), 4, 9),
+        };
+        let diag = block_key_overflow(&block);
+        assert_eq!(diag.code.as_str(), "DS4023");
+        assert_eq!(diag.labels.len(), 1);
+        assert_eq!(diag.labels[0].span, block.span);
     }
 }

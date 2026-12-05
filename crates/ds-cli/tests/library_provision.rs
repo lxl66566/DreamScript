@@ -137,6 +137,34 @@ fn an_uppercase_radix_const_binds_across_packages() {
     fs::remove_dir_all(&work).ok();
 }
 
+/// A library const whose initializer reads a neighbouring const crosses
+/// as its value fact: the producer's evaluation substitutes the literal,
+/// so the computed const answers although its initializer names another
+/// top-level value, and the root reads both by value at run time.
+#[test]
+fn a_library_const_reads_its_neighbouring_const() {
+    let (work, root) = tree("read-neighbour", "pub const b = 1\npub const a = b + 1\n");
+    fs::write(
+        root.join("app.ds"),
+        concat!(
+            "import @lib/helper (a, b)\n",
+            "\n",
+            "fn main() -> () {\n",
+            "  println(\"${b} ${a}\")\n",
+            "}\n",
+        ),
+    )
+    .expect("the root member writes");
+    let out = run(&root, &["run", "app.ds"]);
+    assert!(out.status.success(), "the run failed: {out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "1 2\n",
+        "the read of the neighbouring const is its literal fact"
+    );
+    fs::remove_dir_all(&work).ok();
+}
+
 /// The ambient `panic` spelling reaches the library member: the dep
 /// compiles against the ambient with no entry session, the deliberate
 /// bug halts the run through the trap report naming the library frame,
