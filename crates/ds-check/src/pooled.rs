@@ -14,10 +14,9 @@
 //! runtime host flag (`Vm::enable_fork_pool`), so a pooled body refuses
 //! under the sequential drive too: the pool is an execution detail of
 //! one drive, not a second semantics. A pooled site is recognized by resolved identity, never
-//! by the user-facing spelling: the pooled library spellings sit off
-//! the user surface (the fork-join admission round returns them), and
-//! the private fork-join engine seams are the bodiless generic externs
-//! the engine routes by name, so a call is pooled exactly when its
+//! by the user-facing spelling: the @std pooled pair owns the names
+//! over the private fork-join engine seams — bodiless generic externs
+//! the engine routes by name — so a call is pooled exactly when its
 //! callee resolves to a bodied member whose body enters a seam (or to
 //! a seam spelling itself); a user's same-named bodied declaration is
 //! just a fn with no seam in reach and never pools. The hunt follows
@@ -42,12 +41,15 @@ use ds_parse::{
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
+    atom::AtomKind,
     decls::{Decls, ParamSig},
     effects::{DeclaredRows, Effect},
     import::ForeignKind,
+    linearity::{BinderFact, ConfinedWord, ty_fiber_confined},
     pattern::pattern_binders,
     resolve::{DefId, DotRes, Package, Res, Resolutions},
-    type_of::{Analyzed, HoleShowDispatches},
+    type_of::{Analyzed, HoleShowDispatches, Val},
+    universe::Ty,
 };
 
 /// The sibling-addressing fiber control natives a pooled drive cannot
@@ -92,6 +94,16 @@ enum Offense {
         /// The call that reaches it.
         span: Span,
     },
+    /// The callable's solved signature carries a fiber-confined word in
+    /// its parameter span (the child's entry words) or its answer (the
+    /// join's delivery): the words would name a foreign store across the
+    /// fork boundary, whatever drive runs the frame.
+    ConfinedEntry {
+        /// Which confined word the walk found.
+        word: ConfinedWord,
+        /// Whether the crossing is the entry (a parameter) or the answer.
+        seam: &'static str,
+    },
 }
 
 impl Offense {
@@ -116,6 +128,20 @@ impl Offense {
             )
             .with_primary(*span, format!("`{name}` runs inside the pooled body"))
             .with_secondary(pooled, "the pooled body enters here"),
+            Self::ConfinedEntry { word, seam } => {
+                let (noun, domain) = match word {
+                    ConfinedWord::Reference => ("checked reference", "the arena's owning fiber"),
+                    ConfinedWord::Cell => ("shared cell", "its owning fiber"),
+                };
+                Diagnostic::error(
+                    ErrorCode::ReferenceAcrossFiber,
+                    format!(
+                        "{seam} of a `{combinator}` child carries a {noun} across a fiber \
+                         boundary; the word's domain is {domain}"
+                    ),
+                )
+                .with_primary(pooled, format!("the {seam} crosses here"))
+            },
         }
     }
 }
@@ -137,9 +163,145 @@ pub fn check_pooled_bodies(analyzed: &Analyzed, declared: &DeclaredRows) -> Vec<
     for site in sites {
         if let Some(offense) = index.hunt(site.callable, declared) {
             diags.push(offense.diagnostic(&site.combinator, site.call.span()));
+            continue;
+        }
+        if let Some(offense) = index.confined_entry(site.callable) {
+            diags.push(offense.diagnostic(&site.combinator, site.call.span()));
         }
     }
     diags
+}
+
+impl<'a> Index<'a> {
+    /// The fork boundary's confinement walk: the callable's solved
+    /// signature and its captured bindings name exactly the words that
+    /// cross the fork boundary — its parameters are the child's entry
+    /// words, its answer the join's delivery, and a lambda callable's
+    /// capture block stages past the entry arguments into every child's
+    /// frame — so a parameter, the answer, or a capture type
+    /// transitively mentioning a fiber-confined word (a checked
+    /// reference, a shared cell) refuses the site. These words ride as
+    /// plain scalar pairs no runtime gate can see, and a confined word
+    /// in a child's frame would name a foreign store's object there;
+    /// the same refusal answers under the sequential drive, the
+    /// boundary being the language's, not the pool's. A callable whose
+    /// solved type is no function signature (a parameter the walk
+    /// cannot pin) keeps its signature seams unwalked, and a callable
+    /// whose capture attribution reaches no lambda literal stays clean
+    /// beside it — the shapes the site cannot pin.
+    fn confined_entry(&self, callable: &'a Expr) -> Option<Offense> {
+        let val = self.expr_types.get(&callable.span())?;
+        if let Some(word) = self.signature_crossing(val.ty) {
+            return Some(word);
+        }
+        self.capture_crossing(callable)
+    }
+
+    /// The signature's crossings: the parameter types (the entry's word
+    /// span) and the answer (the join's delivery), the whole crossing
+    /// the one signature carries; `None` for any other solved shape (a
+    /// parameter the walk cannot pin leaves the seams unwalked).
+    fn signature_crossing(&self, ty: Ty) -> Option<Offense> {
+        let (params, answer) = self.signature_parts(ty)?;
+        let mut crossings: Vec<(Ty, &'static str)> =
+            params.into_iter().map(|ty| (ty, "the entry")).collect();
+        crossings.push((answer, "the answer"));
+        crossings.into_iter().find_map(|(ty, seam)| {
+            ty_fiber_confined(self.decls, ty).map(|word| Offense::ConfinedEntry { word, seam })
+        })
+    }
+
+    /// The capture seam's crossing: the lambda literal the callable
+    /// names, its captured bindings' types walked like the signature's
+    /// — the capture block stages one word per captured binding into
+    /// every child's entry frame, whatever the callable's own signature
+    /// solved to.
+    fn capture_crossing(&self, callable: &'a Expr) -> Option<Offense> {
+        let lambda = self.callable_lambda(callable)?;
+        self.lambda_captures(lambda)
+            .into_iter()
+            .filter_map(|bind| self.binders.get(&bind).map(|fact| (fact.ty, "a capture")))
+            .find_map(|(ty, seam)| {
+                ty_fiber_confined(self.decls, ty).map(|word| Offense::ConfinedEntry { word, seam })
+            })
+    }
+
+    /// The lambda literal a fork-callable expression names: the lambda
+    /// itself, or a local whose initializer chain reaches one
+    /// (visited-guarded, so a cycle answers none). Any other shape — a
+    /// named definition, a parameter, a call's answer — answers none:
+    /// a named fn carries no capture block, and a computed callable's
+    /// captures live in no tree this pass reads.
+    fn callable_lambda(&self, callable: &'a Expr) -> Option<&'a Expr> {
+        let mut value = callable;
+        let mut seen = FxHashSet::default();
+        loop {
+            match peel(value) {
+                Expr::Lambda { .. } => return Some(value),
+                Expr::Path { path, .. } if path.segments.len() == 1 => {
+                    let only = &path.segments[0];
+                    let Res::Local { bind } = self.res_of(only.span)? else {
+                        return None;
+                    };
+                    if !seen.insert(*bind) {
+                        return None;
+                    }
+                    let Some(Body::Expr(init)) = self.locals.get(bind) else {
+                        return None;
+                    };
+                    value = init;
+                },
+                _ => return None,
+            }
+        }
+    }
+
+    /// The lambda's captured bindings: every local use inside its body
+    /// whose binder sits outside the lambda's own span — the free
+    /// variables the lowerer stages into the capture block. A binder
+    /// inside the span is the lambda's own or a nested body's, and a
+    /// nested lambda's capture of an enclosing binding stages through
+    /// the outer capture block either way, so the lexical position
+    /// decides.
+    fn lambda_captures(&self, lambda: &'a Expr) -> Vec<Span> {
+        let outer = lambda.span();
+        let mut captures: Vec<Span> = Vec::new();
+        if let Expr::Lambda { body, .. } = peel(lambda) {
+            walk_expr(body, &mut |visit| {
+                if let Visit::Expr(Expr::Path { path, .. }) = visit
+                    && path.segments.len() == 1
+                    && let Some(Res::Local { bind }) = self.res_of(path.segments[0].span)
+                    && !Self::binds_inside(outer, *bind)
+                    && !captures.contains(bind)
+                {
+                    captures.push(*bind);
+                }
+            });
+        }
+        captures
+    }
+
+    /// Whether one binder's span sits inside the lambda's own span:
+    /// same file, lexically covered.
+    fn binds_inside(outer: Span, bind: Span) -> bool {
+        bind.file == outer.file && bind.start >= outer.start && bind.end <= outer.end
+    }
+
+    /// The callable type's parameter types and answer, decomposed out of
+    /// the universe's function-signature atom; `None` for any other
+    /// solved shape (a parameter the walk cannot pin stays clean). The
+    /// parameters are the entry's word span and the answer the join's
+    /// delivery, the whole crossing the one signature carries.
+    fn signature_parts(&self, ty: Ty) -> Option<(Vec<Ty>, Ty)> {
+        let members = self.decls.universe.members(ty);
+        let atom = members
+            .iter()
+            .find_map(|atom| self.decls.universe.atom_decl(*atom).ok())?;
+        match atom.kind {
+            AtomKind::FnSig(ref params, answer) => Some((params.to_vec(), answer)),
+            _ => None,
+        }
+    }
 }
 
 /// The pass's read-only substrate over one analyzed package: the
@@ -151,6 +313,13 @@ struct Index<'a> {
     decls: &'a Decls,
     resolutions: &'a [Resolutions],
     holes: &'a HoleShowDispatches,
+    /// The solved type of every expression: the callable's signature at
+    /// each site, the entry/answer confinement walk's input.
+    expr_types: &'a FxHashMap<Span, Val>,
+    /// Affine facts of every local binder, keyed by binder span: a
+    /// captured binding's solved type at its binding site, the capture
+    /// confinement walk's input.
+    binders: &'a FxHashMap<Span, BinderFact>,
     /// Tree position by file id, so any span resolves under its own
     /// file's table.
     files: FxHashMap<u32, usize>,
@@ -209,6 +378,8 @@ impl<'a> Index<'a> {
             decls: &analyzed.decls,
             resolutions: &analyzed.resolutions,
             holes: &analyzed.checked.hole_show_dispatches,
+            expr_types: &analyzed.checked.expr_types,
+            binders: &analyzed.checked.binders,
             files: FxHashMap::default(),
             by_def: FxHashMap::default(),
             methods: FxHashMap::default(),

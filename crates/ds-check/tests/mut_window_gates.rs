@@ -26,6 +26,7 @@ const AMBIENT: &str = concat!(
     "pub struct cell[t]\n",
     "pub struct W { a: arena[int] }\n",
     "pub struct S { c: cell[int] }\n",
+    "pub struct P { c: cell[int], f: int }\n",
     "pub struct keeper { }\n",
     "impl keeper {\n",
     "  fn fill (self, a: mut arena[int]) -> int\n",
@@ -176,6 +177,58 @@ fn a_cell_behind_a_field_refuses_at_its_root() {
              call exclusive, and `set` is the only write"
         ],
     );
+}
+
+#[test]
+fn a_cell_carrying_root_refuses_the_store_like_the_member_call() {
+    const REJECTED: &str = "DS2001 `p` carries a shared cell; a `mut` window never hands out over \
+                            the shared-handle domain — the single-fiber domain, not a count, \
+                            makes each named member call exclusive, and `set` is the only write";
+    // the member spelling's argument chain roots at `p`
+    assert_eq!(
+        check("fn main() -> int {\n  var p = P { c: cell[int](1), f: 0 }\n  poke(p.c)\n  0\n}\n"),
+        [REJECTED],
+    );
+    // the place store is the same `mut` window spelled as an assignment:
+    // the same receiver refuses at the store's own spelling
+    assert_eq!(
+        check("fn main() -> int {\n  var p = P { c: cell[int](1), f: 0 }\n  p.f = 2\n  0\n}\n"),
+        [REJECTED],
+    );
+    // a receiver without a shared-object member stays green at both
+    // spellings
+    for source in [
+        "fn main() -> int {\n  var w = W { a: arena[int]() }\n  w.a = arena[int]()\n  0\n}\n",
+        "fn main() -> int {\n  var w = W { a: arena[int]() }\n  w.a.insert(1)\n  0\n}\n",
+    ] {
+        assert_eq!(check(source), Vec::<String>::new(), "{source} checks clean");
+    }
+}
+
+#[test]
+fn the_store_refusal_names_the_place_spellings_own_root() {
+    // the repro's refusal keys on the root as the assignment spells it:
+    // the primary label sits on the store's `p`, never the construction's
+    let source = "fn main() -> int {\n  var p = P { c: cell[int](1), f: 0 }\n  p.f = 2\n  0\n}\n";
+    let mut files = Files::new();
+    let amb = files.add_source("ambient.ds", AMBIENT);
+    let src = files.add_source("probe.ds", source);
+    let asts = [
+        parse(&files, amb).expect("the ambient parses"),
+        parse(&files, src).expect("the probe parses"),
+    ];
+    let checked = type_check(&files, &asts);
+    let [diag] = &checked.diags[..] else {
+        panic!("one refusal: {:#?}", checked.diags);
+    };
+    let at = u32::try_from(source[2..].find("p.f").expect("the store's root") + 2).unwrap();
+    let [label] = &diag.labels[..] else {
+        panic!("one label: {:#?}", diag.labels);
+    };
+    assert_eq!(label.span.file.as_u32(), src.as_u32());
+    assert_eq!(label.span.start, at);
+    assert_eq!(label.span.end, at + 1);
+    assert_eq!(label.label, "`mut` window over a cell");
 }
 
 #[test]

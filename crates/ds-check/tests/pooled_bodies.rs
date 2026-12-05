@@ -394,3 +394,253 @@ fn a_linked_clean_callee_inside_a_pooled_body_stays_legal() {
         "a pure linked callee pools legally: {diags:?}"
     );
 }
+
+#[test]
+fn a_confined_entry_refuses_the_fork_site() {
+    // the callable's parameter is the child's entry word: a checked
+    // reference there crosses a fiber boundary (the word would name a
+    // foreign store's arena in the child), whatever drive runs the frame
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nfn take(x: ref[int]) -> int {{ x.deref() }}\n\nfn main() -> list[int] {{\n  \
+         const xs = list[ref[int]]()\n  xs.fork_map(take)\n}}\n",
+    ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+    assert!(
+        diags[0]
+            .message
+            .contains("the entry of a `fork_map` child carries a checked reference"),
+        "the refusal names the entry seam: {}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn a_confined_cell_entry_refuses_the_fork_site() {
+    // the shared cell shares the discipline: its domain is its owning
+    // fiber, the entry word would name a foreign store's object
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nfn take(c: cell[int]) -> int {{ c.get() }}\n\nfn main() -> list[int] {{\n  \
+         const xs = list[cell[int]]()\n  xs.fork_map(take)\n}}\n",
+    ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+    assert!(
+        diags[0]
+            .message
+            .contains("the entry of a `fork_map` child carries a shared cell"),
+        "the refusal names the cell: {}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn a_confined_answer_refuses_the_fork_site() {
+    // the callable's answer is the join's delivery: a checked reference
+    // minted child-side would deliver a word naming the child's own
+    // store to the joining one
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nfn main() -> int {{\n  const a = arena[int]()\n  const xs = [1, 2]\n  const \
+         rs = xs.fork_map((x: int) => a.ref(x))\n  rs.len()\n}}\n",
+    ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+    assert!(
+        diags[0]
+            .message
+            .contains("the answer of a `fork_map` child carries a checked reference"),
+        "the refusal names the answer seam: {}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn a_confined_struct_entry_refuses_transitively() {
+    // the walk runs transitively: a struct whose field mentions a
+    // checked reference confines the whole word
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nstruct held {{ r: ref[int] }}\nfn take(h: held) -> int {{ 0 }}\n\nfn main() \
+         -> list[int] {{\n  const xs = list[held]()\n  xs.fork_map(take)\n}}\n",
+    ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+}
+
+#[test]
+fn an_unconfined_site_stays_clean_beside_the_refusal() {
+    // the arena word itself is not confined: an arena-typed entry (the
+    // container every reference names) crosses like any counted word
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nfn take(a: arena[int], x: int) -> int {{ a.len() }}\n\nfn main() -> int {{\n  \
+         const xs = [1, 2]\n  xs.fork_map((x: int) => x)\n  0\n}}\n",
+    ));
+    assert!(
+        diags.is_empty(),
+        "an unconfined site checks clean: {diags:?}"
+    );
+}
+
+/// Analyzes the merged ambient composition (the bodied members
+/// included — the @std surface every entry session composes) plus one
+/// test member, and returns the pooled refusal's diagnostics: the
+/// route the surface spellings take, the pooled site resolved to the
+/// bodied member's identity.
+fn pooled_merged_of(source: &str) -> Vec<ds_diag::Diagnostic> {
+    let mut files = Files::new();
+    let ambient = files.add_source(ds_stdlib::AMBIENT_FILE, ds_stdlib::AMBIENT_SOURCE);
+    let member = files.add_source("pooled_surface_probe.ds", source);
+    let ambient = ds_parse::parse(&files, ambient).expect("the ambient parses");
+    let member = match ds_parse::parse(&files, member) {
+        Ok(ast) => ast,
+        Err(diags) => panic!("the probe does not parse: {diags:?}"),
+    };
+    let analyzed = type_of::analyze(&files, &[ambient, member]);
+    check_pooled_bodies(&analyzed, ds_stdlib::declared_rows())
+}
+
+#[test]
+fn a_confined_cell_capture_refuses_the_fork_site() {
+    // a lambda callable's capture block stages past the element's
+    // arguments into every child's entry frame: a shared cell in it
+    // crosses like an entry word would, so the site refuses
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nfn main() -> int {{\n  const c = cell[int](5)\n  const xs = [1, 2]\n           const ys = xs.fork_map((x: int) => x + c.get())\n  ys.len()\n}}\n",
+    ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+    assert!(
+        diags[0]
+            .message
+            .contains("a capture of a `fork_map` child carries a shared cell"),
+        "the refusal names the capture seam and the cell: {}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn a_confined_reference_capture_refuses_the_fork_site() {
+    // the checked reference shares the capture discipline: the word's
+    // domain is its arena's owning fiber
+    let diags = pooled_of(&format!(
+                "{FORK_MAP}\nfn main() -> int {{\n  const a = arena[int]()\n  const r = \
+                 a.ref(1)\n           const xs = [1, 2]\n  const ys = xs.fork_map((x: int) => x + \
+                 r.deref())\n           ys.len()\n}}\n",
+            ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+    assert!(
+        diags[0]
+            .message
+            .contains("a capture of a `fork_map` child carries a checked reference"),
+        "the refusal names the capture seam and the reference: {}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn a_confined_capture_through_a_named_alias_refuses() {
+    // the callable's local alias chain reaches the lambda, so the
+    // attribution follows the same chase the body hunt runs
+    let diags = pooled_of(&format!(
+                "{FORK_MAP}\nfn main() -> int {{\n  const c = cell[int](5)\n  const g = (x: int) \
+                 => x          + c.get()\n  const xs = [1, 2]\n  const ys = xs.fork_map(g)\n  \
+                 ys.len()\n}}\n",
+            ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+}
+
+#[test]
+fn a_nested_lambda_capture_of_the_outer_binding_refuses() {
+    // a nested lambda's use of an enclosing binding stages through the
+    // callable's own capture block, so the lexical containment puts it
+    // in the outer capture set
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nfn main() -> int {{\n  const c = cell[int](5)\n  const xs = [1, 2]\n           const ys = xs.fork_map((x: int) => {{\n    const f = () => c.get()\n    x + f()\n           }})\n  ys.len()\n}}\n",
+    ));
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+}
+
+#[test]
+fn a_clean_capture_stays_legal() {
+    // a scalar capture crosses like any counted word: the pooled site
+    // checks clean
+    let diags = pooled_of(&format!(
+                "{FORK_MAP}\nfn main() -> int {{\n  const bias = 3\n  const xs = [1, 2]\n  const \
+                 ys          = xs.fork_map((x: int) => x + bias)\n  ys.len()\n}}\n",
+            ));
+    assert!(diags.is_empty(), "a clean capture checks clean: {diags:?}");
+}
+
+#[test]
+fn a_binder_inside_the_lambda_stays_clean() {
+    // a cell constructed inside the callable's body lives in the
+    // child's own frame: the binder sits inside the lambda's span, so
+    // it is no capture and the site stays legal
+    let diags = pooled_of(&format!(
+        "{FORK_MAP}\nfn main() -> int {{\n  const xs = [1, 2]\n  const ys =          \
+         xs.fork_map((x: int) => {{\n    const c = cell[int](x)\n    c.get()\n  }})\n  \
+         ys.len()\n}}\n",
+    ));
+    assert!(
+        diags.is_empty(),
+        "an inner binding is no capture: {diags:?}"
+    );
+}
+
+#[test]
+fn the_pooled_surface_spelling_refuses_a_confined_capture() {
+    // the merged ambient composes the bodied pair, so the surface
+    // spelling is a pooled site: its capture confinement refuses
+    // naming the member
+    let diags = pooled_merged_of(
+        "fn main() -> int {\n  const c = cell[int](5)\n  const xs = [1, 2]\n  const ys = \
+         xs.par_map((x: int) => x + c.get())\n  ys.len()\n}\n",
+    );
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+    assert!(
+        diags[0]
+            .message
+            .contains("a capture of a `par_map` child carries a shared cell"),
+        "the refusal names the surface spelling: {}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn the_pooled_surface_spelling_refuses_a_confined_entry() {
+    // the entry seam rides the surface spelling too: a checked
+    // reference parameter through `par_map` refuses like the private
+    // seam spelling
+    let diags = pooled_merged_of(
+        "fn take(x: ref[int]) -> int { x.deref() }\n\nfn main() -> int {\n  const xs = \
+         list[ref[int]]()\n  const ys = xs.par_map(take)\n  ys.len()\n}\n",
+    );
+    assert_eq!(codes(&diags), vec![ErrorCode::ReferenceAcrossFiber]);
+    assert!(
+        diags[0]
+            .message
+            .contains("the entry of a `par_map` child carries a checked reference"),
+        "the refusal names the entry seam on the surface spelling: {}",
+        diags[0].message
+    );
+}
+
+#[test]
+fn a_world_call_inside_a_pooled_surface_body_refuses() {
+    // the pooled-body refusal hunts through the bodied member's site
+    // exactly as through the seam spelling
+    let diags = pooled_merged_of(
+        "fn main() -> int {\n  const xs = [1, 2]\n  const ys = xs.par_map((x: int) => {\n    \
+         println(\"elem\")\n    x\n  })\n  ys.len()\n}\n",
+    );
+    assert_eq!(codes(&diags), vec![ErrorCode::PooledWorldCall]);
+}
+
+#[test]
+fn the_pooled_surface_answers_a_clean_site() {
+    // the pair's legality: clean map and fold sites over the surface
+    // spellings check clean
+    let diags =
+        pooled_merged_of(
+            "fn main() -> int {\n  const xs = [1, 2, 3]\n  const ys = xs.par_map((x: int) => x * \
+             2)\n  xs.par_reduce(0, (a: int, b: int) => a + b) + ys.len()\n}\n",
+        );
+    assert!(
+        diags.is_empty(),
+        "clean surface sites check clean: {diags:?}"
+    );
+}

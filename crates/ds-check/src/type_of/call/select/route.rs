@@ -61,7 +61,9 @@ impl Bodies<'_> {
                 let resolution =
                     self.instance_in_slot(trait_id, recv_val.ty, Some(selection.name.as_str()));
                 match resolution {
-                    Resolution::Unique(_) | Resolution::Covered(_) => selected = Some(resolution),
+                    Resolution::Unique(_)
+                    | Resolution::Covered(_)
+                    | Resolution::CoveredMembers(_) => selected = Some(resolution),
                     // Several applied faces serve the selected slot: the
                     // call's own arguments decide before the ambiguity
                     // errors (a member with its own generic clause keeps

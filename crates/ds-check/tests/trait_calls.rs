@@ -966,9 +966,11 @@ fn generic_union_head_solves_conditions_per_branch() {
     };
     assert_eq!(*bound, int_site.trait_id, "the kept condition's trait");
     assert_eq!(universe.atom_decl(*var).unwrap().name, "$t#1");
-    let served = served.expect("the string instance serves the element");
+    let ds_check::instance_solve::BoundAnswer::One(served) = served else {
+        panic!("the string instance serves the element: {served:?}");
+    };
     assert_eq!(
-        universe.render(analyzed.decls.instances.head(served).unwrap()),
+        universe.render(analyzed.decls.instances.head(*served).unwrap()),
         "string",
         "the substituted element's instance is the staged evidence"
     );
@@ -1094,26 +1096,43 @@ const DISTINCT_IMPLS_SOURCE: &str = concat!(
     "}\n",
 );
 
-/// Members covered by distinct impl items never serve a union receiver:
-/// dispatch cannot pick between the two bodies, so the refusal stays the
-/// plain missing-instance one, naming the union.
+/// Members covered by distinct impl items answer a union receiver
+/// member-wise, and a direct call site records the per-member table its
+/// runtime dispatch reads: no one impl item exists for it to name, so
+/// the record carries the member rows instead of a solved instance and
+/// the lowering bakes the keyed chain.
 #[test]
-fn union_members_covered_by_distinct_impls_still_refuse() {
-    let (_ast, analyzed) = analyze_source("distinct_impls.ds", DISTINCT_IMPLS_SOURCE);
+fn union_members_covered_by_distinct_impls_record_the_member_table() {
+    let (ast, analyzed) = analyze_source("distinct_impls.ds", DISTINCT_IMPLS_SOURCE);
     assert!(
-        analyzed.checked.diags.len() == 1,
-        "one refusal: {:?}",
+        analyzed.checked.diags.is_empty(),
+        "the cover checks clean: {:?}",
         analyzed.checked.diags
     );
-    let diag = &analyzed.checked.diags[0];
-    assert_eq!(diag.code.as_str(), "DS2013");
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&ast);
+    let site = &analyzed.checked.trait_calls[&spans[0]];
+    assert_eq!(universe.render(site.recv), "miss | hit");
+    let table = site
+        .member_table
+        .as_ref()
+        .expect("the member-keyed cover records its table");
+    let heads: Vec<String> = table
+        .iter()
+        .map(|id| universe.render(analyzed.decls.instances.head(*id).expect("a server head")))
+        .collect();
+    assert_eq!(heads, ["miss", "hit"], "one row per receiver member");
     assert_eq!(
-        diag.message, "no instance of `showable` for `miss | hit`",
-        "the refusal names the union, not a member"
+        site.instance, table[0],
+        "the first row stands in the instance field"
     );
     assert!(
-        analyzed.checked.trait_calls.is_empty(),
-        "no dispatch records"
+        site.impl_site.is_none(),
+        "no one impl item serves the union"
+    );
+    assert!(
+        site.bounds.is_empty(),
+        "a member-keyed cover names no bound"
     );
 }
 
@@ -1362,5 +1381,164 @@ fn the_same_row_set_twice_still_overlaps() {
             .any(|d| d.code.as_str() == "DS2006"),
         "the duplicate application refuses as an overlap: {:?}",
         analyzed.checked.diags
+    );
+}
+
+const MIXED_HEAD_COVER_SOURCE: &str = concat!(
+    "tag int\n",
+    "tag string\n",
+    "struct list[t]\n",
+    "trait showable {\n",
+    "  fn show(self) -> string\n",
+    "}\n",
+    "impl showable for string {\n",
+    "  fn show(self) -> string { \"s\" }\n",
+    "}\n",
+    "impl [t: showable] showable for int | list[t] {\n",
+    "  fn show(self) -> string { \"x\" }\n",
+    "}\n",
+    "fn calls(u: list[string] | string) -> () {\n",
+    "  u.show()\n",
+    "  ()\n",
+    "}\n",
+);
+
+/// A member-keyed cover whose groups are a decomposed union head beside a
+/// second written head: the per-member table names the branch that serves
+/// the member, never the group's first branch (the `int` sibling covers
+/// nothing of this receiver).
+#[test]
+fn a_member_keyed_table_entry_serves_its_own_member() {
+    let (ast, analyzed) = analyze_source("mixed_head_cover.ds", MIXED_HEAD_COVER_SOURCE);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "the mixed cover checks clean: {:?}",
+        analyzed.checked.diags
+    );
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&ast);
+    let site = &analyzed.checked.trait_calls[&spans[0]];
+    let table = site
+        .member_table
+        .as_ref()
+        .expect("the member-keyed cover records its table");
+    let members: Vec<String> = universe
+        .render(site.recv)
+        .split(" | ")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        members,
+        ["string", "list[string]"],
+        "the receiver's members"
+    );
+    let heads: Vec<String> = table
+        .iter()
+        .map(|id| universe.render(analyzed.decls.instances.head(*id).expect("a server head")))
+        .collect();
+    assert_eq!(table.len(), members.len(), "one row per receiver member");
+    assert_eq!(
+        heads[0], members[0],
+        "the concrete member's row is the head that serves it"
+    );
+    assert!(
+        heads[1].starts_with("list["),
+        "the generic sibling names the list member's row, never the `int` branch: {heads:?}"
+    );
+}
+
+const TWO_HEAD_ARGUMENT_SOURCE: &str = concat!(
+    "tag int\n",
+    "struct docj { n: int }\n",
+    "struct doct { s: int }\n",
+    "tag left\n",
+    "tag right\n",
+    "trait enc2[d] {\n",
+    "  fn encode(self, doc: d) -> d\n",
+    "}\n",
+    "impl enc2[docj] for left {\n",
+    "  fn encode(self, doc: docj) -> docj { docj { n: doc.n } }\n",
+    "}\n",
+    "impl enc2[doct] for right {\n",
+    "  fn encode(self, doc: doct) -> doct { doct { s: doc.s } }\n",
+    "}\n",
+);
+
+/// One static argument feeds whichever covering row serves the value at
+/// runtime, so the member-keyed cover checks it against every row's
+/// substituted parameter type: an `int` argument satisfies neither
+/// `docj` nor `doct`, and the refusal names the representative row's
+/// type.
+#[test]
+fn a_member_keyed_cover_refuses_an_argument_no_row_holds() {
+    let source = format!(
+        "{TWO_HEAD_ARGUMENT_SOURCE}fn calls(u: left | right) -> docj {{\n  u.encode(3)\n}}\n"
+    );
+    let (_ast, analyzed) = analyze_source("two_head_argument.ds", &source);
+    assert_eq!(
+        analyzed.checked.diags.len(),
+        1,
+        "one refusal: {:?}",
+        analyzed.checked.diags
+    );
+    let diag = &analyzed.checked.diags[0];
+    assert_eq!(diag.code.as_str(), "DS2001");
+    assert!(
+        diag.message.contains("`int`") && diag.message.contains("`docj`"),
+        "the refusal names the argument's and the row's types: {}",
+        diag.message
+    );
+}
+
+const SHARED_ARGUMENT_SOURCE: &str = concat!(
+    "tag int\n",
+    "struct docj { n: int }\n",
+    "tag left\n",
+    "tag right\n",
+    "trait enc2[d] {\n",
+    "  fn encode(self, doc: d) -> d\n",
+    "}\n",
+    "impl enc2[docj] for left {\n",
+    "  fn encode(self, doc: docj) -> docj { docj { n: doc.n } }\n",
+    "}\n",
+    "impl enc2[docj] for right {\n",
+    "  fn encode(self, doc: docj) -> docj { docj { n: doc.n } }\n",
+    "}\n",
+    "fn calls(u: left | right) -> docj {\n",
+    "  u.encode(docj { n: 3 })\n",
+    "}\n",
+);
+
+/// A value every covering row holds checks clean, and the cover records
+/// one parameter row per serving instance, the representative first: the
+/// lowering stages a single argument set and refuses a row whose words
+/// disagree, so it reads every row the site checked against.
+#[test]
+fn a_member_keyed_cover_records_every_row_it_checked() {
+    let (ast, analyzed) = analyze_source("shared_argument.ds", SHARED_ARGUMENT_SOURCE);
+    assert!(
+        analyzed.checked.diags.is_empty(),
+        "a value every row holds checks clean: {:?}",
+        analyzed.checked.diags
+    );
+    let universe = &analyzed.decls.universe;
+    let spans = call_spans(&ast);
+    let rows = analyzed
+        .checked
+        .member_call_param_rows
+        .get(&spans[0])
+        .expect("the cover records its rows");
+    assert_eq!(rows.len(), 2, "one row per serving instance");
+    let rendered: Vec<Vec<String>> = rows
+        .iter()
+        .map(|row| row.iter().map(|ty| universe.render(*ty)).collect())
+        .collect();
+    assert_eq!(
+        rendered,
+        vec![vec!["left".to_owned(), "docj".to_owned()], vec![
+            "right".to_owned(),
+            "docj".to_owned()
+        ],],
+        "each row carries its member's `Self` and its substituted parameter"
     );
 }

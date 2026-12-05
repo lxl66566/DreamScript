@@ -47,9 +47,10 @@ impl Bodies<'_> {
 
     /// One assignment whose place is a field/subscript chain (the
     /// assignment sugar): the root binding must be an
-    /// owned `var` — a const receiver refuses as the mut-window
-    /// spelling DS3006, the same gate a `mut` member call's receiver
-    /// passes — every field step descends one single-member struct, and
+    /// owned `var` — the root reads the same receiver-gate walk a
+    /// `mut` member call's argument does, so a cell-carrying, iterated,
+    /// nursery-outlived or const receiver refuses identically at either
+    /// spelling — every field step descends one single-member struct, and
     /// every index step resolves the ambient collection's element type
     /// while checking the probe expression against its parameter type.
     /// A plain store's value checks against the leaf type; a compound

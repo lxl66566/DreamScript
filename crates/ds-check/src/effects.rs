@@ -73,7 +73,7 @@
 //! assert_eq!(body.render(), "error | world");
 //! ```
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use ds_diag::{FileId, Span};
 use ds_parse::{
@@ -449,6 +449,34 @@ impl Effects {
         self.index.len()
     }
 }
+
+impl fmt::Debug for Effects {
+    // The tables are the product; the name map and the parked base tier
+    // are lookups over it, so the summary names the tables alone.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Effects")
+            .field("defs", &self.defs)
+            .field("expr_rows", &self.expr_rows.len())
+            // the lookups render as `..`: the summary names the tables,
+            // the struct states the rest
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Effects {
+    // The pass's whole observable product: the computed definitions (each
+    // row, name, kind, span, and capability set), the DefId index `of`
+    // reads, and the per-expression row table the spatial queries
+    // binary-search. The name map is a projection of the definitions
+    // (first-wins over the declaration-order list), so its answers move
+    // only when these do, and the parked base tier is process state,
+    // never part of the product.
+    fn eq(&self, other: &Self) -> bool {
+        self.defs == other.defs && self.index == other.index && self.expr_rows == other.expr_rows
+    }
+}
+
+impl Eq for Effects {}
 
 /// One fixpoint node: a package definition, a registered method, or a
 /// span-keyed anonymous node (trait-impl functions, which register as
@@ -1832,5 +1860,65 @@ mod tests {
             Some(EffectRow::of(Effect::Trap)),
             "the later serve answers its own growth name"
         );
+    }
+
+    /// The identity answers over the pass's whole product: two fresh
+    /// passes over one source compare equal — definitions, DefId index,
+    /// and expression rows alike — and the name surface rides with them
+    /// (a name's row is its definition's row).
+    #[test]
+    fn eq_answers_over_the_whole_product() {
+        let declared = DeclaredRows::new();
+        let caps = WorldCaps::new();
+        let mut files = Files::new();
+        let file = files.add_source("u.ds", "fn twice() -> int {\n  1 + 2\n}\n");
+        let ast = parse(&files, file).expect("the source parses");
+        let left = effects_of(std::slice::from_ref(&ast), &declared, &caps);
+        let right = effects_of(std::slice::from_ref(&ast), &declared, &caps);
+        assert_eq!(left, right);
+        assert_eq!(left.of_name("twice"), right.of_name("twice"));
+        assert!(
+            !left.expr_rows.is_empty(),
+            "the fixture carries expression rows the compare walks"
+        );
+    }
+
+    /// An expression row that moved while every definition stood is
+    /// another product: a renewal compare must refuse it, never serve the
+    /// stale spatial table to `expr_row` and its family.
+    #[test]
+    fn an_expression_row_move_moves_the_identity() {
+        let declared = DeclaredRows::new();
+        let caps = WorldCaps::new();
+        let mut files = Files::new();
+        let file = files.add_source("u.ds", "fn twice() -> int {\n  1 + 2\n}\n");
+        let ast = parse(&files, file).expect("the source parses");
+        let left = effects_of(std::slice::from_ref(&ast), &declared, &caps);
+        assert!(
+            !left.expr_rows.is_empty(),
+            "the fixture carries an expression row to move"
+        );
+        let mut moved = left.clone();
+        moved.expr_rows[0].1 = EffectRow::PURE;
+        assert_ne!(left, moved);
+    }
+
+    /// A definition row that moved (a name's own row among them) moves
+    /// the identity, and so does a `DefId` index move (`of` answers
+    /// differently with the definitions held).
+    #[test]
+    fn a_def_row_or_index_move_moves_the_identity() {
+        let declared = DeclaredRows::new();
+        let caps = WorldCaps::new();
+        let mut files = Files::new();
+        let file = files.add_source("u.ds", "fn twice() -> int {\n  1 + 2\n}\n");
+        let ast = parse(&files, file).expect("the source parses");
+        let left = effects_of(std::slice::from_ref(&ast), &declared, &caps);
+        let mut row_moved = left.clone();
+        row_moved.defs[0].row = EffectRow::of(Effect::World) | EffectRow::of(Effect::Error);
+        assert_ne!(left, row_moved);
+        let mut index_moved = left.clone();
+        index_moved.index[0] = None;
+        assert_ne!(left, index_moved);
     }
 }

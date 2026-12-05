@@ -311,6 +311,52 @@ fn a_reinitialized_var_in_a_loop_reexecutes_cleanly() {
 }
 
 #[test]
+fn an_outer_var_re_initialized_in_a_loop_reexecutes_cleanly() {
+    // The audit round's re-executed body runs whole: the store at the
+    // body's head re-initializes the binding for the consuming use that
+    // follows it, in the while loop and the for loop alike.
+    let (_, lin) = case(concat!(
+        "  var h = open_handle(p)\n",
+        "  var n = 0\n",
+        "  while n < 3 {\n",
+        "    h = open_handle(p)\n",
+        "    take_handle(h)\n",
+        "    n += 1\n",
+        "  }\n",
+        "  n\n",
+    ));
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    let source = format!(
+            "{PRELUDE}struct list[t]\nextern fn single (v: int) -> list[int]\nfn go(p: string) -> \
+             int          {{\nvar h = open_handle(p)\nvar n = 0\nfor x in single(3) {{\nh = \
+             open_handle(p)\ntake_handle(h)\nn          += x\n}}\nn\n}}\n"
+        );
+    let (_, lin) = check(&source);
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+}
+
+#[test]
+fn an_outer_var_re_initialized_in_a_loop_stays_dead_after_it() {
+    // The body may never run, so the merged post-loop state keeps the
+    // move the body's walk recorded, and the audit pass's own store
+    // writes are discarded with its snapshot.
+    let (_, lin) = case(concat!(
+        "  var h = open_handle(p)\n",
+        "  var n = 0\n",
+        "  while n < 3 {\n",
+        "    h = open_handle(p)\n",
+        "    take_handle(h)\n",
+        "    n += 1\n",
+        "  }\n",
+        "  take_handle(h)\n",
+        "  n\n",
+    ));
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3001");
+    assert_eq!(diag.message, "value `h` is no longer usable");
+}
+
+#[test]
 fn deinit_on_a_copyable_struct_is_ill_formed_and_twice_is_rejected() {
     let source = concat!(
         "pub tag int\n",
@@ -1838,6 +1884,9 @@ const DOORS: &str = concat!(
     "  fn set (mut self, move x: t) -> box[t] { self }\n",
     "}\n",
     "pub extern fn share_elem (e: elem) -> int\n",
+    "pub extern fn list_push[t] (xs: mut list[t], x: t) -> list[t]\n",
+    "pub extern fn map_set[k, v] (m: mut map[k, v], key: k, value: v) -> map[k, v]\n",
+    "pub extern fn arena_insert[t] (a: mut arena[t], x: t) -> int\n",
 );
 
 fn door_case(body: &str) -> (ds_check::Checked, ds_check::Linearity) {
@@ -2027,6 +2076,122 @@ fn a_borrowed_window_element_refuses_at_the_store_door() {
     let (_, lin) = check(&source);
     let diag = expect_one(&lin);
     assert_eq!(diag.code.as_str(), "DS3005");
+}
+
+// The free spellings of the same door members walk the same doors: the
+// extern's own name keys the free rows, the receiver feeds the first
+// argument exactly like the member route, so a second store of one
+// binding through `list_push`/`map_set`/`arena_insert` refuses the way
+// `xs.push` does, and the lowering's free staging spends the claim at
+// exactly the door the walk reports.
+
+#[test]
+fn a_stored_element_consumes_at_the_free_push_spelling() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  list_push(xs, r)\n",
+        "  list_push(xs, r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_stored_element_consumes_at_the_free_push_dot_spelling() {
+    // The dot-call reading the free fn keeps walks the free tier: the
+    // receiver feeds the first argument, the element door stays door 1.
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  xs.list_push(r)\n",
+        "  xs.list_push(r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_map_value_consumes_at_the_free_set_spelling() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var m: map[int, elem] = map { head: 0 }\n",
+        "  map_set(m, 1, r)\n",
+        "  map_set(m, 1, r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_map_key_consumes_at_the_free_set_spelling() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var m: map[elem, int] = map { head: 0 }\n",
+        "  map_set(m, r, 1)\n",
+        "  map_set(m, r, 1)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn an_arena_element_consumes_at_the_free_insert_spelling() {
+    expect_one_door_move(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var a: arena[elem] = arena { head: 0 }\n",
+        "  arena_insert(a, r)\n",
+        "  arena_insert(a, r)\n",
+        "  0\n",
+    ));
+}
+
+#[test]
+fn a_borrowed_window_element_refuses_at_the_free_store_door() {
+    // The window's value cannot feed the free spelling's door either:
+    // the consume sets the escape, so the same DS3005 rejects.
+    let source = format!(
+        "{DOORS}fn go(e: elem) -> int {{\n  var xs: list[elem] = list {{ head: 0 }}\n  \
+         list_push(xs, e)\n  0\n}}\n"
+    );
+    let (_, lin) = check(&source);
+    let diag = expect_one(&lin);
+    assert_eq!(diag.code.as_str(), "DS3005");
+}
+
+#[test]
+fn a_fresh_element_per_free_spelling_still_checks_clean() {
+    // The accept leg mirrors the member doors': every free door takes a
+    // genuinely fresh value, the one named element stores once and its
+    // claim spends at the door, and the value containers die at the
+    // body's scope end.
+    let (_, lin) = door_case(concat!(
+        "  const r = elem { id: 1 }\n",
+        "  var xs: list[elem] = list { head: 0 }\n",
+        "  list_push(xs, r)\n",
+        "  var m: map[int, elem] = map { head: 0 }\n",
+        "  map_set(m, 1, elem { id: 2 })\n",
+        "  var a: arena[elem] = arena { head: 0 }\n",
+        "  arena_insert(a, elem { id: 3 })\n",
+        "  0\n",
+    ));
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert_eq!(lin.moves.len(), 1, "{:#?}", lin.moves);
+    // the three value-container bindings die at the body's scope end;
+    // the named element's claim spent at the push, so it owes no drop
+    assert_eq!(lin.drops.len(), 3, "{:#?}", lin.drops);
+}
+
+#[test]
+fn a_shared_element_container_stays_a_share_at_the_free_door() {
+    // A `list[elem]` element argument claims nothing of its own (the
+    // shared-word container borrows its object), so the free door keeps
+    // it a borrowing share and one binding stores twice.
+    let (_, lin) = door_case(concat!(
+        "  const inner: list[elem] = list { head: 0 }\n",
+        "  var outer: list[list[elem]] = list { head: 0 }\n",
+        "  list_push(outer, inner)\n",
+        "  list_push(outer, inner)\n",
+        "  0\n",
+    ));
+    assert!(lin.diags.is_empty(), "{:#?}", lin.diags);
+    assert!(lin.moves.is_empty(), "{:#?}", lin.moves);
 }
 
 // ---- the solved heads and the embedded claims -----------------------------------

@@ -544,7 +544,9 @@ impl Bodies<'_> {
                         continue;
                     }
                     match self.instance_resolution(trait_id, ty) {
-                        Resolution::Unique(_) | Resolution::Covered(_) => {
+                        Resolution::Unique(_)
+                        | Resolution::Covered(_)
+                        | Resolution::CoveredMembers(_) => {
                             survivors.push(candidate);
                         },
                         Resolution::Ambiguous(candidates) => {

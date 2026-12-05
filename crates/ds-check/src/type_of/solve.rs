@@ -538,9 +538,9 @@ impl Bodies<'_> {
                 continue; // a cascading argument error's empty type
             }
             let served = if self.trait_satisfied(trait_id, target, span) {
-                self.instance_resolution(trait_id, target).solved()
+                self.instance_resolution(trait_id, target).answer()
             } else {
-                None
+                BoundAnswer::Frame
             };
             out.push((var, trait_id, served));
         }
@@ -574,7 +574,7 @@ impl Bodies<'_> {
             return true;
         }
         match self.instance_resolution(trait_id, ty) {
-            Resolution::Unique(_) | Resolution::Covered(_) => true,
+            Resolution::Unique(_) | Resolution::Covered(_) | Resolution::CoveredMembers(_) => true,
             Resolution::Ambiguous(candidates) => {
                 *open = Some(candidates);
                 true

@@ -60,12 +60,10 @@ impl Bodies<'_> {
                 // would surface the leaked type alone.
                 let leaks_failure = !val.poisoned
                     && self.decls.universe.members(ok).iter().any(|&m| {
-                        self.decls.universe.atom_decl(m).is_ok_and(|d| {
-                            matches!(
-                                d.name.as_str(),
-                                "io_err" | "net_err" | "parse_err" | "utf8_err"
-                            )
-                        })
+                        self.decls
+                            .universe
+                            .atom_decl(m)
+                            .is_ok_and(|d| FAILURE_TAXONOMY.contains(&d.name.as_str()))
                     });
                 if leaks_failure {
                     self.error(

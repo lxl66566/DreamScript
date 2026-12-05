@@ -497,6 +497,89 @@ fn a_union_holding_an_application_closes_case_wise() {
     );
 }
 
+/// A struct pattern over an applied case's payload reads the
+/// application-minted atom's own solved signature — the same atom the
+/// call form and the member arms resolve — not the def-keyed shape:
+/// puns and plain bindings carry the solved slot types, an unknown
+/// field rejects naming the payload's own shape, and both arms close
+/// the match.
+#[test]
+fn an_applied_case_payload_takes_a_struct_pattern() {
+    // the pun binding carries the solved slot types
+    clean(concat!(
+        "tag int\n",
+        "tag string\n",
+        "enum marked[t] { value { at: t, label: string }, idle }\n",
+        "fn g(m: marked[int]) -> int {\n",
+        "  match m {\n",
+        "    value { at, label } => at,\n",
+        "    idle => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // a field sub-pattern binds its own binder against the slot
+    clean(concat!(
+        "tag int\n",
+        "enum slot[t] { filled { v: t }, empty }\n",
+        "fn g(s: slot[int]) -> int {\n",
+        "  match s {\n",
+        "    filled { v: n } => n + 1,\n",
+        "    empty => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    // an unknown field names the payload's own shape
+    let found = codes(concat!(
+        "tag int\n",
+        "tag string\n",
+        "enum marked[t] { value { at: t, label: string }, idle }\n",
+        "fn g(m: marked[int]) -> int {\n",
+        "  match m {\n",
+        "    value { at, labl } => at,\n",
+        "    idle => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|(code, msg)| *code == "DS2001" && msg.contains("`value` has no field `labl`")),
+        "{found:?}"
+    );
+    // the struct arm covers the minted atom, so the shared unit case
+    // alone leaves the whole application the remainder's name
+    let found = codes(concat!(
+        "tag int\n",
+        "tag string\n",
+        "enum marked[t] { value { at: t, label: string }, idle }\n",
+        "fn g(m: marked[int]) -> int {\n",
+        "  match m {\n",
+        "    idle => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+    assert!(
+        found
+            .iter()
+            .any(|(code, msg)| *code == "DS2003" && msg.ends_with("missing: `marked[int]`")),
+        "{found:?}"
+    );
+    // the single-application union spelling keeps its existing faces:
+    // the call arm and the bare arm close as before
+    clean(concat!(
+        "tag int\n",
+        "tag other\n",
+        "enum slot[t] { filled { v: t }, empty }\n",
+        "fn f(x: slot[int] | other) -> int {\n",
+        "  match x {\n",
+        "    filled { v } => v,\n",
+        "    empty => 0,\n",
+        "    other => 0,\n",
+        "  }\n",
+        "}\n",
+    ));
+}
+
 /// `none` is the predeclared unit atom, so a payloaded case named
 /// `none` claims no atom of its own: the construction refuses at its own
 /// seam instead of typing the binding empty and surfacing the nonsense

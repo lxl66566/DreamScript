@@ -399,4 +399,129 @@ impl Bodies<'_> {
             poisoned: false,
         }
     }
+
+    /// Constructs one case of a user-declared generic enum's application
+    /// named by the bracket argument beside the case path
+    /// (`slot::filled[int](x)`): the case path carries no type-argument
+    /// segment, so the bracket argument is the head's application. The
+    /// position's union picks nothing here; the bracket argument does.
+    /// `None` leaves the spelling its ordinary index reading, so a case
+    /// of no generic enum head and a position naming no application of
+    /// the head keep their refusals.
+    pub(super) fn applied_case_bracket_call(
+        &mut self,
+        recv: &Expr,
+        index: &Expr,
+        args: &[ds_parse::CallArg],
+        trailing: Option<&Expr>,
+        span: Span,
+        expected: Option<Ty>,
+    ) -> Option<Val> {
+        let Expr::Path { path, .. } = recv else {
+            return None;
+        };
+        let [head, tail] = path.segments.as_slice() else {
+            return None;
+        };
+        let enum_def = self.type_def_of(&head.name)?;
+        let shape = self.decls.enums.get(&enum_def)?;
+        // one bracket operand spells one type argument
+        if shape.params.len() != 1 {
+            return None;
+        }
+        let enum_file = self.package.def(enum_def).span.file;
+        let case_name = shape
+            .cases
+            .iter()
+            .find(|(name, ..)| name == &tail.name)
+            .map(|(name, ..)| name.clone())?;
+        let case_def = self
+            .package
+            .lookup_case_in(enum_file, &case_name)
+            .or_else(|| self.decls.foreign_type(&case_name))?;
+        let head_atom = self.decls.atoms.get(&enum_def).copied()?;
+        // the case path is only the spelling of a construction here
+        // when the position already names the head
+        let expected = expected.filter(|ty| !self.decls.universe.is_empty(*ty))?;
+        if decls::applications_of_head(self.decls, expected, head_atom).is_empty() {
+            return None;
+        }
+        let walk_args = |this: &mut Self| {
+            for arg in args {
+                this.expr(&arg.value, None);
+            }
+            if let Some(tail) = trailing {
+                this.expr(tail, None);
+            }
+        };
+        if trailing.is_some() {
+            self.error(
+                ErrorCode::ArityMismatch,
+                format!("enum case `{case_name}` takes no trailing block"),
+                span,
+                "trailing block on a case construction",
+            );
+            walk_args(self);
+            return Some(self.empty_val());
+        }
+        let arg_ty = Self::ctor_type_arg(index)?;
+        let Some(elem) = self.solve_here(&arg_ty) else {
+            if !self.take_solve_reported() {
+                self.error(
+                    ErrorCode::TypeMismatch,
+                    format!(
+                        "the type argument `{}` does not solve against the package declarations; \
+                         {DECLARED_TYPE_ACTION}",
+                        decls::render_type(&arg_ty)
+                    ),
+                    self.solve_span.unwrap_or_else(|| arg_ty.span()),
+                    "unsolvable type argument",
+                );
+            }
+            self.solve_reported = true;
+            walk_args(self);
+            return Some(self.empty_val());
+        };
+        let Ok(app) = self.decls.universe.apply_atom(head_atom, &[elem]) else {
+            return None;
+        };
+        let Some(cases) = decls::applied_enum_cases(self.package, self.decls, app) else {
+            self.error(
+                ErrorCode::InferenceFailed,
+                format!(
+                    "the case's payload never solved under the application's arguments; \
+                     `{case_name}` carries no constructed form here"
+                ),
+                tail.span,
+                "unsolved case payload",
+            );
+            walk_args(self);
+            return Some(self.empty_val());
+        };
+        let case_record = cases.iter().find(|case| case.def == case_def)?;
+        let Some(slots) = &case_record.slots else {
+            self.error(
+                ErrorCode::InferenceFailed,
+                format!("`{case_name}` is a bare case; it constructs by name"),
+                tail.span,
+                "unit case called as a function",
+            );
+            walk_args(self);
+            return Some(self.empty_val());
+        };
+        let slots: Vec<(Option<String>, SlotTy<'_>)> = slots
+            .iter()
+            .map(|slot| (slot.name.clone(), SlotTy::Solved(slot.ty)))
+            .collect();
+        self.match_args_to_slots(&case_name, &slots, args, span);
+        Some(Val {
+            ty: self
+                .decls
+                .universe
+                .atom_ty(app)
+                .unwrap_or_else(|_| self.empty()),
+            diverges: false,
+            poisoned: false,
+        })
+    }
 }

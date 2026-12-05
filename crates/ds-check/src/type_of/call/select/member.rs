@@ -62,10 +62,13 @@ impl Bodies<'_> {
     /// same mut-window exclusivity gate as a free call's fed argument.
     /// The dot-call's selected resolution arrives from
     /// selection (the pair solved once there); the other call spellings
-    /// pass `None` and solve here. An `open` row set arrives from a gate
-    /// that deferred an ambiguous receiver head: the arguments walk
-    /// once, their types pick the serving face, and the call proceeds
-    /// exactly as the refined face's own dispatch.
+    /// pass `None` and solve here. A member-keyed cover's argument
+    /// contract is the intersection over its covering rows: one static
+    /// argument feeds whichever member the value carries at runtime, so
+    /// it checks against every row's substituted parameter type. An `open`
+    /// row set arrives from a gate that deferred an ambiguous receiver
+    /// head: the arguments walk once, their types pick the serving face,
+    /// and the call proceeds exactly as the refined face's own dispatch.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::type_of) fn member_call(
         &mut self,
@@ -80,31 +83,76 @@ impl Bodies<'_> {
         open: Option<&[InstanceId]>,
     ) -> Val {
         let self_ty = self.self_binding(method, recv_ty, resolution);
+        let mut primary_self = self_ty;
         let mut vars = FxHashMap::from_iter([("Self".to_owned(), self_ty)]);
         let owner_trait = match &self.package.method(method).owner {
             MethodOwner::Trait(def) => Some((*def, self.decls.traits.get(def).copied())),
             MethodOwner::Inherent(_) => None,
         };
+        // A member-keyed cover answers one instance per receiver member and
+        // [`Resolution::solved`] names none of them: the trait's generics
+        // bind per covering row, and one static argument feeds whichever
+        // member the value carries at runtime, so every row keeps its own
+        // substitution and its own `Self`.
+        let mut rows: Vec<(FxHashMap<String, Ty>, Ty)> = Vec::new();
         if let Some((def, Some(trait_id))) = owner_trait {
-            match match resolution {
-                Some(resolution) => Resolution::solved(resolution),
-                None => self.instance_resolution(trait_id, recv_ty).solved(),
-            } {
-                Some(instance) => {
+            let resolved;
+            let resolution = if let Some(resolution) = resolution {
+                resolution
+            } else {
+                resolved = self.instance_resolution(trait_id, recv_ty);
+                &resolved
+            };
+            if let Some(table) = resolution.member_table() {
+                let members = self.decls.universe.members(recv_ty).to_vec();
+                // The table stays index-aligned with the receiver's member
+                // order: one row per member, the runtime dispatch's key. A
+                // divergence is this checker's own bug, so the site refuses
+                // instead of typing a row against the whole receiver.
+                if table.len() != members.len() {
+                    self.error(
+                        ErrorCode::InternalCheckError,
+                        format!(
+                            "internal checker error: the member-keyed cover carries {} rows over \
+                             a receiver with {} members; report this compile as a bug",
+                            table.len(),
+                            members.len(),
+                        ),
+                        span,
+                        "misaligned member table",
+                    );
+                    return Val {
+                        ty: self.empty(),
+                        diverges: false,
+                        poisoned: false,
+                    };
+                }
+                for (index, &instance) in table.iter().enumerate() {
+                    // the row's member body was checked over its own head,
+                    // so its `Self` is the member this row serves
+                    let row_self = self.decls.universe.set_ty(&[members[index]]);
+                    let mut row = FxHashMap::from_iter([("Self".to_owned(), row_self)]);
                     for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
-                        vars.insert(name, ty);
+                        row.insert(name, ty);
                     }
-                },
+                    if index == 0 {
+                        vars = row;
+                        primary_self = row_self;
+                    } else {
+                        rows.push((row, row_self));
+                    }
+                }
+            } else if let Some(instance) = resolution.solved() {
+                for (name, ty) in self.trait_generic_bindings(def, instance, recv_ty) {
+                    vars.insert(name, ty);
+                }
+            } else if let Some(bound) = self.covering_assumption(trait_id, recv_ty) {
                 // A generic impl body's dispatch over its own bound
                 // variable: no instance serves the variable, so the bound's
                 // trait application stages the trait's generics.
-                None => {
-                    if let Some(bound) = self.covering_assumption(trait_id, recv_ty) {
-                        for (name, ty) in self.bound_generic_bindings(def, &bound.args) {
-                            vars.insert(name, ty);
-                        }
-                    }
-                },
+                for (name, ty) in self.bound_generic_bindings(def, &bound.args) {
+                    vars.insert(name, ty);
+                }
             }
         }
         // A generic inherent impl's head pattern binds its variables at
@@ -140,13 +188,14 @@ impl Bodies<'_> {
         // `self` un-annotated, and every other un-annotated parameter
         // keeps its written spelling to the ordinary solver below.
         let skip = usize::from(sig.params.first().is_some_and(|p| p.name == "self"));
-        let mut param_tys = Vec::with_capacity(sig.params.len());
-        for (index, param) in sig.params.iter().enumerate() {
-            param_tys.push(match param.ty.as_ref() {
-                Some(t) => self.solve_here(t),
-                None if index < skip => Some(self_ty),
-                None => None,
-            });
+        let mut param_tys = self.member_param_tys(sig, skip, primary_self);
+        // The covering rows' parameter types, each under its own
+        // substitution: the argument walk intersects them.
+        let mut row_param_tys: Vec<Vec<Option<Ty>>> = Vec::with_capacity(rows.len());
+        for (bindings, row_self) in rows {
+            self.type_vars.push(bindings);
+            row_param_tys.push(self.member_param_tys(sig, skip, row_self));
+            self.type_vars.pop();
         }
         // The site's solved parameter types, for the call-site staging
         // a dispatch through a body no planned def names reads (a linked
@@ -155,6 +204,24 @@ impl Bodies<'_> {
         // side's own fallback.
         if param_tys.iter().all(Option::is_some) {
             self.record_member_params(span, param_tys.iter().filter_map(|ty| *ty).collect());
+        }
+        // The member-keyed cover's per-row rows, the representative row
+        // first: the lowering stages one argument set for whichever row
+        // serves the value at runtime, so it reads every row's parameter
+        // types and refuses a staged-layout disagreement.
+        if param_tys
+            .iter()
+            .chain(row_param_tys.iter().flatten())
+            .all(Option::is_some)
+        {
+            let mut per_row = Vec::with_capacity(row_param_tys.len() + 1);
+            per_row.push(param_tys.iter().filter_map(|ty| *ty).collect());
+            for row in &row_param_tys {
+                per_row.push(row.iter().filter_map(|ty| *ty).collect());
+            }
+            if per_row.len() > 1 {
+                self.record_member_param_rows(span, per_row);
+            }
         }
         // The bounded channel's payload crosses to the receiving fiber:
         // a reference would name a foreign store's arena object there.
@@ -209,14 +276,7 @@ impl Bodies<'_> {
                         vars.insert(name, ty);
                     }
                     self.type_vars.push(vars);
-                    param_tys = Vec::with_capacity(sig.params.len());
-                    for (index, param) in sig.params.iter().enumerate() {
-                        param_tys.push(match param.ty.as_ref() {
-                            Some(t) => self.solve_here(t),
-                            None if index < skip => Some(self_ty),
-                            None => None,
-                        });
-                    }
+                    param_tys = self.member_param_tys(sig, skip, self_ty);
                     if param_tys.iter().all(Option::is_some) {
                         self.record_member_params(
                             span,
@@ -273,7 +333,14 @@ impl Bodies<'_> {
             }
         } else if let Some(slots) = self.arg_slots(None, skip, args, trailing, &sig.params, span) {
             self.check_mut_window_args(&slots[skip..], &sig.params[skip..]);
-            self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
+            let walked = self.check_slots(&slots[skip..], &sig.params[skip..], &param_tys[skip..]);
+            self.check_row_arguments(
+                &slots[skip..],
+                skip,
+                &param_tys[skip..],
+                &row_param_tys,
+                &walked,
+            );
         }
         let ret = sig
             .ret
@@ -291,6 +358,58 @@ impl Bodies<'_> {
             ty: ret,
             diverges: self.decls.universe.is_empty(ret),
             poisoned: false,
+        }
+    }
+
+    /// One substitution's solved parameter types at a member call site:
+    /// the written types solved under the active `type_vars`, the
+    /// receiver slot typed by that substitution's own `Self`.
+    fn member_param_tys(&mut self, sig: &FnSig, skip: usize, self_ty: Ty) -> Vec<Option<Ty>> {
+        sig.params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| match param.ty.as_ref() {
+                Some(ty) => self.solve_here(ty),
+                None if index < skip => Some(self_ty),
+                None => None,
+            })
+            .collect()
+    }
+
+    /// The argument contract of a member-keyed cover: one static argument
+    /// feeds whichever member the value carries at runtime, so it must
+    /// satisfy every covering row's substituted parameter type — a row's
+    /// answer the representative row already refused stays silent, and
+    /// the rows naming the same type check it once.
+    fn check_row_arguments(
+        &mut self,
+        slots: &[Option<&Expr>],
+        skip: usize,
+        param_tys: &[Option<Ty>],
+        rows: &[Vec<Option<Ty>>],
+        walked: &[Option<Val>],
+    ) {
+        for (index, (slot, val)) in slots.iter().zip(walked.iter()).enumerate() {
+            let (Some(arg), Some(val)) = (slot, val) else {
+                continue;
+            };
+            let primary = param_tys.get(index).copied().flatten();
+            if let Some(primary) = primary
+                && !self.decls.universe.contains(primary, val.ty)
+            {
+                continue;
+            }
+            let mut checked: Vec<Ty> = primary.into_iter().collect();
+            for row in rows {
+                let Some(expected) = row.get(index + skip).copied().flatten() else {
+                    continue;
+                };
+                if checked.contains(&expected) {
+                    continue;
+                }
+                checked.push(expected);
+                self.expect_contains(*val, expected, arg.span(), "argument");
+            }
         }
     }
 

@@ -61,7 +61,7 @@ use crate::{
     error::Error,
     extraction::Extraction,
     instance::{Condition, InstanceId},
-    instance_solve::{Assumption, Resolution},
+    instance_solve::{Assumption, BoundAnswer, Resolution},
     resolve::{DefId, DefKind, DotRes, MethodId, MethodOwner, Package, Res, Resolutions, nearest},
     universe::Ty,
 };
@@ -168,9 +168,9 @@ enum HoleShow {
 
 /// The per-call-site runtime-evidence record of an inherent call
 /// entering a generic impl's body: one entry per declared bound — the
-/// bound's variable atom, its trait, and the unique instance serving the
-/// substituted type at the site (`None` when none serves it uniquely).
-pub type InherentCallBounds = Vec<(TypeId, TraitId, Option<InstanceId>)>;
+/// bound's variable atom, its trait, and the instance answer serving the
+/// substituted type at the site.
+pub type InherentCallBounds = Vec<(TypeId, TraitId, BoundAnswer)>;
 
 /// Every interpolation hole that staged an implicit `show` dispatch,
 /// keyed by the hole's own span: the dispatched member (the solved trait
@@ -188,12 +188,10 @@ pub const STR_CONVERSION: (&str, usize, usize) = ("str", 1, 1);
 /// The per-call-site runtime-evidence record of a call into a free
 /// generic fn's body: one entry per trait-bound generic parameter whose
 /// substitution solved — the parameter's minted variable atom, its
-/// trait, the unique instance serving the solved type at the site
-/// (`None` when none serves it uniquely: the runtime-resolved form whose
-/// words read the calling frame's own evidence slots), and the solved
-/// type itself (the follow chain's substitution start and the runtime
-/// form's receiver fact).
-pub type GenericCallBounds = Vec<(TypeId, TraitId, Option<InstanceId>, Ty)>;
+/// trait, the instance answer serving the solved type at the site, and
+/// the solved type itself (the follow chain's substitution start and the
+/// runtime form's receiver fact).
+pub type GenericCallBounds = Vec<(TypeId, TraitId, BoundAnswer, Ty)>;
 
 /// One step of a place-store chain (the assignment sugar): a field
 /// projection or an index over the ambient
@@ -285,6 +283,9 @@ pub struct CopyRecords {
     pub place_store: Option<PlaceStore>,
     /// The solved parameter types of a member call inside the copy.
     pub member_params: Option<Vec<Ty>>,
+    /// The covering rows' solved parameter types of a member-keyed
+    /// cover inside the copy, the representative row first.
+    pub member_param_rows: Option<Vec<Vec<Ty>>>,
     /// The solved clause types of a clause-carrying member call inside
     /// the copy.
     pub member_clause: Option<Vec<Ty>>,
@@ -505,6 +506,12 @@ pub struct Checked {
     /// re-span, the width guard) reads this record where a dispatch
     /// reaches a body no planned def names.
     pub member_call_params: FxHashMap<Span, Vec<Ty>>,
+    /// The covering rows' solved parameter types of every member-keyed
+    /// cover site, keyed by the call's own span, the representative row
+    /// first: one static argument feeds whichever member the value
+    /// carries at runtime, so the lowerer's staging reads every row and
+    /// refuses a staged-layout disagreement.
+    pub member_call_param_rows: FxHashMap<Span, Vec<Vec<Ty>>>,
     /// The solved clause types of every member call whose callee
     /// declares its own generic clause, keyed by the call's own span in
     /// the clause's declaration order: the site's instantiation the
@@ -579,20 +586,28 @@ pub struct TraitCall {
     pub method: MethodId,
     /// The trait the member belongs to.
     pub trait_id: TraitId,
-    /// The unique containing instance for the receiver's type.
+    /// The unique containing instance for the receiver's type; the
+    /// member-keyed cover's first table row, which names no one body.
     pub instance: InstanceId,
     /// The declaring impl item's span, when the package recorded one; the
-    /// impl's bodies live in that item.
+    /// impl's bodies live in that item. Empty for a member-keyed cover,
+    /// whose members dispatch through their own impl items.
     pub impl_site: Option<Span>,
     /// The receiver's solved type at the call site.
     pub recv: Ty,
     /// The runtime evidence a call into a generic impl's body needs:
     /// one entry per declared bound of the solved instance — the bound's
-    /// trait, the type variable it constrains, and the unique instance
-    /// serving the substituted type at this call site (`None` when none
-    /// serves it uniquely). Empty for monomorphic instances, whose
-    /// bodies need no evidence.
-    pub bounds: Vec<(TypeId, TraitId, Option<InstanceId>)>,
+    /// trait, the type variable it constrains, and the instance answer
+    /// serving the substituted type at this call site. Empty for
+    /// monomorphic instances, whose bodies need no evidence.
+    pub bounds: Vec<(TypeId, TraitId, BoundAnswer)>,
+    /// The member-keyed cover of a union receiver: one serving instance
+    /// per receiver member, in the receiver's member order. No one impl
+    /// item serves the union, so the call dispatches on the value's live
+    /// tag at runtime. `None` for every one-instance form. Only the
+    /// checking compile's own walk answers it: a decoded bundle carries
+    /// no table, so a linked body's cover keeps the lowering refusal.
+    pub member_table: Option<Vec<InstanceId>>,
 }
 
 mod impl_sig;
@@ -919,6 +934,7 @@ where
     let mut field_calls = FxHashSet::default();
     let mut method_selections: FxHashMap<Span, MethodId> = FxHashMap::default();
     let mut member_call_params: FxHashMap<Span, Vec<Ty>> = FxHashMap::default();
+    let mut member_call_param_rows: FxHashMap<Span, Vec<Vec<Ty>>> = FxHashMap::default();
     let mut member_call_clauses: FxHashMap<Span, Vec<Ty>> = FxHashMap::default();
     let mut call_params: FxHashMap<Span, Vec<Ty>> = FxHashMap::default();
     let mut place_stores: FxHashMap<Span, PlaceStore> = FxHashMap::default();
@@ -971,6 +987,7 @@ where
             instance: None,
             method_selections: &mut method_selections,
             member_call_params: &mut member_call_params,
+            member_call_param_rows: &mut member_call_param_rows,
             member_call_clauses: &mut member_call_clauses,
             call_params: &mut call_params,
             place_stores: &mut place_stores,
@@ -1048,6 +1065,7 @@ where
             instance: None,
             method_selections: &mut method_selections,
             member_call_params: &mut member_call_params,
+            member_call_param_rows: &mut member_call_param_rows,
             member_call_clauses: &mut member_call_clauses,
             call_params: &mut call_params,
             place_stores: &mut place_stores,
@@ -1179,6 +1197,7 @@ where
         comptime_nested_loops: instance_tables.nested_loops,
         method_selections,
         member_call_params,
+        member_call_param_rows,
         member_call_clauses,
         call_params,
         place_stores,
@@ -1205,6 +1224,14 @@ struct InstanceTables {
 /// the lowering's own per-body instance bound: a self-entering recursion
 /// over a growing shape refuses typed instead of expanding without end.
 const MAX_INSTANCE_EXPANSIONS: usize = 256;
+
+/// The ambient failure taxonomy's four tag names, one shared row: every
+/// reader resolves the names through the type namespace
+/// (`Package::lookup_type`), so a script's own shadowing of a name reads
+/// exactly as a written annotation would, and the taxonomy's membership
+/// has one spelling.
+pub(in crate::type_of) const FAILURE_TAXONOMY: [&str; 4] =
+    ["io_err", "net_err", "parse_err", "utf8_err"];
 
 /// Whether `ty` names no minted type variable anywhere in its shape: a
 /// solved argument the expansion worklist can walk.
@@ -1572,6 +1599,7 @@ fn expand_comptime_instances(
         let mut scratch_directed_tags = FxHashMap::default();
         let mut scratch_handler = FxHashMap::default();
         let mut scratch_member_params = FxHashMap::default();
+        let mut scratch_member_param_rows: FxHashMap<Span, Vec<Vec<Ty>>> = FxHashMap::default();
         let mut scratch_member_clauses: FxHashMap<Span, Vec<Ty>> = FxHashMap::default();
         let mut scratch_method_selections = FxHashMap::default();
         let mut scratch_place_stores = FxHashMap::default();
@@ -1622,6 +1650,7 @@ fn expand_comptime_instances(
             member_lambdas: FxHashMap::default(),
             method_selections: &mut scratch_method_selections,
             member_call_params: &mut scratch_member_params,
+            member_call_param_rows: &mut scratch_member_param_rows,
             member_call_clauses: &mut scratch_member_clauses,
             call_params: &mut scratch_call_params,
             place_stores: &mut scratch_place_stores,
@@ -1897,6 +1926,7 @@ struct Bodies<'a> {
     field_calls: &'a mut FxHashSet<Span>,
     method_selections: &'a mut FxHashMap<Span, MethodId>,
     member_call_params: &'a mut FxHashMap<Span, Vec<Ty>>,
+    member_call_param_rows: &'a mut FxHashMap<Span, Vec<Vec<Ty>>>,
     member_call_clauses: &'a mut FxHashMap<Span, Vec<Ty>>,
     call_params: &'a mut FxHashMap<Span, Vec<Ty>>,
     place_stores: &'a mut FxHashMap<Span, PlaceStore>,

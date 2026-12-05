@@ -317,14 +317,14 @@ fn a_call_site_records_the_serving_instances_per_declared_bound() {
             panic!("one bound entry per call site: {bounds:?}");
         };
         assert_eq!(*trait_id, shows, "the bound names the shows trait");
-        let &instance = served
-            .as_ref()
-            .expect("a unique instance serves the element");
+        let ds_check::instance_solve::BoundAnswer::One(instance) = served else {
+            panic!("a unique instance serves the element: {served:?}");
+        };
         served_heads.push(
             analyzed
                 .decls
                 .instances
-                .head(instance)
+                .head(*instance)
                 .map(|ty| analyzed.decls.universe.render(ty))
                 .expect("the serving instance has a head"),
         );
@@ -422,7 +422,7 @@ fn an_inherent_call_inside_a_generic_body_records_none() {
         panic!("one bound entry: {bounds:?}");
     };
     assert!(
-        served.is_none(),
+        matches!(served, ds_check::instance_solve::BoundAnswer::Frame),
         "no instance serves the caller's own variable: {bounds:?}"
     );
 }

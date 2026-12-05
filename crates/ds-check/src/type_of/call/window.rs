@@ -90,7 +90,9 @@ impl Bodies<'_> {
                 continue;
             }
             match self.mut_arg_reach(arg) {
-                MutArg::Place(root, res) => self.mut_window_gates(root, &res),
+                MutArg::Place(root, res) => {
+                    self.mut_window_gates(root, &res);
+                },
                 MutArg::Reference(at) => {
                     self.refuse_reference_write(at, "`mut` window through a reference");
                 },
@@ -189,15 +191,18 @@ impl Bodies<'_> {
         }
     }
 
-    /// The receiver gates, keyed on the argument's root: a `mut` window
-    /// over a shared cell refuses outright (no window ever hands out
-    /// over the shared-handle domain — the single-fiber domain, not a
-    /// count, makes each named member call exclusive, and `set` is the
-    /// only write), then the enclosing for-in's iterated binding
-    /// (DS3007), then a binding outliving the enclosing nursery block
-    /// inside a spawned body (DS3008), then the const receiver itself
-    /// (DS3006).
-    fn mut_window_gates(&mut self, root: &Ident, res: &Res) {
+    /// The one receiver-gate walk both `mut` window spellings read: the
+    /// member call's argument (this module) and the assignment place
+    /// store's root (the place gate imports it), so a receiver refuses
+    /// identically at either spelling. Keyed on the argument's root: a
+    /// `mut` window over a shared cell refuses outright (no window ever
+    /// hands out over the shared-handle domain — the single-fiber
+    /// domain, not a count, makes each named member call exclusive, and
+    /// `set` is the only write), then the enclosing for-in's iterated
+    /// binding (DS3007), then a binding outliving the enclosing nursery
+    /// block inside a spawned body (DS3008), then the const receiver
+    /// itself (DS3006). Returns whether the site refused.
+    pub(in crate::type_of) fn mut_window_gates(&mut self, root: &Ident, res: &Res) -> bool {
         let cell_ty = match res {
             Res::Local { bind } => self.locals.get(*bind).map(|b| b.ty),
             Res::Def(def) => Some(self.const_ty(*def, root.span).ty),
@@ -218,7 +223,7 @@ impl Bodies<'_> {
                 )
                 .with_primary(root.span, "`mut` window over a cell"),
             );
-            return;
+            return true;
         }
         // A `mut` window over an enclosing for-in's iterated binding
         // refuses: the loop's element count froze at entry, so
@@ -248,7 +253,7 @@ impl Bodies<'_> {
                 .with_primary(root.span, "mut window over the iterated binding")
                 .with_secondary(iter_at, "iterated here"),
             );
-            return;
+            return true;
         }
         // A `mut` window over a binding outliving the enclosing
         // nursery block refuses inside a spawned body: once a child
@@ -283,26 +288,26 @@ impl Bodies<'_> {
                 .with_primary(root.span, "mut window over an outlived binding")
                 .with_secondary(nursery_at, "the nursery block joins here"),
             );
-            return;
+            return true;
         }
         let (binder, mutable, ty) = match res {
             Res::Local { bind } => {
                 let Some(binding) = self.locals.get(*bind) else {
-                    return;
+                    return false;
                 };
                 (*bind, binding.mutable, binding.ty)
             },
             Res::Def(def) => {
                 let def_info = self.package.def(*def);
                 if def_info.kind != DefKind::Const {
-                    return;
+                    return false;
                 }
                 let Some(ty) = self.def_types.get(def).copied() else {
-                    return;
+                    return false;
                 };
                 (def_info.span, false, ty)
             },
-            _ => return,
+            _ => return false,
         };
         // An empty type is an inference failure the walk already
         // reported; a non-copyable receiver keeps its linearity proof.
@@ -310,7 +315,7 @@ impl Bodies<'_> {
             || self.decls.universe.is_empty(ty)
             || !crate::linearity::ty_copyable(self.decls, ty, &self.linear_vars)
         {
-            return;
+            return false;
         }
         self.diags.push(
             Diagnostic::error(
@@ -323,5 +328,6 @@ impl Bodies<'_> {
             .with_secondary(binder, "bound here")
             .with_primary(root.span, "const receiver"),
         );
+        true
     }
 }

@@ -96,6 +96,10 @@ impl Bodies<'_> {
         record_fact!(self, span, member_call_params, member_params, params);
     }
 
+    pub(super) fn record_member_param_rows(&mut self, span: Span, rows: Vec<Vec<Ty>>) {
+        record_fact!(self, span, member_call_param_rows, member_param_rows, rows);
+    }
+
     pub(super) fn record_member_clause(&mut self, span: Span, solved: Vec<Ty>) {
         record_fact!(self, span, member_call_clauses, member_clause, solved);
     }

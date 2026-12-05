@@ -10,7 +10,9 @@ impl Bodies<'_> {
     /// head that unifies under provable bounds, or a covering
     /// group of sibling branches whose representative names the shared
     /// impl item — where the solved instance is the declared one and
-    /// the recorded receiver type carries the substitution. An inherent survivor records its
+    /// the recorded receiver type carries the substitution; a cover from
+    /// distinct heads records the per-member table its runtime dispatch
+    /// reads. An inherent survivor records its
     /// method id (the lowerer resolves the impl item through it, and no
     /// instance exists). A site satisfied only through an in-scope
     /// assumption with no resolving instance records nothing — its
@@ -73,6 +75,39 @@ impl Bodies<'_> {
                     impl_site: self.decls.instance_impls.get(&instance).copied(),
                     recv,
                     bounds,
+                    member_table: None,
+                });
+            },
+            Resolution::CoveredMembers(table) => {
+                // The member-keyed cover has no one impl item for a
+                // static call site to name: the per-member instances
+                // dispatch on the value's live tag at runtime, so the
+                // record carries the table the lowering bakes into a
+                // keyed evidence chain. A cover names one row per
+                // receiver member, so an empty table is a resolution no
+                // well-formed cover produces and refuses here instead of
+                // indexing a row that does not exist. The first row
+                // stands in the field every record fills; `impl_site`
+                // stays empty because no one impl item serves the union.
+                let Some(&instance) = table.first() else {
+                    self.error(
+                        ErrorCode::InternalCheckError,
+                        "internal checker error: a member-keyed cover carries no rows; report \
+                         this compile as a bug"
+                            .to_owned(),
+                        span,
+                        "empty member table",
+                    );
+                    return;
+                };
+                self.record_trait_call(span, TraitCall {
+                    method,
+                    trait_id,
+                    instance,
+                    impl_site: None,
+                    recv,
+                    bounds: Vec::new(),
+                    member_table: Some(table.clone()),
                 });
             },
             Resolution::Ambiguous(candidates) => {

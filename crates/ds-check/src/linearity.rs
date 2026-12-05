@@ -139,6 +139,32 @@ pub fn consuming_doors(target: &str, member: &str) -> Option<&'static [usize]> {
         .map(|&(_, _, doors)| doors)
 }
 
+/// The ambient door members' free spellings: the extern's own name and
+/// the parameter positions (the receiver at 0) whose staging spends the
+/// argument's deinit claim. The free spelling feeds the receiver as its
+/// first argument exactly like the member route does, so the positions
+/// are the member rows' verbatim, and every row names its member row's
+/// `{target}_{member}` spelling. The lowerer's free staging spends the
+/// same claims at the same native slots, so a free row added here lands
+/// beside a member row above and a spend there.
+pub const AMBIENT_CONSUMING_DOOR_FNS: &[(&str, &[usize])] = &[
+    ("list_push", &[1]),
+    ("list_set", &[2]),
+    ("list_insert", &[2]),
+    ("map_set", &[1, 2]),
+    ("arena_insert", &[1]),
+];
+
+/// The consuming door positions of one free spelling's own name:
+/// `None` names a fn the free door table carries no row for.
+#[must_use]
+pub fn consuming_door_fns(name: &str) -> Option<&'static [usize]> {
+    AMBIENT_CONSUMING_DOOR_FNS
+        .iter()
+        .find(|&&(row_name, _)| row_name == name)
+        .map(|&(_, doors)| doors)
+}
+
 /// The full static check of one package: bidirectional types then the
 /// affine pass. Callers wanting every diagnostic read both lists.
 pub fn check<T>(files: &ds_diag::Files, asts: &[T]) -> (Checked, Linearity)
@@ -529,6 +555,22 @@ mod tests {
     //! fires on the first read.
 
     use super::*;
+
+    /// The free door rows mirror the member rows: every free spelling is
+    /// its member row's `{target}_{member}` name and carries the same
+    /// positions (the receiver feeds the first argument on both tiers),
+    /// so a row added on one table without the other fails here.
+    #[test]
+    fn the_free_door_rows_mirror_the_member_rows() {
+        for &(name, doors) in AMBIENT_CONSUMING_DOOR_FNS {
+            let (target, member) = name
+                .split_once('_')
+                .unwrap_or_else(|| panic!("{name} spells no target_member pair"));
+            let member_doors = consuming_doors(target, member)
+                .unwrap_or_else(|| panic!("{target}.{member} names no member door row"));
+            assert_eq!(doors, member_doors, "{name} mirrors the member row's doors");
+        }
+    }
 
     #[test]
     fn an_uninitialized_read_reports_ds3002() {

@@ -221,9 +221,9 @@ impl Bodies<'_> {
                             continue;
                         }
                         let served = if self.trait_satisfied(trait_id, ty, span) {
-                            self.instance_resolution(trait_id, ty).solved()
+                            self.instance_resolution(trait_id, ty).answer()
                         } else {
-                            None
+                            BoundAnswer::Frame
                         };
                         call_bounds.push((var_atoms[index], trait_id, served, ty));
                     }
@@ -266,9 +266,9 @@ impl Bodies<'_> {
                         }
                         let satisfied = self.trait_satisfied(trait_id, ty, span);
                         let served = if satisfied {
-                            self.instance_resolution(trait_id, ty).solved()
+                            self.instance_resolution(trait_id, ty).answer()
                         } else {
-                            None
+                            BoundAnswer::Frame
                         };
                         call_bounds.push((*atom, trait_id, served, ty));
                     }

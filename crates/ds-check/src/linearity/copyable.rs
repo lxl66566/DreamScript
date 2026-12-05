@@ -95,7 +95,10 @@ fn atom_copyable(
 /// The ambient's shared-handle constructor: a `chan[t]` value is one `Ref`
 /// word naming an object every fiber shares, so its guards ride the payload
 /// behind that object and the word itself copies whatever `t` carries — the
-/// value containers (`list`, `map`, `box`, `arena`) keep the container rule.
+/// other containers keep the container rule (`list`, `map`, `box` plain
+/// values; `arena` a shared object for mutation whose copyability still
+/// follows the element, linear over a linear element because its own slots
+/// hold the payload's counts and claims).
 /// The declaration is the first holder of the label, which is the ambient's:
 /// the ambient composes first, and a later same-label struct declaration is
 /// the duplicate refusal rather than a second constructor.

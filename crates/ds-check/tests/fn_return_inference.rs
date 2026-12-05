@@ -287,12 +287,14 @@ fn a_member_clause_records_its_bound_answers() {
     };
     assert_eq!(*trait_id, shown, "the bound names the shown trait");
     assert_eq!(universe.render(*solved), "int", "the bound's solved type");
-    let &instance = served.as_ref().expect("a unique instance serves int");
+    let ds_check::instance_solve::BoundAnswer::One(instance) = served else {
+        panic!("a unique instance serves int: {served:?}");
+    };
     assert_eq!(
         analyzed
             .decls
             .instances
-            .head(instance)
+            .head(*instance)
             .map(|ty| universe.render(ty))
             .expect("the serving instance has a head"),
         "int",

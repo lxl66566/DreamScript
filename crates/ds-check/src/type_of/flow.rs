@@ -253,14 +253,23 @@ impl Bodies<'_> {
             };
         }
         let iter_val = self.expr(iter, None);
-        let single = {
-            let members = self.decls.universe.members(iter_val.ty);
-            members.first().filter(|_| members.len() == 1).copied()
+        let element_ty = if self.is_string_ty(iter_val.ty) {
+            // The string walk yields one `char` per code point: the
+            // scalar coordinate the whole face keeps.
+            self.decls
+                .universe
+                .atom_by_name("char")
+                .and_then(|atom| self.decls.universe.atom_ty(atom).ok())
+        } else {
+            let single = {
+                let members = self.decls.universe.members(iter_val.ty);
+                members.first().filter(|_| members.len() == 1).copied()
+            };
+            single.and_then(|single| {
+                let (_, args) = self.single_apply_of(single)?;
+                args.first().copied()
+            })
         };
-        let element_ty = single.and_then(|single| {
-            let (_, args) = self.single_apply_of(single)?;
-            args.first().copied()
-        });
         let Some(element_ty) = element_ty else {
             // A poisoned iterable already reported; the collection-shape
             // complaint on top of it would be a cascade.
@@ -268,9 +277,9 @@ impl Bodies<'_> {
                 self.error(
                     ErrorCode::InferenceFailed,
                     format!(
-                        "iteration needs one collection type, `{}` given; lists and ranges \
-                         iterate, a string walks its `char_at` positions, and a union refines \
-                         through `is` or a match before the loop",
+                        "iteration needs one collection type, `{}` given; lists, ranges, and \
+                         strings iterate, and a union refines through `is` or a match before the \
+                         loop",
                         self.decls.universe.render(iter_val.ty)
                     ),
                     span,

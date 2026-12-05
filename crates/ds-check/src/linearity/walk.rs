@@ -12,7 +12,9 @@
 //! consuming element doors (the collection store, the map row's key and
 //! value, the arena insert) consume too — an element door when the
 //! argument's own words carry the deinit claim, the staging spending
-//! the claim at exactly that door. Unresolvable callees (an indirect
+//! the claim at exactly that door. The door members' free spellings
+//! (`list_push(xs, r)`, the dot-call reading the free fn keeps) walk
+//! the same doors their member spellings do. Unresolvable callees (an indirect
 //! call through a fn-typed value) default to borrowing; the runtime
 //! `rc==1` uniqueness checks close that gap.
 //!
@@ -615,10 +617,17 @@ impl<'a> Lin<'a> {
     }
 
     /// Writes a delta's entries, so an enclosing region's rewind undoes
-    /// them too.
+    /// them too. The audit round writes raw instead: its writes belong
+    /// to the re-execution it models, never the undo log a rewind
+    /// replays, and the loop's snapshot discards them at the pass's
+    /// end.
     fn apply_delta(&mut self, delta: &Delta) {
         for (place, state) in delta {
-            self.set_state(*place, *state);
+            if self.audit {
+                self.state.insert(*place, *state);
+            } else {
+                self.set_state(*place, *state);
+            }
         }
     }
 
@@ -1086,7 +1095,14 @@ impl<'a> Lin<'a> {
                     at: *span,
                 });
             }
-            self.set_state(place, State::Live);
+            // The audit round's body runs whole, so its store
+            // re-initializes for the uses that follow it; the loop's
+            // snapshot discards the write at the pass's end.
+            if self.audit {
+                self.state.insert(place, State::Live);
+            } else {
+                self.set_state(place, State::Live);
+            }
         } else {
             // Compound assignment reads the current value, then mutates it.
             self.read(place, left.span(), false);
@@ -1316,10 +1332,16 @@ impl<'a> Lin<'a> {
         // against the same state, and the re-walk compounded per nesting
         // level (exponential in loop depth).
         if !self.audit {
+            // The round models the store writes the re-executed body
+            // makes (its re-initializations before the uses that follow
+            // them), so the entry state snapshots around it: the pass's
+            // writes never leak into the merged post-loop state.
+            let entry = self.state.clone();
             self.audit = true;
             self.expr(cond, true);
             self.block(body);
             self.audit = false;
+            self.state = entry;
         }
         false
     }
@@ -1367,9 +1389,14 @@ impl<'a> Lin<'a> {
         // against the same state, and the re-walk compounded per
         // nesting level (exponential in loop depth).
         if !self.audit {
+            // The round models the body's store writes like the while
+            // loop's: the entry state snapshots around it, the pass's
+            // writes discarded at its end.
+            let entry = self.state.clone();
             self.audit = true;
             self.expr(body, true);
             self.audit = false;
+            self.state = entry;
         }
         false
     }
@@ -1410,7 +1437,16 @@ impl<'a> Lin<'a> {
                         && let Some(sig) = self.decls.fns.get(&def).cloned()
                     {
                         let bodied = self.decls.bodied_fns.contains(&def);
-                        let _ = self.sig_call(&sig, None, args, trailing.as_deref(), bodied);
+                        // The door rows name the ambient door natives'
+                        // free spellings: a bodied fn's borrow parameter
+                        // stores nothing, so a body of the same name
+                        // never opens a door.
+                        let doors = if bodied {
+                            &[]
+                        } else {
+                            consuming_door_fns(only.name.as_str()).unwrap_or(&[])
+                        };
+                        let _ = self.sig_call(&sig, None, args, trailing.as_deref(), bodied, doors);
                         return self.expr_diverges(e.span());
                     }
                 },
@@ -1419,7 +1455,7 @@ impl<'a> Lin<'a> {
                         self.res.and_then(|res| res.get(method.span)).cloned()
                         && let Some(sig) = self.member_sig(method_id)
                     {
-                        let _ = self.sig_call(&sig, None, args, trailing.as_deref(), false);
+                        let _ = self.sig_call(&sig, None, args, trailing.as_deref(), false, &[]);
                         return self.expr_diverges(e.span());
                     }
                 },
@@ -1503,12 +1539,18 @@ impl<'a> Lin<'a> {
                 }
                 if let Some(sig) = self.decls.fns.get(&func).cloned() {
                     let bodied = self.decls.bodied_fns.contains(&func);
+                    let doors = if bodied {
+                        &[]
+                    } else {
+                        consuming_door_fns(self.package.def(func).name.as_str()).unwrap_or(&[])
+                    };
                     self.sig_call(
                         &sig,
                         (fed_param == 0).then_some(recv),
                         args,
                         trailing,
                         bodied,
+                        doors,
                     )
                 } else {
                     self.expr(recv, false);
@@ -1532,7 +1574,7 @@ impl<'a> Lin<'a> {
                 // `move` parameter consumes, or the use-after-move behind it
                 // stays live and the scope exit double-drops.
                 if let Some(sig) = candidates.first().and_then(|id| self.member_sig(*id)) {
-                    self.sig_call(&sig, None, args, trailing, false)
+                    self.sig_call(&sig, None, args, trailing, false, &[])
                 } else {
                     self.borrow_args(args, trailing);
                     false
@@ -1871,7 +1913,11 @@ impl<'a> Lin<'a> {
     }
 
     /// Walks one call's arguments per the callee's parameter modes: an
-    /// argument consumes its binding only in `move` mode.
+    /// argument consumes its binding in `move` mode, or at one of the
+    /// callee's consuming doors when its own words carry the deinit
+    /// claim — the free spellings of the ambient door members consume
+    /// at the same doors their member spellings do
+    /// ([`Self::member_args`]).
     fn sig_call(
         &mut self,
         sig: &FnSig,
@@ -1879,11 +1925,15 @@ impl<'a> Lin<'a> {
         args: &'a [CallArg],
         trailing: Option<&'a Expr>,
         bodied: bool,
+        doors: &'static [usize],
     ) -> bool {
         let slots = Self::slots(fed, 0, args, trailing, sig);
-        for (slot, param) in slots.iter().zip(sig.params.iter()) {
+        for (index, (slot, param)) in slots.iter().zip(sig.params.iter()).enumerate() {
             if let Some(arg) = slot {
-                let consume = matches!(param.mode, ParamMode::Consume(_));
+                let consume = matches!(param.mode, ParamMode::Consume(_))
+                    || (doors.contains(&index)
+                        && matches!(param.mode, ParamMode::Borrow)
+                        && self.arg_claims(arg));
                 let outer = self.escaping;
                 if consume {
                     self.escaping = true;

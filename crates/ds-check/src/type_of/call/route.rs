@@ -37,6 +37,28 @@ impl Bodies<'_> {
                 selection,
             );
         }
+        // A generic enum case's bracketed constructor `slot::filled[int](x)`:
+        // the bracket argument names the head's application, so the case
+        // constructs over it rather than the position's union.
+        if let Expr::Index { recv, index, .. } = callee
+            && let Some(val) = self.applied_case_bracket_call(
+                recv,
+                index,
+                args,
+                trailing.as_deref(),
+                *span,
+                expected,
+            )
+        {
+            if let Some(selection) = selection {
+                self.selection_without_dispatch(
+                    selection,
+                    *span,
+                    "a constructor application dispatches through no trait instance",
+                );
+            }
+            return val;
+        }
         // A generic-application constructor `list[t]()`: the callee
         // head resolves in the type namespace.
         if let Expr::Index { recv, index, .. } = callee

@@ -71,6 +71,7 @@ impl Bodies<'_> {
                     match self.instance_in_slot(trait_id, recv_val.ty, slot) {
                         resolution @ (Resolution::Unique(_)
                         | Resolution::Covered(_)
+                        | Resolution::CoveredMembers(_)
                         | Resolution::Ambiguous(_)) => {
                             survivors.push((candidate, sig, Some(resolution)));
                         },

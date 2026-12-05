@@ -4,6 +4,21 @@
 
 use super::*;
 
+/// The outcome of one case pattern's arm annotation naming the head's
+/// application: the annotated spelling is the pattern side's application
+/// escape, the case path carrying no bracket-argument segment.
+enum AnnotatedCase {
+    /// The annotation named the one application the case resolves over.
+    Resolved(TypeId),
+    /// The annotation named a position the scrutinee does not carry; the
+    /// diagnostic answers and the caller stays silent.
+    Refused,
+    /// The annotation does not speak for this pattern (no annotation, no
+    /// generic enum case, one application, or no application named); the
+    /// unannotated resolution answers.
+    Undirected,
+}
+
 impl Bodies<'_> {
     /// One match-arm pattern against a scrutinee type: the atoms it
     /// covers, its binder tuples `(name, span, ty)` from the same
@@ -122,7 +137,7 @@ impl Bodies<'_> {
             Pattern::Str { span, .. } | Pattern::RawStr { span, .. } => {
                 self.literal_pattern(*span, "string", &members, scrut);
             },
-            Pattern::Path { span, path } => match self.pattern_path_atom(path, scrut) {
+            Pattern::Path { span, path } => match self.pattern_path_atom(path, scrut, ann) {
                 Some(atom) => self.case_cover(*span, atom, &members, scrut, covered),
                 None if self.take_pattern_label_reported() => {},
                 None => self.error(
@@ -133,7 +148,7 @@ impl Bodies<'_> {
                 ),
             },
             Pattern::Call { span, path, args } => {
-                let Some(atom) = self.pattern_path_atom(path, scrut) else {
+                let Some(atom) = self.pattern_path_atom(path, scrut, ann) else {
                     if !self.take_pattern_label_reported() {
                         self.error(
                             ErrorCode::UnresolvedName,
@@ -207,7 +222,7 @@ impl Bodies<'_> {
                 }
             },
             Pattern::Struct { span, path, fields } => {
-                let Some(atom) = self.pattern_path_atom(path, scrut) else {
+                let Some(atom) = self.pattern_path_atom(path, scrut, ann) else {
                     if !self.take_pattern_label_reported() {
                         self.error(
                             ErrorCode::UnresolvedName,
@@ -218,7 +233,40 @@ impl Bodies<'_> {
                     }
                     return;
                 };
-                let Some(shape) = self.struct_shape_of(atom).cloned() else {
+                // The destructured signature: a def-keyed struct
+                // reads its declared shape below; a minted application
+                // case atom carries no def row, its own signature
+                // already holding the application's solved slots — the
+                // same atom the call form and the member arms resolve.
+                // A positional payload keeps the not-a-struct refusal
+                // the nominal spelling answers with.
+                let declared = self.struct_shape_of(atom).cloned();
+                let minted = if declared.is_none() {
+                    let written = match self.decls.universe.atom_decl(atom) {
+                        Ok(decl) => match &decl.kind {
+                            AtomKind::Struct(fields) if fields.iter().all(|f| f.name.is_some()) => {
+                                Some(fields.clone())
+                            },
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
+                    written.map(|fields| {
+                        fields
+                            .iter()
+                            .map(|f| {
+                                let ty = match self.decls.universe.solve(&f.ty) {
+                                    Ok(ty) => ty,
+                                    Err(_) => self.empty(),
+                                };
+                                (f.name.clone().expect("a named slot"), ty)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                } else {
+                    None
+                };
+                if declared.is_none() && minted.is_none() {
                     self.error(
                         ErrorCode::TypeMismatch,
                         format!("pattern `{}` does not destructure a struct", path.text()),
@@ -226,39 +274,64 @@ impl Bodies<'_> {
                         "not a struct pattern",
                     );
                     return;
-                };
+                }
                 // Substitute the constructor's parameters from the
                 // scrutinee application, like field access: the member
                 // the head names — its own application when the head is
                 // the member itself, else the applied member the head's
                 // constructor application matches.
-                let applied = self
-                    .applied_struct_member(atom, scrut, *span)
-                    .and_then(|member| self.single_apply_of(member).map(|(_, args)| args))
-                    .or_else(|| {
-                        members
-                            .first()
-                            .and_then(|m| self.single_apply_of(*m))
-                            .and_then(|(ctor, args)| (ctor == atom).then_some(args))
-                    });
                 let mut subst = FxHashMap::default();
-                if let Some(args) = applied {
-                    for (param, arg) in shape.params.iter().zip(args.iter()) {
-                        subst.insert(param.name.clone(), *arg);
+                if let Some(shape) = &declared {
+                    let applied = self
+                        .applied_struct_member(atom, scrut, *span)
+                        .and_then(|member| self.single_apply_of(member).map(|(_, args)| args))
+                        .or_else(|| {
+                            members
+                                .first()
+                                .and_then(|m| self.single_apply_of(*m))
+                                .and_then(|(ctor, args)| (ctor == atom).then_some(args))
+                        });
+                    if let Some(args) = applied {
+                        for (param, arg) in shape.params.iter().zip(args.iter()) {
+                            subst.insert(param.name.clone(), *arg);
+                        }
                     }
                 }
                 self.type_vars.push(subst);
                 for (name, sub) in fields {
-                    let Some(field) = shape.fields.iter().find(|f| f.name.name == name.name) else {
-                        self.error(
-                            ErrorCode::TypeMismatch,
-                            format!("`{}` has no field `{}`", path.text(), name.name),
-                            name.span,
-                            "no such field",
-                        );
-                        continue;
+                    let field_ty = match (&declared, &minted) {
+                        (Some(shape), _) => {
+                            let Some(field) =
+                                shape.fields.iter().find(|f| f.name.name == name.name)
+                            else {
+                                self.error(
+                                    ErrorCode::TypeMismatch,
+                                    format!("`{}` has no field `{}`", path.text(), name.name),
+                                    name.span,
+                                    "no such field",
+                                );
+                                continue;
+                            };
+                            self.solve_here(&field.ty)
+                        },
+                        (_, Some(sigs)) => {
+                            let Some((_, ty)) =
+                                sigs.iter().find(|(field, _)| field == name.name.as_str())
+                            else {
+                                self.error(
+                                    ErrorCode::TypeMismatch,
+                                    format!("`{}` has no field `{}`", path.text(), name.name),
+                                    name.span,
+                                    "no such field",
+                                );
+                                continue;
+                            };
+                            Some(*ty)
+                        },
+                        // Both faces carry a signature above; the arm
+                        // refused the atom when neither does.
+                        (None, None) => unreachable!("the arm refused the atom above"),
                     };
-                    let field_ty = self.solve_here(&field.ty);
                     match sub {
                         Some(sub) => {
                             let scrut_field = field_ty.unwrap_or_else(|| self.empty());
@@ -731,7 +804,96 @@ impl Bodies<'_> {
         Some((app, case.atom))
     }
 
-    fn pattern_path_atom(&mut self, path: &Path, scrut: Ty) -> Option<TypeId> {
+    /// The per-application case atom an arm's annotation names: a
+    /// pattern position carries no bracket-argument segment, so the arm's
+    /// `: slot[int]` is the pattern side's spelling of the head's
+    /// application. Only a scrutinee naming several applications of the
+    /// case's head consults the annotation; every other shape keeps the
+    /// unannotated resolution. An annotation naming a third application
+    /// refuses with the binding annotation's intersection wording.
+    fn annotated_case_atom(
+        &mut self,
+        case_def: DefId,
+        scrut: Ty,
+        ann: Option<&Type>,
+        span: Span,
+    ) -> AnnotatedCase {
+        let Some(ann) = ann else {
+            return AnnotatedCase::Undirected;
+        };
+        let Some(enum_def) = self.decls.cases.get(&case_def).map(|case| case.enum_def) else {
+            return AnnotatedCase::Undirected;
+        };
+        let Some(shape) = self.decls.enums.get(&enum_def) else {
+            return AnnotatedCase::Undirected;
+        };
+        if shape.params.is_empty() {
+            return AnnotatedCase::Undirected;
+        }
+        let Some(head_atom) = self.decls.atoms.get(&enum_def).copied() else {
+            return AnnotatedCase::Undirected;
+        };
+        if decls::applications_of_head(self.decls, scrut, head_atom).len() < 2 {
+            // One application of the head keeps the unannotated
+            // resolution, but a lying annotation still refuses: an
+            // annotation intersecting the scrutinee emptily names a
+            // reading this arm cannot take. An annotation that does
+            // not solve keeps the unannotated reading exactly as
+            // before.
+            if let Some(solved) = self.solve_here(ann) {
+                let refined = self.decls.universe.inter(scrut, solved);
+                if self.decls.universe.is_empty(refined) {
+                    self.error(
+                        ErrorCode::TypeMismatch,
+                        format!(
+                            "binding annotation `{}` intersects `{}` emptily",
+                            decls::render_type(ann),
+                            self.decls.universe.render(scrut)
+                        ),
+                        ann.span(),
+                        "empty intersection",
+                    );
+                    self.pattern_label_reported = true;
+                    return AnnotatedCase::Refused;
+                }
+            }
+            return AnnotatedCase::Undirected;
+        }
+        let Some(solved) = self.solve_here(ann) else {
+            // the solve reported its own refusal
+            self.pattern_label_reported = true;
+            return AnnotatedCase::Refused;
+        };
+        let refined = self.decls.universe.inter(scrut, solved);
+        if self.decls.universe.is_empty(refined) {
+            self.error(
+                ErrorCode::TypeMismatch,
+                format!(
+                    "binding annotation `{}` intersects `{}` emptily",
+                    decls::render_type(ann),
+                    self.decls.universe.render(scrut)
+                ),
+                ann.span(),
+                "empty intersection",
+            );
+            self.pattern_label_reported = true;
+            return AnnotatedCase::Refused;
+        }
+        let apps = decls::applications_of_head(self.decls, refined, head_atom);
+        let [app] = apps.as_slice() else {
+            return AnnotatedCase::Undirected;
+        };
+        let Some(cases) = decls::applied_enum_cases(self.package, self.decls, *app) else {
+            return AnnotatedCase::Undirected;
+        };
+        let Some(case) = cases.iter().find(|case| case.def == case_def) else {
+            return AnnotatedCase::Undirected;
+        };
+        self.record_directed_tag(span, case.atom);
+        AnnotatedCase::Resolved(case.atom)
+    }
+
+    fn pattern_path_atom(&mut self, path: &Path, scrut: Ty, ann: Option<&Type>) -> Option<TypeId> {
         match path.segments.as_slice() {
             [only] => {
                 // the directed label: the scrutinee's own member
@@ -748,8 +910,13 @@ impl Bodies<'_> {
                     let def = self
                         .type_def_of(&only.name)
                         .or_else(|| self.case_def_of(&only.name))?;
-                    self.applied_case_atom(def, scrut, only.span)
-                        .map(|(_, atom)| atom)
+                    match self.annotated_case_atom(def, scrut, ann, only.span) {
+                        AnnotatedCase::Resolved(atom) => Some(atom),
+                        AnnotatedCase::Refused => None,
+                        AnnotatedCase::Undirected => self
+                            .applied_case_atom(def, scrut, only.span)
+                            .map(|(_, atom)| atom),
+                    }
                 })
             },
             [head, tail] => {
@@ -784,9 +951,13 @@ impl Bodies<'_> {
                             self.record_directed_tag(tail.span, atom);
                             atom
                         },
-                        None => self
-                            .applied_case_atom(case_def, scrut, tail.span)
-                            .map(|(_, atom)| atom)?,
+                        None => match self.annotated_case_atom(case_def, scrut, ann, tail.span) {
+                            AnnotatedCase::Resolved(atom) => atom,
+                            AnnotatedCase::Refused => return None,
+                            AnnotatedCase::Undirected => self
+                                .applied_case_atom(case_def, scrut, tail.span)
+                                .map(|(_, atom)| atom)?,
+                        },
                     };
                     return Some(atom);
                 }

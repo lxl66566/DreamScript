@@ -19,15 +19,15 @@ impl Bodies<'_> {
     }
 
     /// The receiver's failure-taxonomy face: the members the ambient
-    /// failure taxonomy (`io_err`, `net_err`, `parse_err`, `utf8_err`)
-    /// declares, their case members included, and the empty set when the
+    /// failure taxonomy (the shared `FAILURE_TAXONOMY` row) declares,
+    /// their case members included, and the empty set when the
     /// receiver carries none. The unannotated `map_err` handler maps this
     /// face: it is the one error side the checker can name without a
     /// written annotation. The taxonomy's own spelling decides, a user
     /// type shadowing a taxonomy name reading exactly as a written
     /// annotation would.
     pub(in crate::type_of) fn failure_face(&mut self, total: Ty) -> Ty {
-        let taxonomy: Vec<DefId> = ["io_err", "net_err", "parse_err", "utf8_err"]
+        let taxonomy: Vec<DefId> = FAILURE_TAXONOMY
             .into_iter()
             .filter_map(|name| self.package.lookup_type(name))
             .collect();

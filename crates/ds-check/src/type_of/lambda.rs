@@ -5,7 +5,7 @@ use super::{item::collect_type_names, *};
 
 impl Bodies<'_> {
     /// The script boundary's return union: `()` plus the ambient failure
-    /// taxonomy (`io_err`, `net_err`, `parse_err`, `utf8_err`), resolved
+    /// taxonomy (the shared `FAILURE_TAXONOMY` row), resolved
     /// through the ordinary type-name path — a script's own shadowing of
     /// a taxonomy name reads exactly as a written annotation would. The
     /// fold's synthesized entry carries no written return annotation, so
@@ -29,7 +29,7 @@ impl Bodies<'_> {
         };
         let empty = FxHashMap::default();
         let mut ty = self.decls.universe.unit_ty();
-        for name in ["io_err", "net_err", "parse_err", "utf8_err"] {
+        for name in FAILURE_TAXONOMY {
             let member = self.solve_with(&named(name), &empty, &[])?;
             ty = self.decls.universe.union(ty, member);
         }

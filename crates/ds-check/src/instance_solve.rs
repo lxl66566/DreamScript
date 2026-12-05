@@ -92,6 +92,13 @@ pub enum Resolution {
     /// sibling branches of one written head: the representative names the
     /// group, whose one impl item serves the whole union.
     Covered(InstanceId),
+    /// A union receiver covered member-wise by instances from distinct
+    /// written heads: one serving instance per member, in the receiver's
+    /// member order. No one impl item serves the union, so a static
+    /// dispatch pick has no callee — the runtime member-keyed dispatch
+    /// reads the table and picks the impl item by the value's live
+    /// member.
+    CoveredMembers(Vec<InstanceId>),
     /// Several instances serve it; true ambiguity, never a priority order.
     Ambiguous(Vec<InstanceId>),
     /// A head matched but a declared bound failed for its substitution.
@@ -111,6 +118,27 @@ impl Resolution {
     #[must_use]
     pub fn satisfied(&self) -> bool {
         !matches!(self, Self::None | Self::BoundUnsat { .. })
+    }
+
+    /// The per-member instance table of a member-keyed cover, in the
+    /// receiver's member order; `None` for every other answer.
+    #[must_use]
+    pub fn member_table(&self) -> Option<&[InstanceId]> {
+        match self {
+            Self::CoveredMembers(table) => Some(table),
+            _ => None,
+        }
+    }
+
+    /// The recorded bound answer this resolution carries: one instance,
+    /// the member-keyed table, or the frame slot.
+    #[must_use]
+    pub fn answer(&self) -> BoundAnswer {
+        match self {
+            Self::Unique(id) | Self::Covered(id) => BoundAnswer::One(*id),
+            Self::CoveredMembers(table) => BoundAnswer::Members(table.clone()),
+            _ => BoundAnswer::Frame,
+        }
     }
 
     /// The solved instance, when resolution names one: the unique server,
@@ -233,14 +261,15 @@ fn resolve_members(
 
 /// The branch-wise aggregation over a union receiver no single instance
 /// serves: per member atom, the instances that cover it; a group of
-/// sibling instances sharing one written head (the per-branch
-/// decomposition of one union-head declaration, one impl item behind
-/// them) serves the union when every member is covered by some instance
-/// of the group. Distinct written heads covering the union together do
-/// not — dispatch cannot pick between impl items — so members answered
-/// by separate declarations still refuse. Exactly one covering group
-/// answers [`Resolution::Covered`] with its first branch as the
-/// representative; several covering groups stay true ambiguity; none
+/// sibling instances sharing one written head and one applied face (the
+/// per-branch decomposition of one union-head declaration, one impl item
+/// behind them) serves the union when every member is covered by some
+/// instance of the group. One covering group answers
+/// [`Resolution::Covered`] with its first branch as the representative;
+/// several covering groups each spanning the whole union stay true
+/// ambiguity; instances from distinct impl items covering member-wise
+/// answer [`Resolution::CoveredMembers`], the per-member table the
+/// runtime member-keyed dispatch reads; a member no impl item covers
 /// leaves the caller's nearest-miss answer in place.
 fn covered_branches(
     universe: &Universe,
@@ -250,22 +279,26 @@ fn covered_branches(
     members: &[TypeId],
     selection: Option<&str>,
 ) -> Option<Resolution> {
-    // Instances grouped by written head, in declaration order; each entry
-    // carries its per-member coverage.
-    let mut heads: Vec<Ty> = Vec::new();
+    // Instances grouped by impl item — the declaration's written head and
+    // its trait application, the pair coherence probes — in declaration
+    // order; each entry carries its per-member coverage. Two applications
+    // over one written head are two impl items, so they never share a
+    // group.
+    let mut keys: Vec<(Ty, Vec<Ty>)> = Vec::new();
     let mut groups: Vec<Vec<(InstanceId, Vec<bool>)>> = Vec::new();
     for id in slot_rows(env, trait_id, selection) {
-        let Ok(written) = env.written(id) else {
+        let (Ok(written), Ok(face)) = (env.written(id), env.trait_args(id)) else {
             continue;
         };
         let coverage: Vec<bool> = members
             .iter()
             .map(|&member| serves(universe, env, assumptions, id, &[member], MAX_DEPTH))
             .collect();
-        if let Some(pos) = heads.iter().position(|&head| head == written) {
+        let key = (written, face.to_vec());
+        if let Some(pos) = keys.iter().position(|other| *other == key) {
             groups[pos].push((id, coverage));
         } else {
-            heads.push(written);
+            keys.push(key);
             groups.push(vec![(id, coverage)]);
         }
     }
@@ -280,10 +313,34 @@ fn covered_branches(
         }
     }
     match representatives.as_slice() {
-        [] => None,
-        [only] => Some(Resolution::Covered(*only)),
-        many => Some(Resolution::Ambiguous(many.to_vec())),
+        [] => {},
+        [only] => return Some(Resolution::Covered(*only)),
+        many => return Some(Resolution::Ambiguous(many.to_vec())),
     }
+    // No one impl item covers the whole union; instances from distinct
+    // impl items may still cover member-wise, and coherence keeps each
+    // member's serving impl item unique (two heads serving one ground
+    // member overlap at the instantiation probe), so the per-member table
+    // is deterministic. Every member answered by exactly one group answers
+    // [`Resolution::CoveredMembers`] with the branch whose own head serves
+    // it — a group enters as soon as any branch does; a member no group
+    // covers (or, against the coherence fact, two groups cover) leaves the
+    // caller's own answer in place.
+    let mut table = Vec::with_capacity(members.len());
+    for (index, _) in members.iter().enumerate() {
+        let mut server = None;
+        for group in &groups {
+            let Some((id, _)) = group.iter().find(|(_, coverage)| coverage[index]) else {
+                continue;
+            };
+            if server.is_some() {
+                return None;
+            }
+            server = Some(*id);
+        }
+        table.push(server?);
+    }
+    Some(Resolution::CoveredMembers(table))
 }
 
 /// Whether one instance serves the whole target under provable bounds:
@@ -420,21 +477,41 @@ pub fn inherent_bound_targets(
     out
 }
 
+/// One declared bound's recorded answer at a call site: what the
+/// lowering side stages for the body's evidence demand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoundAnswer {
+    /// No instance answer at this site: the demand keys the entering
+    /// frame's own evidence slot (the site sits inside a generic body
+    /// whose clause assumption covers the bound), or the bound holds
+    /// nowhere and the lowering side refuses honestly.
+    Frame,
+    /// One serving instance; the site bakes its evidence chain.
+    One(InstanceId),
+    /// A member-keyed cover: one serving instance per member of the
+    /// solved type, in the solved type's member order. The site bakes
+    /// the per-member chain table the runtime dispatch reads by the
+    /// live member's tag, pairing each entry with the member at the
+    /// same position of the site's own substituted target.
+    Members(Vec<InstanceId>),
+}
+
 /// The runtime evidence one call site into a generic impl's body needs:
-/// for every declared bound of the solved instance, the unique
-/// instance serving that bound's trait for the variable's substituted
+/// for every declared bound of the solved instance, the instance
+/// answer serving that bound's trait for the variable's substituted
 /// type at this call site — the checker records it beside the solved
-/// instance so the lowering side never re-derives types. A `None` entry
-/// marks a bound no unique instance serves (or a receiver whose members
-/// solve a variable inconsistently, a union across branches); the
-/// lowering side refuses those honestly.
+/// instance so the lowering side never re-derives types. A [`BoundAnswer::Frame`]
+/// entry marks a bound no instance serves at the site (or a receiver
+/// whose members solve a variable inconsistently, a union across
+/// branches); the lowering side keys the frame's slot or refuses,
+/// honestly either way.
 #[must_use]
 pub fn evidence_bounds(
     universe: &mut Universe,
     env: &InstanceEnv,
     instance: InstanceId,
     recv: Ty,
-) -> Vec<(TypeId, TraitId, Option<InstanceId>)> {
+) -> Vec<(TypeId, TraitId, BoundAnswer)> {
     let Ok(conditions) = env.conditions(instance) else {
         return Vec::new();
     };
@@ -451,7 +528,7 @@ pub fn evidence_bounds(
         let target = universe.set_ty(&solved);
         // Nested demands carry no selection of their own: a named
         // instance never serves one, so the default slot alone answers.
-        let served = resolve(universe, env, &[], cond.trait_id, target, None).solved();
+        let served = resolve(universe, env, &[], cond.trait_id, target, None).answer();
         out.push((var, cond.trait_id, served));
     }
     out
@@ -867,7 +944,10 @@ fn substitute(subst: &[(TypeId, Vec<TypeId>)], members: &[TypeId]) -> Vec<TypeId
 
 /// Whether a trait holds for a member set: an in-scope assumption covers
 /// it, or some declared instance serves it (containment or unification
-/// with its own bounds proven, recursively, under the depth cap). Bound
+/// with its own bounds proven, recursively, under the depth cap), or the
+/// member-wise cover of a union target answers — sibling branches of one
+/// written head covering every member, the same shape the resolution
+/// path serves its [`Resolution::Covered`] dispatch through. Bound
 /// proofs scan the default vocabulary alone: a named instance answers a
 /// call site's selection, never a nested proof demand.
 fn trait_holds(
@@ -895,7 +975,20 @@ fn trait_holds(
             return true;
         }
     }
-    false
+    // A union target no single head serves may still be covered
+    // member-wise by sibling branches of one written head: the bound
+    // holds when the covering group answers, so a derived show over a
+    // recursive enum (the head's set is the union of its case atoms)
+    // proves through the same aggregation its dispatch stages, and a
+    // member-keyed cover (distinct heads, one instance per member)
+    // proves the same way its table stages. Several whole-union covering
+    // groups stay a refusal here — the bound proof keeps the resolution
+    // path's own strictness, so proof and evidence can never disagree.
+    target.len() > 1
+        && matches!(
+            covered_branches(universe, env, assumptions, trait_id, target, None),
+            Some(Resolution::Covered(_) | Resolution::CoveredMembers(_))
+        )
 }
 
 /// The instantiation probe's verdict on one same-trait head pair:
